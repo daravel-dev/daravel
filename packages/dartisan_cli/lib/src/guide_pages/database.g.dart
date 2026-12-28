@@ -885,18 +885,24 @@ error 1205, which is retried (see below).
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction the backstop holds where the server answers, or stops the
-statement, within that time: at a `SELECT`, on MariaDB at a write too, at a
-savepoint, and in both modes at the start of the transaction and at its
-`COMMIT`. A connection that says nothing to one of these is gone (a host that
-vanished, a firewall that forgot it), and the server rolls back what was open.
-A `COMMIT` without an answer is an
+statement, within that time: at a `SELECT`, on MariaDB at a write too, where a
+nested transaction sets its savepoint or releases it, and in both modes at the
+start of the transaction and at its `COMMIT`. A connection that says nothing to
+one of these is gone (a host that vanished, a firewall that forgot it), and the
+server rolls back what was open. A `COMMIT` without an answer is an
 [`UnknownCommitException`](#when-nobody-knows-whether-it-committed). What may
 be at work for longer is waited for: a write on MySQL, a `CALL`, an
-`ALTER TABLE`, a script of `DB.unprepared`, and a `SELECT` with a time of its
-own, by `/*+ MAX_EXECUTION_TIME(600000) */` or by a `SET SESSION` earlier in the
-transaction. Where a `COMMIT` can take longer than `DB_QUERY_TIMEOUT` and five
-seconds, behind a backup that holds `FLUSH TABLES WITH READ LOCK` for one, raise
-that timeout.
+`ALTER TABLE`, a script of `DB.unprepared`, a `SELECT` with a time of its own,
+by `/*+ MAX_EXECUTION_TIME(600000) */` or by a `SET SESSION` earlier in the
+transaction (one in `onConnectionOpen` does not count), and in both modes the
+rollback of a nested transaction, which takes the time of what it undoes. Where
+a `COMMIT` can take longer than `DB_QUERY_TIMEOUT` and five seconds, behind a
+backup that holds `FLUSH TABLES WITH READ LOCK` for one, raise that timeout.
+
+In a transaction on MySQL, give that hint also to a `SELECT` of a stored function
+that writes, when it can take longer than that. MySQL does not stop such a
+`SELECT`, and its text does not show what it is: the connection would be closed
+at it, and the transaction lost.
 
 The timeout of the job or request a statement belongs to works in both modes,
 inside a transaction too: `KILL QUERY` through a second connection stops the

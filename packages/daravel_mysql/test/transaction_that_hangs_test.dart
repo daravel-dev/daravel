@@ -43,11 +43,14 @@ Future<Object?> _errorOf(Future<Object?> work, {int seconds = 12}) => work
 
 /// A server that stops answering without closing the connection.
 void main() {
+  const query = 0x03, prepare = 0x16;
+
   // MySqlDriver.backstopGrace is five seconds: both ways at once.
   Future<void> inBothModes(
-    Future<void> Function(FakeMySql server, MySqlDriver driver) body,
-  ) => Future.wait([
-    for (final mode in StatementTimeoutMode.values)
+    Future<void> Function(FakeMySql server, MySqlDriver driver) body, {
+    List<StatementTimeoutMode> modes = StatementTimeoutMode.values,
+  }) => Future.wait([
+    for (final mode in modes)
       _start(mode: mode).then((made) => body(made.$1, made.$2)),
   ]);
 
@@ -119,12 +122,12 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 25)));
 
   test('no answer where a server always has one at once, to a savepoint or '
-      'when a text is prepared: it is gone too', () async {
-    const query = 0x03, prepare = 0x16;
+      'when a SELECT is prepared: it is gone too', () async {
     Future<void> lose(
       bool Function(int command, String text) mutes,
-      Future<Object?> Function(QueryExecutor tx) body,
-    ) => inBothModes((server, driver) async {
+      Future<Object?> Function(QueryExecutor tx) body, {
+      List<StatementTimeoutMode> modes = StatementTimeoutMode.values,
+    }) => inBothModes(modes: modes, (server, driver) async {
       server.mutes = mutes;
       expect(
         await _errorOf(driver.transaction(body)),
@@ -139,6 +142,22 @@ void main() {
         (tx) => SavepointExecutor.set(tx, 's'),
       ),
       lose(
+        (command, text) => command == query && text == 'RELEASE SAVEPOINT s',
+        (tx) => SavepointExecutor.release(tx, 's'),
+      ),
+      // Which a server refuses to prepare, at once.
+      lose(
+        (command, text) =>
+            command == prepare && text == 'ROLLBACK TO SAVEPOINT s',
+        (tx) => SavepointExecutor.rollbackTo(tx, 's'),
+      ),
+      lose(
+        (command, text) => command == prepare && text == 'SELECT 7',
+        (tx) => tx.select('SELECT 7'),
+      ),
+      // With the timeouts of the client a write has its limit too.
+      lose(
+        modes: [StatementTimeoutMode.client],
         (command, text) => command == prepare && text.startsWith('UPDATE'),
         (tx) => tx.execute('UPDATE t SET n = 1'),
       ),
@@ -186,21 +205,47 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 25)));
 
   test('what may take longer in a transaction is waited for: a script, of '
-      'which MariaDB ends each statement, and a SELECT that has a time of its '
-      'own', () async {
+      'which MariaDB ends each statement, a SELECT that has a time of its own, '
+      'the undo of a nested transaction, and a write that is prepared '
+      'first', () async {
     Future<void> waits(
       Future<Object?> Function(QueryExecutor tx) body, {
+      bool Function(int command, String text)? mutes,
+      StatementTimeoutMode mode = StatementTimeoutMode.server,
       bool isMariaDb = false,
     }) async {
-      final (server, driver) = await _start(isMariaDb: isMariaDb);
+      final (server, driver) = await _start(mode: mode, isMariaDb: isMariaDb);
       server
-        ..mutes = ((_, text) => text.startsWith('INSERT'))
+        ..mutes = mutes ?? ((_, text) => text.startsWith('INSERT'))
         ..before = (_) => Completer<void>().future;
       final error = await _errorOf(driver.transaction(body), seconds: 8);
       expect(error, 'no end');
     }
 
     await Future.wait([
+      // Cut, it would take the outer transaction with it: in both modes.
+      for (final (mode, isMariaDb) in [
+        (StatementTimeoutMode.server, false),
+        (StatementTimeoutMode.server, true),
+        (StatementTimeoutMode.client, false),
+      ])
+        waits(
+          mode: mode,
+          isMariaDb: isMariaDb,
+          mutes: (command, text) =>
+              command == query && text == 'ROLLBACK TO SAVEPOINT s',
+          (tx) async {
+            await SavepointExecutor.set(tx, 's');
+            await SavepointExecutor.rollbackTo(tx, 's');
+            return null;
+          },
+        ),
+      // Behind an ALTER TABLE it is the PREPARE that waits.
+      waits(
+        mutes: (command, text) =>
+            command == prepare && text.startsWith('UPDATE'),
+        (tx) => tx.execute('UPDATE t SET n = 1'),
+      ),
       waits(isMariaDb: true, (tx) async {
         await UnpreparedExecutor.run(tx, 'INSERT INTO t VALUES (1); SELECT 1');
         return null;

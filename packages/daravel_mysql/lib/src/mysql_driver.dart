@@ -3023,8 +3023,8 @@ final class _MySqlExecutor
   /// The server bounds statements (`max_execution_time`).
   final bool serverSide;
 
-  /// Inside a transaction: the client backstop is only for what the server ends
-  /// itself ([_isEndedByServer]).
+  /// Inside a transaction: the client backstop is not for what may take long
+  /// ([_mayTakeLong]).
   final bool inTransaction;
 
   /// Whether the body of the transaction has returned: a statement that comes
@@ -3329,21 +3329,25 @@ final class _MySqlExecutor
   /// the server; the text then runs as before. A statement the prepared
   /// protocol does not support (1295) runs as text, as `pdo_mysql` falls
   /// back to emulation for it.
-  Future<void> _ensureSingle(String sql) async {
+  Future<void> _ensureSingle(String sql, {required bool own}) async {
     final seen = _single[_connection] ??= _SingleStatements();
     if (seen.touch(sql)) {
       return;
     }
     final limit = _StatementLimit(this);
     try {
-      final statement = await (_limit() == null
-          ? _bounded(_connection.prepare(sql))
-          : _connection.prepareWithin(
+      final statement = await (_limit() != null
+          ? _connection.prepareWithin(
               sql,
               limit.atTurn,
               mayKill,
               more: limit.more,
-            ));
+            )
+          // Behind an ALTER TABLE it is the PREPARE that waits. What a nested
+          // transaction sends is refused at once.
+          : !own && _mayTakeLong(sql)
+          ? _connection.prepare(sql)
+          : _bounded(_connection.prepare(sql)));
       await statement.deallocate();
     } on MySQLTimeoutException catch (error) {
       if (limit.ofWork) {
@@ -3495,7 +3499,7 @@ final class _MySqlExecutor
     try {
       return await _connection.inOneTurn(() async {
         if (checked && (values == null || values.isEmpty)) {
-          await _ensureSingle(sql);
+          await _ensureSingle(sql, own: own);
         }
         try {
           return await _send(
@@ -3541,9 +3545,20 @@ final class _MySqlExecutor
     }
     final Future<my.IResultSet> running;
     final limit = _StatementLimit(this);
-    // Always with [mayKill], also for the connection's own timeout: `execute`
-    // would send its KILL to whichever server answers.
-    if (limited || !serverSide) {
+    if (!limited && _mayTakeLong(sql, own: own, isScript: isScript)) {
+      running = _connection.execute(
+        sql,
+        values,
+        false,
+        null,
+        true,
+        rows,
+        isScript,
+      );
+    } else if (limited || !serverSide) {
+      // Always with [mayKill], also for the connection's own timeout: `execute`
+      // would send its KILL to whichever server answers.
+      //
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
@@ -3558,18 +3573,6 @@ final class _MySqlExecutor
         numbers: true,
         rows: rows,
         isScript: isScript,
-      );
-    } else if (inTransaction &&
-        !own &&
-        (isScript || _hasOwnTime || !_isEndedByServer(sql))) {
-      running = _connection.execute(
-        sql,
-        values,
-        false,
-        null,
-        true,
-        rows,
-        isScript,
       );
     } else {
       // Past the backstop the server did not stop it (an UPDATE on MySQL,
@@ -3616,6 +3619,20 @@ final class _MySqlExecutor
       },
     );
   }
+
+  /// Whether [sql] may rightly take longer than any limit: in a transaction,
+  /// with the timeouts of the server, what the server does not end itself
+  /// ([_isEndedByServer]).
+  ///
+  /// Of what a nested transaction sends ([own]) it is the undo, in both modes.
+  /// It takes the time of what it undoes, no `KILL QUERY` ends it, and a
+  /// connection closed at it would lose the outer transaction. The others have
+  /// their answer at once.
+  bool _mayTakeLong(String sql, {bool own = false, bool isScript = false}) =>
+      inTransaction &&
+      (own
+          ? sql.startsWith('ROLLBACK')
+          : serverSide && (isScript || _hasOwnTime || !_isEndedByServer(sql)));
 
   /// Whether the server ends [sql] itself within the query timeout, so that
   /// one without an answer after it will never have one: a `SELECT`
