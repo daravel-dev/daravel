@@ -9,7 +9,7 @@ lewat Reverb (atau Pusher Channels). Satu `.env` dipakai kedua framework:
 key-nya sama dengan Laravel.
 
 ## Melayani Echo
-<!-- sha256:fb448874b054 -->
+<!-- sha256:01de9e13b592 -->
 
 ```dotenv
 REVERB_APP_ID=my-app
@@ -58,7 +58,7 @@ pun: pola berikutnya yang cocok yang ditanya. `Set` kosong, atau hasil
 | `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Penerbitan event, untuk Laravel dan client HTTP Pusher lain; dengan `info` (`user_count,subscription_count`) jawabannya memuat jumlah di channel-channel itu |
 | `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Informasi channel, dengan `info=user_count,subscription_count` beserta jumlahnya |
 | `GET /apps/{id}/connections` | Jumlah koneksi yang mengikuti suatu channel |
-| `POST /apps/{id}/users/{userId}/terminate_connections` | Menutup koneksi pengguna yang berada di channel presence, di semua server; server yang saat itu terputus dari Redis atau database tidak mendengarnya. Client akan tersambung lagi dan diotorisasi ulang, seperti di Reverb, jadi tolak dulu pengguna itu di `/broadcasting/auth` |
+| `POST /apps/{id}/users/{userId}/terminate_connections` | Menutup koneksi pengguna yang berada di channel presence, di semua server; server yang saat itu terputus dari Redis tidak mendengarnya. Client akan tersambung lagi dan diotorisasi ulang, seperti di Reverb, jadi tolak dulu pengguna itu di `/broadcasting/auth` |
 
 Front end-nya sama dengan Laravel:
 
@@ -471,7 +471,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:fb24e50bf13e -->
+<!-- sha256:86921ef20851 -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -547,8 +547,8 @@ itu mengetahuinya saat membandingkan. Di cluster, join hanya bisa memeriksa
 heartbeat server-nya dalam langkah yang sama bila `REDIS_PREFIX` memuat hash tag
 (`{app}-`), yang menempatkan semua key aplikasi di satu node. Tanpa itu, server
 yang mencatat anggota tepat setelah Redis kehilangan heartbeat-nya, lalu
-dimatikan paksa sebelum mengirim yang berikutnya, meninggalkan anggota yang
-tidak dihapus siapa pun.
+dimatikan paksa sebelum mengirim yang berikutnya, meninggalkan anggota itu
+sampai ada yang join ke channel tersebut atau menanyakan anggotanya.
 
 `member_added` dan `member_removed` memberi tahu client apa yang berubah, dan
 salah satunya bisa tidak pernah datang: server sempat kehilangan koneksinya ke
