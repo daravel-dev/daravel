@@ -228,6 +228,19 @@ ColumnInfo column(
   generation: generation,
 );
 
+/// The column `at` of which MySQL or MariaDB says [extra] in
+/// `information_schema.columns`.
+ColumnInfo mysqlColumn(String extra) => const MySqlSchemaGrammar().columnInfo({
+  'name': 'at',
+  'type': 'timestamp',
+  'nullable': 'NO',
+  'dflt': 'CURRENT_TIMESTAMP',
+  'extra': extra,
+  'ckey': '',
+  'expression': '',
+  'server': '8.4.10',
+});
+
 DatabaseManager manager(ConnectionConfig connection) => DatabaseManager(
   DatabaseConfig(defaultConnection: 'main', connections: {'main': connection}),
   drivers: const {
@@ -566,6 +579,39 @@ void main() {
         ),
         const SchemaDifference('audit', null, SchemaDifferenceKind.extraTable),
       ]);
+    });
+
+    test('a column the server sets at each update, against one it does not, '
+        'however the server spells it', () {
+      List<String> differences(String expected, String actual) => [
+        for (final difference in diffSchemas(
+          {
+            't': [mysqlColumn(expected)],
+          },
+          {
+            't': [mysqlColumn(actual)],
+          },
+        ))
+          '$difference',
+      ];
+
+      const plain = 'DEFAULT_GENERATED';
+      const mysql = 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP';
+      expect(differences(plain, mysql), [
+        'SchemaDifference(t.at on update: none -> CURRENT_TIMESTAMP)',
+      ]);
+      expect(differences('$mysql(6)', plain), [
+        'SchemaDifference(t.at on update: CURRENT_TIMESTAMP(6) -> none)',
+      ]);
+      expect(differences('$mysql(3)', '$mysql(6)'), hasLength(1));
+      for (final (one, other) in [
+        (mysql, 'on update CURRENT_TIMESTAMP DEFAULT_GENERATED'),
+        (mysql, 'DEFAULT_GENERATED on update current_timestamp()'),
+        (mysql, 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP INVISIBLE'),
+        ('$mysql(6)', 'DEFAULT_GENERATED on update current_timestamp(6)'),
+      ]) {
+        expect(differences(one, other), isEmpty, reason: '$one = $other');
+      }
     });
 
     test('nullability, and a default against none', () {
@@ -1908,6 +1954,61 @@ void main() {
       expect(differences.map((d) => d.kind), [
         SchemaDifferenceKind.defaultValue,
       ]);
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  test(
+    'MySQL/MariaDB: a column of useCurrentOnUpdate() differs from one '
+    'without it, and not from the same one of a migration',
+    () async {
+      final db = manager(ConnectionConfig.fromUrl(mysqlUrl!));
+      final names = {
+        for (final t in ['none', 'php', 'dart']) 'on_update_$t',
+      };
+      final schema = SchemaBuilder(await db.executor());
+      addTearDown(() async {
+        for (final name in names) {
+          await schema.dropIfExists(name);
+        }
+        await db.closeAll();
+      });
+      const now = 'CURRENT_TIMESTAMP';
+      // As Laravel's MySqlGrammar::typeTimestamp writes them.
+      await db.statement(
+        'create table on_update_php (a timestamp not null default $now on '
+        'update $now, b timestamp(6) not null default $now(6) on update '
+        '$now(6), c timestamp null on update $now)',
+      );
+      await db.statement(
+        'create table on_update_none (a timestamp not null default $now, '
+        'b timestamp(6) not null default $now(6), c timestamp null)',
+      );
+      await schema.create('on_update_dart', (t) {
+        t.timestamp('a').defaultRaw(now, mysql: '$now ON UPDATE $now');
+        t.timestamp('b', precision: 6).defaultRaw('$now(6) ON UPDATE $now(6)');
+        t.timestamp('c').nullable();
+      });
+      await db.statement(
+        'ALTER TABLE on_update_dart MODIFY c timestamp NULL ON UPDATE $now',
+      );
+      final read = await readSchema(db, tables: names);
+      List<String> against(String name) => [
+        for (final difference in diffSchemas(
+          {'t': read[name]!},
+          {'t': read['on_update_php']!},
+          exactLiteralDefaults: true,
+        ))
+          '$difference',
+      ];
+      expect(against('on_update_none'), [
+        'SchemaDifference(t.a on update: none -> $now)',
+        'SchemaDifference(t.b on update: none -> $now(6))',
+        'SchemaDifference(t.c on update: none -> $now)',
+      ]);
+      expect(against('on_update_dart'), isEmpty);
     },
     skip: mysqlUrl == null || mysqlUrl.isEmpty
         ? 'DARAVEL_TEST_MYSQL not set'

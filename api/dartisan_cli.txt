@@ -1500,6 +1500,7 @@ member SchemaDifferenceKind.label field final String
 member SchemaDifferenceKind.missingColumn value
 member SchemaDifferenceKind.missingTable value
 member SchemaDifferenceKind.nullable value
+member SchemaDifferenceKind.onUpdate value
 member SchemaDifferenceKind.type value
 member SecurityAudit.all field static const List<AuditCheck>
 member SecurityAudit.cookieFlags field static const AuditCheck

@@ -422,6 +422,7 @@ ctor ColumnInfo.new(defaultValue:) optional String?
 ctor ColumnInfo.new(generation:) optional ColumnGeneration?
 ctor ColumnInfo.new(name:) required String
 ctor ColumnInfo.new(nullable:) required bool
+ctor ColumnInfo.new(onUpdate:) optional String?
 ctor ColumnInfo.new(primary:) optional bool = false
 ctor ColumnInfo.new(type:) required String
 ctor ColumnRows.new generative
@@ -6481,6 +6482,7 @@ member ColumnInfo.defaultValue field final String?
 member ColumnInfo.generation field final ColumnGeneration?
 member ColumnInfo.name field final String
 member ColumnInfo.nullable field final bool
+member ColumnInfo.onUpdate field final String?
 member ColumnInfo.primary field final bool
 member ColumnInfo.toString method -> String
 member ColumnInfo.type field final String

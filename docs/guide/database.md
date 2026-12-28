@@ -683,10 +683,15 @@ and column by column. It reports:
 - tables and columns that the migrations create and the database lacks,
   or the other way around;
 - per column, differences in type, nullability, default (an expression
-  against a literal included), generation and auto increment. The SQL
+  against a literal included), generation, auto increment and, on MySQL
+  and MariaDB, `ON UPDATE CURRENT_TIMESTAMP` (Laravel's
+  `useCurrentOnUpdate()`). The SQL
   keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
   a literal string is compared as the database stores it, so `'true'`
-  and `'TRUE'` differ.
+  and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
+  `defaultRaw('CURRENT_TIMESTAMP', mysql: 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')`,
+  which MariaDB gets too; for a precision of 6 write `CURRENT_TIMESTAMP(6)`
+  both times.
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
@@ -1729,7 +1734,7 @@ an expression from a literal default.
 `hasColumns` on a `SchemaBuilder`) read a table as the database reports
 it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
 `nullable`, `defaultValue`, `defaultIsExpression`, `autoIncrement`,
-`primary` and `generation`.
+`primary`, `generation` and `onUpdate`.
 
 `defaultIsExpression` is true for a default the database evaluates for each
 row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`), as
@@ -1743,6 +1748,11 @@ bare. A `mysql` connection to a MariaDB server reads it as MariaDB's.
 For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
 `expression` as the database writes it. For any other column it is null.
+
+`onUpdate` is what MySQL or MariaDB sets the column to at each update of its
+row that gives it no value: `CURRENT_TIMESTAMP`, or `CURRENT_TIMESTAMP(6)`
+with a precision, on both in the same spelling. For any other column, and on
+PostgreSQL and SQLite, it is null.
 
 | Database | Where the generation comes from |
 | --- | --- |

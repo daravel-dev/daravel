@@ -798,6 +798,7 @@ final class ColumnInfo {
     this.autoIncrement = false,
     this.primary = false,
     this.generation,
+    this.onUpdate,
   });
 
   /// The column name.
@@ -834,6 +835,13 @@ final class ColumnInfo {
   /// The database refuses a value for a generated column on insert and
   /// update; `model:sync` gives one a getter only.
   final ColumnGeneration? generation;
+
+  /// What MySQL or MariaDB sets the column to when an `UPDATE` changes its
+  /// row and names no value for it (Laravel's `useCurrentOnUpdate()`):
+  /// `CURRENT_TIMESTAMP`, or with the digits of a second
+  /// `CURRENT_TIMESTAMP(6)`, however the server spells it. Null for a column
+  /// without that, and on PostgreSQL and SQLite, which have no such thing.
+  final String? onUpdate;
 
   @override
   String toString() =>

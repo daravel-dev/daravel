@@ -726,10 +726,15 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
 - tabel dan kolom yang dibuat migrasi tetapi tidak ada di database, atau
   sebaliknya;
 - per kolom, perbedaan type, nullability, default (termasuk ekspresi
-  lawan literal), generation, dan auto increment. Keyword SQL di sebuah
+  lawan literal), generation, auto increment, dan, di MySQL dan MariaDB,
+  `ON UPDATE CURRENT_TIMESTAMP` (`useCurrentOnUpdate()` di Laravel).
+  Keyword SQL di sebuah
   default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
-  dan `'TRUE'` berbeda.
+  dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
+  `defaultRaw('CURRENT_TIMESTAMP', mysql: 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')`,
+  yang juga berlaku untuk MariaDB; untuk presisi 6 tulis
+  `CURRENT_TIMESTAMP(6)` di kedua tempat.
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -1855,7 +1860,7 @@ seperti itu dari default literal.
 `hasColumns` pada `SchemaBuilder`) membaca tabel seperti yang dilaporkan
 database. `getColumns` memberi satu `ColumnInfo` per kolom: `name`,
 `type`, `nullable`, `defaultValue`, `defaultIsExpression`,
-`autoIncrement`, `primary`, dan `generation`.
+`autoIncrement`, `primary`, `generation`, dan `onUpdate`.
 
 `defaultIsExpression` bernilai true untuk default yang dihitung database
 untuk setiap baris (`unix_timestamp()`, `CURRENT_TIMESTAMP`,
@@ -1872,6 +1877,12 @@ seperti MariaDB.
 `ColumnGeneration` dengan `type`-nya (`ColumnGenerationType.virtual` atau
 `ColumnGenerationType.stored`) dan `expression`-nya seperti yang ditulis
 database. Untuk kolom lain, isinya null.
+
+`onUpdate` adalah nilai yang diisikan MySQL atau MariaDB ke kolom itu pada
+setiap update barisnya yang tidak memberi nilai untuknya:
+`CURRENT_TIMESTAMP`, atau `CURRENT_TIMESTAMP(6)` dengan presisi, dengan
+ejaan yang sama di keduanya. Untuk kolom lain, dan di PostgreSQL dan SQLite,
+isinya null.
 
 | Database | Asal generation |
 | --- | --- |

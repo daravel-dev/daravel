@@ -469,6 +469,23 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     autoIncrement: '${row['extra']}'.contains('auto_increment'),
     primary: row['ckey'] == 'PRI',
     generation: _generation(row),
+    onUpdate: _onUpdate('${row['extra']}'),
+  );
+
+  /// MySQL has `on update CURRENT_TIMESTAMP(6)` in `extra`, between other
+  /// words (`DEFAULT_GENERATED`, `INVISIBLE`), and MariaDB
+  /// `on update current_timestamp(6)`, with `()` for no digits.
+  static String? _onUpdate(String extra) =>
+      switch (_updated.firstMatch(extra)) {
+        null => null,
+        final match when (int.tryParse(match[1] ?? '') ?? 0) > 0 =>
+          'CURRENT_TIMESTAMP(${match[1]})',
+        _ => 'CURRENT_TIMESTAMP',
+      };
+
+  static final RegExp _updated = RegExp(
+    r'\bon update current_timestamp(?:\((\d*)\))?',
+    caseSensitive: false,
   );
 
   /// MySQL marks an expression default `DEFAULT_GENERATED` in `extra` and
