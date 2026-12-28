@@ -18,24 +18,37 @@ final class _NumberResource extends JsonResource<int> {
 /// Members that are the names of wrappers too, which [_OrderResource.short]
 /// leaves out.
 final class _OrderResource extends JsonResource<int> {
-  _OrderResource(super.resource, {this.short = false});
+  _OrderResource(super.resource, {this.short = false, this.data = 'x'});
 
   final bool short;
+  final String? data;
 
   @override
   Map<String, Object?> toArray(Request? request) => {
     'n': resource,
+    'status': 'paid',
     'items': when(!short, () => [1, 2]),
-    'data': when(!short, () => 'x'),
+    'data': when(!short, () => data),
   };
 }
 
-/// Nothing but a member that is called like the wrapper.
-final class _NoteResource extends JsonResource<String> {
+/// Nothing but a member that is called like the wrapper, always.
+final class _NoteResource extends JsonResource<String?> {
   _NoteResource(super.resource);
 
   @override
   Map<String, Object?> toArray(Request? request) => {'data': resource};
+}
+
+/// What is under that member has names of the item too.
+final class _EventResource extends JsonResource<int> {
+  _EventResource(super.resource);
+
+  @override
+  Map<String, Object?> toArray(Request? request) => {
+    'n': resource,
+    'data': {'n': 2, 'at': 'noon'},
+  };
 }
 
 final class _NumberApi extends JsonApiResource<int> {
@@ -68,8 +81,18 @@ void main() {
     'required': ['n'],
     'properties': {
       'n': integer,
+      'status': {'type': 'string'},
       'items': {'type': 'array', 'items': integer},
       'data': {'type': 'string'},
+    },
+  };
+  const note = <String, Object?>{
+    'type': 'object',
+    'properties': {
+      'data': {
+        'type': ['string', 'null'],
+      },
+      'by': {'type': 'string'},
     },
   };
   const numberApi = <String, Object?>{
@@ -106,9 +129,20 @@ void main() {
 
   // What a route returns, how it says so, and what the client makes of it.
   final cases =
-      <String, (Object? Function(), RouteEntry Function(RouteEntry), Object)>{
+      <String, (Object? Function(), RouteEntry Function(RouteEntry), Object?)>{
         'item': (
           () => _NumberResource(1),
+          (r) => r.returns(number, name: 'Number'),
+          1,
+        ),
+        // `additional()` goes beside it, also without a wrapper.
+        'itemAndMore': (
+          () => _NumberResource(1).additional({'version': 1}),
+          (r) => r.returns(number, name: 'Number'),
+          1,
+        ),
+        'itemAndItsName': (
+          () => _NumberResource(1).additional({'n': 2}),
           (r) => r.returns(number, name: 'Number'),
           1,
         ),
@@ -164,12 +198,46 @@ void main() {
           (r) => r.returns(order, name: 'Order'),
           [1, null, null],
         ),
+        'orderAndMore': (
+          () => _OrderResource(1).additional({'status': 'ok', 'version': 1}),
+          (r) => r.returns(order, name: 'Order'),
+          [
+            1,
+            [1, 2],
+            'x',
+          ],
+        ),
+        'shortOrderAndMore': (
+          () => _OrderResource(
+            1,
+            short: true,
+          ).additional({'status': true, 'message': 'ok'}),
+          (r) => r.returns(order, name: 'Order'),
+          [1, null, null],
+        ),
         'orderByHand': (
           () => {
             'data': {'n': 1, 'data': 'x'},
           },
           (r) => r.returns(order, name: 'Order'),
           [1, null, 'x'],
+        ),
+        'orderWithoutData': (
+          () => _OrderResource(1, data: null),
+          (r) => r.returns(order, name: 'Order'),
+          [
+            1,
+            [1, 2],
+            null,
+          ],
+        ),
+        'noOrder': (
+          () => {'data': null},
+          (r) => r.returns({
+            ...order,
+            'type': ['object', 'null'],
+          }, name: 'MaybeOrder'),
+          null,
         ),
         'orders': (
           () => JsonResource.collection([1], _OrderResource.new),
@@ -187,10 +255,43 @@ void main() {
           (r) => r.returns(const {
             'type': 'object',
             'properties': {
-              'data': {'type': 'string'},
+              'data': {
+                'type': ['string', 'null'],
+              },
             },
           }, name: 'Note'),
           'x',
+        ),
+        'emptyNote': (
+          () => _NoteResource(null),
+          (r) => r.returns(const {r'$ref': '#/components/schemas/Note'}),
+          [null],
+        ),
+        'noteAndMore': (
+          () => _NoteResource('x').additional({'version': 1}),
+          (r) => r.returns(const {r'$ref': '#/components/schemas/Note'}),
+          'x',
+        ),
+        // Its other member is left out.
+        'signedNote': (
+          () => _NoteResource('x'),
+          (r) => r.returns(note, name: 'SignedNote'),
+          'x',
+        ),
+        'event': (
+          () => _EventResource(1),
+          (r) => r.returns(const {
+            'type': 'object',
+            'required': ['n', 'data'],
+            'properties': {
+              'n': integer,
+              'data': {'type': 'object'},
+            },
+          }, name: 'Event'),
+          [
+            1,
+            {'n': 2, 'at': 'noon'},
+          ],
         ),
         // JSON:API and a paginator have `data`, whatever the wrapper is.
         'api': (
@@ -257,7 +358,7 @@ void main() {
   test('an answer is read where the server writes it', () async {
     final functions = StringBuffer();
     final calls = StringBuffer();
-    final expected = <String, Object>{};
+    final expected = <String, Object?>{};
     late GeneratedClient client;
     for (final wrapper in ['data', 'items', r"it's $1", null]) {
       wrapper == null
@@ -319,7 +420,10 @@ Object? tell(Object? answer) => switch (answer) {
   Number(:final n) => n,
   NumberApi(:final attributes) => attributes.n,
   Order(:final n, :final items, :final data) => [n, items, data],
+  Note(data: null) => [null],
   Note(:final data) => data,
+  SignedNote(:final data) => data,
+  Event(:final n, :final data) => [n, data],
   List() => [for (final each in answer) tell(each)],
   ApiPage(:final items) =>
     'page \${answer.currentPage} of \${answer.lastPage}, \${answer.total} in '

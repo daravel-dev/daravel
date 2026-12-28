@@ -177,6 +177,10 @@ handler runs and `dartisan openapi:generate` documents both:
   - `contentType: 'application/vnd.api+json'`: the route returns a
     `JsonApiResource`, always under `data`. The schema is that of one
     resource object (`id`, `type`, `attributes`).
+  - `shape: .raw` with the schema of the whole body
+    (`{"data": ..., "version": ...}`): after `ResourceWrapping.disable()`, for
+    a resource with `additional` or `withMeta` data. The document cannot see
+    that this data puts the resource under `data`.
 - `.returnsFile(contentType: 'text/csv')` documents a file instead
   (`Response.download`, `Excel.download`, a stream): a binary body with
   `Content-Disposition`. A `raw` response with

@@ -636,7 +636,10 @@ final class RouteEntry {
   /// - a `JsonApiResource` always has `data`: give its [contentType],
   ///   `application/vnd.api+json`;
   /// - a list or a paginator that is no resource is [raw]: `[item, ...]`, or
-  ///   `{"current_page": 1, "data": [item, ...], ...}` without `meta`.
+  ///   `{"current_page": 1, "data": [item, ...], ...}` without `meta`;
+  /// - after `ResourceWrapping.disable()`, what has `additional` or
+  ///   `withMeta` data beside it is under `data`: give the schema of the whole
+  ///   body, with `shape: .raw`.
   RouteEntry returns(
     Map<String, Object?> schema, {
     String? name,

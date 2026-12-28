@@ -191,6 +191,10 @@ mendokumentasikan keduanya:
   - `contentType: 'application/vnd.api+json'`: route mengembalikan
     `JsonApiResource`, selalu di bawah `data`. Schema-nya adalah schema satu
     resource object (`id`, `type`, `attributes`).
+  - `shape: .raw` dengan schema seluruh body
+    (`{"data": ..., "version": ...}`): setelah `ResourceWrapping.disable()`,
+    untuk resource dengan data `additional` atau `withMeta`. Dokumen tidak bisa
+    melihat bahwa data itu membuat resource berada di bawah `data`.
 - `.returnsFile(contentType: 'text/csv')` mendokumentasikan file sebagai
   gantinya (`Response.download`, `Excel.download`, stream): body biner dengan
   `Content-Disposition`. Respons `raw` dengan `RouteResponse.binarySchema`

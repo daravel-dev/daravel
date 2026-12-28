@@ -31,8 +31,9 @@ abstract final class ResourceWrapping {
   /// The key wrapping a resource's data (`data`); null for none.
   static String? key = 'data';
 
-  /// Disables the wrapper for single resources and plain collections (the
-  /// rows of a page are then under `data`, as in Laravel).
+  /// Disables the wrapper for single resources and plain collections. The
+  /// rows of a page are then under `data`, and so is what is returned with
+  /// [JsonResource.additional] or [JsonResource.withMeta] data, as in Laravel.
   static void disable() => key = null;
 
   /// Wraps resources under [name] instead of `data`
@@ -160,12 +161,16 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
   Map<String, Object?> toPayload([Request? request]) {
     final data = resolve(request);
     final key = ResourceWrapping.key;
-    final meta = _filter(withMeta(request), request);
-    final payload = key == null || data.containsKey(key)
+    final meta = withMeta(request);
+    // Without a wrapper, an item with data beside it is under `data`.
+    final bare = key == null
+        ? meta.isEmpty && _additional.isEmpty
+        : data.containsKey(key);
+    final payload = bare
         ? <String, Object?>{...data}
-        : <String, Object?>{key: data};
+        : <String, Object?>{key ?? 'data': data};
     return mergedMembers(
-      mergedMembers(payload, meta),
+      mergedMembers(payload, _filter(meta, request)),
       _filter(_additional, request),
     );
   }

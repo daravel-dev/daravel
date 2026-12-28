@@ -74,9 +74,11 @@ final class PostResource extends JsonResource<Post> {
   sudah dimuat tetapi null, tanpa memanggil fungsinya.
 - `ResourceWrapping.wrap('items')` memakai key selain `data`, juga untuk
   baris-baris sebuah halaman paginator; `ResourceWrapping.disable()`
-  menghilangkannya, kecuali untuk halaman paginator. Dokumen OpenAPI dan
-  client Flutter hasil generator mengikutinya, jadi panggil di tempat aplikasi
-  dibangun, bukan di dalam request.
+  menghilangkannya. Halaman paginator lalu tetap di bawah `data`, begitu juga
+  item atau list yang punya data `additional` atau `withMeta` di sebelahnya,
+  seperti di Laravel. Dokumen OpenAPI dan client Flutter hasil generator
+  mengikutinya, jadi panggil di tempat aplikasi dibangun, bukan di dalam
+  request.
 - Tiga jawaban tidak mengikutinya. `JsonApiResource` selalu memakai `data`,
   begitu juga paginator yang dikembalikan sebuah route tanpa resource.
   Resource yang punya field bernama sama dengan key itu (notifikasi yang

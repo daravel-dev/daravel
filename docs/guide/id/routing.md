@@ -164,7 +164,7 @@ header `Allow` dan pesan dari Laravel. Dengan `APP_DEBUG=true` keduanya juga
 menyebut [route yang mungkin Anda maksud](responses.md#halaman-error-debug).
 
 ## Validasi dan respons yang dideklarasikan
-<!-- sha256:8ddb1ce1f693 -->
+<!-- sha256:31396d77fa70 -->
 
 Sebuah route bisa mendeklarasikan input dan output-nya, sehingga kernel
 memvalidasi sebelum handler berjalan dan `dartisan openapi:generate`
@@ -192,6 +192,10 @@ mendokumentasikan keduanya:
   - `contentType: 'application/vnd.api+json'`: route mengembalikan
     `JsonApiResource`, selalu di bawah `data`. Schema-nya adalah schema satu
     resource object (`id`, `type`, `attributes`).
+  - `shape: .raw` dengan schema seluruh body
+    (`{"data": ..., "version": ...}`): setelah `ResourceWrapping.disable()`,
+    untuk resource dengan data `additional` atau `withMeta`. Dokumen tidak bisa
+    melihat bahwa data itu membuat resource berada di bawah `data`.
 - `.returnsFile(contentType: 'text/csv')` mendokumentasikan file sebagai
   gantinya (`Response.download`, `Excel.download`, stream): body biner dengan
   `Content-Disposition`. Respons `raw` dengan `RouteResponse.binarySchema`

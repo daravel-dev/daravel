@@ -292,20 +292,32 @@ List<Object?> jsonArray(Object? value) {
 }
 
 /// What an answer holds: under [key], the server's wrapper, or under `data`,
-/// where JSON:API has it whatever that wrapper is. A body with neither, or
-/// with one of [members], those of the item itself, has no wrapper.
+/// where JSON:API has it whatever that wrapper is. A body with neither has no
+/// wrapper, nor has an item with a member of that name itself, which its
+/// [members] tell.
 Object? jsonUnwrapped(
   Object? json,
   String key, [
   List<String> members = const [],
 ]) {
-  if (json is! Map || members.any(json.containsKey)) {
+  if (json is! Map) {
     return json;
   }
-  if (json.containsKey(key)) {
-    return json[key];
+  final at = json.containsKey(key) ? key : 'data';
+  if (!json.containsKey(at)) {
+    return json;
   }
-  return json.containsKey('data') ? json['data'] : json;
+  int found(Map<Object?, Object?> level) =>
+      members.where(level.containsKey).length;
+  final others = members.where((name) => name != at);
+  final bare = switch (json[at]) {
+    // Where more of them are: data beside the item can have their names.
+    final Map<Object?, Object?> data => found(json) > found(data),
+    // No item, unless there is more of one.
+    null when others.isNotEmpty => others.any(json.containsKey),
+    _ => members.isNotEmpty,
+  };
+  return bare ? json : json[at];
 }
 
 /// When and how often a request is sent again: a write to a route with

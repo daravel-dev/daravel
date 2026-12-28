@@ -80,11 +80,21 @@ void main() {
     nextCursor: const Cursor({'id': 2}),
     previousCursor: null,
   );
-  Object rows(Object items) =>
+  ResourceCollection<int> rows(Object items) =>
       JsonResource.collection(items, _NumberResource.new);
   Object apiRows(Object items) =>
       JsonApiResource.collection(items, _NumberApi.new);
   const jsonApi = 'application/vnd.api+json';
+  // The whole body of an answer with a version beside its data.
+  Map<String, Object?> versioned(Map<String, Object?> data) {
+    final key = ResourceWrapping.key ?? 'data';
+    return {
+      'type': 'object',
+      'required': [key, 'version'],
+      'properties': {key: data, 'version': integer},
+    };
+  }
+
   final routes =
       <String, (Object? Function(), RouteEntry Function(RouteEntry))>{
         'an item': (() => _NumberResource(1), (r) => r.returns(number)),
@@ -103,6 +113,17 @@ void main() {
         'a page by cursor': (
           () => rows(cursorPaginated()),
           (r) => r.returns(number, shape: .cursorPaginated),
+        ),
+        'an item with more beside it': (
+          () => _NumberResource(1).additional({'version': 1}),
+          (r) => r.returns(versioned(number), shape: .raw),
+        ),
+        'a list with more beside it': (
+          () => rows([1, 2]).additional({'version': 1}),
+          (r) => r.returns(
+            versioned({'type': 'array', 'items': number}),
+            shape: .raw,
+          ),
         ),
         'an item with members of these names': (
           () => _OrderResource(1),

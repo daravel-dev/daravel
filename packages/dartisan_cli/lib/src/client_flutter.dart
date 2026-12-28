@@ -782,15 +782,9 @@ final class _Generator {
       final members = (_components[_refOf(schema)] ?? schema)['properties'];
       if (members is Map && members.containsKey(key)) {
         // Such an item gets no wrapper, unless it leaves that member out:
-        // its others tell, but for the names that a wrapper has beside it.
-        const around = {'data', 'links', 'meta', 'included', 'jsonapi'};
-        final others = [
-          for (final member in members.keys)
-            if (member != key && !around.contains(member)) _str('$member'),
-        ];
-        return others.isEmpty
-            ? 'json'
-            : 'jsonUnwrapped(json, ${_str(key)}, const [${others.join(', ')}])';
+        // its others tell.
+        final names = members.keys.map((name) => _str('$name')).join(', ');
+        return 'jsonUnwrapped(json, ${_str(key)}, const [$names])';
       }
     }
     return ResourceWrapping.key == 'data'
