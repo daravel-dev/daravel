@@ -61,6 +61,10 @@ final class FakeMySql {
   /// Whether each EXECUTE had the types of its parameters.
   final List<bool> typed = [];
 
+  /// What each EXECUTE said of its parameter: its type in two bytes, and the
+  /// value.
+  final List<List<int>> values = [];
+
   /// How often it was asked to KILL a statement.
   int get kills => texts.where((text) => text.startsWith('KILL QUERY')).length;
 
@@ -242,6 +246,7 @@ final class _Session {
       if (body[0] == 0x17) {
         // Behind the command, the statement, two numbers and the NULLs.
         _fake.typed.add(body[11] == 1);
+        _fake.values.add(body.sublist(12));
       }
       if (body[0] == 0x17 || body[0] == 0x0e) {
         if (!isCounted) {

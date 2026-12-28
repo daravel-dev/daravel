@@ -873,6 +873,51 @@ void main() {
     expect(wrong, isEmpty);
   });
 
+  test('a number above 2^63 - 1 is written back as it was read', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_digits'));
+    await db.statement('DROP TABLE IF EXISTS my_digits');
+    await db.statement(
+      'CREATE TABLE my_digits (id INT AUTO_INCREMENT PRIMARY KEY, '
+      'most BIT(64), first BIT(64), n BIGINT UNSIGNED)',
+    );
+    await db.statement(
+      'INSERT INTO my_digits (most, first, n) VALUES '
+      '(~0, 1 << 63, 18446744073709551614)',
+    );
+    final row = (await db.table('my_digits').first())!;
+    final most = BigInt.parse('18446744073709551615');
+    expect(row, {
+      'id': 1,
+      'most': most,
+      'first': BigInt.one << 63,
+      'n': most - BigInt.one,
+    });
+    await db.table('my_digits').insert({...row, 'id': 2});
+    // The same text with numbers of other types, and with these again.
+    await db.table('my_digits').insert({
+      'id': 3,
+      'most': 1,
+      'first': 2,
+      'n': 3,
+    });
+    await db.table('my_digits').where('id', 3).update({...row, 'id': 3});
+    expect(await db.table('my_digits').orderBy('id').get(), [
+      for (final id in [1, 2, 3]) {...row, 'id': id},
+    ]);
+    for (final column in ['most', 'first', 'n']) {
+      expect(
+        await db.table('my_digits').where(column, row[column]).count(),
+        3,
+        reason: column,
+      );
+      expect(
+        await db.table('my_digits').where(column, '<', row[column]).count(),
+        0,
+        reason: column,
+      );
+    }
+  });
+
   test('an exhausted pool is reported within the connect timeout', () async {
     // #156: mysql_dart queues callers for a connection without a bound.
     final pooled = DatabaseManager(

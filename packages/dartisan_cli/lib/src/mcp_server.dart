@@ -572,7 +572,10 @@ final class McpServer {
                 'type': 'text',
                 'text': value is String
                     ? value
-                    : const JsonEncoder.withIndent('  ').convert(value),
+                    // As in an answer of the application: a row can hold what
+                    // is no JSON value.
+                    : const JsonEncoder.withIndent('  ')
+                          .convert(jsonDecode(Response.encodeJson(value))),
               },
             ],
             'isError': false,

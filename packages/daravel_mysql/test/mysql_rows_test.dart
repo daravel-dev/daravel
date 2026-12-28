@@ -325,6 +325,23 @@ void main() {
     expectBit(bit(8), ascii.encode('300'), ascii.encode('300'));
   });
 
+  test('more digits than 64 bits have stay bytes, and are not reckoned', () {
+    // As one number, a million digits take many seconds: the time grows with
+    // the square of their count.
+    final watch = Stopwatch()..start();
+    for (final length in [21, 100000, 1000000]) {
+      final digits = Uint8List(length)..fillRange(0, length, 0x39);
+      for (final marked in [false, true]) {
+        final plan = MySqlColumns.of(bit(64, marked: marked), binary: true);
+        expect(
+          plan.read(0, digits),
+          isA<Uint8List>().having((v) => v.length, 'length', length),
+        );
+      }
+    }
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+  });
+
   test('a BIT is read by its own definition after another of its name', () {
     for (final (before, after, bytes, number) in [
       (bit(8), bit(16), [1, 44], 300),

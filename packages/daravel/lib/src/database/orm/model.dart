@@ -2761,8 +2761,9 @@ abstract base class Model extends _ModelHooks {
 
   /// A value as `toJson` writes it, through collections: a [Model] (also
   /// inside any `Iterable` or string-keyed `Map`, at any depth) becomes its
-  /// `toJson`, a [DateTime] its JSON date, an [Enum] its name. Laravel's
-  /// `toArray` does the same through `Arrayable` collections and arrays.
+  /// `toJson`, a [DateTime] its JSON date, an [Enum] its name, a [BigInt] its
+  /// text. Laravel's `toArray` does the same through `Arrayable` collections
+  /// and arrays.
   /// Any other [JsonSerializable] keeps its own `toJson`, even when it is an
   /// `Iterable` (as Laravel calls an `Arrayable`'s own `toArray`).
   static Object? _serialize(Object? value) => switch (value) {
@@ -2770,6 +2771,7 @@ abstract base class Model extends _ModelHooks {
     JsonSerializable() => value.toJson(),
     DateTime() => jsonDate(value),
     Enum() => value.name,
+    BigInt() => '$value',
     RawExpression() => value.sql,
     Map<String, Object?>() => {
       for (final MapEntry(:key, :value) in value.entries)

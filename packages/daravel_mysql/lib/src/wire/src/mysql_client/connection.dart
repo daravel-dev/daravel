@@ -2863,7 +2863,9 @@ class MySQLConnection {
   }
 
   /// Parameter values with no native MySQL binary type: maps, lists and sets
-  /// become JSON text (for JSON columns), BigInt its decimal text.
+  /// become JSON text (for JSON columns), BigInt its decimal text. Daravel:
+  /// not one from 2^63 to 2^64 - 1, which is a BIGINT UNSIGNED: a BIT takes a
+  /// text for bytes.
   static Object? _normalizeParam(Object? value) {
     if (value is Uint8List) return value;
     if (value is Map || value is List || value is Set) {
@@ -2876,7 +2878,9 @@ class MySQLConnection {
         );
       }
     }
-    if (value is BigInt) return value.toString();
+    if (value is BigInt && (value.isNegative || value.bitLength != 64)) {
+      return value.toString();
+    }
     return value;
   }
 
@@ -3688,8 +3692,10 @@ final class _StmtParams {
     final types = Uint8List(params.length);
     for (var i = 0; i < values.length; i++) {
       final value = values[i] = MySQLConnection._normalizeParam(params[i]);
-      types[i] =
-          connection._determineParamType(value)?.intVal ?? mysqlColumnTypeNull;
+      types[i] = value is BigInt
+          ? mysqlParamTypeUnsignedLongLong
+          : connection._determineParamType(value)?.intVal ??
+              mysqlColumnTypeNull;
     }
     return _StmtParams._(values, types);
   }

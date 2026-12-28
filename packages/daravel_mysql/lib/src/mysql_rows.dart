@@ -93,11 +93,13 @@ final class MySqlColumns {
     }
     final isWhole = bytes.length == size && number >>> length == 0;
     if (!isWhole || bits != length) {
-      final text = String.fromCharCodes(bytes);
-      if (_decimal.hasMatch(text)) {
-        final decimal = BigInt.parse(text);
-        if (decimal.bitLength <= length) {
-          return decimal.isValidInt ? decimal.toInt() : decimal;
+      if (bytes.length <= _mostDigits) {
+        final text = String.fromCharCodes(bytes);
+        if (_decimal.hasMatch(text)) {
+          final decimal = BigInt.parse(text);
+          if (decimal.bitLength <= length) {
+            return decimal.isValidInt ? decimal.toInt() : decimal;
+          }
         }
       }
       if (bytes.length > size) {
@@ -107,7 +109,11 @@ final class MySqlColumns {
     return number < 0 ? BigInt.from(number).toUnsigned(64) : number;
   }
 
-  static final RegExp _decimal = RegExp(r'^(?:0|[1-9]\d*)$');
+  /// The digits of 2^64 - 1. More are not read as a number: that takes a time
+  /// that grows with the square of their count.
+  static const int _mostDigits = 20;
+
+  static final RegExp _decimal = RegExp(r'^(?:0|[1-9]\d{0,19})$');
 
   /// The columns of the rows by position, null when two have one name.
   late final ColumnTable? table;

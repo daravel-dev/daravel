@@ -32,6 +32,11 @@ as 5. Add zero to have a number from the server: `COALESCE(flags, other) + 0`,
 `MAX(flags + 0)`. On MySQL do so for every `IF` and `CASE` over a `BIT`, which
 make a text of its bits.
 
+A `BIGINT UNSIGNED` or a `BIT(64)` from 2^63 up fits no `int` and reads as a
+`BigInt`. In JSON it is text, `"18446744073709551615"`, as in Laravel, where PHP
+holds it as a string. In a binding it is a number: to compare it with a column
+of text, bind `'$number'`.
+
 The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`

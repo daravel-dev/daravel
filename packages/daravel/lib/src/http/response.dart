@@ -604,6 +604,9 @@ final class Response {
     if (value is Enum) {
       return value.name;
     }
+    if (value is BigInt) {
+      return '$value'; // PHP holds it as a string.
+    }
     if (value is PhpObject) {
       return value.properties;
     }

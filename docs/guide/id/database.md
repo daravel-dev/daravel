@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:867174a3d13a -->
+<!-- sha256:1756c5bf7397 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -36,6 +36,11 @@ digit dari 14 sampai 16 bit, dan seterusnya. Di situ `COALESCE`, `IFNULL`,
 agar server mengirim angka: `COALESCE(flags, other) + 0`, `MAX(flags + 0)`. Di
 MySQL lakukan itu untuk setiap `IF` dan `CASE` atas `BIT`, yang membuat teks
 dari bitnya.
+
+`BIGINT UNSIGNED` atau `BIT(64)` mulai dari 2^63 tidak muat dalam `int` dan
+terbaca sebagai `BigInt`. Di JSON ia menjadi teks, `"18446744073709551615"`,
+seperti di Laravel, karena PHP menyimpannya sebagai string. Dalam binding ia
+adalah angka: untuk membandingkannya dengan kolom teks, bind `'$number'`.
 
 Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
