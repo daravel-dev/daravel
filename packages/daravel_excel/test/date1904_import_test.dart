@@ -448,6 +448,40 @@ void main() {
     expect(_DateJob.serials, [_serial1900, _serial1900]);
   });
 
+  test('serials of another file need date1904: false in the import', () async {
+    late DateTime read;
+    late DateTime written;
+    await _import(
+      _Rows((rows) async {
+        // The way back gives the same day.
+        expect(ExcelDate.toDateTime(ExcelDate.fromDateTime(_day)), _day);
+        final other = await Excel.toArray(
+          _xlsx([
+            [_serial1900],
+          ], date1904: false),
+          type: ExcelType.xlsx,
+          headingRow: true,
+        );
+        read = ExcelDate.toDateTime(
+          other.first.first['tgl']! as num,
+          date1904: false,
+        );
+        final serial = ExcelDate.fromDateTime(_day, date1904: false);
+        written = await _written(
+          await Excel.raw(
+            _Export([serial], (serial) => [serial]),
+            ExcelType.xlsx,
+          ),
+        );
+      }),
+      _xlsx([
+        [_serial1904],
+      ]),
+    );
+    expect(read, _day);
+    expect(written, _day);
+  });
+
   test('Excel.date1904 says it for rows that are read elsewhere', () async {
     final xlsx = _xlsx([
       [_serial1904],

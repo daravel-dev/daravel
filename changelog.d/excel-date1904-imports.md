@@ -4,7 +4,9 @@
 
 ### Upgrade notes
 
-- `ExcelDate.toDateTime` and `ExcelDate.fromDateTime` without `date1904:` use the date system of the workbook within an import. An import that already adds the 1,462 days of a 1904 workbook itself must stop doing so, or pass `date1904: false`. `Excel.date1904` is new.
+- Within an import of a workbook that counts its days from 1904, `ExcelDate.toDateTime` and `ExcelDate.fromDateTime` without `date1904:` now use the 1904 system. An import that adds the missing 1,462 days itself must stop doing so. Other imports, and jobs that an import dispatches, are not changed. `Excel.date1904` is new.
+- Two cases were right before in such an import and now need `date1904: false`. The first is a date of another workbook that the import reads with `Excel.toArray`: write `ExcelDate.toDateTime(value, date1904: false)`, or pass `await Excel.date1904(other)` if that workbook may be of either system.
+- The second is a number that the import makes of a date and then gives to an export or to an `XlsxWriter`: write `ExcelDate.fromDateTime(day, date1904: false)`, or give the `DateTime` itself. A number that the export makes while it runs, for example in its `map`, is right without it.
 
 ### Fixed
 
