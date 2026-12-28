@@ -46,7 +46,7 @@
 ---
 
 ## Tentang Daravel
-<!-- sha256:e2759eae7885 -->
+<!-- sha256:beabde79da22 -->
 
 Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
 server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi bundle native yang mandiri. Daravel
@@ -54,13 +54,14 @@ menyala dalam sekitar 14 ms, mendukung hot reload saat pengembangan, berjalan be
 database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
 
-> README ini menjelaskan `main`. 1.34.0 membawa transaksi yang tidak lagi dianggap berhasil bila
-> SQL-nya sendiri membatalkannya, satu baris log setiap kali server berhenti tentang nasib setiap
-> koneksi, penulisan biasa di PostgreSQL yang lebih ringan, dan penerimaan koneksi baru yang sampai
-> sekitar dua kali lebih cepat di `dart:io`, semuanya ada di [roadmap](#roadmap). Untuk upgrade dari
-> 1.33, tulis `^1.34.0` untuk `daravel` dan untuk setiap paket Daravel lain yang dipakai aplikasi,
-> dan baca dulu [Upgrade ke 1.34](docs/guide/id/upgrading.md): halaman itu menyebut transaksi mana
-> yang perlu diperiksa.
+> README ini menjelaskan `main`. 1.35.0 membawa path, kolom, rule validasi, dan jawaban yang makin
+> sama dengan Laravel, database atau Redis yang hilang yang diketahui sesudah sekitar satu menit,
+> `dartisan db:transfer` yang menyalin setiap nilai sampai digit terakhir, presence channel di
+> beberapa server yang membetulkan daftar anggota yang salah, dan MCP 2026-07-28, semuanya ada di
+> [roadmap](#roadmap). Untuk upgrade dari 1.34, tulis `^1.35.0` untuk `daravel` dan untuk setiap
+> paket Daravel lain yang dipakai aplikasi, dan baca dulu
+> [Upgrade ke 1.35](docs/guide/id/upgrading.md): lebih banyak jawaban yang berubah daripada
+> biasanya, dan halaman itu menunjukkan cara menemukan tempatnya.
 
 > [!TIP]
 > **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
@@ -755,7 +756,7 @@ created lib/app/http/resources/post_resource.dart
   memperhitungkan trusted proxy.
 
 ## Roadmap
-<!-- sha256:298546ca7742 -->
+<!-- sha256:03f940f1a3f0 -->
 
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
@@ -768,6 +769,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.32** | Dirilis di `1.32.0`: `withSession(authenticateSessions: true)` dan `guard.logoutOtherDevices(password)`, pembayaran yang dicatat sebelum gateway ditanya dan `dartisan payment:check --starting`, `DB.afterCommit`, `??` untuk operator `jsonb` PostgreSQL di SQL mentah, relasi `latestOfMany` yang memuat satu baris di setiap query, `validated()` yang memberi apa yang disebut rule, migrasi yang tidak ikut dijalankan oleh rilis kedua, server `APP_PROCESSES` yang berhenti saat tidak satu pun prosesnya kembali mendengarkan, dan pemakaian CPU yang lebih kecil untuk setiap query di MySQL dan MariaDB | ✅ selesai |
 | **1.33** | Dirilis di `1.33.0`: pemakaian CPU yang lebih kecil untuk setiap request dan untuk database, client PostgreSQL milik Daravel sendiri (`DB_PGSQL_CLIENT`, `DB_REQUIRE_AUTH`), pembacaan singkat yang berbagi koneksi (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), `DB_SOCKET` untuk MySQL dan MariaDB, singleton yang tidak mengambil apa pun milik satu request (`ScopeRequiredException`, ditemukan oleh `dartisan doctor`), `503` dengan `Retry-After` selama database mati, `UnknownCommitException`, transaksi di dua koneksi, presence channel yang bertahan saat sebuah server mati, dan core native eksperimental milik Daravel sendiri di `daravel_native` | ✅ selesai |
 | **1.34** | Dirilis di `1.34.0`: `DB.transaction` yang dibatalkan atau diakhiri oleh SQL-nya sendiri tidak dianggap berhasil, satu baris setiap kali berhenti yang mempertanggungjawabkan setiap koneksi, statement tersimpan yang disiapkan ulang setelah semenit, satu rencana untuk penulisan biasa di PostgreSQL, error PgBouncer yang dibedakan dari error server, penghentian yang menunggu jawaban yang masih ditulis, dan penerimaan koneksi baru yang sampai sekitar dua kali lebih cepat di `dart:io` | ✅ selesai |
+| **1.35** | Dirilis di `1.35.0`: path, `Accept`, parameter yang mengambil beberapa segmen, resource, event model, dan rule validasi seperti di Laravel, `TINYINT(1)` dan `BIT` di MySQL yang terbaca sebagai angka, kolom `UUID` di MariaDB, koneksi ke database dan Redis yang diawasi sistem operasi, `db:transfer` menurut seluruh primary key dan sampai digit terakhir, presence channel yang membandingkan anggotanya (`REVERB_SCALING_RECONCILE`), semua frekuensi scheduler Laravel, gambar di dalam mail (`embed`), nama channel log milik Laravel, dan MCP 2026-07-28 di `daravel_mcp` | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (rilis minor `1.x` mendatang) | direncanakan |
 
