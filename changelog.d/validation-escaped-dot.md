@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- A rule key or a field that a rule names with a backslash before a dot (`r'a\.b'`) was read as the key `b` below a key `a\`; it is the key `a.b` now, as in Laravel.
+- A rule key, a field that a rule names or a key given to an accessor of `validated()` with a backslash before a dot (`r'a\.b'`) was read as the key `b` below a key `a\`; it is the key `a.b` now, as in Laravel.
 
 ### Fixed
 
