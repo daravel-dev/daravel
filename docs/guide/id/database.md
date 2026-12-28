@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:82e584d85ab1 -->
+<!-- sha256:a3eebb17cb90 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -41,9 +41,16 @@ dari bitnya.
 terbaca sebagai `BigInt`. Di JSON ia menjadi teks, `"18446744073709551615"`,
 seperti di Laravel, karena PHP menyimpannya sebagai string. Dalam binding, setiap
 `BigInt` yang muat dalam `BIGINT`, signed atau tidak, adalah angka, seperti
-`int`. Bind `'$number'` bila yang dimaksud adalah teks: untuk membandingkannya
-dengan kolom teks, untuk kolom JSON di MySQL, dan untuk nama anggota `ENUM` atau
-`SET`, karena di sana angka berarti urutan anggotanya.
+`int`. Bind `'$number'` bila yang dimaksud adalah teks:
+
+- untuk membandingkannya dengan kolom teks atau JSON path
+  (`where('data->ref', ...)`), karena MySQL membulatkan teks dan angka saat
+  membandingkan keduanya;
+- untuk menyimpannya sebagai teks di JSON path,
+  `update({'data->ref': '$number'})`;
+- untuk kolom JSON secara utuh di MySQL, yang menolak angka;
+- untuk nama anggota `ENUM` atau `SET`: angka berarti urutan anggota di `ENUM`,
+  dan bit para anggota di `SET`.
 
 Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat

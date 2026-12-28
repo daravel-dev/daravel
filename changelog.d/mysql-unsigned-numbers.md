@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- MySQL and MariaDB: a `BigInt` in a binding is sent as a number, no longer as text, when a `BIGINT` holds it, signed or not. Bind `'$number'` where text is meant: to compare it with a column of text, for a JSON column or `JSON_CONTAINS` on MySQL, which refuse a number (errors 3140 and 3146), and for the name of an `ENUM` or `SET` member, since a number is the place of a member there and stores another one without an error.
+- MySQL and MariaDB: a `BigInt` in a binding is sent as a number, no longer as text, when a `BIGINT` holds it, signed or not. Bind `'$number'` where text is meant: to compare it with a column of text or a JSON path, since MySQL rounds a text and a number to compare them (`where('data->ref', 2^64 - 2)` finds 2^64 - 1 too); to store it as a text under a JSON path, `update({'data->ref': '$number'})`, which now stores a number; for a JSON column or `JSON_CONTAINS` on MySQL, which refuse a number (errors 3140 and 3146); and for the name of an `ENUM` or `SET` member, since a number is the place of a member in an `ENUM` and the bits of the members in a `SET`, and stores others without an error.
 
 ### Fixed
 

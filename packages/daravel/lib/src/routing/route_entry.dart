@@ -528,7 +528,8 @@ final class RouteEntry {
   ///
   /// Of two form requests the last one counts. A route of
   /// `Router.postValidated` and its relatives refuses one of another class
-  /// than its own: its handler takes the input of that one.
+  /// than its own: its handler takes the input of that one. One of the same
+  /// class counts, also where that class takes its rules from its constructor.
   RouteEntry validates(FormRequest request) {
     if (_isTyped && request.runtimeType != _formRequest.runtimeType) {
       throw StateError(
