@@ -102,9 +102,7 @@ final class XlsxReader {
       }
       final name = own.start(event);
       if (name == 'workbookPr' && date1904 == null) {
-        // An xsd:boolean.
-        final value = attributeOf(event, 'date1904');
-        date1904 = value == '1' || value == 'true';
+        date1904 = _isTrue(attributeOf(event, 'date1904'));
       }
       if (name == 'sheet') {
         final id = event.attributes
@@ -209,6 +207,14 @@ final class XlsxReader {
     }
     yield xml.close();
   }
+
+  /// Whether PhpSpreadsheet takes [value], an xsd:boolean, for true (its
+  /// `Reader\Xlsx::boolean`): `TRUE` too, and any number that is not `0`.
+  static bool _isTrue(String? value) => switch (value) {
+    null || '0' => false,
+    'true' || 'TRUE' => true,
+    _ => double.tryParse(value)?.isFinite ?? false,
+  };
 
   /// A relationship target relative to `xl/`, or absolute from the root.
   static String _resolve(String target) =>
