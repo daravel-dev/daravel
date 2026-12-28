@@ -140,14 +140,40 @@ Future<void> _import(Object import, List<int> bytes, [ExcelType? type]) =>
       transaction: false,
     );
 
+/// Notes the date of a serial, and the serial of a date.
+final class _DateJob extends Job {
+  const _DateJob(this.serial);
+  final int serial;
+  static final List<DateTime> dates = [];
+  static final List<double> serials = [];
+
+  @override
+  String get jobName => 'date';
+
+  @override
+  Map<String, Object?> toJson() => {'serial': serial};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    dates.add(ExcelDate.toDateTime(serial));
+    serials.add(ExcelDate.fromDateTime(_day));
+  }
+}
+
 /// Runs [body] in an application, with a database.
 Future<void> _inApp(Future<void> Function() body) async {
   final dir = Directory.systemTemp.createTempSync('daravel_excel_');
-  final app = Application.configure(basePath: dir.path).withEnv({
-    'APP_ENV': 'testing',
-    'LOG_LEVEL': 'error',
-    'DB_DATABASE': '${dir.path}/app.sqlite',
-  }).create();
+  final app = Application.configure(basePath: dir.path)
+      .withEnv({
+        'APP_ENV': 'testing',
+        'LOG_LEVEL': 'error',
+        'DB_DATABASE': '${dir.path}/app.sqlite',
+        'QUEUE_CONNECTION': 'sync',
+      })
+      .withJobs([
+        JobDefinition('date', (json) => _DateJob(json['serial']! as int)),
+      ])
+      .create();
   await app.boot();
   addTearDown(() async {
     await app.shutdown();
@@ -395,6 +421,31 @@ void main() {
       ),
     );
     expect(dates, [_day]);
+  });
+
+  test('a job that the import dispatches has a system of its own', () async {
+    _DateJob.dates.clear();
+    _DateJob.serials.clear();
+    final dates = <DateTime>[];
+    await _inApp(() async {
+      // With the sync queue it runs within the import, or as this commits.
+      for (final transaction in [false, true]) {
+        await Excel.import(
+          _Rows((rows) async {
+            await Queue.dispatch(const _DateJob(_serial1900));
+            dates.add(_dateOf(rows.first));
+          }),
+          _xlsx([
+            [_serial1904],
+          ]),
+          type: ExcelType.xlsx,
+          transaction: transaction,
+        );
+      }
+    });
+    expect(dates, [_day, _day], reason: 'the import');
+    expect(_DateJob.dates, [_day, _day]);
+    expect(_DateJob.serials, [_serial1900, _serial1900]);
   });
 
   test('Excel.date1904 says it for rows that are read elsewhere', () async {

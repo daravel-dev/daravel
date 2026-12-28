@@ -3,6 +3,8 @@ library;
 
 import 'dart:async';
 
+import 'package:daravel/daravel.dart';
+
 /// `0` → `A`, `25` → `Z`, `26` → `AA` (zero-based index to letters).
 String columnLetter(int index) {
   var n = index + 1;
@@ -69,9 +71,15 @@ String _quoted(String letters) =>
 /// The date system of the file that an import reads, for the [ExcelDate] of
 /// what runs in it (PhpSpreadsheet's `Date::setExcelCalendar`). A value of the
 /// zone, since an isolate runs many imports at once.
+///
+/// It holds in the container's scope that the import runs in only: a job that
+/// the import dispatches to the sync queue runs in its zone, but has a scope of
+/// its own, and the dates that it would have in a worker.
 final class DateSystem {
   static final Object _read = Object();
   static final Object _written = Object();
+
+  final Object? _scope = Container.currentOrNull?.currentScope;
 
   /// Whether the file counts its days from 1904, once it is open.
   bool date1904 = false;
@@ -85,16 +93,22 @@ final class DateSystem {
   static R runExport<R>(R Function() body) =>
       runZoned(body, zoneValues: {_written: null});
 
-  static bool _uses1904(Object key) =>
-      (Zone.current[key] as DateSystem?)?.date1904 ?? false;
+  static bool _uses1904(Object key) => switch (Zone.current[key]) {
+    final DateSystem system =>
+      system.date1904 &&
+          identical(system._scope, Container.currentOrNull?.currentScope),
+    _ => false,
+  };
 }
 
 /// Excel's serial dates (the 1900 system, with its phantom 29 February
 /// 1900, or the 1904 system): what a date cell holds.
 ///
 /// Within an import, both ways use the date system of the workbook that is
-/// imported, unless `date1904` says which; elsewhere, the 1900 system. An
-/// export writes the 1900 system, also within an import.
+/// imported, unless `date1904` says which; elsewhere, also in a job that the
+/// import dispatches, the 1900 system. An export writes the 1900 system, also
+/// within an import: pass `date1904: false` for a serial that is made in an
+/// import and exported as a number.
 abstract final class ExcelDate {
   static final DateTime _epoch = DateTime.utc(1899, 12, 30);
 
