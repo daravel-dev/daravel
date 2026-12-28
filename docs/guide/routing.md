@@ -171,6 +171,12 @@ handler runs and `dartisan openapi:generate` documents both:
   the response: `item` (`{"data": ...}`), `raw`, `collection`, `paginated`,
   `simplePaginated` or `cursorPaginated`, wrapped in Laravel's resource and
   paginator envelopes. Named schemas become `components.schemas`.
+  - `raw: true` beside the shape: the route returns the list or the paginator
+    itself, not a resource. A page then has its numbers and URLs next to
+    `data`, without `meta`.
+  - `contentType: 'application/vnd.api+json'`: the route returns a
+    `JsonApiResource`, always under `data`. The schema is that of one
+    resource object (`id`, `type`, `attributes`).
 - `.returnsFile(contentType: 'text/csv')` documents a file instead
   (`Response.download`, `Excel.download`, a stream): a binary body with
   `Content-Disposition`. A `raw` response with

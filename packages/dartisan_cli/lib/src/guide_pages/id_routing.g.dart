@@ -185,6 +185,12 @@ mendokumentasikan keduanya:
   `paginated`, `simplePaginated`, atau `cursorPaginated`, dibungkus amplop
   resource dan paginator dari Laravel. Schema bernama menjadi
   `components.schemas`.
+  - `raw: true` di samping shape: route mengembalikan list atau paginator itu
+    sendiri, bukan resource. Sebuah halaman paginator lalu punya angka dan
+    URL-nya di sebelah `data`, tanpa `meta`.
+  - `contentType: 'application/vnd.api+json'`: route mengembalikan
+    `JsonApiResource`, selalu di bawah `data`. Schema-nya adalah schema satu
+    resource object (`id`, `type`, `attributes`).
 - `.returnsFile(contentType: 'text/csv')` mendokumentasikan file sebagai
   gantinya (`Response.download`, `Excel.download`, stream): body biner dengan
   `Content-Disposition`. Respons `raw` dengan `RouteResponse.binarySchema`

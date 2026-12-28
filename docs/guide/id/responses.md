@@ -35,7 +35,7 @@ sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
 
 ## API resource
-<!-- sha256:b49bd857c716 -->
+<!-- sha256:f11890a94250 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#resource -->
 ```dart
@@ -77,6 +77,13 @@ final class PostResource extends JsonResource<Post> {
   menghilangkannya, kecuali untuk halaman paginator. Dokumen OpenAPI dan
   client Flutter hasil generator mengikutinya, jadi panggil di tempat aplikasi
   dibangun, bukan di dalam request.
+- Tiga jawaban tidak mengikutinya. `JsonApiResource` selalu memakai `data`,
+  begitu juga paginator yang dikembalikan sebuah route tanpa resource.
+  Resource yang punya field bernama sama dengan key itu (notifikasi yang
+  punya `data`) tidak dibungkus, seperti di Laravel. Client Flutter membaca
+  ketiganya. Dokumen mengenali yang terakhir dari schema-nya; untuk dua yang
+  lain, route-lah yang
+  [menyatakannya](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### JSON:API
 <!-- sha256:1f1a68472432 -->

@@ -70,6 +70,12 @@ final class PostResource extends JsonResource<Post> {
   rows of a page too; `ResourceWrapping.disable()` leaves it out, except for
   a page. The OpenAPI document and the generated Flutter client follow it, so
   call it where the application is built, not in a request.
+- Three answers do not follow it. A `JsonApiResource` always has `data`, and
+  so has a paginator that a route returns without a resource. A resource with
+  a member of the wrapper's name (a notification that has `data`) gets no
+  wrapper, as in Laravel. The Flutter client reads all three. The document
+  knows the last one by its schema; for the other two the route
+  [says it](routing.md#declared-validation-and-responses).
 
 ### JSON:API
 
