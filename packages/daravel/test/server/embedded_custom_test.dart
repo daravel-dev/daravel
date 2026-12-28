@@ -407,6 +407,38 @@ void main() {
   );
 
   test(
+    'a worker that is held back gets what it was sent once it is released',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final embedded = EmbeddedWorkers(
+        lateApp,
+        roles: const [],
+        custom: const ['late'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+        coordinator: coordinator.listen(),
+      );
+      await embedded.startHeld(within: const Duration(seconds: 60));
+      addTearDown(() => embedded.stop(timeout: const Duration(seconds: 10)));
+      await embedded.send('late', 'early');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(tally.counts, isEmpty);
+      embedded.release();
+      await until(
+        () async => tally.counts['late:entered'] == 1,
+        'the worker to start',
+      );
+      tally.handle('hit', {'key': 'late:sent'});
+      await until(
+        () async => tally.counts['late:early:0'] == 1,
+        'the message sent before',
+      );
+    },
+  );
+
+  test(
     'a coordinator service answers worker isolates through the supervisor, '
     'and hears when they exit',
     timeout: const Timeout(Duration(minutes: 2)),

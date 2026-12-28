@@ -499,8 +499,9 @@ final class ProcessSupervisor {
     int index,
     int generation,
     String executable,
-    String token,
-  ) async {
+    String token, {
+    bool takesOver = false,
+  }) async {
     _starting++;
     final port = portOf(index, bank: generation % 2);
     final Process process;
@@ -522,6 +523,8 @@ final class ProcessSupervisor {
           // does when this process dies, even when it is killed outright
           // (no signal reaches it on Windows): no orphan keeps the port.
           'DARAVEL_PROCESS_WATCH_PARENT': 'stdin',
+          // Its embedded workers wait until stdin says that it has.
+          if (takesOver) 'DARAVEL_PROCESS_TAKES_OVER': 'stdin',
         },
       );
     } on Object {
@@ -750,11 +753,13 @@ final class ProcessSupervisor {
     }
   }
 
-  /// [watchSupervisorParent] of [child] reads it.
-  static void _askToCollect(Process child) {
+  static void _askToCollect(Process child) => _tell(child, 'collect');
+
+  /// [watchSupervisorParent] of [child] reads [word].
+  static void _tell(Process child, String word) {
     try {
       child.stdin.done.ignore();
-      child.stdin.writeln('collect');
+      child.stdin.writeln(word);
     } on Object {
       // Gone: its exit is handled where it is reported.
     }
@@ -1071,7 +1076,13 @@ final class ProcessSupervisor {
     final failed = _incomingFailed = Completer<String>();
     try {
       for (var i = 0; i < processes; i++) {
-        final process = await _launch(i, generation, executable, token);
+        final process = await _launch(
+          i,
+          generation,
+          executable,
+          token,
+          takesOver: true,
+        );
         _incoming[i] = process;
         unawaited(process.exitCode.then((code) => _onExit(i, process, code)));
         if (_stopping) {
@@ -1124,6 +1135,11 @@ final class ProcessSupervisor {
     _down.clear();
     _inVain = 0;
     _moveLogs(executable);
+    // Before the old ones are asked to stop: a tick that these leave out is
+    // the first of the new ones.
+    for (final child in _children.values) {
+      _tell(child, _takenOver);
+    }
     await _retire(old);
     return Swapped(generation, watch.elapsed);
   }
@@ -1340,24 +1356,35 @@ final class SwapRolledBack extends SwapOutcome {
   final String reason;
 }
 
+/// What a [ProcessSupervisor] writes to a child that has taken over.
+const String _takenOver = 'taken over';
+
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
-/// stopped, crashed or was killed. What the parent writes asks for a garbage
-/// collection: the memory of all its children nears their limit. Does nothing
-/// in any other process.
+/// stopped, crashed or was killed. The parent writes when a child that a swap
+/// started serves in place of the one before, for [onTakenOver], and to ask
+/// for a garbage collection: the memory of all its children nears their
+/// limit. Does nothing in any other process.
 ///
 /// Returns a function that stops watching. While it watches, stdin keeps
 /// the process running: a child that stopped serving (after `SIGTERM`)
 /// calls it, or it would run on until the supervisor kills it.
 Future<void> Function() watchSupervisorParent(
   Map<String, String> environment,
-  Future<void> Function() onParentGone,
-) {
+  Future<void> Function() onParentGone, {
+  void Function()? onTakenOver,
+}) {
   if (environment['DARAVEL_PROCESS_WATCH_PARENT'] != 'stdin') {
     return () async {};
   }
   final subscription = stdin.listen(
-    (_) => MemoryProbe.current.collect(),
+    (written) {
+      if (String.fromCharCodes(written).contains(_takenOver)) {
+        onTakenOver?.call();
+      } else {
+        MemoryProbe.current.collect();
+      }
+    },
     onDone: () => unawaited(onParentGone()),
     onError: (Object _) => unawaited(onParentGone()),
     cancelOnError: true,

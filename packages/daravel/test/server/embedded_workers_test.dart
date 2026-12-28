@@ -195,6 +195,43 @@ void main() {
   );
 
   test(
+    'held back, the queue and the scheduler run nothing until they are '
+    'released, and never when they are stopped before',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final app = embeddedApp();
+      await app.boot();
+      await app.run(() => Queue.dispatch(const RecordMark('queued')));
+      await app.shutdown();
+      Future<EmbeddedWorkers> heldBack() async {
+        final embedded = EmbeddedWorkers(
+          embeddedApp,
+          roles: const [EmbeddedRole.queue, EmbeddedRole.scheduler],
+          logger: Logger(minimumLevel: .warning),
+        );
+        await embedded.startHeld(within: const Duration(seconds: 60));
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(await labels(), isEmpty);
+        return embedded;
+      }
+
+      final rolledBack = await heldBack();
+      final stopwatch = Stopwatch()..start();
+      await rolledBack.stop(timeout: const Duration(seconds: 20));
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 10)));
+      expect(rolledBack.wasForced, isFalse);
+      expect(await labels(), isEmpty);
+
+      final embedded = await heldBack();
+      embedded.release();
+      await waitFor(
+        (marks) => marks.contains('queued') && marks.contains('scheduled'),
+      );
+      await embedded.stop(timeout: const Duration(seconds: 20));
+    },
+  );
+
+  test(
     'the scheduler isolate is started again when a scheduled command asks '
     'for a restart, after the other tasks of the minute',
     timeout: const Timeout(Duration(minutes: 3)),

@@ -121,6 +121,21 @@ void main() {
     expect('${unknown.stderr}', contains('--prot'));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test(
+    'a program that does not hand its arguments on starts no second server',
+    () async {
+      final lost = await Process.run(
+        Platform.resolvedExecutable,
+        [program, 'serve:swap'],
+        environment: {...environment, 'SERVED_WITHOUT_ARGUMENTS': '1'},
+      );
+      expect(lost.exitCode, 64, reason: '${lost.stdout}${lost.stderr}');
+      expect('${lost.stderr}', contains('arguments: arguments'));
+    },
+    testOn: 'linux',
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
   test('SERVER_SWAP=true leaves a server alone whose code says how many '
       'processes it runs', () async {
     await serve({
@@ -135,6 +150,8 @@ void main() {
     {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
     // One process and its launcher; its state is its own, as without it.
     {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'},
+    // Its schedule goes over to the next release.
+    {'SERVER_SWAP': 'true', 'SERVER_EMBED_SCHEDULER': 'true'},
   ]) {
     test(
       'with $settings it waits for the outcome',
@@ -167,6 +184,24 @@ void main() {
           expect(second.exitCode, 1, reason: '${second.stderr}\n$output');
           expect('${second.stderr}', contains('was not ready'));
           expect(await served(port + processes), '2');
+          if (settings.containsKey('SERVER_EMBED_SCHEDULER')) {
+            // The release that never got ready ran nothing, and between the
+            // other two no second was left out.
+            final ticks = [
+              for (final line in File(
+                p.join(directory.path, 'ticks'),
+              ).readAsLinesSync())
+                line.split(' '),
+            ];
+            expect({for (final [version, _] in ticks) version}, {'1', '2'});
+            final seconds = {
+              for (final [_, second] in ticks) int.parse(second),
+            };
+            expect(
+              seconds,
+              hasLength(seconds.reduce(max) - seconds.reduce(min) + 1),
+            );
+          }
         }
 
         // Killed outright, it leaves its file: nobody is signalled then.

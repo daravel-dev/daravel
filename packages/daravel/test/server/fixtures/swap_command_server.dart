@@ -9,7 +9,10 @@ import 'package:daravel/daravel.dart';
 /// Each process reads the version it serves from the `version` file of
 /// `SERVED_DIRECTORY` when it starts. The version `unready` never gets ready.
 /// `GET /version` answers it. `SERVED_PROCESSES` is the number that the code
-/// itself passes, as `reverb:start` does.
+/// itself passes, as `reverb:start` does. With `SERVER_EMBED_SCHEDULER=true`
+/// it adds its version and the second to the `ticks` file every second.
+/// `SERVED_WITHOUT_ARGUMENTS` leaves `arguments` out, as a `bin/server.dart`
+/// from before 1.35 does.
 Application createApp() {
   final directory = Platform.environment['SERVED_DIRECTORY']!;
   final version = File('$directory${Platform.pathSeparator}version')
@@ -34,6 +37,20 @@ Application createApp() {
               : const HealthResult.ok(),
         ),
       ], defaults: false)
+      .withSchedule(
+        (schedule) => schedule
+            .call(
+              () =>
+                  File('$directory${Platform.pathSeparator}ticks')
+                      .writeAsStringSync(
+                        '$version '
+                        '${DateTime.now().millisecondsSinceEpoch ~/ 1000}\n',
+                        mode: FileMode.append,
+                      ),
+            )
+            .everySecond()
+            .named('tick'),
+      )
       .withRouting(
         apiPrefix: '',
         api: (router) =>
@@ -46,6 +63,8 @@ Future<void> main(List<String> arguments) async {
   exitCode = await Application.serveWith(
     createApp,
     processes: int.tryParse(Platform.environment['SERVED_PROCESSES'] ?? ''),
-    arguments: arguments,
+    arguments: Platform.environment.containsKey('SERVED_WITHOUT_ARGUMENTS')
+        ? const []
+        : arguments,
   );
 }

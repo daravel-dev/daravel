@@ -3645,7 +3645,14 @@ final class Application {
             EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
           },
         );
-        await workers.start();
+        if (starting.takenOver case final takenOver?) {
+          // A swap started this one beside the release that serves, whose
+          // workers run: these begin when it has taken over, or never.
+          await workers.startHeld(within: options.readyTimeout ~/ 2);
+          unawaited(takenOver.then((_) => workers.release()));
+        } else {
+          await workers.start();
+        }
       }
       if (starting.asked) {
         return 0;

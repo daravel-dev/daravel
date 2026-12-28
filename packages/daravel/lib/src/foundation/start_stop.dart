@@ -47,6 +47,11 @@ final class StartStop {
 
   final Stopwatch _sinceAsked = Stopwatch();
 
+  /// Completes once a child that a swap started serves in place of the one
+  /// before. Null in any other process, whose server is the only one.
+  Future<void>? get takenOver => _takenOver?.future;
+  Completer<void>? _takenOver;
+
   /// Whether the parent of this process is gone.
   bool _parentGone = false;
 
@@ -76,19 +81,30 @@ final class StartStop {
         !Platform.isWindows) {
       _outliveTerminate().ignore();
     }
-    _stopWatchingParent = watchSupervisorParent(environment, () async {
-      if (_parentGone) {
-        return;
-      }
-      _parentGone = true;
-      if (onParentGone case final gone?) {
-        _asked = true;
-        // Nobody else ends an orphan, which would keep its port.
-        await _exitAfter(gone);
-      } else {
-        _ask('Parent process is gone');
-      }
-    });
+    if (environment['DARAVEL_PROCESS_TAKES_OVER'] == 'stdin') {
+      _takenOver = Completer<void>();
+    }
+    _stopWatchingParent = watchSupervisorParent(
+      environment,
+      () async {
+        if (_parentGone) {
+          return;
+        }
+        _parentGone = true;
+        if (onParentGone case final gone?) {
+          _asked = true;
+          // Nobody else ends an orphan, which would keep its port.
+          await _exitAfter(gone);
+        } else {
+          _ask('Parent process is gone');
+        }
+      },
+      onTakenOver: () {
+        if (_takenOver case final taken? when !taken.isCompleted) {
+          taken.complete();
+        }
+      },
+    );
   }
 
   /// Hears `SIGTERM` until the process ends, and does nothing: what drains

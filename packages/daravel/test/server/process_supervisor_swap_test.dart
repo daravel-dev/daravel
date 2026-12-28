@@ -312,6 +312,49 @@ void main() {
     expect(manager.ports, [port + 2, port + 3]);
   });
 
+  test(
+    'a child that a swap starts hears that it has taken over, before the '
+    'one before is asked to stop; one that is rolled back never does',
+    () async {
+      final manager = await started(nextExecutable: () => 'release-2/server');
+      final first = children.sublist(0, 2);
+      ready[port + 2] = 503;
+      final outcome = manager.swap();
+      await pumpUntil(() => children.length == 4);
+      final fresh = children.sublist(2);
+      // It is told how it will hear; the ones that serve already wait for
+      // nothing.
+      for (final child in children) {
+        expect(
+          child.environment['DARAVEL_PROCESS_TAKES_OVER'],
+          fresh.contains(child) ? 'stdin' : isNull,
+        );
+      }
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 2);
+      expect(children.map((child) => child.told), everyElement(isEmpty));
+      for (final child in first) {
+        child.onKill = () => expect(
+          fresh.map((child) => '${child.told}'),
+          everyElement('taken over\n'),
+        );
+      }
+      ready[port + 2] = 200;
+      expect(await outcome, isA<Swapped>());
+      expect(first.map((child) => child.signals), everyElement(isNotEmpty));
+      expect(first.map((child) => child.told), everyElement(isEmpty));
+
+      ready[port] = 503;
+      final back = manager.swap();
+      await pumpUntil(() => children.length == 6);
+      children.last.exit(1);
+      expect(await back, isA<SwapRolledBack>());
+      expect(
+        children.sublist(4).map((child) => child.told),
+        everyElement(isEmpty),
+      );
+    },
+  );
+
   test('serve:swap learns that a swap took over, that one was rolled back, '
       'and that a second one is refused', () async {
     final base = await Directory.systemTemp.createTemp('daravel_swap_');
@@ -1339,8 +1382,12 @@ final class _FakeChild implements Process {
   @override
   Stream<List<int>> get stderr => const Stream<List<int>>.empty();
 
+  /// What the launcher wrote to it.
+  final StringBuffer told = StringBuffer();
+
   @override
-  IOSink get stdin => throw UnsupportedError('no stdin in a fake child');
+  // ignore: close_sinks
+  late final IOSink stdin = _Told(told);
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
@@ -1352,6 +1399,22 @@ final class _FakeChild implements Process {
     exit(signal == ProcessSignal.sigkill ? -9 : 0);
     return true;
   }
+}
+
+/// The stdin of a [_FakeChild].
+final class _Told implements IOSink {
+  _Told(this._told);
+
+  final StringBuffer _told;
+
+  @override
+  Future<void> get done => Future.value();
+
+  @override
+  void writeln([Object? object = '']) => _told.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// `HTTP_PROXY` in the environment, for the clients of a zone.
