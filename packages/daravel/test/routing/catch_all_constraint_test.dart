@@ -128,6 +128,13 @@ void main() {
     );
     expect(params(optional, '/app'), isEmpty);
     expect(params(optional, '/app/a/b'), {'any': 'a/b'});
+    final two = routes(
+      (r) => r
+        ..get('/{any}', (_) => null).where('any', '(a/b)?')
+        ..get('/x/y', (_) => null),
+    );
+    expect(params(two, '/'), isEmpty);
+    expect(params(two, '/x'), isNull);
   });
 
   test('a route with its own path goes before it', () {
@@ -219,6 +226,8 @@ void main() {
         ..get('/e/{id}/edit', (_) => null)
         ..get('/r/{path}', (_) => null).where('path', '.*').name('r')
         ..get('/r/{rest*}', (_) => null)
+        ..get('/s/{path}', (_) => null).where('path', '.*').name('s')
+        ..get('/s/{path*}', (_) => null)
         ..get(
           '/t/{p}',
           (_) => null,
@@ -226,6 +235,12 @@ void main() {
         ..get('/w/{p}/{rest*}', (_) => null).where('p', '.*').name('w')
         ..post('/p/{p}', (_) => null).where('p', '.*').name('p')
         ..get('/p/{rest*}', (_) => null)
+        ..match(
+          ['GET', 'POST'],
+          '/m/{p}',
+          (_) => null,
+        ).where('p', '.*').name('m')
+        ..post('/m/{rest*}', (_) => null)
         ..get(
           '/h/{p}',
           (_) => null,
@@ -241,9 +256,11 @@ void main() {
       ('e', {'path': 'a/b'}, '/e/a/b'),
       ('e', {'path': 'a/edit'}, '/e/a%2Fedit'),
       ('r', {'path': 'a/b'}, '/r/a%2Fb'),
+      ('s', {'path': 'a/b'}, '/s/a%2Fb'),
       ('t', {'p': 'docs/b'}, '/t/docs%2Fb'),
       ('w', {'p': 'a/b', 'rest': 'c/d'}, '/w/a%2Fb/c/d'),
       ('p', {'p': 'a/b'}, '/p/a/b'),
+      ('m', {'p': 'a/b'}, '/m/a%2Fb'),
       ('h', {'team': 'one', 'p': 'a/b'}, '/h/a/b'),
     ]) {
       final link = Uri.parse(router.url(name, params: given));
@@ -256,6 +273,58 @@ void main() {
       expect(match.value.routeName, name, reason: '$name $given');
       expect(match.params, given, reason: '$name $given');
     }
+  });
+
+  test('the link of a route without a domain comes back on every host', () {
+    final router = routes(
+      (r) => r
+        ..get('/wiki/{page}', (_) => null).where('page', '.*').name('wiki')
+        ..get('/wiki/{page}/edit', (_) => null).domain('app.test')
+        ..get(
+          '/wiki/api/{rest*}',
+          (_) => null,
+        ).domain('{team}.app.test').where('team', '[a-z]+'),
+    );
+    for (final (page, path) in [
+      ('a/b', '/wiki/a/b'),
+      ('a/edit', '/wiki/a%2Fedit'),
+      ('api/b', '/wiki/api%2Fb'),
+    ]) {
+      expect(router.url('wiki', params: {'page': page}), path);
+      for (final host in [null, 'app.test', 'one.app.test', 'example.org']) {
+        final match = router.lookup('GET', path, host: host)!;
+        expect(match.value.routeName, 'wiki', reason: '$path $host');
+        expect(match.params['page'], page, reason: '$path $host');
+      }
+    }
+  });
+
+  test('HEAD goes where GET does', () {
+    final router = routes(
+      (r) => r
+        ..any('/{any}', (_) => null).where('any', '.*').name('any')
+        ..match(
+          ['get', 'post'],
+          '/account/contact',
+          (_) => null,
+        ).name('contact')
+        ..match(['GET'], '/about', (_) => null).name('about')
+        ..post('/order', (_) => null).name('order'),
+    );
+    for (final (path, name) in [
+      ('/account/contact', 'contact'),
+      ('/about', 'about'),
+      ('/order', 'any'),
+      ('/a/b', 'any'),
+    ]) {
+      for (final method in ['GET', 'HEAD']) {
+        final match = router.lookup(method, path)!;
+        expect(match.value.routeName, name, reason: '$method $path');
+      }
+    }
+    // As the routes of Laravel do.
+    expect(router.routes[1].methods, ['GET', 'POST', 'HEAD']);
+    expect(router.routes[3].methods, ['POST']);
   });
 
   test('before the compile no route answers, and url escapes the slashes', () {
@@ -460,6 +529,12 @@ void main() {
         ..get('/{path}/{path*}', (_) => null).where('path', '[a-z/]+'),
     );
     expect(params(router, '/x1/a/2'), {'path': 'x1', 'rest': 'a/2'});
+    final below = routes(
+      (r) => r
+        ..get('/{path}/x/{path*}', (_) => null).where('path', '[a-z/]+')
+        ..get('/{path}/{rest*}', (_) => null),
+    );
+    expect(params(below, '/7/x/9'), {'path': '7', 'rest': 'x/9'});
   });
 
   test('the text before what follows is joined once, not for each route', () {

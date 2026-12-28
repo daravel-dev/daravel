@@ -244,15 +244,18 @@ final class Router {
   RouteEntry any(String path, Handler handler) =>
       match(_allMethods, path, handler);
 
-  /// Registers [handler] for the given [methods].
+  /// Registers [handler] for the given [methods], and for `HEAD` where `GET`
+  /// is one of them, as Laravel's routes do.
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
     RouteEntry.refuseWhileDeciding(this, 'A route was registered');
     final attributes = _current;
+    final verbs = {for (final method in methods) method.toUpperCase()};
+    if (verbs.contains('GET')) {
+      verbs.add('HEAD');
+    }
     final entry = RouteEntry(
-      methods: methods
-          .map((method) => method.toUpperCase())
-          .toList(growable: false),
+      methods: verbs.toList(growable: false),
       path: joinPaths(attributes.prefix, path),
       handler: handler,
       middleware: attributes.middleware,
@@ -1108,8 +1111,9 @@ final class Router {
     return (host: host, path: path);
   }
 
-  /// Whether [route] answers a request for [path] on [host], and with [values]
-  /// for the parameters of its path. None does before the compile.
+  /// Whether [route] answers a request for [path], and with [values] for the
+  /// parameters of its path: on [host], or on any where it has no domain. None
+  /// does before the compile.
   bool _answers(
     RouteEntry route,
     String path,
@@ -1117,15 +1121,21 @@ final class Router {
     Map<String, String> values,
   ) {
     final name = _hostName(host);
-    return _compiled &&
-        route.methods.every((method) {
-          final match = _lookupIn(method, path, name);
-          return match != null &&
-              identical(match.value, route) &&
-              route.parameterNames.every(
-                (name) => match.params[name] == values[name],
-              );
-        });
+    return route.methods.every((method) {
+      final match = name != null
+          ? _lookupIn(method, path, name)
+          // The routes of every domain are asked: on its host one goes first.
+          : _trees[method]?.lookupTrusted(
+              path,
+              accept: (other, params) =>
+                  other.matchesConstraints(params, _patterns),
+            );
+      return match != null &&
+          identical(match.value, route) &&
+          route.parameterNames.every(
+            (parameter) => match.params[parameter] == values[parameter],
+          );
+    });
   }
 
   /// The path segments that the value [text] of a parameter fills: one, and

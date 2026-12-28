@@ -5,5 +5,9 @@
 
 ### Upgrade notes
 
-- A route whose constraint allows a slash (`.*`, `.+`, `[^.]+`, `\S+`) now answers deeper paths, and `/` for `/{any}`, that no route answered: they were a 404, a 405 (the path of a `POST` route), the fallback route's, or forwarded (`withUpstream`). What another route answered, `{path*}` included, or a file of `withStatic`, stays with it. To keep one segment, leave the slash out of the pattern: `[^/]+`.
+- A route whose constraint allows a slash (`.*`, `.+`, `[^.]+`, `\S+`) now answers deeper paths, and `/` for `/{any}`, that no route answered: they were a 404, a 405 (the path of a `POST` route), the fallback route's, forwarded (`withUpstream`), or, for an `any` route, an `OPTIONS` request that Daravel answered itself. What another route answered, `{path*}` included, or a file of `withStatic`, stays with it. To keep one segment, leave the slash out of the pattern: `[^/]+`.
 - Breaking: a route whose path has a parameter beside fixed text or another parameter in one segment (`/files/{name}.{ext}`, `/@{user}`) is an `ArgumentError` when it is registered. It was registered as fixed text with braces (`/@{user}`), or as one parameter for the whole segment under a name like `name}.{ext`, so `routeParams['name']` was never there. Take the whole segment as one parameter, `/files/{file}` with `where('file', ...)`, and divide the value in the handler.
+
+### Fixed
+
+- `router.match(['GET', …])` answers `HEAD` too, as in Laravel and as `router.get` does: beside an `any` route that takes the same path, the `HEAD` request went to that one. `route:list` and the file of `names:sync` name `HEAD` for such a route, so write that file again where CI runs `names:sync --check`.

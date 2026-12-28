@@ -177,6 +177,10 @@ Look at two things first. No compiler, test or start reports them:
   ```bash
   git grep -nE "(where|pattern)\('[A-Za-z0-9_]+', *r?'.*([.][*+]|\[\^|[\\][SDW]|/)" -- '*.dart'
   ```
+- **Write the file of `dartisan names:sync` again if a route is registered with
+  `match`** (`git grep -nE "\.match\(" -- '*.dart'`): with `GET` it answers `HEAD` too,
+  as in Laravel, and the file says so, which `names:sync --check` asks for. A `HEAD`
+  request went to an `any` route that takes the same path, where there is one.
 - **Let a client that wants JSON name it first in `Accept`**
   (`git grep -niE "accept.{0,6}:.*,.*json"`, in the clients too). With
   `Accept: text/html, application/json` it gets what a browser gets: a redirect for a

@@ -175,7 +175,7 @@ pun.
   mendapat `503`, tidak lagi `500`.
 
 ### 1.35: yang memberi hasil lain, tanpa error
-<!-- sha256:9c4f5aa28c47 -->
+<!-- sha256:8ee69ff6c717 -->
 
 - **Periksa setiap route yang batasannya mengizinkan garis miring** (`.*`, `.+`, `[^.]+`,
   `\S+`, `pattern` untuk seluruh router, `whereIn` dengan nilai yang berisi garis miring).
@@ -189,6 +189,11 @@ pun.
   ```bash
   git grep -nE "(where|pattern)\('[A-Za-z0-9_]+', *r?'.*([.][*+]|\[\^|[\\][SDW]|/)" -- '*.dart'
   ```
+- **Tulis ulang file dari `dartisan names:sync` bila ada route yang didaftarkan dengan
+  `match`** (`git grep -nE "\.match\(" -- '*.dart'`): dengan `GET`, route itu juga menjawab
+  `HEAD`, seperti di Laravel, dan file itu menyebutnya, yang diperiksa oleh
+  `names:sync --check`. Dulu request `HEAD` sampai ke route `any` yang mengambil path yang
+  sama, bila ada.
 - **Klien yang menginginkan JSON perlu menyebutnya paling awal di `Accept`**
   (`git grep -niE "accept.{0,6}:.*,.*json"`, juga di klien). Dengan
   `Accept: text/html, application/json`, klien mendapat apa yang didapat browser: redirect
