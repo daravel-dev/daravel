@@ -54,7 +54,7 @@ routes:
 | `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Publishing, for Laravel and other Pusher HTTP clients; with `info` (`user_count,subscription_count`) the answer has the counts of the channels |
 | `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Channel information, with `info=user_count,subscription_count` the counts |
 | `GET /apps/{id}/connections` | How many connections are subscribed to a channel |
-| `POST /apps/{id}/users/{userId}/terminate_connections` | Closes the connections of a user who is on a presence channel, on every server; one that is cut off from Redis at that moment does not hear of it. The client connects again and is authorized anew, as with Reverb, so refuse the user in `/broadcasting/auth` first |
+| `POST /apps/{id}/users/{userId}/terminate_connections` | Closes the connections of a user who is on a presence channel, on every server; one that is cut off from Redis at that moment, or from the database for more than a minute where that is the relay, does not hear of it. The client connects again and is authorized anew, as with Reverb, so refuse the user in `/broadcasting/auth` first |
 
 The front end is Laravel's:
 
