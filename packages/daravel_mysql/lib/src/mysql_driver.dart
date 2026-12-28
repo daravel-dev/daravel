@@ -2981,18 +2981,37 @@ final class _SharedRead {
     return goes;
   }
 
-  /// The connection of its [turn]. It waits no longer than [timeout] leaves
-  /// it: in front of it are a KILL that may never be answered, and others that
-  /// run once more.
-  Future<my.LentConnection?> next(Duration? timeout) => timeout == null
-      ? turn.future
-      : turn.future.timeout(
-          timeout - _since.elapsed,
-          onTimeout: () {
-            hasLeft = true;
-            throw tooLate(timeout);
-          },
+  /// The connection of its [turn]. It waits no longer than [timeout] and the
+  /// work it is of leave it: in front of it are a KILL that may never be
+  /// answered, and others that run once more.
+  Future<my.LentConnection?> next(Duration? timeout) {
+    final work = CancellationToken.current;
+    final own = timeout == null ? null : timeout - _since.elapsed;
+    final ofWork = work?.remaining;
+    if (ofWork == null || own != null && own <= ofWork) {
+      return own == null
+          ? turn.future
+          : turn.future.timeout(
+              own,
+              onTimeout: () {
+                hasLeft = true;
+                throw tooLate(timeout);
+              },
+            );
+    }
+    return turn.future.timeout(
+      ofWork,
+      onTimeout: () {
+        if (work!.remaining != Duration.zero) {
+          return next(timeout); // That has ended in time.
+        }
+        hasLeft = true;
+        throw MySQLTimeoutException(
+          'Query timed out after $ofWork, while it waited to run once more',
         );
+      },
+    );
+  }
 
   /// Whether it waits for its [turn] no more: the next one has it.
   bool hasLeft = false;

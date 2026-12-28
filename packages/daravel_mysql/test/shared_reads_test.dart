@@ -349,13 +349,16 @@ void main() {
 
     /// What 1 to 4 got, of which the first run of each of [slow] took that
     /// part of the limit, and with [isEmpty] had no row, as that of each of
-    /// [empty]. The server's count is [hits] then, or refused.
+    /// [empty]. The server's count is [hits] then, or refused. The second run
+    /// of each of [again] takes that part, and 3 is asked for by [work3].
     Future<Map<int, Object?>> run(
       Map<int, double> slow, {
       String version = mariaDb,
       int? hits = 0,
       bool isEmpty = false,
       Set<int> empty = const {},
+      Map<int, double> again = const {},
+      CancellationToken? work3,
     }) async {
       server.other = (_, text) => switch (text) {
         'SELECT VERSION() AS v' => MySqlReply.texts({'v': version}),
@@ -368,6 +371,9 @@ void main() {
       final cut = <int>{...empty};
       server
         ..before = (value) {
+          if (server.asked.where((asked) => asked == value).length > 1) {
+            return Future<void>.delayed(limit * (again[value] ?? 0));
+          }
           final part = left.remove(value);
           if (part != null && isEmpty) {
             cut.add(value!);
@@ -379,7 +385,9 @@ void main() {
       final got = <int, Object?>{};
       Future<void> note(int value) async {
         try {
-          got[value] = await read(value);
+          got[value] = value == 3 && work3 != null
+              ? await work3.run(() => read(value))
+              : await read(value);
         } on Object catch (error) {
           got[value] = error;
         }
@@ -461,6 +469,24 @@ void main() {
       expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 3]);
     });
 
+    test('and that one waits for its second run no longer than the work it is '
+        'of may take', () async {
+      final work = CancellationToken();
+      // ignore: invalid_use_of_internal_member
+      work.expireIn(limit * 1.4, 'the request');
+      final got = await run(
+        {1: 1.05},
+        hits: 1,
+        empty: {2, 3},
+        again: {2: 0.9},
+        work3: work,
+      );
+      expect(got, {1: late, 2: 2, 3: isA<MySQLTimeoutException>(), 4: 4});
+      // Told while 2 still ran.
+      expect(got.keys.toList().sublist(2), [3, 2]);
+      expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 2]);
+    });
+
     for (final (hits, last) in [(1, 3), (2, late)]) {
       test('is not taken for another that was told: $hits hit', () async {
         server
@@ -482,6 +508,7 @@ void main() {
     const mariaDb = '11.8.10-MariaDB';
 
     /// Two connections. 2 and, with [second], 3 take until a KILL or [free].
+    /// 3 is asked for by [work3].
     Future<(Map<int, Object?>, Future<void>, Completer<void>)> run({
       int pool = 2,
       bool second = false,
@@ -491,6 +518,7 @@ void main() {
       Duration connectTimeout = const Duration(seconds: 2),
       Duration? timeout,
       String version = '8.4.13',
+      CancellationToken? work3,
     }) async {
       server.room = room ?? server.room;
       server.version = version;
@@ -549,7 +577,9 @@ void main() {
       final got = <int, Object?>{};
       Future<void> note(int value) async {
         try {
-          got[value] = await read(value);
+          got[value] = value == 3 && work3 != null
+              ? await work3.run(() => read(value))
+              : await read(value);
         } on Object catch (error) {
           got[value] = error;
         }
@@ -873,6 +903,47 @@ void main() {
       ]);
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
     });
+
+    for (final isOver in [false, true]) {
+      test(
+        'one that waits for its second run waits as long as the work it is '
+        'of may take${isOver ? ', unless that has ended in time' : ''}',
+        () async {
+          final work = CancellationToken();
+          // ignore: invalid_use_of_internal_member
+          work.expireIn(const Duration(seconds: 1), 'the request');
+          final watch = Stopwatch()..start();
+          final (got, all, free) = await run(
+            pool: 3,
+            second: true,
+            work3: work,
+          );
+          // 2 has the connection, and the server does not heed its KILL.
+          await until(
+            () => server.asked.where((value) => value == 2).length == 2,
+          );
+          if (isOver) {
+            expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+            // ignore: invalid_use_of_internal_member
+            work.disarm();
+            await Future<void>.delayed(const Duration(milliseconds: 1200));
+            expect(got[3], isNull);
+          } else {
+            await until(() => got[3] != null);
+            expect(got[3], isA<MySQLTimeoutException>());
+          }
+          expect(got[2], isNull);
+          free.complete();
+          await all;
+          expect([got[2], if (isOver) got[3]], [2, if (isOver) 3]);
+          expect(
+            server.asked.where((value) => value == 3),
+            hasLength(isOver ? 2 : 1),
+          );
+          expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+        },
+      );
+    }
 
     /// How often 1 to 4 went out.
     List<int> times() => [
