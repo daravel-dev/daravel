@@ -365,6 +365,8 @@ void main() {
         ('dateTime', 'DateTime'),
         ('dateTimeIn', 'DateTime'),
         ('dateIn', 'DateTime'),
+        ('encrypted', 'String'),
+        ('encryptedJson', 'Object'),
         ('json', 'Object'),
         ('string', 'String'),
       ]) {

@@ -252,6 +252,8 @@ final class _JsonPlan {
       runsCode:
           accessors.contains(name) ||
           casts[name] is CustomCast ||
+          // The encrypter is one of the container.
+          casts[name] is EncryptedCast ||
           // An enum may have a `toJson` of its own.
           casts[name] is EnumCast,
     ),

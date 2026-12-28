@@ -381,6 +381,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | `table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it. |
 | `->whereVectorSimilarTo('embedding', $vector, 0.7)` | `.whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)` |  |
 | `'embedding' => AsVector::class (casts)` | `casts: {'embedding': Cast.vector}` |  |
+| `'national_id' => 'encrypted' (casts)` | `casts: {'national_id': Cast.encrypted}` | The same payload with the same APP_KEY and either APP_CIPHER, decrypted at each read. pluck returns it encrypted, where Laravel's decrypts. |
+| `'medical' => 'encrypted:array' / 'encrypted:json' / 'encrypted:collection' / 'encrypted:object' (casts)` | `casts: {'medical': Cast.encryptedJson}` |  |
+| `Model::encryptUsing($encrypter)` | `container.instance<StringEncrypter>(encrypter)` | In a service provider; Crypt keeps the Encrypter of APP_KEY. |
 | `'published_at' => 'datetime:Y-m-d H:i' (casts)` | `casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}` | PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values. |
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | No class discovery: the registry is explicit, like migrations and jobs. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | The morph alias, else `ModelDefinition.morphClass` (`App\Models\User` by default). |

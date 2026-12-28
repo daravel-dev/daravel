@@ -118,6 +118,7 @@ import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'shared_result.dart';
 import 'start_stop.dart';
+import 'string_encrypter.dart';
 import 'url_redaction.dart';
 
 part 'cache_jwt_denylist.dart';
@@ -1397,6 +1398,7 @@ final class Application {
           ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
+      ..bind<StringEncrypter>((c) => c.make<Encrypter>())
       ..singleton<HttpClientFactory>((_) {
         final http = HttpClientFactory();
         // A line a minute at most: a full service refuses call after call,

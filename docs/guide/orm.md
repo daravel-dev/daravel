@@ -103,7 +103,9 @@ query builder (`DB.table`) does not know the list.
 ## Attributes
 
 Casts: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
-`json`, `Cast.enumeration(MyEnum.values)` and `Cast.custom(...)`.
+`json`, `Cast.enumeration(MyEnum.values)`, `Cast.custom(...)`, and
+`Cast.encrypted` and `Cast.encryptedJson` ([Encrypted
+attributes](#encrypted-attributes)).
 `Cast.dateTimeIn('Asia/Makassar')` and `Cast.dateIn(...)` are for columns
 without a zone that hold the wall clock of a zone, as a Laravel application
 with that `app.timezone` writes them: see [Sharing a database with a
@@ -147,6 +149,52 @@ When reading, both casts take a column's text without a zone (`2024-01-03
 as the instant it names. They read the forms Dart's `DateTime.parse` reads,
 without the zone of the machine: under a `TZ` whose clocks skip an hour, a
 time in that hour is read as written.
+
+### Encrypted attributes
+
+`Cast.encrypted` is Laravel's `encrypted` cast, and `Cast.encryptedJson` its
+`encrypted:array`, `encrypted:json`, `encrypted:collection` and
+`encrypted:object`, which all store the same. The column holds what
+`Crypt.encryptString` writes, so a Laravel application with the same
+`APP_KEY` reads it, and the other way round, in either `APP_CIPHER`:
+
+```dart
+casts: {'national_id': Cast.encrypted, 'medical': Cast.encryptedJson},
+hidden: ['national_id', 'medical'],
+```
+
+- Make the column a `text`: 20 characters are stored as about 230, 1,000 as
+  about 2,000. Null is stored as null.
+- The model holds the encrypted text and decrypts it at each read of the
+  attribute. A value that cannot be decrypted (another key, a column that held
+  plain text before) throws a `DecryptException` there, not when the row is
+  loaded; the attribute can still be set to a new value.
+- `toJson` decrypts too, and so do the changes an activity log records: keep
+  the attribute in `hidden`, and out of the log.
+- No `where` finds a value: the same text is encrypted to another one each
+  time. To look a row up, store a keyed hash of the value beside it. A unique
+  index on the column does not help either.
+- The casts are the model's. What goes past it is not encrypted:
+  `ModelQuery.update(values)`, and `insert`, `update` and `upsert` of
+  `DB.table`, write the plain text they are given, as in Laravel; give them
+  `Cast.encrypted.set(value)`. `pluck` returns the encrypted text, where
+  Laravel's decrypts it: `Cast.encrypted.get(value)` reads it.
+- A log of queries holds the encrypted text of a model that was saved, and the
+  plain one of a `where`.
+- `isDirty` compares the decrypted values, so setting the same one again saves
+  nothing. With `APP_PREVIOUS_KEYS` a value set again is saved, as in
+  Laravel: that is how a row comes to the new key
+  (`user['national_id'] = user['national_id']`, then `save`). The value read
+  is decrypted with the old key until then.
+- Encrypting is work of the isolate, for each value: some microseconds with
+  the system's `libcrypto`, but about 0.2 ms for a short text and 2 ms for
+  1,000 characters in `AES-256-CBC` where that is missing, as on Windows and
+  macOS ([Encryption](auth.md#encryption)). It is not for files.
+
+To encrypt columns with a key of their own, as `Model::encryptUsing` does,
+bind another `StringEncrypter`:
+`container.instance<StringEncrypter>(Encrypter.fromAppKey(key))` in a service
+provider.
 
 `attributes:` is Laravel's `$attributes`: default values every new model
 starts with (`attributes: {'status': 'draft'}`, stored values before casts).

@@ -813,6 +813,9 @@ abstract base class Model extends _ModelHooks {
   /// - an integer, boolean, string, [Cast.decimalString] or vector cast's
   ///   value as the cast reads it (`1` and `true` for a boolean, `1.5` and
   ///   `"1.50"` at two places);
+  /// - a [Cast.encrypted] or [Cast.encryptedJson] value decrypted; with
+  ///   `APP_PREVIOUS_KEYS` one that was set is a change, so that a save
+  ///   encrypts it with the key of now;
   /// - other values, those of [Cast.enumeration] and [Cast.custom] too, as
   ///   they are stored, or numbers by their text (`5` and `"5"` are equal,
   ///   `"05"` is not).
@@ -916,6 +919,9 @@ abstract base class Model extends _ModelHooks {
       switch (cast) {
         case JsonCast():
           return _phpIdentical(_decodedJson(attribute), _decodedJson(original));
+        case EncryptedCast():
+          return !cast.writesAnew &&
+              _phpIdentical(cast.get(attribute), cast.get(original));
         case DoubleCast():
           final (a, b) = (cast.get(attribute), cast.get(original));
           return a is num && b is num && _sameDecimal(a, b);

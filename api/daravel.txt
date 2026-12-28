@@ -789,6 +789,8 @@ ctor EncodingRule.new const generative
 ctor EncodingRule.new(0) required String
 ctor EncryptException.new const generative
 ctor EncryptException.new(0) required String
+ctor EncryptedCast.new const generative
+ctor EncryptedCast.new(json:) optional bool = false
 ctor Encrypter.fromAppKey factory
 ctor Encrypter.fromAppKey(0) required String
 ctor Encrypter.fromAppKey(cipher:) optional EncryptionCipher = .aes256cbc
@@ -2680,6 +2682,7 @@ ctor StreamBody.new(0) required Stream<List<int>>
 ctor StreamBody.new(contentLength:) optional int?
 ctor StrictReadCacheStore.new generative
 ctor StringCast.new const generative
+ctor StringEncrypter.new generative
 ctor StringRule.new const generative
 ctor StringSchema.new generative
 ctor SubSelect.new const generative
@@ -3318,6 +3321,7 @@ lib daravel.dart EmbeddedWorkers
 lib daravel.dart EmptyBody
 lib daravel.dart EncodingRule
 lib daravel.dart EncryptException
+lib daravel.dart EncryptedCast
 lib daravel.dart Encrypter
 lib daravel.dart EncryptionCipher
 lib daravel.dart EndsWithRule
@@ -3859,6 +3863,7 @@ lib daravel.dart StrayRequestException
 lib daravel.dart StreamBody
 lib daravel.dart StrictReadCacheStore
 lib daravel.dart StringCast
+lib daravel.dart StringEncrypter
 lib daravel.dart StringRule
 lib daravel.dart StringSchema
 lib daravel.dart SubSelect
@@ -4125,6 +4130,7 @@ lib database.dart DbTransactionCommitted
 lib database.dart DbTransactionRolledBack
 lib database.dart DecimalStringCast
 lib database.dart DoubleCast
+lib database.dart EncryptedCast
 lib database.dart EnumCast
 lib database.dart ExistsWhere
 lib database.dart FactoryDefinition
@@ -4362,6 +4368,7 @@ lib foundation.dart ServiceProvider
 lib foundation.dart SharedResult
 lib foundation.dart ShutdownPhase
 lib foundation.dart SizingLimit
+lib foundation.dart StringEncrypter
 lib foundation.dart TranslationLines
 lib foundation.dart TypedId
 lib foundation.dart Xxh128
@@ -6275,6 +6282,8 @@ member Cast.dateTimeIn(format:) optional String?
 member Cast.decimal field static const Cast
 member Cast.decimalString static method -> Cast
 member Cast.decimalString(0) required int
+member Cast.encrypted field static const Cast
+member Cast.encryptedJson field static const Cast
 member Cast.enumeration static method <E extends Enum> -> Cast
 member Cast.enumeration(0) required List<E>
 member Cast.get abstract method -> Object?
@@ -7951,16 +7960,26 @@ member EncodingRule.parameters getter -> Map<String, Object?>
 member EncodingRule.passes method -> String?
 member EncodingRule.passes(0) required ValidationContext
 member EncodingRule.supported field static const Set<String>
+member EncryptedCast.get method -> Object?
+member EncryptedCast.get(0) required Object?
+member EncryptedCast.json field final bool
+member EncryptedCast.set method -> Object?
+member EncryptedCast.set(0) required Object?
 member Encrypter.cipher field final EncryptionCipher
 member Encrypter.decrypt method <T> -> Future<T>
 member Encrypter.decrypt(0) required String
 member Encrypter.decryptString method -> Future<String>
 member Encrypter.decryptString(0) required String
+member Encrypter.decryptStringSync method -> String
+member Encrypter.decryptStringSync(0) required String
 member Encrypter.encrypt method -> Future<String>
 member Encrypter.encrypt(0) required Object?
 member Encrypter.encryptString method -> Future<String>
 member Encrypter.encryptString(0) required String
+member Encrypter.encryptStringSync method -> String
+member Encrypter.encryptStringSync(0) required String
 member Encrypter.generateKey static method -> String
+member Encrypter.hasPreviousKeys getter -> bool
 member Encrypter.key getter -> List<int>
 member Encrypter.keys getter -> List<List<int>>
 member Encrypter.parseKey static method -> List<int>
@@ -16321,6 +16340,11 @@ member StringCast.get method -> Object?
 member StringCast.get(0) required Object?
 member StringCast.set method -> Object?
 member StringCast.set(0) required Object?
+member StringEncrypter.decryptStringSync abstract method -> String
+member StringEncrypter.decryptStringSync(0) required String
+member StringEncrypter.encryptStringSync abstract method -> String
+member StringEncrypter.encryptStringSync(0) required String
+member StringEncrypter.hasPreviousKeys abstract getter -> bool
 member StringRule.name getter -> String
 member StringRule.passes method -> String?
 member StringRule.passes(0) required ValidationContext
@@ -17906,7 +17930,8 @@ type EmbeddedWorkers final class
 type EmptyBody final class extends ResponseBody
 type EncodingRule final class extends Rule
 type EncryptException final class extends DaravelException
-type Encrypter final class
+type EncryptedCast final class extends Cast
+type Encrypter final class implements StringEncrypter
 type EncryptionCipher enum
 type EndsWithRule final class extends Rule
 type EnsureFeaturesAreActive final class implements Middleware
@@ -18470,6 +18495,7 @@ type StrayRequestException final class extends DaravelException
 type StreamBody final class extends ResponseBody
 type StrictReadCacheStore abstract interface class implements CacheStore
 type StringCast final class extends Cast
+type StringEncrypter abstract interface class
 type StringRule final class extends Rule
 type StringSchema final class extends SchemaType
 type SubSelect final class

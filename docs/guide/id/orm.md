@@ -107,10 +107,12 @@ ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
 JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
-<!-- sha256:cef5edf92a37 -->
+<!-- sha256:cc5d26f9d528 -->
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
-`json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
+`json`, `Cast.enumeration(MyEnum.values)`, `Cast.custom(...)`, serta
+`Cast.encrypted` dan `Cast.encryptedJson` ([Atribut
+terenkripsi](#atribut-terenkripsi)).
 `Cast.dateTimeIn('Asia/Makassar')` dan `Cast.dateIn(...)` untuk kolom tanpa
 zona yang menyimpan jam dinding suatu zona, seperti yang ditulis aplikasi
 Laravel dengan `app.timezone` itu: lihat [Berbagi database dengan aplikasi
@@ -157,6 +159,56 @@ Saat membaca, kedua cast memperlakukan teks kolom tanpa zona (`2024-01-03
 atau offset sebagai instan yang disebutnya. Keduanya menerima bentuk yang
 dibaca `DateTime.parse` milik Dart, tanpa zona waktu mesin: di bawah `TZ`
 yang jamnya melompati satu jam, waktu di jam itu dibaca seperti tertulis.
+
+### Atribut terenkripsi
+<!-- sha256:2284434c9114 -->
+
+`Cast.encrypted` adalah cast `encrypted` dari Laravel, dan
+`Cast.encryptedJson` adalah `encrypted:array`, `encrypted:json`,
+`encrypted:collection`, dan `encrypted:object`, yang semuanya menyimpan hal
+yang sama. Kolomnya berisi apa yang ditulis `Crypt.encryptString`, sehingga
+aplikasi Laravel dengan `APP_KEY` yang sama bisa membacanya, dan sebaliknya,
+dengan `APP_CIPHER` yang mana pun:
+
+```dart
+casts: {'national_id': Cast.encrypted, 'medical': Cast.encryptedJson},
+hidden: ['national_id', 'medical'],
+```
+
+- Jadikan kolomnya `text`: 20 karakter disimpan sebagai sekitar 230, dan
+  1.000 sebagai sekitar 2.000. Null disimpan sebagai null.
+- Model memegang teks terenkripsi dan mendekripsinya setiap kali atributnya
+  dibaca. Nilai yang tidak bisa didekripsi (kunci lain, kolom yang dulu berisi
+  teks biasa) melempar `DecryptException` di situ, bukan saat barisnya dimuat;
+  atributnya tetap bisa diisi nilai baru.
+- `toJson` juga mendekripsi, begitu pula perubahan yang dicatat activity log:
+  masukkan atributnya ke `hidden`, dan jangan ikutkan di log.
+- Tidak ada `where` yang menemukan nilainya: teks yang sama dienkripsi menjadi
+  teks lain setiap kali. Untuk mencari baris, simpan hash berkunci dari
+  nilainya di kolom sebelahnya. Unique index pada kolom itu juga tidak
+  berguna.
+- Cast adalah milik model. Yang tidak melewatinya tidak dienkripsi:
+  `ModelQuery.update(values)`, serta `insert`, `update`, dan `upsert` dari
+  `DB.table`, menulis teks biasa yang diberikan, seperti di Laravel; beri
+  `Cast.encrypted.set(value)`. `pluck` mengembalikan teks terenkripsi,
+  sedangkan di Laravel didekripsi: `Cast.encrypted.get(value)` membacanya.
+- Log query berisi teks terenkripsi dari model yang disimpan, dan teks biasa
+  dari sebuah `where`.
+- `isDirty` membandingkan nilai yang sudah didekripsi, jadi mengisi nilai yang
+  sama tidak menyimpan apa pun. Dengan `APP_PREVIOUS_KEYS`, nilai yang diisi
+  lagi disimpan, seperti di Laravel: begitulah sebuah baris pindah ke kunci
+  baru (`user['national_id'] = user['national_id']`, lalu `save`). Sebelum itu
+  nilainya dibaca dengan kunci lama.
+- Enkripsi adalah pekerjaan isolate, untuk setiap nilai: beberapa mikrodetik
+  dengan `libcrypto` milik sistem, tetapi sekitar 0,2 ms untuk teks pendek dan
+  2 ms untuk 1.000 karakter dalam `AES-256-CBC` bila pustaka itu tidak ada,
+  seperti di Windows dan macOS ([Enkripsi](auth.md#enkripsi)). Ini bukan untuk
+  file.
+
+Untuk mengenkripsi kolom dengan kunci tersendiri, seperti
+`Model::encryptUsing`, daftarkan `StringEncrypter` lain:
+`container.instance<StringEncrypter>(Encrypter.fromAppKey(key))` di sebuah
+service provider.
 
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum
