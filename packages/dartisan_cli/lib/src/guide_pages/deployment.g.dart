@@ -1013,7 +1013,9 @@ want.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks on
-  its way up;
+  its way up. It runs while requests are handled and for a few ticks after
+  them, and not for a stream that writes nothing just now (server-sent
+  events), so a quiet worker does not wake up for it;
   that delay is how long a request waits in the event queue once `dart:io`
   has accepted its connection, whatever the handler does. Time in the
   kernel's accept backlog is not seen: `dart:io` accepts the connections of

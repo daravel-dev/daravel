@@ -1030,7 +1030,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:9ae9234e2a7b -->
+<!-- sha256:d6e5806d121f -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -1099,7 +1099,10 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
-  selama beberapa detak ketika naik; keterlambatan itu adalah lamanya request menunggu
+  selama beberapa detak ketika naik. Timer itu berjalan selama request
+  ditangani dan beberapa detak sesudahnya, dan tidak untuk stream yang sedang
+  tidak menulis apa pun (server-sent events), sehingga worker yang sepi tidak
+  terbangun karenanya; keterlambatan itu adalah lamanya request menunggu
   di antrean event setelah `dart:io` menerima koneksinya, apa pun yang
   dilakukan handler. Waktu di antrean accept (accept backlog) kernel tidak
   terlihat: `dart:io` menerima koneksi sebuah burst beberapa sekaligus, satu

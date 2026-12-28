@@ -515,19 +515,20 @@ void main() {
 
     test('the lag timer stops once the engine has been idle, and starts again '
         'with the next request', () async {
-      final first = await getLagged('/fast');
-      expect(first.statusCode, 200);
-      await first.drain<void>();
-      expect(lagged.lagTimerActive, isTrue);
-
-      // lagIdleStop (1 s) after the last request; waitFor allows 5 s.
-      await waitFor(() => !lagged.lagTimerActive);
-      expect(lagged.queueDelay, Duration.zero);
-
-      final second = await getLagged('/fast');
-      expect(second.statusCode, 200);
-      await second.drain<void>();
-      expect(lagged.lagTimerActive, isTrue);
+      for (var n = 0; n < 2; n++) {
+        gate = Completer<void>();
+        final pending = getLagged('/block');
+        await waitFor(() => lagged.inFlight == 1);
+        expect(lagged.lagTimerActive, isTrue);
+        gate.complete();
+        final response = await pending;
+        expect(response.statusCode, 200);
+        await response.drain<void>();
+        // A few ticks after it, or lagIdleStop (1 s) on a machine whose
+        // timers are late; waitFor allows 5 s.
+        await waitFor(() => !lagged.lagTimerActive);
+        expect(lagged.queueDelay, Duration.zero);
+      }
       expect(lagged.shedRequests, 0);
     });
 
@@ -570,27 +571,6 @@ void main() {
       }
     });
 
-    test('the lag timer keeps running for lagIdleStop after the last '
-        'request', () async {
-      // A runner that stalls between the request and the reading proves
-      // nothing either way: such an attempt is repeated.
-      for (var attempt = 0; attempt < 5; attempt++) {
-        final sinceRequest = Stopwatch()..start();
-        final response = await getLagged('/fast');
-        expect(response.statusCode, 200);
-        await response.drain<void>();
-        await waitFor(() => lagged.inFlight == 0);
-        // Twenty ticks with nothing in flight.
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-        final active = lagged.lagTimerActive;
-        if (sinceRequest.elapsed < const Duration(milliseconds: 600)) {
-          expect(active, isTrue, reason: 'stopped before lagIdleStop');
-          return;
-        }
-      }
-      fail('no attempt finished within 600 ms of its request');
-    });
-
     test('the lag timer does not stop while the loop is behind', () async {
       // Work that blocks the loop with no request in flight, for longer
       // than lagIdleStop, while the timer still runs: the tick that follows
@@ -600,7 +580,10 @@ void main() {
         final response = await getLagged('/fast');
         expect(response.statusCode, 200);
         await response.drain<void>();
-        await waitFor(() => lagged.inFlight == 0);
+        // At once: the timer runs for a few ticks only.
+        while (lagged.inFlight > 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
         if (!lagged.lagTimerActive) {
           continue;
         }
@@ -620,47 +603,6 @@ void main() {
       expect(lagged.queueDelay, Duration.zero);
     });
 
-    test('a request that comes and goes between two ticks counts: the timer '
-        'runs for lagIdleStop after it', () async {
-      // The second request arrives late in the first one's idle second. A
-      // timer that counted from the first would stop a moment after it,
-      // unless a tick happened to see the second in flight: so four
-      // readings, not one.
-      var readings = 0;
-      for (var attempt = 0; attempt < 8 && readings < 4; attempt++) {
-        if (attempt > 0) {
-          // Each reading starts from a stopped timer.
-          await waitFor(() => !lagged.lagTimerActive);
-        }
-        final first = await getLagged('/fast');
-        expect(first.statusCode, 200);
-        await first.drain<void>();
-        await Future<void>.delayed(const Duration(milliseconds: 700));
-        if (!lagged.lagTimerActive) {
-          // A stalled runner: the first second is already over.
-          continue;
-        }
-        final sinceSecond = Stopwatch()..start();
-        final second = await getLagged('/fast');
-        if (second.statusCode == 503) {
-          // A stalled runner: the timer is running, the loop was more than
-          // maxQueueDelay (30 ms) behind and the engine shed the request.
-          // Not a reading; the count below still asks for four.
-          await second.drain<void>();
-          continue;
-        }
-        expect(second.statusCode, 200);
-        await second.drain<void>();
-        await Future<void>.delayed(const Duration(milliseconds: 600));
-        final active = lagged.lagTimerActive;
-        if (sinceSecond.elapsed < const Duration(milliseconds: 900)) {
-          expect(active, isTrue, reason: 'counted from the first request');
-          readings++;
-        }
-      }
-      expect(readings, 4, reason: 'readings within 900 ms of the request');
-    });
-
     test('the lag timer runs for as long as a request is in flight', () async {
       final pending = getLagged('/block');
       await waitFor(() => lagged.inFlight == 1);
@@ -669,26 +611,18 @@ void main() {
       );
       expect(lagged.inFlight, 1);
       expect(lagged.lagTimerActive, isTrue);
-      final sinceRelease = Stopwatch()..start();
       gate.complete();
       final response = await pending;
       expect(response.statusCode, 200);
       await response.drain<void>();
-      await waitFor(() => lagged.inFlight == 0);
-      // The idle second counts from the moment the slot was given back,
-      // not from when it was taken (over a second ago).
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      final active = lagged.lagTimerActive;
-      if (sinceRelease.elapsed < const Duration(milliseconds: 800)) {
-        expect(active, isTrue, reason: 'counted from when the slot was taken');
-      }
       await waitFor(() => !lagged.lagTimerActive);
+      expect(lagged.inFlight, 0);
     });
 
     test('queueDelay is zero once the engine has stopped', () async {
-      final response = await getLagged('/fast');
-      expect(response.statusCode, 200);
-      await response.drain<void>();
+      // A request in flight keeps the timer running.
+      final pending = getLagged('/block');
+      await waitFor(() => lagged.inFlight == 1);
       // Put the loop behind while the timer runs, then let the late tick
       // run: the measured lag is far from zero when stop() is called.
       final blocked = Stopwatch()..start();
@@ -697,6 +631,8 @@ void main() {
       expect(lagged.lagTimerActive, isTrue);
       expect(lagged.queueDelay, greaterThan(Duration.zero));
 
+      gate.complete();
+      await (await pending).drain<void>();
       await lagged.stop();
       expect(lagged.lagTimerActive, isFalse);
       expect(lagged.queueDelay, Duration.zero);
@@ -704,9 +640,9 @@ void main() {
 
     test('queueDelay falls as soon as the loop has caught up, also when its '
         'turns are long', () async {
-      final response = await getLagged('/fast');
-      expect(response.statusCode, 200);
-      await response.drain<void>();
+      // A request in flight keeps the timer running.
+      final pending = getLagged('/block');
+      await waitFor(() => lagged.inFlight == 1);
       void block(int ms) {
         final blocked = Stopwatch()..start();
         while (blocked.elapsedMilliseconds < ms) {}
@@ -729,6 +665,9 @@ void main() {
         await turn(40);
       }
       expect(lagged.queueDelay, lessThan(turns.elapsed));
+      expect(lagged.lagTimerActive, isTrue);
+      gate.complete();
+      await (await pending).drain<void>();
     });
 
     test('an engine without maxQueueDelay never starts the timer', () async {
@@ -769,7 +708,9 @@ void main() {
 
     test('sheds while every query of an interval waited longer than the '
         'limit for a pooled connection, and recovers after', () async {
-      expect(await status('/fast'), 200);
+      // A request in flight keeps the lag timer running all along.
+      final held = status('/block');
+      await waitFor(() => pooled.inFlight == 1);
       var refused = false;
       final trying = Stopwatch()..start();
       while (!refused && trying.elapsed < const Duration(seconds: 3)) {
@@ -784,9 +725,8 @@ void main() {
       expect(warning.message, contains('for a database connection'));
       expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=2000ms'));
 
-      // No query waits any more. Requests keep coming, so the lag timer
-      // keeps running: the next intervals, without a wait, end the
-      // shedding while the traffic goes on.
+      // No query waits any more: the next intervals, without a wait, end
+      // the shedding while the traffic goes on.
       var refusals = 0;
       while (refusals < 20 && await status('/fast') != 200) {
         refusals++;
@@ -795,9 +735,11 @@ void main() {
       expect(
         refusals,
         lessThan(20),
-        reason: 'served before an idle second could have stopped the timer',
+        reason: 'the intervals end it, not a timer that stopped',
       );
       expect(pooled.lagTimerActive, isTrue);
+      gate.complete();
+      expect(await held, 200);
     });
 
     test('one query of the interval served without a long wait means no '
