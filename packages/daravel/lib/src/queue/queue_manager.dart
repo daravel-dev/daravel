@@ -2934,8 +2934,10 @@ final class QueueWorker {
     try {
       while (!_stop) {
         final ran = await runNextJob(driver, options);
-        forgetContext(); // what listeners of the job's events added
         if (ran) {
+          // What listeners of the job's events added. Not after a look that
+          // found nothing: another worker may have a job in this context.
+          forgetContext();
           processed++;
         }
         final maxJobs = options.maxJobs;

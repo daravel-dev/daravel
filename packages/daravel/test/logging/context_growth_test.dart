@@ -14,7 +14,12 @@ void main() {
           'DB_DATABASE': ':memory:',
           'QUEUE_CONNECTION': 'memory',
         })
-        .withJobs([JobDefinition('noted', (json) => _Noted(json['n']! as int))])
+        .withJobs([
+          JobDefinition(
+            'noted',
+            (json) => _Noted(json['n']! as int, json['ms']! as int),
+          ),
+        ])
         .create();
     await app.boot();
     app.container.make<EventDispatcher>()
@@ -74,6 +79,37 @@ void main() {
     await threeJobs();
   });
 
+  test('and an idle worker takes nothing away from another one', () async {
+    await boot();
+    Context.add('worker', 'mails');
+    final manager = app.container.make<QueueManager>();
+    await manager.dispatch(const _Noted(1, 100));
+    const poll = Duration(milliseconds: 5);
+    final busy = QueueWorker(manager), idle = QueueWorker(manager);
+    addTearDown(() {
+      busy.stop();
+      idle.stop();
+    });
+    final both = [
+      busy.run(const WorkerOptions(queues: ['default'], sleep: poll)),
+      idle.run(const WorkerOptions(queues: ['other'], sleep: poll)),
+    ];
+    while (seen.isEmpty) {
+      await Future<void>.delayed(poll);
+    }
+    busy.stop();
+    await both.first;
+    // The listener of `JobProcessing` was in the same context.
+    expect(seen, ['true 1 mails']);
+
+    // Nor what other code adds while it waits for a job.
+    Context.add('region', 'bali');
+    await Future<void>.delayed(poll * 10);
+    expect(Context.all(), {'worker': 'mails', 'region': 'bali'});
+    idle.stop();
+    await both.last;
+  });
+
   test('nor the scheduler of the conditions of its tasks', () async {
     await boot();
     Context.add('scheduler', 'one');
@@ -103,16 +139,20 @@ void main() {
 }
 
 final class _Noted extends Job {
-  const _Noted(this.n);
+  const _Noted(this.n, [this.ms = 0]);
 
   final int n;
+  final int ms;
 
   @override
   String get jobName => 'noted';
 
   @override
-  Map<String, Object?> toJson() => {'n': n};
+  Map<String, Object?> toJson() => {'n': n, 'ms': ms};
 
   @override
-  Future<void> handle(JobContext ctx) async => Context.add('job-$n', true);
+  Future<void> handle(JobContext ctx) async {
+    Context.add('job-$n', true);
+    await Future<void>.delayed(Duration(milliseconds: ms));
+  }
 }
