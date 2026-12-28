@@ -491,9 +491,11 @@ provider about a token, so a user disabled after sign-in passes until `exp`.
 `Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
 a day at most, or for a minute (`refetchInterval`) with `no-store` or
 `no-cache`. A token whose `kid` is
-unknown fetches them again, since providers rotate keys, at most once a
-minute whoever sent it. So a new key can be refused for up to a minute when a
-fetch has just happened, and a key replaced under the same `kid` is noticed
+unknown fetches them again, since providers rotate keys, but not sooner than
+10 seconds after the last fetch (a sixth of `refetchInterval`), whoever sent
+it. So made-up names make each isolate ask the provider 6 times a minute at
+most, and a new key is refused for about 10 seconds at most once the provider
+serves it. A key replaced under the same `kid` is noticed
 only when the set's time is up. `flush()` forgets the keys at once, in the
 isolate that calls it. It is for a key known to be withdrawn, not for the path
 of a request: after every call the provider is asked again.
