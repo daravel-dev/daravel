@@ -2791,12 +2791,15 @@ final class _StatementLimit {
     }
     ofWork = false;
     final timeout = _executor._queryTimeout;
-    return timeout == null ||
-            mayTakeLong ||
-            (_executor.serverSide && _executor.inTransaction)
-        // No limit of the client's.
-        ? const Duration(days: 3650)
-        : timeout - _given;
+    if (timeout == null || mayTakeLong) {
+      // No limit of the client's.
+      return const Duration(days: 3650);
+    }
+    // In a transaction the server has its time first, as at any SELECT there.
+    final grace = _executor.serverSide && _executor.inTransaction
+        ? MySqlDriver.backstopGrace
+        : Duration.zero;
+    return timeout + grace - _given;
   }
 }
 
@@ -3340,18 +3343,19 @@ final class _MySqlExecutor
     if (seen.touch(sql)) {
       return;
     }
-    final limit = _StatementLimit(this);
+    // Behind an ALTER TABLE it is the PREPARE that waits. What a nested
+    // transaction sends is refused at once.
+    final mayTakeLong = !own && _mayTakeLong(sql);
+    final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
     try {
-      final statement = await (_limit() != null
+      final statement = await (_limit(mayTakeLong: mayTakeLong) != null
           ? _connection.prepareWithin(
               sql,
               limit.atTurn,
               mayKill,
               more: limit.more,
             )
-          // Behind an ALTER TABLE it is the PREPARE that waits. What a nested
-          // transaction sends is refused at once.
-          : !own && _mayTakeLong(sql)
+          : mayTakeLong
           ? _connection.prepare(sql)
           : _bounded(_connection.prepare(sql)));
       await statement.deallocate();
@@ -3412,10 +3416,9 @@ final class _MySqlExecutor
   }
 
   /// How long the next statement may take because of the work it belongs to;
-  /// null when that has no limit, or a longer one than [_queryTimeout] and
-  /// that one is sure to end the statement: in a transaction with
-  /// [serverSide] it does not end a write on MySQL, and nowhere one that
-  /// [mayTakeLong]. Throws when the work was given up.
+  /// null when that has no limit, or a longer one than [_queryTimeout], which
+  /// then ends the statement: not one that [mayTakeLong]. Throws when the work
+  /// was given up.
   Duration? _limit({bool mayTakeLong = false}) {
     final token = CancellationToken.current;
     if (token == null) {
@@ -3424,8 +3427,7 @@ final class _MySqlExecutor
     token.throwIfCancelled();
     final left = token.remaining;
     final timeout = _queryTimeout;
-    final bounded =
-        timeout != null && !mayTakeLong && !(serverSide && inTransaction);
+    final bounded = timeout != null && !mayTakeLong;
     return left == null || (bounded && left >= timeout) ? null : left;
   }
 

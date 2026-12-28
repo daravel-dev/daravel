@@ -227,26 +227,99 @@ void main() {
     expect(server.texts, contains('COMMIT'));
   }, timeout: const Timeout(Duration(seconds: 25)));
 
-  test('the undo of a nested transaction ends with the time of the work it '
-      'belongs to', () async {
-    await inBothModes((server, driver) async {
-      server.mutes = (command, text) =>
-          command == query && text == 'ROLLBACK TO SAVEPOINT s';
-      // More than DB_QUERY_TIMEOUT, which is not for an undo.
+  test('what may take longer in a transaction ends with the time of the work '
+      'it belongs to: the undo of a nested transaction, and a write that is '
+      'prepared first', () async {
+    Future<void> lose(
+      bool Function(int command, String text) mutes,
+      Future<Object?> Function(QueryExecutor tx) body, {
+      List<StatementTimeoutMode> modes = StatementTimeoutMode.values,
+    }) => inBothModes(modes: modes, (server, driver) async {
+      server.mutes = mutes;
+      // More than DB_QUERY_TIMEOUT, which is not for these.
       final work = CancellationToken()
         // ignore: invalid_use_of_internal_member
         ..expireIn(const Duration(seconds: 2), 'too late');
-      final error = await _errorOf(
-        work.run(
-          () => driver.transaction((tx) async {
-            await SavepointExecutor.set(tx, 's');
-            await SavepointExecutor.rollbackTo(tx, 's');
-            return null;
-          }),
-        ),
-      );
+      final error = await _errorOf(work.run(() => driver.transaction(body)));
       expect(error, isA<MySQLClientException>());
       expect('$error', contains('timed out'));
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+
+    await Future.wait([
+      lose(
+        (command, text) =>
+            command == query && text == 'ROLLBACK TO SAVEPOINT s',
+        (tx) async {
+          await SavepointExecutor.set(tx, 's');
+          await SavepointExecutor.rollbackTo(tx, 's');
+          return null;
+        },
+      ),
+      lose(
+        modes: [StatementTimeoutMode.server],
+        (command, text) => command == prepare && text.startsWith('UPDATE'),
+        (tx) => tx.execute('UPDATE t SET n = 1'),
+      ),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('work with more time than that leaves it to a silent server no longer '
+      'than others do', () async {
+    Future<void> lose(
+      bool Function(int command, String text) mutes,
+      Future<Object?> Function(QueryExecutor tx) body,
+    ) => inBothModes((server, driver) async {
+      server
+        ..mutes = mutes
+        ..before = (value) async {
+          if (value == 1) await Completer<void>().future;
+        };
+      final work = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(seconds: 20), 'too late');
+      // ignore: invalid_use_of_internal_member
+      addTearDown(work.disarm);
+      expect(
+        await _errorOf(work.run(() => driver.transaction(body)), seconds: 10),
+        isA<StatementTimeoutException>(),
+      );
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+
+    await Future.wait([
+      lose((_, _) => false, (tx) => tx.select('SELECT ? AS n', [1])),
+      lose(
+        (command, text) => command == prepare && text == 'SELECT 7',
+        (tx) => tx.select('SELECT 7'),
+      ),
+      lose(
+        (command, text) => command == query && text == 'SAVEPOINT s',
+        (tx) => SavepointExecutor.set(tx, 's'),
+      ),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('a SELECT that work leaves behind which has ended in time ends as any '
+      'other', () async {
+    await inBothModes((server, driver) async {
+      server.before = (value) async {
+        if (value == 1) await Completer<void>().future;
+      };
+      // Less than DB_QUERY_TIMEOUT, so that it is the limit at first.
+      final work = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(milliseconds: 800), 'too late');
+      final error = _errorOf(
+        work.run(
+          () => driver.transaction((tx) => tx.select('SELECT ? AS n', [1])),
+        ),
+        seconds: 10,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // ignore: invalid_use_of_internal_member
+      work.disarm();
+      expect(await error, isA<StatementTimeoutException>());
       expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
     });
   }, timeout: const Timeout(Duration(seconds: 25)));
