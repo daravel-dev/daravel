@@ -39,6 +39,7 @@ import 'src/lint_config.dart' show registryRuleName;
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
+import 'src/rule_parameters.dart';
 
 export 'src/app_folders.dart';
 export 'src/lint_config.dart';
@@ -1969,12 +1970,14 @@ final class InvalidValidationRule extends LintRule {
       }
       final colon = segment.indexOf(':');
       final rule = colon == -1 ? segment : segment.substring(0, colon);
-      final arguments = colon == -1
-          ? const <String>[]
-          : [
-              for (final a in segment.substring(colon + 1).split(','))
-                if (a.trim().isNotEmpty) a.trim(),
-            ];
+      final parameters = colon == -1
+          ? const <({String value, bool quoted})>[]
+          : ruleParameters(segment.substring(colon + 1));
+      // Nothing between two commas is no argument; `""` is one.
+      final arguments = [
+        for (final (:value, :quoted) in parameters)
+          if (quoted || value.isNotEmpty) value,
+      ];
       if (!knownRules.contains(rule)) {
         final meant = _nearest(rule);
         return 'Unknown validation rule "$rule" in "$dsl"'
@@ -1995,10 +1998,8 @@ final class InvalidValidationRule extends LintRule {
         return 'Validation rule "$rule" expects a number, got '
             '"${badNumber.first}" in "$dsl".';
       }
-      // RuleParser counts every comma-separated part, empty ones too.
-      final parts = colon == -1
-          ? 0
-          : segment.substring(colon + 1).split(',').length;
+      // RuleParser counts every parameter, empty ones too.
+      final parts = parameters.length;
       // The parts after unique's fourth or exists' second are column,value
       // where conditions; an odd count leaves a column without a value.
       final conditions = switch (rule) {

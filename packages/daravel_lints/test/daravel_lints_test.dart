@@ -204,6 +204,18 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     expect(problem('distinct:strict,ignorecase'), contains('"ignorecase"'));
   });
 
+  test('invalid_validation_rule: a parameter in double quotes', () {
+    String? problem(String dsl) => InvalidValidationRule.problemIn(dsl);
+    for (final dsl in [
+      'exists:users,email,name,"Doe, Jane"|max:"5"|alpha:"ascii"',
+      'required_if:status,""',
+    ]) {
+      expect(problem(dsl), isNull, reason: dsl);
+    }
+    expect(problem('required_if:status,'), contains('needs 2 arguments'));
+    expect(problem('max:"5,6"'), contains('expects a number, got "5,6"'));
+  });
+
   test('invalid_validation_rule: a | in a pattern that is an entry of a list '
       'is the pattern\'s', () {
     const source = r'''
