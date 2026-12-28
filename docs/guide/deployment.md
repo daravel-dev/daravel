@@ -1191,6 +1191,22 @@ its own: whoever stopped the server learns that the stop was not a clean one.
 systemd then shows the unit as failed, and does not start it again after a
 `systemctl stop`.
 
+With `SHUTDOWN_REPORT_FORCED=true` (off by default, since 1.36.0) the code is 13
+when requests or jobs were cut off because `SHUTDOWN_TIMEOUT` was over:
+connections the line below counts as lost in a stop that timed out, a worker, an
+embedded worker or a process that had to be killed, or a scheduled task that the
+scheduler gave up. With `APP_PROCESSES` or `SERVER_SWAP` it is the code of the
+supervisor when one of its processes ended so in the stop. A clean stop stays 0,
+a crash 1 and the memory limit 12; a second signal ends the server as before,
+and the drain of a swap does not count, since the server goes on. A job that
+Horizon itself ended at its own time limit is not seen.
+
+systemd takes 13 for a failure as well: the unit is shown as failed after a
+stop, and `Restart=on-failure` starts a server again that something other than
+systemd stopped. `SuccessExitStatus=13` in the unit makes it a clean end again;
+`systemctl show -p ExecMainStatus api` tells the code either way, until the
+next start.
+
 A connection made in the moment in which the listening socket closes is
 reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal

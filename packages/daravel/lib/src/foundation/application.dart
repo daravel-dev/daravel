@@ -3114,7 +3114,9 @@ final class Application {
   ///
   /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
   /// loop or a stop in which a worker crashed, and [MemoryThresholds.exitCode] when the server stopped near its
-  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
+  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again. With
+  /// `SHUTDOWN_REPORT_FORCED=true` a stop that cut requests or jobs off at the
+  /// end of `SHUTDOWN_TIMEOUT` is [ServeOptions.forcedStopExitCode], not 0.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -3549,6 +3551,22 @@ final class Application {
                   ),
             );
     Supervisor? supervisor;
+    // Whether the requests of this isolate's own server were cut off.
+    var forced = false;
+    // The code of a server that ended with [code], once the embedded workers
+    // have stopped too: SHUTDOWN_REPORT_FORCED=true tells of what was cut.
+    Future<int> codeOf(int code) async {
+      if (code != 0 || !options.reportForcedStop) {
+        return code;
+      }
+      await stopEmbedded();
+      return forced ||
+              (supervisor?.wasForced ?? false) ||
+              (embedded?.wasForced ?? false)
+          ? ServeOptions.forcedStopExitCode
+          : code;
+    }
+
     // Ends the database sessions of a worker the supervisor kills (#207):
     // a manager of this isolate's own, opened when first needed. Off with
     // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
@@ -3638,8 +3656,11 @@ final class Application {
         // Not while it drains for another reason: that has its own code.
         probe.drainSignal.onDrain(memory.stop);
         probe._onServed = (engine) {
+          forced = engine.stopCensus?.wasForced ?? false;
           if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
-            probe._limitExit(options, code);
+            unawaited(
+              codeOf(code).then((code) => probe._limitExit(options, code)),
+            );
           }
         };
         try {
@@ -3653,7 +3674,7 @@ final class Application {
         } finally {
           memory.stop();
         }
-        return code;
+        return await codeOf(code);
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
@@ -3679,7 +3700,10 @@ final class Application {
         started.done.then((_) {
           if (started.stoppedBySignal ||
               started.exitCode == MemoryThresholds.exitCode) {
-            probe._limitExit(options, started.exitCode);
+            unawaited(
+              codeOf(started.exitCode)
+                  .then((code) => probe._limitExit(options, code)),
+            );
           }
         }),
       );
@@ -3699,7 +3723,7 @@ final class Application {
       if (hooks.isEmpty) {
         await startWorkers();
         await started.done;
-        return started.exitCode;
+        return await codeOf(started.exitCode);
       }
       try {
         await startWorkers();
@@ -3726,7 +3750,7 @@ final class Application {
         // No hook kept anything running: no pool held for nothing.
         await shutDownProbe();
         await started.done;
-        return started.exitCode;
+        return await codeOf(started.exitCode);
       }
       started.onRollingRestart = (result) => unawaited(
         probe.container
@@ -3753,7 +3777,7 @@ final class Application {
         }
       }
       await shutDownProbe();
-      return started.exitCode;
+      return await codeOf(started.exitCode);
     } on Object {
       failed = true;
       rethrow;

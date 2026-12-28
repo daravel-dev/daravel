@@ -246,7 +246,12 @@ final class ServeOptions {
     this.drainDelay = Duration.zero,
     this.engine,
     this.memory = const MemoryThresholds(),
+    this.reportForcedStop = false,
   });
+
+  /// The exit code of a server whose stop was forced, when
+  /// [reportForcedStop] asks for one.
+  static const int forcedStopExitCode = 13;
 
   /// The [engine] that is `dart:io`'s, the default.
   static const String ioEngine = 'io';
@@ -320,6 +325,7 @@ final class ServeOptions {
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
       memory: MemoryThresholds.fromEnv(env),
+      reportForcedStop: env.boolean('SHUTDOWN_REPORT_FORCED'),
       readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
@@ -529,6 +535,12 @@ final class ServeOptions {
 
   /// How long shutdown waits for requests in progress (`SHUTDOWN_TIMEOUT`).
   final Duration shutdownTimeout;
+
+  /// Whether a stop that cut requests or jobs off, because [shutdownTimeout]
+  /// was over, ends `Application.serveWith` with [forcedStopExitCode] instead
+  /// of 0 (`SHUTDOWN_REPORT_FORCED`). A stop that ended with another code for
+  /// a reason of its own (a crash, the memory limit) keeps it.
+  final bool reportForcedStop;
 
   /// How long a drain keeps the connections accepted just before it, while
   /// no new one is accepted, so their requests arrive and are answered

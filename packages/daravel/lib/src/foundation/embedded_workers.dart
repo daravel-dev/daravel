@@ -257,6 +257,8 @@ final class EmbeddedWorkers {
         if (!inbox.isCompleted) {
           inbox.complete(message);
         }
+      } else if (message is int) {
+        _wasForced = _wasForced || (_stopping && message > 0);
       } else if (message is String) {
         outcome = _EmbeddedOutcome.values.byName(message);
       } else if (message == null) {
@@ -355,6 +357,12 @@ final class EmbeddedWorkers {
 
   Future<void>? _stopped;
 
+  /// Whether the stop cut work off because its time was over: an isolate was
+  /// killed, or the scheduler gave its tasks up.
+  @internal
+  bool get wasForced => _wasForced;
+  bool _wasForced = false;
+
   Future<void> _stop(Duration timeout) async {
     _stopping = true;
     for (final respawn in _respawns) {
@@ -399,6 +407,7 @@ final class EmbeddedWorkers {
       left(),
       onTimeout: () {
         _late = true;
+        _wasForced = _wasForced || _running.isNotEmpty;
         for (final MapEntry(key: name, value: embedded) in _running.entries) {
           logger.warning(
             'Embedded $name isolate did not stop in time; killing it.',
@@ -616,6 +625,7 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
               ),
             );
             await scheduler.work();
+            start.control.send(scheduler.abandonedTasks);
         }
       },
       onUncaughtError: (error, stackTrace) => booted.logger.error(

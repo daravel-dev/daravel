@@ -248,11 +248,13 @@ void main() {
     await stuck.stop();
     expect(lines().single.context['missing_workers'], hasLength(1));
     expect(stuck.exitCode, 0);
+    expect(stuck.wasForced, isTrue);
 
     final ordinary = await supervised();
     await ordinary.start();
     await ordinary.stop();
     expect(ordinary.exitCode, 0);
+    expect(ordinary.wasForced, isFalse);
   });
 
   test('no worker told: every number is unknown', () async {

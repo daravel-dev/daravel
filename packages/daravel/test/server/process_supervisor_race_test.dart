@@ -23,6 +23,7 @@ void main() {
     Duration shutdownTimeout = const Duration(minutes: 5),
     Duration readyTimeout = const Duration(minutes: 5),
     bool handleSignals = false,
+    bool reportForcedStop = false,
   }) => ProcessSupervisor(
     executable: 'unused',
     arguments: const [],
@@ -32,6 +33,7 @@ void main() {
       port: 1,
       shutdownTimeout: shutdownTimeout,
       readyTimeout: readyTimeout,
+      reportForcedStop: reportForcedStop,
     ),
     processes: processes,
     logger: Logger(minimumLevel: .error),
@@ -97,6 +99,7 @@ void main() {
       (1, 1, 'whose worker crashed'),
       (0, 0, 'that ended well'),
       (12, 0, 'that ended for its memory'),
+      (13, 13, 'that cut requests off, and was asked to say so'),
       (-9, 0, 'that was killed'),
     ]) {
       test('a child $what in the stop: exit code $expected', () async {
@@ -113,6 +116,29 @@ void main() {
         await stopping.timeout(const Duration(seconds: 10));
         await starting.timeout(const Duration(seconds: 10));
         expect(manager.exitCode, expected);
+      });
+    }
+
+    for (final (report, expected) in [(true, 13), (false, 0)]) {
+      test('a child that has to be killed for the time of the stop is over: '
+          'exit code $expected with reportForcedStop: $report', () async {
+        final starts = <(int, Completer<Process>)>[];
+        final manager = supervisor(
+          1,
+          starts,
+          shutdownTimeout: Duration.zero,
+          reportForcedStop: report,
+        );
+        final child = _FakeChild(302, exitOnSignal: false);
+        final starting = manager.start().then<void>((_) {}, onError: (_) {});
+        await pumpEventQueue();
+        starts.single.$2.complete(child);
+        await pumpEventQueue();
+        await manager.stop();
+        expect(child.signals.last, ProcessSignal.sigkill);
+        expect(manager.exitCode, expected);
+        child.exit(-9);
+        await starting.timeout(const Duration(seconds: 10));
       });
     }
 

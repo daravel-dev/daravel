@@ -2441,6 +2441,7 @@ ctor ServeOptions.new(maxQueueDelay:) optional Duration?
 ctor ServeOptions.new(memory:) optional MemoryThresholds = const MemoryThresholds()
 ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
+ctor ServeOptions.new(reportForcedStop:) optional bool = false
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
 ctor ServeOptions.new(shared:) optional bool = true
 ctor ServeOptions.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
@@ -15608,6 +15609,7 @@ member ServeOptions.embedWorkers field final List<String>
 member ServeOptions.embeddedIsolates getter -> int
 member ServeOptions.embeddedQueueIsolates getter -> int
 member ServeOptions.engine field final String?
+member ServeOptions.forcedStopExitCode field static const int
 member ServeOptions.handleSignals field final bool
 member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
@@ -15626,6 +15628,7 @@ member ServeOptions.parseMaxQueueDelay static method -> Duration?
 member ServeOptions.parseMaxQueueDelay(0) required String
 member ServeOptions.port field final int
 member ServeOptions.readyTimeout field final Duration
+member ServeOptions.reportForcedStop field final bool
 member ServeOptions.requestTimeout field final Duration?
 member ServeOptions.shared field final bool
 member ServeOptions.shutdownTimeout field final Duration

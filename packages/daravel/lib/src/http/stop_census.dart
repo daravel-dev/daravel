@@ -164,6 +164,10 @@ final class StopCensus {
   /// may have been cut off and the engine cannot say how many.
   bool get hasLosses => lost > 0 || droppedHandling == null;
 
+  /// Whether requests were cut off because the time was over.
+  @internal
+  bool get wasForced => isTimedOut && hasLosses;
+
   /// The sentence of the log line.
   String get summary {
     String many(int? n) => n == null ? 'unknown' : '$n';

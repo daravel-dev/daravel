@@ -1234,7 +1234,7 @@ untuk Anda:
   dengan `keepalive`.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:2d98c8ed7915 -->
+<!-- sha256:bae7ab5ff223 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1293,6 +1293,23 @@ bawah menyebutnya di `missing_workers`), atau bila sebuah proses dari
 `APP_PROCESSES` berakhir dengan galatnya sendiri: siapa pun yang menghentikan
 server jadi tahu bahwa penghentiannya tidak bersih. systemd lalu menampilkan
 unit itu sebagai failed, dan tidak menjalankannya lagi setelah `systemctl stop`.
+
+Dengan `SHUTDOWN_REPORT_FORCED=true` (bawaannya mati, sejak 1.36.0) nilainya 13
+bila ada request atau job yang diputus karena `SHUTDOWN_TIMEOUT` habis: koneksi
+yang di baris di bawah dihitung hilang pada penghentian yang kehabisan waktu,
+worker, worker tertanam, atau proses yang terpaksa di-kill, atau task terjadwal
+yang ditinggalkan scheduler. Dengan `APP_PROCESSES` atau `SERVER_SWAP`, itulah
+kode supervisor bila salah satu prosesnya berakhir begitu saat server
+dihentikan. Penghentian yang bersih tetap 0, crash tetap 1, dan batas memori
+tetap 12; sinyal kedua mengakhiri server seperti sebelumnya, dan drain sebuah
+swap tidak dihitung, karena servernya terus berjalan. Job yang diakhiri Horizon
+sendiri pada batas waktunya tidak terlihat di sini.
+
+systemd juga menganggap 13 sebagai kegagalan: unit tampil sebagai failed setelah
+dihentikan, dan `Restart=on-failure` menjalankan lagi server yang dihentikan
+oleh sesuatu selain systemd. `SuccessExitStatus=13` di unit membuatnya kembali
+dianggap akhir yang bersih; `systemctl show -p ExecMainStatus api` tetap menyebut
+kodenya, sampai start berikutnya.
 
 Koneksi yang dibuat tepat saat socket pendengar ditutup akan di-reset, dan
 yang datang sesudahnya ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan

@@ -592,6 +592,10 @@ final class ProcessSupervisor {
   }
 
   void _onExit(int index, Process process, int code) {
+    if (_stopping && code == ServeOptions.forcedStopExitCode) {
+      // It says so only when it was asked to, by the `.env` of its release.
+      _forced();
+    }
     if (_outgoing.remove(process)) {
       // The generation a swap replaced: draining, not restarted.
       _finishIfStopped();
@@ -614,7 +618,9 @@ final class ProcessSupervisor {
     }
     _children.remove(index);
     if (_stopping) {
-      if (code > 0 && code != MemoryThresholds.exitCode && _exitCode == 0) {
+      if (code > 0 &&
+          code != MemoryThresholds.exitCode &&
+          code != ServeOptions.forcedStopExitCode) {
         // Not one that a signal ended (below 0), as the kill of a child that
         // did not stop in time does.
         _exitCode = 1;
@@ -633,6 +639,13 @@ final class ProcessSupervisor {
       return;
     }
     _crashed(index, 'exited ($code)');
+  }
+
+  /// The stop cut requests or jobs of a child off. A crash says more.
+  void _forced() {
+    if (_exitCode == 0) {
+      _exitCode = ServeOptions.forcedStopExitCode;
+    }
   }
 
   void _startedInVain(int index) {
@@ -923,6 +936,9 @@ final class ProcessSupervisor {
         ]) {
           logger.warning('Process ${child.pid} did not stop in time; killing.');
           child.kill(ProcessSignal.sigkill);
+          if (options.reportForcedStop) {
+            _forced();
+          }
         }
         if (!_done.isCompleted) {
           _done.complete();
