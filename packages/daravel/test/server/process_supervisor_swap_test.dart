@@ -1150,10 +1150,12 @@ void main() {
     await pumpUntil(() => children[0].signals.isNotEmpty);
     await manager.stop();
     for (final child in children.take(2)) {
-      expect(child.signals, [
+      // Killed in the end: by the swap, and by the stop too when its time is
+      // over before the exit of the child is told, which does no harm.
+      expect(child.signals.where((signal) => signal != ProcessSignal.sigkill), [
         if (!Platform.isWindows) ProcessSignal.sigterm,
-        ProcessSignal.sigkill,
       ]);
+      expect(child.signals.last, ProcessSignal.sigkill);
     }
     await outcome;
   }, timeout: const Timeout(Duration(seconds: 30)));

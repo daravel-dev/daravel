@@ -101,11 +101,12 @@ void main() {
     for (var round = 1; ; round++) {
       heldUp = Duration.zero;
       final before = engine.shedRequests;
-      // 1.5 seconds of work at once: the event loop stands still until every
-      // client has sent its request, so that all of them wait in the kernel.
+      // A second of work at once: the event loop stands still until every
+      // client has sent its request, so that all of them wait in the kernel
+      // (of macOS, which lets no more than 128 wait to be accepted).
       // Not in a handler: how long they take to connect is the machine's, and
       // would count as time that the worker is behind.
-      final answers = _elsewhere(port, 150, sent.path);
+      final answers = _elsewhere(port, 100, sent.path);
       final waited = Stopwatch()..start();
       while (!sent.existsSync()) {
         if (waited.elapsed > const Duration(seconds: 15)) {
