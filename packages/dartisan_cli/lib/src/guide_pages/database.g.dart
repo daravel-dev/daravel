@@ -901,7 +901,9 @@ open. A `COMMIT` without an answer is an
 be at work for longer is waited for: a write (MariaDB stops one in time, but
 answers when it is undone), a `CALL`, an `ALTER TABLE`, a script of
 `DB.unprepared`, and in both modes the rollback of a nested transaction, which
-takes the time of what it undoes. So is a `SELECT` with a time of its own, by
+takes the time of what it undoes. Any other text that does not begin with
+`SELECT` is waited for too: a `SHOW`, a `WITH`, which can be a write, and a
+`SELECT` behind a comment. So is a `SELECT` with a time of its own, by
 `/*+ MAX_EXECUTION_TIME(600000) */` or by a `SET SESSION` earlier in the
 transaction, and any `SELECT` after a `CALL` or a script, which may have set that
 time. A `SET SESSION` outside the transaction does not count, one in

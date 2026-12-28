@@ -949,11 +949,13 @@ yang masih terbuka. `COMMIT` tanpa jawaban adalah
 Yang mungkin memang bekerja lebih lama tetap ditunggu: statement tulis (MariaDB
 menghentikannya tepat waktu, tetapi baru menjawab setelah tulisannya dibatalkan),
 `CALL`, `ALTER TABLE`, skrip `DB.unprepared`, dan di kedua mode rollback transaksi
-bersarang, yang lamanya mengikuti apa yang dibatalkannya. Begitu juga `SELECT`
-dengan batas waktunya sendiri, lewat `/*+ MAX_EXECUTION_TIME(600000) */` atau
-`SET SESSION` sebelumnya dalam transaksi itu, dan setiap `SELECT` sesudah `CALL`
-atau skrip, yang mungkin telah mengubah batas waktu itu. `SET SESSION` di luar
-transaksi, misalnya di `onConnectionOpen`, tidak dihitung. Bila `COMMIT` bisa
+bersarang, yang lamanya mengikuti apa yang dibatalkannya. Teks lain yang tidak
+diawali `SELECT` juga ditunggu: `SHOW`, `WITH`, yang bisa berupa statement tulis,
+dan `SELECT` di belakang komentar. Begitu juga `SELECT` dengan batas waktunya
+sendiri, lewat `/*+ MAX_EXECUTION_TIME(600000) */` atau `SET SESSION` sebelumnya
+dalam transaksi itu, dan setiap `SELECT` sesudah `CALL` atau skrip, yang mungkin
+telah mengubah batas waktu itu. `SET SESSION` di luar transaksi, misalnya di
+`onConnectionOpen`, tidak dihitung. Bila `COMMIT` bisa
 lebih lama daripada `DB_QUERY_TIMEOUT` ditambah lima detik, misalnya karena
 backup yang memegang `FLUSH TABLES WITH READ LOCK`, naikkan timeout itu.
 

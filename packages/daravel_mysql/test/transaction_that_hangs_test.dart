@@ -300,6 +300,46 @@ void main() {
     ]);
   }, timeout: const Timeout(Duration(seconds: 25)));
 
+  test('a SELECT that has waited for its turn ends with the work it belongs '
+      'to', () async {
+    Future<void> lose(
+      Future<Object?> Function(QueryExecutor tx) second, {
+      bool Function(int command, String text)? mutes,
+    }) => inBothModes((server, driver) async {
+      server
+        ..mutes = mutes ?? ((_, _) => false)
+        ..before = (value) => value == 1
+            ? Future<void>.delayed(const Duration(milliseconds: 900))
+            : Completer<void>().future;
+      // More than DB_QUERY_TIMEOUT when it is started, less at its turn.
+      final work = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(milliseconds: 1500), 'too late');
+      final since = Stopwatch()..start();
+      final error = await _errorOf(
+        work.run(
+          () => driver.transaction(
+            (tx) => Future.wait([
+              tx.select('SELECT ? AS n', [1]),
+              second(tx),
+            ]),
+          ),
+        ),
+      );
+      expect(error, isA<MySQLClientException>());
+      expect('$error', contains('timed out'));
+      expect(since.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    await Future.wait([
+      lose((tx) => tx.select('SELECT ? AS n', [2])),
+      lose(
+        (tx) => tx.select('SELECT 7'),
+        mutes: (command, text) => command == prepare && text == 'SELECT 7',
+      ),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
   test('a SELECT that work leaves behind which has ended in time ends as any '
       'other', () async {
     await inBothModes((server, driver) async {

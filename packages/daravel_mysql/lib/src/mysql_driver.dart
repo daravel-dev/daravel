@@ -2773,7 +2773,18 @@ final class _StatementLimit {
     final left = _executor._limit(mayTakeLong: mayTakeLong);
     ofWork = left != null;
     _given = left ?? Duration.zero;
-    return left ?? (mayTakeLong ? null : _executor._queryTimeout);
+    return left ?? _most;
+  }
+
+  /// The longest that it may take without such work; null without a limit. In
+  /// a transaction the server has its time first, as at any `SELECT` there.
+  Duration? get _most {
+    final timeout = _executor._queryTimeout;
+    return timeout == null || mayTakeLong
+        ? null
+        : _executor.serverSide && _executor.inTransaction
+        ? timeout + MySqlDriver.backstopGrace
+        : timeout;
   }
 
   /// How much longer it may take once that has passed. What a request leaves
@@ -2790,16 +2801,9 @@ final class _StatementLimit {
       return left;
     }
     ofWork = false;
-    final timeout = _executor._queryTimeout;
-    if (timeout == null || mayTakeLong) {
-      // No limit of the client's.
-      return const Duration(days: 3650);
-    }
-    // In a transaction the server has its time first, as at any SELECT there.
-    final grace = _executor.serverSide && _executor.inTransaction
-        ? MySqlDriver.backstopGrace
-        : Duration.zero;
-    return timeout + grace - _given;
+    final most = _most;
+    // No limit of the client's.
+    return most == null ? const Duration(days: 3650) : most - _given;
   }
 }
 
@@ -3348,7 +3352,7 @@ final class _MySqlExecutor
     final mayTakeLong = !own && _mayTakeLong(sql);
     final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
     try {
-      final statement = await (_limit(mayTakeLong: mayTakeLong) != null
+      final statement = await (_isLimited(mayTakeLong: mayTakeLong)
           ? _connection.prepareWithin(
               sql,
               limit.atTurn,
@@ -3430,6 +3434,14 @@ final class _MySqlExecutor
     final bounded = timeout != null && !mayTakeLong;
     return left == null || (bounded && left >= timeout) ? null : left;
   }
+
+  /// Whether the client asks at the statement's turn how long it may take. In
+  /// a transaction also with work that has time enough now: the statement waits
+  /// for those before it, and there may be less when they are done. Throws when
+  /// the work was given up.
+  bool _isLimited({required bool mayTakeLong}) =>
+      _limit(mayTakeLong: mayTakeLong) != null ||
+      (inTransaction && CancellationToken.current?.remaining != null);
 
   /// Fails with [error], for a statement that is not sent because of it. In a
   /// transaction in its turn, so that it counts like the server's error when
@@ -3544,7 +3556,7 @@ final class _MySqlExecutor
     final mayTakeLong = _mayTakeLong(sql, own: own);
     final bool limited;
     try {
-      limited = _limit(mayTakeLong: mayTakeLong) != null;
+      limited = _isLimited(mayTakeLong: mayTakeLong);
     } catch (error, stack) {
       return Future<T>.error(error, stack);
     }
