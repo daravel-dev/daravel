@@ -123,7 +123,7 @@ final class StoreServer {
   /// A way to the server that a test can cut.
   Future<ServerProxy> proxy() {
     final uri = Uri.parse(_address);
-    return ServerProxy._start(
+    return ServerProxy.start(
       uri.host,
       uri.hasPort ? uri.port : (connection == 'pgsql' ? 5432 : 3306),
     );
@@ -134,7 +134,8 @@ final class StoreServer {
 final class ServerProxy {
   ServerProxy._(this._server);
 
-  static Future<ServerProxy> _start(String host, int port) async {
+  /// One to [host] at [port], until the test is over.
+  static Future<ServerProxy> start(String host, int port) async {
     final proxy = ServerProxy._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
     );
@@ -223,7 +224,12 @@ final class ServerProxy {
 
   void _cut() {
     final heard = _heard;
-    for (final socket in _open.toList()) {
+    final open = _open.toList();
+    // Before the first of them ends. One side that ends takes the other along
+    // while both are in it, and then the client's end would be this proxy's
+    // own, of which the client has not heard.
+    _open.clear();
+    for (final socket in open) {
       final end = _clients[socket];
       if (heard == null || end == null) {
         _clients.remove(socket);
@@ -234,7 +240,6 @@ final class ServerProxy {
         socket.close().ignore();
       }
     }
-    _open.clear();
   }
 
   /// Takes SERVER_STATUS_IN_TRANS out of the answers in [bytes], whole packets
