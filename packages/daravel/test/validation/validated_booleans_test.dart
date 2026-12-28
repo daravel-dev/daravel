@@ -78,6 +78,16 @@ void main() {
     expect(data.list<ValidatedData>('maps').single.integer('id'), 1);
   });
 
+  test('an empty text, which the rules let through, is null where the type '
+      'has that', () async {
+    final data = await post({
+      'ids': ['1', '', ' '],
+    }).validate({'ids': 'array', 'ids.*': 'nullable|integer'});
+    expect(data.list<int?>('ids'), [1, null, null]);
+    expect(data.list<String?>('ids'), ['1', '', ' '], reason: 'a text');
+    expect(() => data.list<int>('ids'), throwsStateError);
+  });
+
   test('an item that has no such value says which one and what it is', () {
     expect(
       () => const ValidatedData({
