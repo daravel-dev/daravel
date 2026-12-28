@@ -15,11 +15,13 @@ import 'package:test/test.dart';
 /// (daravel/test_models/broadcasting) lost presence members in Redis. Each
 /// server has a connection of its own, through a [_Proxy] that holds a
 /// command where the model stopped it. A cluster (`DARAVEL_TEST_REDIS_CLUSTER`)
-/// is reached without one, for the orders that need no holding.
+/// is reached without one, for the orders that need no holding: once with keys
+/// on several of its servers, and once with a hash tag in the prefix.
 void main() {
   for (final (name, variable) in [
     ('server', 'DARAVEL_TEST_REDIS'),
     ('cluster', 'DARAVEL_TEST_REDIS_CLUSTER'),
+    ('cluster with a hash tag', 'DARAVEL_TEST_REDIS_CLUSTER'),
   ]) {
     final url = Platform.environment[variable];
     if (url == null || url.isEmpty) {
@@ -28,20 +30,25 @@ void main() {
       });
       continue;
     }
-    group('on a $name', () => _suite(url, cluster: name == 'cluster'));
+    group(
+      'on a $name',
+      () => _suite(url, cluster: name != 'server', together: name != 'cluster'),
+    );
   }
 }
 
 const _room = 'presence-room';
 
-void _suite(String url, {required bool cluster}) {
+/// With [together] one script may have all the keys.
+void _suite(String url, {required bool cluster, required bool together}) {
   late String prefix;
   late RedisClient direct;
   late List<String> told;
   final closing = <Future<void> Function()>[];
 
   setUp(() async {
-    prefix = 'brace_${Random().nextInt(1 << 32)}_';
+    final random = 'brace_${Random().nextInt(1 << 32)}';
+    prefix = cluster && together ? '{$random}_' : '${random}_';
     direct = RedisClient(RedisConnectionConfig.fromUrl(url));
     told = [];
     final listening = direct.subscribe(['${prefix}daravel:broadcast']);
@@ -259,7 +266,10 @@ void _suite(String url, {required bool cluster}) {
       expect(await users(b), ['7']);
     });
 
-    for (final max in [null, 10]) {
+    // Otherwise the script that writes a member cannot see the heartbeat.
+    for (final max in [
+      if (together) ...[null, 10],
+    ]) {
       test(
         'is found when it dies after a join, also when it did not know '
         'that its heartbeat had ended${max == null ? '' : ' (a limit)'}',

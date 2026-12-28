@@ -242,6 +242,7 @@ void _suite(String url) {
     }
     // The members of a worker that stopped beating do not count.
     final stopped = state('daravel-worker-9');
+    await stopped.beat();
     await stopped.call('join', {
       'channel': 'presence-other',
       'socket': 'x1',
