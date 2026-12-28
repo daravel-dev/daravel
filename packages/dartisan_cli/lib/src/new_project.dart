@@ -549,6 +549,12 @@ APP_PORT=8000
 # APP_ISOLATES=auto
 # Server processes on consecutive ports behind a reverse proxy
 # APP_PROCESSES=1
+# true: one process that can swap to a new release on SIGHUP (`bin/server
+# serve:swap`): a launcher starts it, and the next one on APP_PORT + 1
+# SERVER_SWAP=false
+# true: exit code 13 instead of 0 when a stop cut requests or jobs off at the end of
+# SHUTDOWN_TIMEOUT
+# SHUTDOWN_REPORT_FORCED=false
 # Several replicas behind a load balancer: true refuses to start while
 # CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
 # unset, production warns; false checks nothing
