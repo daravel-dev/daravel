@@ -340,9 +340,11 @@ speaks and offers.
   comes to its end while the call still runs: a lock that one of them holds is
   given back, and so is the turn of `HTTP_MAX_CONCURRENCY`. Take such a lock
   in the tool, or have silent calls waited for, with `MCP_STREAM_AFTER=0` or,
-  for one endpoint, `streamAfter: Duration.zero`. A call is waited for in any
-  case inside a transaction that a middleware opened around the route, and
-  once the server drains. A transaction belongs in the tool all the same: a
+  for one endpoint, `streamAfter: Duration.zero`: such a call has the request
+  timeout, and does not learn that its client has gone. A call is waited for
+  in any case inside a transaction that a middleware opened around the route,
+  where what it reports comes with its result, and once the server drains,
+  where it is left out. A transaction belongs in the tool all the same: a
   tool that throws is answered with its failure, for clients of every
   revision, and the transaction around the route commits.
 - **Caching.** Lists and resources say that they are not to be cached

@@ -367,6 +367,13 @@ final class McpHttpEndpoint {
     final firstNotification = Completer<void>();
     StreamController<Object?>? live;
     final wantsStream = streaming && acceptsStream && hasRequests;
+    // A stream would end at once when the server drains, and the call with
+    // it; waited for, it has the time that is left. And the route ends with a
+    // stream: a transaction around it would commit what the call has written
+    // so far. Asked here, not where a handler may have one of its own.
+    final drain = Container.current.tryMake<DrainSignal>();
+    final inTransaction = wantsStream && _inTransaction;
+    bool drains() => drain?.isDraining ?? false;
     void notify(Map<String, Object?> message) {
       final stream = live;
       if (stream != null) {
@@ -376,7 +383,7 @@ final class McpHttpEndpoint {
         return;
       }
       early.add(message);
-      if (!firstNotification.isCompleted) {
+      if (!firstNotification.isCompleted && !inTransaction && !drains()) {
         firstNotification.complete();
       }
     }
@@ -444,7 +451,6 @@ final class McpHttpEndpoint {
     }
     if (wantsStream) {
       final silence = Completer<void>();
-      final drain = Container.current.tryMake<DrainSignal>();
       final after = streamAfter ?? config.streamAfter;
       // Where the timeout of the request stops the work
       // (HTTP_CANCEL_ON_TIMEOUT=enforce) it is waited for: a stream has none.
@@ -453,19 +459,15 @@ final class McpHttpEndpoint {
               after > Duration.zero &&
               CancellationToken.current?.remaining == null
           ? Timer(after, () {
-              // A stream would end at once when the server drains, and the
-              // call with it; waited for, it has the time that is left. And
-              // the route ends with a stream: a transaction around it would
-              // commit what the call has written so far.
-              if (!(drain?.isDraining ?? false) && !_inTransaction) {
+              if (!inTransaction && !drains()) {
                 silence.complete();
               }
             })
           : null;
       final streamed = await Future.any<bool>([
         // A notification may come right before the answer, and both be here
-        // at once.
-        work.then((_) => early.isNotEmpty),
+        // at once; or it was kept until now.
+        work.then((_) => early.isNotEmpty && !drains()),
         firstNotification.future.then((_) => true),
         silence.future.then((_) => true),
       ]);
@@ -476,7 +478,7 @@ final class McpHttpEndpoint {
             // Before 2026-07-28 a disconnect is not a cancellation.
             if (modern && !(live?.isClosed ?? true)) {
               request.cancellation.cancel(
-                drain?.isDraining ?? false
+                drains()
                     ? 'The server is stopping.'
                     : 'The client closed the stream.',
               );

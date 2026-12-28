@@ -356,11 +356,14 @@ server.
   yang dipegang salah satunya dilepas, begitu pula giliran
   `HTTP_MAX_CONCURRENCY`. Ambil lock seperti itu di dalam tool, atau biarkan
   panggilan yang diam ditunggu, dengan `MCP_STREAM_AFTER=0` atau, untuk satu
-  endpoint, `streamAfter: Duration.zero`. Panggilan selalu ditunggu di dalam
-  transaction yang dibuka middleware di sekeliling route, dan setelah server
-  mulai drain. Meski begitu, tempat transaction adalah di dalam tool: tool
-  yang melempar exception dijawab dengan kegagalannya, untuk client dari
-  revisi mana pun, dan transaction di sekeliling route tetap di-commit.
+  endpoint, `streamAfter: Duration.zero`: panggilan seperti itu terkena
+  request timeout, dan tidak tahu bahwa client-nya sudah pergi. Panggilan
+  selalu ditunggu di dalam transaction yang dibuka middleware di sekeliling
+  route, dan yang dilaporkannya datang bersama hasilnya; juga setelah server
+  mulai drain, dan di sana laporannya tidak ikut. Meski begitu, tempat
+  transaction adalah di dalam tool: tool yang melempar exception dijawab
+  dengan kegagalannya, untuk client dari revisi mana pun, dan transaction di
+  sekeliling route tetap di-commit.
 - **Cache.** Daftar dan resource menyebut bahwa isinya tidak untuk di-cache
   (`ttlMs: 0`, `cacheScope: private`), karena `authorize` bisa menampilkan
   hal lain ke user berikutnya.

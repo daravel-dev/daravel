@@ -100,6 +100,27 @@ Request _request(
   body: jsonEncode(message),
 );
 
+/// A call of [tool] as a client of the revision before sends it.
+Request _oldCall(String tool, {required String path}) => Request.fake(
+  method: 'POST',
+  path: path,
+  headers: const {
+    'accept': 'application/json, text/event-stream',
+    'content-type': 'application/json',
+    'mcp-protocol-version': '2025-11-25',
+  },
+  body: jsonEncode({
+    'jsonrpc': '2.0',
+    'id': 1,
+    'method': 'tools/call',
+    'params': {
+      'name': tool,
+      'arguments': <String, Object?>{},
+      '_meta': {'progressToken': 1},
+    },
+  }),
+);
+
 /// The error of [response], which has [status], [code] and the [id] of the
 /// request (none when it could not be read).
 Map<String, Object?> _error(
@@ -222,11 +243,13 @@ final class _Greeting extends McpServerResource {
   Object? read(McpContext context) => 'Hallo';
 }
 
-/// Two rows that belong together, with a silence between them.
+/// Two rows that belong together, with a silence between them, or a word on
+/// how far it is.
 final class _Booking extends McpServerTool {
-  _Booking(this.connection);
+  _Booking(this.connection, {this.tells = false});
 
   final String? connection;
+  final bool tells;
 
   @override
   String get name => 'book';
@@ -237,7 +260,11 @@ final class _Booking extends McpServerTool {
   @override
   Future<Object?> handle(ValidatedData input, McpContext context) async {
     await DB.table('rows', connection: connection).insert({'what': 'order'});
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    if (tells) {
+      context.progress(1, total: 2);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 150));
     await DB.table('rows', connection: connection).insert({'what': 'payment'});
     return 'booked';
   }
@@ -1286,12 +1313,17 @@ void main() {
 
     // The route ends when its answer becomes a stream, and with it what a
     // middleware began around it: half of the work would be committed.
-    for (final connection in [null, 'shop']) {
+    for (final (connection, tells) in [
+      (null, false),
+      ('shop', false),
+      (null, true),
+    ]) {
       test('nor inside a transaction around the route '
-          '(${connection ?? 'the default connection'})', () async {
+          '(${connection ?? 'the default connection'}'
+          '${tells ? ', a tool that reports its progress' : ''})', () async {
         final server = McpServerDefinition(
           name: 'shop',
-          tools: [_Booking(connection)],
+          tools: [_Booking(connection, tells: tells)],
         );
         final app = await patient(
           '50ms',
@@ -1304,17 +1336,29 @@ void main() {
           final schema = await Schema.builder(connection);
           await schema.create('rows', (table) => table.string('what'));
         });
-        final response = await app.handle(
-          _request(_tool('book'), path: '/book'),
-        );
-        expect(response.headers.contentType, startsWith('application/json'));
-        expect(utf8.decode(await response.bodyBytes()), contains('booked'));
-        expect(
-          await app.run(
-            () => DB.table('rows', connection: connection).pluck('what'),
-          ),
-          ['order', 'payment'],
-        );
+        for (final request in [
+          _request(_tool('book', meta: {'progressToken': 1}), path: '/book'),
+          _oldCall('book', path: '/book'),
+        ]) {
+          final response = await app.handle(request);
+          expect(
+            response.headers.contentType,
+            startsWith(tells ? 'text/event-stream' : 'application/json'),
+          );
+          final body = utf8.decode(await response.bodyBytes());
+          expect(body, contains('booked'));
+          // What it reported comes with the result.
+          expect(body.contains('notifications/progress'), tells);
+          expect(
+            await app.run(() async {
+              final rows = DB.table('rows', connection: connection);
+              final what = await rows.pluck('what');
+              await rows.delete();
+              return what;
+            }),
+            ['order', 'payment'],
+          );
+        }
       });
     }
 
@@ -1330,6 +1374,42 @@ void main() {
       expect(response.headers.contentType, startsWith('application/json'));
       expect(utf8.decode(await response.bodyBytes()), contains('done'));
       expect(await slowFinished.future, isFalse, reason: 'it ran to its end');
+    });
+
+    test('nor for a tool that has something to report only then', () async {
+      var started = Completer<void>();
+      final app = await patient(
+        '5s',
+        server: McpServerDefinition(
+          name: 'steps',
+          tools: [
+            McpServerTool.from(
+              name: 'steps',
+              description: 'Reports its progress once.',
+              handle: (input, context) async {
+                started.complete();
+                await Future<void>.delayed(const Duration(milliseconds: 150));
+                context.progress(1, total: 2);
+                await Future<void>.delayed(const Duration(milliseconds: 150));
+                return 'done';
+              },
+            ),
+          ],
+        ),
+      );
+      const path = '/mcp/public';
+      for (final request in [
+        _request(_tool('steps', meta: {'progressToken': 1}), path: path),
+        _oldCall('steps', path: path),
+      ]) {
+        started = Completer<void>();
+        final answer = app.handle(request);
+        await started.future;
+        app.markDraining();
+        final response = await answer;
+        expect(response.headers.contentType, startsWith('application/json'));
+        expect(utf8.decode(await response.bodyBytes()), contains('done'));
+      }
     });
 
     test('the reason of the cancellation says who ended the stream', () async {
