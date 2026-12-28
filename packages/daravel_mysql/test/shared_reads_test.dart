@@ -24,6 +24,7 @@ void main() {
     int shared = 4,
     Duration? timeout,
     Duration connectTimeout = const Duration(seconds: 2),
+    StatementTimeoutMode mode = StatementTimeoutMode.client,
   }) => MySqlDriver(
     host: '127.0.0.1',
     port: server.port,
@@ -34,7 +35,7 @@ void main() {
     sharedReads: shared,
     connectTimeout: connectTimeout,
     queryTimeout: timeout ?? const Duration(seconds: 20),
-    statementTimeoutMode: StatementTimeoutMode.client,
+    statementTimeoutMode: mode,
     onWarning: warnings.add,
     metrics: MetricsRegistry(),
   );
@@ -340,17 +341,136 @@ void main() {
     expect(server.connections, 1);
   });
 
+  group('one that took as long as the server lets it', () {
+    const limit = Duration(milliseconds: 1500);
+    const asks = MySqlReply.asksHits;
+    const mariaDb = '11.8.10-MariaDB';
+    final late = isA<StatementTimeoutException>();
+
+    /// What 1 to 4 got, of which the first run of each of [slow] took that
+    /// part of the limit, and with [isEmpty] had no row. The server's count is
+    /// [hits] then, or refused.
+    Future<Map<int, Object?>> run(
+      Map<int, double> slow, {
+      String version = mariaDb,
+      int? hits = 0,
+      bool isEmpty = false,
+    }) async {
+      server.other = (_, text) => switch (text) {
+        'SELECT VERSION() AS v' => MySqlReply.texts({'v': version}),
+        asks when hits == null => MySqlReply.error(1193, ''),
+        asks => MySqlReply.hits(hits!),
+        _ => null,
+      };
+      await open(make(timeout: limit, mode: StatementTimeoutMode.server));
+      final left = {...slow};
+      final cut = <int>{};
+      server
+        ..before = (value) {
+          final part = left.remove(value);
+          if (part != null && isEmpty) {
+            cut.add(value!);
+          }
+          return Future<void>.delayed(limit * (part ?? 0));
+        }
+        ..answer = (value, right) =>
+            cut.remove(value) ? MySqlReply.none() : right;
+      final got = <int, Object?>{};
+      Future<void> note(int value) async {
+        try {
+          got[value] = await read(value);
+        } on Object catch (error) {
+          got[value] = error;
+        }
+      }
+
+      await Future.wait([read(0), for (var i = 1; i <= 4; i++) note(i)]);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+      expect(server.connections, 1);
+      return got;
+    }
+
+    int asked() => server.texts.where((text) => text == asks).length;
+
+    for (final (part, version) in [
+      (0.92, mariaDb),
+      (1.2, mariaDb),
+      (1.2, '8.4.13'),
+    ]) {
+      test('keeps its answer when it was not hit, after $part of it: '
+          '$version', () async {
+        final got = await run({2: part}, version: version);
+        expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+        expect(server.asked.nonNulls, [0, 1, 2, 3, 4]);
+        expect(asked(), version == mariaDb ? 1 : 0);
+        expect(driver.poolUsage()!.readsSentAgain, 0);
+        // And so does one that runs alone.
+        server.before = (value) =>
+            Future<void>.delayed(value == 9 ? limit * 0.92 : Duration.zero);
+        expect(await read(9), 9);
+      });
+    }
+
+    for (final part in [0.92, 1.2]) {
+      test('and when nobody says whether it was, after $part', () async {
+        expect(await run({2: part}, hits: null), {1: 1, 2: 2, 3: 3, 4: 4});
+        expect(server.asked.nonNulls, [0, 1, 2, 3, 4]);
+      });
+    }
+
+    for (final (what, hits, isEmpty) in [
+      ('it was hit', 1, false),
+      ('it was hit, and has found nothing', 1, true),
+      ('nobody says so, and it has found nothing', null, true),
+    ]) {
+      Future<Map<int, Object?>> after(double part) =>
+          run({2: part}, hits: hits, isEmpty: isEmpty);
+
+      test('runs once more, alone, when $what', () async {
+        expect(await after(0.92), {1: 1, 2: 2, 3: 3, 4: 4});
+        expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 2]);
+        expect(server.reads, 3, reason: 'the four in one batch');
+      });
+
+      test('is told so, alone, when $what, with no time left', () async {
+        expect(await after(1.2), {1: 1, 2: late, 3: 3, 4: 4});
+        expect(server.asked.nonNulls, [0, 1, 2, 3, 4]);
+      });
+    }
+
+    for (final (hits, last) in [(1, 3), (2, late)]) {
+      test('is not taken for another that was told: $hits hit', () async {
+        server
+          ..fails.add(2)
+          ..killError = (1969, 'max_statement_time exceeded');
+        expect(await run({2: 0.92, 3: 0.92}, hits: hits), {
+          1: 1,
+          2: late.having((error) => error.code, 'code', 1969),
+          3: last,
+          4: 4,
+        });
+        expect(server.asked.nonNulls, [0, 1, 2, 3, 4]);
+        expect(asked(), 1);
+      });
+    }
+  });
+
   group('a read that takes long, with others in its batch,', () {
+    const mariaDb = '11.8.10-MariaDB';
+
     /// Two connections. 2 and, with [second], 3 take until a KILL or [free].
     Future<(Map<int, Object?>, Future<void>, Completer<void>)> run({
       int pool = 2,
       bool second = false,
       bool heeds = true,
+      int? cuts,
       int? room,
       Duration connectTimeout = const Duration(seconds: 2),
       Duration? timeout,
+      String version = '8.4.13',
     }) async {
       server.room = room ?? server.room;
+      server.version = version;
       server.other = (_, text) {
         if (text.contains('CONNECTION_ID() AS id')) {
           return MySqlReply.texts({'id': '1', 'user': 'u'});
@@ -382,7 +502,18 @@ void main() {
           while (!free.isCompleted && !killed.contains(value)) {
             if (heeds && server.kills > kills) {
               killed.add(value!);
-              server.fails.add(value);
+              if (cuts == null) {
+                server.fails.add(value);
+                return;
+              }
+              final right = server.answer;
+              server.answer = (value, answer) {
+                if (value != cuts) {
+                  return answer;
+                }
+                server.answer = right;
+                return MySqlReply.row([0]);
+              };
               return;
             }
             await Future<void>.delayed(const Duration(milliseconds: 1));
@@ -450,6 +581,25 @@ void main() {
         await all;
         expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
         expect(driver.poolUsage()!.readsSentAgain, 1);
+      });
+    }
+
+    // MariaDB gives a statement that is stopped while it is planned the answer
+    // to nothing, at times: no rows, or 0 for a count. It gives no error.
+    for (final (cut, what) in [(2, 'it'), (3, 'the one behind it')]) {
+      test('and whose KILL ends $what with the answer to nothing: nobody gets '
+          'that, and it is the last to run once more', () async {
+        final (got, all, free) = await run(cuts: cut, version: mariaDb);
+        await until(() => got.length == 3);
+        expect(got, {1: 1, 3: 3, 4: 4});
+        free.complete();
+        await all;
+        expect(got[2], 2);
+        expect(server.kills, 1);
+        // Not the one that had its answer before.
+        expect(server.asked.where((value) => value == 1), hasLength(1));
+        expect(driver.poolUsage()!.readsSentAgain, 3);
+        expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
       });
     }
 
@@ -701,6 +851,49 @@ void main() {
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
     });
 
+    /// How often 1 to 4 went out.
+    List<int> times() => [
+      for (var i = 1; i <= 4; i++)
+        server.asked.where((value) => value == i).length,
+    ];
+
+    for (final version in ['8.4.13', mariaDb]) {
+      test('and whose KILL is not heeded before the time of all is up: none '
+          'runs once more, for nobody: $version', () async {
+        final (got, all, free) = await run(
+          heeds: false,
+          timeout: const Duration(seconds: 1),
+          version: version,
+        );
+        await until(() => got.length == 4);
+        final late = isA<StatementTimeoutException>();
+        expect(got, {for (var i = 1; i <= 4; i++) i: late});
+        expect(server.kills, 1);
+        free.complete();
+        await all;
+        await until(() => driver.inFlight == 0);
+        expect(times(), [1, 1, 1, 1]);
+        expect(driver.poolUsage()!.inUse, 0);
+        expect(await Future.wait([for (var i = 5; i < 9; i++) read(i)]), [
+          for (var i = 5; i < 9; i++) i,
+        ]);
+      });
+    }
+
+    test('and whose time was up on the server when the KILL came is told '
+        'so', () async {
+      server.killError = (3024, 'maximum statement execution time exceeded');
+      final (got, all, _) = await run();
+      await all;
+      expect(
+        got[2],
+        isA<MySQLServerException>().having((e) => e.errorCode, 'code', 3024),
+      );
+      expect([got[1], got[3], got[4]], [1, 3, 4]);
+      expect(times(), [1, 1, 1, 1]);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+    });
+
     test('and is stopped once more by somebody else is told so', () async {
       final (got, all, free) = await run();
       while (server.asked.where((value) => value == 2).length < 2) {
@@ -746,18 +939,27 @@ void main() {
       expect(server.asked.nonNulls, hasLength(4 + 32));
     });
 
-    test('and whose KILL comes too late keeps its answer', () async {
-      final (got, all, free) = await run(heeds: false);
-      while (server.kills == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
-      free.complete();
-      await all;
-      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
-      expect(server.asked.where((value) => value == 2), hasLength(1));
-      expect(driver.poolUsage()!.readsSentAgain, 0);
-      expect(await read(5), 5);
-    });
+    for (final (what, version, again) in [
+      ('keeps its answer', '8.4.13', 0),
+      (
+        'runs once more too, as its answer may be that of one that was stopped',
+        mariaDb,
+        1,
+      ),
+    ]) {
+      test('and whose KILL comes too late $what: $version', () async {
+        final (got, all, free) = await run(heeds: false, version: version);
+        while (server.kills == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        free.complete();
+        await all;
+        expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+        expect(times(), [1, for (var i = 2; i <= 4; i++) 1 + again]);
+        expect(driver.poolUsage()!.readsSentAgain, 3 * again);
+        expect(await read(5), 5);
+      });
+    }
   });
 
   test('a pool that is closed opens no connection for one that still '

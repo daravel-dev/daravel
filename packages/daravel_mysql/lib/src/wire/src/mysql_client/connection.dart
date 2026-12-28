@@ -102,6 +102,36 @@ class MySQLConnection {
   /// whole.
   _Reply? _reply;
 
+  /// Daravel: what the server called itself in its greeting. A proxy may have
+  /// said it.
+  String get serverVersion => _serverVersion;
+  String _serverVersion = '';
+
+  /// Daravel: whether the server is a MariaDB, which now and then stops a
+  /// statement that it still plans without an error (measured on 11.8): a
+  /// `SELECT` has found nothing then, an `UPDATE` or a `DELETE` no row, and a
+  /// `CALL` says that all is well. MySQL always gives its error.
+  bool isMariaDb = false;
+
+  /// Daravel: how long that lets each statement of this session run
+  /// (`max_statement_time`). It is asked how many it has stopped
+  /// ([_LimitCheck]) after each one that took as long, or a tenth less: its
+  /// clock and this one do not run alike.
+  set serverLimit(Duration limit) =>
+      _serverLimit = limit.inMicroseconds * 9 ~/ 10;
+  int? _serverLimit;
+
+  /// Whether that limit may have hit what took so many microseconds and ended
+  /// with [error], if any.
+  bool _mayBeHit(int time, MySQLServerException? error) =>
+      switch (_serverLimit) {
+        null => false,
+        final limit => time >= limit || error?.errorCode == _LimitCheck.code,
+      };
+
+  /// How many statements of this session it has hit; null when nobody knows.
+  int? _limitHits = 0;
+
   /// Fails the command waiting for its reply; set while it runs. Without it,
   /// a command (and the commands queued behind it) waited forever when the
   /// server closed the connection (KILL, restart, network).
@@ -1040,6 +1070,7 @@ class MySQLConnection {
       throw MySQLClientException("Expected MySQLPacketInitialHandshake packet");
     }
     // logger.d(payload);
+    _serverVersion = payload.serverVersion;
     _serverCapabilities = payload.capabilityFlags;
     _serverConnectionId = payload.connectionID;
     _authSeed = _buildCachingSha2Seed(
@@ -1250,14 +1281,19 @@ class MySQLConnection {
     Object Function() late, {
     bool numbers = false,
     RowsWanted? rows,
+    bool isScript = false,
   }) {
     if (_atOnce(query, params,
-            numbers: numbers, rows: rows, closeAfter: limit, late: late)
+            numbers: numbers,
+            rows: rows,
+            isScript: isScript,
+            closeAfter: limit,
+            late: late)
         case final running?) {
       return running;
     }
-    Future<IResultSet> run() =>
-        _execute(query, params, false, null, numbers: numbers, rows: rows);
+    Future<IResultSet> run() => _execute(query, params, false, null,
+        numbers: numbers, rows: rows, isScript: isScript);
     return _inOwnTransaction
         ? _serialized(() => closingAfter(run(), limit, late))
         : closingAfter(_serialized(run), limit, late);
@@ -1374,6 +1410,7 @@ class MySQLConnection {
         wanted: rows,
         stmt: stmt,
         seen: inTransaction ? _seenOf(query, isScript) : null,
+        query: isScript ? null : query,
         inTransaction: inTransaction,
         turn: shares ? null : _commandTail = _Turn(),
       );
@@ -1434,7 +1471,10 @@ class MySQLConnection {
     _state = _MySQLConnectionState.waitingCommandResponse;
     ++_commandSerial;
     _reply = reply;
-    if (reply case _BufferedReply(:final seen?)) _noteSent(seen.effect);
+    if (reply case final _BufferedReply command) {
+      if (command.seen case final seen?) _noteSent(seen.effect);
+      if (_serverLimit != null) command._begun = ReadBatch.now;
+    }
     try {
       _send(packet);
     } catch (error, stackTrace) {
@@ -1579,9 +1619,10 @@ class MySQLConnection {
         );
       }
       final timeout = limit == null ? queryTimeout : limit();
-      final futureResult =
-          _executePreparedStmt(stmt, values, iterable, numbers, rows, seen);
-      return _applyQueryTimeout(futureResult, timeout, mayKill, more);
+      final futureResult = _executePreparedStmt(
+          stmt, values, iterable, numbers, rows, seen, plan.query);
+      return _applyQueryTimeout(
+          futureResult, timeout, mayKill, more, plan.query);
     }
 
     query = plan.query;
@@ -1610,10 +1651,16 @@ class MySQLConnection {
     }
 
     if (!iterable) {
+      final single = isScript ? null : query;
       final reply = _BufferedReply(this,
-          binary: false, numbers: numbers, wanted: rows, seen: seen);
+          binary: false,
+          numbers: numbers,
+          wanted: rows,
+          seen: seen,
+          query: single);
       _await(reply, encodedPacket);
-      return _applyQueryTimeout(reply.future, queryTimeout, mayKill, more);
+      return _applyQueryTimeout(
+          reply.future, queryTimeout, mayKill, more, single);
     }
 
     if (seen != null) _noteSent(seen.effect);
@@ -2040,8 +2087,8 @@ class MySQLConnection {
 
   /// One blank at a time: a `\s+` in here could split a run of them in 2^n
   /// ways, and 25 in front of an UPDATE held up the isolate for seconds.
-  static const _betweenWords =
-      r'(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
+  static const _betweenWords = r'(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n'
+      r'|--(?:[^\S\n][^\n]*)?\n)*';
 
   /// Daravel: sends [sql], which begins the transaction, commits it, or asks
   /// whether it is open. A server that says nothing to it for [_boundaryLimit]
@@ -2435,6 +2482,8 @@ class MySQLConnection {
   late final TimeLimit _timeLimit = TimeLimit(
     decrypting: () =>
         _secure ? const Duration(milliseconds: 20) : Duration.zero,
+    settling: () =>
+        _reply is _LimitCheck ? _LimitCheck._patience : Duration.zero,
   );
 
   Future<T> _applyQueryTimeout<T>(
@@ -2442,13 +2491,14 @@ class MySQLConnection {
     Duration? queryTimeout, [
     MayKill? mayKill,
     Duration Function()? more,
+    String? query,
   ]) {
     if (queryTimeout == null) return future;
     var given = queryTimeout;
     return _limited(
       future,
       queryTimeout,
-      () => _stopCommand(future, given, mayKill),
+      () => _stopCommand(future, given, mayKill, query),
       more == null
           ? null
           : () {
@@ -2511,11 +2561,13 @@ class MySQLConnection {
   ///
   /// Daravel: gives its result when the server has confirmed it after all, a
   /// write for one: that is done. Not rows, which can be those of a statement
-  /// that was stopped (`SELECT SLEEP(5)`).
+  /// that was stopped (`SELECT SLEEP(5)`), nor what a MariaDB says of one that
+  /// has found nothing ([_mayBeCut]; [query] is null when it is not known).
   Future<T> _stopCommand<T>(
     Future<T> future,
     Duration queryTimeout,
     MayKill? mayKill,
+    String? query,
   ) async {
     // Daravel: the server may still answer with the error that ends the
     // transaction. The caller gets the timeout then, and
@@ -2524,7 +2576,11 @@ class MySQLConnection {
     var isUnanswered = false;
     final answered = future.then<void>((value) {
       if (value is IResultSet && _hasNoRows(value)) {
-        confirmed = value;
+        if (!isMariaDb ||
+            query == null ||
+            !_mayBeCut(query, value, isHit: false)) {
+          confirmed = value;
+        }
       } else {
         // It has not said that it stopped it: an `INSERT … RETURNING` is done.
         isUnanswered = true;
@@ -2552,6 +2608,8 @@ class MySQLConnection {
     } catch (_) {
       isUnanswered = true;
       _forceClose();
+      // Given now, if it was there and the server was asked about it.
+      await answered.timeout(_stopGrace, onTimeout: () {});
     }
     if (confirmed case final result?) {
       return result;
@@ -2561,6 +2619,54 @@ class MySQLConnection {
       isUnanswered: isUnanswered,
     );
   }
+
+  /// Daravel: whether [result], the answer to [query], can be that of one that
+  /// a MariaDB has stopped ([isMariaDb]): it says that nothing was found. An
+  /// `INSERT … SELECT` always had its error when measured.
+  ///
+  /// [isHit] says that the server's limit has hit it, which it also does at the
+  /// very end of one that has done its work. Then what a `SELECT` gave is not
+  /// believed either, and what a `CALL` says never tells anything.
+  static bool _mayBeCut(String query, IResultSet result,
+      {required bool isHit}) {
+    final hasRows = result.cols.isNotEmpty;
+    return switch (_firstWord.firstMatch(query)?[1]!.toLowerCase()) {
+      'call' => isHit,
+      'insert' || 'replace' when !isHit => false,
+      // The rows of RETURNING show what was changed.
+      'insert' ||
+      'replace' ||
+      'update' ||
+      'delete' when hasRows =>
+        _valuesOf(result).isEmpty,
+      'insert' ||
+      'replace' ||
+      'update' ||
+      'delete' ||
+      'select' ||
+      'with' when !hasRows =>
+        result.affectedRows == BigInt.zero,
+      _ => hasRows && (isHit || _saysNothing(result)),
+    };
+  }
+
+  static Iterable<Iterable<Object?>> _valuesOf(IResultSet result) =>
+      result.collected?.values ?? result.rows.map((row) => row.values);
+
+  /// Whether there are no rows, or one of zeros and NULLs, as a count and a
+  /// sum of nothing give.
+  static bool _saysNothing(IResultSet result) {
+    final rows = _valuesOf(result).take(2).toList();
+    return rows.isEmpty ||
+        rows.length == 1 &&
+            rows.single.every((value) =>
+                value == null ||
+                value == 0 ||
+                value is String && (value.isEmpty || num.tryParse(value) == 0));
+  }
+
+  static final RegExp _firstWord =
+      RegExp('^$_betweenWords([a-z]+)', caseSensitive: false);
 
   /// Daravel: whether [result], and with a script each one after it, is an OK.
   static bool _hasNoRows(IResultSet result) {
@@ -2577,7 +2683,10 @@ class MySQLConnection {
   ///
   /// Daravel: with [_Kill.unknown], and after a timeout of this future, it may
   /// still stop something, so the connection must be closed then.
-  Future<_Kill> _killRunningQuery([MayKill? mayKill]) async {
+  ///
+  /// [onSend] is called when it goes out.
+  Future<_Kill> _killRunningQuery(
+      [MayKill? mayKill, void Function()? onSend]) async {
     if (_serverConnectionId == 0) return _Kill.none;
     MySQLConnection? killer;
     var isSent = false;
@@ -2603,6 +2712,7 @@ class MySQLConnection {
         return _Kill.none;
       }
       isSent = true;
+      onSend?.call();
       await killer.execute('KILL QUERY $_serverConnectionId');
       return _Kill.done;
     } catch (error) {
@@ -2830,6 +2940,7 @@ class MySQLConnection {
     bool numbers = false,
     RowsWanted? rows,
     _Seen? seen,
+    String? query,
   ]) async {
     if (!_connected) {
       throw MySQLClientException(
@@ -2857,7 +2968,12 @@ class MySQLConnection {
       return _stream(packet, binary: true);
     }
     final reply = _BufferedReply(this,
-        binary: true, numbers: numbers, wanted: rows, stmt: stmt, seen: seen);
+        binary: true,
+        numbers: numbers,
+        wanted: rows,
+        stmt: stmt,
+        seen: seen,
+        query: query);
     _await(reply, packet);
     return reply.future;
   }
@@ -3768,6 +3884,7 @@ final class _BufferedReply implements _Reply {
     this.stmt,
     this.batch,
     this.seen,
+    this.query,
     this.inTransaction = false,
     this.turn,
   });
@@ -3790,6 +3907,11 @@ final class _BufferedReply implements _Reply {
 
   /// See [MySQLConnection._seenOf].
   final _Seen? seen;
+
+  /// The text, when it is one statement; null when it is not known to be. And
+  /// when it was sent, by [ReadBatch.now], if the server has a limit for it.
+  final String? query;
+  int _begun = 0;
 
   /// Whether an error of the server is noted for the transaction of the
   /// connection; else the caller does.
@@ -3828,8 +3950,9 @@ final class _BufferedReply implements _Reply {
         return;
       }
       final answered = _answeredLate = Completer<IResultSet>();
-      _connection._stopCommand(answered.future, given, mayKill).then<void>(
-          (result) {
+      _connection
+          ._stopCommand(answered.future, given, mayKill, query)
+          .then<void>((result) {
         _endTurn();
         _result.complete(result);
       }, onError: (Object error, StackTrace stackTrace) {
@@ -4019,8 +4142,7 @@ final class _BufferedReply implements _Reply {
       batch._answered(error: error);
       return;
     }
-    _connection._markConnectionEstablished();
-    fail(error);
+    _finish(error);
   }
 
   void _addRows() {
@@ -4072,9 +4194,113 @@ final class _BufferedReply implements _Reply {
       _step = _start;
       return;
     }
-    _connection._markConnectionEstablished();
-    _complete();
+    _finish();
   }
+
+  /// Ends the command: all of its answer is there, or its [error].
+  void _finish([MySQLServerException? error]) {
+    if (_connection._serverLimit != null &&
+        _connection._mayBeHit(ReadBatch.now - _begun, error)) {
+      _connection._await(
+          _LimitCheck(_connection, (more) => _settle(more, error)),
+          _LimitCheck._question);
+      return;
+    }
+    _connection._markConnectionEstablished();
+    error == null ? _complete() : fail(error);
+  }
+
+  /// The end, once the server was asked how many [more] its limit has hit.
+  void _settle(int? more, MySQLServerException? error) {
+    final query = this.query;
+    if (error != null) {
+      fail(error);
+    } else if (query != null &&
+        more != 0 &&
+        MySQLConnection._mayBeCut(query, _first!, isHit: more != null)) {
+      fail(_LimitCheck.missing, StackTrace.current);
+    } else {
+      _complete();
+    }
+  }
+}
+
+/// Daravel: asks a MariaDB how many statements of the session its limit has
+/// hit, behind the answer to what may be one of them: those too that it stopped
+/// without an error. Also behind an error, or the count would be taken for the
+/// next one's.
+final class _LimitCheck implements _Reply {
+  _LimitCheck(this._connection, this._settle) {
+    _grace = Timer(_patience, _connection._forceClose);
+  }
+
+  final MySQLConnection _connection;
+
+  /// Gets how many it has hit since the last question; null when nobody knows.
+  final void Function(int? more) _settle;
+  final int _begun = ReadBatch.now;
+
+  /// A server that has just answered does so again at once, or it is gone. The
+  /// command's own time does not end meanwhile ([TimeLimit.settling]).
+  static const _patience = Duration(seconds: 3);
+  late final Timer _grace;
+
+  /// `ER_STATEMENT_TIMEOUT`, and the error that the server did not give.
+  static const int code = 1969;
+  static const missing = MySQLServerException(
+      'Query execution was interrupted (max_statement_time exceeded)', code);
+
+  /// With the number of the session: a proxy may have asked another.
+  static final Uint8List _question =
+      MySQLConnection._queryPacket('SELECT CONNECTION_ID(), VARIABLE_VALUE '
+          'FROM information_schema.SESSION_STATUS '
+          "WHERE VARIABLE_NAME = 'Max_statement_time_exceeded'");
+
+  /// How many packets have come, and how many of them an EOF: one is behind
+  /// the columns, one behind the row.
+  int _packets = 0;
+  int _ends = 0;
+  int? _hits;
+  bool _isOver = false;
+
+  void _end(int? hits) {
+    if (_isOver) {
+      return;
+    }
+    _isOver = true;
+    _grace.cancel();
+    final before = _connection._limitHits;
+    // It may have been hit itself, once it had read the count.
+    _connection._limitHits =
+        _connection._mayBeHit(ReadBatch.now - _begun, null) ? null : hits;
+    // After a `FLUSH STATUS` there are fewer. Where there are as many again,
+    // nothing tells of the hit.
+    _settle(
+        hits == null || before == null || hits < before ? null : hits - before);
+  }
+
+  @override
+  void packet(Uint8List buffer, int start, int end) {
+    final head = start < end ? buffer[start] : -1;
+    if (head == 0xfe && end - start < 9) {
+      _ends++;
+    } else if (_ends == 1) {
+      // The number of the session, and the count up to the end.
+      final count = start + head + 2;
+      if (count <= end &&
+          String.fromCharCodes(buffer, start + 1, count - 1) ==
+              '${_connection._serverConnectionId}') {
+        _hits = int.tryParse(String.fromCharCodes(buffer, count, end));
+      }
+    }
+    if (_ends == 2 || head == 0xff || _packets++ == 0 && head == 0) {
+      _connection._markConnectionEstablished();
+      _end(_hits);
+    }
+  }
+
+  @override
+  void fail(Object error, [StackTrace? stackTrace]) => _end(null);
 }
 
 /// Daravel: the answers to [MySQLConnection.answersInOrder].
@@ -4161,6 +4387,11 @@ final class BatchedRead {
   int begun = 0;
   int ended = 0;
 
+  /// Whether the server may have stopped it at its own limit and not said so:
+  /// it took as long, and [MySQLConnection.serverLimit] has hit more of the
+  /// batch than have the error; or nobody knows, and it has found nothing.
+  bool mayBeCut = false;
+
   IResultSet? _result;
   MySQLServerException? _error;
   bool _isWhole = false;
@@ -4201,6 +4432,11 @@ final class ReadBatch implements _Reply {
   int _statusFlags = mysqlServerFlagAutocommit;
   _BufferedReply? _part;
   bool _isFenced = false;
+
+  /// Whether the server's limit may have hit one of them, and how many have
+  /// its error.
+  bool _mayBeHit = false;
+  int _told = 0;
 
   int get length => _reads.length;
 
@@ -4267,7 +4503,23 @@ final class ReadBatch implements _Reply {
   /// next read. Until this future is over the connection must not go to anybody
   /// else, nor after it when it gives false: the KILL may still come then.
   Future<bool> stop(MayKill mayKill) async =>
-      await _connection._killRunningQuery(mayKill) != _Kill.unknown;
+      await _connection._killRunningQuery(mayKill, () {
+        _kills++;
+        _killedFrom ??= _answers;
+      }) !=
+      _Kill.unknown;
+
+  /// How many times it was asked, and the place of the first read that had no
+  /// answer then: that one, or one behind it, is what was stopped. Null when it
+  /// never was.
+  int get kills => _kills;
+  int _kills = 0;
+  int? get killedFrom => _killedFrom;
+  int? _killedFrom;
+
+  /// Whether the server gives each read that it stops an error:
+  /// [MySQLConnection.isMariaDb].
+  bool get tellsWhatItStops => !_connection.isMariaDb;
 
   /// Closes the connection.
   void close() => _connection._forceClose();
@@ -4353,15 +4605,21 @@ final class ReadBatch implements _Reply {
   /// One read has its answer.
   void _answered(
       {IResultSet? result, MySQLServerException? error, int? statusFlags}) {
-    final read = _reads[_answers];
+    final read = _reads[_answers]..ended = now;
     if (error == null) {
       _check(result?.resultColumns, read._stmt, statusFlags!);
       _statusFlags = statusFlags;
     }
+    if (_connection._mayBeHit(read.ended - read.begun, error)) {
+      _mayBeHit = true;
+      read.mayBeCut = error == null;
+      if (error?.errorCode == _LimitCheck.code) {
+        _told++;
+      }
+    }
     read
       .._result = result
-      .._error = error
-      ..ended = now;
+      .._error = error;
     _part = null;
     if (++_answers < length) {
       _reads[_answers].begun = read.ended;
@@ -4406,6 +4664,28 @@ final class ReadBatch implements _Reply {
       _connection._forceClose();
       return;
     }
+    if (_mayBeHit) {
+      _connection._await(
+          _LimitCheck(_connection, _settle), _LimitCheck._question);
+      return;
+    }
+    _connection._markConnectionEstablished();
+    _finish();
+  }
+
+  /// The end, once the server was asked how many [more] its limit has hit.
+  void _settle(int? more) {
+    for (final read in _reads) {
+      if (read.mayBeCut) {
+        read.mayBeCut = more == null
+            ? MySQLConnection._saysNothing(read._result!)
+            : more > _told;
+      }
+    }
+    _finish();
+  }
+
+  void _finish() {
     _isOver = true;
     for (final read in _reads) {
       read._isWhole = true;
@@ -4413,7 +4693,6 @@ final class ReadBatch implements _Reply {
     _connection
       .._timeLimit.end(_tooLate)
       .._noteStatus(_statusFlags)
-      .._markConnectionEstablished()
       .._releaseTurn(_turn);
     _whole.complete();
   }

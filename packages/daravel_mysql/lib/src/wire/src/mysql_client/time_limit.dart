@@ -15,9 +15,14 @@ final class TimeLimit {
   /// [decrypting] is how long the socket may take to hand over what has
   /// arrived, asked when the timer fires late: TLS decrypts on another thread
   /// and tells of it some turns of the event loop later.
-  TimeLimit({required this.decrypting});
+  ///
+  /// [settling] is how much longer a command has when its time is up, asked
+  /// before anybody is told: not nothing once its answer is there, and the
+  /// server is asked about it.
+  TimeLimit({required this.decrypting, this.settling});
 
   final Duration Function() decrypting;
+  final Duration Function()? settling;
 
   static final Stopwatch _clock = Stopwatch()..start();
 
@@ -109,7 +114,10 @@ final class TimeLimit {
       _timer = Zone.root.createTimer(decrypting(), _rang);
       return;
     }
-    final longer = _more?.call() ?? Duration.zero;
+    var longer = settling?.call() ?? Duration.zero;
+    if (longer <= Duration.zero) {
+      longer = _more?.call() ?? Duration.zero;
+    }
     if (longer > Duration.zero) {
       _deadline = now + longer.inMicroseconds;
       _looked = false;

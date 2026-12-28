@@ -33,6 +33,9 @@ final class FakeMySql {
   final ServerSocket _server;
   final List<Socket> _sockets = [];
 
+  /// What it calls itself in its greeting.
+  String version = '8.4.0-fake';
+
   int get port => _server.port;
 
   /// The values asked for, in the order they came; a PING is null.
@@ -46,6 +49,9 @@ final class FakeMySql {
 
   /// Waited for before each answer.
   Future<void> Function(int? value) before = (_) async {};
+
+  /// Waited for before each answer to something else than a value.
+  Future<void> Function(String text) beforeText = (_) async {};
 
   /// What a client that asks for something else than a value is told, if not
   /// the usual; with [MySqlReply.hangUp] its connection ends instead.
@@ -114,8 +120,8 @@ abstract final class MySqlReply {
     ...payload,
   ];
 
-  static List<int> ok([int sequence = 1, int status = 2]) =>
-      packet(sequence, [0, 0, 0, status, 0, 0, 0]);
+  static List<int> ok([int sequence = 1, int status = 2, int changed = 0]) =>
+      packet(sequence, [0, changed, 0, status, 0, 0, 0]);
 
   static List<int> error(int code, String message, [int sequence = 1]) =>
       packet(sequence, [
@@ -138,6 +144,23 @@ abstract final class MySqlReply {
     ...[12, type == 253 ? 45 : 63, 0, length, 0, 0, 0, type, 0, 0, 0, 0, 0],
   ]);
 
+  /// What a MariaDB is asked behind a statement that its limit may have hit,
+  /// and its answer: how many it has hit in that session.
+  static const String asksHits =
+      'SELECT CONNECTION_ID(), VARIABLE_VALUE '
+      'FROM information_schema.SESSION_STATUS '
+      "WHERE VARIABLE_NAME = 'Max_statement_time_exceeded'";
+  static List<int> hits(int hits, {int session = 1}) =>
+      texts({'CONNECTION_ID()': '$session', 'VARIABLE_VALUE': '$hits'});
+
+  /// No row, in the binary protocol.
+  static List<int> none() => [
+    ...packet(1, [1]),
+    ...column(2, 'n', 8),
+    ...eof(3),
+    ...eof(4),
+  ];
+
   /// One row with one text, in the text protocol.
   static List<int> text(String value) => texts({'n': value});
 
@@ -158,18 +181,25 @@ abstract final class MySqlReply {
     ];
   }
 
-  /// One row of integers in the binary protocol.
+  /// One row of integers in the binary protocol, or NULLs.
   static List<int> row(
-    List<int> values, {
+    List<int?> values, {
     List<String>? names,
     int type = 8,
     int length = 20,
     int status = 2,
   }) {
     var sequence = 1;
-    final data = ByteData(values.length * 8);
-    for (final (i, value) in values.indexed) {
+    final known = values.nonNulls.toList();
+    final data = ByteData(known.length * 8);
+    for (final (i, value) in known.indexed) {
       data.setInt64(i * 8, value, Endian.little);
+    }
+    final nulls = List.filled((values.length + 9) ~/ 8, 0);
+    for (final (i, value) in values.indexed) {
+      if (value == null) {
+        nulls[(i + 2) >> 3] |= 1 << (i + 2 & 7);
+      }
     }
     return [
       ...packet(sequence++, [values.length]),
@@ -177,11 +207,11 @@ abstract final class MySqlReply {
         ...column(sequence++, names?[i] ?? 'n', type, length: length),
       ...eof(sequence++, status),
       ...packet(sequence++, [
-        ...[0, for (var i = 0; i < (values.length + 9) ~/ 8; i++) 0],
+        ...[0, ...nulls],
         if (type == 8)
           ...data.buffer.asUint8List()
         else // A text of one byte each.
-          for (final _ in values) ...[1, 0x78],
+          for (final _ in known) ...[1, 0x78],
       ]),
       ...eof(sequence++, status),
     ];
@@ -199,7 +229,7 @@ final class _Session {
       ..done.ignore()
       ..add(
         MySqlReply.packet(0, [
-          ...[10, ...ascii.encode('8.4.0-fake'), 0, 1, 0, 0, 0],
+          ...[10, ...ascii.encode(_fake.version), 0, 1, 0, 0, 0],
           ...[...List.filled(8, 65), 0, 0x01, 0xa2, 45, 2, 0, 0x08, 0, 21],
           ...[...List.filled(10, 0), ...List.filled(12, 65), 0],
           ...[...ascii.encode('mysql_native_password'), 0],
@@ -301,6 +331,7 @@ final class _Session {
           break;
         case _:
           _fake.texts.add(text);
+          await _fake.beforeText(text);
           final reply = _fake.other(command, text) ?? _usual(command, text);
           if (identical(reply, MySqlReply.hangUp)) {
             _socket.destroy();

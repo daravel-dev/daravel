@@ -397,6 +397,9 @@ final class MySqlRows implements my.RowCollector {
     (_lists ??= _buffer.lists(_plan.table!)).add(_values(buffer, start, end));
   }
 
+  @override
+  Iterable<Iterable<Object?>> get values => rows.map((row) => row.values);
+
   /// The values of a row in a list, as the client and then
   /// [MySqlColumns.read] read them.
   List<Object?> _values(Uint8List buffer, int start, int end) {

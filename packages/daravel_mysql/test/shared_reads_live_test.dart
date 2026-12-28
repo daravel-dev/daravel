@@ -410,6 +410,11 @@ void main() {
         Random().nextInt(1 << 32);
     print('DARAVEL_SHARED_SEED=$seed');
     final random = Random(seed);
+    // MariaDB now and then answers a SELECT that a KILL QUERY stops while it is
+    // planned as if it had found nothing, and an UPDATE as if no row matched.
+    // Only who sent the KILL can know that: there, connections are ended.
+    final version = await admin.select('SELECT VERSION() AS v');
+    final isMariaDb = '${version.single['v']}'.contains('MariaDB');
     final db = await open(pool: 4, kept: 2 * kinds);
     final end = DateTime.now().add(Duration(seconds: seconds));
     final answers = _Answers(4);
@@ -498,7 +503,7 @@ void main() {
           final id = ids[random.nextInt(ids.length)].split(':').first;
           try {
             await admin.execute(
-              random.nextBool() ? 'KILL $id' : 'KILL QUERY $id',
+              random.nextBool() || isMariaDb ? 'KILL $id' : 'KILL QUERY $id',
             );
             kills++;
           } on MySQLServerException {

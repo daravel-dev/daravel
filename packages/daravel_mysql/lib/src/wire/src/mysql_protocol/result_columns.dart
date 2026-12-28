@@ -50,6 +50,9 @@ abstract interface class RowCollector {
   /// The next row: its payload is `buffer[start..end)`, valid during the
   /// call only.
   void add(Uint8List buffer, int start, int end);
+
+  /// The values of each row that has come.
+  Iterable<Iterable<Object?>> get values;
 }
 
 /// How the caller of a command wants the rows of its results.

@@ -843,6 +843,10 @@ final class MySqlDriver
       final result = await connection.execute('SELECT VERSION() AS v');
       _version = result.rows.first.colByName('v') as String?;
     }
+    connection.isMariaDb = isMariaDb(
+      _version ?? connection.serverVersion,
+      dialect,
+    );
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
@@ -856,6 +860,9 @@ final class MySqlDriver
         await connection.execute(
           sessionTimeoutStatement(timeout, version: _version, dialect: dialect),
         );
+        if (connection.isMariaDb) {
+          connection.serverLimit = timeout;
+        }
       } on MySQLServerException catch (error) {
         // 1227: no privilege; 1193: unknown variable (an older server).
         if (error.errorCode != 1227 && error.errorCode != 1193) {
@@ -2240,9 +2247,8 @@ final class MySqlDriver
       _sent.remove(sent);
       _lent -= reads.length - late;
       _used(connection, ownTransaction: false);
-      if (error == null && sent.isStopped) {
-        sent.again.addAll(reads.where((read) => read.wasStopped));
-      }
+      final undone = error == null ? sent.undone() : const <_SharedRead>[];
+      sent.again.addAll(undone);
       Future<void>? giveBack() {
         if (sent.mayStillCome) {
           batch.close();
@@ -2267,7 +2273,7 @@ final class MySqlDriver
             error,
             stackTrace,
             isFirst: i == 0,
-            isStopped: sent.isStopped && read.wasStopped,
+            isUndone: undone.contains(read),
           );
         }
       }
@@ -2352,7 +2358,6 @@ final class MySqlDriver
   Future<void> _stop(_SentReads sent) async {
     try {
       final stop = sent.batch.stop(sent.mayKill);
-      sent.isStopped = true;
       // If it may still come, nobody else gets this connection.
       if (!await stop.timeout(_orderLimit)) {
         sent.mayStillCome = true;
@@ -2371,20 +2376,20 @@ final class MySqlDriver
     Object? lost,
     StackTrace? stackTrace, {
     required bool isFirst,
-    required bool isStopped,
+    required bool isUndone,
   }) {
     if (lost != null) {
       shared.answer.completeError(lost, stackTrace);
       return;
     }
+    if (isUndone) {
+      _sentAgain++;
+      shared.answer.complete(null);
+      return;
+    }
     final read = shared.read;
     final time = read.ended - read.begun - (isFirst ? _roundTrip.time : 0);
     if (read.error case final error?) {
-      if (isStopped) {
-        _sentAgain++;
-        shared.answer.complete(null);
-        return;
-      }
       if (isTimeoutCode(error.errorCode)) {
         shared.history.wasLong(read.ended);
       }
@@ -2876,9 +2881,8 @@ final class _SentReads {
   int suspect = -1;
   int stopped = -1;
 
-  /// While it is asked, and whether it ever was.
+  /// While it is asked.
   Future<void>? stopping;
-  bool isStopped = false;
 
   /// Whether nobody knows if a KILL was done.
   bool mayStillCome = false;
@@ -2887,6 +2891,28 @@ final class _SentReads {
   /// other, and whether one of them has failed on it.
   final ListQueue<_SharedRead> again = ListQueue<_SharedRead>();
   bool hadError = false;
+
+  /// Those that must run once more, now that all have their answers, the one
+  /// that took long last. The server gives what it stopped an error; but
+  /// MariaDB (measured on 11.8) now and then ends a `SELECT` that is stopped
+  /// while it is planned with the answer to nothing: no rows, or a count of 0.
+  /// So unless there is an error for each KILL, no answer of a MariaDB that
+  /// came after the first of them is believed, nor one that the server's own
+  /// limit may have ended so.
+  List<_SharedRead> undone() {
+    final from = batch.killedFrom ?? reads.length;
+    final errors = reads.skip(from).where((read) => read.saysStopped).length;
+    final areTold = batch.tellsWhatItStops || errors >= batch.kills;
+    final all = [
+      for (final (i, read) in reads.indexed)
+        if (!read.isLate &&
+            (read.read.mayBeCut ||
+                i >= from && (read.hasError ? !read.isTimeout : !areTold)))
+          read,
+    ];
+    final slow = stopped < from ? null : reads[stopped];
+    return slow != null && all.remove(slow) ? [...all, slow] : all;
+  }
 }
 
 /// A read that waits for a connection, or for others to take it along.
@@ -2914,13 +2940,16 @@ final class _SharedRead {
   late final _SentReads sent;
   final Completer<my.LentConnection?> turn = Completer<my.LentConnection?>();
 
-  /// Whether a KILL for its batch may have stopped it, and its caller still
-  /// waits. The code does not say: it is 1317, but while it sorts 1028 on MySQL
-  /// 5.7 and 8.0, and at times 1034 on MariaDB. An error of its own comes again.
-  bool get wasStopped => switch (read.error?.errorCode) {
-    null => false,
-    final code => !isLate && !MySqlDriver.isTimeoutCode(code),
-  };
+  /// Whether the server answered with an error. After a KILL for its batch that
+  /// can be what the KILL did, unless its time was up ([isTimeout]). An error
+  /// of its own comes again.
+  bool get hasError => read.error != null;
+  bool get isTimeout => MySqlDriver.isTimeoutCode(read.error?.errorCode ?? 0);
+
+  /// Whether that is an error of a statement that was stopped: 1317, but while
+  /// it sorts 1028 on MySQL 5.7 and 8.0, and at times 1034 on MariaDB.
+  bool get saysStopped =>
+      const {1317, 1028, 1034}.contains(read.error?.errorCode);
 
   /// Whether its caller has been told that it took too long.
   bool isLate = false;
@@ -3615,6 +3644,7 @@ final class _MySqlExecutor
         ),
         numbers: true,
         rows: rows,
+        isScript: isScript,
       );
     }
     return running.then(

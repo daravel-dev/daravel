@@ -887,6 +887,25 @@ error 1205, which is retried (see below).
 | `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
+MariaDB (measured on 11.8) stops some statements without an error: one that it
+still plans at that moment is answered as if it had found nothing, with no rows,
+a count of 0, or an `UPDATE` of 0 rows. The `CALL` of a procedure with such a
+statement says that all is well. It happens mostly when the server has stood
+still for `DB_QUERY_TIMEOUT`: a virtual machine that was paused, a disk that did
+not answer. So in `server` mode Daravel asks MariaDB how many statements it has
+stopped, behind each one that took that long or nearly so, and throws the
+`StatementTimeoutException` that the server did not give. A `CALL` that fails so
+may have done its work, as with an error of the server itself. A script run with
+`DB.unprepared` is believed. Where that cannot be known (a proxy may refuse the
+question, or ask another connection), a read, an `UPDATE` or a `DELETE` that
+took that long and found nothing has timed out.
+
+In `client` mode, and when a job or a request is out of time, an `UPDATE` or a
+`DELETE` on MariaDB that says after its time that it changed nothing has timed
+out too, and a `CALL` that says that it is done is believed. Nothing tells of a
+statement that ended so because of somebody else's `KILL QUERY`, or of a shorter
+limit that the application sets itself (`SET STATEMENT max_statement_time`).
+
 Inside a transaction the backstop holds where the server answers, or stops the
 statement, within that time: at a `SELECT`, where a nested transaction sets its
 savepoint or releases it, and in both modes at the start of the transaction and
@@ -1312,8 +1331,11 @@ What it costs:
   when statements elsewhere end in less than half the time that one has taken,
   Daravel stops it with `KILL QUERY`, which undoes it (not in a MyISAM table),
   and it runs once more: on the same connection, after the others and alone.
-  As on PostgreSQL, that is for few reads, and not on a server that is slow for
-  everybody.
+  When a MariaDB does not say which read it stopped, every one that was answered
+  after the `KILL` runs once more, since it can end a read that it still plans
+  with an empty result, or a count of 0, instead of an error. So does a read that
+  `DB_QUERY_TIMEOUT` ended that way, if there is time left. As on PostgreSQL, few
+  reads are stopped, and none on a server that is slow for everybody.
   `db_pool_reads_sent_again_total` counts it.
 - A database server that has no CPU to spare can get slower with it. In one
   test of an application on a server with two busy cores, beside five queries

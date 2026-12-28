@@ -939,6 +939,28 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL hanya membatasi `SELECT`; backstop 5 detik kemudian menutup koneksi yang belum juga menjawab, lalu pool membuka koneksi baru |
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
+MariaDB (diukur pada 11.8) menghentikan sebagian statement tanpa error:
+statement yang saat itu masih direncanakannya dijawab seolah-olah tidak ada yang
+ditemukan, yaitu tanpa baris, dengan hitungan 0, atau `UPDATE` atas 0 baris.
+`CALL` atas prosedur yang berisi statement seperti itu menjawab bahwa semuanya
+beres. Itu terutama terjadi bila server sempat diam selama `DB_QUERY_TIMEOUT`:
+mesin virtual yang dijeda, atau disk yang tidak menjawab. Karena itu, dalam mode
+`server`, sesudah setiap statement yang selama itu atau hampir, Daravel bertanya
+kepada MariaDB berapa statement yang sudah dihentikannya, lalu melempar
+`StatementTimeoutException` yang tidak diberikan server. `CALL` yang gagal
+seperti ini mungkin sudah selesai bekerja, sama seperti bila error itu datang
+dari server. Skrip yang dijalankan dengan `DB.unprepared` dipercaya. Bila hal itu
+tidak bisa diketahui (proxy bisa menolak pertanyaan itu, atau menanyakannya ke
+koneksi lain), pembacaan, `UPDATE`, atau `DELETE` yang selama itu dan tidak
+menemukan apa pun dianggap habis waktu.
+
+Dalam mode `client`, dan saat waktu job atau request sudah habis, `UPDATE` atau
+`DELETE` di MariaDB yang sesudah waktunya mengatakan tidak mengubah apa pun juga
+dianggap habis waktu, sedangkan `CALL` yang mengatakan selesai dipercaya. Tidak
+ada yang menunjukkan bila sebuah statement berakhir seperti itu karena
+`KILL QUERY` dari pihak lain, atau karena batas lebih pendek yang dipasang
+aplikasi sendiri (`SET STATEMENT max_statement_time`).
+
 Di dalam transaksi, backstop berlaku di tempat server menjawab, atau
 menghentikan statement-nya, dalam waktu itu: pada `SELECT`, saat transaksi
 bersarang memasang atau melepas savepoint-nya, dan di kedua mode pada awal
@@ -1407,8 +1429,13 @@ Harganya:
   kurang dari setengah waktu yang sudah dihabiskan query itu, Daravel
   menghentikannya dengan `KILL QUERY`, yang juga mengurungkan perubahannya
   (kecuali di tabel MyISAM), lalu menjalankannya sekali lagi: di koneksi yang
-  sama, setelah yang lain dan sendirian. Seperti di PostgreSQL, ini hanya untuk
-  sedikit query, dan tidak terjadi bila server sedang lambat untuk semua.
+  sama, setelah yang lain dan sendirian. Bila MariaDB tidak mengatakan query mana
+  yang dihentikannya, semua yang dijawab sesudah `KILL` itu dijalankan sekali
+  lagi, karena query baca yang dihentikan saat masih direncanakan kadang
+  dijawabnya dengan hasil kosong, atau hitungan 0, bukan dengan error. Begitu
+  juga query baca yang diakhiri `DB_QUERY_TIMEOUT` dengan cara itu, bila masih
+  ada waktu. Seperti di PostgreSQL, hanya sedikit query yang dihentikan, dan
+  tidak ada bila server sedang lambat untuk semua.
   `db_pool_reads_sent_again_total` menghitungnya.
 - Server database yang tidak punya sisa CPU bisa menjadi lebih lambat karenanya.
   Dalam satu pengujian aplikasi di server dengan dua core yang sibuk, di
