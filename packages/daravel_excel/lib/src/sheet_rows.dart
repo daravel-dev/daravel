@@ -27,10 +27,12 @@ final class SheetRows {
   /// The rows of the sheet at [path], whose cells may refer to the [_shared]
   /// strings. Holding more than [maxHeld] bytes is a [ZipFormatException].
   SheetRows(String path, this._shared, {required int maxHeld})
-    : _xml = XmlChunks(path, maxHeld: maxHeld);
+    : _xml = XmlChunks(path, maxHeld: maxHeld),
+      _own = OwnElements(path);
 
   final List<String> _shared;
   final XmlChunks _xml;
+  final OwnElements _own;
 
   /// The bytes of XML held now.
   int get held => _xml.held;
@@ -77,7 +79,7 @@ final class SheetRows {
     }
     // A last row that was cut off is left out. But where rows lie in a row
     // that never ends, all of them would be.
-    if (_depth > 1) {
+    if (_depth > 1 || _inData && _own.inExtension) {
       throw ZipFormatException('The rows of ${_xml.path} are not closed.');
     }
   }
@@ -85,8 +87,11 @@ final class SheetRows {
   /// Reads [event]; the row that it ends, if any.
   SheetRow? _read(XmlEvent event) {
     switch (event) {
-      case XmlStartElementEvent(:final name, :final isSelfClosing):
-        final local = localName(name);
+      case XmlStartElementEvent(:final isSelfClosing):
+        final local = _own.start(event);
+        if (local == null) {
+          return null;
+        }
         if (_depth == 0 && !_inData) {
           _inData = local == 'sheetData' && !isSelfClosing;
         } else if (local == 'row') {
@@ -103,8 +108,11 @@ final class SheetRows {
         } else if (_depth == 1) {
           _startInRow(event, local);
         }
-      case XmlEndElementEvent(:final name):
-        final local = localName(name);
+      case XmlEndElementEvent():
+        final local = _own.end(event);
+        if (local == null) {
+          return null;
+        }
         if (local == 'row') {
           if (_depth > 0 && --_depth == 0) {
             return _endRow();
@@ -115,7 +123,7 @@ final class SheetRows {
           _inData = false;
         }
       case XmlTextEvent(value: final text) || XmlCDATAEvent(value: final text)
-          when _depth == 1:
+          when _depth == 1 && !_own.inExtension:
         if (_inValue) {
           _value.write(text);
         }

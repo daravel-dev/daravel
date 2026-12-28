@@ -68,9 +68,13 @@ final class XlsxReader {
     }
     final rels = mapOfNames<(String, String)>();
     if (zip.entries.containsKey('xl/_rels/workbook.xml.rels')) {
-      await for (final event in _part(zip, 'xl/_rels/workbook.xml.rels')) {
+      final own = OwnElements('xl/_rels/workbook.xml.rels');
+      await for (final event in _part(zip, own.path)) {
+        if (event is XmlEndElementEvent) {
+          own.end(event);
+        }
         if (event is XmlStartElementEvent &&
-            localName(event.name) == 'Relationship') {
+            own.start(event) == 'Relationship') {
           final id = attributeOf(event, 'Id');
           final target = attributeOf(event, 'Target');
           final type = attributeOf(event, 'Type') ?? '';
@@ -87,16 +91,26 @@ final class XlsxReader {
     }
     final sheets = <SheetInfo>[];
     final paths = setOfNames();
-    var date1904 = false;
-    await for (final event in _part(zip, 'xl/workbook.xml')) {
-      if (event is XmlStartElementEvent &&
-          localName(event.name) == 'workbookPr') {
+    bool? date1904;
+    final own = OwnElements('xl/workbook.xml');
+    await for (final event in _part(zip, own.path)) {
+      if (event is XmlEndElementEvent) {
+        own.end(event);
+      }
+      if (event is! XmlStartElementEvent) {
+        continue;
+      }
+      final name = own.start(event);
+      if (name == 'workbookPr' && date1904 == null) {
         // An xsd:boolean.
         final value = attributeOf(event, 'date1904');
         date1904 = value == '1' || value == 'true';
       }
-      if (event is XmlStartElementEvent && localName(event.name) == 'sheet') {
-        final id = attributeOf(event, 'id');
+      if (name == 'sheet') {
+        final id = event.attributes
+            .where((attribute) => localName(attribute.name) == 'id')
+            .firstOrNull
+            ?.value;
         final path = id == null ? null : rels[id]?.$2;
         if (path != null) {
           // It would be read once for each of them, and a sheet takes a few
@@ -123,10 +137,11 @@ final class XlsxReader {
       var inItem = false;
       var inText = false;
       var phonetic = 0;
+      final own = OwnElements(sharedPath);
       await for (final event in _part(zip, sharedPath)) {
         switch (event) {
-          case XmlStartElementEvent(:final name, :final isSelfClosing):
-            switch (localName(name)) {
+          case XmlStartElementEvent(:final isSelfClosing):
+            switch (own.start(event)) {
               case 'si':
                 text = StringBuffer();
                 inItem = !isSelfClosing;
@@ -138,8 +153,8 @@ final class XlsxReader {
               case 't':
                 inText = !isSelfClosing;
             }
-          case XmlEndElementEvent(:final name):
-            switch (localName(name)) {
+          case XmlEndElementEvent():
+            switch (own.end(event)) {
               // Once for each `<si>`: no copy of the text for a lone `</si>`.
               case 'si' when inItem:
                 inItem = false;
@@ -152,15 +167,14 @@ final class XlsxReader {
               case 't':
                 inText = false;
             }
-          case XmlTextEvent(:final value) when inText && phonetic == 0:
-            text.write(value);
-          case XmlCDATAEvent(:final value) when inText && phonetic == 0:
+          case XmlTextEvent(:final value) || XmlCDATAEvent(:final value)
+              when inText && phonetic == 0 && !own.inExtension:
             text.write(value);
           default:
         }
       }
     }
-    return XlsxReader._(zip, sheets, shared, date1904);
+    return XlsxReader._(zip, sheets, shared, date1904 ?? false);
   }
 
   /// The rows of [sheet], in order, with their row numbers.
