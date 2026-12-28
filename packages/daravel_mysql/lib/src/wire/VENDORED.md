@@ -208,6 +208,9 @@ Unlike those above, these change what the client does.
   `package:daravel_mysql/src/wire/` (was `package:mysql_dart/`); the JSON
   exchanges are read through `.cast<Map<String, dynamic>>()`
   (`avoid_dynamic_calls`).
+- `regression_protocol_test.dart`, "Map, List, Set and BigInt parameters":
+  2^64 - 1 comes back as a `BigInt`, since it is sent as an unsigned `BIGINT`
+  (was its text); 2^64 is new there and comes back as text.
 - `protocol_faults_test.dart`: once a fault dropped the connection, the call
   may also fail with the system's `SocketException` for a reset: closing a
   connection can reset it when the server had not read all the client sent.
