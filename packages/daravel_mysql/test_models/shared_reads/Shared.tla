@@ -6,27 +6,34 @@ EXTENDS Naturals, Sequences, FiniteSets
      r     each caller: where it is, what it was told and how often
      c     each connection: who has it, what the server has still to do (srv),
            what it has answered and nobody has read (ans), the KILL for it, how
-           many may still come of which nobody knows (stale), and whether one of
-           these is of an earlier use of the connection (old)
+           many went out for this batch and behind how many answers the first
+           (kills, from), how many nobody waits for any more, before they go out
+           (dials) and on their way (stale), and whether one of these is of an
+           earlier use of the connection (old)
      q     who waits for a connection, in the order they came
-     left  how much may still go wrong
+     left  how much may still go wrong, and how often Q may be asked
    What the client does between two events is one step: Dart runs it to its end
-   before it looks at a socket or a timer. *)
-CONSTANTS Reads, Conns, Max, Share, Losses, Odds, Errors, Gones
+   before it looks at a socket or a timer.
+   Tells: the server gives each statement that it stops an error, as a MySQL
+   does. A MariaDB may also answer that it has found nothing ("cut"), and the
+   client sees rows, no more. *)
+CONSTANTS Reads, Conns, Max, Share, Losses, Odds, Errors, Gones, Asks, Tells
 VARIABLE s
 W == 0          \* the transaction
 P == 99         \* the PING behind a batch
+Q == 98         \* how many the server's limit has hit, asked behind that
 Callers == Reads \cup {W}
 
 Free == [st |-> "none", open |-> FALSE, lent |-> FALSE, mode |-> "-", by |-> P,
          line |-> <<>>, got |-> <<>>, srv |-> <<>>, ans |-> <<>>, again |-> <<>>,
-         kill |-> "-", at |-> 0, ever |-> FALSE, may |-> FALSE, stale |-> 0,
-         old |-> FALSE, sig |-> FALSE]
+         kill |-> "-", at |-> 0, kills |-> 0, from |-> 0, may |-> FALSE,
+         dials |-> 0, stale |-> 0, old |-> FALSE, sig |-> FALSE, asks |-> FALSE]
 Init ==
     s = [r |-> [i \in Callers |-> [st |-> "new", told |-> "-", n |-> 0,
                                    gone |-> FALSE, solo |-> i = W]],
          c |-> [k \in Conns |-> Free], q |-> <<>>,
-         left |-> [loss |-> Losses, odd |-> Odds, err |-> Errors, gone |-> Gones],
+         left |-> [loss |-> Losses, odd |-> Odds, err |-> Errors, gone |-> Gones,
+                   ask |-> Asks],
          bad |-> {}]
 
 Range(line) == {line[n] : n \in DOMAIN line}
@@ -36,8 +43,8 @@ Tell(t, i, what) == [t EXCEPT !.r[i].st = "told", !.r[i].told = what, !.r[i].n =
                               !.q = Without(@, {i})]
 Note(t, what, if) == IF if THEN [t EXCEPT !.bad = @ \cup {what}] ELSE t
 Unread(t, k) == t.c[k].open /\ (t.c[k].srv # <<>> \/ t.c[k].ans # <<>>)
-Closed(t, k) == [t EXCEPT !.c[k] = [@ EXCEPT !.open = FALSE, !.srv = <<>>,
-                                    !.ans = <<>>, !.stale = 0, !.sig = FALSE]]
+Closed(t, k) == [t EXCEPT !.c[k] = [@ EXCEPT !.open = FALSE, !.srv = <<>>, !.ans = <<>>,
+                                    !.dials = 0, !.stale = 0, !.sig = FALSE]]
 
 -----------------------------------------------------------------------------
 \* The pool.
@@ -53,8 +60,8 @@ Back(t, k) ==
     LET u == Note(Note(t, "twice", ~t.c[k].lent), "unread", Unread(t,k))
         waits == SelectSeq(t.q, LAMBDA i : ~Opening(t,i))
         clean == [Free EXCEPT !.st = "idle", !.open = TRUE, !.stale = t.c[k].stale,
-                                !.kill = t.c[k].kill,
-                                !.old = t.c[k].kill # "-" \/ t.c[k].stale > 0]
+                                !.dials = t.c[k].dials, !.kill = t.c[k].kill,
+                                !.old = t.c[k].kill # "-" \/ t.c[k].stale + t.c[k].dials > 0]
     IN IF ~t.c[k].open THEN [u EXCEPT !.c[k] = Free]
        ELSE IF waits # <<>>
        THEN Give([u EXCEPT !.c[k] = [clean EXCEPT !.lent = TRUE]], k, Head(waits))
@@ -151,10 +158,13 @@ Serve(k) ==
                                             !.ans = Append(@, <<i,what>>)]] IN
        \/ s' = did("rows")
        \/ i # P /\ s.c[k].sig /\ s' = did("killed")
-       \/ i # P /\ s.left.err > 0 /\ s' = [did("error") EXCEPT !.left.err = @ - 1]
+       \/ i \in Callers /\ s.c[k].sig /\ ~Tells /\ s' = did("cut")
+       \/ i \in Callers /\ s.left.err > 0
+          /\ s' = [did("error") EXCEPT !.left.err = @ - 1]
 \* Something in between gives one answer too many, or too few.
 Odd(k) ==
-    /\ s.c[k].mode = "batch" /\ s.c[k].srv # <<>> /\ Head(s.c[k].srv) # P /\ s.left.odd > 0
+    /\ s.c[k].mode = "batch" /\ s.c[k].srv # <<>> /\ Head(s.c[k].srv) \in Callers
+    /\ s.left.odd > 0
     /\ LET t == [s EXCEPT !.left.odd = @ - 1] IN
        \/ s' = [t EXCEPT !.c[k].ans = Append(@, <<Head(s.c[k].srv),"rows">>)]
        \/ s' = [t EXCEPT !.c[k].srv = Tail(@)]
@@ -164,7 +174,8 @@ AfterKill(t, k) ==
     HandOn(IF t.c[k].may                                         \* may fence
            THEN Closed(t, k) ELSE t, k)
 Over(t, k) ==
-    LET u == [t EXCEPT !.c[k] = [@ EXCEPT !.mode = "kept", !.line = <<>>, !.got = <<>>]] IN
+    LET u == [t EXCEPT !.c[k] = [@ EXCEPT !.mode = "kept", !.line = <<>>, !.got = <<>>,
+                                          !.kills = 0, !.from = 0, !.asks = FALSE]] IN
     IF t.c[k].kill # "-"                                         \* wait fence
     THEN u ELSE AfterKill(u, k)
 \* ReadBatch.fail, _forceClose: nobody gets anything.
@@ -173,17 +184,30 @@ Fail(t, k) ==
     Over(Closed([t EXCEPT !.r = [i \in Callers |-> IF i \in lost
                    THEN [t.r[i] EXCEPT !.st = "told", !.told = "unreachable", !.n = @ + 1]
                    ELSE t.r[i]]], k), k)
-\* ReadBatch._end, and `ended` of _goTogether: all at once.
-Result(t, k, i, a) ==
+\* _SentReads.undone: the n-th has to run once more. An error that came behind
+\* the first KILL may be what that did; so may rows, unless there is an error of
+\* a stopped statement for each KILL, or the server never stops without one.
+AreTold(t, k) ==
+    \/ Tells
+    \/ LET errors == {n \in DOMAIN t.c[k].got :
+                        n > t.c[k].from /\ t.c[k].got[n][2] = "killed"}
+       IN Cardinality(errors) >= t.c[k].kills                    \* count fence
+Undone(t, k, n) ==
+    /\ t.c[k].kills > 0
+    /\ n > t.c[k].from                                           \* place fence
+    /\ \/ t.c[k].got[n][2] \in {"killed", "error"}               \* error fence
+       \/ ~AreTold(t, k)                                         \* cut fence
+\* ReadBatch._finish, and `ended` of _goTogether: all at once.
+Result(t, k, i, n) ==
     IF t.r[i].st = "told"                                        \* once fence
     THEN t.r[i]
-    ELSE IF a[2] # "rows" /\ t.c[k].ever                         \* ever fence
+    ELSE IF Undone(t, k, n)
     THEN [t.r[i] EXCEPT !.st = "again", !.solo = TRUE]
-    ELSE [t.r[i] EXCEPT !.st = "told", !.told = a[2], !.n = @ + 1]
+    ELSE [t.r[i] EXCEPT !.st = "told", !.told = t.c[k].got[n][2], !.n = @ + 1]
 Ended(t, k) ==
     LET line == t.c[k].line  got == t.c[k].got
         place(i) == CHOOSE n \in DOMAIN line : line[n] = i
-        r == [i \in Callers |-> IF i \in Range(line) THEN Result(t,k,i,got[place(i)])
+        r == [i \in Callers |-> IF i \in Range(line) THEN Result(t,k,i,place(i))
                                 ELSE t.r[i]]
         wrong == \E n \in DOMAIN line : /\ r[line[n]].told = "rows" /\ got[n][1] # line[n]
     IN Over(Note([t EXCEPT !.r = r,
@@ -195,10 +219,19 @@ Read(k) ==
            t == [s EXCEPT !.c[k].ans = Tail(@)] IN
        IF s.c[k].mode = "alone"
        THEN s' = HandOn(Note(Tell(t, s.c[k].by, a[2]), "rows", a[1] # s.c[k].by), k)
+       ELSE IF s.c[k].asks
+       THEN s' = Ended(t, k)
        ELSE IF Len(s.c[k].got) < Len(line)
        THEN s' = IF a[1] = P THEN Fail(t, k) ELSE [t EXCEPT !.c[k].got = Append(@, a)]
-       ELSE s' = IF a[1] # P                                     \* ping fence
-                 THEN Fail(t, k) ELSE Ended(t, k)
+       ELSE IF a[1] # P                                          \* ping fence
+       THEN s' = Fail(t, k)
+       ELSE \/ s' = Ended(t, k)
+            \* ReadBatch._end: when one took as long as the server's limit.
+            \/ /\ s.left.ask > 0
+               /\ s' = [t EXCEPT !.c[k] = [@ EXCEPT !.srv = <<Q>>, !.asks = TRUE],
+                                 !.left.ask = @ - 1]
+\* _LimitCheck: no answer to that. All the others are there.
+AskLate(k) == s.c[k].asks /\ s' = Ended(Closed(s, k), k)
 
 -----------------------------------------------------------------------------
 \* _lookAtSent, _stop: once for each place in the line.
@@ -206,7 +239,7 @@ Look(k) ==
     LET turn == Len(s.c[k].got) + 1 IN
     /\ s.c[k].mode = "batch" /\ turn <= Len(s.c[k].line)
     /\ s.c[k].kill = "-" /\ s.c[k].at < turn
-    /\ s' = [s EXCEPT !.c[k] = [@ EXCEPT !.kill = "dial", !.at = turn, !.ever = TRUE]]
+    /\ s' = [s EXCEPT !.c[k] = [@ EXCEPT !.kill = "dial", !.at = turn]]
 Stopped(t, k) ==
     LET u == [t EXCEPT !.c[k].kill = "-"] IN
     IF t.c[k].mode # "batch"                                     \* under fence
@@ -218,7 +251,13 @@ Hit(t, k) ==
          runs /\ (t.c[k].mode # "batch" \/ t.c[k].old))
 \* 1 when the KILL can still come to a session that is there.
 Doubt(k, done) == IF s.c[k].open /\ s.c[k].kill # done THEN 1 ELSE 0
-KillSent(k) == s.c[k].kill = "dial" /\ s' = [s EXCEPT !.c[k].kill = "way"]
+\* It goes out: `onSend`, which counts it for the batch.
+GoesOut(t, k) ==
+    IF t.c[k].mode # "batch" THEN t
+    ELSE [t EXCEPT !.c[k] = [@ EXCEPT !.kills = @ + 1,
+            !.from = IF t.c[k].kills = 0                         \* first fence
+                     THEN Len(t.c[k].got) ELSE @]]
+KillSent(k) == s.c[k].kill = "dial" /\ s' = GoesOut([s EXCEPT !.c[k].kill = "way"], k)
 KillRuns(k) == s.c[k].kill = "way" /\ s' = Hit([s EXCEPT !.c[k].kill = "done"], k)
 \* No connection for it, or _mayKill says no: it was not sent.
 KillRefused(k) == s.c[k].kill = "dial" /\ s' = Stopped(s, k)
@@ -230,11 +269,15 @@ KillLost(k) ==
     /\ s' = Stopped([s EXCEPT !.left.loss = @ - 1,
                        !.c[k].stale = @ + Doubt(k, "done"),
                        !.c[k].may = TRUE], k)                    \* lost fence
-\* _orderLimit has passed: it may still come.
+\* _orderLimit has passed: it may still come, or even go out.
 KillLate(k) ==
     /\ s.c[k].kill # "-"
     /\ s' = Stopped([s EXCEPT !.c[k] = [@ EXCEPT !.may = TRUE,
-                       !.stale = @ + Doubt(k, "done")]], k)
+                       !.dials = IF s.c[k].kill = "dial" THEN @ + Doubt(k, "done") ELSE @,
+                       !.stale = IF s.c[k].kill # "dial" THEN @ + Doubt(k, "done") ELSE @]], k)
+StaleSent(k) ==
+    /\ s.c[k].dials > 0
+    /\ s' = GoesOut([s EXCEPT !.c[k] = [@ EXCEPT !.dials = @ - 1, !.stale = @ + 1]], k)
 StaleRuns(k) == s.c[k].stale > 0 /\ s' = Hit([s EXCEPT !.c[k].stale = @ - 1], k)
 
 -----------------------------------------------------------------------------
@@ -261,7 +304,8 @@ Grace(k) ==
 Lost(k) ==
     /\ s.c[k].open /\ s.left.loss > 0
     /\ LET t == [s EXCEPT !.left.loss = @ - 1] IN
-       s' = CASE s.c[k].mode = "batch" -> Fail(t, k)
+       s' = CASE s.c[k].asks -> Ended(Closed(t, k), k)
+              [] s.c[k].mode = "batch" /\ ~s.c[k].asks -> Fail(t, k)
               [] s.c[k].mode = "alone" ->
                     HandOn(Tell(Closed(t, k), s.c[k].by, "unreachable"), k)
               [] s.c[k].mode = "kept" -> Closed(t, k)
@@ -271,11 +315,12 @@ Client ==
     \/ Open
     \/ \E i \in Callers : WaitOver(i) \/ Late(i)
     \/ \E k \in Conns : Opened(k) \/ OpenFails(k) \/ Read(k) \/ KillSeen(k)
-                        \/ KillLate(k) \/ LateAlone(k) \/ Grace(k)
+                        \/ KillLate(k) \/ LateAlone(k) \/ Grace(k) \/ AskLate(k)
 Others ==
     \/ \E i \in Callers : Ask(i) \/ Gone(i)
     \/ \E k \in Conns : Serve(k) \/ Odd(k) \/ Look(k) \/ KillSent(k) \/ KillRuns(k)
-                        \/ KillRefused(k) \/ KillLost(k) \/ StaleRuns(k) \/ Lost(k)
+                        \/ KillRefused(k) \/ KillLost(k) \/ StaleSent(k)
+                        \/ StaleRuns(k) \/ Lost(k)
 \* A connection is used before anything else happens.
 Given == \E k \in Conns : s.c[k].mode = "given"
 Over_ == \A i \in Callers : s.r[i].st = "told"
@@ -291,8 +336,10 @@ OwnRows == "rows" \notin s.bad
 ToldOnce == \A i \in Callers : s.r[i].n = (IF s.r[i].st = "told" THEN 1 ELSE 0)
 \* A KILL stops nobody but a read of the batch it was for.
 NextUserSafe == "hit" \notin s.bad
-\* Nobody hears that the read was stopped for others.
+\* Nobody hears that the read was stopped for others, nor gets an empty answer
+\* because of it.
 NoForeignStop == \A i \in Callers : s.r[i].told # "killed"
+NothingCut == \A i \in Callers : s.r[i].told # "cut"
 NoStaleSend == "late" \notin s.bad
 BackOnce == "twice" \notin s.bad
 NothingUnread == "unread" \notin s.bad

@@ -50,7 +50,13 @@ one() {
 # Whose answer it is, and how often it is told.
 mutant Three ping 'a[1] # P' FALSE OwnRows
 mutant One once 't.r[i].st = "told"' FALSE ToldOnce
-mutant One ever 't.c[k].ever' FALSE NoForeignStop
+mutant One error '{"killed", "error"}' '{"error"}' NoForeignStop
+mutant One place 'n > t.c[k].from' 'n > t.c[k].from + 1' NoForeignStop
+
+# What a server that stops a read without an error said of it.
+mutant One cut '~AreTold(t, k)' FALSE NothingCut
+mutant One count 't.c[k].kills' 1 NothingCut
+mutant One first 't.c[k].kills = 0' TRUE NothingCut
 
 # What is not sent any more.
 mutant One gone 's.r[i].gone' FALSE NoStaleSend

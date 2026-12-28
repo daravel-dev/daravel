@@ -63,7 +63,7 @@ cd -- "$work"
 # One worker, when somebody asks for one property: a trace is a shortest one.
 workers=${TLC_WORKERS:-2}
 [[ -n $property || -n ${MODULE:-} ]] && workers=1
-timeout -k 3s "${TLC_TIMEOUT:-300s}" java -Djava.io.tmpdir="$work" \
+timeout -k 3s "${TLC_TIMEOUT:-900s}" java -Djava.io.tmpdir="$work" \
   -XX:+UseSerialGC -Xmx"${TLC_HEAP:-2g}" -cp "$jar" tlc2.TLC \
   -workers "$workers" -lncheck final \
   -metadir "$work/states" -config One.cfg "$module.tla"
