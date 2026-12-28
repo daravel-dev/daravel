@@ -8,6 +8,7 @@ import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
+import '../database/run_at_once.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/json_text.dart';
@@ -3922,6 +3923,7 @@ QueryBuilder _constrained(
   var result = query;
   for (final constraint in constraints) {
     final next = constraint(result);
+    refuseFuture(next);
     if (next is QueryBuilder) {
       result = next;
     }

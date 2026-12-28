@@ -2199,6 +2199,19 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
   (`final String? title = await query.value('title');`) or pass it
   (`query.value<String>('title')`).
 
+A closure that builds a query cannot be `async`: it runs at once and nothing
+waits for it, so a condition added after its first `await` would be missing.
+Such a closure is refused with an `ArgumentError` before the query runs, in
+the groups, `when`, `unless`, `tap`, joins, scopes, `whereHas`, `withCount`,
+eager loads and `Schema.create`/`table`. Get the value before the query:
+
+```dart
+final ids = await DB.table('members').where('team_id', 7).pluck('id');
+final posts = await Post.query()
+    .whereNested((q) => q.whereIn('user_id', ids).orWhere('public', true))
+    .get();
+```
+
 ### OR conditions
 
 These `or…` forms join their condition with `OR`, as in Laravel, on

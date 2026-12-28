@@ -102,6 +102,24 @@ final class ScopedPostFilter extends QueryFilter<Post> {
   };
 }
 
+/// A sort that nobody waits for.
+final class AsyncSortFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => const {};
+
+  @override
+  List<String> get allowedSorts => ['views'];
+
+  @override
+  Map<String, void Function(ModelQuery<Post> query, String direction)>
+  get customSorts => {
+    'views': (query, direction) async {
+      final column = await Future.value('views');
+      query.orderBy(column, direction);
+    },
+  };
+}
+
 /// A scope filter with a default, sorted by the scope by default.
 final class DefaultScopedPostFilter extends QueryFilter<Post> {
   @override
@@ -565,6 +583,13 @@ void teorionTests({String? databaseUrl}) {
       expect(sortCalls, [
         ['title', 'desc'],
       ], reason: 'the default sort takes the same way');
+    });
+
+    test('a custom sort that is async is refused', () async {
+      await expectLater(
+        list('sort=views', AsyncSortFilter()),
+        throwsArgumentError,
+      );
     });
 
     test('customSorts win over sortScope; the whitelist still holds', () async {

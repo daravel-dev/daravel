@@ -2346,6 +2346,20 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   (`final String? title = await query.value('title');`) atau berikan
   (`query.value<String>('title')`).
 
+Closure yang membangun query tidak boleh `async`: ia langsung dijalankan dan
+tidak ada yang menunggunya, sehingga kondisi yang ditambahkan setelah `await`
+pertamanya akan hilang. Closure seperti itu ditolak dengan `ArgumentError`
+sebelum query berjalan, di grup, `when`, `unless`, `tap`, join, scope,
+`whereHas`, `withCount`, eager load, dan `Schema.create`/`table`. Ambil
+nilainya sebelum query:
+
+```dart
+final ids = await DB.table('members').where('team_id', 7).pluck('id');
+final posts = await Post.query()
+    .whereNested((q) => q.whereIn('user_id', ids).orWhere('public', true))
+    .get();
+```
+
 ### Kondisi OR
 
 Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di

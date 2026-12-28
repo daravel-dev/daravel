@@ -2332,7 +2332,7 @@ final all = await base.pluck('title'); // ['Hello', 'Ana draft']
 <!-- /include -->
 
 ### Kondisi bersarang
-<!-- sha256:89e440185e82 -->
+<!-- sha256:3236919bc590 -->
 
 `whereNested(callback)` menaruh kondisi di dalam tanda kurung, seperti
 `whereNested` di Laravel; `whereNested(callback, 'or')` menggabungkan grup
@@ -2374,6 +2374,20 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   pada `value<T>`. Deklarasikan tipe variabelnya
   (`final String? title = await query.value('title');`) atau berikan
   (`query.value<String>('title')`).
+
+Closure yang membangun query tidak boleh `async`: ia langsung dijalankan dan
+tidak ada yang menunggunya, sehingga kondisi yang ditambahkan setelah `await`
+pertamanya akan hilang. Closure seperti itu ditolak dengan `ArgumentError`
+sebelum query berjalan, di grup, `when`, `unless`, `tap`, join, scope,
+`whereHas`, `withCount`, eager load, dan `Schema.create`/`table`. Ambil
+nilainya sebelum query:
+
+```dart
+final ids = await DB.table('members').where('team_id', 7).pluck('id');
+final posts = await Post.query()
+    .whereNested((q) => q.whereIn('user_id', ids).orWhere('public', true))
+    .get();
+```
 
 ### Kondisi OR
 <!-- sha256:e2fa715c41b8 -->

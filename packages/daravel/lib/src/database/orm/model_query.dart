@@ -14,6 +14,7 @@ import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import '../schema/schema_builder.dart';
 import 'casts.dart';
 import 'column_names.dart';
@@ -660,16 +661,16 @@ final class ModelQuery<T extends Model> {
     void Function(ModelQuery<T> query)? otherwise,
   ]) {
     if (condition) {
-      callback(this);
+      refuseFuture(callback(this) as Object?);
     } else if (otherwise != null) {
-      otherwise(this);
+      refuseFuture(otherwise(this) as Object?);
     }
     return this;
   }
 
   /// Calls [callback] with the query and returns it.
   ModelQuery<T> tap(void Function(ModelQuery<T> query) callback) {
-    callback(this);
+    refuseFuture(callback(this) as Object?);
     return this;
   }
 
@@ -720,7 +721,7 @@ final class ModelQuery<T extends Model> {
     final settings = _ScopeSettings(this);
     wheres.clear();
     try {
-      apply();
+      refuseFuture(apply() as Object?);
     } catch (_) {
       wheres
         ..clear()
@@ -1152,7 +1153,7 @@ final class ModelQuery<T extends Model> {
           ? constraint
           : (ModelQuery<Model> query) {
               query.builder.select(columns);
-              constraint?.call(query);
+              refuseFuture(constraint?.call(query) as Object?);
             };
     }
 
@@ -1165,7 +1166,10 @@ final class ModelQuery<T extends Model> {
         }
       case Map<Object?, Object?>():
         for (final entry in relations.entries) {
-          add('${entry.key}', entry.value as RelationConstraint?);
+          final constraint = entry.value as RelationConstraint?;
+          // Not only when it runs: that is after the parents were read.
+          refuseAsync(constraint);
+          add('${entry.key}', constraint);
         }
       default:
         throw ArgumentError.value(
@@ -1424,7 +1428,7 @@ final class ModelQuery<T extends Model> {
         nested.isEmpty
             ? own
             : (ModelQuery<Model> query) {
-                own?.call(query);
+                refuseFuture(own?.call(query) as Object?);
                 // The children's own relations read these columns.
                 Relation.keepColumns(query.builder, query.tableName, [
                   for (final name in nested)

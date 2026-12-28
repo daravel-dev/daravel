@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import 'blueprint.dart';
 import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
@@ -55,7 +56,7 @@ final class SchemaBuilder {
     void Function(Blueprint table) define,
   ) async {
     final blueprint = Blueprint(table);
-    define(blueprint);
+    refuseFuture(define(blueprint) as Object?);
     if (blueprint.columns.isEmpty) {
       throw ArgumentError('Table [$table] must define at least one column.');
     }
@@ -84,7 +85,7 @@ final class SchemaBuilder {
     void Function(Blueprint table) define,
   ) async {
     final blueprint = Blueprint(table, alter: true);
-    define(blueprint);
+    refuseFuture(define(blueprint) as Object?);
     await _changing(() async {
       final g = await _grammarFor(blueprint);
       if (g is SqliteSchemaGrammar) {

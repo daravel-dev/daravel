@@ -4,6 +4,7 @@ import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
+import '../run_at_once.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -392,7 +393,7 @@ class HasMany<R extends Model> extends Relation<R> {
     final grouped = <Object?, List<R>>{};
     for (final batch in Relation.chunk(keys.values, _batchSize)) {
       final query = _batchQuery(batch, db);
-      constraint?.call(query as ModelQuery<Model>);
+      refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       for (final model in await query.getPerParent(
         partition: foreignKey,
         key: '${query.tableName}.${related.primaryKey}',
@@ -672,7 +673,7 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     final byKey = HashMap<Object?, R>();
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
-      constraint?.call(query as ModelQuery<Model>);
+      refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       for (final model in await query.getPerParent(
         partition: ownerKey,
         key: '${query.tableName}.${related.primaryKey}',
@@ -817,7 +818,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         _base(db).whereIn('$pivotTable.$foreignPivotKey', batch),
         parents.first.modelDefinition,
       );
-      constraint?.call(query as ModelQuery<Model>);
+      refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       for (final model in await query.getPerParent(
         partition: 'pivot_$foreignPivotKey',
         key: '${related.table}.${related.primaryKey}',
@@ -1229,7 +1230,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     final grouped = <Object?, List<R>>{};
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
-      constraint?.call(query as ModelQuery<Model>);
+      refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       for (final model in await query.getPerParent(
         partition: throughKeyAlias,
         key: '${related.table}.${related.primaryKey}',
@@ -1355,7 +1356,7 @@ class MorphMany<R extends Model> extends HasMany<R> {
     final type = Relation.morphClassOf(parents.first.modelDefinition);
     return super.eagerLoad(parents, db, (query) {
       query.where(morphType, type);
-      constraint?.call(query);
+      refuseFuture(constraint?.call(query) as Object?);
     });
   }
 
@@ -1540,7 +1541,7 @@ final class MorphTo extends Relation<Model> {
       final byKey = <String, Model>{};
       for (final batch in Relation.chunk(ids, 500)) {
         final query = definition.query(db: db).whereIn(key, batch);
-        constraint?.call(query);
+        refuseFuture(constraint?.call(query) as Object?);
         for (final model in await query.getPerParent(
           partition: key,
           key: '${query.tableName}.${definition.primaryKey}',

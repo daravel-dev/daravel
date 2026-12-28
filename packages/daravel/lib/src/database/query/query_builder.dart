@@ -14,6 +14,7 @@ import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import '../sqlite_driver.dart';
 import 'group_limit.dart';
 import 'paginator.dart';
@@ -336,7 +337,7 @@ final class QueryBuilder {
   }) {
     SqlTokens.boolean(boolean);
     final nested = QueryBuilder(_db, _ast.table, connection: _connection);
-    callback(nested);
+    refuseFuture(callback(nested) as Object?);
     if (nested._ast.wheres.isEmpty) {
       return this;
     }
@@ -849,7 +850,7 @@ final class QueryBuilder {
       alias: _aliasOf(table),
     );
     if (first is void Function(JoinBuilder)) {
-      first(JoinBuilder(clause));
+      refuseFuture(first(JoinBuilder(clause)) as Object?);
     } else {
       clause.conditions.add(
         JoinCondition(
@@ -1158,9 +1159,9 @@ final class QueryBuilder {
     void Function(QueryBuilder query)? otherwise,
   ]) {
     if (condition) {
-      callback(this);
+      refuseFuture(callback(this) as Object?);
     } else if (otherwise != null) {
-      otherwise(this);
+      refuseFuture(otherwise(this) as Object?);
     }
     return this;
   }
@@ -1174,7 +1175,7 @@ final class QueryBuilder {
   /// Calls [callback] with the query and returns it, to reuse a set of
   /// conditions.
   QueryBuilder tap(void Function(QueryBuilder query) callback) {
-    callback(this);
+    refuseFuture(callback(this) as Object?);
     return this;
   }
 

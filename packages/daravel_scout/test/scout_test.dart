@@ -194,6 +194,18 @@ void main() {
     );
   });
 
+  test('constrain refuses an async closure: its filter would be lost', () {
+    return expectLater(
+      ids(
+        Scout.search(Post.definition, 'tips').constrain((q) async {
+          final category = await Future.value('b');
+          q.where('category', category);
+        }),
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('first, keys and paginate', () async {
     await app.run(() async {
       expect((await Scout.search(Post.definition, 'laravel').first())!.key, 2);
