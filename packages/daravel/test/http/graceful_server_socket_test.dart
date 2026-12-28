@@ -1,3 +1,8 @@
+// On a machine under load a turn of the event loop takes a tenth of a second,
+// and to take in 1,500 connections and hand them on is some 300 of them.
+@Timeout(Duration(minutes: 2))
+library;
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -454,6 +459,7 @@ void main() {
         Timer.run(() => socket.isHurried = true);
         return 60000;
       },
+      watch: _Clock(), // As in [_lastCall].
     );
     clients.kill(priority: Isolate.immediate);
     expect(looks, greaterThan(1));
@@ -1106,6 +1112,7 @@ final class _Connection extends Stream<Uint8List> implements Socket {
 }
 
 /// 1,500 connections wait in the kernel when it stops: how many it takes in.
+/// Its clock stands still: a busy machine takes in as many, and is never late.
 Future<void> _lastCall(
   int? Function(int taken) room, {
   required int least,
@@ -1138,6 +1145,7 @@ Future<void> _lastCall(
     within: const Duration(minutes: 1),
     room: () => room(socket.accepted),
     isWindows: isWindows,
+    watch: _Clock(),
   );
   turns.cancel();
   clients.kill(priority: Isolate.immediate);
