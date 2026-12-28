@@ -134,6 +134,36 @@ void main() {
       });
     });
 
+    test('only the keyword AUTOINCREMENT makes a key count', () async {
+      Future<bool> counts(String columns) async {
+        await db.statement('DROP TABLE IF EXISTS keys');
+        await db.statement('CREATE TABLE keys ($columns)');
+        final column = (await schema.getColumns('keys')).first;
+        expect([column.name, column.primary], ['id', true]);
+        return column.autoIncrement;
+      }
+
+      for (final columns in [
+        "id INTEGER PRIMARY KEY, a TEXT DEFAULT 'autoincrement'",
+        "id INTEGER PRIMARY KEY, a TEXT CHECK (a <> 'it''s AUTOINCREMENT')",
+        'id INTEGER PRIMARY KEY, "autoincrement" TEXT',
+        'id INTEGER PRIMARY KEY, `autoincrement` TEXT',
+        'id INTEGER PRIMARY KEY, [autoincrement] TEXT',
+        'id INTEGER PRIMARY KEY, autoincrement_from INTEGER',
+        'id INTEGER PRIMARY KEY /* no AUTOINCREMENT */',
+        'id INTEGER PRIMARY KEY -- no AUTOINCREMENT\n',
+      ]) {
+        expect(await counts(columns), isFalse, reason: columns);
+      }
+      for (final columns in [
+        'id INTEGER PRIMARY KEY AUTOINCREMENT',
+        "id INTEGER PRIMARY KEY /* it's */ autoincrement, a TEXT",
+        'id INTEGER, a TEXT, PRIMARY KEY (id AUTOINCREMENT)',
+      ]) {
+        expect(await counts(columns), isTrue, reason: columns);
+      }
+    });
+
     test('the hidden columns of a virtual table stay out', () async {
       await db.statement('CREATE VIRTUAL TABLE docs USING fts5(title, body)');
       // fts5 adds the hidden columns `docs` and `rank` (hidden = 1 in

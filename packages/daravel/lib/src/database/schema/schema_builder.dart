@@ -7,6 +7,7 @@ import '../query_executor.dart';
 import 'blueprint.dart';
 import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
+import 'sqlite_ddl.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
 
@@ -204,7 +205,9 @@ final class SchemaBuilder {
         <Object?>[table],
       );
       final createSql = sql.isEmpty ? '' : '${sql.first['sql']}';
-      final auto = createSql.toUpperCase().contains('AUTOINCREMENT');
+      // SQLite takes the bare word for nothing else, no name either.
+      final auto = sqliteTokens(createSql)
+          .any((token) => token.isWord('AUTOINCREMENT'));
       final expressions = rows.any((r) => r['hidden'] == 2 || r['hidden'] == 3)
           ? sqliteGenerationExpressions(createSql)
           : const <String, String>{};
