@@ -413,4 +413,207 @@ void main(List<String> args) {
       ]);
     });
   });
+
+  group('two objects of one title', () {
+    Map<String, Object?> tag(
+      Map<String, Object?> properties, {
+      List<String> required = const [],
+    }) => {
+      'type': 'object',
+      'title': 'Tag',
+      'properties': properties,
+      'required': required,
+    };
+    const text = {'type': 'string'};
+    const user = {r'$ref': '#/components/schemas/User'};
+    Map<String, Object?> userWith(Map<String, Object?> more) => {
+      'type': 'object',
+      'title': 'User',
+      'properties': {
+        'name': {...text, ...more},
+        'friends': {'type': 'array', 'items': user},
+      },
+    };
+
+    Future<int> classes(Map<String, Object?> a, Map<String, Object?> b) async {
+      final (files, notes) = await clientOf([(a, null), (b, null)]);
+      final count = RegExp(
+        r'^final class Tag\d* \{',
+        multiLine: true,
+      ).allMatches(files).length;
+      expect(notes, hasLength(count - 1));
+      return count;
+    }
+
+    test('are one class where Dart sees no difference', () async {
+      for (final (why, a, b) in [
+        (
+          'what describes or limits a member',
+          tag({'email': text}, required: ['email']),
+          tag(
+            {
+              'email': {
+                ...text,
+                'format': 'email',
+                'maxLength': 9,
+                'description': 'Where to write to.',
+                'example': 'a@b.c',
+                'title': 'Email',
+              },
+            },
+            required: ['email', 'gone'],
+          ),
+        ),
+        (
+          'a day or a moment, both DateTime',
+          tag({
+            'at': {...text, 'format': 'date'},
+          }),
+          tag({
+            'at': {...text, 'format': 'date-time'},
+          }),
+        ),
+        (
+          'how it is said that a member may be null',
+          tag(
+            {
+              'a': {
+                'type': ['string', 'null'],
+              },
+            },
+            required: ['a'],
+          ),
+          tag(
+            {
+              'a': {
+                'anyOf': [
+                  {'type': 'null'},
+                  text,
+                ],
+              },
+            },
+            required: ['a'],
+          ),
+        ),
+        (
+          'inside lists and objects',
+          tag({
+            'list': {
+              'type': 'array',
+              'items': {
+                'type': 'object',
+                'properties': {'a': text},
+              },
+            },
+          }),
+          tag({
+            'list': {
+              'type': 'array',
+              'maxItems': 3,
+              'items': {
+                'type': 'object',
+                'description': 'One of them.',
+                'properties': {
+                  'a': {...text, 'format': 'uuid'},
+                },
+              },
+            },
+          }),
+        ),
+        (
+          'a model by its name or written out, one that names itself',
+          tag({'by': user}),
+          tag({
+            'by': userWith({'format': 'email'}),
+          }),
+        ),
+      ]) {
+        expect(await classes(a, b), 1, reason: why);
+        expect(await classes(b, a), 1, reason: why);
+      }
+    });
+
+    test('are two where it does', () async {
+      for (final (why, a, b) in [
+        (
+          'a member may be missing',
+          tag({'email': text}, required: ['email']),
+          tag({'email': text}),
+        ),
+        (
+          'a member may be null',
+          tag({'a': text}, required: ['a']),
+          tag(
+            {
+              'a': {
+                'type': ['string', 'null'],
+              },
+            },
+            required: ['a'],
+          ),
+        ),
+        ('another member', tag({'a': text}), tag({'a': text, 'b': text})),
+        (
+          'a DateTime',
+          tag({'a': text}),
+          tag({
+            'a': {...text, 'format': 'date-time'},
+          }),
+        ),
+        (
+          'null inside a list',
+          tag({
+            'a': {'type': 'array', 'items': text},
+          }),
+          tag({
+            'a': {
+              'type': 'array',
+              'items': {
+                'type': ['string', 'null'],
+              },
+            },
+          }),
+        ),
+        (
+          'a member of a member',
+          tag({
+            'a': {
+              'type': 'object',
+              'properties': {'b': text},
+            },
+          }),
+          tag({
+            'a': {
+              'type': 'object',
+              'properties': {'c': text},
+            },
+          }),
+        ),
+        (
+          'the class of a member',
+          tag({
+            'a': {
+              'type': 'object',
+              'title': 'One',
+              'properties': {'b': text},
+            },
+          }),
+          tag({
+            'a': {
+              'type': 'object',
+              'title': 'Other',
+              'properties': {'b': text},
+            },
+          }),
+        ),
+        (
+          'which key has which name',
+          tag({'first_name': text, 'firstName': text}),
+          tag({'firstName': text, 'first_name': text}),
+        ),
+      ]) {
+        expect(await classes(a, b), 2, reason: why);
+      }
+    });
+  });
 }

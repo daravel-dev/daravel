@@ -47,7 +47,7 @@ the start:
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` and a `page` or `cursor` parameter |
 | `shape: .collection` | `List<User>` |
 | `raw: true` beside a shape | the same types; a list that is returned without a resource needs it, a paginator is read without it too |
-| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class; another object with that title and other fields is `User2`, and a note says so |
+| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class; another object with that title is `User2` when the two differ in Dart: in a field, its type or whether it may be `null` (not in a `description` or a `maxLength`, nor in a `format` that leaves the type as it is), and a note says so |
 | `oneOf: [User, {'type': 'null'}]` (or `anyOf`), `'type': ['object', 'null']` | a nullable `User?` field; as the `items` of a list `List<User?>`, as a whole answer `Future<User?>` |
 | `{r'$ref': '#/components/schemas/User'}` | the model that `.returns(..., name: 'User')` registers, or else the first with `'title': 'User'`; `Object?` when there is neither, and a note says so |
 | `.returns(const {}, status: 204)` | `Future<void>` |

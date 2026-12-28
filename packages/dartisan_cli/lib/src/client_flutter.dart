@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -404,6 +403,19 @@ final class _Field {
   final bool nullable;
 }
 
+/// A member of a generated class, with the schema of its type.
+typedef _Member = ({
+  String key,
+  String name,
+  Map<String, Object?> schema,
+  bool required,
+  bool nullable,
+});
+
+/// A schema where it stands: the name of a class made of it, if it has none
+/// of its own, and the `$ref` that led to it.
+typedef _Spot = ({Map<String, Object?> schema, String name, Set<String> open});
+
 final class _Generator {
   _Generator(
     this.packageName,
@@ -427,8 +439,8 @@ final class _Generator {
   final Map<String, StringBuffer> _groups = <String, StringBuffer>{};
   final StringBuffer _root = StringBuffer();
 
-  /// The generated models: what each was made of ([_shapeOf]), by name.
-  final Map<String, String> _modelShapes = <String, String>{};
+  /// The object that each generated model was made of, by name.
+  final Map<String, Map<String, Object?>> _modelSchemas = {};
 
   /// The schemas that a `$ref` can name, by the name of their model: those that
   /// `.returns(name: ...)` registers, and then those with a `title`
@@ -488,7 +500,7 @@ final class _Generator {
     return GeneratedClient(
       files,
       operations: _operations,
-      models: _modelShapes.length,
+      models: _modelSchemas.length,
       inputs: _inputCount,
       notes: _notes,
     );
@@ -901,13 +913,7 @@ final class _Generator {
       case 'object':
         final properties = schema['properties'];
         if (models && properties is Map && properties.isNotEmpty) {
-          // A `title` names the model, so one schema reused in several
-          // responses (`UserResource.schema`) is one class.
-          final title = schema['title'];
-          final model = _emitModel(
-            _pascal(title is String ? title : name),
-            schema,
-          );
+          final model = _emitModel(_className(schema, name), schema);
           return _Type(
             model,
             (json) => '$model.fromJson($json)',
@@ -1005,10 +1011,22 @@ final class _Generator {
     Map<String, Object?> schema,
     String owner, {
     required bool models,
-  }) {
+  }) => [
+    for (final member in _members(schema, models: models))
+      _Field(
+        member.key,
+        _typeOf(member.schema, '$owner${_pascal(member.key)}', models: models),
+        required: member.required,
+        nullable: member.nullable,
+        name: member.name,
+      ),
+  ];
+
+  /// The members of the class made of the object [schema], before their types.
+  List<_Member> _members(Map<String, Object?> schema, {required bool models}) {
     final properties = schema['properties'];
     if (properties is! Map) {
-      return const <_Field>[];
+      return const <_Member>[];
     }
     final required = (schema['required'] as List<Object?>?) ?? const [];
     final members = {
@@ -1031,67 +1049,151 @@ final class _Generator {
     return [
       for (final MapEntry(:key, :value) in properties.entries)
         if (value is Map<String, Object?>)
-          _Field(
-            '$key',
-            _typeOf(value, '$owner${_pascal('$key')}', models: models),
+          (
+            key: '$key',
+            name: unique('$key'),
+            schema: value,
             required: required.contains(key),
             nullable: !required.contains(key) || _nullableType(value),
-            name: unique('$key'),
           ),
     ];
   }
 
-  /// What of [schema] decides the class made of it: the names and types,
-  /// whatever their order and however they are described.
-  static Object? _shapeOf(Object? schema) {
-    if (schema is List) {
-      return [for (final variant in schema) _shapeOf(variant)];
+  /// Whether [_typeOf] makes one Dart type of [a] and [b]: the same members
+  /// under the same names, of the same types, `null` in the same places. How
+  /// they are described and what else limits them is nothing to it.
+  ///
+  /// [assumed] has the pairs of objects being compared, for one may hold
+  /// itself.
+  bool _sameType(
+    _Spot a,
+    _Spot b,
+    Set<(Map<String, Object?>, Map<String, Object?>)> assumed,
+  ) {
+    a = _behindRefs(a);
+    b = _behindRefs(b);
+    final (one, other) = (a.schema, b.schema);
+    final type = _primaryType(one);
+    if (type == 'array' && _primaryType(other) == 'array') {
+      Map<String, Object?> itemsOf(Map<String, Object?> schema) =>
+          switch (schema['items']) {
+            final Map<String, Object?> items => items,
+            _ => const {},
+          };
+      final (items, others) = (itemsOf(one), itemsOf(other));
+      return _nullableType(items) == _nullableType(others) &&
+          _sameType(
+            (schema: items, name: '${a.name}Item', open: a.open),
+            (schema: others, name: '${b.name}Item', open: b.open),
+            assumed,
+          );
     }
-    if (schema is! Map) {
-      return schema;
+    bool isModel(Map<String, Object?> schema) =>
+        _primaryType(schema) == 'object' &&
+        switch (schema['properties']) {
+          final Map<Object?, Object?> all => all.isNotEmpty,
+          _ => false,
+        };
+    if (!isModel(one) || !isModel(other)) {
+      // What is left has a type of its own, each a constant.
+      bool isPlain(Map<String, Object?> schema) =>
+          !isModel(schema) && _primaryType(schema) != 'array';
+      return isPlain(one) &&
+          isPlain(other) &&
+          _typeOf(one, a.name, models: true) ==
+              _typeOf(other, b.name, models: true);
     }
-    final properties = schema['properties'];
-    final required = schema['required'];
-    final type = schema['type'];
-    return {
-      for (final key in const [r'$ref', 'title', 'format', 'nullable'])
-        key: ?schema[key],
-      if (type != null)
-        'type': type is List ? ([for (final t in type) '$t']..sort()) : type,
-      for (final key in const ['items', 'oneOf', 'anyOf'])
-        if (schema[key] case final value?) key: _shapeOf(value),
-      if (properties is Map)
-        'properties': {
-          for (final key in [for (final key in properties.keys) '$key']..sort())
-            key: _shapeOf(properties[key]),
-        },
-      if (required is List)
-        'required': [for (final r in required) '$r']..sort(),
+    final name = _className(one, a.name);
+    if (name != _className(other, b.name)) {
+      return false;
+    }
+    return !assumed.add((one, other)) ||
+        _sameMembers(
+          (schema: one, name: name, open: a.open),
+          (schema: other, name: name, open: b.open),
+          assumed,
+        );
+  }
+
+  /// Whether the classes made of the objects [a] and [b] have the same
+  /// members ([_sameType]).
+  bool _sameMembers(
+    _Spot a,
+    _Spot b,
+    Set<(Map<String, Object?>, Map<String, Object?>)> assumed,
+  ) {
+    final members = _members(a.schema, models: true);
+    final others = {
+      for (final member in _members(b.schema, models: true)) member.key: member,
     };
+    return members.length == others.length &&
+        members.every((member) {
+          final other = others[member.key];
+          final below = _pascal(member.key);
+          return other != null &&
+              member.name == other.name &&
+              member.nullable == other.nullable &&
+              _sameType(
+                (schema: member.schema, name: '${a.name}$below', open: a.open),
+                (schema: other.schema, name: '${b.name}$below', open: b.open),
+                assumed,
+              );
+        });
+  }
+
+  /// What [spot] is behind `oneOf: [it, {type: null}]` and behind a `$ref`,
+  /// where [_typeOf] finds it: nothing known (`{}`) behind one that names
+  /// nothing, or a list that holds itself.
+  _Spot _behindRefs(_Spot spot) {
+    while (true) {
+      final (:schema, :name, :open) = spot;
+      if (_nonNullVariant(schema) case final single?) {
+        spot = (schema: single, name: name, open: open);
+        continue;
+      }
+      final model = _refOf(schema);
+      if (model == null) {
+        return spot;
+      }
+      final component = _components[model];
+      if (component == null ||
+          open.contains(model) && component['properties'] is! Map) {
+        return (schema: const {}, name: name, open: open);
+      }
+      spot = (schema: component, name: model, open: {...open, model});
+    }
+  }
+
+  /// The name of the class made of the object [schema]: its `title`, so that
+  /// one schema reused in several responses (`UserResource.schema`) is one
+  /// class, or else [name].
+  static String _className(Map<String, Object?> schema, String name) {
+    final title = schema['title'];
+    return _pascal(title is String ? title : name);
   }
 
   /// Writes the class [name] for the object [schema], unless there is one
   /// already, and returns its name: another one when [name] is that of an
-  /// object with other fields.
+  /// object of which another class is made ([_sameMembers]).
   String _emitModel(String name, Map<String, Object?> schema) {
-    final shape = jsonEncode(
-      _shapeOf({
-        'properties': schema['properties'],
-        'required': schema['required'],
-      }),
-    );
     final wanted = name;
-    for (var i = 2; _modelShapes[name] != null; i++) {
-      if (_modelShapes[name] == shape) {
+    for (var i = 2; _modelSchemas[name] != null; i++) {
+      final written = _modelSchemas[name]!;
+      if (identical(written, schema) ||
+          _sameMembers(
+            (schema: written, name: wanted, open: _open),
+            (schema: schema, name: wanted, open: _open),
+            {(written, schema)},
+          )) {
         return name;
       }
       name = '$wanted$i';
     }
-    _modelShapes[name] = shape;
+    _modelSchemas[name] = schema;
     if (name != wanted) {
       _notes.add(
-        '$name: another object is called $wanted too, with other fields; give '
-        'each a `title` of its own',
+        '$name: another object is called $wanted too, with other fields or '
+        'types; give each a `title` of its own',
       );
     }
     final fields = _fields(schema, name, models: true);

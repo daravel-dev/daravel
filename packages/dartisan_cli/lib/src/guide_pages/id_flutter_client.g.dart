@@ -49,7 +49,7 @@ bertipe sejak awal:
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` dan parameter `page` atau `cursor` |
 | `shape: .collection` | `List<User>` |
 | `raw: true` di samping sebuah shape | tipe yang sama; list yang dikembalikan tanpa resource membutuhkannya, paginator juga dibaca tanpa itu |
-| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama; objek lain dengan judul itu dan field yang berbeda menjadi `User2`, dan sebuah catatan menyebutkannya |
+| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama; objek lain dengan judul itu menjadi `User2` bila keduanya berbeda di Dart: pada sebuah field, tipenya, atau boleh tidaknya `null` (bukan pada `description` atau `maxLength`, juga bukan pada `format` yang tidak mengubah tipenya), dan sebuah catatan menyebutkannya |
 | `oneOf: [User, {'type': 'null'}]` (atau `anyOf`), `'type': ['object', 'null']` | field `User?` yang nullable; sebagai `items` sebuah list `List<User?>`, sebagai seluruh jawaban `Future<User?>` |
 | `{r'$ref': '#/components/schemas/User'}` | model yang didaftarkan `.returns(..., name: 'User')`, atau kalau tidak ada, yang pertama dengan `'title': 'User'`; `Object?` bila keduanya tidak ada, dan sebuah catatan menyebutkannya |
 | `.returns(const {}, status: 204)` | `Future<void>` |
