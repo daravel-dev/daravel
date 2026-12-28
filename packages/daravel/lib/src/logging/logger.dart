@@ -1105,7 +1105,12 @@ final class Logger {
         redact: config.redact,
       );
       if (missing.isNotEmpty && warn) {
-        logger.warning(
+        // Whatever LOG_LEVEL leaves out: nothing else tells of it.
+        Logger(
+          handlers: logger._handlers,
+          channel: name,
+          redact: config.redact,
+        ).warning(
           'Config: Daravel does not have the log channel '
           '[${missing.join(', ')}]: its lines go to '
           '${instead ? 'stderr' : 'the other channels of LOG_STACK only'}.',

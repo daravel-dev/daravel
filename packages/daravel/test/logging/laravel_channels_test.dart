@@ -139,6 +139,18 @@ void main() {
     });
   }
 
+  test('also where LOG_LEVEL leaves warnings out', () async {
+    for (final level in [LogLevel.error, LogLevel.emergency]) {
+      err.clear();
+      await logged(LoggingConfig(channel: 'slack', level: level), (logger) {
+        logger
+          ..warning('first')
+          ..log(LogLevel.emergency, 'second');
+      });
+      expect(err, [contains('[slack]'), contains('second')], reason: '$level');
+    }
+  });
+
   test('beside a channel that writes, those that Daravel does not have are '
       'left out, with one warning for all', () async {
     await logged(const LoggingConfig(stack: ['single', 'slack', 'syslog']), (
