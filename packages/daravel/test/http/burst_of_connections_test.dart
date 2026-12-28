@@ -15,9 +15,13 @@ void main() {
   late MemoryHandler log;
   late File sent;
 
+  /// How long the machine kept the worker from its work, while it had some.
+  late Duration heldUp;
+
   setUp(() async {
     final directory = Directory.systemTemp.createTempSync('daravel_burst');
     addTearDown(() => directory.deleteSync(recursive: true));
+    heldUp = Duration.zero;
     sent = File('${directory.path}/sent');
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -25,16 +29,10 @@ void main() {
         .withRouting(
           apiPrefix: '',
           api: (router) {
-            // Holds the event loop until every client has sent its request,
-            // so that all of them wait in the kernel.
-            router.get('/hold', (request) {
-              final clock = Stopwatch()..start();
-              while (!sent.existsSync() && clock.elapsedMilliseconds < 400) {}
-              return 'held';
-            });
             router.get('/work', (request) {
               final clock = Stopwatch()..start();
-              while (clock.elapsedMicroseconds < _workUs) {}
+              while (clock.elapsedMicroseconds < _work.inMicroseconds) {}
+              heldUp += clock.elapsed - _work;
               return 'done';
             });
           },
@@ -100,20 +98,43 @@ void main() {
 
   test('a burst that a quiet worker needs more than HTTP_MAX_QUEUE_DELAY for '
       'is answered whole', () async {
-    // 1.2 seconds of work at once.
-    final all = await _elsewhere(port, 150, sent.path);
-    expect(
-      {for (final one in all) one.status},
-      {200},
-      reason: log.records.map((record) => record.message).join('\n'),
-    );
-    // It was more than that, or the test says nothing.
-    expect(all.map((one) => one.ms).reduce(max), greaterThan(800));
-    expect(engine.shedRequests, 0);
-  });
+    for (var round = 1; ; round++) {
+      heldUp = Duration.zero;
+      final before = engine.shedRequests;
+      // 1.5 seconds of work at once: the event loop stands still until every
+      // client has sent its request, so that all of them wait in the kernel.
+      // Not in a handler: how long they take to connect is the machine's, and
+      // would count as time that the worker is behind.
+      final answers = _elsewhere(port, 150, sent.path);
+      final waited = Stopwatch()..start();
+      while (!sent.existsSync()) {
+        if (waited.elapsed > const Duration(seconds: 15)) {
+          fail('Not all have sent their request.');
+        }
+        sleep(const Duration(milliseconds: 1));
+      }
+      final all = await answers;
+      if (engine.shedRequests > before &&
+          heldUp > const Duration(milliseconds: 10) &&
+          round < 5) {
+        // The worker was no quiet one: others had its processor.
+        sent.deleteSync();
+        continue;
+      }
+      expect(
+        {for (final one in all) one.status},
+        {200},
+        reason: log.records.map((record) => record.message).join('\n'),
+      );
+      // It was more than that, or the test says nothing.
+      expect(all.map((one) => one.ms).reduce(max), greaterThan(800));
+      expect(engine.shedRequests, before);
+      return;
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
-const int _workUs = 10000;
+const Duration _work = Duration(milliseconds: 10);
 
 Future<List<({int status, int ms})>> _elsewhere(
   int port,
@@ -134,6 +155,7 @@ Future<List<({int status, int ms})>> _clients(
     // ignore: close_sinks
     final socket = await Socket.connect('127.0.0.1', port);
     socket.write('GET $path HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+    await socket.flush();
     return socket;
   }
 
@@ -148,13 +170,14 @@ Future<List<({int status, int ms})>> _clients(
 
   // Closed by answer.
   // ignore: close_sinks
-  final hold = await ask(sent == null ? '/work' : '/hold');
+  final first = await ask('/work');
   await Future<void>.delayed(const Duration(milliseconds: 30));
   final sockets = await Future.wait([
     for (var n = 0; n < clients; n++) ask('/work'),
   ]);
+  clock.reset();
   sent?.createSync();
   return Future.wait([
-    for (final socket in [hold, ...sockets]) answer(socket),
+    for (final socket in [first, ...sockets]) answer(socket),
   ]);
 }
