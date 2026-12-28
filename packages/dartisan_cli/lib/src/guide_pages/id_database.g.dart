@@ -28,6 +28,17 @@ yang oleh PHP dibulatkan menjadi enam digit. Dengan angka itu
 `cursorPaginate` dan `db:transfer` tidak kehilangan apa pun; pakai `DOUBLE`
 atau `DECIMAL` untuk angka yang ditampilkan.
 
+Ekspresi atas `BIT` (`MAX(flags)`, `COALESCE(flags, other)`) juga terbaca
+sebagai angkanya, meskipun server mengirim banyak di antaranya sebagai digit dan
+tetap menyebutnya `BIT`. Bila digit itu bisa juga berupa bit, tidak ada yang
+membedakannya: angka satu digit dari `BIT` sepanjang 6 sampai 8 bit, angka dua
+digit dari 14 sampai 16 bit, dan seterusnya. Di situ `COALESCE`, `IFNULL`,
+`GREATEST`, `LEAST`, dan `ANY_VALUE` di MySQL membaca 5 sebagai 53, dan
+`UNION ALL` serta fungsi window di MariaDB membaca 53 sebagai 5. Tambahkan nol
+agar server mengirim angka: `COALESCE(flags, other) + 0`, `MAX(flags + 0)`. Di
+MySQL lakukan itu untuk setiap `IF` dan `CASE` atas `BIT`, yang membuat teks
+dari bitnya.
+
 Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
 [Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom

@@ -18,6 +18,7 @@ final class MySqlColumns {
       readers = [for (final column in columns.packets) readerOf(column)],
       _types = [for (final column in columns.packets) column.type.intVal],
       _fractions = [for (final column in columns.packets) _digitsOf(column)],
+      _lengths = [for (final column in columns.packets) _bitsOf(column)],
       _ways = Uint8List(columns.packets.length),
       _widths = Uint8List(columns.packets.length) {
     final kinds = Uint8List(names.length);
@@ -70,25 +71,50 @@ final class MySqlColumns {
       return reader == null ? value : reader(value);
     }
     return value is Uint8List && _types[i] == mysqlColumnTypeBit
-        ? _bits(value)
+        ? _bit(value, _lengths[i])
         : value;
   }
 
-  /// The number whose bits are [bytes]: a [BigInt] when it does not fit an
-  /// `int`.
-  static Object _bits(Uint8List bytes) {
+  /// The number of a `BIT` that came as [bytes]: a [BigInt] when it does not
+  /// fit an `int`. [bits] is what [_bitsOf] gives for its column.
+  ///
+  /// A column comes as its bits, in as many bytes as its length takes. Many
+  /// an expression over one (`COALESCE`, `IFNULL`, `GREATEST`, on MariaDB
+  /// `MAX` too) comes in decimal digits, and its type is `BIT` all the same.
+  /// Where the bytes can be both, a marked one is in digits. Those that are
+  /// neither stay bytes: a copy, since [bytes] may be a part of what the
+  /// socket gave.
+  static Object _bit(Uint8List bytes, int bits) {
+    final length = bits & ~_binaryFlag;
+    final size = (length + 7) >> 3;
     var number = 0;
     for (final byte in bytes) {
       number = number << 8 | byte;
     }
+    final isWhole = bytes.length == size && number >>> length == 0;
+    if (!isWhole || bits != length) {
+      final text = String.fromCharCodes(bytes);
+      if (_decimal.hasMatch(text)) {
+        final decimal = BigInt.parse(text);
+        if (decimal.bitLength <= length) {
+          return decimal.isValidInt ? decimal.toInt() : decimal;
+        }
+      }
+      if (bytes.length > size) {
+        return Uint8List.fromList(bytes);
+      }
+    }
     return number < 0 ? BigInt.from(number).toUnsigned(64) : number;
   }
+
+  static final RegExp _decimal = RegExp(r'^(?:0|[1-9]\d*)$');
 
   /// The columns of the rows by position, null when two have one name.
   late final ColumnTable? table;
 
   final List<int> _types;
   final List<int> _fractions;
+  final List<int> _lengths;
 
   /// How [MySqlRows] finds each value, and the bytes of a [_fixed] one.
   final Uint8List _ways;
@@ -109,9 +135,10 @@ final class MySqlColumns {
       if (names[i] != other.names[i] ||
           kinds[i] != others[i] ||
           // One kind can be read in two ways: a DATE and a DATETIME as text,
-          // a TIME(2) and a TIME(3).
+          // a TIME(2) and a TIME(3), a BIT(1) and a BIT(8).
           _types[i] != other._types[i] ||
-          _fractions[i] != other._fractions[i]) {
+          _fractions[i] != other._fractions[i] ||
+          _lengths[i] != other._lengths[i]) {
         return false;
       }
     }
@@ -208,12 +235,21 @@ final class MySqlColumns {
 
   static const (int, int, int) _boxed = (CellKind.boxed, _decoded, 0);
   static const int _unsignedFlag = 0x20;
+  static const int _binaryFlag = 0x80;
   static const int _newDate = 0x0e;
 
   /// The digits of the second that a date or a time of [column] has; 0 for
   /// any other column too, whose `decimals` go up to 31 and 81.
   static int _digitsOf(MySQLColumnDefinitionPacket column) =>
       column.decimals <= 6 ? column.decimals : 0;
+
+  /// The length of a `BIT`, 0 for another column. With [_binaryFlag] when
+  /// [column] has that one: MariaDB marks an expression with it, MySQL says
+  /// nothing.
+  static int _bitsOf(MySQLColumnDefinitionPacket column) =>
+      column.type.intVal == mysqlColumnTypeBit
+      ? column.columnLength | column.flags & _binaryFlag
+      : 0;
 
   /// [text] with [digits] digits of its second, as the text protocol has it:
   /// from the binary one the client writes six, and none for a zero.

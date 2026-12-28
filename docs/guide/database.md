@@ -22,6 +22,16 @@ differs, in a query with a binding: it reads as the number it holds,
 `cursorPaginate` and `db:transfer` lose nothing; take a `DOUBLE` or a
 `DECIMAL` for one that is shown.
 
+An expression over a `BIT` (`MAX(flags)`, `COALESCE(flags, other)`) reads as
+its number too, though the servers send many of these in digits and still call
+them a `BIT`. Where the digits could be bits as well, nothing tells them apart:
+a number of one digit from a `BIT` of 6 to 8 bits, one of two digits from 14 to
+16 bits, and so on. There, MySQL's `COALESCE`, `IFNULL`, `GREATEST`, `LEAST`
+and `ANY_VALUE` read 5 as 53, and MariaDB's `UNION ALL` and window functions 53
+as 5. Add zero to have a number from the server: `COALESCE(flags, other) + 0`,
+`MAX(flags + 0)`. On MySQL do so for every `IF` and `CASE` over a `BIT`, which
+make a text of its bits.
+
 The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`

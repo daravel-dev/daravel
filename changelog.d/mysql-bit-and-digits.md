@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- Breaking: on MySQL and MariaDB a `BIT` column reads as the number that its bits make, as in Laravel, and no longer as a list of bytes: `row['flags']` in place of `row['flags'][0]`. A `BIT(64)` above 2^63 - 1 is a `BigInt`, as a `BIGINT UNSIGNED` is. `dartisan model:sync` writes an `int` accessor for such a column: run it again for its model. Bytes are still accepted in a write.
+- Breaking: on MySQL and MariaDB a `BIT` column reads as the number that its bits make, as in Laravel, and no longer as a list of bytes: `row['flags']` in place of `row['flags'][0]`. An expression over one, `MAX(flags)` or `COALESCE(flags, other)`, reads as its number too, also where the server sends the digits of it, which PHP takes for bits. The guide names the few that need a `+ 0`. A `BIT(64)` above 2^63 - 1 is a `BigInt`, as a `BIGINT UNSIGNED` is. `dartisan model:sync` writes an `int` accessor for such a column: run it again for its model. Bytes are still accepted in a write.
 
 ### Fixed
 

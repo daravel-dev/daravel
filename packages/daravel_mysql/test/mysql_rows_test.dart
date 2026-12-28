@@ -249,28 +249,91 @@ void main() {
     }
   });
 
-  test('a BIT is the number it holds, as in Laravel', () {
-    final columns = columnsOf([
-      description('bits', 0x10, charset: 63, flags: unsigned),
-    ]);
-    for (final (bytes, number) in [
-      ([0], 0),
-      ([1], 1),
-      ([255], 255),
-      ([8, 1], 2049),
-      ([0x7f, 255, 255, 255, 255, 255, 255, 255], 0x7fffffffffffffff),
-      (List.filled(8, 255), BigInt.parse('18446744073709551615')),
+  /// The columns of a `BIT(length)`. MariaDB marks an expression with the flag
+  /// BINARY, MySQL does not.
+  ResultColumns bit(int length, {bool marked = false}) => columnsOf([
+    description(
+      'bits',
+      0x10,
+      length: length,
+      charset: 63,
+      flags: unsigned | (marked ? 0x80 : 0),
+    ),
+  ]);
+
+  /// That each way to read [bytes] in [columns] gives [value].
+  void expectBit(ResultColumns columns, List<int> bytes, Object value) {
+    for (final (payload, binary) in [
+      (binaryRow([counted(bytes)]), true),
+      (Uint8List.fromList(counted(bytes)), false),
     ]) {
-      for (final (payload, binary) in [
-        (binaryRow([counted(bytes)]), true),
-        (Uint8List.fromList(counted(bytes)), false),
+      for (final row in [
+        asBefore(columns, payload, binary: binary),
+        rowsOf(columns, [payload], binary: binary).single,
       ]) {
-        for (final row in [
-          asBefore(columns, payload, binary: binary),
-          rowsOf(columns, [payload], binary: binary).single,
-        ]) {
-          expect(row, {'bits': number});
-        }
+        expect(row, {'bits': value}, reason: '$bytes');
+      }
+    }
+  }
+
+  test('a BIT is the number it holds, as in Laravel', () {
+    for (final (length, bytes, number) in [
+      (1, [0], 0),
+      (1, [1], 1),
+      (8, [255], 255),
+      (12, [8, 1], 2049),
+      (63, [0x7f, ...List.filled(7, 255)], 0x7fffffffffffffff),
+      (64, List.filled(8, 255), BigInt.parse('18446744073709551615')),
+      // Bits that are the codes of digits too.
+      (6, ascii.encode('5'), 53),
+      (16, ascii.encode('25'), 12853),
+      (64, ascii.encode('11111111'), 0x3131313131313131),
+    ]) {
+      expectBit(bit(length), bytes, number);
+    }
+  });
+
+  test('an expression over a BIT is its number, where a server sends that in '
+      'digits', () {
+    for (final (length, digits, number) in [
+      // Never the bits of such a column.
+      (1, '0', 0),
+      (1, '1', 1),
+      (5, '9', 9),
+      (8, '12', 12),
+      (8, '255', 255),
+      (13, '42', 42),
+      (16, '7', 7),
+      (64, '9223372036854775807', 0x7fffffffffffffff),
+      (64, '18446744073709551615', BigInt.parse('18446744073709551615')),
+    ]) {
+      expectBit(bit(length), ascii.encode(digits), number);
+      expectBit(bit(length, marked: true), ascii.encode(digits), number);
+    }
+    // It could be both, and the mark says which.
+    expectBit(bit(8, marked: true), ascii.encode('5'), 5);
+    expectBit(bit(16, marked: true), ascii.encode('42'), 42);
+    // MariaDB marks what a window function and a UNION ALL give, in bits.
+    expectBit(bit(1, marked: true), [1], 1);
+    expectBit(bit(16, marked: true), [1, 44], 300);
+    expectBit(bit(16, marked: true), ascii.encode('07'), 0x3037);
+    expectBit(bit(8, marked: true), [0x3a], 0x3a);
+    // MySQL sends `IF(1, a, b)` with the bytes of a shorter one.
+    expectBit(bit(16), [7], 7);
+    // And it makes UTF-8 of them, 200 here: nobody's number.
+    expectBit(bit(8), [0xc3, 0x88], [0xc3, 0x88]);
+    expectBit(bit(8), ascii.encode('300'), ascii.encode('300'));
+  });
+
+  test('a BIT is read by its own definition after another of its name', () {
+    for (final (before, after, bytes, number) in [
+      (bit(8), bit(16), [1, 44], 300),
+      (bit(16), bit(16, marked: true), ascii.encode('42'), 42),
+    ]) {
+      for (final binary in [true, false]) {
+        MySqlColumns.of(before, binary: binary);
+        final plan = MySqlColumns.of(after, binary: binary, known: before);
+        expect(plan.read(0, Uint8List.fromList(bytes)), number);
       }
     }
   });

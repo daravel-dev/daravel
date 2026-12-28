@@ -827,6 +827,52 @@ void main() {
     }
   });
 
+  test('an expression over a BIT is its number, whatever the server sends it '
+      'as', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_bits'));
+    await db.statement('DROP TABLE IF EXISTS my_bits');
+    await db.statement(
+      'CREATE TABLE my_bits (id INT PRIMARY KEY, yes BIT(1), wide BIT(12), '
+      'most BIT(64))',
+    );
+    await db.statement("INSERT INTO my_bits VALUES (1, b'0', 2049, ~0)");
+    final wrong = <String>[];
+    for (final (column, number) in [
+      ('yes', 0),
+      ('wide', 2049),
+      ('most', BigInt.parse('18446744073709551615')),
+    ]) {
+      for (final expression in [
+        'MAX($column)',
+        'MIN($column)',
+        for (final function in ['COALESCE', 'IFNULL', 'GREATEST', 'LEAST'])
+          '$function($column, $column)',
+        'NULLIF($column, 7)',
+        '(SELECT $column)',
+        '(SELECT MAX($column) FROM my_bits)',
+        // MySQL makes UTF-8 of the bits here.
+        if (column != 'most') ...[
+          'IF(id, $column, NULL)',
+          'CASE id WHEN 1 THEN $column END',
+        ],
+      ]) {
+        final sql = 'SELECT $expression AS it FROM my_bits';
+        for (final rows in [
+          await db.select(sql),
+          // With a binding, the rows come in the binary protocol.
+          await db.select('$sql WHERE id > ?', [0]),
+          await db.select('SELECT it FROM ($sql WHERE id > ?) AS q', [0]),
+          await db.select('$sql UNION ALL $sql'),
+        ]) {
+          if (rows.any((row) => row['it'] != number)) {
+            wrong.add('$expression: $rows');
+          }
+        }
+      }
+    }
+    expect(wrong, isEmpty);
+  });
+
   test('an exhausted pool is reported within the connect timeout', () async {
     // #156: mysql_dart queues callers for a connection without a bound.
     final pooled = DatabaseManager(
