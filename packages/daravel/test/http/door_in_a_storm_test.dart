@@ -183,39 +183,51 @@ void main() {
 
       test('nobody waits for long whom the first moments of a storm put in '
           'line, before the door was closed', () async {
-        await serve(concurrency: concurrency, maxConcurrency: number);
-        final clock = Stopwatch()..start();
-        final answers =
-            <Future<({int status, String? retryAfter, int ms, int sentMs})>>[];
-        // 150 in the first 100 ms, a second and a half of work, and 500 a
-        // second from there on.
-        while (clock.elapsedMilliseconds < 2000) {
-          final ms = clock.elapsedMilliseconds;
-          final due = ms < 100 ? ms * 3 ~/ 2 : 150 + (ms - 100) ~/ 2;
-          while (answers.length < due) {
-            answers.add(get(clock));
+        for (var round = 1; ; round++) {
+          await serve(concurrency: concurrency, maxConcurrency: number);
+          stood = 0;
+          final clock = Stopwatch()..start();
+          final answers =
+              <
+                Future<({int status, String? retryAfter, int ms, int sentMs})>
+              >[];
+          // 150 in the first 100 ms, a second and a half of work, and 500 a
+          // second from there on.
+          while (clock.elapsedMilliseconds < 2000) {
+            final ms = clock.elapsedMilliseconds;
+            final due = ms < 100 ? ms * 3 ~/ 2 : 150 + (ms - 100) ~/ 2;
+            while (answers.length < due) {
+              answers.add(get(clock));
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 2));
           }
-          await Future<void>.delayed(const Duration(milliseconds: 2));
+          final all = [
+            for (final answer in await Future.wait(answers))
+              if (answer.status != noAnswer || stood < 1000) answer,
+          ];
+          if (stood > 500 && round < 6) {
+            // A machine that held the worker up for so long also gives it less
+            // of the time in between, which nothing here can measure.
+            await engine.stop();
+            continue;
+          }
+          expect({for (final answer in all) answer.status}, {200, 503});
+          expect([
+            for (final answer in all)
+              if (answer.status == 503) answer.retryAfter,
+          ], everyElement(isNotNull));
+          // One and a half times the limit in line, and the page itself.
+          expect(
+            all.map((answer) => answer.ms).reduce(max),
+            lessThan(750 + stood),
+          );
+          expect(
+            engine.shedRequests,
+            all.where((answer) => answer.status == 503).length,
+          );
+          break;
         }
-        final all = [
-          for (final answer in await Future.wait(answers))
-            if (answer.status != noAnswer || stood < 1000) answer,
-        ];
-        expect({for (final answer in all) answer.status}, {200, 503});
-        expect([
-          for (final answer in all)
-            if (answer.status == 503) answer.retryAfter,
-        ], everyElement(isNotNull));
-        // One and a half times the limit in line, and the page itself.
-        expect(
-          all.map((answer) => answer.ms).reduce(max),
-          lessThan(750 + stood),
-        );
-        expect(
-          engine.shedRequests,
-          all.where((answer) => answer.status == 503).length,
-        );
-      });
+      }, timeout: const Timeout(Duration(minutes: 1)));
 
       test('a burst on a quiet worker is answered whole, also when its last '
           'request waits longer than HTTP_MAX_QUEUE_DELAY', () async {
