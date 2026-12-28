@@ -693,9 +693,7 @@ and column by column. It reports:
   keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
   a literal string is compared as the database stores it, so `'true'`
   and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
-  `defaultRaw('CURRENT_TIMESTAMP', mysql: 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')`,
-  which MariaDB gets too; for a precision of 6 write `CURRENT_TIMESTAMP(6)`
-  both times.
+  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database).
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
@@ -1634,6 +1632,27 @@ await schema.create('orders', (table) {
   table.foreign(['user_id']).references('id').on('users');
 });
 ```
+
+### Column modifiers that depend on the database
+
+As in Laravel, a database that does not have a modifier ignores it without
+a word:
+
+| Migration | MySQL, MariaDB | PostgreSQL | SQLite |
+| --- | --- | --- | --- |
+| `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Ignored | Ignored |
+
+`useCurrentOnUpdate()` has the server set a `timestamp` or `dateTime`
+column to the current time at each update of its row that gives it no
+value, with the column's precision
+(`timestamp('seen_at', precision: 3)` gives
+`ON UPDATE CURRENT_TIMESTAMP(3)`). It works with `useCurrent()`, with
+another default and without one. A column of another type ignores it. On
+PostgreSQL and SQLite the column keeps its old time: set it in the
+application there, as a model does with its `updated_at`.
+
+`change()` states the whole column again on MySQL and MariaDB, so a column
+that is changed without `useCurrentOnUpdate()` loses it, as in Laravel.
 
 ### Generated columns
 

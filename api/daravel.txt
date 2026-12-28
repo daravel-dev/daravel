@@ -6465,7 +6465,9 @@ member ColumnDefinition.type field final ColumnType
 member ColumnDefinition.unique method -> ColumnDefinition
 member ColumnDefinition.unsigned method -> ColumnDefinition
 member ColumnDefinition.useCurrent method -> ColumnDefinition
+member ColumnDefinition.useCurrentOnUpdate method -> ColumnDefinition
 member ColumnDefinition.usesCurrent getter -> bool
+member ColumnDefinition.usesCurrentOnUpdate getter -> bool
 member ColumnDefinition.virtualAs method -> ColumnDefinition
 member ColumnDefinition.virtualAs(0) required String
 member ColumnGeneration.== operator -> bool

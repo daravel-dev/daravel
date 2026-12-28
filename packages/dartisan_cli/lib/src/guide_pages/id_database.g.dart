@@ -732,9 +732,7 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
   dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
-  `defaultRaw('CURRENT_TIMESTAMP', mysql: 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')`,
-  yang juga berlaku untuk MariaDB; untuk presisi 6 tulis
-  `CURRENT_TIMESTAMP(6)` di kedua tempat.
+  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database).
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -1748,6 +1746,28 @@ await schema.create('orders', (table) {
   table.foreign(['user_id']).references('id').on('users');
 });
 ```
+
+### Modifier kolom yang bergantung pada database
+
+Seperti di Laravel, database yang tidak punya sebuah modifier
+mengabaikannya tanpa pesan:
+
+| Migration | MySQL, MariaDB | PostgreSQL | SQLite |
+| --- | --- | --- | --- |
+| `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Diabaikan | Diabaikan |
+
+`useCurrentOnUpdate()` membuat server mengisi kolom `timestamp` atau
+`dateTime` dengan waktu sekarang di setiap update barisnya yang tidak
+memberi nilai untuk kolom itu, dengan presisi kolomnya
+(`timestamp('seen_at', precision: 3)` menghasilkan
+`ON UPDATE CURRENT_TIMESTAMP(3)`). Modifier ini bisa dipakai bersama
+`useCurrent()`, bersama default lain, atau tanpa default. Kolom bertipe lain
+mengabaikannya. Di PostgreSQL dan SQLite kolom itu tetap berisi waktu yang
+lama: isi dari aplikasi, seperti yang dilakukan model pada `updated_at`.
+
+`change()` menyatakan ulang seluruh kolom di MySQL dan MariaDB. Kolom yang
+diubah tanpa `useCurrentOnUpdate()` kehilangan modifier itu, seperti di
+Laravel.
 
 ### Kolom generated
 

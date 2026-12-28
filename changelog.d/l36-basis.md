@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- `dartisan schema:diff` can report a difference, and exit 1, where it found none: `on update`, for a column of MySQL or MariaDB that has `ON UPDATE CURRENT_TIMESTAMP` in only one of the two databases, or with another precision. Where Laravel made the column with `useCurrentOnUpdate()`, give it `defaultRaw('CURRENT_TIMESTAMP', mysql: 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')` in the migration, or without a default an `ALTER TABLE ... MODIFY` of its own; without that, a database that Daravel builds keeps the old time at an update. The difference is `SchemaDifferenceKind.onUpdate`, which a `switch` over that enum without a default needs a case for.
+- `dartisan schema:diff` can report a difference, and exit 1, where it found none: `on update`, for a column of MySQL or MariaDB that has `ON UPDATE CURRENT_TIMESTAMP` in only one of the two databases, or with another precision. Where Laravel made the column with `useCurrentOnUpdate()`, name it so in the migration too (`table.timestamp('seen_at').useCurrent().useCurrentOnUpdate()`); without that, a database that Daravel builds keeps the old time at an update. The difference is `SchemaDifferenceKind.onUpdate`, which a `switch` over that enum without a default needs a case for.
 
 ### Fixed
 

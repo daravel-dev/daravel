@@ -537,11 +537,20 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   String compileRename(String from, String to) =>
       'RENAME TABLE ${wrap(from)} TO ${wrap(to)}';
 
+  /// With `ON UPDATE CURRENT_TIMESTAMP(p)` for
+  /// [ColumnDefinition.useCurrentOnUpdate], of the types that Laravel's
+  /// `MySqlGrammar` gives it: `typeDateTime` and `typeTimestamp`.
   @override
   String compileColumn(ColumnDefinition column) {
-    final compiled = super.compileColumn(column);
-    final text = column.commentText;
-    return text == null ? compiled : '$compiled COMMENT ${literal(text)}';
+    final buffer = StringBuffer(super.compileColumn(column));
+    if (column.usesCurrentOnUpdate &&
+        (column.type == .dateTime || column.type == .timestamp)) {
+      buffer.write(' ON UPDATE CURRENT_TIMESTAMP${_fraction(column)}');
+    }
+    if (column.commentText case final text?) {
+      buffer.write(' COMMENT ${literal(text)}');
+    }
+    return buffer.toString();
   }
 
   @override

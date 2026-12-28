@@ -1987,13 +1987,10 @@ void main() {
         'b timestamp(6) not null default $now(6), c timestamp null)',
       );
       await schema.create('on_update_dart', (t) {
-        t.timestamp('a').defaultRaw(now, mysql: '$now ON UPDATE $now');
-        t.timestamp('b', precision: 6).defaultRaw('$now(6) ON UPDATE $now(6)');
-        t.timestamp('c').nullable();
+        t.timestamp('a').useCurrent().useCurrentOnUpdate();
+        t.timestamp('b', precision: 6).useCurrent().useCurrentOnUpdate();
+        t.timestamp('c').nullable().useCurrentOnUpdate();
       });
-      await db.statement(
-        'ALTER TABLE on_update_dart MODIFY c timestamp NULL ON UPDATE $now',
-      );
       final read = await readSchema(db, tables: names);
       List<String> against(String name) => [
         for (final difference in diffSchemas(
@@ -2009,6 +2006,17 @@ void main() {
         'SchemaDifference(t.c on update: none -> $now)',
       ]);
       expect(against('on_update_dart'), isEmpty);
+
+      // `change()` states the whole column anew, as Laravel's
+      // MySqlGrammar::compileChange does: what is not named again goes.
+      await schema.table('on_update_dart', (t) {
+        t.timestamp('a').useCurrent().change();
+        t.timestamp('c').nullable().useCurrentOnUpdate().change();
+      });
+      read.addAll(await readSchema(db, tables: names));
+      expect(against('on_update_dart'), [
+        'SchemaDifference(t.a on update: none -> $now)',
+      ]);
     },
     skip: mysqlUrl == null || mysqlUrl.isEmpty
         ? 'DARAVEL_TEST_MYSQL not set'
