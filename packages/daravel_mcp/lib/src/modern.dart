@@ -31,6 +31,10 @@ const String metaServerInfo = 'io.modelcontextprotocol/serverInfo';
 /// A header is missing or not what the body says.
 const int headerMismatch = -32020;
 
+/// The client did not say that it has what the request needs. A handler
+/// answers with it, as only it knows.
+const int missingClientCapability = -32021;
+
 /// The revision asked for is none of [supportedProtocolVersions].
 const int unsupportedProtocolVersion = -32022;
 
@@ -127,6 +131,18 @@ Map<String, Object?> modernError(Object? id, McpError error) =>
 /// the error to refuse it with (a 400). A proxy may have judged the request
 /// by its headers alone, so they must say what the body says.
 void checkModernRequest(Object? payload, Headers headers) {
+  final version = switch (payload) {
+    {'params': {'_meta': {metaProtocolVersion: final String version}}} =>
+      version,
+    _ => null,
+  };
+  // First, as it decides what the body has to be.
+  final sent = sentVersion(headers);
+  if (version == null &&
+      sent != null &&
+      !supportedProtocolVersions.contains(sent)) {
+    throw unsupportedVersion(sent);
+  }
   if (payload is! Map<String, Object?>) {
     throw const McpError(
       McpErrorCode.invalidRequest,
@@ -144,15 +160,8 @@ void checkModernRequest(Object? payload, Headers headers) {
     throw const McpError.invalidParams('params must be an object.');
   }
 
-  final version = switch (params['_meta']) {
-    {metaProtocolVersion: final String version} => version,
-    _ => null,
-  };
-  final sent = sentVersion(headers);
   if (version != null) {
     _expect(headers, 'MCP-Protocol-Version', version);
-  } else if (sent != null && !supportedProtocolVersions.contains(sent)) {
-    throw unsupportedVersion(sent);
   }
   requestMetaOf(params);
   _expect(headers, 'Mcp-Method', method);
@@ -166,10 +175,12 @@ void checkModernRequest(Object? payload, Headers headers) {
   }
   if (params[field] case final String name) {
     _expect(headers, 'Mcp-Name', name, encoded: true);
-  } else if (headers.all('mcp-name').isNotEmpty) {
+  } else {
     throw McpError(
       headerMismatch,
-      'Header mismatch: Mcp-Name is there, but no $field in the body',
+      headers.all('mcp-name').isEmpty
+          ? 'Header mismatch: Mcp-Name is missing'
+          : 'Header mismatch: Mcp-Name is there, but no $field in the body',
     );
   }
 }
@@ -241,11 +252,16 @@ void _expect(
   bool encoded = false,
 }) {
   final values = headers.all(name);
-  if (values.isEmpty) {
-    throw McpError(headerMismatch, 'Header mismatch: $name is missing');
+  if (values.length != 1) {
+    // Of several lines a reader may take one, or all with commas between
+    // them, and a space after those or none: that is no one value.
+    throw McpError(
+      headerMismatch,
+      'Header mismatch: $name is '
+      '${values.isEmpty ? 'missing' : 'there ${values.length} times'}',
+    );
   }
-  // Two lines of one header are one value, as HTTP reads them.
-  final value = _trimmed(values.join(', '));
+  final value = _trimmed(values.single);
   if (!_isPlain(value) ||
       !(encoded ? _standsFor(value, body) : value == body)) {
     throw McpError(
@@ -261,12 +277,15 @@ const String _encodedEnd = '?=';
 
 /// Whether the header [value] is [text], as it is or in `=?base64?…?=`. The
 /// encoded forms are compared, not what they decode to: `utf8.decode` drops
-/// a byte order mark, and `base64.decode` takes other spellings.
+/// a byte order mark, and `base64.decode` takes other spellings. A [text]
+/// with half of a UTF-16 pair has no encoded form: `utf8.encode` writes
+/// another character in its place.
 bool _standsFor(String value, String text) =>
     value.length >= _encodedStart.length + _encodedEnd.length &&
         value.startsWith(_encodedStart) &&
         value.endsWith(_encodedEnd)
-    ? value == _encoded(text)
+    ? value == _encoded(text) &&
+          !text.runes.any((rune) => rune >= 0xD800 && rune <= 0xDFFF)
     : value == text;
 
 String _encoded(String text) =>

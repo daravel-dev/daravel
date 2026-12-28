@@ -187,7 +187,7 @@ final class McpServerDefinition {
     McpExchange exchange,
   ) async {
     if (message is! Map<String, Object?> || message['jsonrpc'] != '2.0') {
-      return jsonRpcError(null, McpErrorCode.invalidRequest, 'Invalid Request');
+      return _invalid(message);
     }
     final method = message['method'];
     final hasId = message.containsKey('id');
@@ -197,11 +197,7 @@ final class McpServerDefinition {
       if (message.containsKey('result') || message.containsKey('error')) {
         return null;
       }
-      return jsonRpcError(
-        hasId && _validId(id) ? id : null,
-        McpErrorCode.invalidRequest,
-        'Invalid Request',
-      );
+      return _invalid(message);
     }
     final rawParams = message['params'];
     if (rawParams != null && rawParams is! Map<String, Object?>) {
@@ -215,10 +211,14 @@ final class McpServerDefinition {
       return null;
     }
     if (!_validId(id)) {
-      return jsonRpcError(null, McpErrorCode.invalidRequest, 'Invalid Request');
+      return _invalid(message);
     }
-    final modern = isModern(message);
     final session = exchange.session;
+    // Before a handshake `server/discover` is that of 2026-07-28, also when it
+    // forgets to say so: it is told what is missing, not to `initialize`.
+    final modern =
+        isModern(message) ||
+        (method == 'server/discover' && !session.initialized);
     if (!modern &&
         !session.initialized &&
         method != 'initialize' &&
@@ -281,6 +281,17 @@ final class McpServerDefinition {
   }
 
   static bool _validId(Object? id) => id is String || id is int;
+
+  /// The answer to a [message] that is no request, with its id when that
+  /// could be read; without one 2026-07-28 leaves it out, where the
+  /// revisions before say null.
+  static Map<String, Object?> _invalid(Object? message) {
+    const error = McpError(McpErrorCode.invalidRequest, 'Invalid Request');
+    final id = requestIdOf(message);
+    return isModern(message)
+        ? modernError(id, error)
+        : jsonRpcError(id, error.code, error.message);
+  }
 
   void _notification(
     String method,
@@ -421,10 +432,11 @@ final class McpServerDefinition {
         _ => await _method(method, id, params, alone, token),
       };
     } on McpError catch (error) {
-      if (error.code != McpErrorCode.resourceNotFound) {
+      final code = _modernCode(error.code);
+      if (code == error.code) {
         rethrow;
       }
-      throw McpError.invalidParams(error.message, data: error.data);
+      throw McpError(code, error.message, data: error.data);
     }
     return <String, Object?>{
       'resultType': 'complete',
@@ -440,6 +452,19 @@ final class McpServerDefinition {
       },
     };
   }
+
+  /// What a client of 2026-07-28 gets for the [code] of an error. The
+  /// revision took back `-32002` for `-32602`, and `-32042`, and keeps the
+  /// codes to `-32099` for itself: one that it gives no meaning may not be
+  /// sent.
+  static int _modernCode(int code) => switch (code) {
+    McpErrorCode.resourceNotFound => McpErrorCode.invalidParams,
+    headerMismatch ||
+    missingClientCapability ||
+    unsupportedProtocolVersion => code,
+    <= -32020 && >= -32099 => McpErrorCode.internalError,
+    _ => code,
+  };
 
   static McpError _notFound(String method) {
     final error = McpError(

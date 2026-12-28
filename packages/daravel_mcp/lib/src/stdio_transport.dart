@@ -83,14 +83,24 @@ final class McpStdioRunner {
               isModern(payload) ||
               !mcpAllowsBatches(session.protocolVersion))) {
         // The batch as a whole is refused: one error, as for an empty one.
+        if (isModern(payload)) {
+          write(
+            modernError(
+              null,
+              const McpError(
+                McpErrorCode.invalidRequest,
+                'A message with its own protocol version comes alone.',
+              ),
+            ),
+          );
+          return;
+        }
         write(
           jsonRpcError(
             null,
             McpErrorCode.invalidRequest,
             payload.isEmpty
                 ? 'Empty batch'
-                : isModern(payload)
-                ? 'A message with its own protocol version comes alone.'
                 : !mcpAllowsBatches(session.protocolVersion)
                 ? 'Batches are not supported in MCP '
                       '${session.protocolVersion}.'

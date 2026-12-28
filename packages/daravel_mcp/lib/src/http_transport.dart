@@ -38,14 +38,19 @@ extension McpRouter on Router {
   ///
   /// With [streaming] (the default) a `POST` whose handler sends progress
   /// or log notifications is answered as a server-sent event stream, the
-  /// notifications first and the response last; otherwise, and for
-  /// clients that do not accept `text/event-stream`, as JSON. Without
-  /// [streaming] clients need only accept `application/json` and `GET` is
-  /// 405. A client of 2026-07-28 that closes the stream cancels its
+  /// notifications first and the response last, and any other as JSON.
+  /// Without [streaming] clients need only accept `application/json` and
+  /// `GET` is 405. A client of 2026-07-28 that closes the stream cancels its
   /// request; it also gets a stream when a call has sent nothing for
   /// [streamAfter] (`MCP_STREAM_AFTER`, `5s`; [Duration.zero] for never),
   /// for only while it writes does the server learn that the client has
   /// gone. The middleware around the route ends then, as with any stream.
+  ///
+  /// A call is waited for, whatever it sends, inside a transaction that a
+  /// middleware opened around the route, where its notifications come with
+  /// the response, and once the server drains, where they are left out. So
+  /// is one that sends nothing where the timeout of the request stops its
+  /// work (`HTTP_CANCEL_ON_TIMEOUT=enforce`).
   ///
   /// Browser requests from an `Origin` not in [allowedOrigins]
   /// (`MCP_ALLOWED_ORIGINS`), not `APP_URL`'s and not `localhost` in
@@ -794,9 +799,10 @@ final class McpHttpEndpoint {
     return '$scheme://$shown$port';
   }
 
-  /// Whether [request]'s `Accept` lists [type]/[subtype] (or a wildcard
-  /// for it) without `q=0`.
+  /// Whether [request]'s `Accept` takes [type]/[subtype]: the most specific
+  /// of the ranges for it decides, and one with `q=0` is a no.
   static bool _accepts(Request request, String type, String subtype) {
+    final ranges = <String, bool>{};
     for (final line in request.headers.all('accept')) {
       for (final range in line.split(',')) {
         final parts = range.split(';');
@@ -808,14 +814,12 @@ final class McpHttpEndpoint {
               (p) =>
                   p == 'q=0' || p == 'q=0.0' || p == 'q=0.00' || p == 'q=0.000',
             );
-        if (refused) {
-          continue;
-        }
-        if (media == '$type/$subtype' || media == '$type/*' || media == '*/*') {
-          return true;
-        }
+        ranges[media] = (ranges[media] ?? false) || !refused;
       }
     }
-    return false;
+    return ranges['$type/$subtype'] ??
+        ranges['$type/*'] ??
+        ranges['*/*'] ??
+        false;
   }
 }

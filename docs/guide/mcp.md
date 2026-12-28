@@ -315,7 +315,7 @@ The revision 2026-07-28 is spoken beside those four, on every endpoint and
 over stdio, with nothing to switch on. It has no `initialize` and no
 session: each request says in its `_meta` which revision it speaks and what
 the client is and can do. `server/discover` tells a client what the server
-speaks and offers.
+offers, and which revisions it speaks without a handshake.
 
 - **No session.** `context.session` holds what the request itself said, and
   has no `id`; nothing is kept for the next request, on a stateful endpoint
@@ -324,10 +324,18 @@ speaks and offers.
 - **The same guards.** The middleware of the route runs before every
   request. What `_meta` says of the client is its own word: the user is the
   one the middleware authenticated.
+- **What the client can do** is in `context.session.clientCapabilities`. A
+  tool that needs more throws `McpError(-32021, ...)` with the missing ones in
+  `data`, under `requiredCapabilities`, which is a 400. Let it do so before it
+  reports progress or starts long work: once the answer is a stream, its
+  status is 200.
+- **Error codes.** The revision keeps `-32020` to `-32099` for itself. For a
+  code of an `McpError` that it gives no meaning, such as the older `-32042`,
+  the client gets `-32603`, with the message and `data` of the error.
 - **Headers.** Over HTTP, `MCP-Protocol-Version`, `Mcp-Method` and, for a
   tool, a prompt or a resource, `Mcp-Name` repeat what the body says. When
-  one is missing or says something else the request is a 400 (`-32020`), so a
-  proxy must pass them on as they are.
+  one is missing, comes twice or says something else, the request is a 400
+  (`-32020`), so a proxy must pass them on as they are.
 - **Leaving is cancelling.** The server learns that a client has closed the
   connection only while it writes to it. A call that has sent nothing for
   `MCP_STREAM_AFTER` (`5s`) is therefore answered with an event stream from
@@ -394,7 +402,10 @@ carries only protocol messages; logs and `print` go to stderr.
 - **Sessions** are bound to their user, their ids never stored as cache
   keys (a SHA-256 is), and a stateless client cannot cancel another
   client's request.
-- **Errors** carry no stack trace or exception text unless `APP_DEBUG=true`.
+- **Errors** carry no stack trace. The client reads what is meant for it: an
+  `McpError`, validation messages, and the message of an exception with a 4xx
+  status, such as the 403 of `Gate.authorize`. The text of any other exception
+  is sent with `APP_DEBUG=true` only.
 
 Put a rate limit on authenticated endpoints (`Mw.throttle('mcp')` with a
 `Limit` per user); sessions also count against the cache store's entries

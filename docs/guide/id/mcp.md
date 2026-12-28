@@ -326,14 +326,14 @@ lebih lama, karena spesifikasinya menghapus batch di 2025-06-18, dan berisi
 paling banyak `MCP_MAX_BATCH` pesan.
 
 ### Client 2026-07-28
-<!-- sha256:9fd1c86ca76c -->
+<!-- sha256:a801ed79c522 -->
 
 Revisi 2026-07-28 didukung di samping keempat revisi itu, di setiap endpoint
 dan lewat stdio, tanpa pengaturan apa pun. Revisi ini tidak punya
 `initialize` dan tidak punya session: setiap request menyebut di `_meta`-nya
 revisi yang dipakainya, siapa client-nya, dan apa yang bisa dilakukannya.
-`server/discover` memberi tahu client apa yang didukung dan ditawarkan
-server.
+`server/discover` memberi tahu client apa yang ditawarkan server, dan revisi
+mana yang didukungnya tanpa handshake.
 
 - **Tanpa session.** `context.session` berisi apa yang disebut request itu
   sendiri, dan tidak punya `id`; tidak ada yang disimpan untuk request
@@ -342,10 +342,19 @@ server.
 - **Penjagaan yang sama.** Middleware route berjalan sebelum setiap request.
   Apa yang disebut `_meta` tentang client hanyalah pengakuannya sendiri:
   user-nya adalah user yang diautentikasi middleware.
+- **Kemampuan client** ada di `context.session.clientCapabilities`. Tool yang
+  butuh lebih melempar `McpError(-32021, ...)` dengan kemampuan yang kurang di
+  `data`, di bawah `requiredCapabilities`, dan itu menjadi 400. Lakukan
+  sebelum tool melaporkan progres atau memulai pekerjaan panjang: begitu
+  jawabannya berupa stream, statusnya 200.
+- **Kode error.** Revisi ini menyimpan `-32020` sampai `-32099` untuk dirinya
+  sendiri. Jika `McpError` memakai kode yang tidak diberi arti di sana,
+  misalnya `-32042` yang lama, client menerima `-32603`, dengan pesan dan
+  `data` error itu.
 - **Header.** Lewat HTTP, `MCP-Protocol-Version`, `Mcp-Method`, dan, untuk
   tool, prompt, atau resource, `Mcp-Name` mengulang isi body. Jika salah
-  satunya tidak ada atau berbeda dari body, request itu menjadi 400
-  (`-32020`), jadi proxy harus meneruskannya apa adanya.
+  satunya tidak ada, datang dua kali, atau berbeda dari body, request itu
+  menjadi 400 (`-32020`), jadi proxy harus meneruskannya apa adanya.
 - **Pergi berarti membatalkan.** Server baru tahu bahwa client sudah menutup
   koneksi saat ia menulis ke koneksi itu. Karena itu panggilan yang belum
   mengirim apa pun selama `MCP_STREAM_AFTER` (`5s`) dijawab dengan event
@@ -404,7 +413,7 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 ```
 
 ## Keamanan
-<!-- sha256:7d3351e99efb -->
+<!-- sha256:66d62042a6f0 -->
 
 - **Origin.** Request browser yang `Origin`-nya bukan origin `APP_URL`,
   tidak ada di `MCP_ALLOWED_ORIGINS` (`*` untuk semua), dan bukan
@@ -420,7 +429,9 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 - **Session** terikat ke user-nya, id-nya tidak pernah disimpan sebagai
   key cache (yang disimpan adalah SHA-256-nya), dan client stateless tidak
   bisa membatalkan request client lain.
-- **Error** tidak membawa stack trace atau teks exception kecuali
+- **Error** tidak membawa stack trace. Client membaca apa yang ditujukan
+  kepadanya: `McpError`, pesan validasi, dan pesan exception berstatus 4xx,
+  misalnya 403 dari `Gate.authorize`. Teks exception lain hanya dikirim jika
   `APP_DEBUG=true`.
 
 Pasang rate limit di endpoint yang terautentikasi (`Mw.throttle('mcp')`

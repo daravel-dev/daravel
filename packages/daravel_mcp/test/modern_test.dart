@@ -224,6 +224,25 @@ final class _Refusing extends McpServerTool {
       throw const McpError(McpErrorCode.methodNotFound, 'No such method there');
 }
 
+/// Fails with the code it is asked for.
+final class _Coded extends McpServerTool {
+  @override
+  String get name => 'coded';
+
+  @override
+  String get description => 'Fails with a code.';
+
+  @override
+  Map<String, Object> get rules => const {'code': 'required|integer'};
+
+  @override
+  Object? handle(ValidatedData input, McpContext context) => throw McpError(
+    input.integer('code'),
+    'Open the address',
+    data: const {'url': 'https://example.com'},
+  );
+}
+
 final class _Hello extends McpServerPrompt {
   @override
   String get name => 'Hello, 世界';
@@ -297,6 +316,7 @@ McpServerDefinition _server() {
       _Ticking(_tickingCancelled),
       _Sampling(),
       _Refusing(),
+      _Coded(),
     ],
     resources: [...shared.resources, _Greeting()],
     resourceTemplates: shared.resourceTemplates,
@@ -534,6 +554,20 @@ void main() {
         );
         expect(error['data'], containsPair('requested', '2099-01-01'));
       }
+      // What the body has to be is for a revision that is known.
+      for (final body in <Object?>[
+        [_call('tools/list')],
+        <Object?>[],
+        {'jsonrpc': '2.0', 'result': <String, Object?>{}},
+      ]) {
+        _error(
+          await post(body, headers: {'mcp-protocol-version': '2099-01-01'}),
+          400,
+          -32022,
+          id: null,
+          reason: '$body',
+        );
+      }
     });
   });
 
@@ -604,6 +638,11 @@ void main() {
           );
         }
         _result(await post(message));
+      }
+      // The header is asked for by the method, also when the body forgets
+      // what it repeats.
+      for (final method in ['tools/call', 'prompts/get', 'resources/read']) {
+        mismatch(await post(_call(method)), 'Mcp-Name', reason: method);
       }
     });
 
@@ -694,6 +733,17 @@ void main() {
           reason: value,
         );
       }
+      // Half of a UTF-16 pair cannot be encoded: the header is that of U+FFFD.
+      const replaced = '=?base64?77+9?=';
+      mismatch(
+        await post(_tool('\uD800'), headers: {'mcp-name': replaced}),
+        'Mcp-Name',
+      );
+      _error(
+        await post(_tool('\uFFFD'), headers: {'mcp-name': replaced}),
+        200,
+        -32602,
+      );
       // A name is one also when nothing in the body has it.
       for (final params in <Map<String, Object?>>[
         {},
@@ -744,6 +794,54 @@ void main() {
           contains('"code":-32020'),
           reason: name,
         );
+      }
+      // Nor does one name in two lines pass, with or without the space that
+      // whoever joins them may put between.
+      for (final name in ['alpha, beta', 'alpha,beta']) {
+        final request = _request(
+          _call('prompts/get', params: {'name': name}),
+          headers: {'mcp-name': 'alpha'},
+        )..headers.add('mcp-name', 'beta');
+        final response = await app.handle(request);
+        expect(response.status, 400, reason: name);
+        expect(
+          utf8.decode(await response.bodyBytes()),
+          contains('"code":-32020'),
+          reason: name,
+        );
+      }
+    });
+
+    // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#sending-messages
+    // https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1
+    test('the most specific range of Accept decides', () async {
+      const both = 'application/json, text/event-stream';
+      for (final (accept, status, json) in [
+        (both, 200, 200),
+        ('*/*', 200, 200),
+        ('application/*, text/*', 200, 200),
+        ('*/*;q=0, $both', 200, 200),
+        ('application/json, text/event-stream;q=0, */*;q=0.5', 406, 200),
+        ('application/json, text/event-stream; q=0.0, text/*', 406, 200),
+        ('text/event-stream, application/json;q=0, */*', 406, 406),
+        ('text/event-stream, */*;q=0', 406, 406),
+        (
+          'application/json, text/event-stream;q=0, text/event-stream',
+          200,
+          200,
+        ),
+      ]) {
+        for (final (path, expected) in [
+          ('/mcp', status),
+          ('/mcp/json', json),
+        ]) {
+          final response = await post(
+            _call('tools/list'),
+            path: path,
+            headers: {'accept': accept},
+          );
+          expect(response.status, expected, reason: '$path $accept');
+        }
       }
     });
 
@@ -937,6 +1035,28 @@ void main() {
         final error = _error(response, 200, -32602, reason: uri);
         expect(error['message'], 'Resource not found');
         expect(error['data'], {'uri': uri});
+      }
+    });
+
+    // https://modelcontextprotocol.io/specification/2026-07-28/basic/index#error-codes
+    test('a code that the specification keeps for itself is not sent, '
+        'whatever a handler says', () async {
+      TestResponse answer;
+      for (final code in [-32042, -32023, -32050, -32099]) {
+        answer = await post(_tool('coded', arguments: {'code': code}));
+        final error = _error(answer, 200, -32603, reason: '$code');
+        expect(error['message'], 'Open the address');
+        expect(error['data'], {'url': 'https://example.com'});
+      }
+      // Those of the application, and what a revision before had.
+      for (final code in [-32000, -32100, 42]) {
+        answer = await post(_tool('coded', arguments: {'code': code}));
+        _error(answer, 200, code);
+      }
+      final old = McpTestClient(http, protocolVersion: '2025-11-25');
+      await old.initialize();
+      for (final code in [-32042, -32050]) {
+        (await old.callTool('coded', {'code': code})).assertError(code);
       }
     });
 
@@ -1500,6 +1620,40 @@ void main() {
       await stdio.close();
     });
 
+    // https://modelcontextprotocol.io/specification/2026-07-28/basic/index#_meta
+    test('server/discover before a handshake is of 2026-07-28, also when it '
+        'does not say so', () async {
+      final stdio = StdioHarness(app, server)
+        ..send(_call('server/discover', id: 1, meta: {_version: null}))
+        ..send(request(2, 'server/discover'))
+        ..send(request(3, 'initialize', {'protocolVersion': '2025-11-25'}));
+      for (final id in [1, 2]) {
+        final error = errorOf(await stdio.response(id));
+        expect(error['code'], -32602);
+        expect(error['message'], contains(_version));
+      }
+      await stdio.response(3);
+      stdio.send(request(4, 'server/discover'));
+      expect(errorOf(await stdio.response(4))['code'], -32601);
+      await stdio.close();
+    });
+
+    // https://modelcontextprotocol.io/specification/2026-07-28/basic/index#error-responses
+    test('an id that could be read is that of the error', () async {
+      final stdio = StdioHarness(app, server)
+        ..send({..._call('server/discover', id: 17), 'jsonrpc': '1.0'});
+      expect(errorOf(await stdio.response(17))['code'], -32600);
+      stdio
+        ..lines.clear()
+        ..send({..._call('server/discover'), 'id': const <String>[]})
+        ..send({...request(1, 'ping'), 'id': const <String>[]});
+      await stdio.close();
+      final [modern, legacy] = stdio.messages.cast<Map<String, Object?>>();
+      expect(errorOf(modern)['code'], -32600);
+      expect(modern.containsKey('id'), isFalse, reason: 'null is no id');
+      expect(legacy, containsPair('id', null));
+    });
+
     // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio#cancellation
     test('nothing more is sent for a request that was cancelled', () async {
       final stdio = StdioHarness(app, server)
@@ -1573,6 +1727,7 @@ void main() {
       await stdio.close();
       final refused = stdio.messages.single! as Map<String, Object?>;
       expect(errorOf(refused)['code'], -32600);
+      expect(refused.containsKey('id'), isFalse, reason: 'null is no id');
     });
   });
 
