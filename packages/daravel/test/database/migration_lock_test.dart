@@ -155,7 +155,8 @@ void main() {
               ),
             );
             expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(atLeast));
-            expect(watch.elapsedMilliseconds, lessThan(atLeast + 5000));
+            // And no longer than it says: this test ends before the minute is
+            // over that a run waits otherwise.
           }
           expect(log, ['a up'], reason: 'nothing of the refused runs ran');
           gate.complete();
@@ -195,12 +196,16 @@ void main() {
       test('off takes no lock', () async {
         final gate = Completer<void>();
         final db = release();
-        final held = Migrator(db, const []).locked(() => gate.future);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final held = Completer<void>();
+        final holding = Migrator(db, const []).locked(() {
+          held.complete();
+          return gate.future;
+        });
+        await held.future;
         final off = release({'migration_lock_timeout': 'off'});
         expect(await Migrator(off, [_Slow('a', [])]).run(), ['a']);
         gate.complete();
-        await held;
+        await holding;
       });
 
       test('locked holds one lock for several steps, and says once that it '

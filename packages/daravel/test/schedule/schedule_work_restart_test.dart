@@ -181,14 +181,30 @@ void main() {
       'stop for long', () async {
     minutely('a');
     minutely('b');
-    final watch = Stopwatch()..start();
-    await process(
-      () => ran.length == 2,
-      store: CacheRepository(_SilentStore()),
+    // Each question to the store and each note in it waits two seconds. The
+    // order in which they do tells how often that is, on a busy machine too.
+    final waits = <String>[];
+    await runZoned(
+      () => process(
+        () => ran.length == 2,
+        store: CacheRepository(_SilentStore()),
+      ),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration != const Duration(seconds: 2)) {
+            return parent.createTimer(zone, duration, callback);
+          }
+          waits.add('begins');
+          return parent.createTimer(zone, duration, () {
+            waits.add('ends');
+            callback();
+          });
+        },
+      ),
     );
     expect(ran, ['a', 'b']);
-    // Two seconds for the first question, two for the last notes.
-    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    // One for the first question, and one for the notes of both.
+    expect(waits, ['begins', 'ends', 'begins', 'begins', 'ends', 'ends']);
   });
 
   test('a test with a frozen clock starts as many schedulers in a minute as '
