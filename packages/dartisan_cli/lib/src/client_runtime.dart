@@ -367,10 +367,10 @@ Object? jsonUnwrapped(
   if (!json.containsKey(at)) {
     return json;
   }
-  // The item is where all of [required] are, else where more of [members]
-  // are, since what is beside it can have their names; where as many are, it
-  // is the one with fewer others. One with nothing but what may be the wrapper
-  // is taken for that, unless it can have no other member.
+  // The item is where all of [required] are. Else a level with none of the
+  // [others] is the wrapper, unless the item can have none; else the item is
+  // where more of [members] are, since what is beside it can have their names,
+  // and where as many are, it is the one with fewer names that are not its own.
   bool whole(Map<Object?, Object?> level) => required.every(level.containsKey);
   int found(Map<Object?, Object?> level) =>
       members.where(level.containsKey).length;
@@ -380,13 +380,11 @@ Object? jsonUnwrapped(
     final Map<Object?, Object?> data when whole(json) != whole(data) => whole(
       json,
     ),
+    Map() || null when others.isNotEmpty && !others.any(json.containsKey) =>
+      false,
     final Map<Object?, Object?> data when found(json) != found(data) =>
       found(json) > found(data),
-    final Map<Object?, Object?> data =>
-      json.length <= data.length &&
-          (others.isEmpty || others.any(json.containsKey)),
-    // No item, unless there is more of one.
-    null when others.isNotEmpty => others.any(json.containsKey),
+    final Map<Object?, Object?> data => json.length <= data.length,
     _ => true,
   };
   return bare ? json : json[at];

@@ -40,6 +40,16 @@ final class _NoteResource extends JsonResource<Object?> {
   Map<String, Object?> toArray(Request? request) => {'data': resource};
 }
 
+/// An item of which every member is left out.
+final class _EmptyResource extends JsonResource<int> {
+  _EmptyResource(super.resource);
+
+  @override
+  Map<String, Object?> toArray(Request? request) => {
+    'n': when(false, () => resource),
+  };
+}
+
 /// What is under that member has names of the item too.
 final class _EventResource extends JsonResource<int> {
   _EventResource(super.resource);
@@ -361,6 +371,25 @@ void main() {
           }, name: 'Post'),
           [5, null],
         ),
+        // The same with nothing in it.
+        'emptyPost': (
+          () => _EmptyResource(5),
+          (r) => r.returns(const {r'$ref': '#/components/schemas/Post'}),
+          [null, null],
+        ),
+        // That it always has `data` says that this is no wrapper.
+        'signedEvent': (
+          () => _NoteResource({'at': 'noon'}),
+          (r) => r.returns(const {
+            'type': 'object',
+            'required': ['data'],
+            'properties': {
+              'data': {'type': 'object'},
+              'by': {'type': 'string'},
+            },
+          }, name: 'SignedEvent'),
+          {'at': 'noon'},
+        ),
         // Never wrapped under `data`, whatever it has there.
         'deepNote': (
           () => _NoteResource({'data': 1}),
@@ -549,6 +578,7 @@ Object? tell(Object? answer) => switch (answer) {
   Meeting(:final n, :final data) => [n, data],
   Post(:final n, :final data) => [n, data],
   DeepNote(:final data) => data,
+  SignedEvent(:final data) => data,
   List() => [for (final each in answer) tell(each)],
   ApiPage(:final items) =>
     'page \${answer.currentPage} of \${answer.lastPage}, \${answer.total} in '
