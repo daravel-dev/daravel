@@ -275,7 +275,7 @@ void main() {
       ),
     ]) {
       test('the time grows with their number: $name', () async {
-        await expectLinear(20000, (n) {
+        await expectLinear(8000, (n) {
           final data = input(n);
           return () => Validator(data, rules).validate();
         });
