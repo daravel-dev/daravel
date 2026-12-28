@@ -59,7 +59,15 @@ void main() {
                   .returns(const {'type': 'object'}, name: 'Post')
                   .action('PostController@store')
                   .name('posts.store')
-              ..get('/posts/{post}', (_) => null);
+              ..get('/posts/{post}', (_) => null)
+              ..get('/tags', (_) => null).returns(
+                const {'type': 'object'},
+                shape: ResponseShape.paginated,
+                raw: true,
+              )
+              ..get('/authors', (_) => null).returns(const {
+                'type': 'object',
+              }, contentType: 'application/vnd.api+json');
           },
         )
         .create();
@@ -207,7 +215,20 @@ void main() {
       ((store['requestSchema']! as Map)['required']! as List),
       containsAll(['title', 'email']),
     );
-    expect(store['response'], containsPair('name', 'Post'));
+    expect(store['response'], {
+      'name': 'Post',
+      'shape': 'item',
+      'status': null,
+      'schema': {'type': 'object'},
+    });
+    // What the shape alone does not say.
+    for (final (path, said) in [
+      ('/tags', ('raw', true)),
+      ('/authors', ('contentType', 'application/vnd.api+json')),
+    ]) {
+      final found = (await tool(server(), 'routes', {'path': path}))! as List;
+      expect((found.single as Map)['response'], containsPair(said.$1, said.$2));
+    }
     final show = (await tool(server(), 'routes', {'path': '{post}'}))! as List;
     expect((show.single as Map)['parameters'], ['post']);
   });

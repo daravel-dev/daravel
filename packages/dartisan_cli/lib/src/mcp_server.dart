@@ -921,6 +921,8 @@ final class McpServer {
         'response': {
           'name': response.name,
           'shape': response.shape.name,
+          if (response.raw) 'raw': true,
+          'contentType': ?response.contentType,
           'status': response.status,
           'schema': response.schema,
         },

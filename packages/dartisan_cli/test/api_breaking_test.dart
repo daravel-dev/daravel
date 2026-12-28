@@ -596,6 +596,18 @@ void main() {
       expect(statuses({'200': ok}, {'200': answer(string, type: 'text/csv')}), [
         'BREAKING response 200: application/json is now text/csv',
       ]);
+      // The client reads any JSON: a route may only now say which it is.
+      const jsonApi = 'application/vnd.api+json';
+      expect(statuses({'200': ok}, {'200': answer(string, type: jsonApi)}), [
+        'WARNING response 200: application/json is now $jsonApi',
+      ]);
+      expect(statuses({'200': answer(string, type: jsonApi)}, {'200': ok}), [
+        'WARNING response 200: $jsonApi is now application/json',
+      ]);
+      expect(statuses({'200': ok}, {'200': answer(integer, type: jsonApi)}), [
+        'BREAKING response 200: type changed from string to integer',
+        'WARNING response 200: application/json is now $jsonApi',
+      ]);
     });
   });
 

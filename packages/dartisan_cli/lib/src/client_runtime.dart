@@ -183,12 +183,8 @@ final class ApiPage<T> {
     T Function(Object? item) item, {
     String rows = 'data',
   }) {
-    final body = _map(json);
-    return ApiPage<T>._(
-      _list(body[rows]).map(item).toList(),
-      _map(body['meta']),
-      _map(body['links']),
-    );
+    final (items, meta, links) = _page(json, rows);
+    return ApiPage<T>._(items.map(item).toList(), meta, links);
   }
 
   final List<T> items;
@@ -217,12 +213,8 @@ final class SimplePage<T> {
     T Function(Object? item) item, {
     String rows = 'data',
   }) {
-    final body = _map(json);
-    return SimplePage<T>._(
-      _list(body[rows]).map(item).toList(),
-      _map(body['meta']),
-      _map(body['links']),
-    );
+    final (items, meta, links) = _page(json, rows);
+    return SimplePage<T>._(items.map(item).toList(), meta, links);
   }
 
   final List<T> items;
@@ -246,11 +238,8 @@ final class CursorPage<T> {
     T Function(Object? item) item, {
     String rows = 'data',
   }) {
-    final body = _map(json);
-    return CursorPage<T>._(
-      _list(body[rows]).map(item).toList(),
-      _map(body['meta']),
-    );
+    final (items, meta, _) = _page(json, rows);
+    return CursorPage<T>._(items.map(item).toList(), meta);
   }
 
   final List<T> items;
@@ -259,6 +248,23 @@ final class CursorPage<T> {
   final String? prevCursor;
 
   bool get hasMorePages => nextCursor != null;
+}
+
+/// The rows of a page, its numbers and its links: of a resource, or of the
+/// paginator itself, which has the three in one object.
+(List<Object?>, Map<String, Object?>, Map<String, Object?>) _page(
+  Object? json,
+  String rows,
+) {
+  final body = _map(json);
+  final links = body['links'];
+  return (
+    _list(jsonUnwrapped(json, rows)),
+    body['meta'] is Map ? _map(body['meta']) : body,
+    links is Map
+        ? _map(links)
+        : {'next': body['next_page_url'], 'prev': body['prev_page_url']},
+  );
 }
 
 int? _int(Object? value) => value is num ? value.toInt() : null;
@@ -283,6 +289,23 @@ List<Object?> jsonArray(Object? value) {
     return value.cast<Object?>();
   }
   throw FormatException('Expected a JSON array, got ${value.runtimeType}');
+}
+
+/// What an answer holds: under [key], the server's wrapper, or under `data`,
+/// where JSON:API has it whatever that wrapper is. A body with neither, or
+/// with one of [members], those of the item itself, has no wrapper.
+Object? jsonUnwrapped(
+  Object? json,
+  String key, [
+  List<String> members = const [],
+]) {
+  if (json is! Map || members.any(json.containsKey)) {
+    return json;
+  }
+  if (json.containsKey(key)) {
+    return json[key];
+  }
+  return json.containsKey('data') ? json['data'] : json;
 }
 
 /// When and how often a request is sent again: a write to a route with

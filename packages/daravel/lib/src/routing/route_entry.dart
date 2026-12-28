@@ -616,13 +616,29 @@ final class RouteEntry {
   /// example one resource's `toArray`), [shape] says how it is returned
   /// (`{"data": item}`, a collection or one of Laravel's paginators) and
   /// [name] registers it under `components/schemas`.
+  ///
+  /// So a `JsonResource` answers, under the key that `ResourceWrapping` has.
+  /// What does not follow that key, the route has to say:
+  /// - a `JsonApiResource` always has `data`: give its [contentType],
+  ///   `application/vnd.api+json`;
+  /// - a list or a paginator that is no resource is [raw]: `[item, ...]`, or
+  ///   `{"current_page": 1, "data": [item, ...], ...}` without `meta`.
   RouteEntry returns(
     Map<String, Object?> schema, {
     String? name,
     ResponseShape shape = .item,
     int? status,
+    String? contentType,
+    bool raw = false,
   }) {
-    _response = RouteResponse(schema, name: name, shape: shape, status: status);
+    _response = RouteResponse(
+      schema,
+      name: name,
+      shape: shape,
+      status: status,
+      contentType: contentType,
+      raw: raw,
+    );
     return this;
   }
 
@@ -1185,6 +1201,7 @@ final class RouteResponse {
     this.shape = ResponseShape.item,
     this.status,
     this.contentType,
+    this.raw = false,
   });
 
   /// The schema of a file body: `{"type": "string", "format": "binary"}`.
@@ -1199,6 +1216,10 @@ final class RouteResponse {
   /// The media type of the body, when it is not `application/json`
   /// (see [RouteEntry.returnsFile]).
   final String? contentType;
+
+  /// Whether the route returns the item, the list or the paginator itself
+  /// and no resource (see [RouteEntry.returns]).
+  final bool raw;
 
   /// Whether the body is a file: a [binarySchema] returned as is, or a
   /// [contentType] other than JSON.

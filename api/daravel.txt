@@ -2316,6 +2316,7 @@ ctor RouteResponse.new const generative
 ctor RouteResponse.new(0) required Map<String, Object?>
 ctor RouteResponse.new(contentType:) optional String?
 ctor RouteResponse.new(name:) optional String?
+ctor RouteResponse.new(raw:) optional bool = false
 ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
@@ -13974,7 +13975,9 @@ member RouteEntry.resolveMiddleware(0) required MiddlewareRegistry
 member RouteEntry.resolvedMiddleware getter -> List<Middleware>
 member RouteEntry.returns method -> RouteEntry
 member RouteEntry.returns(0) required Map<String, Object?>
+member RouteEntry.returns(contentType:) optional String?
 member RouteEntry.returns(name:) optional String?
+member RouteEntry.returns(raw:) optional bool = false
 member RouteEntry.returns(shape:) optional ResponseShape = .item
 member RouteEntry.returns(status:) optional int?
 member RouteEntry.returnsFile method -> RouteEntry
@@ -14069,6 +14072,7 @@ member RouteResponse.binarySchema field static const Map<String, Object?>
 member RouteResponse.contentType field final String?
 member RouteResponse.isFile getter -> bool
 member RouteResponse.name field final String?
+member RouteResponse.raw field final bool
 member RouteResponse.schema field final Map<String, Object?>
 member RouteResponse.shape field final ResponseShape
 member RouteResponse.status field final int?

@@ -743,10 +743,9 @@ final class _Generator {
     final model = _nullableType(schema) ? named.orNull : named;
     final item = model.decode('e', nullable: false);
     final itemFn = item == 'e' ? '(e) => e' : '(e) => $item';
-    // Where the server writes the rows: under a key, or as the body itself.
-    // A page has them under `data` then.
+    final data = _dataOf(response);
+    // A page has its rows under `data` when there is no wrapper.
     final key = ResourceWrapping.key;
-    final data = key == null ? 'json' : 'jsonObject(json)[${_str(key)}]';
     final rows = key == null || key == 'data' ? '' : ', rows: ${_str(key)}';
     return switch (response.shape) {
       ResponseShape.item => (model.name, model.decode(data, nullable: false)),
@@ -768,6 +767,35 @@ final class _Generator {
         'CursorPage.fromJson(json, $itemFn$rows)',
       ),
     };
+  }
+
+  /// Where an answer has its item or its list: under the server's wrapper, or
+  /// as the body itself. The route may return JSON:API, which always has
+  /// `data`, and need not say so: `jsonUnwrapped` looks for that too.
+  String _dataOf(RouteResponse response) {
+    if (response.raw) {
+      return 'json';
+    }
+    final key = ResourceWrapping.key ?? 'data';
+    if (response.shape == ResponseShape.item) {
+      final schema = response.schema;
+      final members = (_components[_refOf(schema)] ?? schema)['properties'];
+      if (members is Map && members.containsKey(key)) {
+        // Such an item gets no wrapper, unless it leaves that member out:
+        // its others tell, but for the names that a wrapper has beside it.
+        const around = {'data', 'links', 'meta', 'included', 'jsonapi'};
+        final others = [
+          for (final member in members.keys)
+            if (member != key && !around.contains(member)) _str('$member'),
+        ];
+        return others.isEmpty
+            ? 'json'
+            : 'jsonUnwrapped(json, ${_str(key)}, const [${others.join(', ')}])';
+      }
+    }
+    return ResourceWrapping.key == 'data'
+        ? "jsonObject(json)['data']"
+        : 'jsonUnwrapped(json, ${_str(key)})';
   }
 
   // -------------------------------------------------------------------------
