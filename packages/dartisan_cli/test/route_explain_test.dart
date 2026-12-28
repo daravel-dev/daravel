@@ -445,11 +445,14 @@ void main() {
   );
 
   test('leading slashes belong to the path, even before a query', () async {
-    for (final path in ['/posts/42', '//posts/42']) {
+    for (final (path, exit) in [('/posts/42', 0), ('//posts/42', 1)]) {
       final (code, out, _) = await explain(['GET', '$path?x=1', '--json']);
-      expect(code, 0);
+      expect(code, exit, reason: 'as served: //posts/42 is another path');
       final json = jsonDecode(out) as Map<String, Object?>;
-      expect(json['route'], containsPair('name', 'posts.show'));
+      expect(
+        json['route'],
+        exit == 0 ? containsPair('name', 'posts.show') : isNull,
+      );
       expect(json['request'], containsPair('path', path));
       expect(json['request'], containsPair('host', 'example.test'));
     }
