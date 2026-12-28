@@ -243,11 +243,12 @@ void main() {
     ]);
     addTearDown(process.kill);
     unawaited(process.stderr.drain<void>());
-    // It compiles Daravel first, a minute on a busy machine.
+    // It compiles Daravel first: on a busy machine that took three minutes.
+    // One that ends instead is told at once.
     await process.stdout
         .transform(const SystemEncoding().decoder)
         .firstWhere((text) => text.contains('held'))
-        .timeout(const Duration(minutes: 3));
+        .timeout(const Duration(minutes: 8));
 
     DatabaseManager db(String wait) {
       final manager = DatabaseManager(
@@ -273,7 +274,7 @@ void main() {
     process.kill(ProcessSignal.sigkill);
     await process.exitCode;
     expect(await Migrator(db('5'), [_Slow('a', [])]).run(), ['a']);
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: const Timeout(Duration(minutes: 10)));
 
   test('an in-memory database has nobody to wait for', () async {
     DatabaseManager memory() {
