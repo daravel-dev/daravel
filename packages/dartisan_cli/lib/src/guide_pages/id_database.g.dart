@@ -2215,7 +2215,7 @@ dibaca di database yang salah. Ambil dulu nilainya
 - Di MySQL dan MariaDB, database lain di server yang sama boleh asalkan setiap
   tabel di subquery ditulis dengan nama database-nya (`reporting.reports`). Di
   PostgreSQL, `search_path` lain boleh asalkan setiap tabel ditulis dengan nama
-  schema-nya.
+  schema-nya (koneksi tanpa `search_path` dihitung `public`).
 - Dua nama untuk satu server dihitung dua, juga nama primary dan replikanya:
   tulis subquery-nya di koneksi query itu.
 

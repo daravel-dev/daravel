@@ -140,18 +140,28 @@ final class QueryBuilder implements Subquery {
     }
     final named = ours.readsTablesOf(theirs, qualified: true);
     final tables = query._ast.tables.map(QueryAst.withoutAlias).toSet();
-    final bare = tables.where((table) => !table.contains('.'));
+    final bare = tables.where((table) => !table.contains('.')).toList();
     if (named && bare.isEmpty) {
       return;
     }
+    String list(Iterable<String> tables) =>
+        tables.map((table) => '[$table]').join(', ');
+    final (space, reach) = dialect == .postgres
+        ? ('schema', 'in one database')
+        : ('database', 'on one server');
+    // Of a query that names some of them, the others may be anywhere, such as
+    // the pivot table of a relation.
     final byName = !named
         ? ''
+        : bare.length < tables.length
+        ? ' Or name ${list(bare)} with the $space too: both connections are '
+              '$reach.'
         : dialect == .postgres
         ? ' Or name each table with its schema: both are in one database.'
         : ' Or name each table with its database '
               '(${theirs.database}.${bare.first}): both are on one server.';
     throw ArgumentError(
-      'A subquery on ${tables.map((table) => '[$table]').join(', ')} of '
+      'A subquery on ${list(tables)} of '
       'connection [$other] cannot be part of a query on connection [$own]: '
       'all of a query runs on one connection, and there [$own] would answer '
       'with tables of its own. Read the values first '

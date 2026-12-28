@@ -170,6 +170,27 @@ void main() {
       );
     });
 
+    test('and which table still needs its database', () {
+      // The table of a pivot may be in either: that is not for us to say.
+      final tags = db
+          .table('reporting.tags', connection: 'reporting')
+          .join('reports', 'reports.id', '=', 'tags.id')
+          .join('lines as l', 'l.id', '=', 'tags.id');
+      expect(
+        () => orders().whereIn('id', tags),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            endsWith(
+              ' and give those. Or name [reports], [lines] with the database '
+              'too: both connections are on one server.',
+            ),
+          ),
+        ),
+      );
+    });
+
     test('and so is one whose connection has no settings', () {
       final reports = db.table('reports', connection: 'reprting');
       expect(
@@ -284,9 +305,20 @@ void main() {
             ),
           );
       takes(manager('one', 'one'), 'reporting');
-      takes(manager(null, null), 'reporting');
+      // None is `"$user", public`, and few users have a schema of their own.
+      const public = [null, '', 'public', r'"$user", public', r'$user,public'];
+      for (final path in public) {
+        for (final other in public) {
+          takes(manager(path, other), 'reporting');
+        }
+      }
       // The schema of another tenant has tables of the same names.
-      for (final (path, other) in [('one', 'two'), (null, 'two')]) {
+      for (final (path, other) in [
+        ('one', 'two'),
+        (null, 'two'),
+        ('public', 'two'),
+        ('one,two', 'two'),
+      ]) {
         final db = manager(path, other);
         takes(db, 'reporting', table: 'two.reports');
         expect(

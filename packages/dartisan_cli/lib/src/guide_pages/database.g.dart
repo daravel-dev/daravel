@@ -2079,7 +2079,8 @@ table of that name in the wrong database. Read the values first
 - Two connections to one database (the same server, another user) are fine.
 - On MySQL and MariaDB another database of the same server is fine once every
   table of the subquery is named with it (`reporting.reports`), and on
-  PostgreSQL another `search_path` once every table is named with its schema.
+  PostgreSQL another `search_path` once every table is named with its schema (a
+  connection without one counts as `public`).
 - Two names of one server count as two, also those of a primary and its
   replica: write the subquery on the connection of the query.
 

@@ -801,7 +801,7 @@ hanya bisa diterima sekali, jadi pesan yang dikirim ke banyak port tetap berupa
 `String`.
 
 ## Context
-<!-- sha256:c781f375056c -->
+<!-- sha256:b560c5c1db1f -->
 
 `Context` dari Laravel 11 menyimpan data tentang request, job, atau command
 yang sedang berjalan. Entri yang terlihat ditambahkan ke setiap record log,
@@ -834,8 +834,12 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup. Listener event sebuah job (`JobProcessing`,
 `JobProcessed`) berbagi context milik worker: yang mereka tambahkan ada
 sampai job itu selesai, lalu context kembali seperti saat worker mulai,
-seperti worker Laravel yang mengosongkan miliknya di antara job. Scheduler
-melakukan hal yang sama setiap menit untuk kondisi tugasnya (`when`).
+seperti worker Laravel yang mengosongkan miliknya di antara job. Bila Anda
+menjalankan dua `QueueWorker` sendiri, beri masing-masing satu scope
+(`app.run(() => worker.run(…))`): dalam satu scope keduanya berbagi context itu,
+dan job yang lebih dulu selesai mengosongkannya untuk keduanya. Scheduler
+melakukan hal yang sama seperti worker setiap menit untuk kondisi tugasnya
+(`when`).
 
 ## Penjadwalan
 <!-- sha256:f9641ff0412c -->

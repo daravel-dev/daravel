@@ -116,6 +116,9 @@ stay, connections of the database when more than 4 do.
   quartiles are 2.9 -> 3.4, and an hour later the same commit was level by both. A
   neighbour that is at work in more than three of four windows of the last quarter
   can still turn it red: start it again before looking for a cause.
+- Answers of our own that get slower in bursts, for the same reason: a p99 that
+  grows by 60 ms in 7 of 10 windows passes, in 8 of 10 it is red. The p99 of each
+  window is in the artifact.
 - More load than 500 arrivals a second, more than two isolates, a network, TLS,
   a proxy in front, or arm64.
 - The spread on the runner itself is not known yet: the numbers below are of our

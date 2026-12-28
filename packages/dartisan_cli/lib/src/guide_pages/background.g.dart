@@ -756,8 +756,10 @@ work: a loop that adds a new key each time grows it for the life of the
 isolate. The listeners of a job's events (`JobProcessing`, `JobProcessed`)
 share the context of the worker: what they add is there until the job is
 done, and then the context is what it was when the worker began, as
-Laravel's worker empties its own between jobs. The scheduler does the same
-each minute for the conditions of its tasks (`when`).
+Laravel's worker empties its own between jobs. Run two `QueueWorker`s of your
+own each in a scope (`app.run(() => worker.run(…))`): in one scope they share
+it, and the first job to end empties it for both. The scheduler does the same
+as a worker each minute for the conditions of its tasks (`when`).
 
 ## Scheduling
 

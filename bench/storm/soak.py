@@ -22,8 +22,9 @@ def lower_quartile(values):
 
 # What stands for the values of a stretch of time: their median, but for the p99.
 # The work of other machines only ever makes an answer slower, and in some hours it
-# reaches half of the windows; a quarter of them it leaves alone. What makes our own
-# answers slower raises those too.
+# reaches half of the windows; a quarter of them it leaves alone. What makes all of our
+# own answers slower raises those too. What comes in bursts does so once it is in more
+# than three of four windows (README, "What it cannot show").
 LEVELS = dict(p99=lower_quartile)
 
 

@@ -127,7 +127,9 @@ final class ConnectionConfig {
   /// and MariaDB, and the schema in PostgreSQL.
   ///
   /// It compares settings: one server by two names (a socket and a port, two
-  /// host names) counts as two.
+  /// host names) counts as two. A connection without a `search_path` counts
+  /// as one with `public`, whatever the server has as its default, and
+  /// `"$user"` is passed over, for few users have a schema of their name.
   @internal
   bool readsTablesOf(ConnectionConfig other, {bool qualified = false}) {
     final family = _serverFamily(driver);
@@ -156,8 +158,11 @@ final class ConnectionConfig {
       }}:${port ?? (_serverFamily(driver) == 'pgsql' ? 5432 : 3306)}',
   };
 
-  String get _searchPath =>
-      PostgresDriver.parseSearchPath(options['search_path']).join(',');
+  String get _searchPath {
+    final schemas = PostgresDriver.parseSearchPath(options['search_path'])
+        .where((schema) => schema != r'$user');
+    return schemas.isEmpty ? 'public' : schemas.join(',');
+  }
 
   /// The settings family of a server [driver]: `pgsql`, or `mysql` for
   /// MySQL and MariaDB; null for SQLite and other drivers.
