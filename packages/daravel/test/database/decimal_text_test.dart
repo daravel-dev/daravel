@@ -116,6 +116,9 @@ void main() {
         reason: '"$text"',
       );
     }
+    // Not a StackOverflowError, which a pattern ends in at such a length.
+    final endless = '1e${'0' * 16000000}5';
+    expect(() => Cast.decimalString(2).get(endless), throwsFormatException);
   });
 
   test('a number of many digits costs its length', () async {

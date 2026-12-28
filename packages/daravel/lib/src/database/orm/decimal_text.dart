@@ -22,7 +22,7 @@ final class DecimalText {
   static const int _nine = 0x39;
 
   static final RegExp _form = RegExp(
-    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$',
+    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,9}))?$',
   );
 
   /// Reads [text]: digits with an optional sign, point and exponent, as
@@ -43,8 +43,8 @@ final class DecimalText {
     if (written == null) {
       return DecimalText._(negative, whole, fraction);
     }
-    final exponent = int.tryParse(written);
-    if (exponent == null || exponent.abs() > 1000) {
+    final exponent = int.parse(written);
+    if (exponent.abs() > 1000) {
       return null;
     }
     final digits = '$whole$fraction';
