@@ -2779,6 +2779,93 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a rollback of the add-teams migration loses no assignment, and the '
+      'next run finds each step done', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      await (await member('Ana')).assignRole(await Role.create('admin'));
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      final migrator = App.make<Migrator>();
+      await migrator.run();
+      // The same role in another team too: without the team it would be one.
+      final given = (await rows('model_has_roles')).single;
+      await DB.table('model_has_roles').insert({...given, 'team_id': 2});
+      final held = await DB.table('model_has_roles').orderBy('team_id').get();
+      const name = '2026_12_20_000000_add_teams_fields';
+      expect(await migrator.rollback(), [name]);
+      expect(await DB.table('model_has_roles').orderBy('team_id').get(), held);
+      expect(await indexNames('roles'), contains(globalIndex));
+      expect(await migrator.run(), [name]);
+      expect(await DB.table('model_has_roles').orderBy('team_id').get(), held);
+    });
+  });
+
+  test('an index of the global role names with another collation than the '
+      'columns is made again (SQLite)', () async {
+    // What the index takes for two names has to be two names to the
+    // queries, and the other way round.
+    final before = await boot(env: const {});
+    await migrate(before);
+    late String skipped;
+    await before.run(() async {
+      final dialect = (await Schema.builder()).grammar.dialect;
+      skipped = dialect == SqlDialect.sqlite ? '' : dialect.name;
+      if (skipped.isNotEmpty) {
+        return;
+      }
+      await DB.statement('DROP TABLE role_has_permissions');
+      await DB.statement('DROP TABLE model_has_roles');
+      await DB.statement('DROP TABLE roles');
+      await DB.statement(
+        'CREATE TABLE roles (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'team_id INTEGER, name VARCHAR(255) COLLATE NOCASE NOT NULL, '
+        'guard_name VARCHAR(255) NOT NULL, created_at DATETIME, '
+        'updated_at DATETIME)',
+      );
+      await DB.statement(
+        'CREATE TABLE model_has_roles (role_id INTEGER NOT NULL, '
+        'model_type VARCHAR(255) NOT NULL, model_id INTEGER NOT NULL, '
+        'PRIMARY KEY (role_id, model_id, model_type))',
+      );
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(name COLLATE BINARY, guard_name) WHERE team_id IS NULL',
+      );
+    });
+    if (skipped.isNotEmpty) {
+      markTestSkipped('SQLite compares by the collation of a column: $skipped');
+      return;
+    }
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    Future<Object?> sql() async => (await DB.select(
+      'SELECT rowid AS id, sql FROM sqlite_master WHERE name = ?',
+      [globalIndex],
+    )).single.toString();
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin');
+      await expectLater(
+        insertRole('Admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      await insertRole('Admin', team: 1);
+      final made = await sql();
+      await AddPermissionTeamFields().up(await Schema.builder());
+      expect(await sql(), made, reason: 'made again once only');
+    });
+  });
+
   test('a second run of the add-teams migration keeps the global role '
       'names index it made: it is not taken for the old one and made '
       'again', () async {

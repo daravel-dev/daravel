@@ -254,7 +254,7 @@ berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
 ulang ini berhenti bila proses yang membuat perubahan berakhir.
 
 ## Teams
-<!-- sha256:e4790aeb7524 -->
+<!-- sha256:8291e5362b34 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -396,7 +396,10 @@ peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis in
 dibangun ulang tanpa constraint itu. Migration ini berjalan dalam
 transaksi hanya di PostgreSQL: MySQL dan MariaDB melakukan commit di
 setiap perubahan schema, dan pembangunan ulang itu tidak bisa berjalan di
-dalam transaksi.
+dalam transaksi. Rollback `AddPermissionTeamFields` membiarkan tabelnya apa
+adanya, seperti milik migration Spatie: kolom team, index di bawah, dan semua
+pemberian tetap ada, dan `migrate` berikutnya mendapati setiap langkah sudah
+selesai.
 
 Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
 global bernama sama, karena SQL tidak menganggap dua null sama. Kedua
@@ -410,7 +413,9 @@ global) yang dicakup index itu. MariaDB menyembunyikannya dari
 `global_role` yang bukan kolom itu (milik aplikasi) ditolak sebelum ada
 yang diubah, tidak pernah diberi index. Kolom team bernama `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) ditolak di semua database, sebelum ada
-tabel yang dibuat. Untuk
+tabel yang dibuat. Di SQLite, index bernama itu yang menyebut collation
+sendiri (`name COLLATE BINARY`) dibuat ulang, sehingga membandingkan nama
+seperti kolomnya. Untuk
 tabel team yang dibuat aplikasi Laravel, cantumkan juga
 `AddPermissionTeamFields` agar index itu ditambahkan. Bila `roles` sudah
 berisi role global yang sama dua kali, menurut cara database membandingkan

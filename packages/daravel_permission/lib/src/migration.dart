@@ -172,6 +172,7 @@ Future<bool> _isGlobalRoleUnique(
   final dialect = schema.grammar.dialect;
   if (dialect == .sqlite || dialect == .postgres) {
     return index.partial &&
+        !index.collated &&
         index.hasColumns(names) &&
         matchesGlobalRoleSql(index.predicate ?? '', team, dialect);
   }
@@ -470,6 +471,10 @@ final class CreatePermissionTables extends Migration {
 /// run stopped before its end copies them again, one stopped after finds
 /// nothing left to copy, and the new table, which may already hold
 /// assignments made since, is never dropped.
+///
+/// A rollback leaves the tables as they are, as that of Spatie's migration
+/// does: without the team column an assignment of one team would hold in
+/// every other. The next `migrate` finds each step done.
 final class AddPermissionTeamFields extends Migration {
   /// The migration adding the team column, as Spatie's.
   const AddPermissionTeamFields();
@@ -658,6 +663,7 @@ final class AddPermissionTeamFields extends Migration {
         )) {
           final name = '${index['name']}';
           final partial = '${index['partial']}' == '1';
+          final (:keys, :predicate) = await _sqliteIndexSql(name);
           final columns = await DB.select(
             'PRAGMA index_xinfo(${g.wrap(name)})',
           );
@@ -670,7 +676,11 @@ final class AddPermissionTeamFields extends Migration {
               unique: '${index['unique']}' == '1',
               constraint: '${index['origin']}' != 'c',
               partial: partial,
-              predicate: partial ? await _sqlitePredicate(name) : null,
+              predicate: partial ? predicate : null,
+              collated: RegExp(
+                r'\bcollate\b',
+                caseSensitive: false,
+              ).hasMatch(keys),
               // An expression (cid -2) has no name. Keep its place.
               columns: [
                 for (final column in columns)
@@ -735,18 +745,29 @@ final class AddPermissionTeamFields extends Migration {
     return [...byName.values];
   }
 
-  /// The `WHERE` of the SQLite index [name], as its `CREATE INDEX` was
-  /// written.
-  static Future<String?> _sqlitePredicate(String name) async {
+  /// The key parts and the `WHERE` of the SQLite index [name], as its
+  /// `CREATE INDEX` was written: no keys for one of a constraint, which has
+  /// none.
+  static Future<({String keys, String? predicate})> _sqliteIndexSql(
+    String name,
+  ) async {
     final rows = await DB.select(
       "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
       [name],
     );
-    return RegExp(
+    final sql = '${rows.firstOrNull?['sql'] ?? ''}';
+    final where = RegExp(
       r'\)\s*where\b(.*)$',
       caseSensitive: false,
       dotAll: true,
-    ).firstMatch('${rows.firstOrNull?['sql'] ?? ''}')?.group(1);
+    ).firstMatch(sql);
+    return (
+      keys: sql.substring(
+        sql.indexOf('(') + 1,
+        where == null ? sql.length : where.start,
+      ),
+      predicate: where?.group(1),
+    );
   }
 
   static bool _true(Object? value) =>
@@ -1041,6 +1062,7 @@ final class AddPermissionTeamFields extends Migration {
     }
   }
 
+  /// Changes nothing (see the class).
   @override
   Future<void> down(SchemaBuilder schema) async {}
 }
@@ -1052,6 +1074,7 @@ final class _Index {
     required this.unique,
     required this.constraint,
     this.partial = false,
+    this.collated = false,
     this.usable = true,
     this.plainColumns = true,
     this.predicate,
@@ -1067,6 +1090,11 @@ final class _Index {
 
   /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
   final bool partial;
+
+  /// Names a collation for a key part (read on SQLite only). Without one a
+  /// part compares as its column does, so an index that names one may take
+  /// two names for different that the queries take for one.
+  final bool collated;
 
   /// The `WHERE` of a partial index, as the database writes it back.
   final String? predicate;

@@ -10,3 +10,7 @@
 
 - `Context`: what a listener of a job's events adds in a queue worker no longer stays for the jobs after it, nor in the worker's log entries after the job. Add what describes the whole worker before it begins.
 - `JwksVerifier` can ask the provider for its keys more often: for tokens whose `kid` is not among the keys held, up to 6 times a minute in each isolate and application container, at least 10 seconds after the last fetch, where it was once a minute. The gap is a sixth of `refetchInterval`, but not under 5 seconds; with `refetchInterval: const Duration(minutes: 6)` it is a minute.
+
+### Fixed
+
+- `daravel_permission` on SQLite: `AddPermissionTeamFields` makes an existing `roles_global_role_names_unique` again when it names a collation (`name COLLATE BINARY`), so that the index takes two names for one where the column does, `admin` and `Admin` in a `COLLATE NOCASE` column (issue #965).

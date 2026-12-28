@@ -367,7 +367,10 @@ copied, with a warning that counts them. On SQLite a unique constraint
 written inline in `CREATE TABLE roles` cannot be dropped as an index, so
 the table is rebuilt without it. The migration runs in a transaction on
 PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
-rebuild cannot run in one.
+rebuild cannot run in one. A rollback of `AddPermissionTeamFields` leaves the
+tables as they are, as that of Spatie's migration does: the team columns, the
+index below and every assignment stay, and the next `migrate` finds each step
+done.
 
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
@@ -381,7 +384,9 @@ older MySQL a role has it among its attributes; a `global_role` column
 that is not that one (the application's) is refused before anything is
 changed, never indexed. A team column named `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
-table is made. For teams tables that a
+table is made. On SQLite an index by that name that names a collation of its
+own (`name COLLATE BINARY`) is made again, so that it compares names as the
+column does. For teams tables that a
 Laravel application made, list `AddPermissionTeamFields` too, to add it.
 When `roles` already holds a global role twice, as the database compares
 names (under MySQL's default collation `Admin` and `admin` are one), the
