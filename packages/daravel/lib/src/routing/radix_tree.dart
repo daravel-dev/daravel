@@ -295,13 +295,19 @@ final class RadixTree<T extends Object> {
       );
 
   /// [lookup] that hands [accept] the working map of the search, not a
-  /// copy: for a predicate that neither keeps nor changes the map.
+  /// copy: for a predicate that neither keeps nor changes the map. Without
+  /// [spans] it stops before the routes that have [path] only where one
+  /// parameter takes several segments of it ([insertSpanning]).
   @internal
-  RouteMatch<T>? lookupTrusted(String path, {MatchPredicate<T>? accept}) {
+  RouteMatch<T>? lookupTrusted(
+    String path, {
+    MatchPredicate<T>? accept,
+    bool spans = true,
+  }) {
     final sent = _RequestPath(path);
     final accepts = accept ?? _acceptAll;
     return _match(_root, sent, 0, <String, String>{}, accepts) ??
-        (_spans
+        (spans && _spans
             ? _match(_root, sent, 0, <String, String>{}, accepts, spans: true)
             : null);
   }

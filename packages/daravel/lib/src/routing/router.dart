@@ -244,7 +244,7 @@ final class Router {
   RouteEntry any(String path, Handler handler) =>
       match(_allMethods, path, handler);
 
-  /// Registers [handler] for the given [methods]; `GET` answers `HEAD` too.
+  /// Registers [handler] for the given [methods].
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
     RouteEntry.refuseWhileDeciding(this, 'A route was registered');
@@ -707,36 +707,21 @@ final class Router {
 
   /// Every route, the fallbacks last, in the order [compile] resolves them.
   @internal
-  List<RouteEntry> get compileOrder => [
-    ..._byDomain(_routes),
-    ..._byDomain(fallbackRoutes),
-  ];
-
-  /// [routes] as a leaf tries them, in order: the one with the more specific
-  /// domain goes first, as a static segment does before a parameter. Otherwise
-  /// `{tenant}.example.com` would swallow `admin.example.com`, or a plain route
-  /// any domain route.
-  static List<RouteEntry> _byDomain(List<RouteEntry> routes) {
+  List<RouteEntry> get compileOrder {
+    // A leaf tries its routes in order: the more specific goes first, as a
+    // static segment does before a parameter. Otherwise `{tenant}.example.com`
+    // would swallow `admin.example.com`, or a plain route any domain route.
     bool literal(RouteEntry route) =>
         route.domainPattern?.names.isEmpty ?? false;
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
     return [
-      ...routes.where(literal),
-      ...routes.where(parameter),
-      ...routes.where((route) => route.domainPattern == null),
+      for (final routes in [_routes, fallbackRoutes]) ...[
+        ...routes.where(literal),
+        ...routes.where(parameter),
+        ...routes.where((route) => route.domainPattern == null),
+      ],
     ];
-  }
-
-  /// The routes that `HEAD` can reach, as a leaf tries them: it goes where
-  /// `GET` does. But one with `HEAD` and no `GET` is there for that, beside
-  /// the one for `GET`: it goes before the others of its path and domain.
-  List<RouteEntry> get _headOrder {
-    bool answersGet(RouteEntry route) => route.methods.contains('GET');
-    return _byDomain([
-      ..._routes.where((r) => r.methods.contains('HEAD') && !answersGet(r)),
-      ..._routes.where(answersGet),
-    ]);
   }
 
   /// The routes [_named] finds, by name; filled by [compile].
@@ -782,48 +767,37 @@ final class Router {
       if (name != null) {
         byName[name] = route;
       }
-      _plant(route, route.methods.where((method) => method != 'HEAD'));
-    }
-    for (final route in _headOrder) {
-      _plant(route, const ['HEAD']);
+      final spanning = route.spanningPatterns(_patterns);
+      for (final method in route.methods) {
+        final tree = _trees.putIfAbsent(
+          method,
+          () =>
+              RadixTree<RouteEntry>()
+                ..yields = (route, params) =>
+                    route.hasNothingFor?.call(params) ?? false,
+        );
+        for (final variant in expandOptional(route.path)) {
+          tree.insert(variant, route);
+          if (spanning.isNotEmpty) {
+            tree.insertSpanning(variant, route, spanning);
+          }
+        }
+      }
     }
     _byName = byName;
     _compiled = true;
   }
 
-  /// Adds [route] to the trees of [methods].
-  void _plant(RouteEntry route, Iterable<String> methods) {
-    final spanning = route.spanningPatterns(_patterns);
-    for (final method in methods) {
-      final tree = _trees.putIfAbsent(
-        method,
-        () =>
-            RadixTree<RouteEntry>()
-              ..yields = (route, params) =>
-                  route.hasNothingFor?.call(params) ?? false,
-      );
-      for (final variant in expandOptional(route.path)) {
-        tree.insert(variant, route);
-        if (spanning.isNotEmpty) {
-          tree.insertSpanning(variant, route, spanning);
-        }
-      }
-    }
-  }
-
   /// Looks up the route for [method] + [path], honouring constraints.
-  /// `HEAD` goes where `GET` does, but to a route for `HEAD` without `GET`
-  /// first where the same path has one. The fallback route of [host] (if any)
-  /// answers `GET` requests that match nothing else.
+  /// `HEAD` goes where `GET` does, unless it finds a route for `HEAD` without
+  /// `GET`. The fallback route of [host] (if any) answers `GET` requests that
+  /// match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
     final upper = method.toUpperCase();
     final name = _hostName(host);
-    final direct = _lookupIn(upper, path, name);
-    if (direct != null) {
-      return direct;
-    }
-    return upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null;
+    return _lookupIn(upper, path, name) ??
+        (upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null);
   }
 
   /// The fallback routes in the order they are asked: a literal domain, one
@@ -863,10 +837,6 @@ final class Router {
       route.matchesConstraints(params, _patterns);
 
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
-    final tree = _trees[method];
-    if (tree == null) {
-      return null;
-    }
     // The router's predicates only read the map.
     final accept = host == null
         ? _acceptWithoutHost
@@ -879,9 +849,7 @@ final class Router {
             return captured != null &&
                 route.matchesConstraints({...captured, ...params}, _patterns);
           };
-    final match =
-        tree.lookupLiteral(path, accept) ??
-        tree.lookupTrusted(path, accept: accept);
+    final match = _find(method, path, accept);
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
       return match;
@@ -891,6 +859,37 @@ final class Router {
       ...domain.match(host!)!,
       ...match.params,
     });
+  }
+
+  /// The first route of the trees that answers [method] and that [accept]
+  /// takes for [path].
+  RouteMatch<RouteEntry>? _find(
+    String method,
+    String path,
+    MatchPredicate<RouteEntry> accept,
+  ) {
+    final tree = _trees[method];
+    if (method != 'HEAD') {
+      return tree?.lookupLiteral(path, accept) ??
+          tree?.lookupTrusted(path, accept: accept);
+    }
+    for (final spans in const [false, true]) {
+      final own = tree?.lookupTrusted(path, accept: accept, spans: spans);
+      if (own != null && !own.value.methods.contains('GET')) {
+        return own;
+      }
+      // Not every route for `GET` names `HEAD` (that of `match(['GET'])` does
+      // not), so only among those for `GET` is it known which goes first.
+      final get = _trees['GET']?.lookupTrusted(
+        path,
+        accept: accept,
+        spans: spans,
+      );
+      if (get != null) {
+        return get;
+      }
+    }
+    return null;
   }
 
   /// Which captures came from the host alone. Only explanations need
@@ -949,13 +948,17 @@ final class Router {
     final upper = method.toUpperCase();
     final name = _hostName(host);
     // By route: one in several trees (GET and HEAD) is listed once, and
-    // its reason is the same in each.
+    // its reason is the same in each. Reached in several ways, its reason is
+    // the method if that is all that is wrong in one of them.
     final found = <RouteEntry, RouteCandidate>{};
     for (final tree in _trees.values) {
       // Every route the lookup reaches, none accepted: the tree's own walk.
       tree.lookupTrusted(
         path,
         accept: (route, params) {
+          if (found[route]?.rejection == RouteRejection.method) {
+            return false;
+          }
           if (_rejection(route, params, name) case (
             :final captured,
             :final constraint,
@@ -1144,10 +1147,10 @@ final class Router {
       final match = name != null
           ? _lookupIn(method, path, name)
           // The routes of every domain are asked: on its host one goes first.
-          : _trees[method]?.lookupTrusted(
+          : _find(
+              method,
               path,
-              accept: (other, params) =>
-                  other.matchesConstraints(params, _patterns),
+              (other, params) => other.matchesConstraints(params, _patterns),
             );
       return match != null &&
           identical(match.value, route) &&

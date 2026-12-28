@@ -859,6 +859,40 @@ void main() {
       );
     });
 
+    test('a route reached in several ways: the one in which only the method '
+        'is wrong counts', () {
+      final (:router, :kernel) = build((r) {
+        r
+            .post('/{dir}/{file}/{rev?}', (_) => 'x')
+            .where('dir', '[a-z/]+')
+            .where('file', '[a-z/]+');
+      });
+      expect(router.lookup('POST', '/a/b/1'), isNotNull);
+      final candidate = router.candidates('GET', '/a/b/1').single;
+      expect(candidate.rejection, RouteRejection.method);
+      expect(candidate.parameters, {'dir': 'a', 'file': 'b', 'rev': '1'});
+      expect(
+        kernel.explain('GET', '/a/b/1').outcome,
+        RouteOutcome.methodNotAllowed,
+      );
+      // Here it is the last way in which nothing else is wrong.
+      final (router: last, kernel: _) = build((r) {
+        r
+            .post('/{dir}/{file}/{rev?}', (_) => 'x')
+            .where('dir', '[a-z/]+')
+            .whereNumber('file');
+      });
+      expect(last.lookup('POST', '/a/b/1'), isNotNull);
+      final other = last.candidates('GET', '/a/b/1').single;
+      expect(other.rejection, RouteRejection.method);
+      expect(other.parameters, {'dir': 'a/b', 'file': '1'});
+      // In none of them: the constraint, as before.
+      expect(
+        router.candidates('GET', '/a/1/2').single.rejection,
+        RouteRejection.constraint,
+      );
+    });
+
     test('Router.candidates: GET answers HEAD', () {
       final (:router, kernel: _) = build((r) {
         r.match(const ['GET'], '/a', (_) => 'x');

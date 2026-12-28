@@ -10,4 +10,4 @@
 
 ### Fixed
 
-- A `HEAD` request goes to the route that answers `GET` for its path, as in Laravel. For a route of `router.match(['GET', …])` or `router.ws` it went to an `any` route instead, where one takes the path too, such as a catch-all. A route for `HEAD` without `GET` on the same path goes first, whichever of the two was registered first; behind a `router.get` it was never reached.
+- A `HEAD` request goes to the route that answers `GET` for its path, as in Laravel. Where that was one of `router.match(['GET', …])` or `router.ws`, a route of `router.get` or `router.any` that takes the path too, such as a catch-all, got the `HEAD`. A route for `HEAD` without `GET` is reached as before.

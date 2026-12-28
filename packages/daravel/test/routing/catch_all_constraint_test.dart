@@ -326,7 +326,7 @@ void main() {
     }
   });
 
-  test('a route for HEAD without GET goes before the others of its path', () {
+  test('a route for HEAD without GET is reached as before', () {
     for (final (kind, isFirst) in [
       for (final kind in ['get', 'match', 'any'])
         for (final isFirst in [true, false]) (kind, isFirst),
@@ -360,8 +360,12 @@ void main() {
       final reason = '$kind, first: $isFirst';
       for (final path in ['/files/1', '/files/a/b']) {
         expect(name('GET', path), 'files', reason: reason);
-        expect(name('HEAD', path), 'upload', reason: reason);
-        // That is no reason to go first for another method.
+        // Of two that name a method the first goes first.
+        expect(
+          name('HEAD', path),
+          kind != 'match' && isFirst ? 'files' : 'upload',
+          reason: reason,
+        );
         expect(
           name('PATCH', path),
           kind == 'any' && isFirst ? 'files' : 'upload',
@@ -377,6 +381,77 @@ void main() {
           reason: reason,
         );
       }
+    }
+  });
+
+  test('a route for HEAD without GET changes nothing for the others', () {
+    // Each may name its wildcard as it likes.
+    final wildcards = routes(
+      (r) => r
+        ..match(['GET'], '/files/{path*}', (_) => null).name('get')
+        ..match(['HEAD'], '/files/{rest*}', (_) => null).name('head')
+        ..ws('/live/{path*}', (_, _) {}).name('live')
+        ..match(['HEAD', 'POST'], '/live/{rest*}', (_) => null).name('other'),
+    );
+    for (final (method, path, name, params) in [
+      ('GET', '/files/a/b', 'get', {'path': 'a/b'}),
+      ('HEAD', '/files/a/b', 'head', {'rest': 'a/b'}),
+      ('GET', '/live/a/b', 'live', {'path': 'a/b'}),
+      ('HEAD', '/live/a/b', 'other', {'rest': 'a/b'}),
+    ]) {
+      final match = wildcards.lookup(method, path)!;
+      expect(match.value.routeName, name, reason: '$method $path');
+      expect(match.params, params, reason: '$method $path');
+    }
+    // Nor does it change who goes first among them.
+    final tenants = routes(
+      (r) => r
+        ..get('/{tenant}/settings', (_) => null).name('settings')
+        ..match(['HEAD'], '/{bucket}/{key}', (_) => null).name('bucket'),
+    );
+    expect(tenants.lookup('HEAD', '/a/settings')!.value.routeName, 'settings');
+    expect(tenants.lookup('HEAD', '/a/b')!.value.routeName, 'bucket');
+    final two = routes(
+      (r) => r
+        ..get('/{a}/{x}', (_) => null).name('first')
+        ..get('/{b}/{y}', (_) => null).name('second')
+        ..match(['HEAD'], '/{b}/special', (_) => null).name('special'),
+    );
+    for (final method in ['GET', 'HEAD']) {
+      expect(two.lookup(method, '/1/2')!.value.routeName, 'first');
+    }
+  });
+
+  test('a route for HEAD whose parameter takes a slash comes after those that '
+      'have the path without it, for GET too', () {
+    final router = routes(
+      (r) => r
+        ..match(
+          ['HEAD'],
+          '/files/{name}',
+          (_) => null,
+        ).where('name', '[a-z/]+').name('head')
+        ..match(['GET'], '/files/{dir}/{file}', (_) => null).name('two')
+        ..match(
+          ['GET'],
+          '/files/{all}',
+          (_) => null,
+        ).where('all', '.*').name('all'),
+    );
+    String? name(String path) => router.lookup('HEAD', path)?.value.routeName;
+    expect(name('/files/a'), 'head');
+    expect(name('/files/a/b'), 'two');
+    // No route has it without a slash in a value: HEAD's own goes first.
+    expect(name('/files/a/b/c'), 'head');
+    expect(name('/files/a/b/1'), 'all');
+    // And its links come back to it.
+    for (final (value, link) in [
+      ('a/b', '/files/a%2Fb'),
+      ('a/b/c', '/files/a/b/c'),
+    ]) {
+      expect(router.url('head', params: {'name': value}), link);
+      expect(name(link), 'head');
+      expect(router.lookup('HEAD', link)!.params, {'name': value});
     }
   });
 
