@@ -9,7 +9,7 @@ lewat Reverb (atau Pusher Channels). Satu `.env` dipakai kedua framework:
 key-nya sama dengan Laravel.
 
 ## Melayani Echo
-<!-- sha256:28fad9b073de -->
+<!-- sha256:fb448874b054 -->
 
 ```dotenv
 REVERB_APP_ID=my-app
@@ -471,7 +471,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:2caa8b64720d -->
+<!-- sha256:fb24e50bf13e -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true

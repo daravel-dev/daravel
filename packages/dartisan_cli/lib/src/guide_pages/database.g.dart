@@ -898,11 +898,13 @@ statement says that all is well. It happens mostly when the server has stood
 still for `DB_QUERY_TIMEOUT`: a virtual machine that was paused, a disk that did
 not answer. So in `server` mode Daravel asks MariaDB how many statements it has
 stopped, behind each one that took that long or nearly so, and throws the
-`StatementTimeoutException` that the server did not give. A `CALL` that fails so
-may have done its work, as with an error of the server itself. A script run with
-`DB.unprepared` is believed. Where that cannot be known (a proxy may refuse the
-question, or ask another connection), a read, an `UPDATE` or a `DELETE` that
-took that long and found nothing has timed out.
+`StatementTimeoutException` that the server did not give. The question is a
+statement too: `FOUND_ROWS()`, `ROW_COUNT()` and `SHOW WARNINGS` right after such
+a slow one answer for the question. A `CALL` that fails so may have done its
+work, as with an error of the server itself. A script run with `DB.unprepared` is
+believed. Where that cannot be known (a proxy may refuse the question, or ask
+another connection), a read, an `UPDATE` or a `DELETE` that took that long and
+found nothing has timed out.
 
 In `client` mode, and when a job or a request is out of time, an `UPDATE` or a
 `DELETE` on MariaDB that says after its time that it changed nothing has timed

@@ -932,7 +932,7 @@ database.
   membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:582a4cc16ac1 -->
+<!-- sha256:969d25cb1ca0 -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
 dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
