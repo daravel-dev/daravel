@@ -478,7 +478,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Akibat isolate yang hilang
-<!-- sha256:88f2500469d0 -->
+<!-- sha256:85b7f8e40073 -->
 
 Isolate yang berakhir tanpa sempat menutup diri (`OutOfMemoryError`, stack
 overflow, worker yang dimatikan karena loop-nya macet) ikut membawa request yang
@@ -491,9 +491,12 @@ per detik selama 30 detik, dengan satu isolate dimatikan di tengahnya:
 | server | mengganti isolate itu dan terus melayani | berakhir dengan exit code 1 setelah 1,1 detik |
 | request tanpa jawaban | 23 dari 60.000, di koneksi milik isolate itu | 1.690 di koneksi yang terputus, dan 4.277 ditolak sampai prosesnya berjalan lagi 2 detik kemudian |
 
-Di [engine native](#engine-http-native-eksperimental) dengan `relic`, yaitu
-bawaannya, jalankan paling sedikit dua proses di belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga
-server tetap hidup selama yang pertama dimulai lagi, dan hanya request di proses
+[Engine native](#engine-http-native-eksperimental) dengan
+[core milik Daravel sendiri](#core-milik-daravel-sendiri) mengganti isolate itu
+seperti `dart:io`. Dengan `relic`, yang melayani kalau build tidak punya library
+core itu, jalankan paling sedikit dua proses di
+belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga server tetap
+hidup selama yang pertama dimulai lagi, dan hanya request di proses
 yang hilang yang terputus. Di kedua engine, proxy yang mencoba ulang `GET` ke
 proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).

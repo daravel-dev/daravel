@@ -452,10 +452,12 @@ one isolate killed on the way:
 | the server | replaces the isolate and serves on | ends with exit code 1 after 1.1 s |
 | requests without an answer | 23 of 60,000, on connections of that isolate | 1,690 on connections that were cut, and 4,277 refused until the process ran again 2 s later |
 
-On the [native engine](#native-http-engine-experimental) with `relic`, which it
-uses unless told otherwise, run at least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
-up while the first starts again, and only the requests in the lost process are
-cut. On both engines, a proxy that tries a `GET` again on the other process hides
+The [native engine](#native-http-engine-experimental) with
+[Daravel's own core](#daravels-own-core) replaces the isolate as `dart:io` does.
+With `relic`, which serves where a build has no library of the core, run at
+least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps
+the server up while the first starts again, and only the requests in the lost
+process are cut. On both engines, a proxy that tries a `GET` again on the other process hides
 most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
 for that.
 
