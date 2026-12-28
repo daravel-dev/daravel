@@ -551,7 +551,10 @@ void databaseOutageTests(
     // An error of the body itself is no outage of the database.
     await outage.expectBack();
     await outage.expectMayHaveRun('/api-gone');
-  });
+    // On a machine that is very busy this process has heard of the end of the
+    // test's own connection for 100 ms, and not of the other: then the COMMIT
+    // is sent, and nobody knows. That has been seen once.
+  }, retry: 2);
 
   test('a write in a transaction that a change of the schema has committed is '
       'on its own', () async {
