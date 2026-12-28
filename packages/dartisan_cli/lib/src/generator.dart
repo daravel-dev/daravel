@@ -1328,7 +1328,7 @@ final class Generator {
     );
   }
 
-  /// `make:mail OrderShipped`: a [Mailable] in `lib/app/mail/`.
+  /// `make:mail OrderShipped`: a `Mailable` in `lib/app/mail/`.
   GeneratedFile mail(String name) {
     final className = Naming.pascal(name);
     return _render(

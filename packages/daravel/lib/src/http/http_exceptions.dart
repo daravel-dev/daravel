@@ -5,7 +5,7 @@ import 'response.dart';
 
 /// An exception that maps directly to an HTTP response (ADR-009).
 class HttpException extends DaravelException {
-  /// An HTTP error with [statusCode] and a message; the exception handler
+  /// An HTTP error with `statusCode` and a message; the exception handler
   /// turns it into the response.
   const HttpException(
     this.status,

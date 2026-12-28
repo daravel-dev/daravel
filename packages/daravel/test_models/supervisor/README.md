@@ -10,7 +10,7 @@ The hashes track token changes. They cannot check that the model is faithful.
 
 One serving slot, one ordinary HTTP request admitted to a handler, one
 optional process swap and up to two signals. Control and Live each visit
-692 states (depth 12). These are orders of steps, with no wall-clock
+998 states (depth 14). These are orders of steps, with no wall-clock
 measurement.
 
 ## Reading the steps
@@ -40,9 +40,13 @@ measurement.
 ## Checks and limits
 
 NoLateStart forbids initiating a launch after stop. Kept forbids a normal
-drain discarding the request inside grace. The mutant removes the wait
-for the handler. ExitCode distinguishes the fatal crash loop (1) from
-an ordinary stop (0). A forced process exit has no Dart return code.
+drain discarding the request inside grace. ExitCode gives 1 to the fatal
+crash loop and to a stop in which a serving worker crashed, 0 to any other
+stop. A process says by its exit code whether it crashed or a signal ended
+it. An isolate says nothing: those that the supervisor killed at the
+deadline are no crash. A forced process exit has no Dart return code.
+The mutants remove the wait for the handler and each condition of the
+exit code.
 Stops requires completion with fair deadline delivery, at most three
 deadline steps after stop.
 

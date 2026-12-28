@@ -1,9 +1,10 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math';
 
 /// Measures how long the work of this isolate takes, without the time in
 /// which a busy machine lets something else run: the processor time of the
-/// thread it runs on, where the system tells it (Linux and macOS).
+/// thread it runs on, where the system tells it (Linux, macOS and Windows).
 ///
 /// Elsewhere, and for work that ended in another thread than it began in,
 /// it is the time on the clock. Not for work that waits: what an isolate
@@ -23,7 +24,9 @@ final class OwnTime {
   /// macOS do.
   static int? processMicroseconds() => _process?.micros();
 
-  static final _CpuClock? _clock = _CpuClock.open(linux: 3, macOS: 16);
+  static final _CpuClock? _clock = Platform.isWindows
+      ? _CpuClock.windows()
+      : _CpuClock.open(linux: 3, macOS: 16);
   static final _CpuClock? _process = _CpuClock.open(linux: 2, macOS: 12);
 
   final Stopwatch _watch = Stopwatch();
@@ -48,13 +51,13 @@ final class _Timespec extends Struct {
   external int nanoseconds;
 }
 
-/// `clock_gettime` of the C library, for one of its processor clocks:
-/// `CLOCK_THREAD_CPUTIME_ID` or `CLOCK_PROCESS_CPUTIME_ID`.
+/// A processor clock of the system.
 final class _CpuClock {
-  _CpuClock._(this._id, this._time, this._gettime, this.thread);
+  _CpuClock._(this.micros, this.thread);
 
-  /// The clock with the number the system gives it; null where there is
-  /// none.
+  /// `clock_gettime` of the C library, for one of its processor clocks:
+  /// `CLOCK_THREAD_CPUTIME_ID` or `CLOCK_PROCESS_CPUTIME_ID`, with the number
+  /// the system gives it; null where there is none.
   static _CpuClock? open({required int linux, required int macOS}) {
     final id = Platform.isLinux
         ? linux
@@ -83,22 +86,64 @@ final class _CpuClock {
       // Kept for the life of the isolate.
       final time = allocate(sizeOf<_Timespec>());
       return gettime(id, time) == 0
-          ? _CpuClock._(id, time, gettime, self)
+          ? _CpuClock._(() {
+              gettime(id, time);
+              return time.ref.seconds * 1000000 + time.ref.nanoseconds ~/ 1000;
+            }, self)
           : null;
     } on ArgumentError {
       return null; // No such symbol.
     }
   }
 
-  final int _id;
-  final Pointer<_Timespec> _time;
-  final int Function(int, Pointer<_Timespec>) _gettime;
+  /// `QueryThreadCycleTime` of Windows, for the thread that asks. It counts
+  /// the cycles of a clock that goes on at one rate, whatever that of the
+  /// processor is.
+  static _CpuClock? windows() {
+    try {
+      final library = DynamicLibrary.open('kernel32.dll');
+      final query = library
+          .lookupFunction<
+            Int32 Function(IntPtr, Pointer<Uint64>),
+            int Function(int, Pointer<Uint64>)
+          >('QueryThreadCycleTime', isLeaf: true);
+      final self = library.lookupFunction<Uint32 Function(), int Function()>(
+        'GetCurrentThreadId',
+        isLeaf: true,
+      );
+      final allocate = library
+          .lookupFunction<
+            Pointer<Uint64> Function(Uint32, Size),
+            Pointer<Uint64> Function(int, int)
+          >('LocalAlloc');
+      // Kept for the life of the isolate.
+      final time = allocate(0, sizeOf<Uint64>());
+      int cycles() {
+        query(-2, time); // What GetCurrentThread() returns.
+        return time.value;
+      }
+
+      // The cycles in a microsecond: the most in any of some spans in which
+      // this thread did nothing else, as a busy machine takes time from the
+      // others. The clock runs before and after: it never counts too little.
+      final clock = Stopwatch()..start();
+      var rate = 0.0;
+      for (var i = 0; i < 20; i++) {
+        clock.reset();
+        final began = cycles();
+        while (clock.elapsedMicroseconds < 200) {}
+        final used = cycles() - began;
+        rate = max(rate, used / clock.elapsedMicroseconds);
+      }
+      return rate > 0 ? _CpuClock._(() => cycles() ~/ rate, self) : null;
+    } on ArgumentError {
+      return null; // No such symbol.
+    }
+  }
+
+  /// What it says, in microseconds.
+  final int Function() micros;
 
   /// Which thread this is.
   final int Function() thread;
-
-  int micros() {
-    _gettime(_id, _time);
-    return _time.ref.seconds * 1000000 + _time.ref.nanoseconds ~/ 1000;
-  }
 }

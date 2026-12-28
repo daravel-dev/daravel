@@ -4,7 +4,7 @@ packages/daravel/lib/src/server/process_supervisor.dart
   cee6f7ace1a2 ProcessSupervisor._accepts: Stop.Launch Stop.Respawn
   7b3269ed5b47 ProcessSupervisor._launch: Stop.Launch Stop.Registered Stop.Respawn Stop.Started
   0a3b77c7266f ProcessSupervisor._retire: Stop.Retire
-  b5bc07ec336a ProcessSupervisor._onExit: Stop.Exit Stop.Retire Stop.Drained
+  ae72b235d31b ProcessSupervisor._onExit: Stop.Exit Stop.Retire Stop.Drained
   1e3ba885a9ad ProcessSupervisor._crashed: Stop.Exit
   e86f2ea8b1eb ProcessSupervisor._crashLoop: Stop.StopNow
   26bb0f7cd5ee ProcessSupervisor._respawn: Stop.Respawn
@@ -14,7 +14,7 @@ packages/daravel/lib/src/server/process_supervisor.dart
   c09a2b985a4e ProcessSupervisor._drain: Stop.StopNow Stop.Started Stop.Retire
   ab7861ba1f0a ProcessSupervisor._finishIfStopped: Stop.Finish
 packages/daravel/lib/src/server/supervisor.dart
-  581ec7f66d9c Supervisor._onWorkerExit: Stop.Exit Stop.StopNow Stop.Drained
+  a78ad85e8d6d Supervisor._onWorkerExit: Stop.Exit Stop.StopNow Stop.Drained
   a7bbed3647a8 Supervisor._respawn: Stop.Respawn
   ebc8d6657486 Supervisor._spawn: Stop.Respawn Stop.Started
   33d0eba74df0 Supervisor._onSignal: Stop.StopNow Stop.Second

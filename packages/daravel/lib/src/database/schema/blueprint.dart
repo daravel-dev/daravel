@@ -4,7 +4,7 @@ import 'sqlite_schema.dart';
 
 /// Column types supported by the schema builder.
 enum ColumnType {
-  /// An auto-incrementing integer primary key ([Blueprint.id], [Blueprint.increments]).
+  /// An auto-incrementing integer primary key ([Blueprint.id]).
   increments,
 
   /// `VARCHAR(length)` ([Blueprint.string]).
@@ -37,7 +37,7 @@ enum ColumnType {
   /// A fixed-point number with a precision and scale ([Blueprint.decimal]).
   decimal,
 
-  /// A single-precision floating point number ([Blueprint.float]).
+  /// A floating point number ([Blueprint.float]).
   float,
 
   /// A double-precision floating point number ([Blueprint.doublePrecision]).
@@ -61,7 +61,8 @@ enum ColumnType {
   /// JSON; `JSONB` on PostgreSQL, text on SQLite ([Blueprint.json]).
   json,
 
-  /// A UUID; `UUID` on PostgreSQL, `CHAR(36)` elsewhere ([Blueprint.uuid]).
+  /// A UUID; `UUID` on PostgreSQL and MariaDB 10.7, `CHAR(36)` elsewhere
+  /// ([Blueprint.uuid]).
   uuid,
 
   /// Binary data: `BLOB` or `BYTEA` ([Blueprint.binary]).
@@ -257,7 +258,8 @@ final class ColumnDefinition {
     return this;
   }
 
-  /// `DEFAULT CURRENT_TIMESTAMP` for timestamp columns.
+  /// The current time as the default: `DEFAULT CURRENT_TIMESTAMP`, or the
+  /// current day for a [Blueprint.date] column.
   ColumnDefinition useCurrent() {
     _useCurrent = true;
     return this;
@@ -309,7 +311,7 @@ final class ColumnDefinition {
 
 /// A `foreignId()` column that can be `constrained()`.
 final class ForeignIdDefinition extends ColumnDefinition {
-  /// A foreign id column of [blueprint]; created by [Blueprint.foreignId].
+  /// A foreign id column of `blueprint`; created by [Blueprint.foreignId].
   ForeignIdDefinition(super.name, super.type, this._blueprint);
 
   final Blueprint _blueprint;
@@ -497,7 +499,11 @@ final class Blueprint {
   ColumnDefinition id([String name = 'id']) =>
       _add(ColumnDefinition(name, ColumnType.increments));
 
-  /// UUID primary key (client generated).
+  /// UUID primary key (client generated). `UUID` on PostgreSQL, and on
+  /// MariaDB from 10.7 with the `mariadb` driver; `CHAR(36)` on MySQL and
+  /// with the `mysql` driver, as in Laravel. A foreign key needs the type of
+  /// the column it refers to: `char('user_id', length: 36)` for one that is
+  /// `CHAR(36)`.
   ColumnDefinition uuid([String name = 'uuid']) =>
       _add(ColumnDefinition(name, ColumnType.uuid));
 
@@ -615,9 +621,12 @@ final class Blueprint {
         ),
       );
 
-  /// A single-precision floating point column.
-  ColumnDefinition float(String name) =>
-      _add(ColumnDefinition(name, ColumnType.float));
+  /// A floating point column of [precision] bits, double precision unless
+  /// told otherwise, as Laravel's: `precision: 24` or less makes a
+  /// single-precision one on PostgreSQL, MySQL and MariaDB. SQLite's are
+  /// always double.
+  ColumnDefinition float(String name, {int? precision = 53}) =>
+      _add(ColumnDefinition(name, ColumnType.float, precision: precision));
 
   /// A double-precision floating point column (`$table->double()`).
   ColumnDefinition doublePrecision(String name) =>
@@ -1229,7 +1238,9 @@ abstract class SchemaGrammar {
   /// The `DEFAULT` clause of [column], or an empty string without one.
   String defaultClause(ColumnDefinition column) {
     if (column.usesCurrent) {
-      return ' DEFAULT CURRENT_TIMESTAMP';
+      return column.type == .date
+          ? ' DEFAULT CURRENT_DATE'
+          : ' DEFAULT CURRENT_TIMESTAMP';
     }
     if (column.rawDefaultFor(dialect) case final raw?) {
       return ' DEFAULT ${defaultExpression(raw)}';

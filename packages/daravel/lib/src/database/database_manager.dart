@@ -32,7 +32,7 @@ import 'transaction_level.dart';
 ///
 /// `DB.transaction(() async { ... })` stores the transaction executor in a
 /// child zone; every query issued inside the callback — directly, via the
-/// query builder, models or validation rules — resolves [executor] and
+/// query builder, models or validation rules — resolves `executor` and
 /// therefore joins the transaction without passing it around explicitly.
 /// Nested calls create savepoints.
 /// Builds the driver of a connection whose `driver` is not built in

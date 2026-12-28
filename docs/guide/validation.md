@@ -13,6 +13,11 @@ final data = await request.validate({
 data.string('email'); // typed access to validated input only
 ```
 
+`integer`, `number`, `decimal`, `boolean` and `dateTime` convert what was sent:
+the `'42'` of a form is `42`, and `data.list<int>('ids')` does so for each item.
+A value that has no such form is a `StateError`, so the rules have to guarantee
+it (`integer`, `ids.*`). `string` is the text of any value, `'10'` for a number.
+
 With chains the compiler checks the rule names and their arguments:
 
 ```dart
@@ -121,6 +126,14 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- A backslash before a dot makes the dot part of the key: the rule key
+  `r'a\.b'` is the key `a.b` itself, not `b` below `a`, and so is a field that
+  a rule names (`r'required_with:a\.b'`). Errors, `validated()`, custom messages
+  and names have the key without the backslash (`'a.b.required'`). The accessors
+  of `validated()` read it as the rule names it: `data.string(r'a\.b')`, where
+  `data.string('a.b')` is `b` below `a`. So one `Field<String>(r'a\.b')` does for
+  the rule, `data.field(k)`, its message (`k.on(...)`) and its name
+  (`attributes: {k: ...}`).
 - When several keys reach one field (`items.*.qty` and `items.0.qty`), their
   rules are the rules of that field together: `numeric` under one makes
   `max:5` under the other compare the number. In Laravel that holds when the
@@ -146,7 +159,18 @@ message can name a field differently from the server's.
 - **Comparing:** `gt`, `gte`, `lt` and `lte` take a number when the value is
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
-  `max_digits:5`.
+  `max_digits:5`. `integer:strict` and `numeric:strict` refuse a number sent as
+  a string (`'5'`), as every form and query field is.
+- **Texts:** `alpha`, `alpha_num` and `alpha_dash` take the letters and digits of
+  every script; `alpha:ascii`, `alpha_num:ascii` and `alpha_dash:ascii` take those
+  of ASCII only. `url` takes `http` and `https` (Laravel: a long list of schemes),
+  `url:https` or `url:ftp,sftp` the schemes named. `uuid` takes any UUID, the nil
+  UUID and old GUIDs included; `uuid:4` one of that version (1 to 8), `uuid:0` the
+  nil UUID and `uuid:max` the one of ones.
+- **A parameter with a comma in it** stands in double quotes, as in Laravel:
+  `in:"red, dark",blue`. A quote inside them is written twice.
+- **A parameter that a rule does not know** (`alpha:asci`) is ignored, as in
+  Laravel; `dartisan lint` reports it.
 - **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
   limits a string's length once UTF-8 encoded, for a column limited in bytes:
   a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
@@ -179,8 +203,8 @@ message can name a field differently from the server's.
   key that holds a dot is one key there, as in Laravel: `in_array:a.b` reads
   the key `b` of `a`, never a key `a.b`, which only a `*` reaches
   (`in_array:a*`), and `{"a.b": 1, "a": {"b": 2}}` gives both values to
-  `in_array:*`. As in Laravel, a rule key or a parameter has no way to
-  escape a dot.
+  `in_array:*`. As in Laravel, `in_array` does not read an escaped dot
+  (`a\.b`).
 - **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
   `date_equals` compare the value with a date (`after:2026-01-01`), a relative
   date (`after_or_equal:today`) or another field (`after:start_date`), tried in
@@ -436,7 +460,11 @@ values.
 `multipart/form-data` bodies are parsed as they arrive: fields become input
 like a form, and each file is streamed to a temporary file (deleted after the
 response) and appears as an `UploadedFile`. Names such as `photos[]` and
-`user[avatar]` nest as in Laravel.
+`user[avatar]` nest as in Laravel. The temporary file is in a directory of its
+own (`daravel-upload-…` in the system's temporary directory), which on Linux
+and macOS no other user of the machine can enter. A server that is killed
+leaves those of its requests; the next one that starts deletes what is older
+than a day.
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
@@ -592,25 +620,26 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   and its message speaks of what was sent, a list of "items". Laravel measures
   the length of the number as text, so `min:1` takes `0` there, and writes
   "characters" unless the field has a rule for its type. `true`, `false` and
-  `null` have no size here and fail such a rule.
+  `null` have no size here and fail such a rule. The bound of `min`, `max`,
+  `size` and `between` is a Dart number, so about 16 of its digits count;
+  Laravel compares all of them.
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
   `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
   `true`, which Laravel takes for `1`.
-- **`in`** compares the text Dart gives a value: `true` is `true`, where
-  Laravel reads `1`. A JSON `1.0` stays `1.0` there and in the rules that
-  count digits (`digits`, `decimal` and the like); in PHP it is `1`.
+- **`in`** compares the text PHP gives a value, as Laravel does: `true` is
+  `1`, `false` is empty, and a JSON `1.0` is `1`. `in:true` takes `true` as
+  well, which Laravel refuses. In the rules that count digits (`digits`,
+  `decimal` and the like) a JSON `1.0` stays `1.0`; in PHP it is `1`.
 - **The end of a text:** `$` in a `regex`, `decimal` and `url` do not take a
   line break after the last character. Those of PHP take one.
-- **`url`** takes `http` and `https` alone. Its host and path are read as
+- **`url`** without schemes takes `http` and `https`. Its host and path are read as
   Dart's `Uri` reads them, which takes some that Laravel refuses
   (`http://a..b.com`, an emoji in the path).
-- **`uuid`** takes versions 1 to 8 as RFC 9562 writes them. Laravel takes any
-  hexadecimal digits in that form, so also the nil UUID and the GUIDs of old
-  Microsoft software: use `regex` for those.
 - **Dates:** `date` reads ISO 8601; for another form use `date_format`. The
   value of `after`, `before`, `date_equals` and their kind has to be a date
   that Daravel reads, and so has the other field: Laravel lets `abc` pass
-  `before:2026-01-01`.
+  `before:2026-01-01`. Only with `date_format` on the attribute is a field
+  without a value not compared with, as in Laravel.
 - **`uppercase`** takes `ß`, which has no upper case of one letter, and
   **`ascii`** takes control characters.
 - **Messages:** `:index`, `:position` and `:ordinal-position` are not filled

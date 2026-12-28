@@ -253,6 +253,16 @@ void main() {
       ...micros,
     ], '2024-02-29 23:05:09.005000');
     reads(CellKind.mysqlDate, [0xe7, 0x03, 1, 1], '0999-01-01');
+    // The digits of the column, also those that the server leaves out.
+    for (final (digits, bytes, text) in [
+      (1, [...day, ...time, ...micros], '2024-02-29 23:05:09.0'),
+      (3, [...day, ...time, ...micros], '2024-02-29 23:05:09.005'),
+      (6, [...day, ...time, ...micros], '2024-02-29 23:05:09.005000'),
+      (3, [...day, ...time], '2024-02-29 23:05:09.000'),
+      (2, day, '2024-02-29 00:00:00.00'),
+    ]) {
+      reads(CellKind.mysqlDateTime + digits, bytes, text);
+    }
   });
 
   test('a result reads as a list of maps, NULL as null', () {

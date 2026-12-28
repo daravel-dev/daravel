@@ -94,7 +94,7 @@ void main() {
 }
 
 /// The client and the hops of [values], read as before: every hop from the
-/// left, the peer at the end (Symfony's normalizeAndFilterClientIps).
+/// left, the peer at the end, as in Laravel.
 (String, List<String>) fromTheLeft(
   List<String>? networks,
   String peer,

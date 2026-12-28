@@ -253,4 +253,27 @@ void main2() {
     );
     expect(other.string('B'), 'base');
   });
+
+  test('keysCutByLaravel: a `#` in a value without quotes', () {
+    const contents = r'''
+# A=x#y
+CUT=ab#cd
+export ALSO = a#b # and a comment
+FIRST=#abc
+TWICE=a#b
+TWICE=ab
+COMMENT=ab # c#d
+EMPTY= #abc
+SINGLE='a#b'
+DOUBLE="a#b"
+LINES="first
+INSIDE=a#b
+last"
+REFERENCE=${CUT}
+BARE
+''';
+    expect(Env.keysCutByLaravel(contents), ['CUT', 'ALSO', 'FIRST']);
+    // What it is about: the value is whole here.
+    expect(Env.parse(contents)['CUT'], 'ab#cd');
+  });
 }

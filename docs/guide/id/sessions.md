@@ -421,7 +421,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:f189141fe53c -->
+<!-- sha256:8d42f53efa97 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -494,7 +494,9 @@ tetap menerima 422. Form menyebut verb-nya dengan `_method`, atau lewat header
 Body form dibaca untuk `_method`-nya hanya bila path itu punya route `PUT`,
 `PATCH`, atau `DELETE`, dalam batas body dan timeout terbesar dari route yang
 mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
-sendiri terhadap apa yang sudah dibaca.
+sendiri terhadap apa yang sudah dibaca. `_method` yang tidak dimiliki route
+mana pun (`FOO`) dijawab 405, dan yang bukan kata dijawab 400, seperti di
+Laravel; `GET`, `HEAD`, `OPTIONS`, `CONNECT`, dan `TRACE` diabaikan.
 
 Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
 dilindungi. Login juga menyimpan

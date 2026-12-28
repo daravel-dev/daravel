@@ -236,8 +236,8 @@ final class QueryBuilder {
       }, boolean);
 
   /// The condition `where(column, operator, value)` adds: `IS [NOT] NULL`
-  /// for a null [value] with `=`, `!=`, `<>`, `IS` or `IS NOT` (MySQL takes no
-  /// placeholder after `IS`), otherwise a [BasicWhere]
+  /// for a null [value] with `=`, `<=>`, `!=`, `<>`, `IS` or `IS NOT` (MySQL
+  /// takes no placeholder after `IS`), otherwise a [BasicWhere]
   /// ([escaped] for an escaped `LIKE` pattern). The typed column
   /// conditions are built here too, so they bind values exactly as the
   /// string form does.
@@ -252,7 +252,7 @@ final class QueryBuilder {
     final op = SqlTokens.operator(operator);
     if (value == null) {
       switch (op) {
-        case '=' || 'IS':
+        case '=' || 'IS' || '<=>':
           return NullWhere('$column', boolean: boolean);
         case '<>' || 'IS NOT':
           return NullWhere('$column', not: true, boolean: boolean);
@@ -2552,12 +2552,12 @@ final class QueryBuilder {
     }
     final operator = SqlTokens.operator('$second');
     if (value == null &&
-        !const {'=', '<>', 'IS', 'IS NOT'}.contains(operator)) {
+        !const {'=', '<=>', '<>', 'IS', 'IS NOT'}.contains(operator)) {
       throw ArgumentError.value(
         operator,
         'operator',
         'Illegal operator and value combination: "$operator" with null '
-            '(only =, <> and != take null, as IS [NOT] NULL)',
+            '(only =, <=>, <> and != take null, as IS [NOT] NULL)',
       );
     }
     return (operator, value);

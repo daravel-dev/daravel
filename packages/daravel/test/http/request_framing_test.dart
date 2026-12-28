@@ -8,6 +8,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/request_framing.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// A request with ambiguous body framing (`Transfer-Encoding: chunked`
 /// next to a `Content-Length`, or `chunked` named twice) is answered 400
 /// and its connection closed, and nothing after it is served (RFC 9112
@@ -457,6 +459,35 @@ void main() {
     });
   }
 
+  /// Chunk lines of another form than RFC 9112 §7.1 has, all of which dart:io
+  /// takes.
+  final oddChunks = {
+    'a size that LF alone ends': '5\nhello\r\n0\r\n\r\n',
+    'an extension that LF alone ends': '5;a\nhello\r\n0\r\n\r\n',
+    'data that LF alone ends': '5\r\nhello\n0\r\n\r\n',
+    'a last chunk that LF alone ends': '5\r\nhello\r\n0\n\r\n',
+    'an end of LF alone': '5\r\nhello\r\n0\r\n\n',
+    'an end with a second CR': '5\r\nhello\r\n0\r\n\r\r\n',
+    'no size': '5\r\nhello\r\n\r\n\r\n',
+    'no size but an extension': '5\r\nhello\r\n;a\r\n\r\n',
+    'a control byte in an extension': '5;a\x00\r\nhello\r\n0\r\n\r\n',
+    'a size of more than 1 KiB': '${'0' * 1024}5\r\nhello\r\n0\r\n\r\n',
+    'an extension of more than 1 KiB': '5;${'a' * 1024}\r\nhello\r\n0\r\n\r\n',
+  };
+  for (final MapEntry(key: label, value: body) in oddChunks.entries) {
+    test('a chunked body with $label ends its connection: nothing after it is '
+        'served', () async {
+      final engine = await serve();
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode('${post}Transfer-Encoding: chunked\r\n\r\n$body$follow'),
+      );
+      expect(statuses(text), isNot(contains('200')), reason: text);
+      expect(closed, isTrue);
+      expect(followed, 0);
+    });
+  }
+
   group('RequestFraming', () {
     /// What [framing] hands on of [stream], cut into chunks at [cuts].
     String handOn(String stream, List<int> cuts, {int? maxHeaders}) {
@@ -524,6 +555,65 @@ void main() {
         '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n'
         '$marker\r\n0\r\n\r\n',
       );
+    });
+
+    test('a chunk line of another form: what dart:io fails on is handed on in '
+        'place of the byte that makes it one, and nothing after', () {
+      const chunkedPost = '${post}Transfer-Encoding: chunked\r\n\r\n';
+      final random = Random(9112);
+      String bodyOf(int chunks) => [
+        for (var n = 0; n <= chunks; n++)
+          () {
+            final data = 'abc\r\n;0' * random.nextInt(3);
+            final size = n == chunks ? 0 : data.length + 1;
+            return [
+              if (random.nextInt(30) > 0)
+                '${'0' * random.nextInt(3)}${size.toRadixString(16)}',
+              if (random.nextInt(4) == 0)
+                ';a="\xe9 ${'b' * random.nextInt(9)}"',
+              if (random.nextInt(60) == 0) ';\x07',
+              if (random.nextInt(30) > 0) '\r',
+              '\n',
+              if (n < chunks) 'x$data',
+              if (random.nextInt(30) > 0) '\r',
+              if (n == chunks && random.nextInt(20) == 0) '\r',
+              '\n',
+            ].join();
+          }(),
+      ].join();
+      var odd = 0;
+      for (var round = 0; round < 5000; round++) {
+        final body = bodyOf(random.nextInt(4));
+        final stream = '$chunkedPost$body$follow';
+        final at = _oddChunkByte(body);
+        final expected = at < 0
+            ? stream
+            : '$chunkedPost${body.substring(0, at)}\r\x00';
+        odd += at < 0 ? 0 : 1;
+        expect(
+          handOn(stream, [random.nextInt(stream.length + 1)]),
+          expected,
+          reason: jsonEncode(body),
+        );
+        expect(
+          handOn(stream, [for (var i = 1; i < stream.length; i++) i]),
+          expected,
+          reason: 'a byte at a time: ${jsonEncode(body)}',
+        );
+      }
+      // Bodies of both kinds, many of each.
+      expect(odd, inInclusiveRange(1000, 4000));
+      for (final body in oddChunks.values) {
+        expect(
+          handOn('$chunkedPost$body$follow', const []),
+          '$chunkedPost${body.substring(0, _oddChunkByte(body))}\r\x00',
+        );
+      }
+      // The longest line there may be.
+      for (final line in ['${'0' * 1023}5', '5;${'a' * 1022}']) {
+        final stream = '$chunkedPost$line\r\nhello\r\n0\r\n\r\n$follow';
+        expect(handOn(stream, const []), stream);
+      }
     });
 
     test('plain framing: handed on unchanged', () {
@@ -642,6 +732,95 @@ void main() {
       expect(taken.elapsed, lessThan(const Duration(seconds: 4)));
     });
 
+    test('requests whose targets hold bytes past ASCII cost no more than '
+        'their length', () {
+      return expectLinear(256 * 1024, (size) {
+        final one = utf8.encode('GET /é HTTP/1.1\r\n\r\n');
+        final chunk = Uint8List.fromList([
+          for (var i = size ~/ one.length; i > 0; i--) ...one,
+        ]);
+        return () => RequestFraming().take(chunk);
+      });
+    });
+
+    test('bytes past ASCII in targets are escaped however they are cut', () {
+      final sent = utf8.encode(
+        'POST http://x/né?z=€ HTTP/1.1\r\ncontent-length: 2\r\n\r\né'
+        'GET /ü HTTP/1.1 é\r\nx: é\r\n\r\n'
+        'GET /é\\ HTTP/1.1\r\nhost: x\r\n\r\nGET / HTTP/1.1\r\n\r\n',
+      );
+      final handed = [
+        ...utf8.encode(
+          'POST http://x/n%C3%A9?z=%E2%82%AC HTTP/1.1\r\ncontent-length: 2\r\n\r\né'
+          'GET /%C3%BC HTTP/1.1 é\r\nx: é\r\n\r\n'
+          'GET /%C3%A9\\ HTTP/1.1\r\nhost: x\r\n'
+          '${RequestFraming.marker}: host\r\n\r\n',
+        ),
+      ];
+      List<int> take(List<List<int>> parts) {
+        final framing = RequestFraming();
+        return [
+          for (final part in parts) ...?framing.take(Uint8List.fromList(part)),
+          ...?framing.flush(),
+        ];
+      }
+
+      expect(take([sent]), handed);
+      expect(
+        take([
+          for (final byte in sent) [byte],
+        ]),
+        handed,
+      );
+      for (var cut = 1; cut < sent.length; cut++) {
+        expect(
+          take([sent.sublist(0, cut), sent.sublist(cut)]),
+          handed,
+          reason: '$cut',
+        );
+      }
+    });
+
+    test('a target is refused for a segment that Uri resolves, however it is '
+        'written and cut', () {
+      const parts = ['/', '.', '%2e', '%2E', '%', '2', 'e', 'a', ';', '?'];
+      const seed = 135;
+      final random = Random(seed);
+      var refused = 0, served = 0;
+      for (var round = 0; round < 20000; round++) {
+        final target =
+            '${random.nextInt(8) == 0 ? 'http://h' : ''}/'
+            '${[for (var n = random.nextInt(9); n > 0; n--) parts[random.nextInt(parts.length)]].join()}';
+        final path = target.split('?').first.replaceFirst('http://h', '');
+        final expected = path
+            .replaceAll(RegExp('%2e', caseSensitive: false), '.')
+            .split('/')
+            .any((segment) => segment == '.' || segment == '..');
+        final head = 'GET $target HTTP/1.1\r\nHost: a\r\n\r\n';
+        final handed = handOn(head, [random.nextInt(head.length + 1)]);
+        expect(
+          handed.contains('${RequestFraming.marker}: host\r\n'),
+          expected,
+          reason: 'seed $seed, round $round: $target',
+        );
+        expected ? refused++ : served++;
+        // What is served, Uri reads as it was written, but for the case of
+        // an escape and a `%` that begins none, which it escapes.
+        if (!expected && Uri.tryParse(target) != null) {
+          String plain(String text) =>
+              text.toUpperCase().replaceAll('%25', '%').replaceAll('%2E', '.');
+          expect(
+            plain(Uri.parse('http://h$path').path),
+            plain(path),
+            reason: target,
+          );
+        }
+      }
+      // Neither side of the comparison stood empty.
+      expect(refused, greaterThan(2000));
+      expect(served, greaterThan(2000));
+    });
+
     test('a head that is held back is not held without an end', () {
       final framing = RequestFraming();
       final line = latin1.encode('X-Long: ${'a' * 65000}\r\n');
@@ -753,4 +932,38 @@ void main() {
       );
     });
   });
+}
+
+/// Where [body], chunks as of a request, leaves the form of RFC 9112 §7.1
+/// with lines of 1 KiB at most, or -1.
+int _oddChunkByte(String body) {
+  /// Where the CRLF at [at] is none, or -1.
+  int oddEnd(int at) => body.startsWith('\r\n', at)
+      ? -1
+      : at + (body.startsWith('\r', at) ? 1 : 0);
+
+  final line = RegExp(r'([\da-fA-F]*)(?:;[\t -~\x80-\xff]*)?');
+  var at = 0;
+  while (true) {
+    final read = line.matchAsPrefix(body, at)!;
+    if (read[1]!.isEmpty) {
+      return at;
+    }
+    if (read[0]!.length > 1024) {
+      return at + 1024;
+    }
+    final size = int.parse(
+      read[1]!.substring(max(read[1]!.length - 8, 0)),
+      radix: 16,
+    );
+    for (final end in [read.end, read.end + 2 + size]) {
+      if (oddEnd(end) case final odd when odd >= 0) {
+        return odd;
+      }
+    }
+    if (size == 0) {
+      return -1;
+    }
+    at = read.end + 2 + size + 2;
+  }
 }

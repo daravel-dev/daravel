@@ -257,6 +257,17 @@ database and without a cast, the `created_at`, `updated_at` and
 `deleted_at` the model writes are ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
+A column of a type that only PostgreSQL has goes to JSON as the text that
+`::text` shows, as PDO gives it: a `timetz`, an `interval`, a `bit`, an `xml`,
+a range (`[1,5)`), a `point` (`(1,2)`) and the other shapes, a `tsvector`, an
+enum made with `CREATE TYPE` and a `citext`. In Dart it is an object of
+`package:postgres` (`IntRange`, `Point`, `UndecodedBytes`), unless the model
+casts it: `Cast.string` reads the text, `EnumCast` the enum. Some have no text
+of their own there, and an answer with one fails: a `money`, whose decimals
+depend on the server's `lc_monetary`, an array of these types, a composite, and
+an extension's type that is kept in bytes (`hstore`, `geometry`). Hide such a
+column, or select its text: `selectRaw('price::text AS price')`.
+
 A model that its own loaded relations lead back to (a post with its author, the
 author with its posts) is written there with its attributes and appends, without
 its relations, as in Laravel.
@@ -293,6 +304,11 @@ everything else keeps working.
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, and the polymorphic `MorphOne`,
 `MorphMany`, `MorphTo`, `MorphToMany` and `MorphedByMany`
 (see [Polymorphic relations](#polymorphic-relations)).
+
+A `HasManyThrough` or `HasOneThrough` leaves out what is reached through a
+soft deleted model: the comments on a deleted post are not among those of
+its author. `.withTrashedParents()` on the relation includes them, as in
+Laravel; `withTrashed()` on the query is about the related model itself.
 
 `foreignKey:` can be left out where Laravel guesses it: a `BelongsTo` uses
 the relation name (`author` reads `author_id`, `coAuthor` reads
@@ -575,14 +591,31 @@ HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
+
+await user.sync('roles', {
+  1: {'expires': true},
+  2: null, // the id alone
+});
 ```
 
 `sync` and `toggle` take each id once and write their detaches and attaches in
 one transaction, a savepoint when one is open: a failing insert leaves the pivot
 as it was. As in Laravel, `attached` lists the ids in the order given and
-`detached` in the order the pivot returned them. Ids compare as Dart values, so
-`'1'` is not `1`. Many rows go in batches the database takes, for `attach` and
+`detached` in the order the pivot returned them, and `'1'` is the id `1`: the
+ids of a form can be given as they are, and a row that stays keeps its other
+columns. Many rows go in batches the database takes, for `attach` and
 `detach` too.
+
+`attach`, `sync`, `syncWithoutDetaching` and `toggle` also take a map of the
+ids, with pivot columns for each: Laravel's
+`sync([1 => ['expires' => true], 2])`. They are written to the row of an id
+that is attached. The two syncs write them to the row of an id that is
+attached already too, and list it under `updated` when that changed it. The
+keys of a map read from JSON are strings, which name the same ids.
+
+In JSON a pivot with a `created_at` has it and its `updated_at` as dates
+(`2026-01-02T03:04:05.000000Z`), as the timestamps of a model; its other
+columns are as the driver gives them, as in Laravel.
 
 `withDefault` stands in for a missing owner when the relation is loaded, and it
 is not saved.
@@ -752,6 +785,9 @@ listed types, where Laravel reads the distinct types from the table.
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.
+- A model that does not exist, never saved or deleted, is inserted by
+  `save()`. `update()` of it returns `false`, with nothing assigned or
+  written, and `refresh()` gives it back as it is, as in Laravel.
 - A model read without its key (`select(['title'])`) can be read, not
   written: `save()` with a change, `delete()`, `forceDelete()`, `restore()`,
   `refresh()`, `fresh()` and `increment()` throw a `MissingAttributeException`
@@ -759,8 +795,13 @@ listed types, where Laravel reads the distinct types from the table.
   Laravel would write to the row of that key. Add the key to the `select`.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
-  `restored` and the force-delete events; returning `false` from a `*ing`
-  hook cancels the operation. On a model that exists, `model.increment()`
+  `restored`, `forceDeleting` and `forceDeleted`; returning `false` from a
+  `*ing` hook cancels the operation. `forceDelete()` fires
+  `forceDeleting`, then `deleting` and `deleted` as any delete does, then
+  `forceDeleted`, as in Laravel: `model.isForceDeleting` is true in that
+  `deleting` and `deleted`, for an observer that tells a soft delete from
+  one for good. A model without soft deletes fires only `deleting` and
+  `deleted` for it. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
   read or last saved with, without global scopes; a model that does not exist is written by the
@@ -793,8 +834,11 @@ listed types, where Laravel reads the distinct types from the table.
   (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
   not what it writes, and a bulk write fires no model events, as in
   Laravel: `Post.query().where('id', id).update({'tenant_id': other})`
-  would move a row the tenant sees to another tenant. `bulkWriteGuards:`
-  on the definition see each bulk write first (`write.kind`, the read-only
+  would move a row the tenant sees to another tenant. With timestamps
+  `update`, `increment` and `decrement` write `updated_at` too, unless the
+  values given (for the last two the third argument) name it.
+  `bulkWriteGuards:` on the definition see each bulk write first
+  (`write.kind`, the read-only
   `write.values` with the `updated_at` the model adds, `write.query`) and
   refuse it by throwing, in which case nothing is written:
 

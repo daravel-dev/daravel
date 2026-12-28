@@ -1493,6 +1493,7 @@ final class RedisSubscription {
   final StreamController<RedisMessage> _messages =
       StreamController<RedisMessage>.broadcast();
   final Completer<void> _ready = Completer<void>();
+  final StreamController<void> _resumed = StreamController<void>.broadcast();
   RedisConnection? _connection;
   bool _cancelled = false;
 
@@ -1513,6 +1514,16 @@ final class RedisSubscription {
   /// wrong password, a server without `SSUBSCRIBE`. It goes on asking then,
   /// and [messages] has what comes once it may subscribe.
   Future<void> get ready => _ready.future;
+
+  /// Whether the connection was lost after the server had confirmed the
+  /// subscription, and it has not confirmed it again: what is published now
+  /// does not arrive.
+  bool get away => _away;
+  bool _away = false;
+
+  /// An event each time the server confirmed the subscription once more: its
+  /// connection was lost, and with it what was published until now.
+  Stream<void> get resumed => _resumed.stream;
 
   void _run() => unawaited(_loop());
 
@@ -1541,11 +1552,15 @@ final class RedisSubscription {
         ]);
         _confirming = confirmed;
         await confirmed.future.timeout(_connectTimeout);
+        _away = false;
         if (!_ready.isCompleted) {
           _ready.complete();
+        } else {
+          _resumed.add(null);
         }
         backoff = const Duration(milliseconds: 100);
         await connection.done;
+        _away = true;
       } on RedisCommandException catch (error) {
         if (_isRefusal(error) && !_ready.isCompleted) {
           // Nobody has to wait for it: then it is no uncaught error.
@@ -1635,6 +1650,7 @@ final class RedisSubscription {
     }
     await _connection?.close();
     await _messages.close();
+    await _resumed.close();
   }
 }
 

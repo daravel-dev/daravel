@@ -96,10 +96,12 @@ final class RuleBuilder {
   RuleBuilder string() => _add(Rules.string());
 
   /// Appends [Rules.integer].
-  RuleBuilder integer() => _add(Rules.integer());
+  RuleBuilder integer({bool strict = false}) =>
+      _add(Rules.integer(strict: strict));
 
   /// Appends [Rules.numeric].
-  RuleBuilder numeric() => _add(Rules.numeric());
+  RuleBuilder numeric({bool strict = false}) =>
+      _add(Rules.numeric(strict: strict));
 
   /// Appends [Rules.boolean].
   RuleBuilder boolean({bool strict = false}) =>
@@ -145,7 +147,8 @@ final class RuleBuilder {
       _add(Rules.can(ability, arguments));
 
   /// Appends [Rules.url].
-  RuleBuilder url() => _add(Rules.url());
+  RuleBuilder url({List<String> protocols = const []}) =>
+      _add(Rules.url(protocols: protocols));
 
   /// Appends [Rules.file].
   RuleBuilder file() => _add(Rules.file());
@@ -190,7 +193,7 @@ final class RuleBuilder {
       _add(Rules.extensions(extensions));
 
   /// Appends [Rules.uuid].
-  RuleBuilder uuid() => _add(Rules.uuid());
+  RuleBuilder uuid({Object? version}) => _add(Rules.uuid(version: version));
 
   /// Appends [Rules.ulid].
   RuleBuilder ulid() => _add(Rules.ulid());
@@ -208,13 +211,15 @@ final class RuleBuilder {
   RuleBuilder json() => _add(Rules.json());
 
   /// Appends [Rules.alpha].
-  RuleBuilder alpha() => _add(Rules.alpha());
+  RuleBuilder alpha({bool ascii = false}) => _add(Rules.alpha(ascii: ascii));
 
   /// Appends [Rules.alphaNum].
-  RuleBuilder alphaNum() => _add(Rules.alphaNum());
+  RuleBuilder alphaNum({bool ascii = false}) =>
+      _add(Rules.alphaNum(ascii: ascii));
 
   /// Appends [Rules.alphaDash].
-  RuleBuilder alphaDash() => _add(Rules.alphaDash());
+  RuleBuilder alphaDash({bool ascii = false}) =>
+      _add(Rules.alphaDash(ascii: ascii));
 
   /// Appends [Rules.ascii].
   RuleBuilder ascii() => _add(Rules.ascii());
@@ -625,10 +630,10 @@ extension RuleChain on Rule {
   RuleBuilder string() => _chain.string();
 
   /// This rule followed by [Rules.integer].
-  RuleBuilder integer() => _chain.integer();
+  RuleBuilder integer({bool strict = false}) => _chain.integer(strict: strict);
 
   /// This rule followed by [Rules.numeric].
-  RuleBuilder numeric() => _chain.numeric();
+  RuleBuilder numeric({bool strict = false}) => _chain.numeric(strict: strict);
 
   /// This rule followed by [Rules.boolean].
   RuleBuilder boolean({bool strict = false}) => _chain.boolean(strict: strict);
@@ -668,7 +673,8 @@ extension RuleChain on Rule {
       _chain.can(ability, arguments);
 
   /// This rule followed by [Rules.url].
-  RuleBuilder url() => _chain.url();
+  RuleBuilder url({List<String> protocols = const []}) =>
+      _chain.url(protocols: protocols);
 
   /// This rule followed by [Rules.file].
   RuleBuilder file() => _chain.file();
@@ -711,7 +717,7 @@ extension RuleChain on Rule {
       _chain.extensions(extensions);
 
   /// This rule followed by [Rules.uuid].
-  RuleBuilder uuid() => _chain.uuid();
+  RuleBuilder uuid({Object? version}) => _chain.uuid(version: version);
 
   /// This rule followed by [Rules.ulid].
   RuleBuilder ulid() => _chain.ulid();
@@ -729,13 +735,13 @@ extension RuleChain on Rule {
   RuleBuilder json() => _chain.json();
 
   /// This rule followed by [Rules.alpha].
-  RuleBuilder alpha() => _chain.alpha();
+  RuleBuilder alpha({bool ascii = false}) => _chain.alpha(ascii: ascii);
 
   /// This rule followed by [Rules.alphaNum].
-  RuleBuilder alphaNum() => _chain.alphaNum();
+  RuleBuilder alphaNum({bool ascii = false}) => _chain.alphaNum(ascii: ascii);
 
   /// This rule followed by [Rules.alphaDash].
-  RuleBuilder alphaDash() => _chain.alphaDash();
+  RuleBuilder alphaDash({bool ascii = false}) => _chain.alphaDash(ascii: ascii);
 
   /// This rule followed by [Rules.ascii].
   RuleBuilder ascii() => _chain.ascii();

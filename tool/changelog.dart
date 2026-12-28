@@ -685,8 +685,9 @@ List<String> releasedUpgradeNotes(String changelog, String version) {
 /// `## Unreleased` holds no note, as `tool/release.dart` leaves it): the
 /// notes of [headChangelog] are then those under `## <releasedVersion>`,
 /// where the release moved them, and no other version's. It is set as well
-/// for a change to a release that has no tag yet, when [baseVersion] is that
-/// version already: what counts is then a note that is new there.
+/// for a change made before that release has its tag, when [baseVersion] is
+/// that version already: what counts is then a note that is new there, or in
+/// a fragment, for the release after it.
 ///
 /// The upgrade notes of [baseFragments] and [headFragments] (in
 /// `changelog.d/`) count as well ([allUpgradeNotes]). [baseVersion] and
@@ -705,20 +706,25 @@ List<String> upgradeNoteProblems({
   if (addedExports.isEmpty) {
     return const [];
   }
-  final before = releasedVersion != null && releasedVersion == baseVersion
-      ? releasedUpgradeNotes(baseChangelog, releasedVersion)
-      : allUpgradeNotes(
-          baseChangelog,
-          baseFragments,
-          currentVersion: baseVersion,
-        );
-  final after = releasedVersion == null
-      ? allUpgradeNotes(
-          headChangelog,
-          headFragments,
-          currentVersion: headVersion,
-        )
-      : releasedUpgradeNotes(headChangelog, releasedVersion);
+  final hasNoTag = releasedVersion != null && releasedVersion == baseVersion;
+  final before = [
+    if (hasNoTag) ...releasedUpgradeNotes(baseChangelog, releasedVersion),
+    ...allUpgradeNotes(
+      baseChangelog,
+      baseFragments,
+      currentVersion: baseVersion,
+    ),
+  ];
+  final after = [
+    if (releasedVersion != null)
+      ...releasedUpgradeNotes(headChangelog, releasedVersion),
+    if (releasedVersion == null || hasNoTag)
+      ...allUpgradeNotes(
+        headChangelog,
+        headFragments,
+        currentVersion: headVersion,
+      ),
+  ];
   final changed =
       before.length != after.length ||
       [for (var i = 0; i < after.length; i++) before[i] != after[i]]

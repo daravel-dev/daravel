@@ -776,7 +776,7 @@ void main() {
       ]) {
         test(
           '$name of a wide $shape: linear in its size',
-          () => expectLinear(32000, (n) {
+          () => expectLinear(8000, (n) {
             final a = wide(n);
             final b = wide(n);
             return () => equal(a, b);

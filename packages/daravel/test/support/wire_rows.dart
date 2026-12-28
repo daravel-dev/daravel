@@ -14,8 +14,8 @@ ResultBuffer wireRows(Random random, List<String> names, int length) {
       // Text and dates more often than the rest.
       switch (random.nextInt(10)) {
         < 3 => CellKind.text,
-        3 || 4 => CellKind.pgDate + random.nextInt(5),
-        _ => random.nextInt(CellKind.mysqlDateTime + 1),
+        3 || 4 => CellKind.pgDate + random.nextInt(11),
+        _ => random.nextInt(CellKind.mysqlDateTime + 7),
       },
   ]);
   final bytes = BytesBuilder();
@@ -146,7 +146,7 @@ List<int> _cell(Random random, int kind) {
     CellKind.pgDate => _packed(4, (data) => data.setInt32(0, days())),
     CellKind.pgTimestamp ||
     CellKind.pgTimestampTz => _packed(8, (data) => data.setInt64(0, micros())),
-    CellKind.mysqlDate || CellKind.mysqlDateTime => _packed(
+    >= CellKind.mysqlDate => _packed(
       kind == CellKind.mysqlDate ? 4 : _pick(random, const [4, 7, 11]),
       (data) {
         data
@@ -164,7 +164,14 @@ List<int> _cell(Random random, int kind) {
             ..setUint8(6, random.nextInt(60));
         }
         if (data.lengthInBytes > 7) {
-          data.setUint32(7, random.nextInt(1000000), Endian.little);
+          // A server sends no more digits than its column has.
+          final digits = kind - CellKind.mysqlDateTime;
+          final unit = digits == 0 ? 1 : pow(10, 6 - digits).toInt();
+          data.setUint32(
+            7,
+            random.nextInt(1000000) ~/ unit * unit,
+            Endian.little,
+          );
         }
       },
     ),

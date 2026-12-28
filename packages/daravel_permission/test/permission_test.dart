@@ -283,6 +283,40 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test('a permission is given by its id too', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final edit = await Permission.create('posts.edit');
+      final publish = await Permission.create('posts.publish');
+      final other = await Permission.create('posts.edit', guard: 'admin');
+      final writer = await Role.create('writer');
+      await writer.givePermissionTo([edit.id, 'posts.publish']);
+      expect(await writer.permissionNames(), ['posts.edit', 'posts.publish']);
+      await writer.syncPermissions(publish.id);
+      expect(await writer.permissionNames(), ['posts.publish']);
+      final ana = await user('Ana');
+      await ana.givePermissionTo(edit.id);
+      expect(await ana.hasDirectPermission('posts.edit'), isTrue);
+      await ana.revokePermissionTo([edit.id]);
+      expect(await ana.hasDirectPermission('posts.edit'), isFalse);
+      for (final id in [other.id, 99]) {
+        await expectLater(
+          ana.givePermissionTo(id),
+          throwsA(
+            isA<PermissionDoesNotExist>().having(
+              (e) => e.message,
+              'message',
+              'There is no [permission] with ID `$id` for guard `web`.',
+            ),
+          ),
+        );
+      }
+      // Unlike in Spatie, a name that no permission has is no error here.
+      expect(await ana.hasDirectPermission('ghost'), isFalse);
+      expect(await writer.hasPermissionTo('ghost'), isFalse);
+    });
+  });
+
   test('assigning and syncing twice leaves one row each', () async {
     final app = await migrated();
     await app.run(() async {
@@ -818,6 +852,32 @@ void permissionTests({String? databaseUrl}) {
     },
   );
 
+  test('forceDelete() of a role or permission is its delete()', () async {
+    final app = await migrated();
+    await app.run(() async {
+      if (databaseUrl == null) {
+        // The clean-up itself, not the cascades, is under test.
+        await DB.statement('PRAGMA foreign_keys = OFF');
+      }
+      final temp = await Role.create('temp');
+      final edit = await Permission.create('edit');
+      await temp.givePermissionTo('edit');
+      final di = await user('Di');
+      await di.assignRole(temp);
+      await di.givePermissionTo('edit');
+
+      expect(await temp.forceDelete(), isTrue);
+      expect(await edit.forceDelete(), isTrue);
+      for (final table in [
+        'role_has_permissions',
+        'model_has_roles',
+        'model_has_permissions',
+      ]) {
+        expect(await DB.table(table).count(), 0, reason: table);
+      }
+    });
+  });
+
   test('a role or permission whose key was changed and not saved clears '
       'the assignments of the row it deletes', () async {
     final app = await migrated();
@@ -1038,6 +1098,178 @@ void permissionTests({String? databaseUrl}) {
     });
     // One query per model: over 30 s on a slow PostgreSQL connection.
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  // Laravel stores `getMorphClass()`: the alias of the morph map. Rows from
+  // before the application had one hold the class.
+  group('a model with a morph alias', () {
+    const className = r'App\Models\User';
+    setUp(() => Relation.morphMap({'user': () => User.definition}));
+    tearDown(() {
+      Relation.morphMap({}, false);
+      Relation.requireMorphMap(false);
+    });
+
+    Future<List<Object?>> types(String table) async => [
+      for (final row in await DB.table(table).orderBy('model_type').get())
+        row['model_type'],
+    ];
+
+    Future<User> withOldRows(Role role, Permission permission) async {
+      final ana = await user('Ana');
+      await DB.table('model_has_roles').insert({
+        'role_id': role.id,
+        'model_type': className,
+        'model_id': ana.id,
+      });
+      await DB.table('model_has_permissions').insert({
+        'permission_id': permission.id,
+        'model_type': className,
+        'model_id': ana.id,
+      });
+      return ana;
+    }
+
+    test('is stored under the alias', () async {
+      final app = await migrated();
+      await app.run(() async {
+        await Role.create('writer');
+        await Permission.create('posts.edit');
+        final ana = await user('Ana');
+        await ana.assignRole('writer');
+        await ana.givePermissionTo('posts.edit');
+        expect(await types('model_has_roles'), ['user']);
+        expect(await types('model_has_permissions'), ['user']);
+        expect(await ana.hasRole('writer'), isTrue);
+        expect(await ana.hasDirectPermission('posts.edit'), isTrue);
+      });
+    });
+
+    test('keeps what is stored under its class', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final writer = await Role.create('writer');
+        await Role.create('editor');
+        final edit = await Permission.create('posts.edit');
+        final publish = await Permission.create('posts.publish');
+        await writer.givePermissionTo(publish);
+        final ana = await withOldRows(writer, edit);
+        expect(await ana.getRoleNames(), ['writer']);
+        expect(await ana.hasDirectPermission('posts.edit'), isTrue);
+        expect(await ana.getAllPermissions(), ['posts.edit', 'posts.publish']);
+
+        // Held under both, it is still one role.
+        await ana.assignRole('writer');
+        expect(await types('model_has_roles'), [className, 'user']);
+        expect(
+          await PermissionRegistrar.current.heldRoles(className, ana.id, 'web'),
+          [(id: writer.id, name: 'writer')],
+        );
+
+        await ana.syncRoles('editor');
+        expect(await ana.getRoleNames(), ['editor']);
+        expect(await types('model_has_roles'), ['user']);
+        await ana.syncPermissions('posts.publish');
+        expect(await types('model_has_permissions'), ['user']);
+        expect(await ana.hasDirectPermission('posts.edit'), isFalse);
+      });
+    });
+
+    test('loses what is stored under its class', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final writer = await Role.create('writer');
+        final edit = await Permission.create('posts.edit');
+        final ana = await withOldRows(writer, edit);
+        await ana.removeRole('writer');
+        await ana.revokePermissionTo('posts.edit');
+        expect(await types('model_has_roles'), isEmpty);
+        expect(await types('model_has_permissions'), isEmpty);
+        final budi = await withOldRows(writer, edit);
+        await budi.delete();
+        expect(await types('model_has_roles'), isEmpty);
+        expect(await types('model_has_permissions'), isEmpty);
+      });
+    });
+
+    test('the commands take its class and its alias', () async {
+      final app = await migrated();
+      final ana = await app.run(() async {
+        await Role.create('writer');
+        return user('Ana');
+      });
+      Future<int?> dartisan(List<String> args) => DartisanRunner(
+        () => Application.configure(basePath: dir.path)
+            .withPermissions()
+            .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+            .withEnv({
+              'APP_ENV': 'testing',
+              'LOG_LEVEL': 'error',
+              if (databaseUrl == null)
+                'DB_DATABASE': '${dir.path}/app.sqlite'
+              else
+                'DB_URL': databaseUrl,
+            })
+            .create(),
+        commands: permissionCommands,
+      ).run(args);
+
+      expect(await dartisan(['permission:assign', '${ana.id}', 'writer']), 0);
+      await app.run(() async {
+        expect(await types('model_has_roles'), ['user']);
+        await DB.table('model_has_roles').update({'model_type': className});
+      });
+      expect(
+        await dartisan([
+          'permission:revoke',
+          '${ana.id}',
+          'writer',
+          '--model=user',
+        ]),
+        0,
+      );
+      await app.run(() async {
+        expect(await types('model_has_roles'), isEmpty);
+      });
+      // As `assignRole` of a model that the enforced map lacks.
+      Relation.requireMorphMap();
+      await expectLater(
+        dartisan([
+          'permission:assign',
+          '${ana.id}',
+          'writer',
+          r'--model=App\Models\Guest',
+        ]),
+        throwsStateError,
+      );
+      await app.run(() async {
+        expect(await types('model_has_roles'), isEmpty);
+      });
+      expect(await dartisan(['permission:assign', '${ana.id}', 'writer']), 0);
+    });
+
+    test('a model the enforced map lacks can be read, not written', () async {
+      Relation.requireMorphMap();
+      final app = await migrated();
+      await app.run(() async {
+        final writer = await Role.create('writer');
+        final kept = await SoftUser.definition.query().create({'name': 'K'});
+        expect(await kept.hasRole('writer'), isFalse);
+        await expectLater(kept.assignRole('writer'), throwsStateError);
+        await DB.table('model_has_roles').insert({
+          'role_id': writer.id,
+          'model_type': SoftUser.definition.morphClass,
+          'model_id': kept.key,
+        });
+        await expectLater(kept.syncRoles('writer'), throwsStateError);
+        // Refused before anything was taken away.
+        expect(await types('model_has_roles'), [
+          SoftUser.definition.morphClass,
+        ]);
+        expect(await kept.forceDelete(), isTrue);
+        expect(await types('model_has_roles'), isEmpty);
+      });
+    });
+  });
 
   test('the permission:* commands', () async {
     final app = await migrated();

@@ -897,9 +897,10 @@ void main() {
       final random = Random(845);
       var committed = 0;
       var running = 0;
-      // How long a round sleeps, in ms, give or take 4: more after one that was
-      // in time and less after one that was not. So about half of them are,
-      // on a quick machine and on a busy one, and most end near the deadline.
+      // How long a round sleeps, in ms, give or take 4: more after one that has
+      // committed and less after one that has not. So about half of them do, on
+      // a quick machine and on a busy one, and most end near the deadline. (Not
+      // by the status: a round may commit and then be too late with its note.)
       var aim = 8;
       app = await start(
         routes: (router) {
@@ -907,6 +908,7 @@ void main() {
               .get('/write/{i}', (request) async {
                 final i = request.routeParams['i']!;
                 running++;
+                var isCommitted = false;
                 try {
                   await DB.transaction(() async {
                     await _note(i);
@@ -916,12 +918,14 @@ void main() {
                     );
                   });
                   committed++;
+                  isCommitted = true;
                   // Kept from the request, which is cancelled by now, or soon.
                   await CancellationToken.uncancellable(
                     () => _note('returned $i'),
                   );
                   return 'done';
                 } finally {
+                  aim = max(0, aim + (isCommitted ? 1 : -1));
                   running--;
                 }
               })
@@ -930,8 +934,7 @@ void main() {
       );
       const rounds = 200;
       for (var i = 0; i < rounds; i++) {
-        aim += await status('/write/$i') == 200 ? 1 : -1;
-        aim = aim.clamp(0, 24);
+        await status('/write/$i');
       }
       // A handler goes on behind its 503, for as long as the server needs: one
       // that writes slowly for a moment has the last thirty still at work.

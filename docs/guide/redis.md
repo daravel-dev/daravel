@@ -107,6 +107,12 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` keeps jobs in a stream with a consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | The queues' key space, apart from Laravel's `queues:` |
 
+A user of Redis' ACL needs the channels too, not only keys and commands: `&*`,
+as in `ACL SETUSER app on >secret ~* &* +@all`. From Redis 7 a new user may use
+no channel at all unless it is given some, and then broadcasting between servers
+and `Redis.publish` or `Redis.subscribe` fail with `NOPERM`, while cache and
+queues work.
+
 `/up/ready` gains a `redis` check (`PING` on the `default` connection, and
 on the one that holds what follows), whose failure takes an instance
 out of rotation only when no request could be authenticated without Redis:
@@ -119,6 +125,16 @@ is not ready either way, so a wrong `REDIS_URL` does not pass a deployment.
 A queue in Redis does not count: only the requests that push a job fail.
 `REDIS_HEALTH_CRITICAL=true` or `false` decides instead of this rule.
 Passwords never appear in logs or errors.
+
+A Redis whose `maxmemory` is reached deletes keys when its
+`maxmemory-policy` is another than `noeviction`, and tells nobody: a queued job
+never runs, a user is logged out, a lock is free while its holder still works.
+Managed services often set such a policy, since it suits a cache.
+`dartisan doctor` warns when a Redis with a limit and such a policy holds the
+default queue, the sessions or the locks (with `--production` it is a note). The
+`volatile-*` policies take only keys that expire: sessions and locks, no job.
+Give the cache a Redis of its own, and the others one with `noeviction`: a push
+that finds it full fails then, where somebody sees it.
 
 ## Sentinel and Cluster
 
@@ -279,7 +295,10 @@ period. A `funnel` in a cluster needs a hash tag in its name
 Each isolate keeps one connection per server, and commands sent without
 awaiting each other share its round trips (pipelining). Blocking commands
 and subscriptions get connections of their own; a subscription subscribes
-again after the connection drops. A blocking command sent with `command`
+again after the connection drops, and about a minute after its server has
+vanished without a word
+([When the server is gone](database.md#when-the-server-is-gone)). A blocking
+command sent with `command`
 (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD`/`XREADGROUP` with `BLOCK`,
 `WAIT`) waits as long as it blocks plus `REDIS_COMMAND_TIMEOUT`, and
 without limit when it blocks without limit (`0`):

@@ -261,6 +261,15 @@ void storageTests({String? databaseUrl}) {
     dir.deleteSync(recursive: true);
   });
 
+  /// The settings of a [server] that records no query, for a test to which it
+  /// matters what else is written, and when. With the thresholds below each
+  /// is a slow one, those of the migrations too, and the application writes
+  /// them to the same tables five seconds later.
+  const recordsNoQuery = {
+    'PULSE_SLOW_QUERIES_THRESHOLD': '600000',
+    'PULSE_POOL_WAIT_THRESHOLD': '600000',
+  };
+
   /// A server of the cluster: its own application, the shared database.
   Future<Application> server({
     bool fresh = false,
@@ -424,7 +433,7 @@ void storageTests({String? databaseUrl}) {
 
   test('an older write of a server does not replace a newer one, and a '
       'day later the data is gone', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNoQuery);
     await app.run(() async {
       Clock.fake(DateTime.utc(2026, 12, 21, 8));
       final storage = App.make<PulseStorage>();
@@ -599,7 +608,7 @@ void storageTests({String? databaseUrl}) {
 
   test('a long catch-up is written in pieces, and old rows are pruned in '
       'pieces by one isolate at a time', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNoQuery);
     await app.run(() async {
       final start = DateTime.utc(2026, 12, 21);
       Clock.fake(start);
@@ -722,10 +731,13 @@ void storageTests({String? databaseUrl}) {
       ),
     );
     expect(await get(app, '/api/users/1'), 200);
+    // The migrations are recorded too: on a slow server the timer has
+    // written before the stop.
+    final before = counting.stores;
     await app.shutdown();
     apps.remove(app);
     final atStop = counting.stores;
-    expect(atStop, 1, reason: 'the last write, at the stop');
+    expect(atStop, greaterThan(before), reason: 'the last write, at the stop');
     await Future<void>.delayed(const Duration(milliseconds: 1600));
     expect(counting.stores, atStop);
     // Nor before a dashboard read.
@@ -1636,13 +1648,12 @@ void storageTests({String? databaseUrl}) {
     late _SkipOnce skipping;
     final app = await server(
       fresh: true,
-      env: {'PULSE_PUBLISH_SECONDS': '1'},
+      env: {...recordsNoQuery, 'PULSE_PUBLISH_SECONDS': '1'},
       storage: (container) => skipping = _SkipOnce(
         DatabasePulseStorage(container.make<DatabaseManager>()),
       ),
     );
     expect(await get(app, '/api/users/1'), 200);
-    // No query here: with a threshold of 0 each one is recorded.
     for (var i = 0; i < 40 && skipping.written == 0; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
@@ -1651,7 +1662,7 @@ void storageTests({String? databaseUrl}) {
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('the first writes of many recorders at once are all stored', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNoQuery);
     await app.run(() async {
       final storage = App.make<PulseStorage>();
       final recorders = [
@@ -1759,7 +1770,7 @@ void storageTests({String? databaseUrl}) {
   );
 
   test('a chunk is deleted only while the lease is still held', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNoQuery);
     await app.run(() async {
       final db = App.make<DatabaseManager>();
       Clock.fake(DateTime.now().toUtc());
@@ -1845,7 +1856,7 @@ void storageTests({String? databaseUrl}) {
 
   test("the dashboard's cap keeps the newest buckets, whatever order they "
       'were written in', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNoQuery);
     await app.run(() async {
       final now = Clock.now().millisecondsSinceEpoch;
       final bucket = PulseRecorder.bucket.inMilliseconds;

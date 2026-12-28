@@ -886,6 +886,36 @@ void numericSizeTests() {
     );
   });
 
+  test('in compares the text PHP writes for a value', () async {
+    // `in_array((string) $value, $parameters, true)`, and `array_diff` for
+    // the elements beside `array`.
+    Future<bool> passes(Object? value, String rules) async =>
+        (await errorsOf({'a': value}, {'a': rules})).isEmpty;
+
+    for (final (value, rules, isListed) in <(Object?, String, bool)>[
+      (true, 'boolean|in:1,0', true),
+      (true, 'in:1', true),
+      (true, 'in:0', false),
+      // `(string) false` is empty, so `0` does not list it.
+      (false, 'boolean|in:1,0', false),
+      (false, 'in:"",1', true),
+      (1.0, 'in:1', true),
+      (1e3, 'in:1000', true),
+      (-0.0, 'in:-0', true),
+      (0.5, 'in:0.5', true),
+      (1.5, 'in:1', false),
+      ('1.0', 'in:1', false),
+      ('true', 'in:1', false),
+      ([true, 1.0, '1'], 'array|in:1', true),
+      ([true, false], 'array|in:1', false),
+    ]) {
+      expect(await passes(value, rules), isListed, reason: '$rules: $value');
+    }
+    // As before, and more than Laravel takes.
+    expect(await passes(true, 'boolean|in:true'), isTrue);
+    expect(await passes(false, 'boolean|in:true,false'), isTrue);
+  });
+
   test('a URL has nothing in it that has to be escaped', () async {
     for (final value in [
       'http://example.com', 'https://example.com/a?b=c&d[]=1#e', //

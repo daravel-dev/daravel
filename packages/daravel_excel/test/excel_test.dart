@@ -307,7 +307,7 @@ void main() {
         ExcelDate.toDateTime(rows[2]['6']! as num),
         DateTime.utc(2026, 10, 28, 7, 30),
       );
-      expect(rows[3]['0'], 'bad  chars');
+      expect(rows[3]['0'], 'bad \u0001 chars');
       expect(rows[3]['1'], 9007199254740991);
     });
 
@@ -972,6 +972,45 @@ void main() {
     final rows = await reader.rows(reader.sheets.single).toList();
     expect(rows.single.cells, [read, read, text]);
     await reader.close();
+  });
+
+  test('control characters are written as Excel escapes them', () async {
+    Future<List<Object?>> readBack(List<int> bytes) async {
+      final reader = await XlsxReader.open(RandomAccessSource.bytes(bytes));
+      final rows = await reader.rows(reader.sheets.first).toList();
+      await reader.close();
+      return rows.single.cells;
+    }
+
+    // Text that only looks like an escape is told from one (`_x005F_`), also
+    // where the escape of a character after it would complete it.
+    const texts = [
+      'a\x01b\x0B\x1F',
+      'tab\there',
+      '_x0001_',
+      '_x0041_x000B_ _x00_',
+      '_x0001\x02',
+      '_x005F_',
+      '_x005F_x0001_',
+    ];
+    final bytes = _xlsx([texts]);
+    expect(await readBack(bytes), texts);
+    // What nothing can hold is left out, before the text is looked at.
+    expect(
+      await readBack(
+        _xlsx([
+          ['a\x00b\uFFFE', '_x0001\x00_'],
+        ]),
+      ),
+      ['ab', '_x0001_'],
+    );
+
+    final zip = await ZipReader.open(RandomAccessSource.bytes(bytes));
+    final sheet = await utf8.decodeStream(zip.read('xl/worksheets/sheet1.xml'));
+    expect(sheet, contains('>a_x0001_b_x000B__x001F_<'));
+    expect(sheet, contains('>_x005F_x0001_<'));
+    expect(sheet, contains('>_x005F_x0001_x0002_<'));
+    await zip.close();
   });
 }
 

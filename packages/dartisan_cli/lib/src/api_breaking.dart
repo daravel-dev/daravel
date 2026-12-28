@@ -587,15 +587,25 @@ final class _Comparison {
     String same(String type) => type;
     final (was, now) = (_contents(o, same), _contents(n, same));
     for (final MapEntry(key: type, value: schema) in was.entries) {
+      // The client reads any JSON, so its fields count and not its name.
+      final other = now.containsKey(type) || !_isJson(type)
+          ? type
+          : now.keys.firstWhere(_isJson, orElse: () => type);
       if (now.isEmpty) {
         _say(.breaking, place, 'body removed');
-      } else if (!now.containsKey(type)) {
+      } else if (!now.containsKey(other)) {
         _say(.breaking, place, '$type is now ${now.keys.join(', ')}');
       } else {
-        _schema(place, '', schema, now[type], request: false);
+        if (other != type) {
+          _say(.warning, place, '$type is now $other');
+        }
+        _schema(place, '', schema, now[other], request: false);
       }
     }
   }
+
+  static bool _isJson(String type) =>
+      type == 'application/json' || type.endsWith('+json');
 
   // --- Schemas ------------------------------------------------------------
 

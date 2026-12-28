@@ -7,7 +7,8 @@ final class CronFormatException extends DaravelException {
 }
 
 /// A five-field cron expression (`minute hour day-of-month month
-/// day-of-week`) with ranges, steps, lists, names and `@aliases`.
+/// day-of-week`) with ranges, steps, lists, names and `@aliases`; `L` as the
+/// whole day-of-month field is the last day of the month.
 final class CronExpression {
   CronExpression._(
     this.expression,
@@ -17,9 +18,13 @@ final class CronExpression {
     this._months,
     this._weekdays, {
     this._eitherDay = false,
+    this._lastDay = false,
   });
 
   final bool _eitherDay;
+
+  /// Whether the day-of-month field is `L`, the last day of the month.
+  final bool _lastDay;
 
   /// Parses [expression]; throws [CronFormatException] when invalid.
   factory CronExpression.parse(String expression) {
@@ -47,11 +52,12 @@ final class CronExpression {
         'day-of-week field, not both.',
       );
     }
+    final lastDay = fields[2] == 'L';
     return CronExpression._(
       normalized,
       _field(fields[0], 0, 59, const {}),
       _field(fields[1], 0, 23, const {}),
-      _field(fields[2], 1, 31, const {}),
+      lastDay ? const {} : _field(fields[2], 1, 31, const {}),
       _field(fields[3], 1, 12, _monthNames),
       _field(fields[4], 0, 7, _dayNames).map((d) => d == 7 ? 0 : d).toSet(),
       // When both day fields are restricted a day matches either of them, not
@@ -59,6 +65,7 @@ final class CronExpression {
       // step on it (`*/2`): as in Vixie cron, where Laravel's cron-expression
       // takes `*/2` for a restriction.
       eitherDay: _restricted(fields[2]) && _restricted(fields[4]),
+      lastDay: lastDay,
     );
   }
 
@@ -68,7 +75,9 @@ final class CronExpression {
   /// Whether [time]'s day satisfies the day-of-month and day-of-week
   /// fields: both when one of them begins with `*`, either when both are set.
   bool _dayMatches(DateTime time) {
-    final byDate = _days.contains(time.day);
+    final byDate =
+        _days.contains(time.day) ||
+        _lastDay && time.day == DateTime.utc(time.year, time.month + 1, 0).day;
     final byWeekday = _weekdays.contains(time.weekday % 7);
     return _eitherDay ? byDate || byWeekday : byDate && byWeekday;
   }

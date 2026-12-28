@@ -146,12 +146,12 @@ void main() {
           {'title': 'B1'},
         ]);
 
+        // Without a wrapper it is under `data` too, for its `withMeta`.
         ResourceWrapping.disable();
-        final bare = await body(
-          AuthorResource(author).toResponse(Request.fake()),
-        );
-        expect(bare['name'], 'A1');
-        expect(bare.containsKey('data'), isFalse);
+        expect(await body(AuthorResource(author).toResponse(Request.fake())), {
+          'data': {'id': 1, 'name': 'A1', 'first': true},
+          'version': '1.0',
+        });
       });
     },
   );

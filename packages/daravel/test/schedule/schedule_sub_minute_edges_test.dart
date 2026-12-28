@@ -12,7 +12,8 @@ import 'package:test/test.dart';
 /// completes its first value read or removal ([gated]), its first lock
 /// taken ([gateLocks]) or its first write ([gateWrites]); with
 /// [holdReleases] a lock release never answers, with [failReads] a read
-/// throws. The releases of the locks named in [failReleases] throw; with
+/// throws. The releases of the locks named in [failReleases] throw, those
+/// of [slowReleases] take their time; with
 /// [blip] the first read answers a miss and the first `add` throws, as the
 /// Redis store does while its connection is down.
 final class SharedStore implements CacheStore {
@@ -35,6 +36,7 @@ final class SharedStore implements CacheStore {
   bool _blipRead = false;
   bool _blipAdd = false;
   final Set<String> failReleases = <String>{};
+  final Set<String> slowReleases = <String>{};
   final Completer<void> gate = Completer<void>();
   bool _held = false;
   bool _heldLock = false;
@@ -136,6 +138,9 @@ final class SharedStore implements CacheStore {
   Future<bool> releaseLock(String name, String owner) async {
     if (failReleases.contains(name)) {
       throw StateError('the store is down');
+    }
+    if (slowReleases.contains(name)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     return holdReleases
         ? Completer<bool>().future
@@ -286,6 +291,7 @@ void main() {
           .everySecond()
           .withoutOverlapping()
           .named('slow lock');
+      store.slowReleases.add(Scheduler.overlapLockName(task));
       final running = Scheduler(
         schedule,
         environment: 'testing',
@@ -503,6 +509,7 @@ void main() {
           .everyMinute()
           .onOneServer()
           .named('one');
+      store.slowReleases.add(Scheduler.serverLockName(task, at));
       final scheduler = Scheduler(
         schedule,
         environment: 'testing',
@@ -517,6 +524,44 @@ void main() {
       expect(results.single.skipped, 'stopping');
       expect(await store.lockOwner(Scheduler.serverLockName(task, at)), isNull);
     });
+
+    for (final stopped in [true, false]) {
+      test(
+        'the overlap lock is given back before a run '
+        '${stopped ? 'stopped as it took it' : 'of its task'} ends',
+        () async {
+          final store = SharedStore(gateLocks: stopped);
+          var ran = 0;
+          final schedule = Schedule();
+          final task = schedule
+              .call(() => ran++)
+              .everyMinute()
+              .withoutOverlapping()
+              .named('one');
+          store.slowReleases.add(Scheduler.overlapLockName(task));
+          final scheduler = Scheduler(
+            schedule,
+            environment: 'testing',
+            lockStore: CacheRepository(store),
+            clock: () => at,
+          );
+          final running = scheduler.run();
+          if (stopped) {
+            await store.waiting.future;
+            scheduler.stop();
+            store.gate.complete();
+          }
+          final results = await running;
+          expect(results.single.skipped, stopped ? 'stopping' : isNull);
+          expect(ran, stopped ? 0 : 1);
+          expect(store.acquired, [Scheduler.overlapLockName(task)]);
+          expect(
+            await store.lockOwner(Scheduler.overlapLockName(task)),
+            isNull,
+          );
+        },
+      );
+    }
 
     test('a minute claimed while stopping is given back when the overlap '
         'lock cannot be released', () async {

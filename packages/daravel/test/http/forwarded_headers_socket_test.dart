@@ -258,7 +258,7 @@ void main() {
       ('1.2.3.999', 'a numeric last label that is no IPv4 address'),
       ('[::1', 'an unclosed IPv6 literal'),
       ('[fe80::1%eth0]', 'an IPv6 zone'),
-      ('bücher.example', 'a raw IDN (Symfony refuses it too)'),
+      ('bücher.example', 'a raw IDN (Laravel refuses it too)'),
       ('${'a' * 251}.ex', 'a host of 254 characters, longer than a DNS name'),
       ('${'a-' * 7000}a.example', 'a host of 14 000 characters'),
     ]) {

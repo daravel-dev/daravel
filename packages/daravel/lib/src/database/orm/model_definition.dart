@@ -56,8 +56,9 @@ final class BulkWrite<T extends Model> {
 
   /// The columns written and their values, read-only: for an update the
   /// values given and the `updated_at` the model adds; for an increment or
-  /// a decrement the column and the amount; for a soft delete or a restore
-  /// the timestamps they set; empty for a hard delete.
+  /// a decrement the column and the amount, the other columns given and the
+  /// `updated_at`; for a soft delete or a restore the timestamps they set;
+  /// empty for a hard delete.
   final Map<String, Object?> values;
 
   /// The query as it was called: its global scopes are applied to the

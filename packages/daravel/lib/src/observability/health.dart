@@ -36,6 +36,15 @@ abstract interface class HealthCheck {
   Future<HealthResult> check();
 }
 
+/// A [HealthCheck] of a service that can answer and be set up wrong all the
+/// same: `dartisan doctor` asks for the [advice], `/up/ready` does not.
+abstract interface class AdvisingHealthCheck implements HealthCheck {
+  /// What to change about the service, each with a title for the list and
+  /// what to do; empty when nothing is to be said. It may throw when the
+  /// service does not tell.
+  Future<List<({String title, String detail})>> advice();
+}
+
 /// A [HealthCheck] that says whether the application can serve without
 /// what it checks. A check that does not implement this is critical.
 ///

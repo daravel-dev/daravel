@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 // dart:io's HttpException is the one the client throws; the framework's
@@ -317,6 +318,9 @@ int waiting(int most) {
   return holds >= most ? most : 120;
 }
 
+/// How long `/busy` works for each request.
+Duration busyFor = const Duration(milliseconds: 5);
+
 /// What `/behind` calls when it has held the event loop up.
 void Function()? onBehind;
 
@@ -335,7 +339,7 @@ Application drainApp() =>
             ..get('/busy', (_) {
               // Worked and not slept: on Windows a sleep of 5 ms takes 16.
               final watch = Stopwatch()..start();
-              while (watch.elapsedMilliseconds < 5) {}
+              while (watch.elapsed < busyFor) {}
               return 'busy';
             })
             ..get('/behind', (_) {
@@ -954,12 +958,24 @@ void main() {
         markTestSkipped(why);
         return;
       }
-      // A fifth of the work there is.
+      // What this machine needs now to take as many in and to answer them.
       final count = waiting(500);
-      final timeout = Duration(milliseconds: 2 * count);
+      final (_, idle) = await serving();
+      final pinged = await _askedWhileBusy(idle.port!, '/ping', count);
+      final watch = Stopwatch()..start();
+      final stopping = idle.stop();
+      expect(_told(await pinged()), {'HTTP/1.1 200 OK': count});
+      final needed = watch.elapsed;
+      await stopping;
+      // Time enough to refuse them all, and for two fifths of the work.
+      final timeout = Duration(
+        milliseconds: max(1000, 6 * needed.inMilliseconds),
+      );
+      busyFor = timeout * 2.5 ~/ count;
+      addTearDown(() => busyFor = const Duration(milliseconds: 5));
       final (_, engine) = await serving(shutdownTimeout: timeout);
       final asked = await _askedWhileBusy(engine.port!, '/busy', count);
-      final watch = Stopwatch()..start();
+      watch.reset();
       await engine.stop();
       expect(watch.elapsedMilliseconds, lessThan(timeout.inMilliseconds + 500));
       final answers = await asked();

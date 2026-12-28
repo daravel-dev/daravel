@@ -6,6 +6,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 
 import 'exceptions.dart';
 import 'models.dart';
+import 'morph_types.dart';
 import 'registrar.dart';
 
 /// The `permission:*` commands, for `bootstrap/commands.dart`:
@@ -157,7 +158,7 @@ abstract base class _AssignmentCommand extends DaravelCommand {
       ..addOption(
         'model',
         defaultsTo: r'App\Models\User',
-        help: 'The model type stored in model_has_roles.',
+        help: 'The model, by its class or its alias in the morph map.',
       )
       ..addOption('team', help: _teamHelp)
       ..addFlag(
@@ -228,9 +229,13 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   @override
   Future<int> apply(String type, Object id, Role role) {
     final registrar = PermissionRegistrar.current;
+    final stored = morphTypesOf(type).first;
+    if (Relation.requiresMorphMap && Relation.morphedModel(stored) == null) {
+      throw StateError('No morph map defined for model [$type].');
+    }
     return DB.table('model_has_roles').insertOrIgnore({
       'role_id': role.id,
-      'model_type': type,
+      'model_type': stored,
       'model_id': id,
       if (registrar.teams) registrar.teamsKey: registrar.assignmentTeam(),
     });
@@ -266,7 +271,7 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
     final query = DB
         .table('model_has_roles')
         .where('role_id', role.id)
-        .where('model_type', type)
+        .whereIn('model_type', morphTypesOf(type))
         .where('model_id', id);
     if (registrar.teams) {
       query.where(registrar.teamsKey, registrar.assignmentTeam());

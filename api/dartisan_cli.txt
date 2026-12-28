@@ -1675,6 +1675,7 @@ top adaptValue function -> Object?
 top adaptValue(0) required Object?
 top adaptValue(1) required String
 top adaptValue(2) required SqlDialect
+top adaptValue(from:) optional String?
 top addCliToBundle function -> void
 top addCliToBundle(bundle:) required String
 top addCliToBundle(cliBundle:) required String
@@ -1982,7 +1983,9 @@ top pruneBackups(1) required int
 top pubDevHasVersion function -> Future<bool>
 top pubDevHasVersion(0) required String
 top pubDevHasVersion(1) required String
+top pubDevHasVersion(environment:) optional Map<String, String>?
 top pubDevLatest function -> Future<String>
+top pubDevLatest(environment:) optional Map<String, String>?
 top publicStressReport function -> Map<String, Object?>
 top publicStressReport(0) required List<StressResult>
 top publicStressReport(date:) optional DateTime?

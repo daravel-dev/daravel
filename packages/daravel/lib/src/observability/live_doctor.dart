@@ -283,7 +283,7 @@ final class LiveDoctor {
   };
 
   /// Every isolate's report, by name: the others' last published ones
-  /// and this one's now; [LiveReports.collected] is false when the
+  /// and this one's now; `LiveReports.collected` is false when the
   /// coordinator did not answer, so only this isolate's report is there.
   Future<LiveReports> reports() async {
     final remote = channel;

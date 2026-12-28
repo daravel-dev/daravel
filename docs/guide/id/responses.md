@@ -35,7 +35,7 @@ sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
 
 ## API resource
-<!-- sha256:545843ba1346 -->
+<!-- sha256:5527f5ab2855 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#resource -->
 ```dart
@@ -68,7 +68,24 @@ final class PostResource extends JsonResource<Post> {
   meta}` dari Laravel, dengan `meta` berisi array paginator tanpa `data` dan
   URL-nya.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})`, dan
-  `withMeta(request)` (`with()` dari Laravel) tersedia.
+  `withMeta(request)` (`with()` dari Laravel) tersedia. Key yang diberikan
+  oleh sebuah entri dan sebuah merge mempertahankan nilai yang datang lebih
+  dulu, seperti di Laravel, dan `whenLoaded` memberi null untuk relasi yang
+  sudah dimuat tetapi null, tanpa memanggil fungsinya.
+- `ResourceWrapping.wrap('items')` memakai key selain `data`, juga untuk
+  baris-baris sebuah halaman paginator; `ResourceWrapping.disable()`
+  menghilangkannya. Halaman paginator lalu tetap di bawah `data`, begitu juga
+  item atau list yang punya data `additional` atau `withMeta` di sebelahnya,
+  seperti di Laravel. Dokumen OpenAPI dan client Flutter hasil generator
+  mengikutinya, jadi panggil di tempat aplikasi dibangun, bukan di dalam
+  request.
+- Tiga jawaban tidak mengikutinya. `JsonApiResource` selalu memakai `data`,
+  begitu juga paginator yang dikembalikan sebuah route tanpa resource.
+  Resource yang punya field bernama sama dengan key itu (notifikasi yang
+  punya `data`) tidak dibungkus, seperti di Laravel. Client Flutter membaca
+  ketiganya. Dokumen mengenali yang terakhir dari schema-nya; untuk dua yang
+  lain, route-lah yang
+  [menyatakannya](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### JSON:API
 <!-- sha256:1f1a68472432 -->
@@ -809,7 +826,7 @@ untuk request sebagai `application/pdf`, yang ditampilkan browser
 hash-nya dicatat.
 
 ## File statis
-<!-- sha256:f2a40f791ab7 -->
+<!-- sha256:3f200b22f9f9 -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:
@@ -842,6 +859,13 @@ file yang ditemukan, sehingga tidak ada bagian URL yang sampai ke file system:
 pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
+
+Untuk single page application yang hasil build-nya disajikan dari root,
+`get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path
+tanpa titik, termasuk `/` dan `/users/42/edit`, dan membiarkan `/favicon.ico` serta
+`/js/app.js` dijawab oleh file. Dengan `.*`, file di dalam folder tetap didahulukan
+dari route itu, tetapi file di root tidak: parameter satu segmen didahulukan dari
+file.
 
 Dengan `APP_ENV=local` (atau `rescan: true`) file baru ditemukan tanpa restart dan
 file yang diubah mendapat versi baru. Di production, file yang ditemukan saat boot
@@ -965,12 +989,13 @@ dengan status apa pun, untuk validasi yang gagal, dan untuk setiap `HttpExceptio
 di bawah 500.
 
 ### Halaman error debug
-<!-- sha256:aa6fa032fa26 -->
+<!-- sha256:06536d278e67 -->
 
 Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
 dengan `APP_ENV=production`), exception yang bukan exception HTTP
-mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
-text/html`, bukan request JSON) melihat:
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept` menyebut
+`text/html`, dan JSON bukan yang paling diinginkannya menurut `q` lalu urutan)
+melihat:
 
 - exception dan pesannya, serta frame stack trace, frame aplikasi
   dipisahkan dari frame framework, masing-masing dengan 15 baris source di

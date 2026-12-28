@@ -3,10 +3,11 @@ import 'dart:io';
 import 'dart:isolate';
 
 import '../server/process_supervisor.dart' show watchSupervisorParent;
+import 'processors.dart';
 
 /// Hears a stop asked for while a server starts, before what serves (the
 /// engine, a supervisor) has signal handlers of its own: `SIGINT`,
-/// `SIGTERM`, and for a child of `APP_PROCESSES` the end of its parent.
+/// `SIGTERM`, `SIGHUP` ([hangupStops]), and for a child of `APP_PROCESSES` the end of its parent.
 /// Without it a signal during the boot ends the process at once, and what
 /// had booted is never released. Not exported.
 final class StartStop {
@@ -62,6 +63,9 @@ final class StartStop {
     on(ProcessSignal.sigint, 'SIGINT');
     if (!Platform.isWindows) {
       on(ProcessSignal.sigterm, 'SIGTERM');
+    }
+    if (hangupStops()) {
+      on(ProcessSignal.sighup, 'SIGHUP');
     }
   }
 

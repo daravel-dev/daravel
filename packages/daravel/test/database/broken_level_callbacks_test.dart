@@ -36,6 +36,8 @@ final class _Log extends ServiceProvider {
       container.instance<Logger>(Logger(handlers: [log]));
 }
 
+typedef _Queries = List<(DatabaseManager, String?)>;
+
 /// SQLite ends the whole transaction by itself at some errors. The savepoint
 /// it was in cannot roll back then, and the level around it is closed while
 /// its body goes on and still holds the only connection. A callback that
@@ -271,6 +273,85 @@ void main() {
       expect(errors(), [
         allOf(contains('An after-commit callback failed'), contains('mine')),
       ]);
+    });
+  }, timeout: limit);
+
+  test('work that says where its queries go waits only for a broken '
+      'transaction there', () async {
+    await app.run(() async {
+      final seen = <String>[];
+      final db = DB.manager;
+      final namesake = DatabaseManager(db.config);
+      addTearDown(namesake.closeAll);
+      await expectLater(
+        DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() => note('gone')),
+            throwsA(isA<QueryException>()),
+          );
+          for (final (where, queries) in <(String, _Queries)>[
+            ('here', [(db, null)]),
+            ('here, by its name', [(db, db.config.defaultConnection)]),
+            ('also here', [(db, 'legacy'), (db, null)]),
+            ('on legacy', [(db, 'legacy')]),
+            ('of another manager', [(namesake, null)]),
+            ('nowhere', []),
+          ]) {
+            await DatabaseManager.afterwards(
+              () => seen.add(where),
+              queries: queries,
+            );
+          }
+          seen.add('body');
+        }),
+        throwsStateError,
+      );
+      expect(seen, [
+        'on legacy',
+        'of another manager',
+        'nowhere',
+        'body',
+        'here',
+        'here, by its name',
+        'also here',
+      ]);
+    });
+  }, timeout: limit);
+
+  test('it waits for a broken one around a broken one on another '
+      'connection', () async {
+    await app.run(() async {
+      final seen = <String>[];
+      await expectLater(
+        DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() => note('gone')),
+            throwsA(isA<QueryException>()),
+          );
+          await expectLater(
+            DB.transaction(() async {
+              await expectLater(
+                DB.transaction(() async {
+                  await DB.manager.unprepared('ROLLBACK', 'legacy');
+                  throw const FormatException('the savepoint');
+                }, connection: 'legacy'),
+                throwsFormatException,
+              );
+              await DatabaseManager.afterwards(() async {
+                await note('after');
+                seen.add('callback');
+              }, queries: [(DB.manager, null)]);
+              seen.add('body on legacy');
+            }, connection: 'legacy'),
+            throwsStateError,
+          );
+          seen.add('body');
+        }),
+        throwsStateError,
+      );
+      expect(seen, ['body on legacy', 'body', 'callback']);
+      expect(await notes(), ['after']);
+      expect(errors(), isEmpty);
     });
   }, timeout: limit);
 }

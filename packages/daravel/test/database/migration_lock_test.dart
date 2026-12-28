@@ -154,8 +154,12 @@ void main() {
                 ),
               ),
             );
-            expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(atLeast));
-            expect(watch.elapsedMilliseconds, lessThan(atLeast + 5000));
+            // And no longer than it says; the ten seconds are for a busy
+            // machine, which needs its time to connect.
+            expect(
+              watch.elapsedMilliseconds,
+              inInclusiveRange(atLeast, atLeast + 10000),
+            );
           }
           expect(log, ['a up'], reason: 'nothing of the refused runs ran');
           gate.complete();
@@ -195,12 +199,16 @@ void main() {
       test('off takes no lock', () async {
         final gate = Completer<void>();
         final db = release();
-        final held = Migrator(db, const []).locked(() => gate.future);
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final held = Completer<void>();
+        final holding = Migrator(db, const []).locked(() {
+          held.complete();
+          return gate.future;
+        });
+        await held.future;
         final off = release({'migration_lock_timeout': 'off'});
         expect(await Migrator(off, [_Slow('a', [])]).run(), ['a']);
         gate.complete();
-        await held;
+        await holding;
       });
 
       test('locked holds one lock for several steps, and says once that it '
@@ -238,11 +246,12 @@ void main() {
     ]);
     addTearDown(process.kill);
     unawaited(process.stderr.drain<void>());
-    // It compiles Daravel first, a minute on a busy machine.
+    // It compiles Daravel first: on a busy machine that took three minutes.
+    // One that ends instead is told at once.
     await process.stdout
         .transform(const SystemEncoding().decoder)
         .firstWhere((text) => text.contains('held'))
-        .timeout(const Duration(minutes: 3));
+        .timeout(const Duration(minutes: 8));
 
     DatabaseManager db(String wait) {
       final manager = DatabaseManager(
@@ -268,7 +277,7 @@ void main() {
     process.kill(ProcessSignal.sigkill);
     await process.exitCode;
     expect(await Migrator(db('5'), [_Slow('a', [])]).run(), ['a']);
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: const Timeout(Duration(minutes: 10)));
 
   test('an in-memory database has nobody to wait for', () async {
     DatabaseManager memory() {

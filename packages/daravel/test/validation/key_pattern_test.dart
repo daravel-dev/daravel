@@ -6,12 +6,12 @@ import 'package:daravel/src/validation/key_pattern.dart';
 import 'package:test/test.dart';
 
 /// [KeyPattern] decides as the regular expressions it replaces
-/// (`[^.]+` per `*` for `distinct`, `.*` with `dotAll` for `in_array`), in
+/// (`[^.]*` per `*` for `distinct`, `.*` with `dotAll` for `in_array`), in
 /// time linear in the key: those regexes backtracked quadratically on a
 /// key with two `*` and a literal tail, cubically with three.
 void main() {
   RegExp reference(String pattern, {required bool crossDots}) => RegExp(
-    '^${pattern.split('*').map(RegExp.escape).join(crossDots ? '.*' : '[^.]+')}\$',
+    '^${pattern.split('*').map(RegExp.escape).join(crossDots ? '.*' : '[^.]*')}\$',
     dotAll: true,
     unicode: true,
   );

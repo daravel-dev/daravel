@@ -166,8 +166,8 @@ final class ModelSource {
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 }
 
-/// One entry of a model's `relations:` map: its [name], the relation class
-/// ([kind], `HasMany`) and the [related] model (null for `MorphTo`).
+/// One entry of a model's `relations:` map: its `name`, the relation class
+/// (`kind`, `HasMany`) and the `related` model (null for `MorphTo`).
 typedef ModelRelation = ({String name, String kind, String? related});
 
 /// `'posts': () => HasMany<Post>(`, as `make:model` and the guide write it.
@@ -191,6 +191,7 @@ const Set<String> reservedAccessors = <String>{
   'modelDefinition',
   'wasRecentlyCreated',
   'keyForSaveQuery',
+  'isForceDeleting',
   'hashCode',
   'runtimeType',
   'authIdentifier',
@@ -267,10 +268,9 @@ enum _Stored { boolean, integer, float, decimal, temporal, json, bytes, text }
 /// [name] (`information_schema.columns.column_type` up to its first space,
 /// so without `unsigned`), and for the aliases the servers accept:
 ///
-/// - `year` is a number: `MySqlDriver` reads it with the integers;
-/// - `bit` and the spatial types are bytes: `mysql_dart` keeps the BIT and
-///   GEOMETRY types as it receives them (`columnShouldBeBinary`), and the
-///   driver passes them on;
+/// - `year` and `bit` are numbers: `MySqlDriver` reads them with the integers;
+/// - the spatial types are bytes: `mysql_dart` keeps a GEOMETRY as it receives
+///   it (`columnShouldBeBinary`), and the driver passes it on;
 /// - a name that is not listed below is text: `char`, `varchar`, the `text`
 ///   types, `enum`, `set`, `uuid`.
 ///
@@ -285,6 +285,7 @@ _Stored _mysqlStored(String name) => switch (name) {
   'integer' ||
   'bigint' ||
   'serial' ||
+  'bit' ||
   'year' => .integer,
   'float' || 'double' || 'real' => .float,
   'decimal' || 'numeric' => .decimal,
@@ -296,7 +297,6 @@ _Stored _mysqlStored(String name) => switch (name) {
   'longblob' ||
   'binary' ||
   'varbinary' ||
-  'bit' ||
   'geometry' ||
   'point' ||
   'linestring' ||
@@ -481,8 +481,8 @@ const Set<String> _reservedWords = <String>{
   'switch', 'this', 'throw', 'true', 'try', 'var', 'void', 'while', 'with',
 };
 
-/// What `model:sync` names one column: its accessor [getter] (null when the
-/// column gets none) and its [field] in the `cols` record.
+/// What `model:sync` names one column: its accessor `getter` (null when the
+/// column gets none) and its `field` in the `cols` record.
 typedef ColumnNames = ({ColumnInfo column, String? getter, String field});
 
 /// The names of [columns], from one rule so `user.x` and `User.cols.x`
@@ -1495,7 +1495,7 @@ const String _idsEnd = '// </dartisan:ids>';
 String idTypeName(String className) => '${className}Id';
 
 /// The typed id of [model] for `--typed-ids`: the representation (`int` or
-/// `String`) of its primary key among [columns], or a [warning] when the
+/// `String`) of its primary key among [columns], or a `warning` when the
 /// key has no column or another type.
 ({String? representation, String? warning}) typedIdRepresentation(
   ModelSource model,

@@ -42,8 +42,10 @@ the start:
 | `.returns(schema, name: 'User')` | a `User` model with `fromJson` and `toJson`; date-time strings are `DateTime` |
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` and a `page` or `cursor` parameter |
 | `shape: .collection` | `List<User>` |
-| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class |
-| `oneOf: [User, {'type': 'null'}]` (or `anyOf`), `'type': ['object', 'null']` | a nullable `User?` field |
+| `raw: true` beside a shape | the same types; a list that is returned without a resource needs it, a paginator is read without it too |
+| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class; another object with that title is `User2` when the two differ in Dart: in a field, its type or whether it may be `null` (not in a `description` or a `maxLength`, nor in a `format` that leaves the type as it is), and a note says so |
+| `oneOf: [User, {'type': 'null'}]` (or `anyOf`), `'type': ['object', 'null']` | a nullable `User?` field; as the `items` of a list `List<User?>`, as a whole answer `Future<User?>` |
+| `{r'$ref': '#/components/schemas/User'}` | the model that `.returns(..., name: 'User')` registers, or else the first with `'title': 'User'`; `Object?` when there is neither, and a note says so |
 | `.returns(const {}, status: 204)` | `Future<void>` |
 | `.returnsFile(contentType: ...)` | `Future<ApiFile>`: the bytes, the `Content-Disposition` file name (`filename*` first) and the content type |
 | `file` rules | `http.MultipartFile` parameters, sent as `multipart/form-data` |
@@ -200,7 +202,12 @@ example, the email is taken.
 
 A field that is null is not sent, except one with `present|nullable`: the
 server refuses the request without its key. In a query and next to a file,
-where there is no null, it is sent as an empty text.
+where there is no null, it is sent as an empty text. A list or a map is written
+there as PHP's `http_build_query` does, `ids[0]=1&ids[1]=2`, and a boolean as
+`1` or `0`. An empty list is not sent there, so to the server it is a field that
+was not given: next to a file, say with another field that a list was emptied.
+Inside a list, an empty one with items after it arrives as null, as the others
+keep their places.
 
 `confirmed` compares two fields, so a single-field validator skips it unless
 you pass the other values: `validatePassword(value, {'password_confirmation':

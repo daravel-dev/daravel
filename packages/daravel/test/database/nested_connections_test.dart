@@ -1674,6 +1674,72 @@ void main() {
     expect(await db.table('rows_a').count(), 1);
   });
 
+  group('work that a body left behind, while the COMMIT of b is under '
+      'way,', () {
+    late DatabaseManager db;
+    late Completer<void> commits;
+    late Completer<void> goesOn;
+    late List<String> seen;
+    late Future<void> work;
+    setUp(() {
+      commits = Completer<void>();
+      goesOn = Completer<void>();
+      seen = [];
+      db = twoConnections(
+        newSqliteFile(),
+        newSqliteFile(),
+        drivers: {
+          'sqlite': (name, config) => _LoggedDriver(
+            SqliteDriver.fromConfig(name, config),
+            [],
+            name == 'b' ? commits.future : null,
+          ),
+        },
+      );
+      addTearDown(db.closeAll);
+    });
+
+    /// A transaction on b that leaves work for each of [names] behind.
+    Future<void> leaving(List<String> names) =>
+        db.transaction(connection: 'b', () async {
+          work = goesOn.future.then((_) async {
+            for (final name in names) {
+              await DatabaseManager.afterwards(
+                () => seen.add(name),
+                queries: [(db, name)],
+              );
+            }
+          });
+        });
+
+    test('waits for that when it is for b, not when it is for a', () async {
+      final b = leaving(['b', 'a']);
+      await pumpEventQueue();
+      goesOn.complete();
+      await work;
+      expect(seen, ['a']);
+      commits.complete();
+      await b;
+      expect(seen, ['a', 'b']);
+    });
+
+    test('does not wait when it is for a and the transaction there, around b, '
+        'is over', () async {
+      await expectLater(
+        db.transaction(
+          connection: 'a',
+          timeout: const Duration(milliseconds: 50),
+          () => leaving(['a']),
+        ),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      goesOn.complete();
+      await work;
+      expect(seen, ['a']);
+      commits.complete();
+    });
+  });
+
   for (final waits in [true, false]) {
     test('a COMMIT of b without an answer is no reason to run a again, and a '
         'is known to be rolled back, when it '

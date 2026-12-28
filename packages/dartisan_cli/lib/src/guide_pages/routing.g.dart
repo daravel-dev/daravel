@@ -96,6 +96,39 @@ outside a request.
   `.` or `..` segment, which a browser resolves to another path. The empty
   segments of a wildcard's value are left out: `/a//b` for `/files/{path*}`
   gives `/files/a/b`.
+- A parameter takes one segment, unless its constraint allows a slash, as in
+  Laravel: `get('/{any}', spa).where('any', '.*')` answers every path that
+  no other route has, `/` included (without the parameter), and
+  `whereIn('page', ['docs/start'])` that path. Its value is the text of the
+  path, empty segments included: `ab//cd==` for `/leave/ab//cd==`. Where
+  several parameters of one route allow a slash, the first for which the
+  constraints hold takes all that the path has more, and each of the others
+  one segment. `{any*}` takes the rest of the path without a constraint and
+  without its empty segments.
+- `url` keeps the slashes of such a value where the route answers that path
+  with the same values. It escapes them where another route answers it, where
+  another parameter would take a part of the value, and where the value has an
+  empty, `.` or `..` segment, so that the value comes back as it was.
+- A path is taken as the client wrote it. Slashes at its end make no
+  difference (`/posts/` is `/posts`); an empty segment before its end does, as
+  in Laravel: `//posts` and `/posts//42` are a 404, unless a route takes the
+  rest of the path. A target with a segment `.` or `..`, also one written
+  `%2e`, is answered with 400 before anything runs: a client resolves those
+  itself before it sends them.
+- Which route answers does not depend on the order alone, as it does in
+  Laravel. In each segment fixed text goes before a parameter, and a parameter
+  before `{path*}`: `/posts/latest` answers also when `/posts/{post}` was
+  registered before it, where Laravel takes the first that matches. A
+  parameter that takes several segments comes after every other route, also a
+  `{path*}` nearer to the root, and after the files of `withStatic` that are
+  there. Of two routes with the same method and path the first one registered
+  answers here, the last one in Laravel, so a route that is to replace another
+  (of a package, say) must be registered before it.
+- A segment is fixed text or one parameter. `/files/{name}.{ext}` and
+  `/@{user}`, which Laravel divides, are an `ArgumentError` here when the
+  route is registered: take `/files/{file}` with
+  `where('file', r'[\w-]+\.(?:pdf|csv)')` and divide the value in the
+  handler.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).
@@ -149,6 +182,16 @@ handler runs and `dartisan openapi:generate` documents both:
   the response: `item` (`{"data": ...}`), `raw`, `collection`, `paginated`,
   `simplePaginated` or `cursorPaginated`, wrapped in Laravel's resource and
   paginator envelopes. Named schemas become `components.schemas`.
+  - `raw: true` beside the shape: the route returns the list or the paginator
+    itself, not a resource. A page then has its numbers and URLs next to
+    `data`, without `meta`.
+  - `contentType: 'application/vnd.api+json'`: the route returns a
+    `JsonApiResource`, always under `data`. The schema is that of one
+    resource object (`id`, `type`, `attributes`).
+  - `shape: .raw` with the schema of the whole body
+    (`{"data": ..., "version": ...}`): after `ResourceWrapping.disable()`, for
+    a resource with `additional` or `withMeta` data. The document cannot see
+    that this data puts the resource under `data`.
 - `.returnsFile(contentType: 'text/csv')` documents a file instead
   (`Response.download`, `Excel.download`, a stream): a binary body with
   `Content-Disposition`. A `raw` response with

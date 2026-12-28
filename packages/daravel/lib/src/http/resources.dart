@@ -31,8 +31,9 @@ abstract final class ResourceWrapping {
   /// The key wrapping a resource's data (`data`); null for none.
   static String? key = 'data';
 
-  /// Disables the `data` wrapper for single resources and plain
-  /// collections (paginated collections keep it, as in Laravel).
+  /// Disables the wrapper for single resources and plain collections. The
+  /// rows of a page are then under `data`, and so is what is returned with
+  /// [JsonResource.additional] or [JsonResource.withMeta] data, as in Laravel.
   static void disable() => key = null;
 
   /// Wraps resources under [name] instead of `data`
@@ -114,14 +115,15 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
   Object? whenNotNull(Object? value) => value ?? missing;
 
   /// The loaded relation [name] (transformed by [value]) or omitted when it
-  /// was not eager loaded, so serialising never triggers a lazy query.
+  /// was not eager loaded, so serialising never triggers a lazy query. A
+  /// loaded relation that is null stays null: [value] is not called for it.
   Object? whenLoaded(String name, [Object? Function(Object? related)? value]) {
     final model = resource;
     if (model is! Model || !model.relationLoaded(name)) {
       return missing;
     }
     final related = model.relations[name];
-    return value == null ? related : value(related);
+    return value == null || related == null ? related : value(related);
   }
 
   /// The pivot table data when present.
@@ -133,11 +135,14 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
     return value(model.pivot!);
   }
 
-  /// Merges [values] into the parent map when [condition].
+  /// Merges [values] into the parent map when [condition]. A key that is
+  /// there twice keeps the value that comes first, as in Laravel: put a
+  /// merge before the entries it is to replace. An entry omitted before it
+  /// keeps its key out.
   Object mergeWhen(bool condition, Map<String, Object?> Function() values) =>
       condition ? MergeValue(values()) : missing;
 
-  /// Always merges [values] into the parent map.
+  /// Always merges [values] into the parent map, as [mergeWhen].
   Object merge(Map<String, Object?> values) => MergeValue(values);
 
   // ---------------------------------------------------------------------------
@@ -156,12 +161,16 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
   Map<String, Object?> toPayload([Request? request]) {
     final data = resolve(request);
     final key = ResourceWrapping.key;
-    final meta = _filter(withMeta(request), request);
-    final payload = key == null || data.containsKey(key)
+    final meta = withMeta(request);
+    // Without a wrapper, an item with data beside it is under `data`.
+    final bare = key == null
+        ? meta.isEmpty && _additional.isEmpty
+        : data.containsKey(key);
+    final payload = bare
         ? <String, Object?>{...data}
-        : <String, Object?>{key: data};
+        : <String, Object?>{key ?? 'data': data};
     return mergedMembers(
-      mergedMembers(payload, meta),
+      mergedMembers(payload, _filter(meta, request)),
       _filter(_additional, request),
     );
   }
@@ -193,14 +202,19 @@ Map<String, Object?> _filter(Map<String, Object?> data, Request? request) {
       return;
     }
     if (value is MergeValue) {
-      (merged ??= {
+      final all = merged ??= {
         for (var i = 0; i < used; i += 2) flat[i]! as String: flat[i + 1],
-      }).addAll(_filter(value.values, request));
+      };
+      _filter(value.values, request).forEach((name, value) {
+        if (data[name] is! MissingValue || !_comesBefore(data, name, key)) {
+          all.putIfAbsent(name, () => value);
+        }
+      });
       return;
     }
     final resolved = _resolveValue(value, request);
     if (merged case final merged?) {
-      merged[key] = resolved;
+      merged.putIfAbsent(key, () => resolved);
     } else {
       flat[used++] = key;
       flat[used++] = resolved;
@@ -208,6 +222,10 @@ Map<String, Object?> _filter(Map<String, Object?> data, Request? request) {
   });
   return merged ?? EntryMap(flat, used);
 }
+
+/// Whether [key] is before [other] in [data], which holds both.
+bool _comesBefore(Map<String, Object?> data, String key, String other) =>
+    data.keys.firstWhere((name) => name == key || name == other) == key;
 
 Object? _resolveValue(Object? value, Request? request) => switch (value) {
   JsonResource<Object?>() => value.resolve(request),
@@ -312,14 +330,15 @@ final class ResourceCollection<T> implements JsonSerializable, Responsable {
   }
 
   /// `{data, links, meta}` for paginators; `{data}` (or a bare list when
-  /// wrapping is disabled) otherwise.
+  /// wrapping is disabled) otherwise. `data` is what [ResourceWrapping.key]
+  /// names.
   Object toPayload([Request? request]) {
     final data = resolveItems(request);
     final extra = <String, Object?>{..._additional};
     final pagination = paginationMembers();
     if (pagination != null) {
       return mergedMembers(<String, Object?>{
-        'data': data,
+        ResourceWrapping.key ?? 'data': data,
         ...pagination,
       }, extra);
     }

@@ -846,42 +846,60 @@ void main() {
       test('$label to a client still sending a body it leaves unread: the '
           'answer is read, without a reset', () async {
         final (native, _) = await serve('native');
-        final socket = await Socket.connect('127.0.0.1', native.port!);
-        addTearDown(socket.destroy);
-        final received = BytesBuilder();
-        Object? readError;
-        final closed = Completer<void>();
-        socket.listen(
-          received.add,
-          onError: (Object error) {
-            readError = error;
-            if (!closed.isCompleted) closed.complete();
-          },
-          onDone: () {
-            if (!closed.isCompleted) closed.complete();
-          },
-        );
-        const size = 10 << 20;
-        Object? writeError;
-        try {
-          socket.write(
-            'POST $path HTTP/1.1\r\nHost: x\r\nContent-Length: $size\r\n\r\n',
+        for (var round = 1; ; round++) {
+          final socket = await Socket.connect('127.0.0.1', native.port!);
+          addTearDown(socket.destroy);
+          // relic_native reads on for one second behind its answer. The client
+          // sends for half of that, or a busy machine might take longer.
+          final watch = Stopwatch()..start();
+          final ended = Stopwatch();
+          final received = BytesBuilder();
+          Object? readError;
+          final closed = Completer<void>();
+          socket.listen(
+            received.add,
+            onError: (Object error) {
+              readError = error;
+              if (!closed.isCompleted) closed.complete();
+            },
+            onDone: () {
+              ended.start();
+              if (!closed.isCompleted) closed.complete();
+            },
           );
-          final chunk = List<int>.filled(64 << 10, 0x61);
-          for (var sent = 0; sent < size; sent += chunk.length) {
-            socket.add(chunk);
-            await socket.flush();
+          const size = 10 << 20;
+          Object? writeError;
+          try {
+            socket.write(
+              'POST $path HTTP/1.1\r\nHost: x\r\nContent-Length: $size\r\n\r\n',
+            );
+            final chunk = List<int>.filled(64 << 10, 0x61);
+            for (
+              var sent = 0;
+              sent < size && ended.elapsedMilliseconds < 500;
+              sent += chunk.length
+            ) {
+              socket.add(chunk);
+              await socket.flush();
+            }
+          } on SocketException catch (error) {
+            writeError = error;
           }
-        } on SocketException catch (error) {
-          writeError = error;
+          await closed.future.timeout(const Duration(seconds: 10));
+          if ((readError ?? writeError) != null &&
+              watch.elapsedMilliseconds > 1000 &&
+              round < 5) {
+            // The second was over: the machine held the client up.
+            continue;
+          }
+          expect(readError, isNull, reason: 'no reset reading');
+          expect(writeError, isNull, reason: 'no reset writing');
+          expect(
+            latin1.decode(received.takeBytes()),
+            startsWith('HTTP/1.1 $status '),
+          );
+          break;
         }
-        await closed.future.timeout(const Duration(seconds: 10));
-        expect(readError, isNull, reason: 'no reset reading');
-        expect(writeError, isNull, reason: 'no reset writing');
-        expect(
-          latin1.decode(received.takeBytes()),
-          startsWith('HTTP/1.1 $status '),
-        );
       });
     }
 
@@ -902,24 +920,26 @@ void main() {
         final sent = socket.flush().then((_) => true);
         if (engine == 'native') {
           // It waits for the client to read, for 30 seconds at most.
-          final wasSent = await sent.timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => false,
-          );
+          Object? error;
+          final wasSent = await sent
+              .timeout(const Duration(seconds: 2), onTimeout: () => false)
+              .catchError((Object e) {
+                error = e;
+                return false;
+              }, test: (_) => Platform.isWindows);
           sent.ignore();
           if (!Platform.isWindows) {
             expect(wasSent, isFalse);
             return;
           }
           // Seen on Windows in CI: the client got rid of its body all the
-          // same. Whether it then gets its answer is not known yet, so this
-          // only tells what came.
+          // same, or was cut off while it sent. Whether it then gets its answer
+          // is not known yet, so this only tells what came.
           var received = 0;
-          Object? error;
           await socket
               .forEach((chunk) => received += chunk.length)
               .timeout(const Duration(seconds: 10))
-              .catchError((Object e) => error = e);
+              .catchError((Object e) => error ??= e);
           markTestSkipped(
             'On Windows: body ${wasSent ? 'sent' : 'not sent'}, $received '
             'bytes of the answer, more than $size expected, error: $error',

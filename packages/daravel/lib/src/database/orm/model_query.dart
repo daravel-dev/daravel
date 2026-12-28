@@ -14,7 +14,9 @@ import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import '../schema/schema_builder.dart';
 import 'casts.dart';
+import 'column_names.dart';
 import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
@@ -1884,12 +1886,17 @@ final class ModelQuery<T extends Model> {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
     final written = {
       ...values,
-      if (definition.timestamps && !values.containsKey(definition.updatedAt))
+      if (definition.timestamps && !_writesUpdatedAt(values.keys))
         definition.updatedAt: _stamp(definition.updatedAt),
     };
     final query = await _guard(BulkWriteKind.update, written);
     return query.prepared().update(written);
   }
+
+  /// Whether one of [columns] is the `updated_at` of the model, named with
+  /// its table or without.
+  bool _writesUpdatedAt(Iterable<String> columns) =>
+      columns.any((name) => columnNameParts(name).last == definition.updatedAt);
 
   /// Bulk delete (soft delete when configured), after the definition's
   /// [ModelDefinition.bulkWriteGuards].
@@ -1930,32 +1937,87 @@ final class ModelQuery<T extends Model> {
     return query.onlyTrashed().prepared().update(written);
   }
 
-  /// Adds [amount] to [column] of the matching rows, after the definition's
-  /// [ModelDefinition.bulkWriteGuards]. A generated column
-  /// ([ModelDefinition.generated]) is an [ArgumentError], before the guards
-  /// run and anything is sent.
-  Future<int> increment(Object column, [num amount = 1]) async {
-    _refuseGenerated(column, 'increment()');
-    final query = await _guard(BulkWriteKind.increment, {
-      QueryBuilder.columnName(column, 'column'): amount,
-    });
-    return query.prepared().increment(column, amount);
-  }
+  /// Adds [amount] to [column] of the matching rows, and sets the columns of
+  /// [extra] and, with timestamps, `updated_at`, as Laravel's model query
+  /// does; a table without that column is written without it. The
+  /// definition's [ModelDefinition.bulkWriteGuards] see the values first.
+  /// A generated column ([ModelDefinition.generated]) is an [ArgumentError],
+  /// before the guards run and anything is sent.
+  Future<int> increment(
+    Object column, [
+    num amount = 1,
+    Map<String, Object?> extra = const {},
+  ]) => _raise(BulkWriteKind.increment, column, amount, extra);
 
   /// Subtracts [amount] from [column] of the matching rows, as [increment].
-  Future<int> decrement(Object column, [num amount = 1]) async {
-    _refuseGenerated(column, 'decrement()');
-    final query = await _guard(BulkWriteKind.decrement, {
-      QueryBuilder.columnName(column, 'column'): amount,
-    });
-    return query.prepared().decrement(column, amount);
-  }
+  Future<int> decrement(
+    Object column, [
+    num amount = 1,
+    Map<String, Object?> extra = const {},
+  ]) => _raise(BulkWriteKind.decrement, column, amount, extra);
 
-  void _refuseGenerated(Object column, String method) {
-    if (column is String) {
-      refuseGeneratedColumns(definition, [column], method, 'column');
+  Future<int> _raise(
+    BulkWriteKind kind,
+    Object column,
+    num amount,
+    Map<String, Object?> extra,
+  ) async {
+    final method = '${kind.name}()';
+    final name = QueryBuilder.columnName(column, 'column');
+    refuseGeneratedColumns(definition, [name], method, 'column');
+    refuseGeneratedColumns(definition, extra.keys, method, 'extra');
+    final ModelDefinition(:connection, :table, :updatedAt) = definition;
+    final stamps =
+        definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);
+    final written = {...extra, if (stamps) updatedAt: _stamp(updatedAt)};
+    final query = await _guard(kind, {name: amount, ...written});
+    Future<int> write() {
+      final builder = query.prepared();
+      return kind == BulkWriteKind.increment
+          ? builder.increment(name, amount, written)
+          : builder.decrement(name, amount, written);
+    }
+
+    if (!stamps) {
+      return write();
+    }
+    Future<bool> hasColumn() async =>
+        SchemaBuilder(await _db.executor(connection))
+            .hasColumn(table, updatedAt);
+    // Once refused, the schema is asked first: no statement fails again, and
+    // a column that a migration adds meanwhile is written.
+    if (_stamped[definition] == false && !await hasColumn()) {
+      written.remove(updatedAt);
+      return write();
+    }
+    try {
+      // PostgreSQL ends a transaction at a refused statement: the first for
+      // a table that may not have the column is a savepoint.
+      final affected =
+          _db.dialectOf(connection) == SqlDialect.postgres &&
+              _db.inTransactionOn(connection) &&
+              _stamped[definition] != true
+          ? await _db.transactionOfQuery(
+              'UPDATE $table',
+              write,
+              connection: connection,
+            )
+          : await write();
+      _stamped[definition] = true;
+      return affected;
+    } on QueryException catch (error) {
+      if (!'${error.previous}'.contains(updatedAt) || await hasColumn()) {
+        rethrow;
+      }
+      _stamped[definition] = false;
+      written.remove(updatedAt);
+      return write();
     }
   }
+
+  /// Whether the table of a definition took an `updated_at` from [_raise] the
+  /// last time one was sent.
+  static final Expando<bool> _stamped = Expando();
 
   /// A query with this one's conditions and settings alone, to add the
   /// attributes of a row looked for to: conditions holding an `OR` are put

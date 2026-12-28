@@ -180,14 +180,11 @@ final class ApiPage<T> {
 
   static ApiPage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
-    final body = _map(json);
-    return ApiPage<T>._(
-      _list(body['data']).map(item).toList(),
-      _map(body['meta']),
-      _map(body['links']),
-    );
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
+    final (items, meta, links) = _page(json, rows);
+    return ApiPage<T>._(items.map(item).toList(), meta, links);
   }
 
   final List<T> items;
@@ -213,14 +210,11 @@ final class SimplePage<T> {
 
   static SimplePage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
-    final body = _map(json);
-    return SimplePage<T>._(
-      _list(body['data']).map(item).toList(),
-      _map(body['meta']),
-      _map(body['links']),
-    );
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
+    final (items, meta, links) = _page(json, rows);
+    return SimplePage<T>._(items.map(item).toList(), meta, links);
   }
 
   final List<T> items;
@@ -241,13 +235,11 @@ final class CursorPage<T> {
 
   static CursorPage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
-    final body = _map(json);
-    return CursorPage<T>._(
-      _list(body['data']).map(item).toList(),
-      _map(body['meta']),
-    );
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
+    final (items, meta, _) = _page(json, rows);
+    return CursorPage<T>._(items.map(item).toList(), meta);
   }
 
   final List<T> items;
@@ -256,6 +248,23 @@ final class CursorPage<T> {
   final String? prevCursor;
 
   bool get hasMorePages => nextCursor != null;
+}
+
+/// The rows of a page, its numbers and its links: of a resource, or of the
+/// paginator itself, which has the three in one object.
+(List<Object?>, Map<String, Object?>, Map<String, Object?>) _page(
+  Object? json,
+  String rows,
+) {
+  final body = _map(json);
+  final links = body['links'];
+  return (
+    _list(jsonUnwrapped(json, rows)),
+    body['meta'] is Map ? _map(body['meta']) : body,
+    links is Map
+        ? _map(links)
+        : {'next': body['next_page_url'], 'prev': body['prev_page_url']},
+  );
 }
 
 int? _int(Object? value) => value is num ? value.toInt() : null;
@@ -280,6 +289,105 @@ List<Object?> jsonArray(Object? value) {
     return value.cast<Object?>();
   }
   throw FormatException('Expected a JSON array, got ${value.runtimeType}');
+}
+
+/// [values] as a query or a form has them, in texts alone: as PHP's
+/// `http_build_query` writes them, `ids[0]=1&ids[1]=2`, a boolean as 1 or 0,
+/// 2.0 as 2, and nothing for null or an empty list. In a list a null is an
+/// empty text, which the server reads as null, and so is an item that has
+/// nothing to send before one that has, so that this one keeps its place.
+Map<String, String> _fields(Map<Object?, Object?> values) {
+  final fields = <String, String>{};
+  void add(
+    String key,
+    Object? value, {
+    bool nulls = false,
+    bool empties = false,
+  }) {
+    switch (value) {
+      case Map(isNotEmpty: true):
+        value.forEach(
+          (name, each) =>
+              add('$key[$name]', each, nulls: nulls, empties: empties),
+        );
+      case Iterable() when _holds(value):
+        final items = value.toList();
+        final end = items.lastIndexWhere(_holds) + 1;
+        for (final (index, each) in items.take(end).indexed) {
+          add(
+            '$key[$index]',
+            each,
+            nulls: !_holds(each, nulls: false),
+            empties: !_holds(each),
+          );
+        }
+      case null:
+        if (nulls) {
+          fields[key] = '';
+        }
+      case Map() || Iterable():
+        if (empties) {
+          fields[key] = '';
+        }
+      case bool():
+        fields[key] = value ? '1' : '0';
+      case double() when value % 1 == 0 && value.abs() < 1e15:
+        fields[key] = value.toStringAsFixed(0);
+      default:
+        fields[key] = '$value';
+    }
+  }
+
+  values.forEach((key, value) => add('$key', value));
+  return fields;
+}
+
+/// Whether [value] has a text to send, or with [nulls] a null: an empty list
+/// or map has none, nor has one of such alone.
+bool _holds(Object? value, {bool nulls = true}) => switch (value) {
+  Map() => value.values.any((each) => _holds(each, nulls: nulls)),
+  Iterable() => value.any((each) => _holds(each, nulls: nulls)),
+  _ => nulls || value != null,
+};
+
+/// What an answer holds: under [key], the server's wrapper, or under `data`,
+/// where JSON:API has it whatever that wrapper is. A body with neither has no
+/// wrapper, nor has an item with a member of that name itself, which its
+/// [members] tell, and those of them that every item has ([required]).
+Object? jsonUnwrapped(
+  Object? json,
+  String key, [
+  List<String> members = const [],
+  List<String> required = const [],
+]) {
+  if (json is! Map) {
+    return json;
+  }
+  final at = json.containsKey(key) ? key : 'data';
+  if (!json.containsKey(at)) {
+    return json;
+  }
+  // The item is where all of [required] are. Else a level with none of the
+  // [others] is the wrapper, unless the item can have none; else the item is
+  // where more of [members] are, since what is beside it can have their names,
+  // and where as many are, it is the one with fewer names that are not its own.
+  bool whole(Map<Object?, Object?> level) => required.every(level.containsKey);
+  int found(Map<Object?, Object?> level) =>
+      members.where(level.containsKey).length;
+  final others = members.where((name) => name != at);
+  final bare = switch (json[at]) {
+    _ when members.isEmpty => false,
+    final Map<Object?, Object?> data when whole(json) != whole(data) => whole(
+      json,
+    ),
+    Map() || null when others.isNotEmpty && !others.any(json.containsKey) =>
+      false,
+    final Map<Object?, Object?> data when found(json) != found(data) =>
+      found(json) > found(data),
+    final Map<Object?, Object?> data => json.length <= data.length,
+    _ => true,
+  };
+  return bare ? json : json[at];
 }
 
 /// When and how often a request is sent again: a write to a route with
@@ -439,10 +547,7 @@ class DaravelClient {
 
   /// The URL of [path] (`/api/users/1`) with [query].
   Uri uri(String path, [Map<String, Object?>? query]) {
-    final values = <String, String>{
-      for (final MapEntry(:key, :value) in (query ?? const {}).entries)
-        if (value != null) key: '$value',
-    };
+    final values = _fields(query ?? const {});
     return baseUri.replace(
       path: '${baseUri.path}$path',
       queryParameters: values.isEmpty ? null : values,
@@ -526,11 +631,7 @@ class DaravelClient {
     if (files.isNotEmpty) {
       final multipart = http.MultipartRequest(method, target)..files.addAll(files);
       if (body is Map) {
-        for (final MapEntry(:key, :value) in body.entries) {
-          if (value != null) {
-            multipart.fields['$key'] = value is bool ? (value ? '1' : '0') : '$value';
-          }
-        }
+        multipart.fields.addAll(_fields(body));
       }
       request = multipart;
     } else {
@@ -734,6 +835,7 @@ final class Check {
     this.unicode = false,
     this.caseSensitive = true,
     this.negate = false,
+    this.each = false,
     this.a,
     this.b,
     this.values = const <Object?>[],
@@ -770,8 +872,15 @@ final class Check {
       : this._('digits', message: message, a: length);
   const Check.digitsBetween(String message, int min, int max)
       : this._('digits_between', message: message, a: min, b: max);
-  const Check.oneOf(String message, List<Object?> values, {bool negate = false})
-      : this._('in', message: message, values: values, negate: negate);
+
+  /// `in`, and `not_in` with [negate]. [each]: the field has the `array`
+  /// rule too, so `in` is about each element of a list.
+  const Check.oneOf(
+    String message,
+    List<Object?> values, {
+    bool negate = false,
+    bool each = false,
+  }) : this._('in', message: message, values: values, negate: negate, each: each);
   const Check.startsWith(String message, List<String> values)
       : this._('starts_with', message: message, values: values);
   const Check.endsWith(String message, List<String> values)
@@ -797,6 +906,7 @@ final class Check {
   final bool unicode;
   final bool caseSensitive;
   final bool negate;
+  final bool each;
   final num? a;
   final num? b;
   final List<Object?> values;
@@ -862,8 +972,18 @@ final class Check {
             ? null
             : message;
       case 'in':
-        final contained = values.any((v) => v == value || '$v' == '$value');
-        return contained != negate ? null : message;
+        final elements = switch (value) {
+          List() => value,
+          Map() => value.values,
+          _ => null,
+        };
+        if (negate) {
+          return (elements ?? [value]).any(_excludes) ? message : null;
+        }
+        final ok = elements != null && each
+            ? elements.every((e) => e is! List && e is! Map && _lists(e))
+            : _lists(value);
+        return ok ? null : message;
       case 'starts_with':
         return value is String && values.any((v) => value.startsWith('$v')) ? null : message;
       case 'ends_with':
@@ -908,6 +1028,28 @@ final class Check {
         return matches != negate ? null : message;
     }
   }
+
+  /// Whether [value] is one of [values], as PHP writes it or as Dart does.
+  bool _lists(Object? value) {
+    final text = _plain(value);
+    return values.any((v) => v == value || '$v' == '$value' || _plain(v) == text);
+  }
+
+  /// Whether `not_in` is against [value], the value or an element of it: it
+  /// is listed, or a number that is, however it is written (`00` and `0`).
+  bool _excludes(Object? value) {
+    if (value is List || value is Map) {
+      return false;
+    }
+    final number = value == true ? 1 : _asNum(value);
+    return _lists(value) ||
+        number != null &&
+            values.any((v) => switch (_asNum(v)) {
+                  null => false,
+                  final int listed when number is int => listed == number,
+                  final listed => listed.toDouble() == number.toDouble(),
+                });
+  }
 }
 
 /// The checks of one field, run in the server's order and with its rules
@@ -934,6 +1076,7 @@ final class FieldChecks {
     if (sometimes && !present) {
       return const <String>[];
     }
+    // As the server's TrimStringsMiddleware, which runs before its rules.
     final emptyString = value is String && value.trim().isEmpty;
     final numeric =
         checks.any((check) => check.kind == 'numeric' || check.kind == 'integer');
@@ -950,7 +1093,8 @@ final class FieldChecks {
       final failure = check.apply(value, data, numeric: numeric);
       if (failure != null) {
         failures.add(failure);
-        if (bail) {
+        // After a failed `required` the other rules say nothing new.
+        if (bail || check.implicit) {
           break;
         }
       }
@@ -1006,11 +1150,16 @@ int? _asInt(Object? value) => switch (value) {
       _ => null,
     };
 
+/// A number, or the text of one as PHP reads it: not `0x1A` or `NaN`, which
+/// Dart reads as well.
 num? _asNum(Object? value) => switch (value) {
       num() => value,
-      String() => num.tryParse(value.trim()),
+      String() when _numeric.hasMatch(value) => num.tryParse(value),
       _ => null,
     };
+
+final _numeric =
+    RegExp(r'^[\t-\r ]*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?[\t-\r ]*$');
 
 bool? _asBool(Object? value) => switch (value) {
       bool() => value,
@@ -1018,6 +1167,66 @@ bool? _asBool(Object? value) => switch (value) {
       0 || '0' || 'false' => false,
       _ => null,
     };
+
+/// [value] as the server compares it with those of `in`, which is the text
+/// PHP gives it: true is `1`, false is empty.
+String _plain(Object? value) => switch (value) {
+      null || false => '',
+      true => '1',
+      // On the web a whole number is a double too, and sent without a point.
+      int() => '$value',
+      double() => _phpNumber(value),
+      _ => '$value',
+    };
+
+/// A number as PHP writes it, with 14 digits at most: 1.0 is `1`, 0.1 + 0.2
+/// is `0.3` and 1e15 is `1.0E+15`.
+String _phpNumber(double value) {
+  if (value == 0) {
+    return value.isNegative ? '-0' : '0';
+  }
+  if (!value.isFinite) {
+    return '$value';
+  }
+  // Its digits in full: whole / 2^scale is whole * 5^scale / 10^scale.
+  var whole = value.abs();
+  var scale = 0;
+  while (whole != whole.truncateToDouble()) {
+    whole *= 2;
+    scale++;
+  }
+  var digits = '${BigInt.from(whole) * BigInt.from(5).pow(scale)}';
+  var point = digits.length - scale;
+  var zeros = false;
+  if (digits.length > 14) {
+    // Half a digit goes to the even one. A whole number of 15 digits that is
+    // rounded down so keeps the zeros at its end.
+    final rest = digits.substring(14);
+    final half = rest.compareTo('5'.padRight(rest.length, '0'));
+    var kept = int.parse(digits.substring(0, 14));
+    zeros = rest == '5' && point == 15 && kept.isEven;
+    if (half > 0 || half == 0 && kept.isOdd) {
+      kept++;
+    }
+    digits = '$kept';
+    point += digits.length - 14;
+  }
+  if (!zeros) {
+    digits = digits.replaceFirst(RegExp(r'0+$'), '');
+  }
+  final sign = value < 0 ? '-' : '';
+  if (point < -3 || point > 14) {
+    final power = point - 1;
+    final fraction = digits.length > 1 ? digits.substring(1) : '0';
+    return '$sign${digits[0]}.${fraction}E${power < 0 ? '-' : '+'}${power.abs()}';
+  }
+  if (point <= 0) {
+    return '${sign}0.${'0' * -point}$digits';
+  }
+  return digits.length <= point
+      ? '$sign${digits.padRight(point, '0')}'
+      : '$sign${digits.substring(0, point)}.${digits.substring(point)}';
+}
 
 num? _sizeOf(Object? value, {bool numeric = false}) => switch (value) {
       num() => value,

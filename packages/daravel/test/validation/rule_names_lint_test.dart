@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/rule_names.dart';
 import 'package:daravel_lints/daravel_lints.dart';
+// ignore: implementation_imports
+import 'package:daravel_lints/src/rule_parameters.dart';
 import 'package:test/test.dart';
 
 /// `daravel_lints` cannot depend on the framework, so the lint keeps its own
@@ -122,6 +124,52 @@ void main() {
       // RuleParser accepts some of these with no list (`mimes` → no
       // extension ever matches); Laravel refuses them, and so does the lint.
       expect(InvalidValidationRule.problemIn(rule), isNotNull, reason: rule);
+    }
+  });
+
+  test('the lint says nothing of quoted parameters that parse', () {
+    for (final dsl in [
+      'exists:users,email,name,"Doe, Jane"',
+      'unique:users,email,NULL,id,name,"Doe, Jane"',
+      'max:"5"',
+      'digits_between:"1", "5"',
+      'alpha:"ascii"',
+      'uuid:"4"',
+      'email:"rfc","dns"',
+      'encoding:"UTF-8"',
+      'required_if:status,""',
+      'in:""',
+    ]) {
+      expect(() => RuleParser.parse(dsl), returnsNormally, reason: dsl);
+      expect(InvalidValidationRule.problemIn(dsl), isNull, reason: dsl);
+    }
+    for (final (dsl, says) in [
+      ('exists:users,email,"name,Jane"', 'column,value pairs'),
+      ('max:"5,6"', 'expects a number, got "5,6"'),
+      ('max:""', 'expects a number, got ""'),
+    ]) {
+      expect(() => RuleParser.parse(dsl), throwsA(anything), reason: dsl);
+      expect(InvalidValidationRule.problemIn(dsl), contains(says), reason: dsl);
+    }
+    expect(
+      InvalidValidationRule.problemIn('alpha:"ascii,x"'),
+      contains('does not know the parameter "ascii,x"'),
+    );
+  });
+
+  test('the lint reads the parameters of a rule as RuleParser does', () {
+    for (final text in [
+      ...['a', 'a,b', ' a , b ', '', ',', 'a,,b', 'a,', '"', 'a"b,c'],
+      ...['"Doe, Jane"', 'x,"Doe, Jane",y', '"a" , "b"', ' "a, b" ,c'],
+      ...['""', '"",a', 'a,""', '" a "', '"5"""', '"""a"""', '"a""b,c"'],
+      ...['"a"b,c', '"a" b ,c', '"open, never closed', 'a,"b'],
+      ...[r'"a\"b,c",d', r'"a\\",b', r'"a\', r'a\,b', '\t"a,b"', '"é,字"'],
+    ]) {
+      expect(
+        [for (final parameter in ruleParameters(text)) parameter.value],
+        (RuleParser.parseOne('in:$text') as InRule).values,
+        reason: text,
+      );
     }
   });
 }

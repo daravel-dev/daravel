@@ -29,7 +29,9 @@ dartisan storage:link   # menyajikan disk public di /storage
 
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 `MediaObserver`, yang menghapus media beserta file-nya bersama model
-tersebut. Tambahkan model ke `withModels(...)` agar konversi di queue bisa
+tersebut. Media dihapus sebelum barisnya, jadi observer yang `deleting`-nya
+bisa membatalkan penghapusan ditulis sebelum `MediaObserver`. Tambahkan model
+ke `withModels(...)` agar konversi di queue bisa
 memuatnya. Relasi `media` (`InteractsWithMedia.mediaRelation`, `media()`
 milik Spatie) memungkinkan sebuah query memuat media semua model-nya
 sekaligus (lihat [Membaca dan menghapus](#membaca-dan-menghapus)).

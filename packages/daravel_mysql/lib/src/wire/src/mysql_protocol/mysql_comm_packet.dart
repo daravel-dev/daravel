@@ -105,6 +105,11 @@ class MySQLPacketCommStmtPrepare extends MySQLPacketPayload {
   }
 }
 
+/// Daravel: the code of a [BigInt] from 2^63 to 2^64 - 1 among the types of
+/// [MySQLPacketCommStmtExecute]: sent as [mysqlColumnTypeLongLong] with the
+/// flag "unsigned".
+const int mysqlParamTypeUnsignedLongLong = 0x88;
+
 /// Representa o comando COM_STMT_EXECUTE no protocolo MySQL.
 ///
 /// Esse comando é utilizado para executar um prepared statement previamente preparado.
@@ -216,8 +221,10 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
     out[offset++] = sendTypes ? 1 : 0;
     if (sendTypes) {
       for (var i = 0; i < paramCount; i++) {
-        out[offset++] = paramTypeCodes[i];
-        out[offset++] = 0;
+        final typeCode = paramTypeCodes[i];
+        final isUnsigned = typeCode == mysqlParamTypeUnsignedLongLong;
+        out[offset++] = isUnsigned ? mysqlColumnTypeLongLong : typeCode;
+        out[offset++] = isUnsigned ? 0x80 : 0;
       }
     }
 
@@ -270,6 +277,7 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
       case mysqlColumnTypeFloat:
         return 4;
       case mysqlColumnTypeLongLong:
+      case mysqlParamTypeUnsignedLongLong:
       case mysqlColumnTypeDouble:
         return 8;
       case mysqlColumnTypeDate:
@@ -359,6 +367,13 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
         return offset + 4;
       case mysqlColumnTypeLongLong:
         data.setInt64(offset, param as int, Endian.little);
+        return offset + 8;
+      case mysqlParamTypeUnsignedLongLong:
+        data.setInt64(
+          offset,
+          (param as BigInt).toSigned(64).toInt(),
+          Endian.little,
+        );
         return offset + 8;
       case mysqlColumnTypeFloat:
         data.setFloat32(offset, param as double, Endian.little);

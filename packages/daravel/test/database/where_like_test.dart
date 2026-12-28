@@ -92,8 +92,9 @@ void main() {
       }
       expect(
         all('pgsql', caseSensitive: true).toSql(),
-        r'SELECT * FROM "users" WHERE "name" LIKE $1 OR "name" LIKE $2 '
-        r'AND "name" NOT LIKE $3 OR "name" NOT LIKE $4',
+        r'SELECT * FROM "users" WHERE "name"::text LIKE $1 '
+        r'OR "name"::text LIKE $2 AND "name"::text NOT LIKE $3 '
+        r'OR "name"::text NOT LIKE $4',
       );
       expect(all('pgsql', caseSensitive: true).getBindings(), [
         'A%',
@@ -132,10 +133,10 @@ void main() {
       // the same collation, so a value always matches itself (#765).
       expect(
         all('pgsql', caseSensitive: false).toSql(),
-        r'SELECT * FROM "users" WHERE LOWER("name") LIKE LOWER($1) '
-        r'OR LOWER("name") LIKE LOWER($2) '
-        r'AND LOWER("name") NOT LIKE LOWER($3) '
-        r'OR LOWER("name") NOT LIKE LOWER($4)',
+        r'SELECT * FROM "users" WHERE LOWER("name"::text) LIKE LOWER($1) '
+        r'OR LOWER("name"::text) LIKE LOWER($2) '
+        r'AND LOWER("name"::text) NOT LIKE LOWER($3) '
+        r'OR LOWER("name"::text) NOT LIKE LOWER($4)',
       );
       expect(all('pgsql', caseSensitive: false).getBindings(), [
         'A%',
@@ -187,7 +188,7 @@ void main() {
             .whereNotLike('users.name', 'É%')
             .toSql(),
         r'SELECT * FROM "users" WHERE "id" = $1 AND '
-        r'LOWER("users"."name") NOT LIKE LOWER($2)',
+        r'LOWER("users"."name"::text) NOT LIKE LOWER($2)',
       );
     });
 
@@ -227,7 +228,8 @@ void main() {
       );
       expect(
         people('pgsql').orWhereNotLike('name', 'A%').toSql(),
-        r'SELECT * FROM "like_people" WHERE LOWER("name") NOT LIKE LOWER($1)',
+        r'SELECT * FROM "like_people" '
+        r'WHERE LOWER("name"::text) NOT LIKE LOWER($1)',
       );
       expect(
         people('sqlite').orWhereNotLike('name', 'A%').toSql(),

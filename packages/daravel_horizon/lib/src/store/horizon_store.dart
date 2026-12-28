@@ -99,7 +99,7 @@ final class HorizonStoreDrivers {
 /// reached through its [CoordinatorChannel] from any isolate of the
 /// process. What Horizon kept before the store had a contract.
 final class ProcessHorizonStore implements HorizonStore {
-  /// The store behind [channel], read when used (the coordinator a worker
+  /// The store behind `channel`, read when used (the coordinator a worker
   /// isolate talks to is set up after its application is built).
   ProcessHorizonStore(this._channel);
 

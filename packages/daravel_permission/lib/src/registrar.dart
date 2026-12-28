@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'morph_types.dart';
 import 'wildcard.dart';
 
 /// A model's roles and permissions of one guard.
@@ -620,9 +621,9 @@ final class PermissionRegistrar {
   }
 
   /// The roles and permissions (direct and through roles) of the model
-  /// [type] / [id] for [guard], in [team] (the current one unless given;
-  /// null for none). Its sets cannot be changed: they are what the cache
-  /// holds.
+  /// [type] (its morph class or its alias) / [id] for [guard], in [team]
+  /// (the current one unless given; null for none). Its sets cannot be
+  /// changed: they are what the cache holds.
   Future<Access> accessOf(
     String type,
     Object id,
@@ -742,6 +743,7 @@ final class PermissionRegistrar {
     String guard,
     Object? team,
   ) async {
+    final types = morphTypesOf(type);
     // The roles, the permissions given directly and those the roles give,
     // in one statement (UNION ALL), so that all three are read at one
     // moment. Role names and permission names are in columns of their own
@@ -755,7 +757,7 @@ final class PermissionRegistrar {
     final roleQuery = DB
         .table('model_has_roles')
         .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-        .where('model_has_roles.model_type', type)
+        .whereIn('model_has_roles.model_type', types)
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
         .select([
@@ -772,7 +774,7 @@ final class PermissionRegistrar {
           '=',
           'model_has_permissions.permission_id',
         )
-        .where('model_has_permissions.model_type', type)
+        .whereIn('model_has_permissions.model_type', types)
         .where('model_has_permissions.model_id', id)
         .where('permissions.guard_name', guard)
         .select([
@@ -796,7 +798,7 @@ final class PermissionRegistrar {
           '=',
           'role_has_permissions.role_id',
         )
-        .where('model_has_roles.model_type', type)
+        .whereIn('model_has_roles.model_type', types)
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
         .where('permissions.guard_name', guard)
@@ -838,10 +840,11 @@ final class PermissionRegistrar {
             if (row['kind'] != 'r') '${row['permission_name']}',
         }),
       ),
-      roles: List<HeldRole>.unmodifiable([
+      // A set: a role can be held under the alias and under the class.
+      roles: List<HeldRole>.unmodifiable({
         for (final row in roles)
           (id: int.parse('${row['id']}'), name: '${row['role_name']}'),
-      ]),
+      }),
     );
   }
 

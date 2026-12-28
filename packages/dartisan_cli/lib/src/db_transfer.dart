@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -192,6 +193,9 @@ final class DatabaseTransfer {
         case SqlDialect.mysql || SqlDialect.mariadb:
           await executor.execute('SET FOREIGN_KEY_CHECKS = 0');
         case SqlDialect.postgres:
+          if (source.dialectOf() == SqlDialect.postgres) {
+            await _usePlainTexts(executor);
+          }
           // Checked per statement otherwise: a self-reference to a later
           // row (or a cycle) would fail between chunks.
           deferred = await _deferForeignKeys(executor, order.toSet());
@@ -204,6 +208,7 @@ final class DatabaseTransfer {
         }
         for (final table in order) {
           report.rows[table] = await _copy(
+            await _rowsOf(table, order.toSet()),
             table,
             sourceColumns[table]!,
             columns[table]!,
@@ -251,7 +256,50 @@ final class DatabaseTransfer {
     return report;
   }
 
+  /// Has PostgreSQL write a value as a text, or read one, in the same form on
+  /// both sides until the transaction ends. A role, a database or a server may
+  /// have settings of its own: a day is a month then on the other side, a
+  /// number ends early, and an amount has other signs.
+  static Future<void> _usePlainTexts(QueryExecutor executor) => executor.select(
+    "SELECT set_config('DateStyle', 'ISO, YMD', true) AS dates, "
+    "set_config('IntervalStyle', 'postgres', true) AS intervals, "
+    "set_config('extra_float_digits', '3', true) AS digits, "
+    "set_config('lc_monetary', 'C', true) AS amounts",
+  );
+
+  /// The rows of [table] of the source, without those of the tables of
+  /// [copied] that inherit from it or are its partitions: PostgreSQL gives
+  /// these with it, and they are copied with their own table.
+  Future<QueryBuilder Function()> _rowsOf(
+    String table,
+    Set<String> copied,
+  ) async {
+    if (source.dialectOf() != SqlDialect.postgres) {
+      return () => source.table(table);
+    }
+    final heirs = await source.select(
+      'WITH RECURSIVE heir(id) AS (SELECT inhrelid FROM pg_inherits '
+      'WHERE inhparent = to_regclass(?) UNION SELECT i.inhrelid '
+      'FROM pg_inherits i JOIN heir ON i.inhparent = heir.id) '
+      'SELECT c.oid::bigint AS id, c.relname::text AS name FROM heir '
+      'JOIN pg_class c ON c.oid = heir.id '
+      'JOIN pg_namespace n ON n.oid = c.relnamespace '
+      'WHERE n.nspname = current_schema()',
+      [_pgQuote(table)],
+    );
+    final apart = [
+      for (final heir in heirs)
+        if (copied.contains(heir['name'])) heir['id'],
+    ];
+    return apart.isEmpty
+        ? () => source.table(table)
+        : () => source
+              .table(table)
+              .whereRaw('tableoid NOT IN (${apart.join(', ')})');
+  }
+
   Future<int> _copy(
+    QueryBuilder Function() rowsOf,
     String table,
     List<ColumnInfo> from,
     List<ColumnInfo> to,
@@ -271,46 +319,68 @@ final class DatabaseTransfer {
       return 0;
     }
     final names = [for (final c in shared) c.name];
+    final written = {
+      if (source.dialectOf() == SqlDialect.postgres)
+        for (final c in shared)
+          if (!_isRead(c.type, types[c.name]!)) c.name,
+    };
+    // SQLite has none: a column that is called `BIT` there holds any value.
+    final hasBits = source.dialectOf() != SqlDialect.sqlite;
     final keys = [
       for (final c in from)
         if (c.primary) c,
     ];
-    // Keyset pages on a single integer key; offsets otherwise.
-    final key =
-        keys.length == 1 &&
-            _isInteger(keys.single.type) &&
-            names.contains(keys.single.name)
-        ? keys.single.name
-        : null;
+    // A page begins behind the last key of the one before it. With an offset
+    // the server reads all that comes before once more for each page.
+    final key = await _pageKey(table, keys);
     final batch = (30000 ~/ names.length).clamp(1, chunk);
     var copied = 0;
-    Object? last;
+    List<Object?>? last;
     var offset = 0;
     while (true) {
-      var query = source.table(table).select(names);
-      if (key != null) {
-        query = query.orderBy(key);
+      var query = rowsOf().select([
+        ...{...names, ...key}.difference(written),
+      ]);
+      for (final name in written) {
+        query = query.selectRaw('${_pgQuote(name)}::text AS ${_pgQuote(name)}');
+      }
+      if (key.isNotEmpty) {
+        for (final column in key) {
+          query = query.orderBy(column);
+        }
         if (last != null) {
-          query = query.where(key, '>', last);
+          query = _behind(query, key, last);
         }
       } else {
         for (final column in keys) {
           query = query.orderBy(column.name);
         }
-        if (keys.isEmpty) {
+        // Rows of tables that inherit from this one may share a key with it.
+        if (keys.isEmpty || source.dialectOf() == SqlDialect.postgres) {
           query = query.orderByRaw(_anyOrder(from));
         }
         query = query.offset(offset);
       }
-      final rows = await query.limit(chunk).get();
+      final page = query.limit(chunk);
+      final rows = written.isEmpty
+          ? await page.get()
+          : await source.transaction(() async {
+              await _usePlainTexts(await source.executor());
+              return page.get();
+            });
       if (rows.isEmpty) {
         return copied;
       }
       final converted = [
         for (final row in rows)
           {
-            for (final name in names)
-              name: adaptValue(row[name], types[name]!, dialect),
+            for (final column in shared)
+              column.name: adaptValue(
+                row[column.name],
+                types[column.name]!,
+                dialect,
+                from: hasBits ? column.type : null,
+              ),
           },
       ];
       for (var i = 0; i < converted.length; i += batch) {
@@ -319,13 +389,108 @@ final class DatabaseTransfer {
       }
       copied += rows.length;
       offset += rows.length;
-      if (key != null) {
-        last = rows.last[key];
-      }
+      last = [for (final column in key) rows.last[column]];
       if (rows.length < chunk) {
         return copied;
       }
     }
+  }
+
+  /// The columns of the primary key of [table], as its index has them, where
+  /// `>` and `ORDER BY` agree on what follows a key that was read; empty where
+  /// they may not, or without a key ([keys] are its columns in the order of
+  /// the table).
+  Future<List<String>> _pageKey(String table, List<ColumnInfo> keys) async {
+    final dialect = source.dialectOf();
+    final sqlite = dialect == SqlDialect.sqlite;
+    // The rowid itself, which is never NULL. An `INT PRIMARY KEY` may be.
+    if (sqlite &&
+        keys.length == 1 &&
+        keys.single.type.toLowerCase() == 'integer') {
+      return [keys.single.name];
+    }
+    // SQLite takes a NULL in a key, and `>` finds no row beside one. It
+    // compares every other value as it gave it. MySQL sorts an ENUM by its
+    // number and compares it as text, and a DECIMAL with a text as a double: a
+    // row would be missing.
+    if (keys.any((c) => sqlite ? c.nullable : !_isIntegerOrText(c.type))) {
+      return const [];
+    }
+    // Nor where the key has another collation than its column, which is the one
+    // that `>` goes by: in a column without case 'a' and 'A' are one then.
+    if (sqlite) {
+      final made = await source.select(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        [table],
+      );
+      if (made.any((row) => _collatedKey.hasMatch('${row['sql']}'))) {
+        return const [];
+      }
+    }
+    // PostgreSQL is asked for one column too: see below.
+    if (keys.length < 2 && dialect != SqlDialect.postgres) {
+      return [for (final c in keys) c.name];
+    }
+    final rows = switch (dialect) {
+      SqlDialect.sqlite => await source.select(
+        'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+        [table],
+      ),
+      SqlDialect.postgres => await source.select(
+        // Not of a table that others inherit from: the key does not hold in
+        // those, whose rows are read with it.
+        'SELECT a.attname::text AS name FROM pg_index i '
+        'JOIN pg_class t ON t.oid = i.indrelid '
+        'CROSS JOIN LATERAL unnest(i.indkey::int2[]) '
+        'WITH ORDINALITY AS k(attnum, n) '
+        'JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum '
+        'WHERE i.indrelid = to_regclass(?) AND i.indisprimary '
+        "AND k.n <= i.indnkeyatts AND (t.relkind = 'p' "
+        'OR NOT t.relhassubclass) ORDER BY k.n',
+        [_pgQuote(table)],
+      ),
+      SqlDialect.mysql || SqlDialect.mariadb => await source.select(
+        'SELECT column_name AS name FROM information_schema.statistics '
+        'WHERE table_schema = DATABASE() AND table_name = ? '
+        "AND index_name = 'PRIMARY' ORDER BY seq_in_index",
+        [table],
+      ),
+    };
+    final key = [for (final row in rows) '${row['name']}'];
+    return key.length == keys.length ? key : const [];
+  }
+
+  static final RegExp _collatedKey = RegExp(
+    r'primary\s+key\s*\([^)]*\bcollate\b',
+    caseSensitive: false,
+  );
+
+  /// The rows of [query] whose [key] comes after [last].
+  QueryBuilder _behind(
+    QueryBuilder query,
+    List<String> key,
+    List<Object?> last,
+  ) {
+    if (key.length == 1) {
+      return query.where(key.single, '>', last.single);
+    }
+    final grammar = source.grammarFor(null);
+    final columns = [for (final column in key) grammar.wrap(column)];
+    if (!source.dialectOf().isMySqlFamily) {
+      return query.whereRaw(
+        '(${columns.join(', ')}) > (${columns.map((_) => '?').join(', ')})',
+        last,
+      );
+    }
+    // The same, written out: MySQL looks up no range of an index for a row of
+    // columns.
+    return query.whereRaw(
+      [
+        for (var i = 0; i < columns.length; i++)
+          '(${[for (final before in columns.take(i)) '$before = ?', '${columns[i]} > ?'].join(' AND ')})',
+      ].join(' OR '),
+      [for (var i = 0; i < last.length; i++) ...last.take(i + 1)],
+    );
   }
 
   /// An order for the pages of a table of the source without a primary key,
@@ -357,6 +522,23 @@ final class DatabaseTransfer {
     ].join(', ');
   }
 
+  /// Whether a value of PostgreSQL's [type] is one that a column of [into]
+  /// takes as the driver reads it: a number, a text, a date, bytes. The others
+  /// are read as PostgreSQL writes them. A `time`, an `interval` or a range is
+  /// an object no other driver knows, and a document has lost what tells a
+  /// text from JSON, its `null` from `NULL` and the last digits of a long
+  /// number.
+  static bool _isRead(String type, String into) =>
+      _readTypes.hasMatch(type) ||
+      // A list becomes a JSON document where it does not stay a list.
+      type == 'ARRAY' && into != 'ARRAY';
+
+  // `inet::text` would add the mask that the value is shown without.
+  static final RegExp _readTypes = RegExp(
+    r'^(smallint|integer|bigint|boolean|real|double precision|numeric|text|'
+    r'character|name|uuid|bytea|date$|timestamp|inet|cidr|macaddr)',
+  );
+
   /// Whether MySQL compares all of a value of [type], and as it is: a number
   /// or a date.
   static bool _isPlain(String type) => RegExp(
@@ -365,10 +547,13 @@ final class DatabaseTransfer {
     caseSensitive: false,
   ).hasMatch(type);
 
-  static bool _isInteger(String type) {
-    final t = type.toLowerCase();
-    return t.contains('int') || t.contains('serial');
-  }
+  /// Whether [type] is that of a whole number, a text or a UUID, which come
+  /// back to the server as they were read.
+  static bool _isIntegerOrText(String type) => RegExp(
+    r'^((tiny|small|medium|big)?int(eger)?\d?\b|(big|small)?serial|'
+    r'(var)?char\b|character\b|bpchar|(tiny|medium|long)?text\b|uuid)',
+    caseSensitive: false,
+  ).hasMatch(type);
 
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
   /// after the copied ids. An empty table or ids entirely before the
@@ -517,8 +702,15 @@ final class DatabaseTransfer {
 
 /// [value] read from another database, as [dialect] stores a column of
 /// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
-/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
-Object? adaptValue(Object? value, String type, SqlDialect dialect) {
+/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL, with
+/// the fraction of the second that the column keeps. The bits of a column of
+/// the type [from] are a number, digits or bytes, as [type] has it.
+Object? adaptValue(
+  Object? value,
+  String type,
+  SqlDialect dialect, {
+  String? from,
+}) {
   if (value == null) {
     return null;
   }
@@ -531,11 +723,15 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
     return jsonEncode(value);
   }
   final t = type.toLowerCase();
+  if (from != null && from.toLowerCase().startsWith('bit')) {
+    return adaptValue(_bitsFor(value, from, t, dialect), type, dialect);
+  }
   if (dialect == SqlDialect.postgres) {
     if (t.startsWith('bool')) {
       return switch (value) {
         bool() => value,
         num() => value != 0,
+        BigInt() => value != BigInt.zero,
         String() => const {
           '1',
           't',
@@ -546,7 +742,8 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
         _ => value,
       };
     }
-    return value;
+    // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
+    return value is BigInt ? '$value' : value;
   }
   if (value is DateTime) {
     final d = value.toUtc();
@@ -555,10 +752,84 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
         '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
     return t == 'date'
         ? date
-        : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+        : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
+              '${_fraction(d.millisecond * 1000 + d.microsecond, t, dialect)}';
+  }
+  if (value is String && dialect.isMySqlFamily) {
+    final digits = _digitsOfSecond(t);
+    return digits == null
+        ? value
+        : value.replaceFirstMapped(
+            _secondFraction,
+            (m) => digits == 0
+                ? ''
+                : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
+          );
   }
   return value;
 }
+
+/// [micros] as the digits behind a second, cut to those that a column of
+/// [type] keeps.
+String _fraction(int micros, String type, SqlDialect dialect) {
+  final digits = dialect.isMySqlFamily ? _digitsOfSecond(type) ?? 6 : 6;
+  return micros == 0 || digits == 0
+      ? ''
+      : '.${'$micros'.padLeft(6, '0').substring(0, digits)}';
+}
+
+/// How many digits behind a second a MySQL column of [type] keeps; null for
+/// one that holds no time. The server would round more of them, up to the
+/// next year.
+int? _digitsOfSecond(String type) => switch (_timeType.firstMatch(type)) {
+  null => null,
+  final column => int.parse(column[1] ?? '0'),
+};
+
+final RegExp _timeType = RegExp(
+  r'^(?:datetime|timestamp|date|time)(?:\((\d)\))?',
+);
+final RegExp _secondFraction = RegExp(r'(?<=:\d\d)\.\d+');
+
+/// The bits of [value], a PostgreSQL `bit` as its digits or a MySQL `BIT` as
+/// its number, for a column of [type]: the number that they make in a column
+/// of numbers or of MySQL's bits, digits in one of PostgreSQL's bits, and
+/// their bytes in one of bytes. [from] says how many there are.
+Object _bitsFor(Object value, String from, String type, SqlDialect dialect) {
+  final (bits, width) = value is String
+      ? (BigInt.parse('0$value', radix: 2), value.length)
+      : (
+          BigInt.parse('$value'),
+          int.parse(RegExp(r'\d+').firstMatch(from)?[0] ?? '1'),
+        );
+  if (type.startsWith('bit') && dialect == SqlDialect.postgres) {
+    return value is String ? value : bits.toRadixString(2).padLeft(width, '0');
+  }
+  if (_byteType.hasMatch(type)) {
+    final bytes = Uint8List((width + 7) >> 3);
+    for (var i = 1; i <= bytes.length; i++) {
+      bytes[bytes.length - i] = (bits >> 8 * (i - 1)).toUnsigned(8).toInt();
+    }
+    return bytes;
+  }
+  if (dialect == SqlDialect.sqlite
+      ? !_textType.hasMatch(type)
+      : _numberType.hasMatch(type)) {
+    return bits.isValidInt ? bits.toInt() : bits;
+  }
+  // Its digits would be another number to a document.
+  return value is String && type.startsWith('json') ? jsonEncode(value) : value;
+}
+
+final RegExp _byteType = RegExp(
+  '^(bytea|(var)?binary|(tiny|medium|long)?blob)',
+);
+final RegExp _numberType = RegExp(
+  r'^((tiny|small|medium|big)?int(eger|\d)?|bool(ean)?|bit|dec(imal)?|numeric|'
+  r'real|float|double)\b',
+);
+// In a column of any other type SQLite makes a number of a text of digits.
+final RegExp _textType = RegExp(r'^$|char|clob|text|json');
 
 /// `db:transfer --from=<connection> --to=<connection>`: copies an
 /// application's data to another database (SQLite to PostgreSQL, ...).

@@ -101,6 +101,85 @@ void main() {
     }
   });
 
+  // `Uri` makes another path of it.
+  group('a dot segment in the path of a target is refused with 400', () {
+    for (final target in [
+      '/x/../a/show',
+      '/./a/show',
+      '/a/x/..',
+      '/a/show/.',
+      '/x/%2e%2e/a/show',
+      '/x/.%2E/a/show',
+      '/x/%2E./a/show',
+      '/%2e/a/show',
+      '/a/show/..?b=c',
+      '/..',
+      '//../a/show',
+      'http://a/x/../a/show',
+      'http://a/x/%2e%2e/a/show',
+      'http://a/..',
+    ]) {
+      test(target, () async {
+        final text = await send(
+          await serve(),
+          'GET $target HTTP/1.1\r\nHost: a\r\n\r\n',
+        );
+        expect(statuses(text), ['400'], reason: text);
+        expect(reached, 0);
+      });
+    }
+
+    test('before a fragment', () async {
+      final text = await send(
+        await serve(),
+        'GET /a/show/%2e#c HTTP/1.1\r\nHost: a\r\n\r\n',
+      );
+      // relic_native goes on with the next request after its own 400.
+      expect(statuses(text).first, '400', reason: text);
+      expect(reached, statuses(text).length - 1);
+    });
+
+    test('sent byte by byte', () async {
+      final engine = await serve();
+      final socket = await Socket.connect('127.0.0.1', engine.port!)
+        ..setOption(SocketOption.tcpNoDelay, true);
+      addTearDown(socket.destroy);
+      final received = latin1.decoder.bind(socket).join();
+      for (final byte in latin1.encode(
+        'GET /x/%2e%2e/a/show HTTP/1.1\r\nHost: a\r\n\r\n',
+      )) {
+        socket.add([byte]);
+        await socket.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(statuses(await received), ['400']);
+      expect(reached, 0);
+    });
+
+    test('dots that are part of a name, or in the query, are served', () async {
+      final engine = await serve();
+      for (final (target, status) in [
+        ('/show?file=/../b/./c', '200'),
+        ('/a/show?/../', '200'),
+        ('/...', '404'),
+        ('/.well-known/show', '404'),
+        ('/a../show', '404'),
+        ('/..a/show', '404'),
+        ('/%2e%2e%2e/show', '404'),
+        ('/%2e%2ea/show', '404'),
+        ('/x/..%2Fa/show', '404'),
+        ('/x/..;/a/show', '404'),
+        ('/x/%252e%252e/a/show', '404'),
+      ]) {
+        final text = await send(
+          engine,
+          'GET $target HTTP/1.1\r\nHost: a\r\n\r\n',
+        );
+        expect(statuses(text), [status, '200'], reason: '$target\n$text');
+      }
+    });
+  });
+
   group('a backslash in the path of a target is refused with 400', () {
     for (final (label, head) in [
       ('alone', 'GET /a\\show HTTP/1.1\r\nHost: a\r\n\r\n'),

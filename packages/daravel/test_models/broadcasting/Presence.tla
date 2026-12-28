@@ -1,9 +1,10 @@
 ----------------------------- MODULE Presence -----------------------------
 \* Two connections of one user, on two servers that live, and somebody who is
-\* on the channel already and watches. Without a limit of members. A step is
-\* one statement or one Redis command of _join, _write and _leave
-\* (DatabaseChannelState, RedisChannelState), or a frame sent by
-\* _sendJoined and _leave of the Pusher server's _Connection.
+\* on the channel already and watches. A step is one statement of _join, _write
+\* and _leave (DatabaseChannelState, without a limit of members), or a frame
+\* sent by _sendJoined and _leave of the Pusher server's _Connection. In Redis a
+\* join under a limit goes this way too (_writeCapped); any other, and a leave,
+\* is one script that tells of it (Reconcile, with Together).
 EXTENDS Naturals, FiniteSets
 VARIABLE x
 vars == x

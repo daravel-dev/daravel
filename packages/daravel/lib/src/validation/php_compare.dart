@@ -331,6 +331,15 @@ String? phpStringForm(Object? value) => switch (value) {
   _ => null,
 };
 
+/// [phpStringForm] with all the digits of a number, where PHP writes 14: what
+/// an input reads as when text is asked for.
+String? phpTextOfInput(Object? value) => switch (value) {
+  final double number when number.abs() < 1e15 && number % 1 == 0 =>
+    '${number.toInt()}',
+  final num number => '$number',
+  _ => phpStringForm(value),
+};
+
 bool _isArray(Object? value) =>
     value is List<Object?> || value is Map<Object?, Object?>;
 

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:args/command_runner.dart' show UsageException;
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
@@ -58,6 +59,26 @@ void main() {
     );
     expect(await dartisan(['db:restore', '--disk=local', '--if-missing']), 0);
   });
+
+  for (final (args, named) in [
+    (['backup.sqlite'], 'backup.sqlite'),
+    (['--to=copy.sqlite', '2026-10-29T08:00Z'], '2026-10-29T08:00Z'),
+    (['--if-missing', '--', '--force'], '--force'),
+    (['--at=yesterday'], 'yesterday'),
+  ]) {
+    test('db:restore ${args.join(' ')} is refused', () async {
+      await expectLater(
+        dartisan(['db:restore', '--disk=local', ...args]),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            contains(named),
+          ),
+        ),
+      );
+    });
+  }
 
   test('a database not in WAL mode is refused', () async {
     final path = p.join(dir.path, 'database', 'app.sqlite');

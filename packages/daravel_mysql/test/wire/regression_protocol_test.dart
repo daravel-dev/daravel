@@ -70,16 +70,20 @@ void main() {
   });
 
   test('Map, List, Set and BigInt parameters', () async {
-    final row = await _row(conn, 'select ? as m, ? as l, ? as s, ? as b', [
+    final row =
+        await _row(conn, 'select ? as m, ? as l, ? as s, ? as b, ? as more', [
       {'a': 1},
       [1, 2],
       {'x'},
       BigInt.parse('18446744073709551615'),
+      BigInt.parse('18446744073709551616'),
     ]);
     expect(row['m'], '{"a":1}');
     expect(row['l'], '[1,2]');
     expect(row['s'], '["x"]');
-    expect(row['b'], '18446744073709551615');
+    // Daravel: the first fits a BIGINT UNSIGNED and is sent as one.
+    expect(row['b'], BigInt.parse('18446744073709551615'));
+    expect(row['more'], '18446744073709551616');
     // Through a BLOB column: MySQL 9 reports a bare `select ?` with the
     // connection charset (text), MariaDB as binary.
     await conn.execute('create temporary table reg_blob (v blob)');

@@ -10,6 +10,7 @@ ctor AcceptanceRule.new(1) required bool Function(Object?)
 ctor AcceptanceRule.new(other:) optional String?
 ctor AcceptanceRule.new(values:) optional List<String> = const <String>[]
 ctor ActiveUrlRule.new const generative
+ctor AdvisingHealthCheck.new generative
 ctor AdvisoryLock.new generative
 ctor AdvisoryLock.new(check:) required Future<bool> Function()
 ctor AdvisoryLock.new(join:) optional Future<bool> Function(QueryExecutor)?
@@ -21,8 +22,11 @@ ctor AggregateClause.new(0) required String
 ctor AggregateClause.new(1) required Object
 ctor AlgorithmRateLimitStore.new generative
 ctor AlphaDashRule.new const generative
+ctor AlphaDashRule.new(ascii:) optional bool = false
 ctor AlphaNumRule.new const generative
+ctor AlphaNumRule.new(ascii:) optional bool = false
 ctor AlphaRule.new const generative
+ctor AlphaRule.new(ascii:) optional bool = false
 ctor AnonymousNotifiable.new generative
 ctor AnonymousNotifiable.new(0) required NotificationManager
 ctor AnonymousNotifiable.new(1) required Map<String, Object>
@@ -222,6 +226,7 @@ ctor BroadcastConfig.new(scaling:) optional bool = false
 ctor BroadcastConfig.new(scalingConnection:) optional String?
 ctor BroadcastConfig.new(scalingDriver:) optional String = 'database'
 ctor BroadcastConfig.new(scalingPoll:) optional Duration = const Duration(milliseconds: 100)
+ctor BroadcastConfig.new(scalingReconcile:) optional Duration = const Duration(seconds: 30)
 ctor BroadcastConfig.new(scheme:) optional String = 'https'
 ctor BroadcastConfig.new(serverId:) optional String?
 ctor BroadcastConfig.new(validateChannelNames:) optional bool = true
@@ -1049,6 +1054,7 @@ ctor IndexDefinition.new(unique:) required bool
 ctor IndexDefinition.new(vector:) optional bool = false
 ctor IntCast.new const generative
 ctor IntegerRule.new const generative
+ctor IntegerRule.new(strict:) optional bool = false
 ctor IntegerSchema.new generative
 ctor IpRule.new const generative
 ctor IpRule.new(version:) optional int?
@@ -1362,6 +1368,7 @@ ctor Logger.fromConfig factory
 ctor Logger.fromConfig(0) required LoggingConfig
 ctor Logger.fromConfig(basePath:) required String
 ctor Logger.fromConfig(minimumLevel:) optional LogLevel?
+ctor Logger.fromConfig(warnOfMissing:) optional bool = true
 ctor Logger.new generative
 ctor Logger.new(channel:) optional String = 'default'
 ctor Logger.new(err:) optional StringSink?
@@ -1673,6 +1680,7 @@ ctor MySqlQueryGrammar.new const generative
 ctor MySqlQueryGrammar.new(0) optional SqlDialect = SqlDialect.mysql
 ctor MySqlSchemaGrammar.new const generative
 ctor MySqlSchemaGrammar.new(0) optional SqlDialect = SqlDialect.mysql
+ctor MySqlSchemaGrammar.new(1) optional bool = false
 ctor NestedWhere.new const generative
 ctor NestedWhere.new(0) required List<WhereClause>
 ctor NestedWhere.new(boolean:) optional String = 'AND'
@@ -1707,6 +1715,7 @@ ctor NullableRule.new const generative
 ctor Number.new generative
 ctor NumberSchema.new generative
 ctor NumericRule.new const generative
+ctor NumericRule.new(strict:) optional bool = false
 ctor ObjectSchema.new generative
 ctor ObjectSchema.new(0) required Map<String, SchemaType>
 ctor OpenTransaction.new generative
@@ -2032,6 +2041,7 @@ ctor ReadThroughDisk.new(throwOnPromotionFailure:) optional bool = false
 ctor RecentErrors.new generative
 ctor RecentErrors.new(capacity:) optional int = 20
 ctor ReclaimableQueueDriver.new generative
+ctor ReconnectingRelay.new generative
 ctor RecordNotFound.new const generative
 ctor RecordNotFound.new(0) required String
 ctor RecordNotFoundException.new const generative
@@ -2306,6 +2316,7 @@ ctor RouteResponse.new const generative
 ctor RouteResponse.new(0) required Map<String, Object?>
 ctor RouteResponse.new(contentType:) optional String?
 ctor RouteResponse.new(name:) optional String?
+ctor RouteResponse.new(raw:) optional bool = false
 ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
@@ -2822,6 +2833,7 @@ ctor UpstreamProxy.new(preserveHost:) optional bool = false
 ctor UpstreamProxy.new(stripResponseHeaders:) optional Iterable<String> = const ['x-powered-by']
 ctor UpstreamProxy.new(timeout:) optional Duration = const Duration(seconds: 60)
 ctor UrlRule.new const generative
+ctor UrlRule.new(protocols:) optional List<String> = const []
 ctor UrlSigner.fromAppKey factory
 ctor UrlSigner.fromAppKey(0) required String
 ctor UrlSigner.fromAppKey(onSkippedPreviousKey:) optional void Function(int)?
@@ -2832,6 +2844,7 @@ ctor UrlSigner.new(0) required List<int>
 ctor UrlSigner.new(previousKeys:) optional Iterable<List<int>> = const <List<int>>[]
 ctor UserProvider.new generative
 ctor UuidRule.new const generative
+ctor UuidRule.new(version:) optional String?
 ctor ValidateSignatureMiddleware.new const generative
 ctor ValidateSignatureMiddleware.new(0) required UrlSigner
 ctor ValidatedData.new const generative
@@ -3023,6 +3036,7 @@ lib daravel.dart AcceptanceConditionRule
 lib daravel.dart AcceptanceRule
 lib daravel.dart AccessorFn
 lib daravel.dart ActiveUrlRule
+lib daravel.dart AdvisingHealthCheck
 lib daravel.dart AdvisoryLock
 lib daravel.dart AdvisoryLockingDriver
 lib daravel.dart AfterCommitHook
@@ -3668,6 +3682,7 @@ lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
 lib daravel.dart RecentErrors
 lib daravel.dart ReclaimableQueueDriver
+lib daravel.dart ReconnectingRelay
 lib daravel.dart RecordNotFound
 lib daravel.dart RecordNotFoundException
 lib daravel.dart RefusedValueErrors
@@ -4757,6 +4772,7 @@ member ActiveUrlRule.name getter -> String
 member ActiveUrlRule.passes method -> Future<String?>
 member ActiveUrlRule.passes(0) required ValidationContext
 member ActiveUrlRule.schemaHint getter -> Map<String, Object?>
+member AdvisingHealthCheck.advice abstract method -> Future<List<({String detail, String title})>>
 member AdvisoryLock.checkedName static method -> String
 member AdvisoryLock.checkedName(0) required String
 member AdvisoryLock.isHeld method -> Future<bool>
@@ -4781,14 +4797,17 @@ member AlgorithmRateLimitStore.attemptWith(2) required int
 member AlgorithmRateLimitStore.attemptWith(3) required Duration
 member AlgorithmRateLimitStore.supports abstract method -> bool
 member AlgorithmRateLimitStore.supports(0) required RateLimitAlgorithm
+member AlphaDashRule.ascii field final bool
 member AlphaDashRule.name getter -> String
 member AlphaDashRule.passes method -> String?
 member AlphaDashRule.passes(0) required ValidationContext
 member AlphaDashRule.pattern getter -> RegExp
+member AlphaNumRule.ascii field final bool
 member AlphaNumRule.name getter -> String
 member AlphaNumRule.passes method -> String?
 member AlphaNumRule.passes(0) required ValidationContext
 member AlphaNumRule.pattern getter -> RegExp
+member AlphaRule.ascii field final bool
 member AlphaRule.name getter -> String
 member AlphaRule.passes method -> String?
 member AlphaRule.passes(0) required ValidationContext
@@ -4982,6 +5001,7 @@ member Application.serveBroadcastingOnly(debug:) optional bool = false
 member Application.serveBroadcastingOnly(path:) optional String = ''
 member Application.serveWith static method -> Future<int>
 member Application.serveWith(0) required Application Function()
+member Application.serveWith(arguments:) optional List<String> = const <String>[]
 member Application.serveWith(childArguments:) optional List<String> = const <String>[]
 member Application.serveWith(commandRunner:) optional Future<int> Function(String, List<String>)?
 member Application.serveWith(concurrency:) optional HandlerConcurrency?
@@ -5558,6 +5578,7 @@ member Blueprint.enumeration(0) required String
 member Blueprint.enumeration(1) required List<String>
 member Blueprint.float method -> ColumnDefinition
 member Blueprint.float(0) required String
+member Blueprint.float(precision:) optional int? = 53
 member Blueprint.foreign method -> ForeignKeyDefinition
 member Blueprint.foreign(0) required List<String>
 member Blueprint.foreign(name:) optional String?
@@ -5792,6 +5813,7 @@ member BroadcastConfig.scaling field final bool
 member BroadcastConfig.scalingConnection field final String?
 member BroadcastConfig.scalingDriver field final String
 member BroadcastConfig.scalingPoll field final Duration
+member BroadcastConfig.scalingReconcile field final Duration
 member BroadcastConfig.scheme field final String
 member BroadcastConfig.serverId field final String?
 member BroadcastConfig.serves getter -> bool
@@ -6365,6 +6387,8 @@ member ClientSockets.connect(1) required int
 member ClientSockets.connect(client:) required String
 member ClientSockets.connect(secure:) optional bool = false
 member ClientSockets.connect(timeout:) optional Duration?
+member ClientSockets.keepAlive static method -> void
+member ClientSockets.keepAlive(0) required RawSocket
 member ClientSockets.openerFor static method -> Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.openerFor(0) required Object
 member ClientSockets.openerFor(client:) required String
@@ -7953,6 +7977,8 @@ member Env.has(0) required String
 member Env.integer method -> int
 member Env.integer(0) required String
 member Env.integer(1) optional int?
+member Env.keysCutByLaravel static method -> List<String>
+member Env.keysCutByLaravel(0) required String
 member Env.list method -> List<String>
 member Env.list(0) required String
 member Env.list(1) optional List<String> = const []
@@ -8291,6 +8317,8 @@ member FileStore.add method -> Future<bool>
 member FileStore.add(0) required String
 member FileStore.add(1) required Object?
 member FileStore.add(ttl:) optional Duration?
+member FileStore.currentWindow method -> Future<({int hits, DateTime resetAt})?>
+member FileStore.currentWindow(0) required String
 member FileStore.decrement method -> Future<int>
 member FileStore.decrement(0) required String
 member FileStore.decrement(1) optional int = 1
@@ -8308,6 +8336,10 @@ member FileStore.get method -> Future<Object?>
 member FileStore.get(0) required String
 member FileStore.getStrict method -> Future<Object?>
 member FileStore.getStrict(0) required String
+member FileStore.hitWindow method -> Future<({bool allowed, int hits, DateTime resetAt})>
+member FileStore.hitWindow(0) required String
+member FileStore.hitWindow(1) required int
+member FileStore.hitWindow(2) required Duration
 member FileStore.increment method -> Future<int>
 member FileStore.increment(0) required String
 member FileStore.increment(1) optional int = 1
@@ -8531,6 +8563,7 @@ member HasManyThrough.secondKey field final String
 member HasManyThrough.secondLocalKey field final String
 member HasManyThrough.through field final ModelDefinition<Model> Function()
 member HasManyThrough.throughKeyAlias field static const String
+member HasManyThrough.withTrashedParents method -> HasManyThrough<R>
 member HasOne.eagerLoad method -> Future<void>
 member HasOne.eagerLoad(0) required List<Model>
 member HasOne.eagerLoad(1) required DatabaseManager
@@ -8553,6 +8586,7 @@ member HasOneThrough.eagerLoad method -> Future<void>
 member HasOneThrough.eagerLoad(0) required List<Model>
 member HasOneThrough.eagerLoad(1) required DatabaseManager
 member HasOneThrough.eagerLoad(2) optional void Function(ModelQuery<Model>)?
+member HasOneThrough.withTrashedParents method -> HasOneThrough<R>
 member Hash.check static method -> Future<bool>
 member Hash.check(0) required String
 member Hash.check(1) required String
@@ -8930,6 +8964,7 @@ member IntegerRule.name getter -> String
 member IntegerRule.passes method -> String?
 member IntegerRule.passes(0) required ValidationContext
 member IntegerRule.schemaHint getter -> Map<String, Object?>
+member IntegerRule.strict field final bool
 member IntegerSchema.max method -> IntegerSchema
 member IntegerSchema.max(0) required int
 member IntegerSchema.min method -> IntegerSchema
@@ -9728,7 +9763,9 @@ member MailAddress.header getter -> String
 member MailAddress.name field final String?
 member MailAddress.toString method -> String
 member MailAttachment.bytes getter -> List<int>
+member MailAttachment.contentId field final String?
 member MailAttachment.contentType field final String
+member MailAttachment.embedded method -> MailAttachment
 member MailAttachment.filename field final String
 member MailAttachment.toJson method -> Map<String, Object?>
 member MailChannel.appName field final String
@@ -9857,6 +9894,8 @@ member Mailable.build(defaultFrom:) required MailAddress
 member Mailable.build(theme:) optional MailTheme?
 member Mailable.cc getter -> List<MailAddress>
 member Mailable.content abstract method -> MailContent
+member Mailable.embed method -> String
+member Mailable.embed(0) required MailAttachment
 member Mailable.envelope abstract method -> Envelope
 member Mailable.hasBcc method -> bool
 member Mailable.hasBcc(0) required String
@@ -10429,6 +10468,7 @@ member Model.isClean method -> bool
 member Model.isClean(0) optional String?
 member Model.isDirty method -> bool
 member Model.isDirty(0) optional String?
+member Model.isForceDeleting getter -> bool
 member Model.isNot method -> bool
 member Model.isNot(0) required Model
 member Model.isSameAs method -> bool
@@ -10687,6 +10727,7 @@ member ModelQuery.database getter -> DatabaseManager
 member ModelQuery.decrement method -> Future<int>
 member ModelQuery.decrement(0) required Object
 member ModelQuery.decrement(1) optional num = 1
+member ModelQuery.decrement(2) optional Map<String, Object?> = const {}
 member ModelQuery.definition field final ModelDefinition<T>
 member ModelQuery.delete method -> Future<int>
 member ModelQuery.distinct method -> ModelQuery<T>
@@ -10728,6 +10769,7 @@ member ModelQuery.inRandomOrder method -> ModelQuery<T>
 member ModelQuery.increment method -> Future<int>
 member ModelQuery.increment(0) required Object
 member ModelQuery.increment(1) optional num = 1
+member ModelQuery.increment(2) optional Map<String, Object?> = const {}
 member ModelQuery.join method -> ModelQuery<T>
 member ModelQuery.join(0) required String
 member ModelQuery.join(1) required Object
@@ -11299,6 +11341,9 @@ member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
+member MySqlSchemaGrammar.literal method -> String
+member MySqlSchemaGrammar.literal(0) required Object?
+member MySqlSchemaGrammar.nativeUuid field final bool
 member MySqlSchemaGrammar.nullClause method -> String
 member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
@@ -11481,6 +11526,7 @@ member NumericRule.name getter -> String
 member NumericRule.passes method -> String?
 member NumericRule.passes(0) required ValidationContext
 member NumericRule.schemaHint getter -> Map<String, Object?>
+member NumericRule.strict field final bool
 member ObjectSchema.properties field final Map<String, SchemaType>
 member ObjectSchema.withoutAdditionalProperties method -> ObjectSchema
 member OpenTransaction.hasEnded abstract getter -> bool
@@ -12228,6 +12274,9 @@ member PusherServer.connect(0) required WebSocket
 member PusherServer.connect(1) required Request
 member PusherServer.connect(2) required String
 member PusherServer.connect(lookup:) optional FutureOr<BroadcastApp?> Function()?
+member PusherServer.connections method -> Future<Response>
+member PusherServer.connections(0) required Request
+member PusherServer.connections(1) required String
 member PusherServer.events method -> Future<Response>
 member PusherServer.events(0) required Request
 member PusherServer.events(1) required String
@@ -12246,6 +12295,10 @@ member PusherServer.publish(app:) optional BroadcastApp?
 member PusherServer.publish(exceptSocket:) optional String?
 member PusherServer.relay field final BroadcastRelay?
 member PusherServer.slowClientCode field static const int
+member PusherServer.terminateConnections method -> Future<Response>
+member PusherServer.terminateConnections(0) required Request
+member PusherServer.terminateConnections(1) required String
+member PusherServer.terminateConnections(2) required String
 member PusherServer.topicOf method -> String
 member PusherServer.topicOf(0) required BroadcastApp?
 member PusherServer.topicOf(1) required String
@@ -13233,6 +13286,8 @@ member RecentErrors.total getter -> int
 member ReclaimableQueueDriver.reclaim abstract method -> Future<bool>
 member ReclaimableQueueDriver.reclaim(0) required String
 member ReclaimableQueueDriver.reclaim(1) required Object
+member ReconnectingRelay.away abstract getter -> bool
+member ReconnectingRelay.resumed abstract getter -> Stream<void>
 member RecordNotFound.message field final String
 member RecordNotFound.toString method -> String
 member RefusedValueErrors.errorCode abstract method -> String?
@@ -13528,6 +13583,7 @@ member Request.validate(attributes:) optional Map<String, String> = const <Strin
 member Request.validate(messages:) optional Map<String, String> = const <String, String>{}
 member Request.validated method -> ValidatedData
 member Request.validatedAttribute field static const String
+member Request.wantsJson getter -> bool
 member RequestAuth.auth getter -> AuthManager
 member RequestAuth.authorize method -> Future<AuthResponse>
 member RequestAuth.authorize(0) required String
@@ -13919,7 +13975,9 @@ member RouteEntry.resolveMiddleware(0) required MiddlewareRegistry
 member RouteEntry.resolvedMiddleware getter -> List<Middleware>
 member RouteEntry.returns method -> RouteEntry
 member RouteEntry.returns(0) required Map<String, Object?>
+member RouteEntry.returns(contentType:) optional String?
 member RouteEntry.returns(name:) optional String?
+member RouteEntry.returns(raw:) optional bool = false
 member RouteEntry.returns(shape:) optional ResponseShape = .item
 member RouteEntry.returns(status:) optional int?
 member RouteEntry.returnsFile method -> RouteEntry
@@ -14014,6 +14072,7 @@ member RouteResponse.binarySchema field static const Map<String, Object?>
 member RouteResponse.contentType field final String?
 member RouteResponse.isFile getter -> bool
 member RouteResponse.name field final String?
+member RouteResponse.raw field final bool
 member RouteResponse.schema field final Map<String, Object?>
 member RouteResponse.shape field final ResponseShape
 member RouteResponse.status field final int?
@@ -14196,8 +14255,11 @@ member RuleBuilder.after(0) required String
 member RuleBuilder.afterOrEqual method -> RuleBuilder
 member RuleBuilder.afterOrEqual(0) required String
 member RuleBuilder.alpha method -> RuleBuilder
+member RuleBuilder.alpha(ascii:) optional bool = false
 member RuleBuilder.alphaDash method -> RuleBuilder
+member RuleBuilder.alphaDash(ascii:) optional bool = false
 member RuleBuilder.alphaNum method -> RuleBuilder
+member RuleBuilder.alphaNum(ascii:) optional bool = false
 member RuleBuilder.anyOf method -> RuleBuilder
 member RuleBuilder.anyOf(0) required List<List<Rule>>
 member RuleBuilder.anyOfKeyed method -> RuleBuilder
@@ -14326,6 +14388,7 @@ member RuleBuilder.inArrayKeys(0) required List<String>
 member RuleBuilder.inList method -> RuleBuilder
 member RuleBuilder.inList(0) required List<Object?>
 member RuleBuilder.integer method -> RuleBuilder
+member RuleBuilder.integer(strict:) optional bool = false
 member RuleBuilder.ip method -> RuleBuilder
 member RuleBuilder.ipv4 method -> RuleBuilder
 member RuleBuilder.ipv6 method -> RuleBuilder
@@ -14371,6 +14434,7 @@ member RuleBuilder.notRegex method -> RuleBuilder
 member RuleBuilder.notRegex(0) required RegExp
 member RuleBuilder.nullable method -> RuleBuilder
 member RuleBuilder.numeric method -> RuleBuilder
+member RuleBuilder.numeric(strict:) optional bool = false
 member RuleBuilder.password method -> RuleBuilder
 member RuleBuilder.password(letters:) optional bool = false
 member RuleBuilder.password(min:) optional int = 8
@@ -14459,7 +14523,9 @@ member RuleBuilder.unlessInput(1) required List<Rule>
 member RuleBuilder.unlessInput(otherwise:) optional List<Rule> = const []
 member RuleBuilder.uppercase method -> RuleBuilder
 member RuleBuilder.url method -> RuleBuilder
+member RuleBuilder.url(protocols:) optional List<String> = const []
 member RuleBuilder.uuid method -> RuleBuilder
+member RuleBuilder.uuid(version:) optional Object?
 member RuleBuilder.when method -> RuleBuilder
 member RuleBuilder.when(0) required bool
 member RuleBuilder.when(1) required List<Rule>
@@ -14478,8 +14544,11 @@ member RuleChain.after(0) required String
 member RuleChain.afterOrEqual method -> RuleBuilder
 member RuleChain.afterOrEqual(0) required String
 member RuleChain.alpha method -> RuleBuilder
+member RuleChain.alpha(ascii:) optional bool = false
 member RuleChain.alphaDash method -> RuleBuilder
+member RuleChain.alphaDash(ascii:) optional bool = false
 member RuleChain.alphaNum method -> RuleBuilder
+member RuleChain.alphaNum(ascii:) optional bool = false
 member RuleChain.anyOf method -> RuleBuilder
 member RuleChain.anyOf(0) required List<List<Rule>>
 member RuleChain.anyOfKeyed method -> RuleBuilder
@@ -14608,6 +14677,7 @@ member RuleChain.inArrayKeys(0) required List<String>
 member RuleChain.inList method -> RuleBuilder
 member RuleChain.inList(0) required List<Object?>
 member RuleChain.integer method -> RuleBuilder
+member RuleChain.integer(strict:) optional bool = false
 member RuleChain.ip method -> RuleBuilder
 member RuleChain.ipv4 method -> RuleBuilder
 member RuleChain.ipv6 method -> RuleBuilder
@@ -14653,6 +14723,7 @@ member RuleChain.notRegex method -> RuleBuilder
 member RuleChain.notRegex(0) required RegExp
 member RuleChain.nullable method -> RuleBuilder
 member RuleChain.numeric method -> RuleBuilder
+member RuleChain.numeric(strict:) optional bool = false
 member RuleChain.password method -> RuleBuilder
 member RuleChain.password(letters:) optional bool = false
 member RuleChain.password(min:) optional int = 8
@@ -14738,7 +14809,9 @@ member RuleChain.unlessInput(1) required List<Rule>
 member RuleChain.unlessInput(otherwise:) optional List<Rule> = const []
 member RuleChain.uppercase method -> RuleBuilder
 member RuleChain.url method -> RuleBuilder
+member RuleChain.url(protocols:) optional List<String> = const []
 member RuleChain.uuid method -> RuleBuilder
+member RuleChain.uuid(version:) optional Object?
 member RuleChain.when method -> RuleBuilder
 member RuleChain.when(0) required bool
 member RuleChain.when(1) required List<Rule>
@@ -14765,8 +14838,11 @@ member Rules.after(0) required String
 member Rules.afterOrEqual static method -> Rule
 member Rules.afterOrEqual(0) required String
 member Rules.alpha static method -> Rule
+member Rules.alpha(ascii:) optional bool = false
 member Rules.alphaDash static method -> Rule
+member Rules.alphaDash(ascii:) optional bool = false
 member Rules.alphaNum static method -> Rule
+member Rules.alphaNum(ascii:) optional bool = false
 member Rules.anyOf static method -> Rule
 member Rules.anyOf(0) required List<List<Rule>>
 member Rules.anyOfKeyed static method -> Rule
@@ -14895,6 +14971,7 @@ member Rules.inArrayKeys(0) required List<String>
 member Rules.inList static method -> Rule
 member Rules.inList(0) required List<Object?>
 member Rules.integer static method -> Rule
+member Rules.integer(strict:) optional bool = false
 member Rules.ip static method -> Rule
 member Rules.ipv4 static method -> Rule
 member Rules.ipv6 static method -> Rule
@@ -14940,6 +15017,7 @@ member Rules.notRegex static method -> Rule
 member Rules.notRegex(0) required RegExp
 member Rules.nullable static method -> Rule
 member Rules.numeric static method -> Rule
+member Rules.numeric(strict:) optional bool = false
 member Rules.of static method <M extends Model> -> ModelRules<M>
 member Rules.of(0) required ModelDefinition<M>
 member Rules.password static method -> Rule
@@ -15027,7 +15105,9 @@ member Rules.unlessInput(1) required List<Rule>
 member Rules.unlessInput(otherwise:) optional List<Rule> = const []
 member Rules.uppercase static method -> Rule
 member Rules.url static method -> Rule
+member Rules.url(protocols:) optional List<String> = const []
 member Rules.uuid static method -> Rule
+member Rules.uuid(version:) optional Object?
 member Rules.when static method -> Rule
 member Rules.when(0) required bool
 member Rules.when(1) required List<Rule>
@@ -15090,6 +15170,10 @@ member ScheduledTask.cronExpression(0) required String
 member ScheduledTask.daily method -> ScheduledTask
 member ScheduledTask.dailyAt method -> ScheduledTask
 member ScheduledTask.dailyAt(0) required String
+member ScheduledTask.days method -> ScheduledTask
+member ScheduledTask.days(0) required List<int>
+member ScheduledTask.daysOfMonth method -> ScheduledTask
+member ScheduledTask.daysOfMonth(0) required List<int>
 member ScheduledTask.description method -> ScheduledTask
 member ScheduledTask.description(0) required String
 member ScheduledTask.environments method -> ScheduledTask
@@ -15098,16 +15182,27 @@ member ScheduledTask.everyFifteenMinutes method -> ScheduledTask
 member ScheduledTask.everyFifteenSeconds method -> ScheduledTask
 member ScheduledTask.everyFiveMinutes method -> ScheduledTask
 member ScheduledTask.everyFiveSeconds method -> ScheduledTask
+member ScheduledTask.everyFourHours method -> ScheduledTask
+member ScheduledTask.everyFourHours(0) optional int = 0
+member ScheduledTask.everyFourMinutes method -> ScheduledTask
 member ScheduledTask.everyMinute method -> ScheduledTask
+member ScheduledTask.everyOddHour method -> ScheduledTask
+member ScheduledTask.everyOddHour(0) optional int = 0
 member ScheduledTask.everySecond method -> ScheduledTask
 member ScheduledTask.everySeconds method -> ScheduledTask
 member ScheduledTask.everySeconds(0) required int
+member ScheduledTask.everySixHours method -> ScheduledTask
+member ScheduledTask.everySixHours(0) optional int = 0
 member ScheduledTask.everyTenMinutes method -> ScheduledTask
 member ScheduledTask.everyTenSeconds method -> ScheduledTask
 member ScheduledTask.everyThirtyMinutes method -> ScheduledTask
 member ScheduledTask.everyThirtySeconds method -> ScheduledTask
+member ScheduledTask.everyThreeHours method -> ScheduledTask
+member ScheduledTask.everyThreeHours(0) optional int = 0
+member ScheduledTask.everyThreeMinutes method -> ScheduledTask
 member ScheduledTask.everyTwentySeconds method -> ScheduledTask
 member ScheduledTask.everyTwoHours method -> ScheduledTask
+member ScheduledTask.everyTwoHours(0) optional int = 0
 member ScheduledTask.everyTwoMinutes method -> ScheduledTask
 member ScheduledTask.everyTwoSeconds method -> ScheduledTask
 member ScheduledTask.fridays method -> ScheduledTask
@@ -15117,6 +15212,8 @@ member ScheduledTask.hourlyAt(0) required int
 member ScheduledTask.isDue method -> bool
 member ScheduledTask.isDue(0) required DateTime
 member ScheduledTask.isRepeatable getter -> bool
+member ScheduledTask.lastDayOfMonth method -> ScheduledTask
+member ScheduledTask.lastDayOfMonth(0) optional String = '0:00'
 member ScheduledTask.mondays method -> ScheduledTask
 member ScheduledTask.monthly method -> ScheduledTask
 member ScheduledTask.monthlyOn method -> ScheduledTask
@@ -15136,26 +15233,41 @@ member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
 member ScheduledTask.quarterly method -> ScheduledTask
+member ScheduledTask.quarterlyOn method -> ScheduledTask
+member ScheduledTask.quarterlyOn(0) optional int = 1
+member ScheduledTask.quarterlyOn(1) optional String = '0:00'
 member ScheduledTask.repeatSeconds getter -> int?
 member ScheduledTask.runInBackground method -> ScheduledTask
 member ScheduledTask.runsInBackground getter -> bool
+member ScheduledTask.saturdays method -> ScheduledTask
 member ScheduledTask.singleServer getter -> bool
 member ScheduledTask.skip method -> ScheduledTask
 member ScheduledTask.skip(0) required FutureOr<bool> Function()
 member ScheduledTask.sundays method -> ScheduledTask
+member ScheduledTask.thursdays method -> ScheduledTask
 member ScheduledTask.timezone method -> ScheduledTask
 member ScheduledTask.timezone(0) required Object
 member ScheduledTask.timezoneName getter -> String
 member ScheduledTask.timezoneOffset getter -> Duration
+member ScheduledTask.tuesdays method -> ScheduledTask
 member ScheduledTask.twiceDaily method -> ScheduledTask
 member ScheduledTask.twiceDaily(0) optional int = 1
 member ScheduledTask.twiceDaily(1) optional int = 13
+member ScheduledTask.twiceDailyAt method -> ScheduledTask
+member ScheduledTask.twiceDailyAt(0) optional int = 1
+member ScheduledTask.twiceDailyAt(1) optional int = 13
+member ScheduledTask.twiceDailyAt(2) optional int = 0
+member ScheduledTask.twiceMonthly method -> ScheduledTask
+member ScheduledTask.twiceMonthly(0) optional int = 1
+member ScheduledTask.twiceMonthly(1) optional int = 16
+member ScheduledTask.twiceMonthly(2) optional String = '0:00'
 member ScheduledTask.unlessBetween method -> ScheduledTask
 member ScheduledTask.unlessBetween(0) required String
 member ScheduledTask.unlessBetween(1) required String
 member ScheduledTask.wallTime static method -> DateTime
 member ScheduledTask.wallTime(0) required DateTime
 member ScheduledTask.wallTime(1) required Object
+member ScheduledTask.wednesdays method -> ScheduledTask
 member ScheduledTask.weekdays method -> ScheduledTask
 member ScheduledTask.weekends method -> ScheduledTask
 member ScheduledTask.weekly method -> ScheduledTask
@@ -15167,6 +15279,10 @@ member ScheduledTask.when(0) required FutureOr<bool> Function()
 member ScheduledTask.withoutOverlapping method -> ScheduledTask
 member ScheduledTask.withoutOverlapping(expiresAfter:) optional Duration = const Duration(hours: 24)
 member ScheduledTask.yearly method -> ScheduledTask
+member ScheduledTask.yearlyOn method -> ScheduledTask
+member ScheduledTask.yearlyOn(0) optional int = 1
+member ScheduledTask.yearlyOn(1) optional int = 1
+member ScheduledTask.yearlyOn(2) optional String = '0:00'
 member ScheduledTaskFinished.duration field final Duration
 member ScheduledTaskFinished.error field final Object?
 member ScheduledTaskFinished.succeeded getter -> bool
@@ -15808,6 +15924,10 @@ member SqliteDriver.transaction method <T> -> Future<T>
 member SqliteDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member SqliteDriver.unprepared method -> Future<void>
 member SqliteDriver.unprepared(0) required String
+member SqliteQueryGrammar.compileLimitOffset method -> String
+member SqliteQueryGrammar.compileLimitOffset(0) required int?
+member SqliteQueryGrammar.compileLimitOffset(1) required int?
+member SqliteQueryGrammar.compileLimitOffset(2) required Compilation
 member SqliteQueryGrammar.compileUpsert method -> CompiledQuery
 member SqliteQueryGrammar.compileUpsert(0) required String
 member SqliteQueryGrammar.compileUpsert(1) required List<Map<String, Object?>>
@@ -16582,6 +16702,7 @@ member UrlRule.maxLength field static const int
 member UrlRule.name getter -> String
 member UrlRule.passes method -> String?
 member UrlRule.passes(0) required ValidationContext
+member UrlRule.protocols field final List<String>
 member UrlRule.schemaHint getter -> Map<String, Object?>
 member UrlSigner.expiresParam field static const String
 member UrlSigner.sign method -> String
@@ -16616,6 +16737,7 @@ member UuidRule.passes method -> String?
 member UuidRule.passes(0) required ValidationContext
 member UuidRule.pattern getter -> RegExp
 member UuidRule.schemaHint getter -> Map<String, Object?>
+member UuidRule.version field final String?
 member ValidateSignatureMiddleware.handle method -> Future<Response>
 member ValidateSignatureMiddleware.handle(0) required Request
 member ValidateSignatureMiddleware.handle(1) required Future<Response> Function(Request)
@@ -17466,6 +17588,7 @@ type AcceptanceConditionRule final class extends Rule
 type AcceptanceRule final class extends Rule
 type AccessorFn <T extends Model> typedef Object? Function(T)
 type ActiveUrlRule final class extends Rule
+type AdvisingHealthCheck abstract interface class implements HealthCheck
 type AdvisoryLock final class
 type AdvisoryLockingDriver abstract interface class implements DatabaseDriver
 type AfterCommitHook typedef Future<void> Function(FutureOr<void> Function())
@@ -17785,7 +17908,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore, WindowCounterStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -18135,6 +18258,7 @@ type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk
 type RecentErrors final class implements LogHandler
 type ReclaimableQueueDriver abstract interface class implements QueueDriver
+type ReconnectingRelay abstract interface class implements BroadcastRelay
 type RecordNotFound class implements Exception
 type RecordNotFoundException final class extends HttpException
 type RefusedValueErrors abstract interface class

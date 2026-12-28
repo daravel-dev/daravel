@@ -278,6 +278,11 @@ again is checked again and dispatches `PaymentAmountMismatch` again, so
 its listeners should be idempotent. An order that was paid
 twice answers `unchanged`.
 
+A notification of a gateway whose keys are not all in `.env` is answered
+503, which the gateways retry (Midtrans four times), and the log names the
+setting that is missing: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
+.env.`
+
 ## Reconciling
 
 A notification can get lost. `dartisan payment:check ORDER-42` asks the

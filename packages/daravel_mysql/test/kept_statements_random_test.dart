@@ -338,7 +338,7 @@ final class _Lane {
 
 /// The types of the columns, each with texts that it takes.
 const Map<String, List<String>> _types = {
-  'tinyint(1)': ['0', '1'],
+  'tinyint(1)': ['0', '1', '2', '-1'],
   'smallint': ['0', '1', '-1', '5', '361'],
   'int': ['0', '1', '-7', '5', '361', '2147483647'],
   'int unsigned': ['0', '1', '5', '361', '4294967295'],

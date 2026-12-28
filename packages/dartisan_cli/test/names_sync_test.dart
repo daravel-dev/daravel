@@ -10,6 +10,7 @@ import 'package:dartisan_cli/src/region_format.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/compiled_program.dart';
 import '../../daravel/test/support/temp_directory.dart';
 
 /// `dartisan names:sync` (W9.6): the registered names as constants and URL
@@ -328,9 +329,15 @@ Future<void> main(List<String> args) async {
   print('exit \$code');
 }
 ''');
+      // Not within the time of the run: on a busy machine this alone took three
+      // minutes.
+      final program = await compileProgram(
+        script.path,
+        Directory(p.join(dir.path, 'compiled'))..createSync(),
+      );
       // No exit() in the script: it must end once main returns.
       final result = await Process.run(Platform.resolvedExecutable, [
-        script.path,
+        program,
         project.path,
       ]).timeout(const Duration(minutes: 2));
       expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
@@ -340,7 +347,7 @@ Future<void> main(List<String> args) async {
         isTrue,
       );
     },
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 10)),
   );
 }
 

@@ -15,12 +15,12 @@ final class HostAuthority {
 /// Reads [value] as `uri-host [ ":" port ]`, or returns null when it is not
 /// one: what a client sends there must not change the path, query or host
 /// the application sees (`/`, `?`, `#`, `@`, `\`, spaces and controls make
-/// it null). The host is accepted as Symfony's `Request::getHost()` accepts
-/// it (`isHostValid`): dot-separated labels of `[-a-zA-Z0-9_]` with an
+/// it null). The host is accepted as Laravel's `$request->getHost()` accepts
+/// it: dot-separated labels of `[-a-zA-Z0-9_]` with an
 /// optional final dot, a valid IPv4 address when the last label is
 /// numeric, or a valid IPv6 address in brackets. A raw IDN is refused, as
 /// there. A host longer than 253 characters, which no DNS name is (RFC 1035
-/// §2.3.4), is refused too, though Symfony has no such limit: the host is
+/// §2.3.4), is refused too, though Laravel has no such limit: the host is
 /// matched against domain routes. The port is digits up to 65535. An empty
 /// value is an empty host.
 ///

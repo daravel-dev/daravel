@@ -106,8 +106,12 @@ void main() {
 
   test('the wait is bounded, and the lock is free after its holder', () async {
     final gate = Completer<void>();
-    final holding = Migrator(release(), const []).locked(() => gate.future);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final held = Completer<void>();
+    final holding = Migrator(release(), const []).locked(() {
+      held.complete();
+      return gate.future;
+    });
+    await held.future;
     final second = Migrator(release(wait: '1'), [_Table('lock_a', [])]);
     await expectLater(second.run(), throwsA(isA<MigrationLockException>()));
     gate.complete();
@@ -153,8 +157,12 @@ void main() {
       () => release().unprepared('DROP DATABASE IF EXISTS daravel_lock_two'),
     );
     final gate = Completer<void>();
-    final holding = Migrator(admin, const []).locked(() => gate.future);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final held = Completer<void>();
+    final holding = Migrator(admin, const []).locked(() {
+      held.complete();
+      return gate.future;
+    });
+    await held.future;
     final other = release(wait: '0', database: 'daravel_lock_two');
     expect(await Migrator(other, [_Table('lock_a', [])]).run(), ['lock_a']);
     gate.complete();

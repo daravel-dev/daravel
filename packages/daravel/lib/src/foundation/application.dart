@@ -1094,6 +1094,8 @@ final class Application {
       loggingConfig,
       basePath: basePath,
       minimumLevel: _builder._logLevel,
+      // The main isolate says it, for its workers too.
+      warnOfMissing: !_supervised,
     );
     _hasLogger = true;
     exceptions.logger = logger;
@@ -2121,10 +2123,14 @@ final class Application {
         );
       }
       assets.directories.add(files);
-      router.get(
-        files.route,
-        (request) => files.serve(request, request.routeParams['path'] ?? ''),
-      );
+      router
+          .get(
+            files.route,
+            (request) =>
+                files.serve(request, request.routeParams['path'] ?? ''),
+          )
+          .hasNothingFor = (params) =>
+          !files.has(params['path'] ?? '');
     }
     container.instance<StaticAssets>(assets);
   }
@@ -2434,6 +2440,19 @@ final class Application {
         '$prefix/apps/{appId}/batch_events',
         (request) =>
             server.batchEvents(request, request.param<String>('appId')),
+      )
+      ..post(
+        '$prefix/apps/{appId}/users/{userId}/terminate_connections',
+        (request) => server.terminateConnections(
+          request,
+          request.param<String>('appId'),
+          request.param<String>('userId'),
+        ),
+      )
+      ..get(
+        '$prefix/apps/{appId}/connections',
+        (request) =>
+            server.connections(request, request.param<String>('appId')),
       )
       ..get(
         '$prefix/apps/{appId}/channels',
@@ -3066,6 +3085,12 @@ final class Application {
   /// the choice to let each worker set it ([HandlerConcurrency.auto]); both
   /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
   ///
+  /// [arguments] are those of the program (`main(List<String> args)` of
+  /// `bin/server.dart`). There are none: with any, nothing is served, a
+  /// message says where the settings come from, and the exit code is 64.
+  /// Those of a child of [processes] are [childArguments], and are let
+  /// through.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -3080,7 +3105,7 @@ final class Application {
   /// own does not check.
   ///
   /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
-  /// loop, and [MemoryThresholds.exitCode] when the server stopped near its
+  /// loop or a stop in which a worker crashed, and [MemoryThresholds.exitCode] when the server stopped near its
   /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
   static Future<int> serveWith(
     ApplicationFactory factory, {
@@ -3097,7 +3122,20 @@ final class Application {
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
+    List<String> arguments = const <String>[],
   }) async {
+    if (arguments.isNotEmpty &&
+        !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
+      // Without what follows a `=`, which may be a secret.
+      final given = arguments.map((a) => a.split('=').first).join(' ');
+      _writeToStderr(
+        'The server takes no arguments, but was given: $given. Its settings '
+        'come from the environment and .env (APP_HOST, APP_PORT, '
+        'APP_ISOLATES, APP_PROCESSES, SERVER_EMBED_QUEUE, ...); the flags '
+        'are those of `dartisan serve`.',
+      );
+      return 64;
+    }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
     // its boot, at every restart.
@@ -5356,7 +5394,7 @@ final class ApplicationBuilder {
   }
 
   /// Registers what several broadcasting servers share through for
-  /// `REVERB_SCALING_DRIVER=[name]` (`database` is built in). [server] is
+  /// `REVERB_SCALING_DRIVER=[name]` (`database` is built in). `server` is
   /// this server's name (`REVERB_SERVER_ID`).
   ApplicationBuilder withBroadcastScaling(
     String name,

@@ -116,13 +116,13 @@ final class _LastDate {
   }
 }
 
-/// A `Set-Cookie` header value in the format Laravel sends (Symfony's
-/// `Cookie::__toString`): the value is `rawurlencode`d, attributes are
-/// lower case, and a lifetime adds both `expires` and `Max-Age`.
+/// A `Set-Cookie` header value in the format Laravel sends: the value is
+/// `rawurlencode`d, attributes are lower case, and a lifetime adds both
+/// `expires` and `Max-Age`.
 ///
 /// [maxAge] `null` makes a session cookie. [sameSite] is `lax`, `strict`,
 /// `none` or `null` (no attribute). [partitioned] adds `partitioned`
-/// (CHIPS) after it, as Symfony 7.4 writes it.
+/// (CHIPS) after it, as in Laravel.
 String formatSetCookie(
   String name,
   String value, {
@@ -137,7 +137,7 @@ String formatSetCookie(
   _checkName(name);
   final buffer = StringBuffer('$name=');
   if (value.isEmpty) {
-    // Symfony writes an emptied cookie as a deletion.
+    // An emptied cookie is written as a deletion, as in Laravel.
     final past = Clock.now().toUtc().subtract(
       const Duration(seconds: 31536001),
     );
@@ -168,7 +168,7 @@ String formatSetCookie(
     buffer.write('; samesite=$lower');
   }
   if (partitioned) {
-    // CHIPS, written after SameSite as Symfony 7.4's Cookie::__toString.
+    // CHIPS, written after SameSite, as in Laravel.
     buffer.write('; partitioned');
   }
   return buffer.toString();

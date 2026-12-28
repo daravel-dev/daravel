@@ -28,7 +28,9 @@ dartisan storage:link   # serves the public disk at /storage
 ## Models
 
 A model with media mixes in `InteractsWithMedia` and lists a
-`MediaObserver`, which deletes its media and their files with it. Add the
+`MediaObserver`, which deletes its media and their files with it. They go
+before the row does, so an observer whose `deleting` can cancel the delete
+comes before it in the list. Add the
 model to `withModels(...)` so queued conversions can load it. The
 `media` relation (`InteractsWithMedia.mediaRelation`, Spatie's `media()`)
 lets a query load the media of its models together (see

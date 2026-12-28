@@ -627,7 +627,7 @@ jobs:
         run: |
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
-          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/db_transfer_values_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
           # Alone: it compares the whole database, tables of other files too.
           (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
@@ -814,6 +814,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      # The other side of db:transfer (db_transfer_values_test.dart).
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: daravel
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: daravel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U daravel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       DARAVEL_TEST_MYSQL: mysql://daravel:secret@127.0.0.1:3306/daravel_test
       DARAVEL_TEST_MYSQL_SOCKET: /tmp/daravel-mysql/mysqld.sock
@@ -904,6 +918,7 @@ jobs:
           # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
           # of its tests deadlocks (#989).
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
-          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test dart test test/db_transfer_values_test.dart --reporter=expanded)
           # Alone, as above, and as root: it makes temporary databases.
           (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)

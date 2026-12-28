@@ -4,8 +4,8 @@ library;
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-/// The hops of `X-Forwarded-For` as Symfony's `Request::getClientIps()`
-/// reads them (7.4, `normalizeAndFilterClientIps`): `:port` stripped from
+/// The hops of `X-Forwarded-For` as Laravel's `$request->ips()`
+/// reads them: `:port` stripped from
 /// an IPv4 hop, `[...]` and its `:port` from an IPv6 one, a hop that is not
 /// an address dropped, and the client the rightmost hop left that is not a
 /// trusted proxy. A hop like `unknown` hides the client: the hops on its
@@ -69,7 +69,7 @@ void main() {
       expect(request.ip, '::ffff:198.51.100.7');
     });
 
-    test('as Symfony writes it: brackets come off up to the first `]`, or '
+    test('as Laravel reads it: brackets come off up to the first `]`, or '
         'with the last character when there is none', () async {
       for (final (hop, client) in [
         ('[::1', '::'),
@@ -228,7 +228,7 @@ void main() {
           peer: 'not-an-address',
           chain: '198.51.100.7',
         );
-        // Symfony leaves no client IP (null): the peer hides the chain.
+        // Laravel leaves no client IP (null): the peer hides the chain.
         expect(request.ip, 'not-an-address');
       },
     );

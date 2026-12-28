@@ -206,28 +206,28 @@ final class Router {
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => post(path, _validated(handler)).validates(form);
+  ) => post(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `PUT`.
   RouteEntry putValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => put(path, _validated(handler)).validates(form);
+  ) => put(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `PATCH`.
   RouteEntry patchValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => patch(path, _validated(handler)).validates(form);
+  ) => patch(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `DELETE`.
   RouteEntry deleteValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => delete(path, _validated(handler)).validates(form);
+  ) => delete(path, _validated(handler)).validates(form)..markTyped();
 
   /// The kernel validates before the handler runs (`.validates`), so the
   /// input is there; [D] is an extension type over it, so the cast holds.
@@ -724,9 +724,29 @@ final class Router {
     ];
   }
 
+  /// The routes [_named] finds, by name; filled by [compile].
+  Map<String, RouteEntry> _byName = const <String, RouteEntry>{};
+
+  /// The route named [name], which is no fallback. A route may be named
+  /// before the compile and renamed after it, so the index is only the
+  /// first place to look.
+  RouteEntry? _named(String name) {
+    final indexed = _byName[name];
+    if (indexed != null && indexed.routeName == name) {
+      return indexed;
+    }
+    for (final route in _routes) {
+      if (route.routeName == name) {
+        return route;
+      }
+    }
+    return null;
+  }
+
   void _compile(MiddlewareRegistry registry) {
     _trees.clear();
     final names = <String>{};
+    final byName = <String, RouteEntry>{};
     final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
     _orderedFallbacks = [
@@ -744,34 +764,40 @@ final class Router {
       if (route.isFallback) {
         continue;
       }
+      if (name != null) {
+        byName[name] = route;
+      }
+      final spanning = route.spanningPatterns(_patterns);
       for (final method in route.methods) {
-        final tree = _trees.putIfAbsent(method, RadixTree<RouteEntry>.new);
+        final tree = _trees.putIfAbsent(
+          method,
+          () =>
+              RadixTree<RouteEntry>()
+                ..yields = (route, params) =>
+                    route.hasNothingFor?.call(params) ?? false,
+        );
         for (final variant in expandOptional(route.path)) {
           tree.insert(variant, route);
+          if (spanning.isNotEmpty) {
+            tree.insertSpanning(variant, route, spanning);
+          }
         }
       }
     }
+    _byName = byName;
     _compiled = true;
   }
 
   /// Looks up the route for [method] + [path], honouring constraints.
-  /// `HEAD` falls back to `GET`. The fallback route of [host] (if any)
-  /// answers `GET` requests that match nothing else.
+  /// `HEAD` goes where `GET` does, unless it finds a route for `HEAD` without
+  /// `GET`. The fallback route of [host] (if any) answers `GET` requests that
+  /// match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
     final upper = method.toUpperCase();
     final name = _hostName(host);
-    final direct = _lookupIn(upper, path, name);
-    if (direct != null) {
-      return direct;
-    }
-    if (upper == 'HEAD') {
-      final viaGet = _lookupIn('GET', path, name);
-      if (viaGet != null) {
-        return viaGet;
-      }
-    }
-    return upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null;
+    return _lookupIn(upper, path, name) ??
+        (upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null);
   }
 
   /// The fallback routes in the order they are asked: a literal domain, one
@@ -811,10 +837,6 @@ final class Router {
       route.matchesConstraints(params, _patterns);
 
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
-    final tree = _trees[method];
-    if (tree == null) {
-      return null;
-    }
     // The router's predicates only read the map.
     final accept = host == null
         ? _acceptWithoutHost
@@ -827,9 +849,7 @@ final class Router {
             return captured != null &&
                 route.matchesConstraints({...captured, ...params}, _patterns);
           };
-    final match =
-        tree.lookupLiteral(path, accept) ??
-        tree.lookupTrusted(path, accept: accept);
+    final match = _find(method, path, accept);
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
       return match;
@@ -841,12 +861,47 @@ final class Router {
     });
   }
 
-  /// Which captures came from the host alone. Only explanations need
-  /// this distinction. Replay the winning route in its tree to recover the
-  /// path captures before merging, including a supplied optional parameter
-  /// whose value happens to equal the host's.
+  /// The first route of the trees that answers [method] and that [accept]
+  /// takes for [path].
+  RouteMatch<RouteEntry>? _find(
+    String method,
+    String path,
+    MatchPredicate<RouteEntry> accept,
+  ) {
+    final tree = _trees[method];
+    if (method != 'HEAD') {
+      return tree?.lookupLiteral(path, accept) ??
+          tree?.lookupTrusted(path, accept: accept);
+    }
+    for (final spans in const [false, true]) {
+      final own = tree?.lookupTrusted(path, accept: accept, spans: spans);
+      if (own != null && !own.value.methods.contains('GET')) {
+        return own;
+      }
+      // Not every route for `GET` names `HEAD` (that of `match(['GET'])` does
+      // not), so only among those for `GET` is it known which goes first.
+      final get = _trees['GET']?.lookupTrusted(
+        path,
+        accept: accept,
+        spans: spans,
+      );
+      if (get != null) {
+        return get;
+      }
+    }
+    return null;
+  }
+
+  /// Which of the captures [found] came from the host alone. Only
+  /// explanations need this distinction. Replay the winning route in its tree
+  /// to recover the path captures before merging, including a supplied
+  /// optional parameter whose value happens to equal the host's.
   @internal
-  Set<String> hostOnlyParameters(RouteEntry route, String path) {
+  Set<String> hostOnlyParameters(
+    RouteEntry route,
+    String path,
+    Map<String, String> found,
+  ) {
     final names = route.domainPattern?.names;
     if (names == null || names.isEmpty) {
       return const {};
@@ -856,7 +911,10 @@ final class Router {
     }
     final match = _trees[route.methods.first]!.lookupTrusted(
       path,
-      accept: (candidate, _) => identical(candidate, route),
+      // The way that the lookup took, not one that it refused before.
+      accept: (candidate, params) =>
+          identical(candidate, route) &&
+          params.entries.every((entry) => found[entry.key] == entry.value),
     )!;
     return names.toSet()..removeAll(match.params.keys);
   }
@@ -897,13 +955,17 @@ final class Router {
     final upper = method.toUpperCase();
     final name = _hostName(host);
     // By route: one in several trees (GET and HEAD) is listed once, and
-    // its reason is the same in each.
-    final found = <RouteEntry, RouteCandidate>{};
+    // its reason is the same in each. Reached in several ways, its reason is
+    // the method if that is all that is wrong in one of them.
+    final found = <RouteEntry, RouteCandidate?>{};
     for (final tree in _trees.values) {
       // Every route the lookup reaches, none accepted: the tree's own walk.
       tree.lookupTrusted(
         path,
         accept: (route, params) {
+          if (found.containsKey(route) && found[route] == null) {
+            return false;
+          }
           if (_rejection(route, params, name) case (
             :final captured,
             :final constraint,
@@ -920,20 +982,38 @@ final class Router {
             );
           } else if (!route.methods.contains(upper) &&
               !(upper == 'HEAD' && route.methods.contains('GET'))) {
-            found[route] = RouteCandidate(
-              route: route,
-              parameters: Map<String, String>.of(params),
-              rejection: RouteRejection.method,
-            );
+            found[route] = null;
           }
           return false;
         },
       );
     }
     final order = {for (final (i, route) in _routes.indexed) route: i};
-    return found.values.toList()
-      ..sort((a, b) => order[a.route]!.compareTo(order[b.route]!));
+    return [
+      for (final MapEntry(key: route, value: refused) in found.entries)
+        refused ??
+            RouteCandidate(
+              route: route,
+              parameters: _capturesOf(route, path, name),
+              rejection: RouteRejection.method,
+            ),
+    ]..sort((a, b) => order[a.route]!.compareTo(order[b.route]!));
   }
+
+  /// What [route] takes from [path] in the lookup of its own method, were it
+  /// the only one.
+  Map<String, String> _capturesOf(
+    RouteEntry route,
+    String path,
+    String? host,
+  ) => _trees[route.methods.first]!
+      .lookupTrusted(
+        path,
+        accept: (candidate, params) =>
+            identical(candidate, route) &&
+            _rejection(route, params, host) == null,
+      )!
+      .params;
 
   /// Methods that have a route for [path] (used for `405` / `OPTIONS`).
   List<String> allowedMethods(String path, {String? host}) {
@@ -958,7 +1038,7 @@ final class Router {
 
   /// Whether a route named [name] exists.
   bool has(String name) =>
-      _routes.any((route) => route.routeName == name) ||
+      _named(name) != null ||
       fallbackRoutes.any((route) => route.routeName == name);
 
   /// Generates a path for the named route, substituting [params] and
@@ -966,10 +1046,18 @@ final class Router {
   /// the [baseUrl] is prepended.
   ///
   /// An empty value of a parameter is a missing one, as in Laravel, because
-  /// no route matches it. The empty segments of a wildcard's value (`/a//b`)
-  /// are left out, as the route receives it without them, so no path begins
-  /// with `//`. A `.` or `..` segment, which a client resolves before it
-  /// sends the request, is an [ArgumentError].
+  /// no route matches it. The slashes in the value of a wildcard stay
+  /// slashes; its empty segments (`/a//b`) are left out, as the route
+  /// receives it without them, so no path begins with `//`. A `.` or `..`
+  /// segment, which a client resolves before it sends the request, is an
+  /// [ArgumentError].
+  ///
+  /// The slashes in the value of a parameter whose constraint allows one
+  /// (`where('any', '.*')`) stay slashes too, if the route answers that path
+  /// with the same values. If it does not (another route does, or another
+  /// parameter takes a part of the value), or the value has an empty, `.` or
+  /// `..` segment (base64 may have `//`), they are escaped: the value comes
+  /// back as it was.
   ///
   /// A route with a domain gets an absolute URL on its host. A parameter of
   /// that host must be one the route answers: one label of a host name that
@@ -994,26 +1082,29 @@ final class Router {
     Map<String, Object?> params,
     Map<String, Object?> query,
   ) {
-    final route = _routes.firstWhere(
-      (route) => route.routeName == name,
-      orElse: () => throw ArgumentError('Route [$name] is not defined.'),
-    );
+    final route =
+        _named(name) ?? (throw ArgumentError('Route [$name] is not defined.'));
     final segments = <String>[];
-    final inPath = <String>{};
+    // The same with one segment for each parameter: its slashes escaped.
+    final escaped = <String>[];
+    final values = <String, String>{};
     for (final segment in RadixTree.splitPath(route.path)) {
       final paramName =
           RadixTree.paramName(segment) ?? RadixTree.wildcardName(segment);
       if (paramName == null) {
         segments.add(RadixTree.spelled(segment));
+        escaped.add(segments.last);
         continue;
       }
       final isWildcard = RadixTree.wildcardName(segment) != null;
-      var parts = _pathParts(params[paramName], isWildcard: isWildcard);
+      final divide = isWildcard
+          ? _restParts
+          : route.maySpan(paramName, _patterns)
+          ? _spanParts
+          : _onePart;
+      var parts = divide('${params[paramName] ?? ''}');
       if (parts.isEmpty) {
-        parts = _pathParts(
-          route.defaultValues[paramName],
-          isWildcard: isWildcard,
-        );
+        parts = divide('${route.defaultValues[paramName] ?? ''}');
       }
       if (parts.isEmpty) {
         if (RadixTree.isOptional(segment)) {
@@ -1031,10 +1122,26 @@ final class Router {
           'a client resolves it, escaped or not, to another path',
         );
       }
-      inPath.add(paramName);
-      segments.addAll(parts.map(Uri.encodeComponent));
+      values[paramName] = parts.join('/');
+      final written = [for (final part in parts) Uri.encodeComponent(part)];
+      segments.addAll(written);
+      isWildcard ? escaped.addAll(written) : escaped.add(written.join('%2F'));
+    }
+    final domain = route.domainPattern;
+    final host = domain?.fill(
+      params,
+      (parameter) => throw ArgumentError(
+        'Missing required parameter [$parameter] for route [$name].',
+      ),
+    );
+    if (domain != null) {
+      _checkHost(route, name, domain, host!, values.keys.toSet());
     }
     var path = '/${segments.join('/')}';
+    if (segments.length > escaped.length &&
+        !_answers(route, path, host, values)) {
+      path = '/${escaped.join('/')}';
+    }
     final queryString = Uri(
       queryParameters: <String, String>{
         for (final entry in query.entries)
@@ -1044,29 +1151,59 @@ final class Router {
     if (queryString.isNotEmpty) {
       path = '$path?$queryString';
     }
-    final domain = route.domainPattern;
-    if (domain == null) {
-      return (host: null, path: path);
-    }
-    final host = domain.fill(
-      params,
-      (parameter) => throw ArgumentError(
-        'Missing required parameter [$parameter] for route [$name].',
-      ),
-    );
-    _checkHost(route, name, domain, host, inPath);
     return (host: host, path: path);
   }
 
-  /// The path segments [value] fills: one, or those of a wildcard's value
-  /// without the empty ones, which a request's path is matched without too.
-  /// None for null and for an empty value, which no route matches.
-  static List<String> _pathParts(Object? value, {required bool isWildcard}) {
-    final text = '${value ?? ''}';
-    return [
-      for (final part in isWildcard ? text.split('/') : [text])
-        if (part.isNotEmpty) part,
-    ];
+  /// Whether [route] answers a request for [path], and with [values] for the
+  /// parameters of its path: on [host], or on any where it has no domain. None
+  /// does before the compile. Beside `GET` nobody asks for `HEAD`, which may
+  /// have a route of its own there.
+  bool _answers(
+    RouteEntry route,
+    String path,
+    String? host,
+    Map<String, String> values,
+  ) {
+    final name = _hostName(host);
+    final methods = route.methods.contains('GET')
+        ? route.methods.where((method) => method != 'HEAD')
+        : route.methods;
+    return methods.every((method) {
+      final match = name != null
+          ? _lookupIn(method, path, name)
+          // The routes of every domain are asked: on its host one goes first.
+          : _find(
+              method,
+              path,
+              (other, params) => other.matchesConstraints(params, _patterns),
+            );
+      return match != null &&
+          identical(match.value, route) &&
+          route.parameterNames.every(
+            (parameter) => match.params[parameter] == values[parameter],
+          );
+    });
+  }
+
+  /// The path segments that the value [text] of a parameter fills: one, and
+  /// none for an empty value, which no route matches.
+  static List<String> _onePart(String text) => [if (text.isNotEmpty) text];
+
+  /// Those of a wildcard's value, without the empty ones, which a request's
+  /// path is matched without too.
+  static List<String> _restParts(String text) => [
+    for (final part in text.split('/'))
+      if (part.isNotEmpty) part,
+  ];
+
+  /// Those of a parameter whose constraint allows a slash. A value that would
+  /// not come back as it is, for an empty segment (base64 has `//`, an address
+  /// `https://`) or one that a client resolves, fills one, its slashes escaped.
+  static List<String> _spanParts(String text) {
+    final parts = text.split('/');
+    return parts.any((part) => part.isEmpty || part == '.' || part == '..')
+        ? _onePart(text)
+        : parts;
   }
 
   /// Refuses a [host] on which [route] would not answer, read as a request

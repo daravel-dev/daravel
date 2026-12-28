@@ -815,13 +815,14 @@ void contract(
       const size = 64 << 20;
       var isSent = false;
       peer.add(Uint8List(size));
-      unawaited(peer.flush().then((_) => isSent = true));
+      final sent = peer.flush().then((_) => isSent = true);
       await Future<void>.delayed(const Duration(milliseconds: 500));
       // Whoever kept what nobody reads would have taken all of it.
       expect(isSent, isFalse);
       heard.subscription.resume();
       await heard.until(() => heard.bytes.length == size);
-      expect(isSent, isTrue);
+      // The system may tell the peer a moment after the listener has it.
+      await sent.timeout(const Duration(seconds: 10));
       await socket.close();
     });
   });

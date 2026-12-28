@@ -105,7 +105,14 @@ EXCEPTION WHEN duplicate_object THEN NULL; END \$\$''');
         );
         addTearDown(writes.close);
         await writes.prepare(role);
-        await writes.run(time);
+        await writes.run(
+          time,
+          isEnough: () =>
+              writes.count(_Told.success) > 100 &&
+              writes.count(_Told.cancelled) > 0 &&
+              writes.count(_Told.failure) > 0 &&
+              (!isCut || writes.count(_Told.doubt) > 0),
+        );
         final wrong = await writes.judge();
         final told = 'DARAVEL_ONCE_SEED=$seed\n${writes.summary}';
         printOnFailure(told);
@@ -256,12 +263,14 @@ GRANT ALL ON once_work, once_work_id_seq, once_row, once_log, once_dial TO $role
 ''');
 
   /// Rounds of an application each: a connection that was refused `set_config`
-  /// puts nothing in front of its writes any more.
-  Future<void> run(Duration time) async {
+  /// puts nothing in front of its writes any more. They go on for [time], and
+  /// on a busy machine until the writes are enough to judge by.
+  Future<void> run(Duration time, {required bool Function() isEnough}) async {
     const round = Duration(milliseconds: 700);
+    const longest = Duration(seconds: 45);
     final watch = Stopwatch()..start();
     final random = Random(seed);
-    while (watch.elapsed < time) {
+    while (watch.elapsed < time || !isEnough() && watch.elapsed < longest) {
       app = open();
       _isOver = false;
       final over = Timer(round, () => _isOver = true);

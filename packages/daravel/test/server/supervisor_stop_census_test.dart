@@ -229,6 +229,32 @@ void main() {
     expect(line.context, containsPair('timed_out', true));
   });
 
+  test('a worker that crashes in the stop makes the exit code 1', () async {
+    final supervisor = await supervised();
+    await supervisor.start();
+    await clients(1, '/dies');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await supervisor.stop();
+    expect(lines().single.context['missing_workers'], hasLength(1));
+    expect(supervisor.exitCode, 1);
+  });
+
+  test('one that is killed because its time is over does not, nor does an '
+      'ordinary stop', () async {
+    final stuck = await supervised(shutdownTimeout: const Duration(seconds: 1));
+    await stuck.start();
+    await clients(1, '/stuck');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await stuck.stop();
+    expect(lines().single.context['missing_workers'], hasLength(1));
+    expect(stuck.exitCode, 0);
+
+    final ordinary = await supervised();
+    await ordinary.start();
+    await ordinary.stop();
+    expect(ordinary.exitCode, 0);
+  });
+
   test('no worker told: every number is unknown', () async {
     final supervisor = await supervised(
       shutdownTimeout: const Duration(seconds: 1),

@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
@@ -144,6 +145,33 @@ void main() {
     );
     expect(await checkId([for (var i = 1; i <= 70000; i++) i]), isNotEmpty);
     expect(await db.table('my_items').count(), 2);
+  });
+
+  test('a TINYINT(1) reads as the number it holds, as in Laravel', () async {
+    // A column that a PHP application counts in: 0, 1, 2, ...
+    await db.statement('DROP TABLE IF EXISTS my_states');
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_states'));
+    await db.statement(
+      'CREATE TABLE my_states (id INT PRIMARY KEY, state TINYINT(1), '
+      'level TINYINT(1) UNSIGNED, active TINYINT(1))',
+    );
+    await db.statement(
+      'INSERT INTO my_states VALUES (1, 2, 200, 2), (2, -1, 0, 0), '
+      '(3, 1, 1, NULL)',
+    );
+    const rows = [
+      {'id': 1, 'state': 2, 'level': 200, 'active': 2},
+      {'id': 2, 'state': -1, 'level': 0, 'active': 0},
+      {'id': 3, 'state': 1, 'level': 1, 'active': null},
+    ];
+    // The text protocol, and a prepared statement.
+    expect(await db.select('SELECT * FROM my_states ORDER BY id'), rows);
+    final all = db.table('my_states').where('id', '<', 9).orderBy('id');
+    expect(await all.get(), rows);
+    expect(
+      await db.table('my_states').where('state', 2).value<int>('state'),
+      2,
+    );
   });
 
   test('CRUD, ids, upsert, named bindings and value types', () async {
@@ -717,6 +745,193 @@ void main() {
     }
   });
 
+  test('a BIT is a number and a second has the digits of its column, in both '
+      'protocols', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_digits'));
+    await db.statement('DROP TABLE IF EXISTS my_digits');
+    await db.statement(
+      'CREATE TABLE my_digits (id INT PRIMARY KEY, yes BIT(1), wide BIT(12), '
+      'most BIT(64), at DATETIME(3), stamp TIMESTAMP(6) NULL, '
+      'clock TIME(2), whole DATETIME)',
+    );
+    await db.statement(
+      "INSERT INTO my_digits VALUES (1, b'1', 2049, ~0, "
+      "'2026-02-28 13:14:15.12', '2026-02-28 13:14:15.000001', "
+      "'-26:03:04.5', '2026-02-28 13:14:15'), "
+      "(2, b'0', 0, 1, '2026-02-28 13:14:15', '2026-02-28 13:14:15', "
+      "'10:00:00', '2026-02-28 13:14:15'), "
+      '(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL)',
+    );
+    final text = await db.select('SELECT * FROM my_digits ORDER BY id');
+    expect(text, [
+      {
+        'id': 1,
+        'yes': 1,
+        'wide': 2049,
+        'most': BigInt.parse('18446744073709551615'),
+        'at': '2026-02-28 13:14:15.120',
+        'stamp': '2026-02-28 13:14:15.000001',
+        'clock': '-26:03:04.50',
+        'whole': '2026-02-28 13:14:15',
+      },
+      {
+        'id': 2,
+        'yes': 0,
+        'wide': 0,
+        'most': 1,
+        'at': '2026-02-28 13:14:15.000',
+        'stamp': '2026-02-28 13:14:15.000000',
+        'clock': '10:00:00.00',
+        'whole': '2026-02-28 13:14:15',
+      },
+      {
+        'id': 3,
+        for (final name in [
+          ...['yes', 'wide', 'most', 'at', 'stamp', 'clock', 'whole'],
+        ])
+          name: null,
+      },
+    ]);
+    // With a binding, the rows come in the binary protocol.
+    for (final rows in [
+      await db.select('SELECT * FROM my_digits WHERE id > ? ORDER BY id', [0]),
+      await db.table('my_digits').where('id', '>', 0).orderBy('id').get(),
+    ]) {
+      expect(rows, text);
+    }
+    for (final (i, yes) in [
+      1,
+      true,
+      Uint8List.fromList([1]),
+    ].indexed) {
+      await db.table('my_digits').insert({'id': 10 + i, 'yes': yes});
+      final row = await db.table('my_digits').where('id', 10 + i).first();
+      expect(row!['yes'], 1, reason: '$yes');
+    }
+    // The cast reads it, as in Laravel.
+    expect(
+      [
+        // ignore: invalid_use_of_internal_member
+        for (final model in _Digits.definition.hydrateAll(text))
+          model.getAttr<bool?>('yes'),
+      ],
+      [true, false, null],
+    );
+    // What was read finds its row again.
+    for (final row in text.take(2)) {
+      expect(
+        await db.table('my_digits').where({...row}).count(),
+        1,
+        reason: '$row',
+      );
+    }
+  });
+
+  test('an expression over a BIT is its number, whatever the server sends it '
+      'as', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_bits'));
+    await db.statement('DROP TABLE IF EXISTS my_bits');
+    await db.statement(
+      'CREATE TABLE my_bits (id INT PRIMARY KEY, yes BIT(1), wide BIT(12), '
+      'most BIT(64))',
+    );
+    await db.statement("INSERT INTO my_bits VALUES (1, b'0', 2049, ~0)");
+    final wrong = <String>[];
+    for (final (column, number) in [
+      ('yes', 0),
+      ('wide', 2049),
+      ('most', BigInt.parse('18446744073709551615')),
+    ]) {
+      for (final expression in [
+        'MAX($column)',
+        'MIN($column)',
+        for (final function in ['COALESCE', 'IFNULL', 'GREATEST', 'LEAST'])
+          '$function($column, $column)',
+        'NULLIF($column, 7)',
+        '(SELECT $column)',
+        '(SELECT MAX($column) FROM my_bits)',
+        // MySQL makes UTF-8 of the bits here.
+        if (column != 'most') ...[
+          'IF(id, $column, NULL)',
+          'CASE id WHEN 1 THEN $column END',
+        ],
+      ]) {
+        final sql = 'SELECT $expression AS it FROM my_bits';
+        for (final rows in [
+          await db.select(sql),
+          // With a binding, the rows come in the binary protocol.
+          await db.select('$sql WHERE id > ?', [0]),
+          await db.select('SELECT it FROM ($sql WHERE id > ?) AS q', [0]),
+          await db.select('$sql UNION ALL $sql'),
+        ]) {
+          if (rows.any((row) => row['it'] != number)) {
+            wrong.add('$expression: $rows');
+          }
+        }
+      }
+    }
+    expect(wrong, isEmpty);
+  });
+
+  test('a number above 2^63 - 1 is written back as it was read', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_digits'));
+    await db.statement('DROP TABLE IF EXISTS my_digits');
+    await db.statement(
+      'CREATE TABLE my_digits (id INT AUTO_INCREMENT PRIMARY KEY, '
+      'most BIT(64), first BIT(64), n BIGINT UNSIGNED)',
+    );
+    await db.statement(
+      'INSERT INTO my_digits (most, first, n) VALUES '
+      '(~0, 1 << 63, 18446744073709551614)',
+    );
+    final row = (await db.table('my_digits').first())!;
+    final most = BigInt.parse('18446744073709551615');
+    expect(row, {
+      'id': 1,
+      'most': most,
+      'first': BigInt.one << 63,
+      'n': most - BigInt.one,
+    });
+    await db.table('my_digits').insert({...row, 'id': 2});
+    // The same text with numbers of other types, and with these again.
+    await db.table('my_digits').insert({
+      'id': 3,
+      'most': 1,
+      'first': 2,
+      'n': 3,
+    });
+    await db.table('my_digits').where('id', 3).update({...row, 'id': 3});
+    expect(await db.table('my_digits').orderBy('id').get(), [
+      for (final id in [1, 2, 3]) {...row, 'id': id},
+    ]);
+    // A BigInt that would fit an int, as a computation gives it.
+    await db.table('my_digits').insert({
+      'id': 4,
+      'most': BigInt.from(5),
+      'first': BigInt.from(9223372036854775807),
+      'n': BigInt.from(7),
+    });
+    expect(await db.table('my_digits').where('id', 4).first(), {
+      'id': 4,
+      'most': 5,
+      'first': 9223372036854775807,
+      'n': 7,
+    });
+    await db.table('my_digits').where('most', BigInt.from(5)).delete();
+    for (final column in ['most', 'first', 'n']) {
+      expect(
+        await db.table('my_digits').where(column, row[column]).count(),
+        3,
+        reason: column,
+      );
+      expect(
+        await db.table('my_digits').where(column, '<', row[column]).count(),
+        0,
+        reason: column,
+      );
+    }
+  });
+
   test('an exhausted pool is reported within the connect timeout', () async {
     // #156: mysql_dart queues callers for a connection without a bound.
     final pooled = DatabaseManager(
@@ -870,6 +1085,17 @@ final class _Item extends Model {
 
   @override
   ModelDefinition<_Item> get modelDefinition => _Item.definition;
+}
+
+final class _Digits extends Model {
+  static final ModelDefinition<_Digits> definition = ModelDefinition<_Digits>(
+    table: 'my_digits',
+    factory: _Digits.new,
+    casts: {'yes': Cast.boolean},
+  );
+
+  @override
+  ModelDefinition<_Digits> get modelDefinition => _Digits.definition;
 }
 
 final class _Ping extends Job {

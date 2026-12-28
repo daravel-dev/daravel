@@ -56,8 +56,10 @@ pun: pola berikutnya yang cocok yang ditanya. `Set` kosong, atau hasil
 | :-- | :-- |
 | `GET /app/{key}` | Endpoint WebSocket tempat Echo terhubung (protokol Pusher 7) |
 | `POST /broadcasting/auth` | Menandatangani channel private dan presence, di belakang `authMiddleware` (`['auth']` secara default) |
-| `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Penerbitan event, untuk Laravel dan client HTTP Pusher lain |
-| `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Informasi channel |
+| `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Penerbitan event, untuk Laravel dan client HTTP Pusher lain; dengan `info` (`user_count,subscription_count`) jawabannya memuat jumlah di channel-channel itu |
+| `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Informasi channel, dengan `info=user_count,subscription_count` beserta jumlahnya |
+| `GET /apps/{id}/connections` | Jumlah koneksi yang mengikuti suatu channel |
+| `POST /apps/{id}/users/{userId}/terminate_connections` | Menutup koneksi pengguna yang berada di channel presence, di semua server; server yang saat itu terputus dari Redis, atau dari database selama lebih dari semenit bila database yang menjadi relay, tidak mendengarnya. Client akan tersambung lagi dan diotorisasi ulang, seperti di Reverb, jadi tolak dulu pengguna itu di `/broadcasting/auth` |
 
 Front end-nya sama dengan Laravel:
 
@@ -507,9 +509,12 @@ dengan urutan itu di semua server. Antara event dari server yang berbeda tidak
 ada urutan, dan Pusher Channels pun tidak menjanjikannya: server langsung
 meneruskan event-nya sendiri ke client-nya dan baru sesaat kemudian membaca
 event server lain, sehingga dua client bisa menerima dua event yang sama dengan
-urutan terbalik. Hal ini juga berlaku untuk user yang keluar di satu server dan
-bergabung di server lain pada saat yang sama. Bila urutan itu penting, kirimkan
-nomor atau keadaan lengkapnya bersama event.
+urutan terbalik. Bila urutan itu penting, kirimkan nomor atau keadaan lengkapnya
+bersama event. Tentang user yang keluar di satu server dan bergabung di server
+lain pada saat yang sama, client menerima keduanya dengan urutan itu lewat
+Redis. Dengan database, dan di channel dengan
+`REVERB_APP_MAX_PRESENCE_MEMBERS`, urutannya bisa terbalik sampai anggotanya
+dibandingkan (lihat di bawah).
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
@@ -532,19 +537,35 @@ pulih, lalu mencatat lagi anggota yang masih terhubung. Client di server lain
 menerima `member_added` untuk mereka. Paling lama sepuluh detik kemudian mereka
 juga menerimanya untuk user yang tadi diberitakan keluar karena koneksinya di
 server yang diam itu tidak dihitung. Dengan cara yang sama anggota kembali
-setelah Redis kehilangan datanya; di Redis Cluster tidak, bila hanya satu node
-yang kehilangan data dan bukan node yang menyimpan heartbeat itu.
+setelah Redis kehilangan datanya. Bila hanya sebagian yang hilang, misalnya
+karena satu node Redis Cluster kehilangan datanya, server yang mencatat anggota
+itu mengetahuinya saat membandingkan. Di cluster, join hanya bisa memeriksa
+heartbeat server-nya dalam langkah yang sama bila `REDIS_PREFIX` memuat hash tag
+(`{app}-`), yang menempatkan semua key aplikasi di satu node. Tanpa itu, server
+yang mencatat anggota tepat setelah Redis kehilangan heartbeat-nya, lalu
+dimatikan paksa sebelum mengirim yang berikutnya, meninggalkan anggota itu
+sampai ada yang join ke channel tersebut atau menanyakan anggotanya.
 
 `member_added` dan `member_removed` memberi tahu client apa yang berubah, dan
-salah satunya bisa tidak pernah datang: server yang dimatikan paksa setelah
-mencatat atau menghapus seorang anggota, tetapi sebelum memberi tahu yang lain,
-tidak memberi tahu siapa pun, dan tidak ada server lain yang tahu bahwa masih
-ada yang harus disampaikan. Yang bisa diandalkan client adalah daftar yang
-diterimanya saat subscribe (`here`) dan `users` dari API HTTP: keduanya dibaca
-dari state bersama. Client yang menampilkan daftar yang salah akan benar lagi
-begitu ia subscribe ulang, seperti setelah setiap sambungan ulang. Pakailah
-event itu untuk memperbarui daftar di layar, dan tanyakan ke server bila sesuatu
-bergantung pada siapa yang sedang hadir.
+salah satunya bisa tidak pernah datang: server sempat kehilangan koneksinya ke
+Redis, atau dimatikan paksa setelah mencatat seorang anggota di database tetapi
+sebelum memberi tahu yang lain. Karena itu setiap isolate worker membandingkan
+anggota channel presence yang diikuti client-nya dengan apa yang sudah
+diberitahukannya kepada setiap client, setiap `REVERB_SCALING_RECONCILE` (`30s`,
+`0` untuk tidak pernah) dan segera setelah koneksinya ke Redis pulih. Client
+yang menampilkan sesuatu yang lain menerima `member_added` atau `member_removed`
+yang belum diterimanya; client lain tidak menerima apa-apa. Isolate itu membaca
+sampai 100 channel sekaligus, dengan sampai 10.000 anggota seluruhnya atau satu
+channel yang lebih besar, untuk semua client-nya di channel itu, dan menyebar
+pembacaannya sepanjang waktu tersebut; dengan lebih dari 3.000 channel seperti
+itu, atau 300.000 anggota di dalamnya, satu putaran berlangsung lebih lama. Yang
+dibandingkan adalah siapa yang hadir: `user_info` yang berubah tidak dikirim
+lagi. Setelah Redis kehilangan datanya ia menunggu empat heartbeat, selama
+server-server mencatat lagi anggotanya.
+
+Daftar yang diterima client saat subscribe (`here`) dan `users` dari API HTTP
+dibaca dari state bersama. Pakailah event itu untuk memperbarui daftar di layar,
+dan tanyakan ke server bila sesuatu bergantung pada siapa yang sedang hadir.
 
 Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
 tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,
@@ -559,7 +580,10 @@ bawah batas itu.
 
 Dengan [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` membagi
 hal yang sama lewat Redis: frame lewat Pub/Sub, anggota dan channel cache
-di Redis, sehingga database tidak menanggungnya sama sekali.
+di Redis, sehingga database tidak menanggungnya sama sekali. Selama sebuah
+server kehilangan koneksi tempat ia mendengar server lain, client yang subscribe
+ke channel presence di sana menunggu sampai koneksi itu pulih, paling lama lima
+detik.
 
 Beri setiap server `REVERB_SERVER_ID` yang tetap bila nama host dan id
 proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
@@ -589,7 +613,12 @@ client tetap di server yang dijangkau WebSocket-nya.
 
 Client event (`client-*`, `whisper` di Echo) hanya diteruskan di channel
 private dan presence yang sudah diikuti pengirimnya, seperti yang
-disyaratkan Pusher Channels. Client event yang `data`-nya bersarang lebih
+disyaratkan Pusher Channels. Di channel presence, yang lain juga menerima
+`user_id` yang dipakai pengirim saat bergabung, dan pengirim tidak bisa
+menentukannya sendiri (`metadata.user_id` di pusher-js). Client event untuk
+channel yang belum diikuti pengirimnya ditolak dengan `pusher:error` `4009`,
+dan yang untuk channel publik dibuang. Client event yang
+`data`-nya bersarang lebih
 dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
 ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.
 

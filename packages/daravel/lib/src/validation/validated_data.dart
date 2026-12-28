@@ -1,5 +1,6 @@
 import '../http/uploaded_file.dart';
-import 'rule.dart';
+import 'input_path.dart';
+import 'php_compare.dart';
 import 'rules.dart';
 import 'typed_rules.dart';
 
@@ -7,15 +8,22 @@ import 'typed_rules.dart';
 /// rules are included (Laravel `$request->validated()` parity).
 extension type const ValidatedData(Map<String, Object?> _data)
     implements Object {
-  /// Raw value at dot [path].
-  Object? get(String path) => ValidationContext.dig(_data, path);
+  /// Raw value at dot [path]. A dot behind a backslash is part of the key, as
+  /// in a rule key: `r'a\.b'` is the key `a.b`.
+  Object? get(String path) => _at(path).value;
 
   /// Whether [path] exists.
-  bool has(String path) => ValidationContext.exists(_data, path);
+  bool has(String path) => _at(path).found;
 
-  /// The value at [path] as a string; throws when it is missing.
-  String string(String path) =>
-      _require<String>(path, (v) => v is String ? v : '$v');
+  PathLookup _at(String path) =>
+      (path.contains(r'\.')
+              ? PathPattern.parse(path).own
+              : InputPath.parse(path))
+          .lookup(_data);
+
+  /// The value at [path] as a string (`true` is `'1'` and `false` is `''`, as
+  /// PHP writes them); throws when it is missing.
+  String string(String path) => _require<String>(path, _asText);
 
   /// The uploaded file at [path] (validate it with `file`, `image` or
   /// `mimes`).
@@ -28,20 +36,19 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// The value at [path] as a string, or null when missing or null.
   String? maybeString(String path) {
     final value = get(path);
-    return value == null ? null : (value is String ? value : '$value');
+    return value == null ? null : _asText(value);
   }
 
-  /// The value at [path] as an int (`'42'` included); throws when missing
-  /// or not an integer.
-  int integer(String path) =>
-      _require<int>(path, IntegerRule.asInt, expected: 'integer');
+  /// The value at [path] as an int (`'42'` included, and a boolean as 1 or
+  /// 0); throws when missing or not an integer.
+  int integer(String path) => _require<int>(path, _asInt, expected: 'integer');
 
   /// The value at [path] as an int, or null.
-  int? maybeInteger(String path) => IntegerRule.asInt(get(path));
+  int? maybeInteger(String path) => _asInt(get(path));
 
-  /// The value at [path] as a number; throws when missing or not numeric.
-  num number(String path) =>
-      _require<num>(path, NumericRule.asNum, expected: 'number');
+  /// The value at [path] as a number (a boolean as 1 or 0); throws when
+  /// missing or not numeric.
+  num number(String path) => _require<num>(path, _asNum, expected: 'number');
 
   /// The value at [path] as a double; throws when missing or not numeric.
   double decimal(String path) => number(path).toDouble();
@@ -62,7 +69,11 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// The value at [path] as a [DateTime], or null.
   DateTime? maybeDateTime(String path) => parseDate(get(path));
 
-  /// The list at [path], its items cast to [T]; throws when missing.
+  /// The list at [path]; throws when missing. Its items are read as [T] as
+  /// [field] reads a value: `list<int>('ids')` of `ids[]=1&ids[]=2` is
+  /// `[1, 2]`, and one that [T] cannot hold is a [StateError] that names it,
+  /// also where [T] is nullable. An empty text, which only `required` and its
+  /// like refuse, is null there, unless [T] holds texts.
   ///
   /// `validated()` keeps each level as it was sent: a JSON object stays a
   /// map even when its keys are numbers. Under an `array` rule (which takes
@@ -73,16 +84,41 @@ extension type const ValidatedData(Map<String, Object?> _data)
   List<T> list<T>(String path) {
     final value = get(path);
     if (value is List<Object?>) {
-      return value.cast<T>();
+      return _items<T>(path, value);
     }
     if (value is Map<Object?, Object?>) {
       var index = 0;
       if (value.keys.every((key) => key == '${index++}')) {
-        return value.values.toList().cast<T>();
+        return _items<T>(path, value.values);
       }
     }
     throw StateError('Validated attribute [$path] is not a list.');
   }
+
+  static List<T> _items<T>(String path, Iterable<Object?> values) {
+    final kind = _base<T>();
+    final items = <T>[];
+    for (final raw in values) {
+      final item = raw == null ? null : _convert(kind, raw);
+      if (item is T && item != null) {
+        items.add(item);
+      } else if (null is T && _isEmpty(raw)) {
+        items.add(null as T);
+      } else {
+        throw StateError(
+          'Validated attribute [$path.${items.length}] is read as $T but '
+          '${raw == null ? 'is null' : 'holds ${_described(raw)}'}; add the '
+          'rule that guarantees $T, or read the list as another type.',
+        );
+      }
+    }
+    return items;
+  }
+
+  /// Whether rules take [value] for none, as the texts of a form cannot say
+  /// null.
+  static bool _isEmpty(Object? value) =>
+      value == null || (value is String && value.trim().isEmpty);
 
   /// The map at [path]; throws when missing.
   Map<String, Object?> map(String path) {
@@ -101,15 +137,21 @@ extension type const ValidatedData(Map<String, Object?> _data)
 
   /// Subset with only [keys] (top level).
   Map<String, Object?> only(List<String> keys) => {
-    for (final key in keys)
+    for (final key in keys.map(_keyOf))
       if (_data.containsKey(key)) key: _data[key],
   };
 
   /// Everything except [keys] (top level).
-  Map<String, Object?> except(List<String> keys) => {
-    for (final entry in _data.entries)
-      if (!keys.contains(entry.key)) entry.key: entry.value,
-  };
+  Map<String, Object?> except(List<String> keys) {
+    final left = {for (final key in keys) _keyOf(key)};
+    return {
+      for (final entry in _data.entries)
+        if (!left.contains(entry.key)) entry.key: entry.value,
+    };
+  }
+
+  // The key that [written] is as the key of a rule.
+  static String _keyOf(String written) => PathPattern.parse(written).dotted;
 
   /// Mutable copy of the data.
   Map<String, Object?> toMap() => Map<String, Object?>.of(_data);
@@ -119,13 +161,20 @@ extension type const ValidatedData(Map<String, Object?> _data)
 
   /// The value of [field] as its declared type [T], converted as the typed
   /// accessors do (`int` from `'42'`, `bool` from `'1'`, `DateTime` from a
-  /// date string, ...). Null only when [T] is nullable and the value is
-  /// missing or null.
+  /// date string, ...). Null only when [T] is nullable, and the value is
+  /// missing, null, an empty text, or one that such a type cannot hold. Where
+  /// [T] is any other type, `UploadedFile?` or `List<Object?>?`, a value that
+  /// is none is a [StateError] too.
   ///
-  /// A value the rules let through but [T] cannot hold (a `Field<int>`
-  /// whose rules do not include `integer`) is a [StateError] naming the
-  /// field, the declared type and the value, so the mismatch between the
-  /// field's type and its rules shows in development, not as a cast error.
+  /// Where a value of any type is asked for, as in a map literal, Dart takes
+  /// `Object?` for [T] and the value comes as it was sent. Name the type
+  /// there: `{'age': data.field<int>(age)}`.
+  ///
+  /// Where [T] is not nullable, a value the rules let through but it cannot
+  /// hold (a `Field<int>` whose rules do not include `integer`) is a
+  /// [StateError] naming the field, the declared type and the value, so the
+  /// mismatch between the field's type and its rules shows in development,
+  /// not as a cast error.
   T field<T>(Field<T> field) {
     final raw = get(field);
     final nullable = null is T;
@@ -138,34 +187,43 @@ extension type const ValidatedData(Map<String, Object?> _data)
         'declare it Field<$T?> or make it required.',
       );
     }
-    final Object? converted = switch (_base<T>()) {
-      _Kind.string => raw is String ? raw : null,
-      _Kind.integer => IntegerRule.asInt(raw),
-      _Kind.float => NumericRule.asNum(raw)?.toDouble(),
-      _Kind.number => NumericRule.asNum(raw),
-      _Kind.boolean => BooleanRule.asBool(raw),
-      _Kind.dateTime => parseDate(raw),
-      _Kind.data => switch (raw) {
-        Map<String, Object?>() => ValidatedData(raw),
-        Map<Object?, Object?>() => ValidatedData(
-          raw.map((k, v) => MapEntry('$k', v)),
-        ),
-        _ => null,
-      },
-      _Kind.other => raw,
-    };
+    final converted = _convert(_base<T>(), raw);
     if (converted is T) {
       return converted;
     }
-    // Never the value itself: it is user input (a password or a token on a
-    // misdeclared field) and this error reaches the log. Its runtime type,
-    // and a string's length, are enough to see the mismatch.
+    if (nullable && _isEmpty(raw)) {
+      return null as T;
+    }
     throw StateError(
-      'Validated attribute [$field] is declared Field<$T> but holds a '
-      '${raw.runtimeType}${raw is String ? ' of length ${raw.length}' : ''}; '
-      'add the rule that guarantees $T, or change the field type.',
+      'Validated attribute [$field] is declared Field<$T> but holds '
+      '${_described(raw)}; add the rule that guarantees $T, or change the '
+      'field type.',
     );
   }
+
+  static Object? _convert(_Kind kind, Object raw) => switch (kind) {
+    _Kind.string => phpTextOfInput(raw),
+    _Kind.integer => _asInt(raw),
+    _Kind.float => _asNum(raw)?.toDouble(),
+    _Kind.number => _asNum(raw),
+    _Kind.boolean => BooleanRule.asBool(raw),
+    _Kind.dateTime => parseDate(raw),
+    _Kind.data => switch (raw) {
+      Map<String, Object?>() => ValidatedData(raw),
+      Map<Object?, Object?>() => ValidatedData(
+        raw.map((k, v) => MapEntry('$k', v)),
+      ),
+      _ => null,
+    },
+    _Kind.other => raw,
+  };
+
+  // Never the value itself: it is user input (a password or a token on a
+  // misdeclared field) and the error reaches the log. Its runtime type, and a
+  // string's length, are enough to see the mismatch.
+  static String _described(Object raw) =>
+      'a ${raw.runtimeType}'
+      '${raw is String ? ' of length ${raw.length}' : ''}';
 
   static _Kind _base<T>() {
     bool isType<B>() => T == B || _typeOf<T>() == _typeOf<B?>();
@@ -178,6 +236,17 @@ extension type const ValidatedData(Map<String, Object?> _data)
     if (isType<ValidatedData>()) return _Kind.data;
     return _Kind.other;
   }
+
+  // What a rule let through by the text that PHP writes for it (`in:0,1`
+  // takes `true` and `1.0`) reads as PHP's cast of it.
+
+  static int? _asInt(Object? value) =>
+      value is bool ? (value ? 1 : 0) : IntegerRule.asInt(value);
+
+  static num? _asNum(Object? value) =>
+      value is bool ? (value ? 1 : 0) : NumericRule.asNum(value);
+
+  static String _asText(Object? value) => phpTextOfInput(value) ?? '$value';
 
   T _require<T>(
     String path,

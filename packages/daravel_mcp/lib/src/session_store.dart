@@ -157,7 +157,7 @@ final class McpSessionStore {
 
   /// The messages after event [after], oldest first, as (number, JSON
   /// text): at most the last [replay]. A missing message stops the list
-  /// ([gap] is its number): it may be numbered but not stored yet by
+  /// (`gap` is its number): it may be numbered but not stored yet by
   /// another isolate, and comes next time. With [skipGaps] missing
   /// messages (expired, evicted) are skipped instead.
   Future<({List<(int, String)> events, int? gap})> eventsAfter(

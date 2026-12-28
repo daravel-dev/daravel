@@ -75,7 +75,7 @@ void oddEnds(Map<String, DatabaseManager Function()> open) {
         expect(faults, isEmpty, reason: '\n${faults.join('\n\n')}');
         expect(outcomes['done'], greaterThan(20), reason: '$outcomes');
         expect(outcomes['error'], greaterThan(50), reason: '$outcomes');
-      });
+      }, timeout: const Timeout(Duration(minutes: 2)));
 
       test('some at random', () async {
         final faults = <String>[];

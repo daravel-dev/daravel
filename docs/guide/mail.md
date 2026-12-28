@@ -81,6 +81,20 @@ values you put into HTML with `escapeHtml`. Give a text part as well as the
 HTML when you can, because clients and spam filters prefer messages that
 have both.
 
+An image that the HTML shows is embedded with `embed`, Laravel's
+`$message->embed()`: called in `content`, it puts the file in the message and
+gives the `cid:` address for the `src`, in `html` and in `markdown` alike.
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#mail-embed -->
+```dart
+@override
+MailContent content() {
+  final logo = embed(MailAttachment.file('public/images/logo.png'));
+  return MailContent(html: '<img src="$logo" alt="Example Ltd">');
+}
+```
+<!-- /include -->
+
 ```dart
 await Mail.to(user).send(OrderShipped(order));
 await Mail.to('Ops <ops@example.com>')
@@ -93,7 +107,8 @@ Recipients are addresses, `Name <address>` strings, models with an `email`
 (and `name`) attribute, or lists of them. The sender is the envelope's
 `from`, or `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
 
-Messages are standard MIME: text and HTML as `multipart/alternative`,
+Messages are standard MIME: text and HTML as `multipart/alternative`, the
+HTML and what it embeds as `multipart/related`,
 quoted-printable bodies, base64 attachments, and RFC 2047 / 2231 encoding
 for non-ASCII subjects, names and file names. Bcc recipients receive the
 message without appearing in it. Subjects, names, addresses and headers

@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import '../database/orm/keys.dart';
+import '../foundation/json_text.dart';
 import '../foundation/untrusted_json.dart';
 
 /// String helpers with Laravel's `Str` semantics (BLUEPRINT_V2 §7.12).
@@ -347,15 +348,9 @@ abstract final class Str {
   /// Whether [value] is 7-bit ASCII only.
   static bool isAscii(String value) => value.codeUnits.every((c) => c < 0x80);
 
-  /// Whether [value] is valid JSON.
-  static bool isJson(String value) {
-    try {
-      decodeUntrustedJsonText(value);
-      return true;
-    } on FormatException {
-      return false;
-    }
-  }
+  /// Whether [value] is JSON that [decodeUntrustedJsonText] reads.
+  static bool isJson(String value) =>
+      isJsonText(value) && !jsonTextKeysCollide(value);
 
   // -- Generators ------------------------------------------------------------
 

@@ -48,16 +48,32 @@ SQL|Lease|memory|FALSE|TRUE|Left
 SQL|Lease|mute|x.hb >= Mute|FALSE|Living
 SQL|Lease|all|x.restores = 1|FALSE|Living
 SQL|Lease|returning|x.a \\notin {\"put\",\"check\"}|TRUE|Living
+SQL|Lease|again|x.restores > 0|FALSE|Living
+SQL|Lease|told|~same|FALSE|Living
 SQLFound|Lease|orphan|x.old = 6|FALSE|Found
 Redis|Lease|expiry|~x.had|FALSE|Living
 Redis|Lease|heartbeat|x.hb = Silent|TRUE|Unharmed
 Redis|Lease|all|x.restores = 1|FALSE|Living
 Redis|Lease|returning|x.a \\notin {\"put\",\"check\"}|TRUE|Living
+Redis|Lease|again|x.restores > 0|FALSE|Living
+Redis|Lease|told|~same|FALSE|Living
 Listing|Listing|order|\"row\" \\notin join|TRUE|Listed
 Cluster|Lease|entry|x.row = x.s[i]|TRUE|Living
 RedisFound|Lease|look|x.hb = Silent|TRUE|Found
 RedisFound|Lease|recheck|x.hb = Silent|TRUE|Found
-RedisFound|Lease|lease|x.quiet < Silent|TRUE|Found
+RedisFound|Lease|key|x.hb < Silent|TRUE|Found
+RedisFound|Lease|list|Together|FALSE|Found
+ClusterFound|Lease|lease|x.quiet < Silent|TRUE|Found
+Rounds|Reconcile|touched|~x.touched[i]|TRUE|Forward
+Rounds|Reconcile|captured|x.w = \"on\"|TRUE|Forward
+Rounds|Reconcile|same|x.cap[i] = x.sub|x.cap[i] # 0|Forward
+Rounds|Reconcile|alone|\\A j \\in R : x.r[j] = \"idle\"|TRUE|Forward
+Rounds|Reconcile|silent|~g.m|TRUE|Patient
+Losses|Reconcile|own|x.own|TRUE|Patient
+Losses|Reconcile|wary|~x.wary|TRUE|Patient
+Scripts|Reconcile|early|x.w \\in {\"asked\",\"answered\"}|FALSE|Exact
+Scripts|Reconcile|ready|~x.away|TRUE|Exact
+Scripts|Reconcile|echo|~f.b /\\ ~x.away|FALSE|Exact
 ListingCluster|Listing|look|row|FALSE|Joined
 Presence|Presence|retry|FALSE|TRUE|Removed
 Relay|Relay|front|0|MinId(ids)|Startup

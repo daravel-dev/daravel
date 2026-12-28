@@ -288,7 +288,9 @@ void main() {
     expect(trip.without(1500), inInclusiveRange(900, 1000));
   });
 
-  /// A driver on [server] whose read has run once, so that it may share.
+  /// A driver on [server] whose read has run once, so that it may share. With
+  /// [rounds] it has run as often on all connections, and never slowly: after
+  /// two slow runs it does not share for a while.
   Future<PostgresDriver> open(
     _Server server, {
     int pool = 1,
@@ -296,6 +298,7 @@ void main() {
     Duration queryTimeout = const Duration(seconds: 5),
     Duration connectTimeout = const Duration(seconds: 5),
     bool tls = false,
+    int rounds = 0,
   }) async {
     for (var attempt = 1; ; attempt++) {
       await server.start(tls: tls);
@@ -312,9 +315,23 @@ void main() {
         sslMode: tls ? PostgresSslMode.require : PostgresSslMode.disable,
       )..poolWaits = (_) {};
       await driver.connect();
+      if (rounds > 0) {
+        // Each needs one alone: all are open before a read is timed.
+        await Future.wait([
+          for (var i = 0; i < pool; i++)
+            driver.select('$read FOR UPDATE', [1000]),
+        ]);
+      }
       final watch = Stopwatch()..start();
       await driver.select(read, [1]);
-      final isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      var isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      for (var round = 0; isShort && round < rounds; round++) {
+        watch.reset();
+        await Future.wait([
+          for (var i = 0; i < pool; i++) driver.select(read, [i]),
+        ]);
+        isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      }
       server.asked.clear();
       if (isShort || attempt == 50) {
         addTearDown(() async {
@@ -788,12 +805,8 @@ void main() {
     test('and is to be run again when the cancel could go out: that would hit '
         'the next', () async {
       final server = _Server();
-      final driver = await open(server, pool: 2, tls: true);
       // Both connections keep the statement.
-      for (var i = 0; i < 4; i++) {
-        await all([ask(driver, 0), ask(driver, 1)]);
-      }
-      server.asked.clear();
+      final driver = await open(server, pool: 2, tls: true, rounds: 4);
       server.hold();
       final heads = [ask(driver, 0), ask(driver, 1)];
       await until(() => server.asked.length == 2);
@@ -903,6 +916,105 @@ void main() {
       expect(await all(heads), [1, 2]);
       expect(server.asked, hasLength(8));
       expect(server.sessions, 2, reason: 'both connections are whole');
+    });
+
+    for (final (where, lost) in [
+      ('a connection that has become free', false),
+      ('the place of a connection that was lost', true),
+    ]) {
+      test('is not cancelled for those that were not sent: they go to $where, '
+          'though nothing ended sooner there', () async {
+        final server = _Server();
+        final driver = await open(server, pool: 2);
+        server.hold();
+        final slow = ask(driver, 1);
+        await until(() => server.asked.length == 1);
+        // It needs a connection alone, and takes as long as the slow one.
+        final other = all([
+          driver.select('$read FOR UPDATE', [2]),
+        ]);
+        await until(() => server.asked.length == 2);
+        final others = [for (var i = 0; i < 3; i++) ask(driver, 10 + i)];
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (lost) {
+          server
+            ..holdOnly({1, 2})
+            ..drop(of: 2);
+        } else {
+          server.holdOnly({1});
+        }
+        expect(await other, [lost ? isA<Exception>() : isA<List<Object?>>()]);
+        // From twice that time on it would be the slow one that is slow.
+        expect(await all(others).timeout(const Duration(milliseconds: 1500)), [
+          for (var i = 0; i < 3; i++) 10 + i,
+        ]);
+        expect(server.cancels, 0);
+        server.open();
+        expect(await slow, 1);
+        expect(server.asked, [1, 2, 10, 11, 12]);
+        expect(server.sessions, lost ? 3 : 2);
+      });
+    }
+
+    test('keeps those behind it while the pool closes: no other connection '
+        'would take them', () async {
+      final server = _Server();
+      final driver = await open(server, pool: 2, shared: 600);
+      server.hold();
+      final heads = [ask(driver, 1), ask(driver, 2)];
+      await until(() => server.asked.length == 2);
+      final others = [for (var i = 0; i < 1198; i++) ask(driver, 10 + i)];
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // From now on the other connection gets on, a read at each turn of the
+      // event loop, and ends each sooner.
+      final closed = driver.close();
+      server
+        ..takes = ((_) => Duration.zero)
+        ..holdOnly({1});
+      await until(() => server.asked.length == 601);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      server.open();
+      expect(await all([...heads, ...others]), [
+        1,
+        2,
+        for (var i = 0; i < 1198; i++) 10 + i,
+      ]);
+      expect(server.cancels, 0);
+      await closed;
+    });
+
+    test('is left alone when the connection that was quick before does not '
+        'get on either, and reads share as before', () async {
+      // Where this process halts, one of them may seem to get on.
+      for (var attempt = 1; ; attempt++) {
+        final server = _Server();
+        final driver = await open(server, pool: 2);
+        final heldUp = _HeldUp();
+        server.hold();
+        final heads = [ask(driver, 0), ask(driver, 1)];
+        await until(() => server.asked.length == 2);
+        final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
+        server.release();
+        await all(heads);
+        await until(() => server.asked.length == 6);
+        // The first of each line.
+        server.holdOnly({10, 11});
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        batch.add(ask(driver, 14));
+        await pumpEventQueue();
+        final waiting = driver.poolUsage()!.waiting;
+        final longest = heldUp.stop();
+        server.open();
+        final got = await all(batch);
+        if (longest > const Duration(milliseconds: 30) && attempt < 20) {
+          continue;
+        }
+        expect(got, [10, 11, 12, 13, 14]);
+        expect(server.cancels, 0, reason: 'held up for $longest at most');
+        expect(waiting, 0, reason: 'the last one joined a line');
+        expect(server.asked, hasLength(7), reason: 'none ran twice');
+        return;
+      }
     });
 
     test(
@@ -1250,14 +1362,15 @@ void main() {
     test('is left alone when the reads elsewhere end no sooner: then the '
         'server is slow, and a cancel gives it more to do', () async {
       const pool = 6;
-      // An answer that this process hears of late looks like a slow read: such
-      // a run says nothing. The slowest takes 80 ms, and twice the fastest is
-      // 120.
+      // An answer that this process hears of late looks like a slow read, and
+      // makes the one behind it look like a quick one. The slowest takes 95 ms
+      // and twice the quickest is 180, so that takes 28 ms: a run with so long
+      // a pause says nothing.
       for (var attempt = 1; ; attempt++) {
         final server = _Server();
         final driver = await open(server, pool: pool);
         server
-          ..takes = ((session) => Duration(milliseconds: 60 + 4 * session))
+          ..takes = ((session) => Duration(milliseconds: 90 + session))
           ..hold();
         final heldUp = _HeldUp();
         final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
@@ -1266,7 +1379,7 @@ void main() {
         final got = await all(reads);
         final longest = heldUp.stop();
         expect(got, [for (var i = 0; i < pool * 8; i++) i]);
-        if (longest > const Duration(milliseconds: 30) && attempt < 20) {
+        if (longest > const Duration(milliseconds: 25) && attempt < 20) {
           continue;
         }
         expect(server.cancels, 0, reason: 'held up for $longest at most');

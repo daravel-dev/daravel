@@ -47,7 +47,7 @@ void main() {
 
   List<Object?> got(List<BatchedRead> batch) => [
     for (final read in batch)
-      read.error ?? read.result?.rows.single.colAt(0).toString(),
+      read.error ?? read.result?.rows.firstOrNull?.colAt(0).toString(),
   ];
 
   /// The batch fails as a whole, no read of it has rows, and the connection
@@ -312,6 +312,113 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(connection.connected, isTrue);
+  });
+
+  group('when the server is asked what its limit has hit,', () {
+    /// 1, 2 and 3, of which 2 took as long ([took], in milliseconds), and
+    /// those of [empty] have no row. The answer to that is [reply], which
+    /// comes after [time]; with [isClosed] the socket is closed from outside
+    /// before it can be asked.
+    Future<List<BatchedRead>> ask(
+      List<int> reply, {
+      Map<int, int> took = const {2: 95},
+      Duration time = Duration.zero,
+      Duration? limit,
+      Set<int> empty = const {},
+      bool isClosed = false,
+    }) async {
+      connection
+        ..isMariaDb = true
+        ..serverLimit = const Duration(milliseconds: 100);
+      server
+        ..before = ((value) =>
+            Future<void>.delayed(Duration(milliseconds: took[value] ?? 0)))
+        ..beforeText = ((_) => Future<void>.delayed(time))
+        ..answer = ((value, right) => switch (value) {
+          _ when empty.contains(value) => MySqlReply.none(),
+          // Together with the answer to the PING.
+          3 when isClosed => [...right, ...MySqlReply.ok()],
+          null when isClosed => const [],
+          _ => right,
+        })
+        ..other = (_, _) => reply;
+      final closing = RowsWanted(
+        collect: (_, _, {required binary}) {
+          connection.getSocket().destroy();
+          return null;
+        },
+      );
+      final batch = [
+        ...reads([1, 2]),
+        BatchedRead(sql, [3], rows: isClosed ? closing : null),
+      ];
+      for (final read in batch) {
+        read
+          ..limit = limit
+          ..onLate = () => fail('told that it is late');
+      }
+      await sendTogether(batch);
+      expect(got(batch), [
+        for (final value in [1, 2, 3]) empty.contains(value) ? null : '$value',
+      ]);
+      return batch;
+    }
+
+    test('nobody is told that it is late: the answers are there', () async {
+      final batch = await ask(
+        MySqlReply.hits(0),
+        time: const Duration(milliseconds: 150),
+        limit: const Duration(milliseconds: 150),
+      );
+      expect(batch.map((read) => read.mayBeCut), [false, false, false]);
+      expect((await connection.execute(sql, [5])).rows, hasLength(1));
+    });
+
+    test('each one that it says counts once', () async {
+      for (final isCut in [true, false]) {
+        final batch = await ask(MySqlReply.hits(1));
+        expect(batch.map((read) => read.mayBeCut), [false, isCut, false]);
+      }
+    });
+
+    // An isolate that was busy reads several answers at once: the time that
+    // one of them took is then in that of another, before it.
+    test('one behind it that has found nothing may be what was hit', () async {
+      var batch = await ask(MySqlReply.hits(1), empty: {1, 3});
+      expect(batch.map((read) => read.mayBeCut), [false, true, true]);
+      batch = await ask(MySqlReply.hits(1), empty: {1, 3});
+      expect(batch.map((read) => read.mayBeCut), [false, false, false]);
+      batch = await ask(MySqlReply.hits(2), took: {1: 95}, empty: {3});
+      expect(batch.map((read) => read.mayBeCut), [true, false, true]);
+    });
+
+    test('also when only all of them together took as long', () async {
+      final batch = await ask(
+        MySqlReply.hits(1),
+        took: {1: 48, 2: 48},
+        empty: {2},
+      );
+      expect(batch.map((read) => read.mayBeCut), [false, true, false]);
+    });
+
+    for (final (what, reply, isClosed) in [
+      ('the connection ends', MySqlReply.hangUp, false),
+      ('nothing comes', const <int>[], false),
+      ('it cannot be sent', const <int>[], true),
+    ]) {
+      for (final isEmpty in [false, true]) {
+        final but = isEmpty ? ', but for one that has found nothing' : '';
+        test('and $what, they are no less there$but', () async {
+          final batch = await ask(
+            reply,
+            empty: {if (isEmpty) 2},
+            isClosed: isClosed,
+          );
+          expect(batch.map((read) => read.mayBeCut), [false, isEmpty, false]);
+          expect(connection.connected, isFalse);
+        });
+      }
+    }
   });
 
   test('when nobody waits any more, the connection has a grace', () async {

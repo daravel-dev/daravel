@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -13,7 +14,14 @@ void main() {
   /// What a request for `/held` waits for.
   late Completer<void> held;
 
+  late int limitMs;
+
+  /// The longest that the machine has held this isolate up, server and clients
+  /// alike, since it was set to zero, in ms.
+  late int stood;
+
   Future<void> serve(Duration maxQueueDelay) async {
+    limitMs = maxQueueDelay.inMilliseconds;
     held = Completer<void>();
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -45,9 +53,10 @@ void main() {
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
         maxConcurrency: 1,
-        // Longer than what is asked during a stop takes: on Windows a timer of
-        // 1 ms takes 16 or 32, and one request comes after the other.
-        drainDelay: const Duration(seconds: 12),
+        // Until the test is over, however long the machine takes for what is
+        // asked during a stop: its end is a stop by force.
+        shutdownTimeout: const Duration(hours: 1),
+        drainDelay: const Duration(minutes: 30),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
@@ -56,6 +65,14 @@ void main() {
     addTearDown(() => engine.stop(force: true));
     client = HttpClient();
     addTearDown(() => client.close(force: true));
+    final clock = Stopwatch()..start();
+    var last = stood = 0;
+    final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
+      final now = clock.elapsedMilliseconds;
+      stood = max(stood, now - last - 5);
+      last = now;
+    });
+    addTearDown(watch.cancel);
   }
 
   Future<int> ask(String path) async {
@@ -68,6 +85,19 @@ void main() {
   }
 
   Future<int> get(int ms) => ask('/wait/$ms');
+
+  /// Expects that [ask] is served. A worker that stood still for longer than
+  /// its limit refuses, as it should: then it is asked once more.
+  Future<void> served(Future<List<int>> Function() ask) async {
+    while (true) {
+      stood = 0;
+      final answers = await ask();
+      if (stood < limitMs ~/ 2 || answers.every((status) => status == 200)) {
+        expect(answers, everyElement(200));
+        return;
+      }
+    }
+  }
 
   Future<void> inFlight(int count) async {
     final clock = Stopwatch()..start();
@@ -85,27 +115,27 @@ void main() {
     }
   }
 
-  test('a slow request with others behind it: whoever comes to a free handler '
+  test('a slow request with one behind it: whoever comes to a free handler '
       'afterwards is served', () async {
     await serve(const Duration(milliseconds: 30));
     // Held until the 503 is there: a handler that took 200 ms was free again
     // by then on a busy machine, and the request was served.
     final first = [ask('/held')];
     await inFlight(1);
-    first.addAll([get(0), get(0)]);
-    await inFlight(3);
+    // Only one: a second that a busy machine held up for longer than the limit
+    // was refused, as it should be, and never in flight.
+    first.add(get(0));
+    await inFlight(2);
     await Future<void>.delayed(const Duration(milliseconds: 100));
     // The first in line has waited longer than the limit.
     expect(await get(0), 503);
     held.complete();
-    expect(await Future.wait(first), [200, 200, 200]);
+    expect(await Future.wait(first), [200, 200]);
     await quiet();
-    final answers = <int>[];
     for (var n = 0; n < 40; n++) {
-      answers.add(await get(0));
+      await served(() async => [await get(0)]);
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
-    expect(answers, everyElement(200));
   });
 
   /// Many times what the one handler can do, for 600 ms.
@@ -114,7 +144,9 @@ void main() {
     final clock = Stopwatch()..start();
     while (clock.elapsedMilliseconds < 600) {
       while (storm.length < clock.elapsedMilliseconds) {
-        storm.add(get(ms));
+        // When the machine holds the server up, the system itself refuses
+        // some: Windows lets 200 wait for it.
+        storm.add(get(ms).onError<SocketException>((_, _) => 0));
       }
       await Future<void>.delayed(const Duration(milliseconds: 2));
     }
@@ -129,19 +161,18 @@ void main() {
     expect(await Future.wait(requests), contains(503));
     await quiet();
     for (var n = 0; n < 5; n++) {
-      final burst = await Future.wait([for (var i = 0; i < 60; i++) get(1)]);
-      expect(burst, everyElement(200));
+      await served(() => Future.wait([for (var i = 0; i < 60; i++) get(1)]));
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a storm that is over sends nobody out of the line', () async {
     await serve(const Duration(milliseconds: 100));
     expect(await Future.wait(await storm()), contains(503));
     await quiet();
-    final slow = get(400);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    final next = get(0);
-    expect(await slow, 200);
-    expect(await next, 200);
+    await served(() async {
+      final slow = get(400);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return Future.wait([slow, get(0)]);
+    });
   });
 }

@@ -1222,8 +1222,8 @@ final class Outcome {
   bool hasValidated = false;
 
   /// The first thing in which this outcome is not [other], with both; null
-  /// when they are the same.
-  String? differsFrom(Outcome other) {
+  /// when they are the same. Each is compared as [asRead] gives it.
+  String? differsFrom(Outcome other, [String? Function(String?)? asRead]) {
     final fields = <(String, String?, String?)>[
       ('the exception of the constructor', built, other.built),
       ('validated() before run()', early, other.early),
@@ -1236,7 +1236,7 @@ final class Outcome {
       ('what the rules and hooks were shown', log, other.log),
     ];
     for (final (name, mine, theirs) in fields) {
-      if (mine != theirs) {
+      if (asRead == null ? mine != theirs : asRead(mine) != asRead(theirs)) {
         return '$name\n  today:  $mine\n  frozen: $theirs';
       }
     }
@@ -1367,8 +1367,11 @@ Future<Outcome> _observe(
           ...c.rules.keys,
           ..._readPaths,
         })
-          '$path: ${_attempt(() => validated.get(path))} '
-              '${_attempt(() => validated.has(path))}',
+          // One with an escaped dot is read as a rule key is, which the
+          // frozen copy does not know (`escaped_dot_test.dart`).
+          if (!path.contains(r'\.'))
+            '$path: ${_attempt(() => validated.get(path))} '
+                '${_attempt(() => validated.has(path))}',
       ].join('; ');
     }
   } on Object catch (error) {
@@ -1506,8 +1509,36 @@ final class Differential {
       stats?.keysMeeting++;
       return null;
     }
+    if (difference != null && _escapesDot(plain, now)) {
+      stats?.dotsEscaped++;
+      return null;
+    }
+    if (difference != null &&
+        '${plain.rules}'.contains('distinct') &&
+        (_holdsEmptyKey(plain.data) ||
+            _partialAsterisk.hasMatch('${plain.rules}'))) {
+      stats?.distinctOverEmptyKeys++;
+      return null;
+    }
+    if (difference != null && now.differsFrom(then, _sizeAside) == null) {
+      stats?.sizesOfBooleans++;
+      return null;
+    }
     return difference;
   }
+
+  /// Whether a key somewhere in [value] is empty. `distinct` compares the
+  /// values below one too, which the frozen copy does not.
+  static bool _holdsEmptyKey(Object? value) => switch (value) {
+    final Map<Object?, Object?> map =>
+      map.containsKey('') || map.values.any(_holdsEmptyKey),
+    final List<Object?> list => list.any(_holdsEmptyKey),
+    _ => false,
+  };
+
+  /// A `*` that is a part of a key (`a*`): in `distinct` it stands for no
+  /// character too, which the frozen copy does not know either.
+  static final RegExp _partialAsterisk = RegExp(r'[\w\\]\*|\*[\w\\]|\*\*');
 
   /// Whether an exclude rule of [c] can leave out an element of a list. The
   /// frozen copy leaves it in place, so it is no reference for what follows
@@ -1566,6 +1597,25 @@ final class Differential {
     return c.rules.entries.any((e) => meets(PathPattern.parse(e.key), e.value));
   }
 
+  /// Whether a rule key or a field a rule names in [c] holds an escaped dot,
+  /// whose backslash the frozen copy takes for one of the key
+  /// (`escaped_dot_test.dart` has the rules for it), or a probe looked for
+  /// the name of an attribute that reads like one: a key of the input ends
+  /// with a backslash or holds `\.`.
+  static bool _escapesDot(DiffCase c, Outcome outcome) =>
+      '${c.rules}${outcome.log}'.contains(r'\.');
+
+  /// [text] without the size that `gt`, `gte`, `lt` and `lte` name of a
+  /// boolean: 1 or 0, where the frozen copy says "null".
+  static String? _sizeAside(String? text) => text?.replaceAllMapped(
+    _sizeOfBoolean,
+    (match) => '${match[1]} (a boolean)',
+  );
+
+  static final RegExp _sizeOfBoolean = RegExp(
+    r'(than|than or equal to|have) (?:null|[01])(?= characters| items|\.)',
+  );
+
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
 
   static Object? _writable(Object? value) => switch (value) {
@@ -1582,7 +1632,8 @@ final class Differential {
   /// [data]: `ValidationContext.dig` and `exists` and
   /// `Validator.expandPattern` for [path], and a `ValidationContext` built
   /// by its public constructor for [attribute] of [pattern], which [probe]
-  /// reads. Where the two libraries differ, null when they do not.
+  /// reads. Where the two libraries differ, null when they do not or only by
+  /// an escaped dot ([_escapesDot]), which `dig` and `exists` do not know.
   String? compareDirect({
     required Map<String, Object?> data,
     required String path,
@@ -1590,6 +1641,7 @@ final class Differential {
     required String pattern,
     required Map<String, String> attributes,
     required Probe probe,
+    DiffStats? stats,
   }) {
     String attempt(Object? Function() body) {
       try {
@@ -1649,6 +1701,10 @@ final class Differential {
       final mine = i < now.length ? now[i] : '(nothing)';
       final theirs = i < then.length ? then[i] : '(nothing)';
       if (mine != theirs) {
+        if (i > 1 && '$path $pattern $probe'.contains(r'\.')) {
+          stats?.dotsEscaped++;
+          return null;
+        }
         return 'the path API, answer $i\n  today:  $mine\n  frozen: $theirs';
       }
     }
@@ -1701,6 +1757,17 @@ final class DiffStats {
 
   /// Cases that differ where several keys reach one attribute.
   int keysMeeting = 0;
+
+  /// Cases that differ where a rule holds an escaped dot.
+  int dotsEscaped = 0;
+
+  /// Cases that differ where `distinct` meets an empty key, or a `*` of it
+  /// can stand for nothing.
+  int distinctOverEmptyKeys = 0;
+
+  /// Cases that differ only in the size of a boolean that a field is
+  /// compared with.
+  int sizesOfBooleans = 0;
 
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
@@ -1758,7 +1825,9 @@ final class DiffStats {
         'was shown in $shown\n'
         '  differ where an exclude rule can leave out an element: '
         '$elementsLeftOut, where several keys reach one attribute: '
-        '$keysMeeting\n'
+        '$keysMeeting, where a rule holds an escaped dot: $dotsEscaped, '
+        'where a * of distinct stands for nothing: $distinctOverEmptyKeys, '
+        'only in the size of a boolean compared with: $sizesOfBooleans\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '

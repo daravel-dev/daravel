@@ -1,6 +1,6 @@
 # Broadcasting servers, as a model
 
-Four small TLA+ models of what several broadcasting servers do with one
+Five small TLA+ models of what several broadcasting servers do with one
 database or one Redis:
 
 - `Lease.tla`: the heartbeat of a server and what it is for. Server A has one
@@ -11,7 +11,14 @@ database or one Redis:
 - `Listing.tla`: Redis only. A channel is taken off the list of channels while
   another server joins it.
 - `Presence.tla`: two connections of one user on two servers that live, and who
-  hears `member_added` and `member_removed`.
+  hears `member_added` and `member_removed`. In SQL, and in Redis of a join
+  under a limit of members; its other joins and its leaves are one script each.
+- `Reconcile.tla`: one user who comes and leaves elsewhere, one client who
+  watches the channel here, and the comparison between (`_Comparisons`): what
+  the store says with what the client was told, read in one step and compared in
+  another. Messages come in any order and are lost while the relay is away, the
+  user's server falls silent, the store loses what it had. With `Together` a
+  change and its message are one step (the scripts of Redis), else two.
 - `Relay.tla`: the database relay. Writers commit their ids in any order, one
   server reads them, another prunes.
 
@@ -23,7 +30,8 @@ It is a drawing of the code, made by hand. What TLC says holds for the drawing,
 within the bounds. Whoever changes one of the functions it names changes the
 model as well. That the code does what is drawn is for the tests, which play
 the traces against real stores: `cluster_races_test.dart` in daravel and
-`broadcasting_races_test.dart` in daravel_redis.
+`broadcasting_races_test.dart` in daravel_redis; those of `Reconcile` with a
+store and a relay that lose and swap messages: `presence_reconcile_test.dart`.
 
 `stamps.txt` names the code of each step, with a hash of it. When that code
 changes, `dart run tool/models.dart --check` (CI) is red and names the step:
@@ -36,7 +44,7 @@ kind: it runs the code itself.)
 ## Running it
 
 ```sh
-./check.sh                  # all ten configurations, beside each other
+./check.sh                  # all fifteen configurations, beside each other
 ./check.sh Relay            # one of them
 ./check.sh Relay.Eviction   # one property, with a shortest trace if broken
 ./mutants.sh                # each guard is taken out once and must be missed
@@ -53,23 +61,31 @@ request that changes a file here; no test suite does.
 
 | Configuration | Bound | Distinct states |
 | --- | --- | --- |
-| `SQL` | one member, two others, two heartbeats after the first | 204,255 |
-| `Redis` | the same | 512,093 |
-| `Cluster` | the same | 864,370 |
-| `SQLFound` | the same, one heartbeat | 25,698 |
-| `RedisFound` | the same, one heartbeat | 73,056 |
-| `ClusterFound` | the same, one heartbeat | 113,492 |
+| `SQL` | one member, two others, two heartbeats after the first | 207,755 |
+| `Redis` | the same | 982,920 |
+| `Cluster` | the same | 1,390,519 |
+| `SQLFound` | the same, one heartbeat | 25,962 |
+| `RedisFound` | the same, one heartbeat | 123,588 |
+| `ClusterFound` | the same, one heartbeat | 173,103 |
 | `Listing` | one that joins, one that leaves, one server | 7 |
 | `ListingCluster` | the same, on a cluster | 26 |
 | `Presence` | two connections of one user, one lost reply | 1,115 |
 | `Relay` | two ids while time passes; up to six at one moment, two gaps | 29,967 |
+| `Rounds` | three changes, two subscriptions; the relay away once, the user's server silent once | 1,648,186 |
+| `Mends` | the same, two changes | 58,178 |
+| `Scripts` | four changes, three subscriptions; the relay away twice, a silence, no comparison | 611,468 |
+| `Losses` | two changes, two subscriptions; the store loses everything once | 750,112 |
+| `LossMends` | the same, one subscription | 128,158 |
 
-`check.sh`: 28 s on 4 cores. `mutants.sh`: 29 mutants, 22 s.
+`check.sh`: under five minutes on 4 cores of a PC, and so is `mutants.sh` (45
+mutants). One configuration alone takes a minute at most, with two workers.
 
 Time in `Lease` goes by in ticks of ten seconds. In Redis a command arrives in
 the tick it is sent in, and no tick passes between taking a server off the list
 and looking at its key again. In `Relay` a read takes about a second, and the
-reader never stalls for a minute.
+reader never stalls for a minute. In `Reconcile` a message that waits is sent at
+some time, a silent server is heard again or buried, and a relay that is away
+comes back.
 
 ## What holds, within those bounds
 
@@ -78,7 +94,8 @@ reader never stalls for a minute.
 - `Living`: a server that has said that it lives has its members, and the
   clients of the others show them, also when it was silent and taken for dead.
   Those who were told that the user left because that server did not count hear
-  that they are there with the heartbeat after.
+  that they are there with the heartbeat after, or as the connection subscribes
+  again.
 - `Left`: a member who left meanwhile is not put back, and the clients hear
   that they left.
 - `Replacement`: the members of a server that started again stay when its
@@ -95,23 +112,36 @@ reader never stalls for a minute.
 - `Startup`, `Window`: it does not miss a message that is committed within a
   minute of the first look past its id, also when the ids were taken before the
   server started. `Kept`: no message is pruned within a minute of its commit.
+- `Mended`: whatever was lost or came in another order, a client shows in the
+  end what the store says. `Enough`: that takes one comparison which began when
+  nothing was on its way, and saw nothing else happen.
+- `Forward`: a comparison does not take back what came after its read.
+  `Patient`: it does not tell that a user left whose server is only silent; nor
+  one whose entry the store lost, and who will be back, to a client that was
+  subscribed by then.
+- `Exact` (`Scripts`): where a change and its message are one step, a client
+  shows what the store says without any comparison, once every message came. Not
+  when the relay was away since it subscribed, or as it did.
 
 ## What we do not promise
 
-TLC gives a trace for each.
+TLC gives a trace for each. The next comparison mends the first five (`Mended`),
+unless it is turned off. Where a script tells of what it changes they do not
+happen (`Exact`).
 
+- `Rounds.Exact` (9 steps): a message that overtakes another leaves a client
+  with something wrong until then.
 - `Presence.Added` (6 steps): a server writes a member and dies before it sends
   `member_added`. A second connection of that user is not the first, so nobody
   is told that the user is there.
-- `SQLFound.Told` (16): it dies in a leave, between the deletion and
-  `member_removed`. The watchers show the user until they subscribe again.
+- `SQLFound.Told` (14): it dies in a leave, between the deletion and
+  `member_removed`.
 - `Presence.Accurate` (13): a user leaves on one server and joins on another at
   once, and `member_added` overtakes `member_removed`.
 - `Presence.OnceRaw` (8): two frames `member_added` for one user. The server
   drops the second for the clients it has, so they hear one. Not when the user
   has left by then: a frame reaches the watcher at once in the model, and comes
-  through the relay in truth. After `member_removed` it is news to the watchers,
-  who show the user until they subscribe again.
+  through the relay in truth. After `member_removed` it is news to the watchers.
 - `Relay.Eviction`, `Relay.GapLimit` (11 each): over `_mostGaps` gaps the oldest
   is forgotten before its minute is over; and a gap that is split by a message
   found in it is not counted, so there can be more.
@@ -126,7 +156,9 @@ it was first drawn: `fresh`, `last`, `silence` (in Redis `heartbeat`), `origin`
 and `cursor`. The others are what was mended with it: `unchanged`, `name`,
 `row`, `left`, `losses`, `memory`, `orphan`, `expiry`, `look`, `recheck`,
 `lease`, `entry`, `retry`, `front`, `last look`, `mark`, `mute`, `all`,
-`returning` and `order`.
+`returning`, `order`, `key`, `list`, `again` and `told`; and all of `Reconcile`:
+`touched`, `captured`, `same`, `alone`, `silent`, `own`, `wary`, `early`,
+`ready` and `echo`.
 
 ## What it does not say
 
@@ -145,8 +177,12 @@ and `cursor`. The others are what was mended with it: `unchanged`, `name`,
 - A search that dies between taking a server off the list and looking again
   leaves that server off the list until its next heartbeat; on a cluster the
   same between taking a channel off and looking again, until the next join.
-- Several members, channels or applications, and limits of members.
-- Redis keeps what it has acknowledged. That a server puts its members back
-  after Redis lost them is for the tests. It learns of it by its heartbeat: when
-  one node of a cluster loses its data and another has the heartbeat, it does
-  not.
+- Several members, channels or applications, and limits of members. That a
+  server reads once for all its connections, spreads its channels over the
+  period and asks for a hundred at most is for the tests; so is that it reads
+  the members and the heartbeats one after the other.
+- Redis keeps what it has acknowledged, but in `Losses` and `LossMends`. That a
+  server puts its members back after Redis lost them is for the tests. It learns
+  of it by its heartbeat; when one node of a cluster loses its data and another
+  has the heartbeat, only as it compares a channel that a connection of its own
+  is on.

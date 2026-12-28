@@ -48,8 +48,10 @@ bertipe sejak awal:
 | `.returns(schema, name: 'User')` | model `User` dengan `fromJson` dan `toJson`; string date-time menjadi `DateTime` |
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` dan parameter `page` atau `cursor` |
 | `shape: .collection` | `List<User>` |
-| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama |
-| `oneOf: [User, {'type': 'null'}]` (atau `anyOf`), `'type': ['object', 'null']` | field `User?` yang nullable |
+| `raw: true` di samping sebuah shape | tipe yang sama; list yang dikembalikan tanpa resource membutuhkannya, paginator juga dibaca tanpa itu |
+| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama; objek lain dengan judul itu menjadi `User2` bila keduanya berbeda di Dart: pada sebuah field, tipenya, atau boleh tidaknya `null` (bukan pada `description` atau `maxLength`, juga bukan pada `format` yang tidak mengubah tipenya), dan sebuah catatan menyebutkannya |
+| `oneOf: [User, {'type': 'null'}]` (atau `anyOf`), `'type': ['object', 'null']` | field `User?` yang nullable; sebagai `items` sebuah list `List<User?>`, sebagai seluruh jawaban `Future<User?>` |
+| `{r'$ref': '#/components/schemas/User'}` | model yang didaftarkan `.returns(..., name: 'User')`, atau kalau tidak ada, yang pertama dengan `'title': 'User'`; `Object?` bila keduanya tidak ada, dan sebuah catatan menyebutkannya |
 | `.returns(const {}, status: 204)` | `Future<void>` |
 | `.returnsFile(contentType: ...)` | `Future<ApiFile>`: byte, nama file dari `Content-Disposition` (`filename*` didahulukan), dan content type |
 | rule `file` | parameter `http.MultipartFile`, dikirim sebagai `multipart/form-data` |
@@ -213,7 +215,12 @@ mendapat 422 bila, misalnya, email-nya sudah dipakai.
 
 Field yang null tidak dikirim, kecuali yang memakai `present|nullable`: server
 menolak request tanpa key-nya. Di query dan di samping file, yang tidak
-mengenal null, field itu dikirim sebagai teks kosong.
+mengenal null, field itu dikirim sebagai teks kosong. List atau map ditulis di
+sana seperti `http_build_query` dari PHP, `ids[0]=1&ids[1]=2`, dan boolean
+sebagai `1` atau `0`. List kosong tidak dikirim di sana, jadi bagi server field
+itu tidak diberikan: di samping file, sampaikan lewat field lain bahwa sebuah
+list dikosongkan. Di dalam sebuah list, list kosong yang masih diikuti item lain
+tiba sebagai null, karena item yang lain tetap di tempatnya.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,

@@ -90,7 +90,7 @@ export 'src/mcp_server.dart' hide writeAgentGuidelines;
 export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
 export 'src/shutdown_scope.dart';
-export 'src/upgrade_command.dart';
+export 'src/upgrade_command.dart' hide pubHost;
 export 'src/console/brand.dart' show sponsorUrl;
 export 'src/console/console.dart';
 export 'src/console/nudges.dart';

@@ -68,6 +68,61 @@ void main() {
     expect(it.isDone, isTrue);
   });
 
+  group('SCRAM works out only once what a password and a salt give', () {
+    FutureOr<Uint8List>? challenged({
+      String password = 'pencil',
+      String salt = 'AAAAAAAAAAAAAAAAAAAAAA==',
+      int rounds = 300000,
+    }) {
+      final it = login(password: password);
+      ask(it, 10, offer);
+      return asked(it, 11, 'r=rOprNGfwEbeRWgbNEkqOx,s=$salt,i=$rounds');
+    }
+
+    test('for the logins after it', () async {
+      final first = challenged();
+      expect(first, isA<Future<Uint8List>>());
+      final answer = await first;
+      expect(challenged(), answer);
+      // Anything else is work of its own, and another answer.
+      for (final other in [
+        challenged(password: 'pencils'),
+        challenged(salt: 'AAAAAAAAAAAAAAAAAAAAAQ=='),
+        challenged(rounds: 300001),
+      ]) {
+        expect(other, isA<Future<Uint8List>>());
+        expect(await other, isNot(answer));
+      }
+    });
+
+    test('for the logins beside it', () async {
+      final answers = <Uint8List>[];
+      final all = [
+        for (var i = 0; i < 4; i++)
+          (challenged(salt: 'AAAAAAAAAAAAAAAAAAAAAg==')! as Future<Uint8List>)
+              .then(answers.add),
+      ];
+      await Future.any(all);
+      // Four isolates would answer in four turns of the event loop.
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.value();
+      }
+      expect(answers, hasLength(4));
+      expect(answers.toSet().map(utf8.decode).toSet(), hasLength(1));
+    });
+
+    test('and keeps no more than a few', () async {
+      const salt = 'AAAAAAAAAAAAAAAAAAAAAw==';
+      await challenged(salt: salt);
+      expect(challenged(salt: salt), isA<Uint8List>());
+      // A server may name another salt each time.
+      for (var i = 0; i < 40; i++) {
+        await challenged(salt: base64.encode([i, 1, 2, 3]), rounds: 1);
+      }
+      expect(challenged(salt: salt), isA<Future<Uint8List>>());
+    });
+  });
+
   group('SCRAM refuses a server that', () {
     test('does not know the password', () {
       for (final last in [

@@ -105,7 +105,10 @@ Tanpa `WithMapping`, model ditulis sebagai nilai JSON-nya, map sebagai
 nilainya, dan list apa adanya. Di XLSX, angka, boolean, dan tanggal tetap
 bertipe (`DateTime` tepat tengah malam diformat sebagai tanggal, selain itu
 sebagai tanggal dan jam); teks ditulis inline, sehingga tidak ada tabel
-shared strings yang membesar di memori. CSV membungkus setiap field dengan
+shared strings yang membesar di memori. Karakter kontrol di dalam teks
+ditulis seperti Excel menuliskannya (`_x0001_`) dan dibaca kembali sebagai
+karakter itu; teks yang hanya mirip escape seperti itu tetap menjadi teks
+(`_x005F_x0001_` di dalam berkas). NUL tidak ditulis. CSV membungkus setiap field dengan
 tanda kutip, seperti writer PhpSpreadsheet, dan hanya berisi sheet
 pertama.
 

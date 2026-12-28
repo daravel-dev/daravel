@@ -39,12 +39,15 @@ void stopWhileBooting(
   });
   tearDownAll(() => deleteTempDirectory(programs));
 
-  Future<_Booting> start(Map<String, String> environment) async {
+  Future<_Booting> start(
+    Map<String, String> environment, {
+    bool nohup = false,
+  }) async {
     final directory = await Directory.systemTemp.createTemp('daravel_boot_');
     addTearDown(() => directory.delete(recursive: true));
     final process = await Process.start(
-      Platform.resolvedExecutable,
-      [program],
+      nohup ? 'nohup' : Platform.resolvedExecutable,
+      [if (nohup) Platform.resolvedExecutable, program],
       environment: {
         'SERVED_DIRECTORY': directory.path,
         'APP_HOST': '127.0.0.1',
@@ -75,6 +78,63 @@ void stopWhileBooting(
         expect(server.output, contains('served'), reason: server.log);
         expect(server.log, isNot(contains('Unhandled exception')));
         expect(server.log, isNot(contains('listening on')));
+      },
+    );
+  }
+
+  // What a process gets when its terminal goes away.
+  final onlyLinux = Platform.isLinux
+      ? null
+      : 'only Linux tells whether the signal is ignored';
+
+  test(
+    'SIGHUP while the application boots releases what had booted',
+    timeout: const Timeout(Duration(minutes: 6)),
+    skip: onlyLinux,
+    () async {
+      final server = await start(const {});
+      await server.seen('booting main');
+      server.process.kill(ProcessSignal.sighup);
+      expect(await server.exit(), 0, reason: server.log);
+      expect(server.output, contains('down main'), reason: server.log);
+      expect(server.log, isNot(contains('listening on')));
+    },
+  );
+
+  for (final isolates in ['1', '2']) {
+    test(
+      'SIGHUP stops a server that runs as SIGTERM does ($isolates isolates)',
+      timeout: const Timeout(Duration(minutes: 6)),
+      skip: onlyLinux,
+      () async {
+        final server = await start({
+          'APP_ISOLATES': isolates,
+          'BOOT_TAKES': '1',
+        });
+        await server.logged('listening on');
+        server.process.kill(ProcessSignal.sighup);
+        expect(await server.exit(), 0, reason: server.log);
+        expect(server.log, contains('Received SIGHUP'), reason: server.log);
+        expect(server.output, contains('served'), reason: server.log);
+      },
+    );
+
+    test(
+      'a server under nohup outlives SIGHUP ($isolates isolates)',
+      timeout: const Timeout(Duration(minutes: 6)),
+      skip: onlyLinux,
+      () async {
+        final server = await start({
+          'APP_ISOLATES': isolates,
+          'BOOT_TAKES': '1',
+        }, nohup: true);
+        await server.logged('listening on');
+        server.process.kill(ProcessSignal.sighup);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        expect(server.log, isNot(contains('Received SIGHUP')));
+        server.process.kill(ProcessSignal.sigterm);
+        expect(await server.exit(), 0, reason: server.log);
+        expect(server.log, contains('Received SIGTERM'), reason: server.log);
       },
     );
   }
@@ -325,6 +385,18 @@ final class _Booting {
           const Duration(minutes: 3),
           onTimeout: () => fail('no "$line":\n$log'),
         );
+  }
+
+  /// Waits for a line with [part] in it.
+  Future<void> logged(String part) async {
+    if (!log.contains(part)) {
+      await _lines.stream
+          .firstWhere((seen) => seen.contains(part))
+          .timeout(
+            const Duration(minutes: 3),
+            onTimeout: () => fail('no "$part":\n$log'),
+          );
+    }
   }
 
   Future<int> exit() async {

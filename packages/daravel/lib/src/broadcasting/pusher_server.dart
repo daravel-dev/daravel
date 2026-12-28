@@ -103,6 +103,19 @@ final class PusherServer {
   /// Carries frames to the other servers, and theirs to this one.
   final BroadcastRelay? relay;
 
+  /// Compares what the clients on presence channels were told with the state
+  /// the servers share. Null for one server, whose coordinator tells them as it
+  /// changes the list, and when [BroadcastConfig.scalingReconcile] is zero.
+  late final _Comparisons? _comparisons =
+      relay == null ||
+          _state is _CoordinatorChannelState ||
+          config.scalingReconcile <= Duration.zero
+      ? null
+      : _Comparisons(this, config.scalingReconcile);
+
+  /// The relay that says it was away, listened to.
+  StreamSubscription<void>? _resumed;
+
   /// Starts reading the other servers' frames (once, at the first client).
   /// Shared by the connections that arrive meanwhile, each in a zone of
   /// its own: a [SharedResult], so a relay that fails to start reaches
@@ -119,6 +132,35 @@ final class PusherServer {
   /// or a database that is down. One second; tests shorten it.
   @visibleForTesting
   Duration relayRetryPause = const Duration(seconds: 1);
+
+  /// How long a subscription to a presence channel waits for a relay that is
+  /// away ([ReconnectingRelay.away]): as long as its longest pause between two
+  /// tries. Then it goes on, and [_Comparisons] mends what it misses.
+  @visibleForTesting
+  Duration relayWait = const Duration(seconds: 5);
+
+  /// Whether nothing comes through the relay now.
+  bool get _relayAway => switch (relay) {
+    null => true,
+    ReconnectingRelay(:final away) => away,
+    _ => false,
+  };
+
+  /// The wait for a relay that is away, which every subscription shares: one
+  /// that comes when it is over goes on at once.
+  Future<void>? _waiting;
+
+  /// Completes when the relay is not away, or was waited for as long as
+  /// [relayWait].
+  Future<void> _relayBack() async {
+    final relay = this.relay;
+    if (relay is ReconnectingRelay && relay.away) {
+      await (_waiting ??= relay.resumed.first
+          .then<void>((_) {}, onError: (Object _) {}) // it was closed
+          .whenComplete(() => _waiting = null)
+          .timeout(relayWait, onTimeout: () {}));
+    }
+  }
 
   /// The relay start to wait on: the one in progress or done, a new one,
   /// or null while the pause after a failed start lasts.
@@ -137,10 +179,13 @@ final class PusherServer {
         // Detached: the relay's loop (reads, LISTEN, heartbeats) outlives
         // the connection whose request starts it (Review #149). It stops
         // with close(), at the application's shutdown.
-        await runDetachedAsync(
-          () => relay.start(_broadcaster.deliverLocally),
-          name: 'broadcast relay',
-        ).value;
+        await runDetachedAsync(() async {
+          await relay.start(_broadcaster.deliverLocally);
+          _comparisons?.zone = Zone.current;
+          if (relay is ReconnectingRelay) {
+            _resumed = relay.resumed.listen((_) => _comparisons?.hurry());
+          }
+        }, name: 'broadcast relay').value;
         _relayFailedAt = null;
       } on Object {
         // Not kept: a client after the pause starts it again.
@@ -204,6 +249,8 @@ final class PusherServer {
   /// connection could not leave and its retry failed or hangs: with a Redis
   /// that is down nobody can. Without [within] nobody is waited for.
   Future<void> close({Duration within = Duration.zero}) async {
+    _comparisons?.stop();
+    unawaited(_resumed?.cancel());
     if (within > Duration.zero &&
         (relay != null || _coordinator.isRemote) &&
         _serving.isNotEmpty) {
@@ -255,12 +302,13 @@ final class PusherServer {
   /// One frame, encoded once, to every connection on [topic] ([topicOf])
   /// but [except]: `<socket id>\n<frame>`. A cache channel also keeps it
   /// for the next subscribers, unless [internal] (member_added and
-  /// _removed).
+  /// _removed). When it is [relayed] the other servers have it already.
   Future<void> _send(
     String topic,
     Map<String, Object?> frame,
     String? except, {
     bool internal = false,
+    bool relayed = false,
   }) async {
     final text = jsonEncode(frame);
     if (!internal && isCacheChannel(channelOf(topic))) {
@@ -269,7 +317,9 @@ final class PusherServer {
     final envelope = '${except ?? ''}\n$text';
     final watch = Stopwatch()..start();
     await _broadcaster.publish(topic, envelope);
-    await relay?.send(topic, envelope);
+    if (!relayed) {
+      await relay?.send(topic, envelope);
+    }
     observer.published(appOf(topic), watch.elapsed);
   }
 
@@ -314,6 +364,35 @@ final class PusherServer {
       channel.startsWith('cache-') ||
       channel.startsWith('private-cache-') ||
       channel.startsWith('presence-cache-');
+
+  /// The connections of this isolate.
+  final Set<_Connection> _connections = {};
+
+  /// The topic on which every isolate of every server is told whose
+  /// connections to close. No client reaches it: a channel name has no `:`.
+  static const String _terminations = ':terminate';
+
+  SharedResult<void>? _listening;
+
+  /// Listens to [_terminations], once, from the first presence member of
+  /// this isolate on. Detached, as it outlives the connection that starts it.
+  Future<void> _listen() => (_listening ??= SharedResult(() async {
+    try {
+      await runDetachedAsync(() async {
+        final orders = await _broadcaster.subscribe(_terminations);
+        orders.messages.listen((message) {
+          if (jsonDecode(message) case [final String app, final String user]) {
+            for (final connection in [..._connections]) {
+              connection.terminate(app, user);
+            }
+          }
+        });
+      }, name: 'broadcast terminations').value;
+    } on Object {
+      _listening = null; // the next member tries again
+      rethrow;
+    }
+  })).value;
 
   Future<Object?> _call(ChannelsOp call) =>
       _state.call(call.name, call.toArgs());
@@ -454,9 +533,11 @@ final class PusherServer {
         }),
       }),
     );
+    _connections.add(connection);
     try {
       await connection.run();
     } finally {
+      _connections.remove(connection);
       try {
         await connection.close();
       } finally {
@@ -554,7 +635,9 @@ final class PusherServer {
   }
 
   /// `POST /apps/{id}/events`: `{"name", "data", "channels" | "channel",
-  /// "socket_id"?}`, as Pusher's HTTP clients send it.
+  /// "socket_id"?, "info"?}`, as Pusher's HTTP clients send it. With `info`
+  /// (`user_count,subscription_count`) the answer has the counts of each
+  /// channel.
   Future<Response> events(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
@@ -580,6 +663,10 @@ final class PusherServer {
     if (!_socketIdOrNone(socketId)) {
       return _invalid('socket_id must be a socket id such as "123.456".');
     }
+    final info = body?['info'];
+    if (info is! String?) {
+      return _invalid('info must be a text such as "user_count".');
+    }
     await publish(
       name,
       channels,
@@ -587,11 +674,52 @@ final class PusherServer {
       exceptSocket: socketId as String?,
       app: app,
     );
-    return Response.json(<String, Object?>{});
+    if (info == null) {
+      return Response.json(<String, Object?>{});
+    }
+    final described = await _describe(app, channels);
+    return Response.json({
+      'channels': {
+        for (final MapEntry(key: channel, :value) in described.entries)
+          channel: _counts(channel, value, info),
+      },
+    });
+  }
+
+  /// Each of [channels] as the shared state describes it, read once and one
+  /// after the other: the event is out, so the answer must not fail because
+  /// many lists of members came at once.
+  Future<Map<String, Map<Object?, Object?>>> _describe(
+    BroadcastApp? app,
+    Iterable<String> channels,
+  ) async {
+    final described = <String, Map<Object?, Object?>>{};
+    for (final channel in channels) {
+      described[channel] ??=
+          (await _call(DescribeChannel(topicOf(app, channel))))! as Map;
+    }
+    return described;
+  }
+
+  /// The counts of [channel] that [info] names (`user_count` of a presence
+  /// channel, `subscription_count`), as [channel] of the HTTP API gives them.
+  static Map<String, Object?> _counts(
+    String channel,
+    Map<Object?, Object?> described,
+    String info,
+  ) {
+    final wanted = info.split(',');
+    return {
+      if (wanted.contains('subscription_count'))
+        'subscription_count': described['subscription_count'],
+      if (wanted.contains('user_count') && channel.startsWith('presence-'))
+        'user_count': described['user_count'],
+    };
   }
 
   /// `POST /apps/{id}/batch_events`: `{"batch": [{"name", "data",
-  /// "channel", "socket_id"?}, ...]}`.
+  /// "channel", "socket_id"?, "info"?}, ...]}`. When an item has `info`, the
+  /// answer has the counts of each item's channel, `{}` for one without.
   Future<Response> batchEvents(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
@@ -606,14 +734,17 @@ final class PusherServer {
               item['data'] is! String ||
               item['channel'] is! String ||
               _scopedName(item['channel']! as String) ||
-              !_socketIdOrNone(item['socket_id']),
+              !_socketIdOrNone(item['socket_id']) ||
+              item['info'] is! String?,
         )) {
       return _invalid(
         'Each batch item needs name, data and a channel without ":" '
-        '(and socket_id, when given, a socket id such as "123.456").',
+        '(and socket_id, when given, a socket id such as "123.456", and '
+        'info, when given, a text such as "user_count").',
       );
     }
-    for (final item in batch.cast<Map<String, Object?>>()) {
+    final items = batch.cast<Map<String, Object?>>();
+    for (final item in items) {
       await publish(
         item['name']! as String,
         [item['channel']! as String],
@@ -622,17 +753,35 @@ final class PusherServer {
         app: app,
       );
     }
-    return Response.json({'batch': <String, Object?>{}});
+    if (items.every((item) => item['info'] == null)) {
+      return Response.json({'batch': <String, Object?>{}});
+    }
+    final described = await _describe(app, [
+      for (final item in items)
+        if (item['info'] != null) item['channel']! as String,
+    ]);
+    return Response.json({
+      'batch': [
+        for (final item in items)
+          if (item case {
+            'channel': final String channel,
+            'info': final String info,
+          })
+            _counts(channel, described[channel]!, info)
+          else
+            const <String, Object?>{},
+      ],
+    });
   }
 
-  /// `GET /apps/{id}/channels?filter_by_prefix=&info=user_count`.
+  /// `GET /apps/{id}/channels?filter_by_prefix=&info=user_count,subscription_count`.
   Future<Response> channels(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
       return refused;
     }
     final prefix = request.query['filter_by_prefix'] ?? '';
-    final userCount = (request.query['info'] ?? '').contains('user_count');
+    final wanted = (request.query['info'] ?? '').split(',');
     final scoped = topicOf(app, prefix);
     final counts =
         (await _call(ListChannels(scoped)))! as Map<Object?, Object?>;
@@ -643,12 +792,13 @@ final class PusherServer {
         continue;
       }
       final name = channelOf(topic);
-      out[name] = userCount && name.startsWith('presence-')
-          ? {
-              'user_count':
-                  ((await _call(DescribeChannel(topic)))! as Map)['user_count'],
-            }
-          : <String, Object?>{};
+      out[name] = <String, Object?>{
+        if (wanted.contains('subscription_count'))
+          'subscription_count': counts[topic],
+        if (wanted.contains('user_count') && name.startsWith('presence-'))
+          'user_count':
+              ((await _call(DescribeChannel(topic)))! as Map)['user_count'],
+      };
     }
     return Response.json({'channels': out});
   }
@@ -663,13 +813,22 @@ final class PusherServer {
       return _invalid('Channel names cannot contain ":".');
     }
     final info = (await _call(DescribeChannel(topicOf(app, name))))! as Map;
-    final wanted = (request.query['info'] ?? '').split(',');
     return Response.json({
       'occupied': info['occupied'],
-      if (wanted.contains('subscription_count'))
-        'subscription_count': info['subscription_count'],
-      if (wanted.contains('user_count') && name.startsWith('presence-'))
-        'user_count': info['user_count'],
+      ..._counts(name, info, request.query['info'] ?? ''),
+    });
+  }
+
+  /// `GET /apps/{id}/connections`: how many connections are subscribed to a
+  /// channel of the application, on every server, as Reverb counts them.
+  Future<Response> connections(Request request, String appId) async {
+    final (app, refused) = await _verify(request, appId);
+    if (refused != null) {
+      return refused;
+    }
+    final own = app!.id == config.appId;
+    return Response.json({
+      'connections': await _call(CountConnections(app: own ? '' : app.id)),
     });
   }
 
@@ -690,6 +849,25 @@ final class PusherServer {
     });
   }
 
+  /// `POST /apps/{id}/users/{userId}/terminate_connections`: closes the
+  /// connections that are on a presence channel as [userId], on every server.
+  /// The close has no code, as Reverb's, so a Pusher client connects again and
+  /// asks for its channels anew: refuse the user there first.
+  Future<Response> terminateConnections(
+    Request request,
+    String appId,
+    String userId,
+  ) async {
+    final (app, refused) = await _verify(request, appId);
+    if (refused != null) {
+      return refused;
+    }
+    final order = jsonEncode([app!.id, userId]);
+    await _broadcaster.publish(_terminations, order);
+    await relay?.send(_terminations, order);
+    return Response.json(<String, Object?>{});
+  }
+
   static Response _invalid(String message) =>
       Response.json({'message': message}, status: 422);
 
@@ -698,6 +876,197 @@ final class PusherServer {
       value == null || (value is String && _socketId.hasMatch(value));
 
   static final RegExp _socketId = RegExp(r'^\d+\.\d+$');
+}
+
+/// Compares, now and then, what the clients on the presence channels of this
+/// isolate were told with who is there, and tells them the difference: between
+/// servers a message can be lost, or overtake another one.
+///
+/// It is two steps, a read of the state for a few channels and the comparison.
+/// What happens between them is newer than the read, so it counts: the users a
+/// message was about and the clients who subscribed are left to the next time.
+/// The orders of steps are those of `test_models/broadcasting/Reconcile.tla`.
+final class _Comparisons {
+  _Comparisons(this._server, this._every);
+
+  final PusherServer _server;
+
+  /// How often each channel is read.
+  final Duration _every;
+
+  /// In how many steps the channels are gone through in that time.
+  static const int _steps = 30;
+
+  /// The most channels of one read.
+  static const int _most = 100;
+
+  /// The most members of one read, but for a channel that has more, and the
+  /// most compared before others have their turn.
+  static const int _atOnce = 10000;
+
+  /// Where it runs: beside the relay, not in the request of a connection.
+  Zone zone = Zone.current;
+
+  /// Who watches each channel ([PusherServer.topicOf]) here, in the order in
+  /// which the channels are read.
+  final Map<String, Set<_Connection>> _watched = {};
+
+  /// The users a message was about since the read that is on its way began, by
+  /// the channels it is of.
+  final Map<String, Set<String>> _heard = {};
+
+  /// The channels due by now, in parts of one. It begins anywhere, so servers
+  /// that started together do not read together.
+  double _due = PusherServer._random.nextDouble();
+
+  /// How many channels are read without waiting for their turn ([hurry]).
+  int _behind = 0;
+
+  Timer? _timer;
+  bool _reading = false;
+  bool _failed = false;
+  bool _stopped = false;
+
+  /// [connection] was told the members of [topic].
+  void watch(String topic, _Connection connection) {
+    (_watched[topic] ??= {}).add(connection);
+    _next();
+  }
+
+  /// [connection] is told of [topic] no longer.
+  void leave(String topic, _Connection connection) {
+    final watching = _watched[topic];
+    if (watching != null && watching.remove(connection) && watching.isEmpty) {
+      _watched.remove(topic);
+    }
+  }
+
+  /// A message about [userId] on [topic] came.
+  void heard(String topic, String userId) => _heard[topic]?.add(userId);
+
+  /// The relay was away, and what was sent meanwhile is lost: reads every
+  /// channel, one step after the other.
+  void hurry() {
+    _behind = _watched.length;
+    _timer?.cancel();
+    _timer = null;
+    _next();
+  }
+
+  /// No more of it.
+  void stop() {
+    _stopped = true;
+    _timer?.cancel();
+  }
+
+  void _next() {
+    if (_timer != null || _reading || _stopped || _watched.isEmpty) {
+      return;
+    }
+    var step = _every ~/ _steps;
+    if (_behind > 0 && step > const Duration(seconds: 1)) {
+      step = const Duration(seconds: 1);
+    }
+    // A little before or after its time, for the same reason as [_due].
+    final wait = step * (0.5 + PusherServer._random.nextDouble());
+    _timer = zone.run(() => Timer(wait, _step));
+  }
+
+  Future<void> _step() async {
+    _timer = null;
+    _due = min(_due + _watched.length / _steps, _most.toDouble());
+    final due = _due.floor();
+    final topics = _nextTopics(max(due, min(_behind, _most)));
+    // Those there was no room for are still due.
+    _due -= min(due, topics.length);
+    _behind = max(_behind - topics.length, 0);
+    if (topics.isNotEmpty) {
+      for (final topic in topics) {
+        _watched[topic] = _watched.remove(topic)!; // the last one now
+      }
+      _reading = true;
+      await _compare(topics);
+      _reading = false;
+    }
+    _next();
+  }
+
+  /// The first [count] of [_watched], or as many as have [_atOnce] members
+  /// together, by what a client of each was told.
+  List<String> _nextTopics(int count) {
+    final topics = <String>[];
+    var members = 0;
+    for (final MapEntry(key: topic, value: watching) in _watched.entries) {
+      members +=
+          watching.first._members[PusherServer.channelOf(topic)]?.length ?? 0;
+      if (topics.length >= count || topics.isNotEmpty && members > _atOnce) {
+        break;
+      }
+      topics.add(topic);
+    }
+    return topics;
+  }
+
+  Future<void> _compare(List<String> topics) async {
+    final shown = {
+      for (final topic in topics)
+        topic: [
+          for (final connection in _watched[topic]!)
+            if (connection._shown(PusherServer.channelOf(topic))
+                case final users?)
+              (connection, users),
+        ],
+    };
+    for (final topic in topics) {
+      _heard[topic] = {};
+    }
+    try {
+      final read = await _server
+          ._call(ListMembers(topics))
+          .timeout(_server.subscriptionLimit);
+      if (read is Map) {
+        await _tell(shown, read);
+      }
+      _failed = false;
+    } on Object catch (error) {
+      // Once, not with every step until the state is back.
+      if (!_failed && !_stopped) {
+        _failed = true;
+        _server.onError?.call('Presence members could not be compared', error);
+      }
+    } finally {
+      topics.forEach(_heard.remove);
+    }
+  }
+
+  Future<void> _tell(
+    Map<String, List<(_Connection, Set<String>)>> shown,
+    Map<Object?, Object?> read,
+  ) async {
+    var compared = 0;
+    for (final MapEntry(key: topic, value: clients) in shown.entries) {
+      final {
+        'members': Map<Object?, Object?> members,
+        'silent': List<Object?> silent,
+      } = read[topic]! as Map;
+      final unsure = _heard[topic]!..addAll(silent.cast());
+      final frames = <String, String>{};
+      for (final (connection, users) in clients) {
+        connection._catchUp(
+          PusherServer.channelOf(topic),
+          users,
+          members,
+          unsure: unsure,
+          frames: frames,
+        );
+        compared += members.length;
+        if (compared > _atOnce) {
+          compared = 0;
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+    }
+  }
 }
 
 /// The name [ChannelMembershipService] is registered under.
@@ -812,6 +1181,60 @@ final class _Connection {
   /// connection that left as this one joined, and comes too late.
   final Map<String, String> _selves = {};
 
+  /// The members this client was told of on [channel]; null while it is not
+  /// told of any, or a subscription is on its way.
+  Set<String>? _shown(String channel) =>
+      _over || _early.containsKey(channel) ? null : _members[channel];
+
+  /// Tells this client the difference between [shown], which it was told of as
+  /// a read of the [members] of [channel] began, and what that read found:
+  /// nothing when it subscribed again since. Not of those who are [unsure], and
+  /// not that it left itself. The clients of a channel share the [frames].
+  void _catchUp(
+    String channel,
+    Set<String> shown,
+    Map<Object?, Object?> members, {
+    required Set<String> unsure,
+    required Map<String, String> frames,
+  }) {
+    if (!identical(_shown(channel), shown)) {
+      return;
+    }
+    final before = shown.length;
+    var known = 0;
+    for (final MapEntry(:key, value: userInfo) in members.entries) {
+      final userId = '$key';
+      if (shown.contains(userId)) {
+        known++;
+      } else if (!unsure.contains(userId)) {
+        shown.add(userId);
+        send(
+          frames[userId] ??= jsonEncode(
+            _memberAdded(channel, userId, userInfo),
+          ),
+        );
+      }
+    }
+    if (known == before) {
+      return;
+    }
+    for (final userId in shown.toList()) {
+      if (!members.containsKey(userId) &&
+          userId != _selves[channel] &&
+          !unsure.contains(userId)) {
+        shown.remove(userId);
+        send(frames[userId] ??= jsonEncode(_memberRemoved(channel, userId)));
+      }
+    }
+  }
+
+  /// This client is told of the members of [channel] no longer.
+  void _unwatch(String channel) {
+    _members.remove(channel);
+    _selves.remove(channel);
+    _server._comparisons?.leave(_topic(channel), this);
+  }
+
   void _deliver(String channel, _Frame frame) {
     final early = _early[channel];
     if (early != null) {
@@ -827,6 +1250,7 @@ final class _Connection {
     final members = _members[channel];
     if (members != null) {
       if (frame.member case (:final userId, :final joined)) {
+        _server._comparisons?.heard(_topic(channel), userId);
         if (!joined && userId == _selves[channel]) {
           return;
         }
@@ -837,6 +1261,13 @@ final class _Connection {
       }
     }
     send(frame.text);
+  }
+
+  /// Delivers what waited for a subscription to [channel].
+  void _handOver(String channel) {
+    for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
+      _deliver(channel, frame);
+    }
   }
 
   void send(String text) {
@@ -986,6 +1417,17 @@ final class _Connection {
       _patience?.cancel();
       _patience = null;
       _reading.resume();
+    }
+  }
+
+  /// Closes the connection when it is [userId] of [app] on a presence channel,
+  /// or about to be: the subscription on its way was authorized before.
+  void terminate(String app, String userId) {
+    if (!_over &&
+        _app.id == app &&
+        (_selves.containsValue(userId) || _subscribing?.userId == userId)) {
+      _closing = _socket.close();
+      _peerLeft();
     }
   }
 
@@ -1280,13 +1722,24 @@ final class _Connection {
         );
       }
     }
+    if (userId != null) {
+      subscribing.userId = userId;
+      await _server._listen();
+    }
+    if (presence) {
+      await _server._relayBack();
+      if (_over) {
+        return;
+      }
+    }
     final topic = _topic(channel);
     BroadcastSubscription? created;
+    // What arrives before subscription_succeeded waits for it: also on a
+    // channel it is on, whose list of members may be read before that.
+    _early[channel] = [];
+    _earlyBytes = 0;
     if (!_subscriptions.containsKey(channel)) {
-      // Listening first, so nothing published from here on is missed;
-      // what arrives before subscription_succeeded waits for it.
-      _early[channel] = [];
-      _earlyBytes = 0;
+      // Listening first, so nothing published from here on is missed.
       final subscription = created = await _server._broadcaster.subscribe(
         topic,
       );
@@ -1330,14 +1783,16 @@ final class _Connection {
               ))!
               as Map;
     } on Object {
+      if (created == null) {
+        _handOver(channel); // it is on the channel still
+      }
       _early.remove(channel); // nothing to wait for any more
       if (created != null && !_over) {
         // Not subscribed: the channel is not this connection's to leave
         // on close, nor counted. The join may still have reached the
         // shared state (a reply that timed out), so leave it there.
         _subscriptions.remove(channel);
-        _members.remove(channel);
-        _selves.remove(channel);
+        _unwatch(channel);
         // As close(): a leave that fails is tried once more, then
         // reported, so a join that landed late leaves no member behind.
         try {
@@ -1352,11 +1807,12 @@ final class _Connection {
     if (joined['full'] == true) {
       // A new user of a full presence channel: not joined, so nothing to
       // leave; the connection stays open, as for the channel limit.
-      _early.remove(channel);
-      if (created != null) {
+      if (created == null) {
+        _handOver(channel); // it is on the channel as before
+      } else {
+        _early.remove(channel);
         _subscriptions.remove(channel);
-        _members.remove(channel);
-        _selves.remove(channel);
+        _unwatch(channel);
         await created.cancel();
       }
       _server._rejected('presence_limit', _app);
@@ -1374,7 +1830,7 @@ final class _Connection {
       if (joined['announced'] == true) {
         _server.observer.published(_app.id, watch.elapsed);
       } else if (joined['added'] == true) {
-        await _sendJoined(channel, userId, userInfo);
+        await _sendJoined(channel, userId, userInfo, joined);
       }
       return;
     }
@@ -1413,6 +1869,7 @@ final class _Connection {
       } else {
         _selves.remove(channel);
       }
+      _server._comparisons?.watch(topic, this);
     }
     if (PusherServer.isCacheChannel(channel)) {
       // An event is kept before it is published: those that wait by now are
@@ -1440,25 +1897,31 @@ final class _Connection {
     } else {
       // Now the frames that arrived meanwhile, after the snapshot they
       // follow.
-      for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
-        _deliver(channel, frame);
-      }
+      _handOver(channel);
     }
     if (joined['announced'] == true) {
       _server.observer.published(_app.id, watch.elapsed);
     } else if (joined['added'] == true) {
-      await _sendJoined(channel, userId, userInfo);
+      await _sendJoined(channel, userId, userInfo, joined);
     }
   }
 
-  /// Tells the others on [channel] that [userId] joined.
-  Future<void> _sendJoined(String channel, String? userId, Object? userInfo) =>
-      _server._send(
-        _topic(channel),
-        _memberAdded(channel, userId, userInfo),
-        id,
-        internal: true,
-      );
+  /// Tells the others on [channel] that [userId] joined. When the state has
+  /// told every server ([joined]: `relayed`), this one all the same, so its
+  /// clients know the user before they hear anything of them: what comes
+  /// through the relay as well is not told twice.
+  Future<void> _sendJoined(
+    String channel,
+    String? userId,
+    Object? userInfo,
+    Map<Object?, Object?> joined,
+  ) => _server._send(
+    _topic(channel),
+    _memberAdded(channel, userId, userInfo),
+    id,
+    internal: true,
+    relayed: joined['relayed'] == true,
+  );
 
   static Map<String, Object?> _memberAdded(
     String channel,
@@ -1470,11 +1933,17 @@ final class _Connection {
     'channel': channel,
   };
 
+  static Map<String, Object?> _memberRemoved(String channel, Object? userId) =>
+      {
+        'event': 'pusher_internal:member_removed',
+        'data': jsonEncode({'user_id': userId}),
+        'channel': channel,
+      };
+
   Future<void> _unsubscribe(String channel) async {
     final subscription = _subscriptions.remove(channel);
     _early.remove(channel);
-    _members.remove(channel);
-    _selves.remove(channel);
+    _unwatch(channel);
     if (subscription == null) {
       return;
     }
@@ -1508,18 +1977,24 @@ final class _Connection {
       return;
     }
     final removed = left['removed'];
-    if (removed != null) {
-      await _server._send(
-        topic,
-        {
-          'event': 'pusher_internal:member_removed',
-          'data': jsonEncode({'user_id': removed}),
-          'channel': channel,
-        },
-        id,
-        internal: true,
-      );
+    if (removed == null) {
+      return;
     }
+    final relayed = left['relayed'] == true;
+    if (relayed && !_server._relayAway) {
+      // The state has told every server, and this one hears it through the
+      // relay: in the order of the changes, not in front of one that is on
+      // its way.
+      _server.observer.published(_app.id, watch.elapsed);
+      return;
+    }
+    await _server._send(
+      topic,
+      _memberRemoved(channel, removed),
+      id,
+      internal: true,
+      relayed: relayed,
+    );
   }
 
   /// Tries once more to leave [channel], after a [_leave] that failed. A
@@ -1539,16 +2014,25 @@ final class _Connection {
 
   /// A client event (`client-*`, Echo's `whisper`): to the channel's other
   /// connections. As Pusher Channels requires, only on private and
-  /// presence channels this connection has joined.
+  /// presence channels this connection has joined, and on a presence channel
+  /// with the `user_id` it joined with, as Reverb sends it too. A channel it
+  /// has not joined is an error 4009, also Reverb's.
   Future<void> _whisper(String event, Map<String, Object?> payload) async {
     final channel = payload['channel'];
     // Not on encrypted channels: the server cannot read them, so Pusher
     // does not relay their client events either.
-    if (channel is! String ||
-        // On its way still, when its client went away meanwhile: it may be
-        // refused.
-        !_joined.contains(channel) ||
-        channel.startsWith('private-encrypted-') ||
+    if (channel is! String) {
+      return;
+    }
+    // Also one on its way still, when its client went away meanwhile: it may
+    // be refused.
+    if (!_joined.contains(channel)) {
+      return _error(
+        4009,
+        'The client is not a member of the specified channel.',
+      );
+    }
+    if (channel.startsWith('private-encrypted-') ||
         !(channel.startsWith('private-') || channel.startsWith('presence-'))) {
       return;
     }
@@ -1561,6 +2045,7 @@ final class _Connection {
       'event': event,
       'channel': channel,
       'data': payload['data'],
+      'user_id': ?_selves[channel],
     }, id);
   }
 
@@ -1592,8 +2077,7 @@ final class _Connection {
       // Its join may land later: it leaves the channel itself then.
       _server._outlives(subscribing.done.future);
       final channel = subscribing.channel;
-      _members.remove(channel);
-      _selves.remove(channel);
+      _unwatch(channel);
       final subscription = _subscriptions.remove(channel);
       if (_joined.remove(channel)) {
         _server.observer.unsubscribed(_app.id, channel);
@@ -1634,6 +2118,9 @@ final class _Subscribing {
   _Subscribing(this.channel, this.limit);
 
   final String channel;
+
+  /// The user it is for, on a presence channel, once that is verified.
+  String? userId;
 
   /// Gives it up ([PusherServer.subscriptionLimit]).
   final Timer limit;

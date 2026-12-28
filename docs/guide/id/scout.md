@@ -12,7 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
-<!-- sha256:95c4f53a7567 -->
+<!-- sha256:59be54a2e247 -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -54,13 +54,19 @@ PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `mode` 
 PostgreSQL, `language` (`english`), baik untuk pencocokan maupun untuk urutannya. SQLite tidak punya full text search, jadi kolom full text melempar error
 di sana.
 
+Tidak ada `scout:import` dan `scout:flush`: baris dicari langsung di tabelnya, jadi
+tidak ada indeks yang harus diisi atau dikosongkan, dan dengan engine `database` di
+Scout pun `scout:flush` tidak melakukan apa-apa. Model yang di-soft delete tidak
+ikut; `constrain((q) => q.withTrashed())` menemukannya juga, seperti `withTrashed` di
+Scout.
+
 Di PostgreSQL, sebuah baris tidak cocok bila salah satu dari beberapa kolom full
 text-nya `NULL`, meskipun kolom lain memuat kata yang dicari, sama seperti di
 Laravel: index atas gabungan kolom hanya terpakai untuk bentuk kondisi ini. Jadikan
 kolomnya `NOT NULL DEFAULT ''`, atau cari di satu kolom saja.
 
 ## Mencari berdasarkan makna
-<!-- sha256:91859ae9fd0b -->
+<!-- sha256:21d1de1a05c8 -->
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
 teks menjadi vector. Scout memakai `laravel/ai` untuk itu; di sini Anda yang
@@ -86,6 +92,10 @@ final both = await Scout.search(
   'deploying apps',
 ).hybrid(textWeight: 1, semanticWeight: 2).get();
 ```
+
+Yang dilakukan `scout:import` untuk engine ini di Laravel adalah menulis vector
+baris yang sudah ada; di sini itu satu baris, di command Anda sendiri atau di
+migration: `await Post.definition.query().chunkById(500, Scout.makeSearchable);`.
 
 `semantic` menyisakan baris yang setidaknya semirip itu (default 0,6), yang terdekat
 lebih dulu. `hybrid` menggabungkan peringkat teks dan makna dengan reciprocal rank

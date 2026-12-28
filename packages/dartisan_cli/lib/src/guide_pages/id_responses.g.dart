@@ -68,7 +68,24 @@ final class PostResource extends JsonResource<Post> {
   meta}` dari Laravel, dengan `meta` berisi array paginator tanpa `data` dan
   URL-nya.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})`, dan
-  `withMeta(request)` (`with()` dari Laravel) tersedia.
+  `withMeta(request)` (`with()` dari Laravel) tersedia. Key yang diberikan
+  oleh sebuah entri dan sebuah merge mempertahankan nilai yang datang lebih
+  dulu, seperti di Laravel, dan `whenLoaded` memberi null untuk relasi yang
+  sudah dimuat tetapi null, tanpa memanggil fungsinya.
+- `ResourceWrapping.wrap('items')` memakai key selain `data`, juga untuk
+  baris-baris sebuah halaman paginator; `ResourceWrapping.disable()`
+  menghilangkannya. Halaman paginator lalu tetap di bawah `data`, begitu juga
+  item atau list yang punya data `additional` atau `withMeta` di sebelahnya,
+  seperti di Laravel. Dokumen OpenAPI dan client Flutter hasil generator
+  mengikutinya, jadi panggil di tempat aplikasi dibangun, bukan di dalam
+  request.
+- Tiga jawaban tidak mengikutinya. `JsonApiResource` selalu memakai `data`,
+  begitu juga paginator yang dikembalikan sebuah route tanpa resource.
+  Resource yang punya field bernama sama dengan key itu (notifikasi yang
+  punya `data`) tidak dibungkus, seperti di Laravel. Client Flutter membaca
+  ketiganya. Dokumen mengenali yang terakhir dari schema-nya; untuk dua yang
+  lain, route-lah yang
+  [menyatakannya](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### JSON:API
 
@@ -829,6 +846,13 @@ pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
 
+Untuk single page application yang hasil build-nya disajikan dari root,
+`get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path
+tanpa titik, termasuk `/` dan `/users/42/edit`, dan membiarkan `/favicon.ico` serta
+`/js/app.js` dijawab oleh file. Dengan `.*`, file di dalam folder tetap didahulukan
+dari route itu, tetapi file di root tidak: parameter satu segmen didahulukan dari
+file.
+
 Dengan `APP_ENV=local` (atau `rescan: true`) file baru ditemukan tanpa restart dan
 file yang diubah mendapat versi baru. Di production, file yang ditemukan saat boot
 adalah semua yang ada: deploy, lalu restart. Hashing membaca setiap file sekali
@@ -952,8 +976,9 @@ di bawah 500.
 
 Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
 dengan `APP_ENV=production`), exception yang bukan exception HTTP
-mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
-text/html`, bukan request JSON) melihat:
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept` menyebut
+`text/html`, dan JSON bukan yang paling diinginkannya menurut `q` lalu urutan)
+melihat:
 
 - exception dan pesannya, serta frame stack trace, frame aplikasi
   dipisahkan dari frame framework, masing-masing dengan 15 baris source di

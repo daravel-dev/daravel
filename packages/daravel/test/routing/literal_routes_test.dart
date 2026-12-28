@@ -63,7 +63,7 @@ void main() {
       ..insert('/a', 1)
       ..insert('/{x}', 2);
     bool all(int value, Map<String, String> params) => true;
-    for (final path in ['/a/', '//a', '/b', 'a', '/%61']) {
+    for (final path in ['/a/', '/a//', '/b', 'a', '/%61']) {
       expect(tree.lookupTrusted(path, accept: all), isNotNull);
       expect(tree.lookupLiteral(path, all), isNull, reason: path);
     }
@@ -122,7 +122,7 @@ void main() {
         ('//', 'root'),
         ('/a/b', 'ab'),
         ('/a/b/', 'ab'),
-        ('//a//b', 'ab'),
+        ('/a/b//', 'ab'),
         ('a/b', 'ab'),
         ('/A/b', null),
         ('/%61/b', null),
@@ -134,6 +134,47 @@ void main() {
       ]) {
         expect(name(r, 'GET', path), expected, reason: '"$path"');
       }
+    });
+
+    test('an empty segment is none that a route has, but at the end, as in '
+        'Laravel', () {
+      final r = routes((router) {
+        router
+          ..get('/', (_) => null).name('root')
+          ..get('/a/b', (_) => null).name('ab')
+          ..get('/a/{id}/c', (_) => null).name('parameter')
+          ..get('/files/{path*}', (_) => null).name('files')
+          ..get(
+            '/docs/{page}/edit',
+            (_) => null,
+          ).where('page', '.*').name('page');
+      });
+      for (final (path, expected) in [
+        ('/a/b', 'ab'),
+        ('/a/b///', 'ab'),
+        ('///', 'root'),
+        ('//a/b', null),
+        ('/a//b', null),
+        ('///a///b///', null),
+        ('/a/1//c', null),
+        ('/a//1/c', null),
+        ('//files/x', null),
+        // What takes the rest of a path takes it as it did.
+        ('/files//x', 'files'),
+        ('/files/x//y/', 'files'),
+        ('/docs/x//y/edit', 'page'),
+        ('//docs/x/y/edit', null),
+        ('/docs/x/y//edit', 'page'),
+        ('/docs//edit', null),
+      ]) {
+        expect(name(r, 'GET', path), expected, reason: path);
+        expect(
+          r.allowedMethods(path),
+          expected == null ? isEmpty : ['GET', 'HEAD'],
+          reason: path,
+        );
+      }
+      expect(r.lookup('GET', '/files/x//y/')!.params, {'path': 'x/y'});
     });
 
     test('a static path a client has to escape is found and spelled so', () {

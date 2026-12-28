@@ -82,7 +82,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
-<!-- sha256:20a224f5f7a2 -->
+<!-- sha256:ae4f4daf2093 -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.
@@ -98,6 +98,41 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   `ArgumentError`, seperti di Laravel. Begitu juga segmen `.` atau `..`, karena
   browser mengubahnya menjadi path lain. Segmen kosong dalam nilai wildcard
   dihilangkan: `/a//b` untuk `/files/{path*}` menjadi `/files/a/b`.
+- Sebuah parameter mengambil satu segmen, kecuali bila batasannya
+  mengizinkan garis miring, seperti di Laravel:
+  `get('/{any}', spa).where('any', '.*')` menjawab setiap path yang tidak
+  dimiliki route lain, termasuk `/` (tanpa parameternya), dan
+  `whereIn('page', ['docs/start'])` menjawab path itu. Nilainya adalah teks
+  path itu, termasuk segmen kosongnya: `ab//cd==` untuk `/leave/ab//cd==`.
+  Bila beberapa parameter dalam satu route mengizinkan garis miring, yang
+  pertama yang membuat semua batasan terpenuhi mengambil semua segmen
+  lebihnya, dan yang lain masing-masing satu segmen. `{any*}` mengambil sisa
+  path tanpa batasan dan tanpa segmen kosongnya.
+- `url` mempertahankan garis miring dalam nilai seperti itu bila route itu
+  menjawab path-nya dengan nilai yang sama. Garis miringnya di-escape bila
+  route lain yang menjawab path itu, bila parameter lain akan mengambil
+  sebagian nilainya, dan bila nilainya memiliki segmen kosong, `.`, atau
+  `..`, supaya nilai itu kembali utuh.
+- Path diterima seperti yang ditulis client. Garis miring di akhir tidak
+  berpengaruh (`/posts/` sama dengan `/posts`), tetapi segmen kosong sebelum
+  akhir path berpengaruh, seperti di Laravel: `//posts` dan `/posts//42`
+  dijawab 404, kecuali ada route yang mengambil sisa path. Target dengan
+  segmen `.` atau `..`, juga yang ditulis `%2e`, dijawab 400 sebelum apa pun
+  dijalankan: client menyelesaikannya sendiri sebelum mengirim.
+- Route mana yang menjawab tidak hanya bergantung pada urutan, berbeda
+  dengan Laravel. Di setiap segmen, teks tetap didahulukan dari parameter,
+  dan parameter dari `{path*}`: `/posts/latest` tetap menjawab meskipun
+  `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
+  pertama cocok. Parameter yang mengambil beberapa segmen mendapat giliran
+  setelah semua route lain, termasuk `{path*}` yang lebih dekat ke akar, dan
+  setelah file `withStatic` yang ada. Bila dua route memiliki method dan path
+  yang sama, di sini yang didaftarkan pertama yang menjawab, di Laravel yang
+  terakhir. Jadi route yang menggantikan route lain (misalnya dari sebuah
+  package) harus didaftarkan sebelum route itu.
+- Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
+  dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
+  `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan
+  `where('file', r'[\w-]+\.(?:pdf|csv)')` dan pecah nilainya di handler.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya
@@ -136,7 +171,7 @@ header `Allow` dan pesan dari Laravel. Dengan `APP_DEBUG=true` keduanya juga
 menyebut [route yang mungkin Anda maksud](responses.md#halaman-error-debug).
 
 ## Validasi dan respons yang dideklarasikan
-<!-- sha256:08568b34bff7 -->
+<!-- sha256:31396d77fa70 -->
 
 Sebuah route bisa mendeklarasikan input dan output-nya, sehingga kernel
 memvalidasi sebelum handler berjalan dan `dartisan openapi:generate`
@@ -158,6 +193,16 @@ mendokumentasikan keduanya:
   `paginated`, `simplePaginated`, atau `cursorPaginated`, dibungkus amplop
   resource dan paginator dari Laravel. Schema bernama menjadi
   `components.schemas`.
+  - `raw: true` di samping shape: route mengembalikan list atau paginator itu
+    sendiri, bukan resource. Sebuah halaman paginator lalu punya angka dan
+    URL-nya di sebelah `data`, tanpa `meta`.
+  - `contentType: 'application/vnd.api+json'`: route mengembalikan
+    `JsonApiResource`, selalu di bawah `data`. Schema-nya adalah schema satu
+    resource object (`id`, `type`, `attributes`).
+  - `shape: .raw` dengan schema seluruh body
+    (`{"data": ..., "version": ...}`): setelah `ResourceWrapping.disable()`,
+    untuk resource dengan data `additional` atau `withMeta`. Dokumen tidak bisa
+    melihat bahwa data itu membuat resource berada di bawah `data`.
 - `.returnsFile(contentType: 'text/csv')` mendokumentasikan file sebagai
   gantinya (`Response.download`, `Excel.download`, stream): body biner dengan
   `Content-Disposition`. Respons `raw` dengan `RouteResponse.binarySchema`

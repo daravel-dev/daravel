@@ -147,6 +147,7 @@ final class RedisConnection {
         end: task.cancel,
         discard: (raw) => raw.close(),
       );
+      ClientSockets.keepAlive(raw);
       if (!config.tls) {
         return raw;
       }

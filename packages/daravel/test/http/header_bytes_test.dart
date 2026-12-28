@@ -126,6 +126,55 @@ void main() {
   }
 
   test(
+    'the other headers that hold an URL are encoded as Location is',
+    () async {
+      for (final name in [
+        'content-location',
+        'hx-location',
+        'hx-push-url',
+        'hx-redirect',
+        'hx-replace-url',
+        'x-inertia-location',
+      ]) {
+        expect(
+          await ask(
+            name,
+            (_) => Response.html('')..headers.set(name, '/é?q=€ a%20'),
+          ),
+          [200, '/%C3%A9?q=%E2%82%AC a%20'],
+          reason: name,
+        );
+      }
+      expect(
+        await ask(
+          'refresh',
+          (_) => Response.html('')..headers.set('refresh', '3;url=/é'),
+        ),
+        [200, '3;url=/%C3%A9'],
+      );
+      // No URL: the text itself, as before.
+      expect(
+        await ask(
+          'x-name',
+          (_) => Response.html('')..headers.set('x-name', 'é'),
+        ),
+        [200, latin1.decode(utf8.encode('é'))],
+      );
+    },
+  );
+
+  test('HX-Location with JSON stays the same JSON, in ASCII', () async {
+    const value = '{"path":"/é","target":"#ü","values":{"a":"😀 €"}}';
+    final [status, sent] = await ask(
+      'hx-location',
+      (_) => Response.html('')..headers.set('hx-location', value),
+    );
+    expect(status, 200);
+    expect(sent, matches(r'^[\x20-\x7e]+$'));
+    expect(jsonDecode(sent as String), jsonDecode(value));
+  });
+
+  test(
     'Location: what is not ASCII is percent-encoded, the rest stays',
     () async {
       Future<List<Object>> to(String location) async => (await ask(

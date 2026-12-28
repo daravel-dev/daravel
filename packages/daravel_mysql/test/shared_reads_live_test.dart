@@ -11,6 +11,7 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 import 'support/given_up.dart';
+import 'support/trusted_makers.dart';
 
 /// Short reads that share a connection (`DB_MYSQL_SHARED_READS`) on a real
 /// server, with more of them at once than connections. Every read asks for a
@@ -32,6 +33,7 @@ void main() {
   Future<MySqlDriver> open({
     int pool = 2,
     int shared = 8,
+    int kept = MySqlDriver.defaultStatementCacheSize,
     Duration queryTimeout = const Duration(seconds: 10),
     StatementTimeoutMode mode = StatementTimeoutMode.server,
   }) async {
@@ -44,6 +46,7 @@ void main() {
       allowPublicKeyRetrieval: true,
       maxConnections: pool,
       sharedReads: shared,
+      statementCacheSize: kept,
       queryTimeout: queryTimeout,
       statementTimeoutMode: mode,
       dialect: SqlDialect.mysql,
@@ -96,14 +99,23 @@ void main() {
     '${(await admin.select("SHOW GLOBAL STATUS LIKE 'Com_admin_commands'")).single['Value']}',
   );
 
+  /// How many texts [isOwn] has. One that took long twice, as every one does on
+  /// a busy machine, goes alone for a second: with so many, others still share.
+  /// A connection has to keep them all, for it takes none along that it has not
+  /// prepared.
+  const kinds = 5 * 20;
+
   /// Reads the row [id] with the statement [kind], and checks that it is that
   /// row: false when it is another.
   Future<bool> isOwn(QueryExecutor db, int id, int kind) async {
+    // Never fewer rows: it only gives each kind a text of its own.
+    final most = 'LIMIT ${2 + kind ~/ 5}';
     switch (kind % 5) {
       case 0:
-        final row = (await db.select('SELECT * FROM $table WHERE id = ?', [
-          id,
-        ])).single;
+        final row = (await db.select(
+          'SELECT * FROM $table WHERE id = ? $most',
+          [id],
+        )).single;
         return row['id'] == id &&
             '${row['big']}' == '${0x7fffffffffff0000 + id}' &&
             row['name'] == 'ñämé 🎈 $id' &&
@@ -112,24 +124,24 @@ void main() {
       case 1:
         final rows = await db.select(
           'SELECT `id`, `name` FROM `$table` WHERE `id` IN (?, ?) '
-          'ORDER BY `id` ASC',
+          'ORDER BY `id` ASC $most',
           [id, id + 1],
         );
         return rows.first['id'] == id &&
             (id == 199 || rows[1]['name'] == 'ñämé 🎈 ${id + 1}');
       case 2:
         final rows = await (db as ColumnSelect).selectColumns(
-          'SELECT id, ? AS mine FROM $table WHERE id = ?',
+          'SELECT id, ? AS mine FROM $table WHERE id = ? $most',
           ['of $id', id],
         );
         return rows.single['id'] == id && rows.single['mine'] == 'of $id';
       case 3:
-        return (await db.select('SELECT id FROM $table WHERE id = ?', [
+        return (await db.select('SELECT id FROM $table WHERE id = ? $most', [
           1000 + id,
         ])).isEmpty;
       case _:
         final row = (await db.select(
-          'SELECT count(*) AS n, ? AS id FROM $table WHERE id < ?',
+          'SELECT count(*) AS n, ? AS id FROM $table WHERE id < ? $most',
           [id, id],
         )).single;
         return row['n'] == id && row['id'] == id;
@@ -137,25 +149,28 @@ void main() {
   }
 
   test('64 readers at a time each get their own rows', () async {
-    final db = await open();
-    for (var kind = 0; kind < 5; kind++) {
+    final db = await open(kept: 2 * kinds);
+    for (var kind = 0; kind < kinds; kind++) {
       await Future.wait([for (var i = 0; i < 4; i++) isOwn(db, i, kind)]);
     }
-    final before = await pings();
     final random = Random(1);
+    final answers = _Answers(2);
     await Future.wait([
       for (var reader = 0; reader < 64; reader++)
         () async {
           for (var i = 0; i < 100; i++) {
             final id = random.nextInt(200);
-            final kind = random.nextInt(5);
+            final kind = random.nextInt(kinds);
             expect(await isOwn(db, id, kind), isTrue, reason: '$id $kind');
+            answers.add();
           }
         }(),
     ]);
-    // 6400 reads, and most in batches of eight.
-    expect(await pings() - before, greaterThan(400));
-  });
+    print('$answers');
+    expect(answers.together, greaterThan(answers.all ~/ 2));
+    // Of the eight that may.
+    expect(answers.together / answers.batches, greaterThan(5));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('an error of the server is that of its own read', () async {
     final db = await open(pool: 1);
@@ -259,23 +274,7 @@ void main() {
 
   test('nobody waits long for a read that is slow this time: it is undone, and '
       'runs once more, alone', () async {
-    // MySQL writes a binary log by default, and then lets only an
-    // administrator make a function, or everybody after this.
-    if (environment['DARAVEL_TEST_MYSQL_ROOT'] case final root?
-        when root.isNotEmpty) {
-      final [name, word] = Uri.parse(root).userInfo.split(':');
-      final driver = MySqlDriver(
-        host: uri.host,
-        port: uri.port,
-        database: uri.path.substring(1),
-        username: name,
-        password: Uri.decodeComponent(word),
-        allowPublicKeyRetrieval: true,
-      );
-      await driver.connect();
-      await driver.unprepared('SET GLOBAL log_bin_trust_function_creators = 1');
-      await driver.close();
-    }
+    await trustMakersOfFunctions();
     for (final sql in [
       'DROP VIEW IF EXISTS ${table}_naps',
       'DROP FUNCTION IF EXISTS ${table}_nap',
@@ -411,10 +410,22 @@ void main() {
         Random().nextInt(1 << 32);
     print('DARAVEL_SHARED_SEED=$seed');
     final random = Random(seed);
-    final db = await open(pool: 4);
+    // MariaDB now and then answers a SELECT that a KILL QUERY stops while it is
+    // planned as if it had found nothing, and an UPDATE as if no row matched.
+    // Only who sent the KILL can know that: there, connections are ended.
+    final version = await admin.select('SELECT VERSION() AS v');
+    final isMariaDb = '${version.single['v']}'.contains('MariaDB');
+    final db = await open(pool: 4, kept: 2 * kinds);
     final end = DateTime.now().add(Duration(seconds: seconds));
-    bool isOn() => DateTime.now().isBefore(end);
-    var reads = 0;
+    final answers = _Answers(4);
+    // Until it has read enough, for which a busy machine takes longer.
+    final last = end.add(Duration(seconds: 9 * seconds));
+    bool isOn() {
+      final now = DateTime.now();
+      return now.isBefore(end) ||
+          answers.all < 500 * seconds && now.isBefore(last);
+    }
+
     final errors = <String, int>{};
     void note(Object error) {
       final name = error is MySQLServerException
@@ -425,13 +436,12 @@ void main() {
 
     var written = 0;
     var kills = 0;
-    final before = await pings();
     await Future.wait([
       for (var reader = 0; reader < 48; reader++)
         () async {
           while (isOn()) {
             final id = random.nextInt(200);
-            final kind = random.nextInt(5);
+            final kind = random.nextInt(kinds);
             try {
               final token = CancellationToken();
               if (random.nextInt(50) == 0) {
@@ -446,7 +456,7 @@ void main() {
                 isTrue,
                 reason: 'seed $seed: $id $kind',
               );
-              reads++;
+              answers.add();
             } on TestFailure {
               rethrow;
             } on Object catch (error) {
@@ -493,7 +503,7 @@ void main() {
           final id = ids[random.nextInt(ids.length)].split(':').first;
           try {
             await admin.execute(
-              random.nextBool() ? 'KILL $id' : 'KILL QUERY $id',
+              random.nextBool() || isMariaDb ? 'KILL $id' : 'KILL QUERY $id',
             );
             kills++;
           } on MySQLServerException {
@@ -502,10 +512,9 @@ void main() {
         }
       }(),
     ]);
-    final batches = await pings() - before;
-    print('$reads reads, $batches batches, $kills kills, errors: $errors');
-    expect(reads, greaterThan(500 * seconds));
-    expect(batches, greaterThan(20 * seconds));
+    print('$answers, $kills kills, errors: $errors');
+    expect(answers.all, greaterThanOrEqualTo(500 * seconds));
+    expect(answers.together, greaterThan(answers.all ~/ 4));
     if (written >= 0) {
       final sum = (await admin.select(
         'SELECT sum(n) AS n FROM $table WHERE id < 4',
@@ -517,4 +526,31 @@ void main() {
 
 final class _Undo implements Exception {
   const _Undo();
+}
+
+/// The reads of a test, and how many of them went together.
+final class _Answers {
+  _Answers(this.connections);
+
+  final int connections;
+  int all = 0, together = 0, batches = 0;
+  int _atOnce = 0;
+
+  /// One has its answer. Those of a batch have theirs in one turn of the event
+  /// loop, and only they are more at once than there are [connections].
+  void add() {
+    all++;
+    if (_atOnce++ == 0) {
+      Timer.run(() {
+        if (_atOnce > connections) {
+          together += _atOnce;
+          batches++;
+        }
+        _atOnce = 0;
+      });
+    }
+  }
+
+  @override
+  String toString() => '$together of $all reads in $batches batches';
 }

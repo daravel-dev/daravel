@@ -1708,8 +1708,8 @@ final class QueueManager {
         : null;
   }
 
-  /// The most skipped jobs a [RetryAllResult] lists ([RetryAllResult.
-  /// skippedCount] counts them all).
+  /// The most skipped jobs a [RetryAllResult] lists
+  /// ([RetryAllResult.skippedCount] counts them all).
   static const int maxSkippedReported = 100;
 
   /// [retryFailed] for every failed job (of [queue] when given), oldest

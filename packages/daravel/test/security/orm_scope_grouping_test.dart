@@ -588,8 +588,8 @@ void main() {
       );
       expect(
         QueryGrammar.forDialect(SqlDialect.postgres).compileSelect(q.ast).sql,
-        r'SELECT * FROM "notes" WHERE ("author_id" = $1 AND ("title" LIKE $2 '
-        r'OR "kind" = $3) OR "id" = $4) AND "tenant_id" = $5 AND '
+        r'SELECT * FROM "notes" WHERE ("author_id" = $1 AND ("title"::text '
+        r'LIKE $2 OR "kind" = $3) OR "id" = $4) AND "tenant_id" = $5 AND '
         '"notes"."deleted_at" IS NULL',
       );
     });

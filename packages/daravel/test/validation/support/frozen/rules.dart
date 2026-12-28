@@ -1808,8 +1808,18 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
-    bool listed(Object? value) =>
-        values.any((v) => v == value || '$v' == '$value');
+    // FROZEN: the text PHP writes for a value counts too: `1` for true and
+    // for 1.0 (1.35).
+    bool listed(Object? value) {
+      final form = phpStringForm(value);
+      return values.any(
+        (v) =>
+            v == value ||
+            '$v' == '$value' ||
+            form != null && phpStringForm(v) == form,
+      );
+    }
+
     // FROZEN: `not_in` is about each element, and about a number however it
     // is written (1.34).
     if (negate) {

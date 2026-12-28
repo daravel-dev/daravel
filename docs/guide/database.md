@@ -14,8 +14,37 @@ SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
-On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
-`JSON` as strings, dates as `Y-m-d H:i:s`). The session time zone is UTC
+On MySQL, results read as in Laravel: `TINYINT(1)` and `BIT` as the number they
+hold, `DECIMAL` and `JSON` as strings, dates as `Y-m-d H:i:s` with as many
+digits of the second as their column has. Only a `FLOAT` of single precision
+differs, in a query with a binding: it reads as the number it holds,
+`1.100000023841858` for `1.1`, which PHP rounds to six digits. With that number
+`cursorPaginate` and `db:transfer` lose nothing; take a `DOUBLE` or a
+`DECIMAL` for one that is shown.
+
+An expression over a `BIT` (`MAX(flags)`, `COALESCE(flags, other)`) reads as
+its number too, though the servers send many of these in digits and still call
+them a `BIT`. Where the digits could be bits as well, nothing tells them apart:
+a number of one digit from a `BIT` of 6 to 8 bits, one of two digits from 14 to
+16 bits, and so on. There, MySQL's `COALESCE`, `IFNULL`, `GREATEST`, `LEAST`
+and `ANY_VALUE` read 5 as 53, and MariaDB's `UNION ALL` and window functions 53
+as 5. Add zero to have a number from the server: `COALESCE(flags, other) + 0`,
+`MAX(flags + 0)`. On MySQL do so for every `IF` and `CASE` over a `BIT`, which
+make a text of its bits.
+
+A `BIGINT UNSIGNED` or a `BIT(64)` from 2^63 up fits no `int` and reads as a
+`BigInt`. In JSON it is text, `"18446744073709551615"`, as in Laravel, where PHP
+holds it as a string. In a binding any `BigInt` that a `BIGINT` holds, signed or
+not, is a number, as an `int` is. Bind `'$number'` where text is meant:
+
+- to compare it with a column of text or a JSON path (`where('data->ref', ...)`),
+  since MySQL rounds a text and a number to compare them;
+- to store it as a text under a JSON path, `update({'data->ref': '$number'})`;
+- for a whole JSON column on MySQL, which refuses a number;
+- for the name of an `ENUM` or `SET` member: a number is the place of a member in
+  an `ENUM`, and the bits of the members in a `SET`.
+
+The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
 columns, for a Laravel application on the same database and for an upgrade.
@@ -812,9 +841,11 @@ databases.
   later rows (a category whose parent comes after it) or tables that
   reference each other copy too. Their definitions are restored before
   the commit.
-- **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
-  PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL, so a fraction of a second is not copied there.
+- **Values.** `0`/`1` become booleans on PostgreSQL. A JSON document, a time,
+  an interval or a range of PostgreSQL arrives as the text that PostgreSQL
+  shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
+  and MySQL, with the fraction of the second that the column keeps (since
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
@@ -831,8 +862,12 @@ databases.
   leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
-  `--force`. Rows are read in chunks of `--chunk` (500), paged by
-  primary key. `--tables=users,posts` limits the copy.
+  `--force`. Rows are read in chunks of `--chunk` (500), each behind the
+  last primary key of the one before it, also when the key has several
+  columns (since 1.35.0). A table without a primary key is read by offsets,
+  and each chunk takes longer than the last; so is one whose key has a column
+  that SQLite lets be `NULL`, or that is not a whole number, a text or a UUID
+  on another database. `--tables=users,posts` limits the copy.
 
 ### Statement timeouts on MySQL and MariaDB
 
@@ -849,16 +884,60 @@ error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
-| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; outside a transaction a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
+| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
-Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. The timeout of the job or request
-a statement belongs to works in both modes, inside a transaction too: `KILL
-QUERY` through a second connection stops the statement
-([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
-`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
-waiting for a row lock, a write or a locking read (`lockForUpdate`,
+MariaDB (measured on 11.8) stops some statements without an error: one that it
+still plans at that moment is answered as if it had found nothing, with no rows,
+a count of 0, or an `UPDATE` of 0 rows. The `CALL` of a procedure with such a
+statement says that all is well. It happens mostly when the server has stood
+still for `DB_QUERY_TIMEOUT`: a virtual machine that was paused, a disk that did
+not answer. So in `server` mode Daravel asks MariaDB how many statements it has
+stopped, behind each one that took that long or nearly so, and throws the
+`StatementTimeoutException` that the server did not give. The question is a
+statement too: `FOUND_ROWS()`, `ROW_COUNT()` and `SHOW WARNINGS` right after such
+a slow one answer for the question. A `CALL` that fails so may have done its
+work, as with an error of the server itself. A script run with `DB.unprepared` is
+believed. Where that cannot be known (a proxy may refuse the question, or ask
+another connection), a read, an `UPDATE` or a `DELETE` that took that long and
+found nothing has timed out.
+
+In `client` mode, and when a job or a request is out of time, an `UPDATE` or a
+`DELETE` on MariaDB that says after its time that it changed nothing has timed
+out too, and a `CALL` that says that it is done is believed. Nothing tells of a
+statement that ended so because of somebody else's `KILL QUERY`, or of a shorter
+limit that the application sets itself (`SET STATEMENT max_statement_time`).
+
+Inside a transaction the backstop holds where the server answers, or stops the
+statement, within that time: at a `SELECT`, where a nested transaction sets its
+savepoint or releases it, and in both modes at the start of the transaction and
+at its `COMMIT`. A connection that says nothing to one of these is gone (a host
+that vanished, a firewall that forgot it), and the server rolls back what was
+open. A `COMMIT` without an answer is an
+[`UnknownCommitException`](#when-nobody-knows-whether-it-committed). What may
+be at work for longer is waited for: a write (MariaDB stops one in time, but
+answers when it is undone), a `CALL`, an `ALTER TABLE`, a script of
+`DB.unprepared`, and in both modes the rollback of a nested transaction, which
+takes the time of what it undoes. Any other text that does not begin with
+`SELECT` is waited for too: a `SHOW`, a `WITH`, which can be a write, and a
+`SELECT` behind a comment. So is a `SELECT` with a time of its own, by
+`/*+ MAX_EXECUTION_TIME(600000) */` or by a `SET SESSION` earlier in the
+transaction, and any `SELECT` after a `CALL` or a script, which may have set that
+time. A `SET SESSION` outside the transaction does not count, one in
+`onConnectionOpen` for example. Where a `COMMIT` can take longer than
+`DB_QUERY_TIMEOUT` and five seconds, behind a backup that holds
+`FLUSH TABLES WITH READ LOCK` for one, raise that timeout.
+
+In a transaction, give that hint also to a `SELECT` of a stored function that
+writes, when it can take longer than that. MySQL does not stop such a `SELECT`,
+MariaDB answers when what it wrote is undone, and its text does not show what it
+is: the connection would be closed at it, and the transaction lost.
+
+The timeout of the job or request a statement belongs to works in both modes,
+inside a transaction too: `KILL QUERY` through a second connection stops the
+statement ([Operations](operations.md#requests-past-their-timeout)). Each
+connection also sets `innodb_lock_wait_timeout` (the server's default is
+50 s), so a statement waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`
 retries after rolling the whole attempt back, as Laravel retries "Lock
 wait timeout exceeded". In `server` mode the lock wait is
@@ -1254,8 +1333,11 @@ What it costs:
   when statements elsewhere end in less than half the time that one has taken,
   Daravel stops it with `KILL QUERY`, which undoes it (not in a MyISAM table),
   and it runs once more: on the same connection, after the others and alone.
-  As on PostgreSQL, that is for few reads, and not on a server that is slow for
-  everybody.
+  When a MariaDB does not say which read it stopped, every one that was answered
+  after the `KILL` runs once more, since it can end a read that it still plans
+  with an empty result, or a count of 0, instead of an error. So does a read that
+  `DB_QUERY_TIMEOUT` ended that way, if there is time left. As on PostgreSQL, few
+  reads are stopped, and none on a server that is slow for everybody.
   `db_pool_reads_sent_again_total` counts it.
 - A database server that has no CPU to spare can get slower with it. In one
   test of an application on a server with two busy cores, beside five queries
@@ -1518,6 +1600,31 @@ that must not happen,
 add a column of the new type, fill it, let the application use it, and drop
 the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
 the change.
+
+### Types that depend on the database
+
+As in Laravel, the same line of a migration makes another type here and
+there:
+
+| Migration | PostgreSQL | MySQL | MariaDB | SQLite |
+| --- | --- | --- | --- | --- |
+| `table.float('ratio')` | `FLOAT(53)`: a double | `FLOAT(53)`: a double | `FLOAT(53)`: a double | `FLOAT`: a double |
+| `table.float('ratio', precision: 24)` | Single precision, about seven digits | Single precision | Single precision | `FLOAT`: a double |
+| `table.uuid('id')`, `foreignUuid`, `uuidMorphs` | `UUID` | `CHAR(36)` | `UUID` from 10.7 with the `mariadb` driver, else `CHAR(36)` | `VARCHAR(36)` |
+| `table.date('day').useCurrent()` | `DEFAULT CURRENT_DATE` | `DEFAULT (CURDATE())`, from 8.0.13 | `DEFAULT (CURDATE())` | `DEFAULT CURRENT_DATE` |
+
+A `UUID` column refuses a text that is no UUID and gives one written in
+capitals back in small letters. On MariaDB it takes no foreign key to a
+`CHAR(36)` id: for a table made with the `mysql` driver, or before Daravel
+1.35, write the column as that id is:
+
+```dart
+await schema.create('orders', (table) {
+  table.id();
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+});
+```
 
 ### Generated columns
 
@@ -2193,9 +2300,13 @@ as far as the database folds it:
 
 | Database | SQL | Letters whose case is ignored |
 | :-- | :-- | :-- |
-| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
+| PostgreSQL | `LOWER(column::text) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
 | MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
 | SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+A column that is no text, such as a number, a date or a `uuid`, is compared
+as its text on each of them, by `where('id', 'like', '12%')` too, which takes
+case as the database's `LIKE` does.
 
 On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
 folds only ASCII letters, so `É` and `é` are different letters there: of
@@ -2291,6 +2402,19 @@ and the `*Raw` methods insert their SQL as written; `RawExpression.sql` is
 a `SqlFragment`, a `String` that only the framework makes. Neither type is
 a guarantee against injection: values belong in bindings, which
 `no_sql_string_interpolation` checks.
+
+`DB.raw(...)` can also stand where a condition or a write takes a value, with
+bindings of its own:
+
+```dart
+await DB.table('users').whereBetween('votes', 1, DB.raw('? * 2', [limit])).get();
+await DB.table('users').whereMonth('born_at', DB.raw('MONTH(CURRENT_DATE)')).get();
+await DB.table('users').update({'meta->votes': DB.raw('votes + 1')});
+```
+
+So can the value of `having` and `whereJsonLength` and one of `whereIn`. Of a
+JSON path and in `whereJsonContains` PostgreSQL takes a `jsonb`:
+`DB.raw('to_jsonb(votes + 1)')`.
 
 ## JSON columns
 
@@ -2572,6 +2696,21 @@ the same after `DB_CONNECT_TIMEOUT`, not that the pool is full (with
 `DB_PGSQL_CLIENT=package` it still does). Windows takes about two seconds to
 refuse a connection to a port where nothing listens, so an outage shows later
 there than on Linux.
+
+A host that loses its power or its network closes no connection, and a firewall
+may forget one that is idle. So the operating system watches them (TCP
+keep-alive): after 30 seconds without a word it asks the other side for a sign
+of life, three times, ten seconds apart, and what was sent and not received
+within a minute it gives up (Windows sooner). About a minute after the server
+has gone, everything that waits on the connection hears it, also a write on
+MySQL that no timeout bounds. It is the system over there that answers, not the
+server, so a long statement is not cut. (On Linux a server that is there but
+for a minute takes nothing of what Daravel still has to send it is given up as
+well.) Redis' connections are watched in the same way. Not so: the connections
+of `DB_PGSQL_CLIENT=package`, of `LISTEN` and of the lock of `migrate`, and all
+those without TLS where Daravel's own native core serves
+(`DARAVEL_ENGINE=native`). They have the timings of the system, two hours on
+Linux.
 
 A request that does not catch it is answered `503` with `Retry-After` and
 `{"message": "Service Unavailable"}`, as for a full pool or a Redis that is

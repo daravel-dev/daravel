@@ -183,6 +183,9 @@ member Permission.create(0) required String
 member Permission.create(guard:) optional String?
 member Permission.definition field static final ModelDefinition<Permission>
 member Permission.delete method -> Future<bool>
+member Permission.findById static method -> Future<Permission>
+member Permission.findById(0) required int
+member Permission.findById(guard:) optional String?
 member Permission.findByName static method -> Future<Permission>
 member Permission.findByName(0) required String
 member Permission.findByName(guard:) optional String?

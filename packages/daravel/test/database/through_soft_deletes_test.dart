@@ -25,6 +25,18 @@ final class TsUser extends Model {
         firstKey: 'user_id',
         secondKey: 'post_id',
       ),
+      'everyComment': () => HasManyThrough<TsComment>(
+        () => TsComment.definition,
+        through: () => TsPost.definition,
+        firstKey: 'user_id',
+        secondKey: 'post_id',
+      ).withTrashedParents(),
+      'firstComment': () => HasOneThrough<TsComment>(
+        () => TsComment.definition,
+        through: () => TsPost.definition,
+        firstKey: 'user_id',
+        secondKey: 'post_id',
+      ).withTrashedParents(),
     },
   );
   @override
@@ -151,6 +163,45 @@ void throughSoftDeletesTests(DatabaseOpener open) {
             q.withTrashed().orderBy('ts_comments.id'),
       }).get();
       expect(ids(loaded.first.related<List<Model>>('comments')), [2, 3, 5]);
+    },
+  );
+
+  test(
+    'withTrashedParents() is about the model between, not the related one',
+    () async {
+      final user = (await users().first())!;
+      final all = user.modelDefinition
+          .relation('everyComment')!
+          .queryFor(user, db)
+          .orderBy('ts_comments.id');
+      expect(ids(await all.get()), [1, 2, 3]);
+
+      final loaded = await users().with_({
+        'everyComment': (ModelQuery<Model> q) => q.orderBy('ts_comments.id'),
+        'firstComment': (ModelQuery<Model> q) => q.orderBy('ts_comments.id'),
+      }).get();
+      expect(
+        [for (final u in loaded) ids(u.related<List<Model>>('everyComment'))],
+        [
+          [1, 2, 3],
+          [4],
+          <int>[],
+        ],
+      );
+      expect(
+        [
+          for (final u in loaded)
+            u.related<Model?>('firstComment')?.getAttr<int>('id'),
+        ],
+        [1, 4, null],
+      );
+
+      expect(ids(await users().has('everyComment').get()), [1, 2]);
+      final counted = await users().withCount('everyComment').get();
+      expect(
+        [for (final u in counted) u.getAttr<int>('every_comment_count')],
+        [3, 1, 0],
+      );
     },
   );
 }

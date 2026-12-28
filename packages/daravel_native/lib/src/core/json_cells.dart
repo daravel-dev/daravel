@@ -44,7 +44,7 @@ final class NativeJsonCells implements JsonCells {
     .dateTime => switch (kind) {
       CellKind.text => 14,
       CellKind.pgTimestamp || CellKind.pgTimestampTz => 16,
-      CellKind.mysqlDateTime => 17,
+      >= CellKind.mysqlDateTime => 17,
       _ => _day(kind),
     },
     .date => _day(kind),

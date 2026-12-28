@@ -13,6 +13,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.35.0` | Daravel 1.35.0. Paths, columns, rules and answers closer to Laravel's, a database or Redis that vanished is noticed after about a minute, db:transfer copies every value to its last digit, presence channels on several servers mend a list of members that went wrong, and MCP 2026-07-28 |
 | `1.34.1` | Daravel 1.34.1. Long names, tiny chunks and keys that collide no longer make a request slow out of proportion to its size, decodeUntrustedJson for JSON that an application decodes itself, the rules distinct and in_array stay fast beside an exclude rule, a channel callback that answers with an empty Set or Iterable admits nobody, and the note on the roles that deleted users left says what its query finds and what it cannot find |
 | `1.34.0` | Daravel 1.34.0. A DB.transaction whose SQL rolls it back is no success any more, each stop of the server says what became of every connection, plain writes on PostgreSQL keep their plan, and dart:io takes in new connections up to about twice as fast |
 | `1.33.1` | Daravel 1.33.1. A server that stops under load answers or refuses all who had connected and keeps its deadline, no handler begins after the end of its server, and a nested transaction on PostgreSQL whose savepoint is gone fails again as in 1.32 |

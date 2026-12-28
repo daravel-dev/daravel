@@ -65,14 +65,15 @@ final class Compilation {
 
   /// Writes the placeholders of [values] with `, ` between them. As one
   /// piece where they are `?` or `$n`: how many there are, and above it the
-  /// number of the first, or 0 when they have none.
+  /// number of the first, or 0 when they have none; not with a
+  /// [RawExpression] among them.
   void _bindAll(List<Object?> values) {
-    if (!grammar._keepsSelects) {
+    if (!grammar._keepsSelects || values.any(_isSql)) {
       for (var i = 0; i < values.length; i++) {
         if (i > 0) {
           _write(', ');
         }
-        _write(bind(values[i]));
+        _write(grammar._value(values[i], this));
       }
       return;
     }
@@ -81,6 +82,8 @@ final class Compilation {
     _add((numbered ? first * _listBound : 0) + values.length);
     bindings.addAll(values);
   }
+
+  static bool _isSql(Object? value) => value is RawExpression;
 
   /// More values than a list can have.
   static const int _listBound = 0x100000000;
@@ -771,7 +774,7 @@ abstract class QueryGrammar {
       // As `where` does: `= NULL` and `<> NULL` hold for no row.
       if (cond.isValue && cond.second == null) {
         final not = switch (operator) {
-          '=' || 'IS' => false,
+          '=' || 'IS' || '<=>' => false,
           '<>' || 'IS NOT' => true,
           _ => null,
         };
@@ -785,7 +788,7 @@ abstract class QueryGrammar {
           continue;
         }
       }
-      _name(cond.first, c);
+      _compared(cond.first, operator, c);
       _operator(operator, c);
       c._write(
         cond.isValue
@@ -794,6 +797,11 @@ abstract class QueryGrammar {
       );
     }
   }
+
+  /// Writes [column], a name or a [RawExpression], to compare it with
+  /// [operator].
+  void _compared(Object column, String operator, Compilation c) =>
+      _name(column, c);
 
   /// Writes whether [column], a name or a JSON selector, is null.
   @internal
@@ -808,16 +816,21 @@ abstract class QueryGrammar {
       SqlTokens.boolean(boolean) == 'AND' ? ' AND ' : ' OR ';
 
   /// Writes the checked [operator] with a space on each side.
-  static void _operator(String operator, Compilation c) {
+  void _operator(String operator, Compilation c) {
     if (operator == '=') {
       c._write(' = ');
     } else {
       c
         .._write(' ')
-        .._write(operator)
+        .._write(_spelled(operator))
         .._write(' ');
     }
   }
+
+  /// The checked [operator] as this database has it: `<=>`, equal or both
+  /// null (Laravel's `whereNullSafeEquals`), is one of MySQL.
+  String _spelled(String operator) =>
+      operator == '<=>' ? 'IS NOT DISTINCT FROM' : operator;
 
   /// ` WHERE ` and [wheres]; nothing when they write nothing.
   void _whereClause(List<WhereClause> wheres, Compilation c) {
@@ -851,15 +864,16 @@ abstract class QueryGrammar {
         :final value,
         :final escaped,
       ):
-        _name(column, c);
-        _operator(SqlTokens.compiledOperator(operator), c);
+        final compared = SqlTokens.compiledOperator(operator);
+        _compared(column, compared, c);
+        _operator(compared, c);
         switch (value) {
           case final RawExpression raw:
             c._write(c.raw(raw));
           case final QueryAst query:
             _subSelect(query, c, '(');
           default:
-            c._write(c.bind(_operand(column, value)));
+            c._write(_value(_operand(column, value), c));
         }
         if (escaped) {
           c._write(" ESCAPE '${BasicWhere.likeEscape}'");
@@ -888,9 +902,9 @@ abstract class QueryGrammar {
         c
           .._write(wrap(column))
           .._write(not ? ' NOT BETWEEN ' : ' BETWEEN ')
-          .._write(c.bind(from))
+          .._write(_value(from, c))
           .._write(' AND ')
-          .._write(c.bind(to));
+          .._write(_value(to, c));
       case NestedWhere(:final wheres, :final not):
         c._write(not ? 'NOT (' : '(');
         _wheres(wheres, c);
@@ -907,7 +921,7 @@ abstract class QueryGrammar {
       ):
         c._write(datePart(part, wrap(column)));
         _operator(SqlTokens.operator(operator), c);
-        c._write(c.bind(value));
+        c._write(_value(value, c));
       case JsonWhere(
         :final column,
         :final kind,
@@ -922,7 +936,7 @@ abstract class QueryGrammar {
             jsonWhere(
               column,
               kind,
-              SqlTokens.operator(operator),
+              _spelled(SqlTokens.operator(operator)),
               value,
               not,
               c,
@@ -943,7 +957,7 @@ abstract class QueryGrammar {
       } else {
         _name(having.column!, c);
         _operator(SqlTokens.operator(having.operator!), c);
-        c._write(c.bind(having.value));
+        c._write(_value(_operand(having.column!, having.value), c));
       }
     }
   }
@@ -984,7 +998,8 @@ abstract class QueryGrammar {
     }
   }
 
-  /// `LIMIT`/`OFFSET` fragment (MySQL needs a limit when offset is given).
+  /// `LIMIT`/`OFFSET` fragment (MySQL and SQLite need a limit when offset is
+  /// given).
   String compileLimitOffset(int? limit, int? offset, Compilation c) {
     final buffer = StringBuffer();
     if (limit != null) {
@@ -1162,7 +1177,11 @@ abstract class QueryGrammar {
     final json = <String, List<(List<String>, Object?)>>{};
     final sets = <String>[];
     for (final MapEntry(key: name, :value) in values.entries) {
-      final key = query.joins.isEmpty ? name : _ownColumn(query, name);
+      final key = query.joins.isNotEmpty
+          ? _ownColumn(query, name)
+          : dialect.isMySqlFamily
+          ? name
+          : _bareColumn(query, name);
       if (key.contains('->')) {
         final (column, path) = _jsonParts(key);
         (json[column] ??= []).add((path, value));
@@ -1179,6 +1198,17 @@ abstract class QueryGrammar {
       '${_writeWhere(query, c, 'NO KEY UPDATE', locked)}',
       c.bindings,
     );
+  }
+
+  /// [name], a column (or a JSON path), without the table of [query] before
+  /// it: the `SET` of PostgreSQL and SQLite takes none (Laravel's
+  /// `compileUpdateColumns`).
+  static String _bareColumn(QueryAst query, String name) {
+    final arrow = name.indexOf('->');
+    return arrow < 0
+        ? query.ownColumn(name)
+        : '${query.ownColumn(name.substring(0, arrow))}'
+              '${name.substring(arrow)}';
   }
 
   /// [name], a column (or a JSON path) that an update of [query] over a join
@@ -1521,6 +1551,8 @@ abstract class QueryGrammar {
     return c._finish();
   }
 
+  /// [value] bound, or the SQL of a [RawExpression] as it is, as Laravel's
+  /// `Grammar::parameter()`.
   String _value(Object? value, Compilation c) =>
       value is RawExpression ? c.raw(value) : c.bind(value);
 
@@ -1602,15 +1634,29 @@ final class SqliteQueryGrammar extends QueryGrammar {
     Compilation c,
   ) {
     // Through json() so that true, a map and a string keep their JSON type.
-    final pairs = values.map(
-      (v) =>
-          "'${QueryGrammar.jsonPath(v.$1)}', json(${c.bind(jsonEncode(v.$2))})",
-    );
+    final pairs = values.map((v) {
+      final value = switch (v.$2) {
+        final RawExpression raw => c.raw(raw),
+        final other => 'json(${c.bind(jsonEncode(other))})',
+      };
+      return "'${QueryGrammar.jsonPath(v.$1)}', $value";
+    });
     return "json_set(ifnull($column, '{}'), ${pairs.join(', ')})";
   }
 
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
+
+  @override
+  String _spelled(String operator) => operator == '<=>' ? 'IS' : operator;
+
+  @override
+  String compileLimitOffset(int? limit, int? offset, Compilation c) {
+    if (limit == null && offset != null) {
+      return ' LIMIT -1 OFFSET ${c.bind(offset)}';
+    }
+    return super.compileLimitOffset(limit, offset, c);
+  }
 
   @override
   String wrapUnion(String sql) => 'SELECT * FROM ($sql)';
@@ -1649,7 +1695,7 @@ final class SqliteQueryGrammar extends QueryGrammar {
         ? target
         : "$target, '${QueryGrammar.jsonPath(path)}'";
     if (kind == 'length') {
-      return 'json_array_length($json) $operator ${c.bind(value)}';
+      return 'json_array_length($json) $operator ${_value(value, c)}';
     }
     final candidate = value is Map || value is List
         ? jsonDecode(jsonEncode(value))
@@ -1683,7 +1729,7 @@ final class SqliteQueryGrammar extends QueryGrammar {
       num() =>
         "$each.value = ${c.bind(value)} AND $each.type IN ('integer', 'real')",
       String() => "$each.value = ${c.bind(value)} AND $each.type = 'text'",
-      _ => '$each.value = ${c.bind(value)}',
+      _ => '$each.value = ${_value(value, c)}',
     };
     // A CASE, so that text which is no JSON of its own is never read as it.
     String all(String expected, List<String> conditions) => conditions.isEmpty
@@ -1766,10 +1812,34 @@ final class PostgresQueryGrammar extends QueryGrammar {
     for (final (path, value) in values) {
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
-      sql = "jsonb_set($sql, '{$keys}', ${c.bind(jsonEncode(value))}::jsonb)";
+      sql = "jsonb_set($sql, '{$keys}', ${_jsonb(value, c)})";
     }
     return sql;
   }
+
+  /// [value] as a `jsonb`, which a [RawExpression] has to be itself.
+  String _jsonb(Object? value, Compilation c) => value is RawExpression
+      ? c.raw(value)
+      : '${c.bind(jsonEncode(value))}::jsonb';
+
+  /// A number, a date or a uuid has no `LIKE` here: its text is compared,
+  /// as in Laravel's `whereBasic`. What a JSON path gives is text already.
+  @override
+  void _compared(Object column, String operator, Compilation c) {
+    super._compared(column, operator, c);
+    if (operator != '=' && operator.contains('LIKE') && column is String) {
+      c._write(_text(column));
+    }
+  }
+
+  /// The cast of the [column] to text; none for a JSON path.
+  static String _text(String column) => column.contains('->') ? '' : '::text';
+
+  /// The text of [column] in lower case, as [_compared].
+  @internal
+  @override
+  String caseInsensitiveLikeColumn(String column) =>
+      'LOWER($column${_text(column)})';
 
   /// [pattern] as given: [caseInsensitiveLikeOperand] lowers it in SQL.
   @internal
@@ -1837,10 +1907,9 @@ final class PostgresQueryGrammar extends QueryGrammar {
     if (kind == 'length') {
       // A JSON null has no length: PostgreSQL would refuse the whole query.
       return "jsonb_array_length(nullif(($json)::jsonb, 'null')) "
-          '$operator ${c.bind(value)}';
+          '$operator ${_value(value, c)}';
     }
-    final candidate = c.bind(jsonEncode(value));
-    return '${not ? 'NOT ' : ''}(($json)::jsonb @> $candidate::jsonb)';
+    return '${not ? 'NOT ' : ''}(($json)::jsonb @> ${_jsonb(value, c)})';
   }
 
   @override
@@ -1892,9 +1961,20 @@ final class MySqlQueryGrammar extends QueryGrammar {
   String caseSensitiveLike({required bool not}) =>
       not ? 'NOT LIKE BINARY' : 'LIKE BINARY';
 
+  @override
+  String _spelled(String operator) => operator;
+
   // `json_unquote` gives 'true', which the driver's 1 would not match.
   @override
   Object? jsonOperand(Object? value) => value is bool ? '$value' : value;
+
+  // Nor is it the JSON true that `meta->'$.on'` gives: written as SQL, `true`
+  // is that and 1.
+  @override
+  Object? _operand(Object column, Object? value) =>
+      column is RawExpression && value is bool
+      ? RawExpression('$value')
+      : super._operand(column, value);
 
   @override
   String jsonSelector(String column, List<String> path) =>
@@ -1934,7 +2014,7 @@ final class MySqlQueryGrammar extends QueryGrammar {
         // MariaDB has no `cast(? as json)`; both read this as JSON.
         final List<Object?> list => _jsonValue(c.bind(jsonEncode(list))),
         final Map<Object?, Object?> map => _jsonValue(c.bind(jsonEncode(map))),
-        final other => c.bind(other),
+        final other => _value(other, c),
       };
       return "'${QueryGrammar.jsonPath(v.$1)}', $value";
     });
@@ -1997,10 +2077,12 @@ final class MySqlQueryGrammar extends QueryGrammar {
         : (wrap(column), const <String>[]);
     final at = path.isEmpty ? '' : ", '${QueryGrammar.jsonPath(path)}'";
     if (kind == 'length') {
-      return 'JSON_LENGTH($target$at) $operator ${c.bind(value)}';
+      return 'JSON_LENGTH($target$at) $operator ${_value(value, c)}';
     }
     // `prepareBindingForJsonContains`: a JSON document, not a value.
-    final candidate = c.bind(jsonEncode(value));
+    final candidate = value is RawExpression
+        ? c.raw(value)
+        : c.bind(jsonEncode(value));
     return '${not ? 'NOT ' : ''}JSON_CONTAINS($target, $candidate$at)';
   }
 

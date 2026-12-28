@@ -117,7 +117,7 @@ final class JsonGraphs {
     29 => <String, Object?>{},
     30 => GraphState.closed,
     31 => GraphLevel.high,
-    32 => !plain && _one(6) ? BigInt.parse('18446744073709551615') : 7,
+    32 => _one(6) ? BigInt.parse('18446744073709551615') : 7,
     _ => !plain && _one(10) ? Object() : 'open',
   };
 

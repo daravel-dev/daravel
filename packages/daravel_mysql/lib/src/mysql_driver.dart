@@ -461,9 +461,9 @@ final class MySqlDriver
   /// - empty: no TLS, or checked TLS when a [ca] is given, as PDO MySQL
   ///   (mysqlnd) verifies the server when `MYSQL_ATTR_SSL_CA` is set.
   /// - another value starting with `verify` (a misspelt `verify-full`):
-  ///   checked, with a [warning] naming the value. A typo must not weaken
+  ///   checked, with a `warning` naming the value. A typo must not weaken
   ///   the check it asked for.
-  /// - anything else: as `require`, with a [warning] naming the value.
+  /// - anything else: as `require`, with a `warning` naming the value.
   static ({bool secure, bool verify, String? warning}) sslOptions(
     Object? sslmode, {
     String? ca,
@@ -546,10 +546,10 @@ final class MySqlDriver
   /// 5.7.8+, `SELECT` statements only) or `max_statement_time` (MariaDB
   /// 10.1+, every statement) once, and the server stops a statement past
   /// it with error 3024 or 1969, thrown as [StatementTimeoutException],
-  /// without a second connection. Outside a transaction a client backstop
-  /// ([backstopGrace] later) closes a connection that still has not
-  /// answered; inside one only the server bounds the statement, since a
-  /// `ROLLBACK` would queue behind it. [StatementTimeoutMode.client] keeps
+  /// without a second connection. A client backstop ([backstopGrace] later)
+  /// closes a connection that still has not answered; in a transaction only
+  /// where the server had to answer or stop the statement by then, and not a
+  /// write or a `CALL`, for one. [StatementTimeoutMode.client] keeps
   /// the timeout of `mysql_dart` (`KILL QUERY` through a side connection);
   /// the driver falls back to it, with one [onWarning], when the server
   /// refuses `SET SESSION` (error 1227) or does not know the variable.
@@ -617,11 +617,11 @@ final class MySqlDriver
   /// The statement bounding a row-lock wait (`innodb_lock_wait_timeout`, in
   /// whole seconds, at least 1, the variable's minimum) for a
   /// `DB_QUERY_TIMEOUT` of [timeout]. `max_execution_time` bounds only
-  /// `SELECT`, and the client backstop is off inside a transaction, so
-  /// without it an `UPDATE` waiting for a row lock there waited for the
-  /// server's `innodb_lock_wait_timeout` (50 s by default) whatever
-  /// `DB_QUERY_TIMEOUT` said. A wait that ends this way fails with error
-  /// 1205, which `transaction(attempts:)` retries ([isRetryableError]).
+  /// `SELECT`, and the client backstop is off for a write inside a
+  /// transaction, so without it an `UPDATE` waiting for a row lock there
+  /// waited for the server's `innodb_lock_wait_timeout` (50 s by default)
+  /// whatever `DB_QUERY_TIMEOUT` said. A wait that ends this way fails with
+  /// error 1205, which `transaction(attempts:)` retries ([isRetryableError]).
   ///
   /// Without [serverTimeouts] (client mode, or a server that refused the
   /// statement timeout) it is [timeout] rounded up. With them it is kept
@@ -843,6 +843,10 @@ final class MySqlDriver
       final result = await connection.execute('SELECT VERSION() AS v');
       _version = result.rows.first.colByName('v') as String?;
     }
+    connection.isMariaDb = isMariaDb(
+      _version ?? connection.serverVersion,
+      dialect,
+    );
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
@@ -856,6 +860,9 @@ final class MySqlDriver
         await connection.execute(
           sessionTimeoutStatement(timeout, version: _version, dialect: dialect),
         );
+        if (connection.isMariaDb) {
+          connection.serverLimit = timeout;
+        }
       } on MySQLServerException catch (error) {
         // 1227: no privilege; 1193: unknown variable (an older server).
         if (error.errorCode != 1227 && error.errorCode != 1193) {
@@ -1260,6 +1267,15 @@ final class MySqlDriver
             ? const Duration(seconds: 30)
             : timeout) +
         backstopGrace;
+  }
+
+  /// How long a server is waited for that says nothing at all to what it
+  /// answers at once, or ends itself within [queryTimeout]; null without one.
+  Duration? get _silenceLimit {
+    final timeout = queryTimeout;
+    return timeout == null || timeout <= Duration.zero
+        ? null
+        : timeout + backstopGrace;
   }
 
   /// [run] on [connection] for [terminateSession], bounded as a statement
@@ -2231,9 +2247,8 @@ final class MySqlDriver
       _sent.remove(sent);
       _lent -= reads.length - late;
       _used(connection, ownTransaction: false);
-      if (error == null && sent.isStopped) {
-        sent.again.addAll(reads.where((read) => read.wasStopped));
-      }
+      final undone = error == null ? sent.undone() : const <_SharedRead>[];
+      sent.again.addAll(undone);
       Future<void>? giveBack() {
         if (sent.mayStillCome) {
           batch.close();
@@ -2258,7 +2273,7 @@ final class MySqlDriver
             error,
             stackTrace,
             isFirst: i == 0,
-            isStopped: sent.isStopped && read.wasStopped,
+            isUndone: undone.contains(read),
           );
         }
       }
@@ -2343,7 +2358,6 @@ final class MySqlDriver
   Future<void> _stop(_SentReads sent) async {
     try {
       final stop = sent.batch.stop(sent.mayKill);
-      sent.isStopped = true;
       // If it may still come, nobody else gets this connection.
       if (!await stop.timeout(_orderLimit)) {
         sent.mayStillCome = true;
@@ -2362,20 +2376,24 @@ final class MySqlDriver
     Object? lost,
     StackTrace? stackTrace, {
     required bool isFirst,
-    required bool isStopped,
+    required bool isUndone,
   }) {
     if (lost != null) {
       shared.answer.completeError(lost, stackTrace);
       return;
     }
+    if (isUndone) {
+      _sentAgain++;
+      if (shared.read case my.BatchedRead(mayBeCut: true, wasLong: false)) {
+        // Its time went by with another in front of it.
+        shared._since.reset();
+      }
+      shared.answer.complete(null);
+      return;
+    }
     final read = shared.read;
     final time = read.ended - read.begun - (isFirst ? _roundTrip.time : 0);
     if (read.error case final error?) {
-      if (isStopped) {
-        _sentAgain++;
-        shared.answer.complete(null);
-        return;
-      }
       if (isTimeoutCode(error.errorCode)) {
         shared.history.wasLong(read.ended);
       }
@@ -2702,14 +2720,18 @@ final class MySqlDriver
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
       _withConnection((connection) async {
         try {
-          return await connection.transactional<T>((tx) async {
-            final executor = _executor(tx, inTransaction: true);
-            try {
-              return await body(executor);
-            } finally {
-              executor._isOver = true;
-            }
-          }, rollbackLimit: _endingLimit);
+          return await connection.transactional<T>(
+            (tx) async {
+              final executor = _executor(tx, inTransaction: true);
+              try {
+                return await body(executor);
+              } finally {
+                executor._isOver = true;
+              }
+            },
+            rollbackLimit: _endingLimit,
+            limit: _silenceLimit,
+          );
         } finally {
           if (_joined != null) {
             await _leave(connection);
@@ -2741,9 +2763,13 @@ final class MySqlDriver
 /// How long one statement of [_executor] may take: what its work has left, or
 /// the query timeout.
 final class _StatementLimit {
-  _StatementLimit(this._executor);
+  _StatementLimit(this._executor, {this.mayTakeLong = false});
 
   final _MySqlExecutor _executor;
+
+  /// Whether the query timeout is not for the statement
+  /// ([_MySqlExecutor._mayTakeLong]): only its work limits it.
+  final bool mayTakeLong;
   final CancellationToken? _work = CancellationToken.current;
   Duration _given = Duration.zero;
 
@@ -2753,10 +2779,21 @@ final class _StatementLimit {
   /// The limit when the statement's turn comes. Throws when the work was
   /// given up.
   Duration? atTurn() {
-    final left = _executor._limit();
+    final left = _executor._limit(mayTakeLong: mayTakeLong);
     ofWork = left != null;
     _given = left ?? Duration.zero;
-    return left ?? _executor._queryTimeout;
+    return left ?? _most;
+  }
+
+  /// The longest that it may take without such work; null without a limit. In
+  /// a transaction the server has its time first, as at any `SELECT` there.
+  Duration? get _most {
+    final timeout = _executor._queryTimeout;
+    return timeout == null || mayTakeLong
+        ? null
+        : _executor.serverSide && _executor.inTransaction
+        ? timeout + MySqlDriver.backstopGrace
+        : timeout;
   }
 
   /// How much longer it may take once that has passed. What a request leaves
@@ -2773,11 +2810,9 @@ final class _StatementLimit {
       return left;
     }
     ofWork = false;
-    final timeout = _executor._queryTimeout;
-    return timeout == null || (_executor.serverSide && _executor.inTransaction)
-        // No limit of the client's.
-        ? const Duration(days: 3650)
-        : timeout - _given;
+    final most = _most;
+    // No limit of the client's.
+    return most == null ? const Duration(days: 3650) : most - _given;
   }
 }
 
@@ -2850,9 +2885,8 @@ final class _SentReads {
   int suspect = -1;
   int stopped = -1;
 
-  /// While it is asked, and whether it ever was.
+  /// While it is asked.
   Future<void>? stopping;
-  bool isStopped = false;
 
   /// Whether nobody knows if a KILL was done.
   bool mayStillCome = false;
@@ -2861,6 +2895,28 @@ final class _SentReads {
   /// other, and whether one of them has failed on it.
   final ListQueue<_SharedRead> again = ListQueue<_SharedRead>();
   bool hadError = false;
+
+  /// Those that must run once more, now that all have their answers, the one
+  /// that took long last. The server gives what it stopped an error; but
+  /// MariaDB (measured on 11.8) now and then ends a `SELECT` that is stopped
+  /// while it is planned with the answer to nothing: no rows, or a count of 0.
+  /// So unless there is an error for each KILL, no answer of a MariaDB that
+  /// came after the first of them is believed, nor one that the server's own
+  /// limit may have ended so.
+  List<_SharedRead> undone() {
+    final from = batch.killedFrom ?? reads.length;
+    final errors = reads.skip(from).where((read) => read.saysStopped).length;
+    final areTold = batch.tellsWhatItStops || errors >= batch.kills;
+    final all = [
+      for (final (i, read) in reads.indexed)
+        if (!read.isLate &&
+            (read.read.mayBeCut ||
+                i >= from && (read.hasError ? !read.isTimeout : !areTold)))
+          read,
+    ];
+    final slow = stopped < from ? null : reads[stopped];
+    return slow != null && all.remove(slow) ? [...all, slow] : all;
+  }
 }
 
 /// A read that waits for a connection, or for others to take it along.
@@ -2888,13 +2944,16 @@ final class _SharedRead {
   late final _SentReads sent;
   final Completer<my.LentConnection?> turn = Completer<my.LentConnection?>();
 
-  /// Whether a KILL for its batch may have stopped it, and its caller still
-  /// waits. The code does not say: it is 1317, but while it sorts 1028 on MySQL
-  /// 5.7 and 8.0, and at times 1034 on MariaDB. An error of its own comes again.
-  bool get wasStopped => switch (read.error?.errorCode) {
-    null => false,
-    final code => !isLate && !MySqlDriver.isTimeoutCode(code),
-  };
+  /// Whether the server answered with an error. After a KILL for its batch that
+  /// can be what the KILL did, unless its time was up ([isTimeout]). An error
+  /// of its own comes again.
+  bool get hasError => read.error != null;
+  bool get isTimeout => MySqlDriver.isTimeoutCode(read.error?.errorCode ?? 0);
+
+  /// Whether that is an error of a statement that was stopped: 1317, but while
+  /// it sorts 1028 on MySQL 5.7 and 8.0, and at times 1034 on MariaDB.
+  bool get saysStopped =>
+      const {1317, 1028, 1034}.contains(read.error?.errorCode);
 
   /// Whether its caller has been told that it took too long.
   bool isLate = false;
@@ -3010,7 +3069,8 @@ final class _MySqlExecutor
   /// The server bounds statements (`max_execution_time`).
   final bool serverSide;
 
-  /// Inside a transaction: no client backstop (a ROLLBACK would wait).
+  /// Inside a transaction: the client backstop is not for what may take long
+  /// ([_mayTakeLong]).
   final bool inTransaction;
 
   /// Whether the body of the transaction has returned: a statement that comes
@@ -3315,21 +3375,26 @@ final class _MySqlExecutor
   /// the server; the text then runs as before. A statement the prepared
   /// protocol does not support (1295) runs as text, as `pdo_mysql` falls
   /// back to emulation for it.
-  Future<void> _ensureSingle(String sql) async {
+  Future<void> _ensureSingle(String sql, {required bool own}) async {
     final seen = _single[_connection] ??= _SingleStatements();
     if (seen.touch(sql)) {
       return;
     }
-    final limit = _StatementLimit(this);
+    // Behind an ALTER TABLE it is the PREPARE that waits. What a nested
+    // transaction sends is refused at once.
+    final mayTakeLong = !own && _mayTakeLong(sql);
+    final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
     try {
-      final statement = await (_limit() == null
-          ? _bounded(_connection.prepare(sql))
-          : _connection.prepareWithin(
+      final statement = await (_isLimited(mayTakeLong: mayTakeLong)
+          ? _connection.prepareWithin(
               sql,
               limit.atTurn,
               mayKill,
               more: limit.more,
-            ));
+            )
+          : mayTakeLong
+          ? _connection.prepare(sql)
+          : _bounded(_connection.prepare(sql)));
       await statement.deallocate();
     } on MySQLTimeoutException catch (error) {
       if (limit.ofWork) {
@@ -3359,11 +3424,11 @@ final class _MySqlExecutor
     }
   }
 
-  /// [running] bounded by the client backstop outside a transaction, as
-  /// statements are in server mode.
+  /// [running] bounded by the client backstop, as statements are in server
+  /// mode.
   Future<T> _bounded<T>(Future<T> running) {
     final timeout = _queryTimeout;
-    if (timeout == null || inTransaction) {
+    if (timeout == null) {
       return running;
     }
     final limit = timeout + MySqlDriver.backstopGrace;
@@ -3388,11 +3453,10 @@ final class _MySqlExecutor
   }
 
   /// How long the next statement may take because of the work it belongs to;
-  /// null when that has no limit, or a longer one than [_queryTimeout] and
-  /// that one is sure to end the statement: in a transaction with
-  /// [serverSide] it does not end a write on MySQL. Throws when the work was
-  /// given up.
-  Duration? _limit() {
+  /// null when that has no limit, or a longer one than [_queryTimeout], which
+  /// then ends the statement: not one that [mayTakeLong]. Throws when the work
+  /// was given up.
+  Duration? _limit({bool mayTakeLong = false}) {
     final token = CancellationToken.current;
     if (token == null) {
       return null;
@@ -3400,9 +3464,17 @@ final class _MySqlExecutor
     token.throwIfCancelled();
     final left = token.remaining;
     final timeout = _queryTimeout;
-    final bounded = timeout != null && !(serverSide && inTransaction);
+    final bounded = timeout != null && !mayTakeLong;
     return left == null || (bounded && left >= timeout) ? null : left;
   }
+
+  /// Whether the client asks at the statement's turn how long it may take. In
+  /// a transaction also with work that has time enough now: the statement waits
+  /// for those before it, and there may be less when they are done. Throws when
+  /// the work was given up.
+  bool _isLimited({required bool mayTakeLong}) =>
+      _limit(mayTakeLong: mayTakeLong) != null ||
+      (inTransaction && CancellationToken.current?.remaining != null);
 
   /// Fails with [error], for a statement that is not sent because of it. In a
   /// transaction in its turn, so that it counts like the server's error when
@@ -3459,9 +3531,9 @@ final class _MySqlExecutor
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&
         (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
-      return _send(sql, values, rows, read);
+      return _send(sql, values, rows, read, own: own);
     }
-    return _runInTurn(sql, values, rows, read, checked, changes, seen);
+    return _runInTurn(sql, values, rows, read, checked, own, changes, seen);
   }
 
   Future<T> _runInTurn<T>(
@@ -3470,6 +3542,7 @@ final class _MySqlExecutor
     my.RowsWanted? rows,
     T Function(my.IResultSet result) read,
     bool checked,
+    bool own,
     bool changes,
     _SingleStatements seen,
   ) async {
@@ -3480,10 +3553,17 @@ final class _MySqlExecutor
     try {
       return await _connection.inOneTurn(() async {
         if (checked && (values == null || values.isEmpty)) {
-          await _ensureSingle(sql);
+          await _ensureSingle(sql, own: own);
         }
         try {
-          return await _send(sql, values, rows, read, isScript: !checked);
+          return await _send(
+            sql,
+            values,
+            rows,
+            read,
+            isScript: !checked,
+            own: own,
+          );
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
@@ -3503,11 +3583,13 @@ final class _MySqlExecutor
     my.RowsWanted? rows,
     T Function(my.IResultSet result) read, {
     bool isScript = false,
+    bool own = false,
   }) {
     final timeout = _queryTimeout;
+    final mayTakeLong = _mayTakeLong(sql, own: own);
     final bool limited;
     try {
-      limited = _limit() != null;
+      limited = _isLimited(mayTakeLong: mayTakeLong);
     } catch (error, stack) {
       return Future<T>.error(error, stack);
     }
@@ -3517,10 +3599,21 @@ final class _MySqlExecutor
           .then(read);
     }
     final Future<my.IResultSet> running;
-    final limit = _StatementLimit(this);
-    // Always with [mayKill], also for the connection's own timeout: `execute`
-    // would send its KILL to whichever server answers.
-    if (limited || !serverSide) {
+    final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
+    if (!limited && mayTakeLong) {
+      running = _connection.execute(
+        sql,
+        values,
+        false,
+        null,
+        true,
+        rows,
+        isScript,
+      );
+    } else if (limited || !serverSide) {
+      // Always with [mayKill], also for the connection's own timeout: `execute`
+      // would send its KILL to whichever server answers.
+      //
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
@@ -3536,21 +3629,12 @@ final class _MySqlExecutor
         rows: rows,
         isScript: isScript,
       );
-    } else if (inTransaction) {
-      running = _connection.execute(
-        sql,
-        values,
-        false,
-        null,
-        true,
-        rows,
-        isScript,
-      );
     } else {
       // Past the backstop the server did not stop it (an UPDATE on MySQL,
       // which bounds only SELECT, or a connection that stopped answering):
       // close this connection, which the pool then replaces, rather than a
-      // KILL through a second one.
+      // KILL through a second one. In a transaction too: the server rolls it
+      // back when the connection ends, and no ROLLBACK waits behind it.
       final backstop = timeout! + MySqlDriver.backstopGrace;
       running = _connection.executeClosingAfter(
         sql,
@@ -3564,6 +3648,7 @@ final class _MySqlExecutor
         ),
         numbers: true,
         rows: rows,
+        isScript: isScript,
       );
     }
     return running.then(
@@ -3590,6 +3675,33 @@ final class _MySqlExecutor
       },
     );
   }
+
+  /// Whether [sql] may rightly take longer than any limit: in a transaction,
+  /// with the timeouts of the server, what the server does not end itself
+  /// ([_isEndedByServer]).
+  ///
+  /// Of what a nested transaction sends ([own]) it is the undo, in both modes.
+  /// It takes the time of what it undoes, no `KILL QUERY` ends it, and a
+  /// connection closed at it would lose the outer transaction. The others have
+  /// their answer at once.
+  bool _mayTakeLong(String sql, {bool own = false}) =>
+      inTransaction &&
+      (own
+          ? sql.startsWith('ROLLBACK')
+          : serverSide && (_hasOwnTime || _unknown || !_isEndedByServer(sql)));
+
+  /// Whether the server ends [sql] itself within the query timeout, so that
+  /// one without an answer after it will never have one: a `SELECT`. Not a
+  /// write, which MariaDB stops (`max_statement_time`) but answers only when
+  /// what it wrote is undone. Of another statement nobody knows, a `CALL` or
+  /// an `ALTER TABLE`, nor of one with a hint, which may give it a time of its
+  /// own.
+  static bool _isEndedByServer(String sql) => _read.hasMatch(sql);
+
+  static final RegExp _read = RegExp(
+    r'^[\s(]*select\b(?!\s*/\*\+)',
+    caseSensitive: false,
+  );
 
   @override
   Future<List<Map<String, Object?>>> select(
@@ -3657,22 +3769,20 @@ final class _MySqlExecutor
     my.IResultSet result,
     MySqlColumns columns,
   ) {
-    final names = columns.names;
-    final readers = columns.readers;
     Map<String, Object?>? first;
     return [
       for (final row in result.rows)
         // A row after the first starts as a copy of it, in one block: every
         // value is then written over, and no hash table grows (#750).
         first == null
-            ? first = _row(row.values, names, readers, <String, Object?>{})
-            : _row(row.values, names, readers, Map<String, Object?>.of(first)),
+            ? first = _row(row.values, columns, <String, Object?>{})
+            : _row(row.values, columns, Map<String, Object?>.of(first)),
     ];
   }
 
-  /// A row as Laravel reads it: numbers as numbers, TINYINT(1) as 0/1 (not
-  /// bool), and dates and times as the server's `Y-m-d H:i:s` text rather
-  /// than a local-time `DateTime` (the ORM parses them as UTC).
+  /// A row as Laravel reads it: numbers as numbers, those of a TINYINT(1)
+  /// too (not bool), and dates and times as the server's `Y-m-d H:i:s` text
+  /// rather than a local-time `DateTime` (the ORM parses them as UTC).
   ///
   /// One pass over the values with the column's reader. It replaced
   /// `assoc()` + `typedAssoc()` + a third map per row, which parsed every
@@ -3680,16 +3790,12 @@ final class _MySqlExecutor
   /// 40-entry maps per row: half of the time a 1 000 x 40 result took.
   static Map<String, Object?> _row(
     List<Object?> cells,
-    List<String> names,
-    List<ColumnReader?> readers,
+    MySqlColumns columns,
     Map<String, Object?> values,
   ) {
+    final names = columns.names;
     for (var i = 0; i < names.length; i++) {
-      final value = cells[i];
-      final reader = readers[i];
-      values[names[i]] = reader == null || value is! String
-          ? value
-          : reader(value);
+      values[names[i]] = columns.read(i, cells[i]);
     }
     return values;
   }
@@ -3749,8 +3855,12 @@ final class _MySqlExecutor
   int _unlocked = 0;
 
   /// Whether a statement ran that may have ended the transaction in another
-  /// way than the commit of a `CREATE` ([_note]).
+  /// way than the commit of a `CREATE`, or have set the time that the server
+  /// gives a statement ([_note]).
   bool _unknown = false;
+
+  /// Whether the transaction set the time that the server gives a statement.
+  bool _hasOwnTime = false;
 
   /// Statements that lock no tables and end a transaction, if at all, by the
   /// commit of a change of the schema.
@@ -3778,10 +3888,15 @@ final class _MySqlExecutor
       // off a transaction is open again after any other, also after an error
       // that ended the one before.
       final next = _skipIgnored(sql, first.end);
+      final text = sql.toLowerCase();
       if (_hasConditional(sql, first.end, next) ||
           _word(sql, next).word == 'statement' ||
-          sql.toLowerCase().contains('autocommit')) {
+          text.contains('autocommit')) {
         _unknown = true;
+      }
+      if (text.contains('max_execution_time') ||
+          text.contains('max_statement_time')) {
+        _hasOwnTime = true;
       }
     } else if (first.word != 'unlock' && !_ordinary.contains(first.word)) {
       _unknown = true;
@@ -3866,7 +3981,7 @@ final class _MySqlExecutor
 /// ([MySqlDriver.statementTimeoutMode]).
 enum StatementTimeoutMode {
   /// By the server (`max_execution_time` / `max_statement_time`), with a
-  /// client backstop outside transactions.
+  /// client backstop.
   server,
 
   /// By the client, as before: `mysql_dart` sends `KILL QUERY` through a

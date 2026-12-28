@@ -100,6 +100,7 @@ member InvalidValidationRule.forEachRuleString static method -> void
 member InvalidValidationRule.forEachRuleString(0) required CompilationUnit
 member InvalidValidationRule.forEachRuleString(1) required void Function(Expression, String)
 member InvalidValidationRule.integerArguments field static const Set<String>
+member InvalidValidationRule.knownParameters field static const Map<String, Set<String>>
 member InvalidValidationRule.knownRules field static const Set<String>
 member InvalidValidationRule.name getter -> String
 member InvalidValidationRule.numericArguments field static const Set<String>

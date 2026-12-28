@@ -17,6 +17,7 @@ import 'package:meta/meta.dart';
 import '../hook/core_pins.dart';
 import '../hook/core_release.dart';
 import '../preflight.dart' show platformText;
+import '../request_path.dart';
 import '../version.dart';
 import 'core.dart';
 import 'json_cells.dart';
@@ -414,6 +415,37 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   }
 }
 
+/// The target of a request line as a [Uri]. One such as `//x` is a path
+/// here, written as `dart:io` gives it, which takes `x` for an authority as
+/// it reads it, and refuses what is none. What [Uri] would make another path
+/// of is refused too ([checkRequestPath]). A byte past ASCII, here a character
+/// of its own, is percent-encoded: [Uri] would encode the character, `Ã` for
+/// the first byte of an `é`.
+@visibleForTesting
+Uri coreTarget(String target) {
+  var isAscii = true;
+  var query = -1;
+  for (var i = target.length - 1; i >= 0; i--) {
+    final unit = target.codeUnitAt(i);
+    if (unit == 0x3f) {
+      query = i; // The first `?`, at last.
+    } else if (unit >= 0x80) {
+      isAscii = false;
+    }
+  }
+  if (!isAscii) {
+    target = target.replaceAllMapped(
+      RegExp(r'[\x80-\xff]'),
+      (byte) => '%${byte[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
+    );
+    query = target.indexOf('?');
+  }
+  checkRequestPath(target, query < 0 ? null : query);
+  if (!target.startsWith('//')) return Uri.parse(target);
+  final read = '${Uri.parse(target)}';
+  return Uri.parse(read.startsWith('//') ? '/.$read' : read);
+}
+
 /// A request, and the way back for its answer.
 ///
 /// **When it ends, every future and every stream of it ends**, whoever ends
@@ -432,21 +464,6 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 /// an end comes through, is for one that is over. Both may run code of the
 /// application, so what they change is changed before. The table in
 /// `test/core/core_exchange_end_test.dart` has each end against each state.
-/// The target of a request line as a [Uri]. One such as `//x` is a path
-/// here, written as `dart:io` gives it, which takes `x` for an authority as
-/// it reads it, and refuses what is none. A `\` before the query is refused
-/// too: RFC 3986 allows none there, and [Uri] would read a `/`.
-@visibleForTesting
-Uri coreTarget(String target) {
-  final backslash = target.indexOf(r'\');
-  if (backslash >= 0 && !target.substring(0, backslash).contains('?')) {
-    throw const FormatException('A path has no backslash');
-  }
-  if (!target.startsWith('//')) return Uri.parse(target);
-  final read = '${Uri.parse(target)}';
-  return Uri.parse(read.startsWith('//') ? '/.$read' : read);
-}
-
 final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,

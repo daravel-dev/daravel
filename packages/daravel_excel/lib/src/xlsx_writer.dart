@@ -315,7 +315,7 @@ final class XlsxWriter {
         );
         final space = text != text.trim() ? ' xml:space="preserve"' : '';
         _buffer.write(
-          '<c r="$ref"${_s(style)} t="inlineStr"><is><t$space>${escapeXml(text)}</t></is></c>',
+          '<c r="$ref"${_s(style)} t="inlineStr"><is><t$space>${escapeXml(escapeControls(text))}</t></is></c>',
         );
     }
   }
@@ -594,6 +594,29 @@ final class XlsxWriter {
     '@': 49,
   };
 }
+
+final RegExp _toEscape = RegExp('[\x00-\x08\x0B\x0C\x0E-\x1F]|_x');
+final RegExp _nowhere = RegExp('[\x00\uFFFE\uFFFF]');
+final RegExp _control = RegExp('[\x01-\x08\x0B\x0C\x0E-\x1F]');
+final RegExp _likeEscape = RegExp(
+  '_(?=x[0-9A-Fa-f]{4}[_\x01-\x08\x0B\x0C\x0E-\x1F])',
+);
+
+/// The [text] of a cell with the control characters that XML cannot hold as
+/// Excel and PhpSpreadsheet write them, `_x0001_`, and with `_x005F_` for the
+/// underscore of a text that reads like such an escape, as Excel does:
+/// `unescapeControls` gives the text back. A NUL is left out, as nothing
+/// reads it.
+String escapeControls(String text) => text.contains(_toEscape)
+    ? text
+          .replaceAll(_nowhere, '')
+          .replaceAll(_likeEscape, '_x005F_')
+          .replaceAllMapped(
+            _control,
+            (match) =>
+                '_x${match[0]!.codeUnitAt(0).toRadixString(16).toUpperCase().padLeft(4, '0')}_',
+          )
+    : text;
 
 /// [text] escaped for XML content and attributes, without the control
 /// characters XML 1.0 forbids (they would make the file unreadable).

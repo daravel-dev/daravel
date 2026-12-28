@@ -213,6 +213,92 @@ void main() {
       }
       expect(adaptValue(<int>[1, 2], 'json', SqlDialect.mysql), '[1,2]');
     });
+
+    test('bits are digits, a number or bytes, as the column has them', () {
+      const lite = SqlDialect.sqlite;
+      const my = SqlDialect.mysql;
+      const pg = SqlDialect.postgres;
+      final most = (BigInt.one << 64) - BigInt.one;
+      // PostgreSQL gives a `bit` as its digits, MySQL as a number.
+      for (final (value, from, into, dialect, arrives)
+          in <(Object, String, String, SqlDialect, Object)>[
+            ('00000101', 'bit', 'bit(8)', my, 5),
+            ('00000101', 'bit', 'bigint unsigned', my, 5),
+            ('10', 'bit varying', 'decimal(10,2)', my, 2),
+            ('1', 'bit', 'tinyint(1)', my, 1),
+            ('', 'bit varying', 'bit(8)', my, 0),
+            ('1' * 64, 'bit', 'bit(64)', my, most),
+            ('00000101', 'bit', 'INTEGER', lite, 5),
+            ('00000101', 'bit', 'boolean', lite, 5),
+            // Any type without TEXT, CHAR or BLOB makes a number of digits.
+            ('00000101', 'bit', 'UNSIGNED BIG INT', lite, 5),
+            ('00000101', 'bit', 'varchar(8)', lite, '00000101'),
+            ('00000101', 'bit', 'TEXT', lite, '00000101'),
+            ('00000101', 'bit', '', lite, '00000101'),
+            ('00000101', 'bit', 'double precision', pg, 5),
+            ('00', 'bit', 'boolean', pg, false),
+            ('10', 'bit', 'boolean', pg, true),
+            ('00000101', 'bit', 'bit', pg, '00000101'),
+            ('', 'bit varying', 'bit varying', pg, ''),
+            ('00000101', 'bit', 'varchar(20)', my, '00000101'),
+            ('101', 'bit', 'interval', pg, '101'),
+            ('101', 'bit', 'json', my, '"101"'),
+            ('100000010', 'bit', 'varbinary(4)', my, [1, 2]),
+            ('', 'bit varying', 'BLOB', lite, <int>[]),
+            (5, 'bit(8)', 'bit', pg, '00000101'),
+            (0, 'bit(3)', 'bit varying', pg, '000'),
+            (most, 'bit(64)', 'bit', pg, '1' * 64),
+            (258, 'bit(12)', 'bytea', pg, [1, 2]),
+            (1, 'bit(1)', 'binary(1)', my, [1]),
+            (5, 'bit(64)', 'longblob', my, [0, 0, 0, 0, 0, 0, 0, 5]),
+            (0, 'bit(1)', 'boolean', pg, false),
+            (most, 'bit(64)', 'boolean', pg, true),
+            (5, 'bit(8)', 'bit(8)', my, 5),
+            (5, 'bit(8)', 'integer', pg, 5),
+            (5, 'bit(8)', '', lite, 5),
+          ]) {
+        final sent = adaptValue(value, into, dialect, from: from);
+        expect(sent, arrives, reason: '$from $value to $into of $dialect');
+        expect(sent is Uint8List, arrives is List, reason: '$from to $into');
+      }
+      // No bits: a text or a number of any other column.
+      expect(adaptValue('101', 'int', my, from: 'varchar(3)'), '101');
+      expect(adaptValue(101, 'bytea', pg, from: 'int'), 101);
+    });
+
+    test('a number above 2^63 is a text to PostgreSQL, which has no whole '
+        'number for it', () {
+      final id = BigInt.parse('18446744073709551615');
+      expect(adaptValue(id, 'numeric', SqlDialect.postgres), '$id');
+      expect(adaptValue(id, 'bigint unsigned', SqlDialect.mysql), id);
+    });
+
+    test('MySQL is given no more digits of a second than the column keeps, '
+        'as it would round them', () {
+      const last = '9999-12-31 23:59:59.999999';
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        for (final (value, type, text) in const [
+          (last, 'datetime', '9999-12-31 23:59:59'),
+          (last, 'datetime(3)', '9999-12-31 23:59:59.999'),
+          (last, 'timestamp(6)', last),
+          (last, 'date', '9999-12-31 23:59:59'),
+          (last, 'varchar(40)', last),
+          ('23:59:59.999999', 'time', '23:59:59'),
+          ('23:59:59.999999', 'time(1)', '23:59:59.9'),
+          ('-01:02:03.5', 'time(3)', '-01:02:03.5'),
+          ('1.5', 'time', '1.5'),
+          ('12:30', 'time', '12:30'),
+        ]) {
+          expect(adaptValue(value, type, dialect), text, reason: type);
+        }
+        final half = DateTime.utc(2024, 1, 2, 1, 2, 3, 500);
+        expect(adaptValue(half, 'time', dialect), '2024-01-02 01:02:03');
+        expect(adaptValue(half, 'time(2)', dialect), '2024-01-02 01:02:03.50');
+      }
+      for (final dialect in [SqlDialect.sqlite, SqlDialect.postgres]) {
+        expect(adaptValue(last, 'datetime', dialect), last);
+      }
+    });
   });
 
   late Directory dir;

@@ -39,6 +39,7 @@ import 'src/lint_config.dart' show registryRuleName;
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
+import 'src/rule_parameters.dart';
 
 export 'src/app_folders.dart';
 export 'src/lint_config.dart';
@@ -778,7 +779,7 @@ final class NoSqlStringInterpolation extends LintRule {
 /// query that starts at a model's static (`Region.where(sort)`, the
 /// passthrough `make:model` writes) is judged too, at the caller (#322).
 final class PreferSqlIdentifier extends LintRule {
-  /// `prefer_sql_identifier`: computed column names are [SqlIdentifier]s;
+  /// `prefer_sql_identifier`: computed column names are `SqlIdentifier`s;
   /// a static of one of [modelClasses] is a query too.
   const PreferSqlIdentifier({this.modelClasses = const {}});
 
@@ -1969,12 +1970,14 @@ final class InvalidValidationRule extends LintRule {
       }
       final colon = segment.indexOf(':');
       final rule = colon == -1 ? segment : segment.substring(0, colon);
-      final arguments = colon == -1
-          ? const <String>[]
-          : [
-              for (final a in segment.substring(colon + 1).split(','))
-                if (a.trim().isNotEmpty) a.trim(),
-            ];
+      final parameters = colon == -1
+          ? const <({String value, bool quoted})>[]
+          : ruleParameters(segment.substring(colon + 1));
+      // Nothing between two commas is no argument; `""` is one.
+      final arguments = [
+        for (final (:value, :quoted) in parameters)
+          if (quoted || value.isNotEmpty) value,
+      ];
       if (!knownRules.contains(rule)) {
         final meant = _nearest(rule);
         return 'Unknown validation rule "$rule" in "$dsl"'
@@ -1995,10 +1998,8 @@ final class InvalidValidationRule extends LintRule {
         return 'Validation rule "$rule" expects a number, got '
             '"${badNumber.first}" in "$dsl".';
       }
-      // RuleParser counts every comma-separated part, empty ones too.
-      final parts = colon == -1
-          ? 0
-          : segment.substring(colon + 1).split(',').length;
+      // RuleParser counts every parameter, empty ones too.
+      final parts = parameters.length;
       // The parts after unique's fourth or exists' second are column,value
       // where conditions; an odd count leaves a column without a value.
       final conditions = switch (rule) {
@@ -2009,6 +2010,14 @@ final class InvalidValidationRule extends LintRule {
       if (conditions > 0 && conditions.isOdd) {
         return 'The where conditions of $rule come in column,value pairs; '
             'one has no value in "$dsl".';
+      }
+      if (knownParameters[rule] case final known?) {
+        for (final parameter in arguments) {
+          if (!known.contains(parameter)) {
+            return 'Validation rule "$rule" does not know the parameter '
+                '"$parameter" (it knows ${known.join(', ')}) in "$dsl".';
+          }
+        }
       }
       if (rule == 'encoding' &&
           arguments.isNotEmpty &&
@@ -2033,6 +2042,23 @@ final class InvalidValidationRule extends LintRule {
     }
     return null;
   }
+
+  /// The parameters of the rules that also go without one: any other is
+  /// ignored, as in Laravel (`uuid` reads it as the version 0), so a
+  /// misspelt one would go unseen.
+  static const Map<String, Set<String>> knownParameters = {
+    'alpha': {'ascii'},
+    'alpha_num': {'ascii'},
+    'alpha_dash': {'ascii'},
+    'integer': {'strict'},
+    'int': {'strict'},
+    'numeric': {'strict'},
+    'boolean': {'strict'},
+    'bool': {'strict'},
+    'distinct': {'strict', 'ignore_case'},
+    'image': {'allow_svg'},
+    'uuid': {'0', '1', '2', '3', '4', '5', '6', '7', '8', 'max'},
+  };
 
   /// The `email:` modes `EmailRule` checks (kept equal, with `spoof`, by
   /// `packages/daravel/test/validation/rule_names_lint_test.dart`).

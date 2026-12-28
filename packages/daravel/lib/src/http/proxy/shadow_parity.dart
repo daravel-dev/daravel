@@ -276,8 +276,8 @@ final class ShadowParityRunner {
 
   /// Path prefixes that are never replayed, whole segments: `/secret` is
   /// `/secret` and what is under it (`/secret/x`), not `/secret_public`.
-  /// Paths are compared as the router matches them, without empty segments
-  /// (`//secret` is `/secret`).
+  /// Paths are compared without empty segments (`//secret` is `/secret`),
+  /// whatever the upstream makes of one.
   final List<String> except;
 
   late final List<String> _exceptCanonical = [

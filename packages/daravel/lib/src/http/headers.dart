@@ -289,10 +289,19 @@ final class Headers implements Loggable {
     return null;
   }
 
+  /// What a header [name] that is [unsendable] is reported as.
+  @internal
+  static ArgumentError unsendableError(String name) => ArgumentError(
+    'A value of the header $name of the answer holds a control '
+    'character, which HTTP does not allow.',
+  );
+
   /// [value] of [name] as it goes out, a character a byte: UTF-8, as PHP
   /// sends it. A value that is the bytes of UTF-8 already, as the answer of
-  /// an upstream is read, stays as it is. `Location` is a URI: there each of
-  /// those bytes past ASCII is percent-encoded, and nothing else is changed.
+  /// an upstream is read, stays as it is. `Location` is a URI, and so are
+  /// [_uris]: there each of those bytes past ASCII is percent-encoded, and
+  /// nothing else is changed. An `HX-Location` that is JSON has it escaped
+  /// as JSON does: a browser gives a script the header a character a byte.
   @internal
   static String wireValue(String name, String value) {
     var highest = 0;
@@ -314,8 +323,17 @@ final class Headers implements Loggable {
       }
     }
     bytes ??= utf8.encode(value);
-    if (name != 'location') {
+    if (!_uris.contains(name)) {
       return latin1.decode(bytes);
+    }
+    if (name == 'hx-location' && value.trimLeft().startsWith('{')) {
+      return utf8
+          .decode(bytes)
+          .replaceAllMapped(
+            _pastAscii,
+            (unit) =>
+                '\\u${unit[0]!.codeUnitAt(0).toRadixString(16).padLeft(4, '0')}',
+          );
     }
     final uri = StringBuffer();
     for (final byte in bytes) {
@@ -327,6 +345,21 @@ final class Headers implements Loggable {
     }
     return uri.toString();
   }
+
+  /// The headers of an answer that hold an URL.
+  static const Set<String> _uris = {
+    'location',
+    'content-location',
+    'hx-location',
+    'hx-push-url',
+    'hx-redirect',
+    'hx-replace-url',
+    'refresh',
+    'x-inertia-location',
+  };
+
+  /// One code unit: JSON escapes each half of a surrogate pair.
+  static final RegExp _pastAscii = RegExp(r'[^\x00-\x7f]');
 
   /// Removes [name].
   void remove(String name) {

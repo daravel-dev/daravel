@@ -52,16 +52,27 @@ void main() {
     final failures = <String>[];
     var refusals = 0;
     var ignoredUpgrades = 0;
+    var escapedTargets = 0;
+    var oddLines = 0;
     for (var n = 0; n < 10000; n++) {
       final streamCase = cases.next();
       final chunks = cases.split(streamCase.bytes);
       final handed = _handOn(chunks);
-      final out = handed.bytes;
+      var out = _asSent(handed.bytes, streamCase.bytes);
+      if (out.length < handed.bytes.length) {
+        escapedTargets++;
+      }
+      // A line of chunks that dart:io takes and the framing does not: what
+      // dart:io fails on stands in place of the byte that makes it so.
+      final asks = _asksForUpgrade(streamCase.bytes);
+      final hasOddLine = _endsInOddLine(asks ? _otherWord(chunks) : chunks);
+      if (hasOddLine) {
+        oddLines++;
+        out = out.sublist(0, out.length - 2);
+      }
       // An upgrade nobody serves was taken out. dart:io alone is given the
       // stream with another word in its place, of the same length.
-      final takenOut =
-          !_startsWith(streamCase.bytes, out) &&
-          _asksForUpgrade(streamCase.bytes);
+      final takenOut = !_startsWith(streamCase.bytes, out) && asks;
       if (takenOut) {
         ignoredUpgrades++;
       }
@@ -73,7 +84,7 @@ void main() {
               _startsWith(streamCase.bytes, out.sublist(0, out.length - 1)))) {
         failures.add('handed on what was not sent: ${streamCase.text}');
       }
-      final [plain, framed] = await Future.wait([
+      final [unescaped, framed] = await Future.wait([
         _serve(
           takenOut ? _otherWord(chunks) : chunks,
           framed: false,
@@ -81,6 +92,11 @@ void main() {
         ),
         _serve(chunks, framed: true, endsLate: takenOut),
       ]);
+      final plain = _Served(
+        [for (final it in unescaped.records) _escapedOnce(it)],
+        unescaped.output,
+        timedOut: unescaped.timedOut,
+      );
       if (framed.records.any((r) => r.startsWith('REFUSED'))) {
         refusals++;
       }
@@ -89,6 +105,7 @@ void main() {
           streamCase,
           takenOut ? _withoutOtherWord(plain) : plain,
           takenOut ? _withoutOtherWord(framed) : framed,
+          hasOddLine: hasOddLine,
         ).map(
           (failure) =>
               '$failure\n  stream: ${streamCase.text}\n'
@@ -103,6 +120,8 @@ void main() {
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
     expect(ignoredUpgrades, greaterThan(100));
+    expect(escapedTargets, greaterThan(10));
+    expect(oddLines, greaterThan(100));
   }, timeout: const Timeout(Duration(minutes: 5)));
 
   test('a request that may be answered without dart:io is one that dart:io '
@@ -184,6 +203,37 @@ void main() {
     expect(RequestFraming().takeWhole(head(limit)).isWhole, isFalse);
   });
 }
+
+/// [bytes], handed on of [sent], with each byte past ASCII that is
+/// percent-encoded in them, as in a target, as it was sent.
+Uint8List _asSent(Uint8List bytes, List<int> sent) {
+  final out = BytesBuilder();
+  var at = 0;
+  for (final byte in sent) {
+    if (at >= bytes.length) {
+      break;
+    }
+    final escape = '%${byte.toRadixString(16).toUpperCase()}';
+    if (bytes[at] != byte &&
+        byte >= 0x80 &&
+        at + 3 <= bytes.length &&
+        latin1.decode(bytes.sublist(at, at + 3)) == escape) {
+      out.addByte(byte);
+      at += 3;
+    } else {
+      out.addByte(bytes[at++]);
+    }
+  }
+  return (out..add(bytes.sublist(at))).takeBytes();
+}
+
+/// [record] of dart:io alone, which reads such a byte as a character and
+/// encodes that in UTF-8 (`%C3%A9` for 0xE9), with the byte encoded.
+String _escapedOnce(String record) => record.replaceAllMapped(
+  RegExp('%C([23])%([89AB][0-9A-F])'),
+  (it) =>
+      '%${(int.parse(it[2]!, radix: 16) + (it[1] == '3' ? 0x40 : 0)).toRadixString(16).toUpperCase()}',
+);
 
 /// Whether the target of [head] is a path: the engine leaves any other to
 /// `dart:io` ([ServerEngine]).
@@ -394,9 +444,27 @@ bool _startsWith(List<int> whole, List<int> prefix) {
   return true;
 }
 
+/// Whether what is handed on of [chunks], of which no upgrade is taken out,
+/// ends with a CR and a NUL that were not sent there.
+bool _endsInOddLine(List<Uint8List> chunks) {
+  final sent = [for (final chunk in chunks) ...chunk];
+  final out = _asSent(_handOn(chunks).bytes, sent);
+  final at = out.length - 2;
+  return at >= 0 &&
+      out[at] == 13 &&
+      out[at + 1] == 0 &&
+      !_startsWith(sent, out);
+}
+
 /// How [framed] (through [RequestFramingSocket]) differs from [plain]
-/// (`dart:io` alone) where it must not.
-List<String> _differences(_Case streamCase, _Served plain, _Served framed) {
+/// (`dart:io` alone) where it must not. With [hasOddLine] the body of a
+/// request ends in the middle, and the connection with it.
+List<String> _differences(
+  _Case streamCase,
+  _Served plain,
+  _Served framed, {
+  required bool hasOddLine,
+}) {
   final failures = <String>[];
   final records = framed.records;
   final refused = records.indexWhere((r) => r.startsWith('REFUSED'));
@@ -408,6 +476,26 @@ List<String> _differences(_Case streamCase, _Served plain, _Served framed) {
     if (!record.startsWith('REFUSED') && streamCase.isAmbiguous(uri)) {
       failures.add('an ambiguous request served: $record');
     }
+  }
+  if (hasOddLine && refused < 0) {
+    String head(String record) => record.split(' body=').first;
+    final hasFailed = records.lastOrNull?.endsWith(' BODYERROR') ?? false;
+    for (final (i, record) in records.indexed) {
+      final other = plain.records.elementAtOrNull(i) ?? '';
+      if (record != other &&
+          !(hasFailed &&
+              i == records.length - 1 &&
+              head(record) == head(other))) {
+        failures.add('served otherwise before an odd line of its chunks');
+      }
+    }
+    if (!hasFailed && plain.records.length > records.length) {
+      failures.add('lost a request before an odd line of its chunks');
+    }
+    if (framed.timedOut) {
+      failures.add('an odd line of its chunks did not end the connection');
+    }
+    return failures;
   }
   if (refused < 0) {
     if (plain.records.join('\n') != records.join('\n')) {

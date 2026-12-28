@@ -305,7 +305,7 @@ apa pun.
 Putuskan berdasarkan route, lewat namanya dengan `routeIs` atau lewat
 template-nya (`request.route?.path`, misalnya `/api/posts/{id}`), jangan
 berdasarkan path seperti yang dikirim client (`request.path`):
-`/api/posts/7/` dan `/api//posts/7` juga sampai ke `posts.show`, sehingga
+`/api/posts/7/` dan `/api/posts/%37` juga sampai ke `posts.show`, sehingga
 pemeriksaan path yang tidak memperhitungkannya membiarkan jawabannya
 terbuka. Jawaban yang tidak berasal dari route bernama dihitung sebagai
 tanpa nama: `router.fallback` tanpa `.name(...)`, dan, bila `teobiefy`

@@ -242,7 +242,7 @@ final class SqliteReplicator {
     }
   }
 
-  /// Syncs every [interval] until [stop]. Errors go to [onError] and the
+  /// Syncs every [interval] until `stop`. Errors go to [onError] and the
   /// next tick tries again (frames not shipped stay in the log).
   Timer start({
     Duration interval = const Duration(seconds: 1),

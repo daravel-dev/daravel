@@ -480,9 +480,11 @@ void main() {
 
   group('the time limit of a route counts', () {
     const limit = Duration(seconds: 2);
-    // Late requests are looked for once a second, from the first on.
-    const long = Duration(milliseconds: 1800);
-    const before = Duration(milliseconds: 1500);
+    // Late requests are looked for once a second, from the first on: a limit
+    // that counted [before] too would be found over within [long]. The work
+    // itself is far from it, also on a machine that halts for a moment.
+    const long = Duration(milliseconds: 1100);
+    const before = Duration(milliseconds: 2200);
     const untimed = ServeOptions(
       host: '127.0.0.1',
       port: 0,
@@ -492,14 +494,12 @@ void main() {
 
     test('not the time in line for a handler', () async {
       final engine = await serve(
-        (router) {
-          router
-            ..get('/first', (_) => Future.delayed(before, () => 'first'))
-            ..get('/second', (_) => Future.delayed(long, () => 'second'));
-          for (final route in router.routes) {
-            route.timeout(limit);
-          }
-        },
+        (router) => router
+          ..get('/first', (_) => Future.delayed(before, () => 'first'))
+          ..get(
+            '/second',
+            (_) => Future.delayed(long, () => 'second'),
+          ).timeout(limit),
         options: const ServeOptions(
           host: '127.0.0.1',
           port: 0,

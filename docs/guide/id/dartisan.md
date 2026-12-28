@@ -146,7 +146,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:0eedc3afac09 -->
+<!-- sha256:323365bb00cd -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -172,6 +172,10 @@ dartisan upgrade                # rilis terbaru
 dartisan upgrade --to=1.8.1     # versi tertentu
 dartisan self-update            # hanya dartisan global
 ```
+
+Versi ditanyakan ke tempat `dart pub` mengambil package: server di
+`PUB_HOSTED_URL` bila diisi (mirror milik Anda; sejak 1.35.0), selain itu
+pub.dev.
 
 `dartisan` global menjalankan keduanya sendiri, jadi keduanya juga bekerja
 di proyek yang CLI-nya lebih tua dari command ini. Baca
@@ -274,7 +278,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:acacd0f3be82 -->
+<!-- sha256:533677e12abd -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -288,7 +292,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `schema` | Tabel beserta jumlah kolom dan baris, atau kolom satu tabel |
 | `models` | Model yang terdaftar beserta relasinya, atau atribut, key, dan relasi satu model |
 | `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik (kecuali `EXPLAIN` di MySQL, yang batasnya hanya berlaku untuk `SELECT`); `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
-| `read_logs`, `last_error` | Record terbaru dari file log harian (`LOG_STACK` dengan `daily`), atau error terbaru |
+| `read_logs`, `last_error` | Record terbaru dari file log (`LOG_STACK` dengan `daily` atau `single`), atau error terbaru |
 | `conventions` | Registry dan generator, model, query, validasi, waktu, format Laravel yang dikunci, test dan pemeriksaan; kodenya dikompilasi dan diuji bersama framework |
 | `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |
 | `run_command` | Menjalankan command dartisan (hanya dengan `--allow-write`) |

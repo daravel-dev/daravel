@@ -97,7 +97,7 @@ final class SessionManager {
 /// errors going to the application's logger, and the application's
 /// shutdown waits for the one in progress and starts no other.
 final class SessionGarbageCollector {
-  /// Sweeps the sessions of [handler] idle for longer than [lifetime].
+  /// Sweeps the sessions of `handler` idle for longer than [lifetime].
   SessionGarbageCollector(this._handler, this.lifetime);
 
   final SessionHandler Function() _handler;

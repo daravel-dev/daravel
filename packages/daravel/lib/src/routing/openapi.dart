@@ -1,4 +1,5 @@
 import 'radix_tree.dart';
+import '../http/resources.dart';
 import '../support/idempotent_middleware.dart';
 import '../validation/schema.dart';
 import 'route_entry.dart';
@@ -34,6 +35,15 @@ Map<String, Object?> buildOpenApi(
 }) {
   final paths = <String, Map<String, Object?>>{};
   final schemas = <String, Object?>{};
+  // What a `$ref` names, also when a later route registers it.
+  final named = {
+    for (final route in routes)
+      if (route.declaredResponse case RouteResponse(
+        :final name?,
+        :final schema,
+      ))
+        name: schema,
+  };
   var usesAuth = false;
   var usesKeys = false;
   for (final route in routes) {
@@ -149,7 +159,7 @@ Map<String, Object?> buildOpenApi(
             } else if (declared != null && status != 204)
               'content': {
                 declared.contentType ?? 'application/json': {
-                  'schema': _envelope(declared, schemas),
+                  'schema': _envelope(declared, schemas, named),
                 },
               },
           },
@@ -244,11 +254,13 @@ Map<String, Object?> buildOpenApi(
   };
 }
 
-/// The response schema of [response] in Laravel's envelope; named item
-/// schemas are registered in [schemas] and referenced.
+/// The response schema of [response] in Laravel's envelope, its rows under
+/// [ResourceWrapping.key]; named item schemas are registered in [schemas]
+/// and referenced. [named] holds those of all routes.
 Map<String, Object?> _envelope(
   RouteResponse response,
   Map<String, Object?> schemas,
+  Map<String, Map<String, Object?>> named,
 ) {
   final name = response.name;
   final Map<String, Object?> item;
@@ -264,11 +276,26 @@ Map<String, Object?> _envelope(
   const nullableInt = {
     'type': ['integer', 'null'],
   };
-  Map<String, Object?> page(Map<String, Object?> meta) => {
+  // A JSON:API document has `data`, whatever the wrapper is.
+  final type = response.contentType ?? '';
+  final key = type.startsWith('application/vnd.api+json')
+      ? 'data'
+      : ResourceWrapping.key;
+  Map<String, Object?> wrapped(Map<String, Object?> data) =>
+      key == null || response.raw
+      ? data
+      : {
+          'type': 'object',
+          'required': [key],
+          'properties': {key: data},
+        };
+  // Without a wrapper the rows of a page are under `data`.
+  final rows = key ?? 'data';
+  Map<String, Object?> ofResource(Map<String, Object?> meta) => {
     'type': 'object',
-    'required': ['data', 'links', 'meta'],
+    'required': [rows, 'links', 'meta'],
     'properties': {
-      'data': {'type': 'array', 'items': item},
+      rows: {'type': 'array', 'items': item},
       'links': {
         'type': 'object',
         'properties': {
@@ -281,20 +308,26 @@ Map<String, Object?> _envelope(
       'meta': {'type': 'object', 'properties': meta},
     },
   };
+  // The paginator itself has all of it beside its rows.
+  Map<String, Object?> asItIs(Map<String, Object?> meta) => {
+    'type': 'object',
+    'required': ['data'],
+    'properties': {
+      'data': {'type': 'array', 'items': item},
+      ...meta,
+      if (meta.containsKey('current_page')) 'first_page_url': nullableString,
+      if (meta.containsKey('last_page')) 'last_page_url': nullableString,
+      'next_page_url': nullableString,
+      'prev_page_url': nullableString,
+    },
+  };
+  final page = response.raw ? asItIs : ofResource;
   return switch (response.shape) {
     ResponseShape.raw => item,
-    ResponseShape.item => {
-      'type': 'object',
-      'required': ['data'],
-      'properties': {'data': item},
-    },
-    ResponseShape.collection => {
-      'type': 'object',
-      'required': ['data'],
-      'properties': {
-        'data': {'type': 'array', 'items': item},
-      },
-    },
+    // A resource that has a member of this name itself gets no wrapper.
+    ResponseShape.item when _hasMember(response.schema, key, named) => item,
+    ResponseShape.item => wrapped(item),
+    ResponseShape.collection => wrapped({'type': 'array', 'items': item}),
     // PaginatedResourceResponse: the paginator array minus data and URLs.
     ResponseShape.paginated => page({
       'current_page': {'type': 'integer'},
@@ -332,6 +365,26 @@ Map<String, Object?> _envelope(
       'prev_cursor': nullableString,
     }),
   };
+}
+
+/// Whether [schema] has a member [key], behind a `$ref` to one of [named] and
+/// behind `oneOf: [it, {type: null}]`.
+bool _hasMember(
+  Map<String, Object?> schema,
+  String? key,
+  Map<String, Map<String, Object?>> named,
+) {
+  final seen = <Object>{};
+  while (seen.add(schema)) {
+    schema = switch (schema[r'$ref'] ?? schema['oneOf'] ?? schema['anyOf']) {
+      final String ref => named[ref.split('/').last] ?? schema,
+      [final Map<String, Object?> item, {'type': 'null'}] ||
+      [{'type': 'null'}, final Map<String, Object?> item] => item,
+      _ => schema,
+    };
+  }
+  final members = schema['properties'];
+  return members is Map && members.containsKey(key);
 }
 
 Map<String, Object?> _schema(RegExp? constraint) {

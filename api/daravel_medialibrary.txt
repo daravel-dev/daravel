@@ -398,8 +398,6 @@ member MediaLibraryConfig.toMap method -> Map<String, Object?>
 member MediaLibraryConfig.versionUrls field final bool
 member MediaObserver.deleting method -> Future<bool?>
 member MediaObserver.deleting(0) required T
-member MediaObserver.forceDeleting method -> Future<bool?>
-member MediaObserver.forceDeleting(0) required T
 member MediaRegenerateCommand.description getter -> String
 member MediaRegenerateCommand.name getter -> String
 member MediaRegenerateCommand.run method -> Future<int>

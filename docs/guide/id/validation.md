@@ -1,5 +1,5 @@
 <!-- source: validation.md -->
-<!-- sha256:4f136d7284f4 -->
+<!-- sha256:e88870848614 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -14,6 +14,12 @@ final data = await request.validate({
 });
 data.string('email'); // akses bertipe, hanya ke input yang sudah divalidasi
 ```
+
+`integer`, `number`, `decimal`, `boolean`, dan `dateTime` mengonversi apa yang
+dikirim: `'42'` dari sebuah form menjadi `42`, dan `data.list<int>('ids')`
+melakukannya untuk setiap item. Nilai yang tidak punya bentuk itu menjadi
+`StateError`, jadi rule-nya harus menjaminnya (`integer`, `ids.*`). `string`
+adalah teks dari nilai apa pun, `'10'` untuk sebuah angka.
 
 Dengan rangkaian, compiler mengecek nama rule dan argumennya:
 
@@ -115,7 +121,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:5dcdb47b9c52 -->
+<!-- sha256:411108fc4574 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -130,6 +136,14 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Garis miring terbalik di depan titik menjadikan titik itu bagian dari key:
+  key rule `r'a\.b'` adalah key `a.b` itu sendiri, bukan `b` di bawah `a`,
+  begitu juga field yang disebut sebuah rule (`r'required_with:a\.b'`). Error,
+  `validated()`, pesan kustom, dan nama kustom memakai key tanpa garis miring
+  itu (`'a.b.required'`). Accessor milik `validated()` membacanya seperti rule
+  menyebutnya: `data.string(r'a\.b')`, sedangkan `data.string('a.b')` adalah `b`
+  di bawah `a`. Jadi satu `Field<String>(r'a\.b')` cukup untuk rule-nya,
+  `data.field(k)`, pesannya (`k.on(...)`), dan namanya (`attributes: {k: ...}`).
 - Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
   rule-rulenya menjadi rule field itu bersama-sama: `numeric` pada yang satu
   membuat `max:5` pada yang lain membandingkan angkanya. Di Laravel itu
@@ -152,13 +166,14 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:57f34bfd3f5d -->
+<!-- sha256:6487185e533c -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
   desimal eksak.
 - **Angka:** `decimal:2` dan `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
-  `max_digits:5`.
+  `max_digits:5`. `integer:strict` dan `numeric:strict` menolak angka yang
+  dikirim sebagai string (`'5'`), seperti setiap field form dan query.
 - **Byte (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
   membatasi panjang string setelah di-encode sebagai UTF-8, untuk kolom yang
   dibatasi dalam byte: `TEXT` MySQL atau MariaDB menampung 65.535 byte, dan
@@ -195,8 +210,17 @@ yang berbeda dari pesan server.
   Laravel: `in_array:a.b` membaca key `b` dari `a`, tidak pernah key `a.b`,
   yang hanya terjangkau oleh `*` (`in_array:a*`), dan
   `{"a.b": 1, "a": {"b": 2}}` memberi kedua nilainya kepada `in_array:*`.
-  Seperti di Laravel, rule key maupun parameter tidak punya cara untuk
-  meng-escape titik.
+  Seperti di Laravel, `in_array` tidak membaca titik yang di-escape (`a\.b`).
+- **Teks:** `alpha`, `alpha_num`, dan `alpha_dash` menerima huruf dan angka dari
+  semua aksara; `alpha:ascii`, `alpha_num:ascii`, dan `alpha_dash:ascii` hanya
+  yang ASCII. `url` menerima `http` dan `https` (Laravel: daftar skema yang
+  panjang), `url:https` atau `url:ftp,sftp` skema yang disebut. `uuid` menerima
+  UUID apa pun, termasuk UUID nil dan GUID lama; `uuid:4` hanya UUID versi itu
+  (1 sampai 8), `uuid:0` UUID nil, dan `uuid:max` UUID yang semuanya `f`.
+- **Parameter yang memuat koma** ditulis dalam tanda kutip ganda, seperti di
+  Laravel: `in:"merah, tua",biru`. Tanda kutip di dalamnya ditulis dua kali.
+- **Parameter yang tidak dikenal sebuah rule** (`alpha:asci`) diabaikan, seperti
+  di Laravel; `dartisan lint` melaporkannya.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
   `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
   tanggal relatif (`after_or_equal:today`), atau field lain
@@ -462,12 +486,16 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
-<!-- sha256:2136f12e9a85 -->
+<!-- sha256:28da1fd06c04 -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
 dan muncul sebagai `UploadedFile`. Nama seperti `photos[]` dan
-`user[avatar]` bersarang seperti di Laravel.
+`user[avatar]` bersarang seperti di Laravel. File sementara itu berada di
+direktorinya sendiri (`daravel-upload-…` dalam direktori sementara sistem),
+yang di Linux dan macOS tidak bisa dimasuki user lain di mesin yang sama.
+Server yang di-kill meninggalkan file milik request-nya; server berikutnya
+yang dijalankan menghapus yang lebih tua dari satu hari.
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
@@ -629,7 +657,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:36cea90bb2b4 -->
+<!-- sha256:ec77d6f39f4a -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -639,26 +667,27 @@ batas yang diketahui:
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
   menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
-  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu.
+  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
+  `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
+  digitnya yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
-- **`in`** membandingkan teks yang diberikan Dart untuk sebuah nilai: `true`
-  adalah `true`, sedangkan Laravel membaca `1`. `1.0` dari JSON tetap `1.0` di
-  sana dan di rule yang menghitung digit (`digits`, `decimal`, dan
-  sejenisnya); di PHP itu `1`.
+- **`in`** membandingkan teks yang ditulis PHP untuk sebuah nilai, seperti
+  Laravel: `true` adalah `1`, `false` kosong, dan `1.0` dari JSON adalah `1`.
+  `in:true` juga menerima `true`, yang ditolak Laravel. Di rule yang menghitung
+  digit (`digits`, `decimal`, dan sejenisnya) `1.0` dari JSON tetap `1.0`; di
+  PHP itu `1`.
 - **Akhir teks:** `$` di `regex`, `decimal`, dan `url` tidak menerima ganti
   baris sesudah karakter terakhir. Milik PHP menerima satu.
-- **`url`** hanya menerima `http` dan `https`. Host dan path dibaca seperti
+- **`url`** tanpa skema menerima `http` dan `https`. Host dan path dibaca seperti
   `Uri` milik Dart membacanya, yang menerima beberapa yang ditolak Laravel
   (`http://a..b.com`, emoji di path).
-- **`uuid`** menerima versi 1 sampai 8 seperti ditulis RFC 9562. Laravel
-  menerima digit heksadesimal apa pun dalam bentuk itu, jadi juga UUID nil dan
-  GUID dari perangkat lunak Microsoft lama: pakai `regex` untuk itu.
 - **Tanggal:** `date` membaca ISO 8601; untuk bentuk lain pakai `date_format`.
   Nilai pada `after`, `before`, `date_equals`, dan sejenisnya harus tanggal
   yang dibaca Daravel, begitu pula field lainnya: Laravel meloloskan `abc`
-  pada `before:2026-01-01`.
+  pada `before:2026-01-01`. Hanya dengan `date_format` pada atributnya, field
+  tanpa nilai tidak ikut dibandingkan, seperti di Laravel.
 - **`uppercase`** menerima `ß`, yang tidak punya huruf besar tunggal, dan
   **`ascii`** menerima karakter kontrol.
 - **Pesan:** `:index`, `:position`, dan `:ordinal-position` tidak diisi. Rule

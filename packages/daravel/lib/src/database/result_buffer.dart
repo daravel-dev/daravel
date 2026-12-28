@@ -24,13 +24,14 @@ abstract final class CellKind {
   /// that does not fit an `int` is a [BigInt].
   static const int digits = 3;
 
-  /// Such an integer read as 0 or 1: MySQL's `TINYINT(1)`.
+  /// Such an integer read as 0 or 1: how `daravel_mysql` before 1.35 has
+  /// `TINYINT(1)`.
   static const int flagDigits = 4;
 
   /// One byte, true unless it is 0.
   static const int boolean = 5;
 
-  /// A signed byte read as 1 when it is above 0, else as 0: `TINYINT(1)`.
+  /// A signed byte read as 1 when it is above 0, else as 0, as [flagDigits].
   static const int flag = 6;
 
   /// Integers of one, two, four and eight bytes. A [uint64Le] above
@@ -69,6 +70,10 @@ abstract final class CellKind {
 
   /// The same of a `DATETIME` or `TIMESTAMP`: `2024-01-01 10:00:00`, with six
   /// digits of a fraction when there are 11 bytes.
+  ///
+  /// For a column that keeps digits of the second, their number is added:
+  /// `mysqlDateTime + 3` is a `DATETIME(3)`. It always has them, as in the
+  /// text protocol: the binary one leaves out a fraction of zero.
   ///
   /// A date that no [DateTime] can hold (`0000-00-00`) is null in Daravel:
   /// the driver writes it as a NULL cell, here and for a date in [text].
@@ -227,7 +232,7 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
         return _putPgTimestamp(_data.getInt64(start), false, out, at);
       case CellKind.pgTimestampTz:
         return _putPgTimestamp(_data.getInt64(start), true, out, at);
-      case final kind && (CellKind.mysqlDate || CellKind.mysqlDateTime):
+      case final kind && >= CellKind.mysqlDate:
         return _putMysqlDate(
           kind,
           bytes,
@@ -308,13 +313,6 @@ Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
     case CellKind.pgTimestamp:
     case CellKind.pgTimestampTz:
       return _pgDate(kind, data, start);
-    case CellKind.mysqlDate:
-    case CellKind.mysqlDateTime:
-      return String.fromCharCodes(
-        _scratch,
-        0,
-        _putMysqlDate(kind, bytes, data, start, end, _scratch, 0),
-      );
     case CellKind.bytes:
       return Uint8List.fromList(Uint8List.sublistView(bytes, start, end));
     case CellKind.boolean:
@@ -348,7 +346,14 @@ Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
     case CellKind.float32Le:
       return data.getFloat32(start, Endian.little);
   }
-  throw StateError('Unknown cell kind $kind');
+  if (kind < CellKind.mysqlDate || kind > CellKind.mysqlDateTime + 6) {
+    throw StateError('Unknown cell kind $kind');
+  }
+  return String.fromCharCodes(
+    _scratch,
+    0,
+    _putMysqlDate(kind, bytes, data, start, end, _scratch, 0),
+  );
 }
 
 /// The integer the cell spells: an `int` when it fits one.
@@ -425,15 +430,18 @@ int _putMysqlDate(
   _putTwo(out, at + 14, timed ? bytes[start + 5] : 0);
   out[at + 16] = _colon;
   _putTwo(out, at + 17, timed ? bytes[start + 6] : 0);
-  if (end - start < 11) {
+  final digits = kind - CellKind.mysqlDateTime;
+  if (end - start < 11 && digits == 0) {
     return at + 19;
   }
-  final micros = data.getUint32(start + 7, Endian.little);
+  final micros = end - start < 11
+      ? 0
+      : data.getUint32(start + 7, Endian.little);
   out[at + 19] = _dot;
   _putTwo(out, at + 20, micros ~/ 10000);
   _putTwo(out, at + 22, micros ~/ 100 % 100);
   _putTwo(out, at + 24, micros % 100);
-  return at + 26;
+  return at + 20 + (digits == 0 ? 6 : digits);
 }
 
 const _utf8 = Utf8Decoder(allowMalformed: true);

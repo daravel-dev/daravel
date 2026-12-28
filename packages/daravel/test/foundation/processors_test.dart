@@ -646,6 +646,31 @@ void main() {
     });
   });
 
+  test('a hangup stops a server, unless it was started to ignore it', () {
+    void ignored(String mask) => write(
+      '/proc/self/status',
+      'Name:\tserver\nSigBlk:\t0000000000000000\nSigIgn:\t$mask\n'
+          'SigCgt:\t0000000000000001\n',
+    );
+    // What the Dart VM ignores: SIGPIPE (13).
+    ignored('0000000000001000');
+    expect(hangupStops(root: root.path), isTrue);
+    // Under `nohup`: SIGHUP (1) as well.
+    ignored('0000000000001001');
+    expect(hangupStops(root: root.path), isFalse);
+    // With SIGINT (2) and SIGQUIT (3), as a shell starts a job behind it.
+    ignored('0000000000001006');
+    expect(hangupStops(root: root.path), isTrue);
+    ignored('0000000000001007');
+    expect(hangupStops(root: root.path), isFalse);
+  });
+
+  test('where the system does not tell, it stays as it is', () {
+    expect(hangupStops(root: root.path), isFalse);
+    write('/proc/self/status', 'Name:\tserver\n');
+    expect(hangupStops(root: root.path), isFalse);
+  });
+
   test('a process name that is not UTF-8 hides nothing', () {
     File('${root.path}/proc/self/status')
       ..parent.createSync(recursive: true)

@@ -124,6 +124,54 @@ void main() {
     expect(native.columns, 8);
   });
 
+  test('so is a date of MySQL, with any digits of the second', () {
+    Entry.definition = ModelDefinition<Entry>(
+      table: 'entries',
+      factory: Entry.new,
+      casts: {
+        for (var n = 0; n <= 6; n++) 'at$n': Cast.dateTime,
+        'day': Cast.date,
+      },
+    );
+    final kinds = [
+      for (var n = 0; n <= 6; n++) CellKind.mysqlDateTime + n,
+      CellKind.mysqlDate,
+    ];
+    // 2024-02-29 23:05:09.5, 11 bytes, then 7, then 4 of them.
+    final bytes = Uint8List.fromList([
+      ...[0xe8, 0x07, 2, 29, 23, 5, 9, 0x20, 0xa1, 0x07, 0],
+    ]);
+    final rows = ResultBuffer(
+      ColumnTable([
+        for (var n = 0; n <= 6; n++) 'at$n',
+        'day',
+      ], Uint8List.fromList(kinds)),
+      3,
+      bytes,
+      Int32List.fromList([
+        for (final length in [11, 7, 4])
+          for (final kind in kinds) ...[
+            0,
+            kind == CellKind.mysqlDate ? 4 : length,
+          ],
+      ]),
+    );
+    native.columns = 0;
+    final written = utf8.decode(body(Entry.definition.hydrateAll(rows)));
+    expect(native.columns, 3 * kinds.length);
+    expect(jsonDecode(written), [
+      for (final time in [
+        '23:05:09.500000',
+        '23:05:09.000000',
+        '00:00:00.000000',
+      ])
+        {
+          for (var n = 0; n <= 6; n++) 'at$n': '2024-02-29T${time}Z',
+          'day': '2024-02-29T00:00:00.000000Z',
+        },
+    ]);
+  });
+
   test('a text longer than the room there is', () {
     Entry.definition = ModelDefinition<Entry>(
       table: 'entries',

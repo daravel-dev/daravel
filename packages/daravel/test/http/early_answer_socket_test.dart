@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:test/test.dart';
 
+import 'support/raw_exchange.dart';
+
 /// Answers that do not wait for the body of their request, or that are given
 /// before there is a [Request]: to a client that reads slowly, on real
 /// sockets.
@@ -26,6 +28,7 @@ void main() {
   /// before the one that was accepted.
   Future<int> serve({
     Duration shutdownTimeout = const Duration(seconds: 10),
+    Duration idleTimeout = const Duration(seconds: 60),
     Socket Function(Socket socket)? accept,
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -44,8 +47,8 @@ void main() {
               })
               ..post(
                 '/large',
-                (_) => Response.bytes(
-                  Uint8List(size),
+                (request) => Response.bytes(
+                  Uint8List(int.parse(request.query['size'] ?? '$size')),
                   contentType: 'application/octet-stream',
                 ),
               );
@@ -62,6 +65,7 @@ void main() {
         handleSignals: false,
         engine: ServeOptions.ioEngine,
         shutdownTimeout: shutdownTimeout,
+        idleTimeout: idleTimeout,
         drainGrace: const Duration(milliseconds: 200),
         maxInFlight: 1,
         maxHeaderLineBytes: 1000,
@@ -92,9 +96,20 @@ void main() {
   };
 
   group('a client that has sent all and closed its side', () {
-    for (final stops in [false, true]) {
+    for (final (how, stops, rest, every) in const [
+      ('', false, 200, null),
+      (', also from a server that stops', true, 200, null),
+      (', also when it reads on after more than a second', false, 1200, null),
+      (', also when it reads for more than a second', false, 300, 4 << 20),
+      (
+        ', also when it reads for more than a second and the server stops',
+        true,
+        300,
+        4 << 20,
+      ),
+    ]) {
       test('gets the whole of an answer that did not wait for that'
-          '${stops ? ', also from a server that stops' : ''}', () async {
+          '$how', () async {
         final port = await serve();
         final client = await _Client.connect(port, readsOn: false)
           ..send(
@@ -106,12 +121,74 @@ void main() {
         final stopping = stops ? engine.stop() : null;
         client.send('c' * 899998);
         await client.halfClose();
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        client.resume();
+        await Future<void>.delayed(Duration(milliseconds: rest));
+        client.resume(
+          every: every,
+          rest: Duration(milliseconds: rest),
+        );
         await client.ended;
         expect(client.length, greaterThan(size));
         await (stopping ?? engine.stop());
         expect(ends(), stops ? {'answered': 1} : isEmpty);
+      });
+    }
+
+    test('gets the whole of it from a server that stops, also when it reads so '
+        'slowly that the buffer of the system hides it', () async {
+      final port = await serve();
+      final client = await _Client.connect(port, readsOn: false)
+        ..send(
+          'POST /large HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: 900000\r\n\r\nab',
+        );
+      await _until(() => client.length > 0);
+      final stopping = engine.stop();
+      await client.halfClose();
+      // Some 160 KB in a second. The system asks for more of the answer once a
+      // third of its buffer of megabytes is free.
+      client
+        ..takesAhead(16 << 10)
+        ..resume();
+      await Future<void>.delayed(const Duration(seconds: 3));
+      client.takesAhead(1 << 20);
+      await client.ended;
+      expect(client.length, greaterThan(size));
+      await stopping;
+      expect(ends(), {'answered': 1});
+    }, testOn: 'linux');
+
+    for (final (what, idle, leave) in [
+      (
+        'reads nothing more: it is let go after the idle timeout',
+        const Duration(seconds: 2),
+        (_Client client) {},
+      ),
+      (
+        'closes the connection: it is let go at once',
+        const Duration(seconds: 60),
+        (_Client client) => client.destroy(),
+      ),
+    ]) {
+      test('and then $what', () async {
+        final port = await serve(idleTimeout: idle);
+        final client = await _Client.connect(port, readsOn: false)
+          ..send(
+            'POST /large HTTP/1.1\r\nHost: x\r\n'
+            'Content-Length: 900000\r\n\r\nab',
+          );
+        await _until(() => client.length > 0);
+        final watch = Stopwatch()..start();
+        await client.halfClose();
+        leave(client);
+        expect(engine.inFlight, 1);
+        // No longer than ten seconds.
+        await _until(() => engine.inFlight == 0);
+        if (idle < const Duration(seconds: 10)) {
+          expect(
+            watch.elapsed,
+            greaterThan(const Duration(milliseconds: 1500)),
+          );
+        }
       });
     }
 
@@ -139,6 +216,43 @@ void main() {
       }, testOn: 'linux');
     }
   });
+
+  for (final stops in [false, true]) {
+    test(
+      'a client that is still sending and needs more than a second for an '
+      'answer that the system took at once: '
+      '${stops ? 'a stop does not wait for it' : 'it gets all of it'}',
+      () async {
+        const size = 400000;
+        final client = await _Client.connect(await serve(), readsOn: false)
+          ..takesAhead(16 << 10)
+          ..send(
+            'POST /large?size=$size HTTP/1.1\r\nHost: x\r\n'
+            'Content-Length: 900000\r\n\r\nab',
+          );
+        await _until(() => client.length > 0);
+        // Not more often: through so small a window the system sends some 32 KB
+        // whenever it has heard nothing for 200 ms.
+        final sending = Timer.periodic(
+          const Duration(milliseconds: 600),
+          (_) => client.send('c'),
+        );
+        addTearDown(sending.cancel);
+        final watch = Stopwatch()..start();
+        client.resume();
+        if (stops) {
+          await engine.stop();
+        }
+        await client.ended;
+        if (stops) {
+          expect(watch.elapsed, lessThan(const Duration(milliseconds: 2400)));
+        } else {
+          expect(client.length, greaterThan(size));
+        }
+      },
+      testOn: 'linux',
+    );
+  }
 
   group('the last thing a server does is to write', () {
     const post =
@@ -218,6 +332,31 @@ void main() {
       }
     }
   });
+
+  for (final (what, path, after) in const [
+    ('a refusal', '/nowhere', 1000),
+    ('a longer answer', '/large?size=400000', 3000),
+  ]) {
+    test('$what that does not reach its client any more is let go after '
+        '${after == 1000 ? 'a second' : 'the idle timeout'}', () async {
+      final watch = Stopwatch();
+      int? closed;
+      final port = await serve(
+        idleTimeout: const Duration(seconds: 3),
+        accept: (socket) =>
+            _Unreached(socket, () => closed ??= watch.elapsedMilliseconds),
+      );
+      final client = await _Client.connect(port)
+        ..send(
+          'POST $path HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: 900000\r\n\r\nab',
+        );
+      await _until(() => client.length > 0);
+      watch.start();
+      await _until(() => closed != null);
+      expect(closed, inInclusiveRange(after - 300, after + 900));
+    }, testOn: 'linux');
+  }
 
   test('a stop that is forced does not wait for a refusal', () async {
     final port = await serve();
@@ -341,6 +480,32 @@ final class _FailsToWrite extends StreamView<Uint8List> implements Socket {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A connection whose system says that nothing of what was sent reaches the
+/// client, nor the end of it.
+final class _Unreached extends _FailsToWrite {
+  _Unreached(Socket socket, this._onDestroy) : super(socket, 1 << 30);
+
+  final void Function() _onDestroy;
+
+  @override
+  Uint8List getRawOption(RawSocketOption option) {
+    final value = super.getRawOption(option);
+    if (option.level == RawSocketOption.levelTcp && option.option == 11) {
+      value
+        ..[0] =
+            4 // The state: FIN_WAIT1.
+        ..fillRange(120, 128, 0); // How many bytes were acknowledged.
+    }
+    return value;
+  }
+
+  @override
+  void destroy() {
+    _onDestroy();
+    super.destroy();
+  }
+}
+
 final class _Client {
   _Client._(this._socket, {required bool readsOn}) {
     _reading = _socket.listen(
@@ -349,7 +514,14 @@ final class _Client {
           pause();
         }
         length += bytes.length;
-        // The bytes before the answer are zeros.
+        if (_rests case (final every, final rest)? when length >= _restsAt) {
+          _restsAt = length + every;
+          _reading.pause(Future<void>.delayed(rest));
+        }
+        // The bytes before the answer are zeros, and nothing comes after it.
+        if (bytes.first == 0 && bytes.last == 0) {
+          return;
+        }
         for (final byte in bytes) {
           if (byte != 0 && _text.length < 1000) {
             _text.writeCharCode(byte);
@@ -370,6 +542,11 @@ final class _Client {
     // ignore: close_sinks
     final socket = await Socket.connect('127.0.0.1', port);
     addTearDown(socket.destroy);
+    if (!readsOn) {
+      // Linux takes more and more ahead for one that reads now and then, up to
+      // 32 MB.
+      shrinkReceiveBuffer(socket, 256 << 10);
+    }
     return _Client._(socket, readsOn: readsOn);
   }
 
@@ -394,9 +571,22 @@ final class _Client {
   /// Sends no more, once all is sent.
   Future<void> halfClose() => _socket.close();
 
+  /// How much its system takes that it has not read yet.
+  void takesAhead(int bytes) => shrinkReceiveBuffer(_socket, bytes);
+
   void pause() => _reading.pause();
 
-  void resume() => _reading.resume();
+  /// Reads on, and has a [rest] after [every] so many bytes, if any.
+  void resume({int? every, Duration rest = Duration.zero}) {
+    if (every != null) {
+      _rests = (every, rest);
+      _restsAt = length + every;
+    }
+    _reading.resume();
+  }
+
+  (int, Duration)? _rests;
+  int _restsAt = 0;
 
   void destroy() => _socket.destroy();
 

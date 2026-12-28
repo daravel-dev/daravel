@@ -91,7 +91,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:e30b7cc217c1 -->
+<!-- sha256:d0cc001e8eaf -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -114,6 +114,12 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
 
+User ACL Redis juga membutuhkan channel, bukan hanya key dan perintah: `&*`,
+seperti di `ACL SETUSER app on >secret ~* &* +@all`. Mulai Redis 7, user baru
+tidak boleh memakai channel apa pun kecuali diberi, sehingga broadcasting
+antarserver serta `Redis.publish` atau `Redis.subscribe` gagal dengan `NOPERM`,
+padahal cache dan queue berjalan.
+
 `/up/ready` mendapat pengecekan `redis` (`PING` di koneksi `default`, dan di
 koneksi yang menyimpan hal-hal berikut). Kegagalannya mengeluarkan
 sebuah instance dari rotasi hanya bila tidak ada request yang bisa
@@ -127,6 +133,17 @@ dijalankan tetap dianggap belum siap, sehingga `REDIS_URL` yang salah tidak
 lolos deployment. Queue di Redis tidak dihitung: hanya request yang mem-push
 job yang gagal. `REDIS_HEALTH_CRITICAL=true` atau `false` menggantikan
 aturan ini. Password tidak pernah muncul di log maupun error.
+
+Redis yang `maxmemory`-nya tercapai menghapus key bila `maxmemory-policy`-nya
+bukan `noeviction`, tanpa memberi tahu siapa pun: job yang antre tidak pernah
+berjalan, pengguna keluar dari session-nya, lock bebas sementara pemegangnya
+masih bekerja. Layanan terkelola sering memasang policy seperti itu, karena
+cocok untuk cache. `dartisan doctor` memperingatkan bila Redis dengan batas dan
+policy seperti itu menyimpan queue bawaan, session, atau lock (dengan
+`--production` berupa catatan). Policy `volatile-*` hanya mengambil key yang
+kedaluwarsa: session dan lock, bukan job. Beri cache Redis tersendiri, dan yang lain Redis
+dengan `noeviction`: push yang menemukannya penuh lalu gagal, di tempat yang
+terlihat.
 
 ## Sentinel dan Cluster
 <!-- sha256:b8d7b82ed848 -->
@@ -258,7 +275,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
-<!-- sha256:c1a3a3bd24fb -->
+<!-- sha256:0a07c4e2cc11 -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -305,8 +322,10 @@ tersendiri.
 Setiap isolate memegang satu koneksi per server, dan perintah yang dikirim
 tanpa saling menunggu berbagi round trip-nya (pipelining). Perintah
 blocking dan subscription mendapat koneksi sendiri; subscription akan
-subscribe ulang setelah koneksinya terputus. Perintah blocking yang dikirim
-lewat `command` (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`,
+subscribe ulang setelah koneksinya terputus, dan sekitar satu menit setelah
+servernya hilang tanpa kabar
+([Saat server database mati](database.md#saat-server-database-mati)). Perintah
+blocking yang dikirim lewat `command` (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`,
 `XREAD`/`XREADGROUP` dengan `BLOCK`, `WAIT`) menunggu selama perintah itu
 memblok ditambah `REDIS_COMMAND_TIMEOUT`, dan tanpa batas bila perintahnya
 memblok tanpa batas (`0`):

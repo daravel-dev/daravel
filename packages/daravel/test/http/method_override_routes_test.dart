@@ -34,17 +34,21 @@ void main() {
   setUp(() => temp = Directory.systemTemp.createTempSync('m1_'));
   tearDown(() => deleteTempDirectory(temp));
 
-  /// Files the multipart parser left under this test's temporary
-  /// directory (the requests run with it as `Directory.systemTemp`).
-  int leftFiles() {
-    final uploads = Directory('${temp.path}/daravel-uploads');
-    return uploads.existsSync()
-        ? uploads.listSync(recursive: true).whereType<File>().length
-        : 0;
-  }
+  /// What the multipart parser left under this test's temporary directory
+  /// (the requests run with it as `Directory.systemTemp`).
+  int leftFiles() => temp.listSync().length;
 
-  Future<T> inTemp<T>(Future<T> Function() body) =>
-      IOOverrides.runZoned(body, getSystemTempDirectory: () => temp);
+  /// How often something asked for the temporary directory, as the parser
+  /// does for each file.
+  var asked = 0;
+
+  Future<T> inTemp<T>(Future<T> Function() body) => IOOverrides.runZoned(
+    body,
+    getSystemTempDirectory: () {
+      asked++;
+      return temp;
+    },
+  );
 
   Application build() =>
       Application.configure(basePath: Directory.systemTemp.path)
@@ -165,7 +169,7 @@ void main() {
     });
 
     test('the header overrides without reading the body; GET, HEAD, '
-        'CONNECT, TRACE and other values are ignored', () async {
+        'CONNECT and TRACE are ignored, what is no word is refused', () async {
       expect(
         (await post(
           '/header',
@@ -174,7 +178,15 @@ void main() {
         )).json,
         {'method': 'PUT', 'readBefore': 0},
       );
-      for (final value in ['GET', 'HEAD', 'CONNECT', 'TRACE', 'P-T']) {
+      expect(
+        (await post(
+          '/header',
+          form(10),
+          headers: {'x-http-method-override': 'P-T'},
+        )).status,
+        400,
+      );
+      for (final value in ['GET', 'HEAD', 'CONNECT', 'TRACE']) {
         expect(
           (await post(
             '/header',
@@ -326,11 +338,15 @@ void main() {
       'written',
       () => inTemp(() async {
         await start();
+        asked = 0;
         expect(await upload('/nowhere', 2 << 20), startsWith('HTTP/1.1 404'));
         await settled();
         expect(leftFiles(), 0);
-        // Never parsed: the parser did not even make its directory.
-        expect(Directory('${temp.path}/daravel-uploads').existsSync(), isFalse);
+        expect(asked, 0, reason: 'It was parsed.');
+        expect(await upload('/upload', 2 << 20), startsWith('HTTP/1.1 200'));
+        await settled();
+        expect(leftFiles(), 0);
+        expect(asked, 1);
       }),
     );
 

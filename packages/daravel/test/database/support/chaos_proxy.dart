@@ -17,7 +17,8 @@ import '../../support/no_delay.dart';
 /// - `arm`: counts bytes from 0 again and sets the faults of the next step.
 /// - `heal`: no faults any more; what a fault held back goes on its way, in
 ///   the pieces that were asked for.
-/// - `drop`: ends every connection.
+/// - `drop`: ends every connection, and answers when each client has heard of
+///   it, however long that takes: it has closed its side too.
 /// - `shut`: lets no new connection open until `heal` (Linux): the kernel
 ///   leaves its first packet without an answer, and it comes again after a
 ///   second.
@@ -35,6 +36,9 @@ Future<void> main(List<String> args) async {
     final command = jsonDecode(line) as Map<String, Object?>;
     if (command['do'] == 'shut') {
       await proxy.shut(server.port);
+    }
+    if (command['do'] == 'drop') {
+      await proxy.drop();
     }
     stdout.writeln(jsonEncode(proxy.obey(command)));
   }
@@ -126,10 +130,6 @@ final class _Proxy {
         traces = false;
         _open();
         _release();
-      case 'drop':
-        for (final link in links.toList()) {
-          link.end();
-        }
     }
     return {
       'up': passed[0],
@@ -144,6 +144,8 @@ final class _Proxy {
       if (command['do'] == 'stats' && traces) 'messages': [...messages],
     };
   }
+
+  Future<void> drop() => Future.wait([for (final link in links) link.drop()]);
 
   late StreamSubscription<Socket> _door;
 
@@ -259,6 +261,12 @@ final class _Link {
     } on SocketException {
       end();
     }
+  }
+
+  /// The server's side ends, the client is told, and then ends its own.
+  Future<void> drop() {
+    server?.destroy();
+    return _over.future;
   }
 
   /// Closes both sides, with an RST when [reset].

@@ -56,12 +56,13 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$request->ip()` | `request.ip` |  |
 | `$request->url()` | `request.url` |  |
 | `$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])` | `request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])` | fullUrl keeps the query string in the order the client sent it (escapes of characters that need none decoded, as Dart's Uri reads it), where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query. |
-| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Symfony 7.4 reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Symfony's getClientIps() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Symfony's IpUtils also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
+| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Laravel reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Laravel's ips() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Laravel also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
 | `$request->route('id')` | `request.param<int>('id')` |  |
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |
+| `$request->wantsJson()` | `request.wantsJson` |  |
 | `$request->cookie('theme') / ->cookies->all()` | `request.cookie('theme') / request.cookies` | Decoded like $_COOKIE; EncryptCookies is not applied. |
-| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Symfony's Cookie. |
+| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Laravel's. |
 | `response(...)->withoutCookie('theme') / Cookie::forget('theme')` | `response.withoutCookie('theme')` |  |
 | `response()->json($data, $status)` | `Response.json(data, status: status)` | phpCompatible: true writes json_encode's bytes (\/, \u escapes, [] for an empty map). |
 | `Blade views ({{ $name }}, {!! $html !!})` | `div([user.name]) / raw(html) from package:daravel/html.dart` | Typed builder, escaped by default; a separate import. |
@@ -84,6 +85,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Mail::to($user)->send(new OrderShipped($order))` | `await Mail.to(user).send(OrderShipped(order))` | **async** |
 | `class OrderShipped extends Mailable (envelope, content, attachments)` | `final class OrderShipped extends Mailable` |  |
+| `<img src="{{ $message->embed($pathToImage) }}">` | `'<img src="${embed(MailAttachment.file(path))}">'` | Called in content(). |
 | `Mail::to($user)->queue(new OrderShipped) / later($delay, ...)` | `await Mail.to(user).queue(OrderShipped()) / later(delay, ...)` | **async**; Rendered when queued; the job carries the message. |
 | `class OrderShipped extends Mailable implements ShouldQueue` | `final class OrderShipped extends Mailable with ShouldQueue` | Also for notifications. |
 | `Mail::fake(); Mail::assertSent(OrderShipped::class)` | `final mail = Mail.fake(); mail.assertSent<OrderShipped>()` |  |
@@ -185,7 +187,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->hasPermissionTo('posts.edit')` | `await user.hasPermissionTo('posts.edit')` | **async**; Throws PermissionDoesNotExist for unknown names, as Spatie. |
 | `$user->syncRoles(['editor'])` | `await user.syncRoles(['editor'])` | **async** |
 | `Role::create(['name' => 'writer'])` | `await Role.create('writer')` | **async** |
-| `$role->givePermissionTo('posts.edit')` | `await role.givePermissionTo('posts.edit')` | **async** |
+| `$role->givePermissionTo('posts.edit')` | `await role.givePermissionTo('posts.edit')` | **async**; Names, ids or models. |
+| `Permission::findById(3)` | `await Permission.findById(3)` | **async** |
 | `Route::middleware('role:admin\|editor')` | `.middleware(['role:admin\|editor'])` | Also permission: and role_or_permission:, with Spatie's 403 messages. |
 | `php artisan permission:show` | `dartisan permission:show` |  |
 | `app(PermissionRegistrar::class)->forgetCachedPermissions()` | `await PermissionRegistrar.current.forgetCachedPermissions()` | **async** |
@@ -328,15 +331,21 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->withTrashed() / ->missing(fn () => ...)` | `.withTrashed() / .missing((request) => ...)` |  |
 | `where('meta->lang', 'id') / update(['meta->lang' => 'en'])` | `where('meta->lang', 'id') / update({'meta->lang': 'en'})` |  |
 | `whereNone(['a', 'b'], 'like', '%x%')` | `whereNone(['a', 'b'], 'like', '%x%')` |  |
+| `where('owner_id', '<=>', $id) / whereNullSafeEquals('owner_id', $id)` | `where('owner_id', '<=>', id)` | Equal, or both null. |
 | `belongsTo(User::class)->withDefault()` | `BelongsTo<User>(...).withDefault()` |  |
 | `belongsTo(User::class) / hasMany(Post::class) (guessed foreign key)` | `BelongsTo<User>(() => User.definition) / HasMany<Post>(() => Post.definition)` | BelongsTo guesses from the relation name, HasMany and HasOne from the parent's morphClass. |
 | `hasOne(Order::class)->latestOfMany('score')` | `HasOne<Order>(...).latestOfMany('score')` |  |
 | `$user->roles()->syncWithoutDetaching($ids) / toggle($ids) / updateExistingPivot($id, $attrs)` | `relation.syncWithoutDetaching(user, db, ids) / toggle / updateExistingPivot` |  |
+| `$user->roles()->sync([1 => ['expires' => true], 2])` | `await user.sync('roles', {1: {'expires': true}, 2: null})` | attach, syncWithoutDetaching and toggle take such a map too. |
 | `$model->updateQuietly($attrs) / deleteQuietly()` | `model.updateQuietly(attrs) / deleteQuietly()` |  |
 | `withoutGlobalScope('active')` | `withoutGlobalScope('active')` |  |
 | `Rule::unique('users')->ignore($id)->where(fn ($q) => $q->whereNull('deleted_at'))` | `Rules.unique('users').ignore(id).where((QueryBuilder q) => q.whereNull('deleted_at'))` |  |
 | `'unique:users,email,[id],id,deleted_at,NULL' / 'exists:users,id,active,1'` | `the same strings` | The column,value where conditions and the [field] ignore as Laravel 13 reads them. Differences: a [field] whose value is a list skips nothing here (Laravel's strtolower throws, a 500), and a \0 in the ignore stays 0 (PHP's stripslashes makes it NUL). With a list from the client, exists fails where an element is a list or a map (Laravel accepts one by accident and throws for more), and above ExistsRule.maxListValues distinct values (Laravel gets a database error). |
 | `['required', 'email', 'max:255']` | `Rules.required().email().max(255)` | Chained rule objects, checked by the compiler. |
+| `'integer:strict' / 'numeric:strict'` | `the same strings, or Rules.integer(strict: true) / Rules.numeric(strict: true)` | A number sent as a string fails, as every form and query field is. |
+| `'alpha:ascii' / 'alpha_num:ascii' / 'alpha_dash:ascii'` | `the same strings, or Rules.alpha(ascii: true) / alphaNum(ascii: true) / alphaDash(ascii: true)` |  |
+| `'url:https' / 'url:ftp,sftp'` | `the same strings, or Rules.url(protocols: ['https'])` | Without protocols Daravel takes http and https, Laravel a long list of schemes. |
+| `'uuid' / 'uuid:4' / 'uuid:0' / 'uuid:max'` | `the same strings, or Rules.uuid(version: 4)` | uuid alone takes any UUID, the nil one and old GUIDs included. |
 | `'boolean' / 'boolean:strict'` | `the same strings, or Rules.boolean() / Rules.boolean(strict: true)` | boolean:strict passes only true and false, as Laravel (only a first parameter that is strict counts, compared exactly; Laravel does not trim a parameter, so boolean: strict and boolean:strict with a space are strict only in Daravel, whose parser trims every parameter of every rule; a form, multipart or query value is always a string, so it never passes boolean:strict). Plain boolean is a known deviation (see [Validation](validation.md#where-daravel-differs-from-laravel)): Laravel's strict in_array accepts only true, false, 0, 1, '0' and '1'; Daravel also accepts 'true', 'false', 1.0 and 0.0. |
 | `'accepted' / 'accepted_if:plan,paid' / 'declined' / 'declined_if:plan,paid'` | `the same strings, or Rules.accepted() / acceptedIf('plan', ['paid']) / declined() / declinedIf(...)` | The other field is compared as Laravel 13's parseDependentRuleParameters and loose in_array (a golden of 3 438 rows from Laravel 13.44.1, shared with prohibited_if, missing_if, present_if, exclude_if and their unless forms): 1.0, '1.0' and '01' match 1. Daravel's boolean rule also passes 'true', 'false' and 1.0, which Laravel's rejects; with that rule on the other field the two strings match the booleans they name. The message of accepted_if and declined_if shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `'required_if:role,admin,owner' / 'required_unless:role,guest,bot'` | `the same strings, or Rules.requiredIfIn('role', ['admin', 'owner']) / requiredUnlessIn(...), Rules.requiredIf('role', 'admin') for one value` | Compared as Laravel 13's parseDependentRuleParameters: 'true'/'false' as booleans for a bool input or a field with a boolean rule, 'null' as null, strictly for a bool or null input and with PHP's loose == otherwise ('05' is 5); a missing field never requires the other for required_if. The message of required_if (as of prohibited_if, missing_if and present_if) shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
@@ -388,6 +397,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | Nested relations become nested EXISTS, as in Laravel. |
 | `->whereHasMorph('commentable', [Post::class], fn)` | `.whereHasMorph('commentable', [Post.definition], (q, type) {...})` |  |
 | `$this->hasOneThrough(Owner::class, Car::class)` | `HasOneThrough<Owner>(() => Owner.definition, through: () => Car.definition, firstKey: 'mechanic_id', secondKey: 'car_id')` |  |
+| `$this->hasManyThrough(...)->withTrashedParents()` | `HasManyThrough<Comment>(...).withTrashedParents()` | Also on HasOneThrough: soft deleted models between are gone through too. |
 | `$this->morphMany(Comment::class, 'commentable')` | `MorphMany<Comment>(() => Comment.definition, morphName: 'commentable')` |  |
 | `$this->morphOne(Image::class, 'imageable')` | `MorphOne<Image>(() => Image.definition, morphName: 'imageable')` |  |
 | `$this->morphTo()` | `MorphTo(types: [() => Post.definition, () => Video.definition])` | No reflection: possible targets come from `types:` or the morph map. |
@@ -399,6 +409,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->withTrashed() / onlyTrashed()` | `.withTrashed() / .onlyTrashed()` |  |
 | `$model->save() / update() / delete()` | `await model.save() / update() / delete()` | **async** |
 | `$model->restore() / forceDelete()` | `await model.restore() / forceDelete()` | **async** |
+| `$model->isForceDeleting()` | `model.isForceDeleting` |  |
 | `$model->isDirty() / wasChanged()` | `model.isDirty() / wasChanged()` |  |
 | `$model->getChanges()` | `model.getChanges()` |  |
 | `$model->refresh() / fresh()` | `await model.refresh() / fresh()` | **async** |
@@ -472,7 +483,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Auth::id() / check() / guest()` | `await Auth.id() / check() / guest()` | **async** |
 | `Auth::guard('api')` | `Auth.guard('api')` |  |
 | `$request->getRealMethod()` | `request.originalMethod` |  |
-| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as Symfony. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). X-HTTP-Method-Override GET, HEAD, CONNECT, TRACE or anything but PUT, PATCH and DELETE is ignored (Symfony 7.4: honoured but deprecated, 400 for a value that is not letters). |
+| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as in Laravel. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). GET, HEAD, OPTIONS, CONNECT and TRACE are ignored (Laravel takes them); any other word is taken, so FOO is a 405, and a value that is no word a 400, as there. |
 | `back()` | `Response.back(request)` |  |
 | `session()->get('errors') / old('name')` | `session.errors / session.old('name')` |  |
 | `Auth::viaRemember()` | `guard.viaRemember` |  |
@@ -536,6 +547,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Event::fake() / Queue::fake()` | `Event.fake() / Queue.fake()` |  |
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
+| `->twiceMonthly(1, 16, '13:00') / daysOfMonth(1, 10, 20) / quarterlyOn(4, '14:00') / yearlyOn(6, 1, '17:00')` | `.twiceMonthly(1, 16, '13:00') / .daysOfMonth([1, 10, 20]) / .quarterlyOn(4, '14:00') / .yearlyOn(6, 1, '17:00')` |  |
+| `->lastDayOfMonth('15:00')` | `.lastDayOfMonth('15:00')` | The cron day `L`, looked up in each month; Laravel puts the last day of the current month into the expression. |
+| `->days([0, 3]) / tuesdays() / saturdays()` | `.days([0, 3]) / .tuesdays() / .saturdays()` | A list of numbers; Laravel also takes '1-5' and separate arguments. |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
 | `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
@@ -565,7 +579,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Storage::download($path, $name)` | `await Storage.download(path, name: name)` |  |
 | `Storage::response($path)` | `await Storage.response(path, request: request)` |  |
 | `response()->download($path, $name)->deleteFileAfterSend()` | `await Response.download(path, name: name, deleteFileAfterSend: true)` |  |
-| `response()->streamDownload($callback, $name)` | `Response.streamDownload(stream, name: name) / Response.downloadBytes(bytes, name: name)` | The content type comes from the name (else application/octet-stream), where Laravel leaves Symfony's text/html; a stream instead of a callback that echoes. |
+| `response()->streamDownload($callback, $name)` | `Response.streamDownload(stream, name: name) / Response.downloadBytes(bytes, name: name)` | The content type comes from the name (else application/octet-stream), where Laravel sends text/html; a stream instead of a callback that echoes. |
 | `response()->file($path)` | `await Response.file(path, request: request)` |  |
 | `public/ (served by the web server)` | `.withStatic('public', prefix: '/assets')` | Scanned at boot, served by name only; dartisan static:hash writes the versions for production. |
 | `asset('css/app.css')` | `asset('css/app.css')` | Adds ?v= with a SHA-256 prefix; that URL is cached for a year (immutable). |

@@ -51,6 +51,30 @@ void main() {
     await done.future.timeout(const Duration(seconds: 20));
   });
 
+  test('a command whose answer is there has more time, and is not asked '
+      'itself meanwhile', () async {
+    final watch = Stopwatch()..start();
+    final asked = <int>[];
+    final limit = TimeLimit(
+      decrypting: () => Duration.zero,
+      settling: () => watch.elapsedMilliseconds < 80
+          ? const Duration(milliseconds: 50)
+          : Duration.zero,
+    );
+    addTearDown(limit.stop);
+    final done = Completer<int>();
+    limit.begin(
+      const Duration(milliseconds: 40),
+      () => done.complete(watch.elapsedMilliseconds),
+      () {
+        asked.add(watch.elapsedMilliseconds);
+        return Duration.zero;
+      },
+    );
+    expect(await done.future, greaterThanOrEqualTo(90));
+    expect(asked.single, greaterThanOrEqualTo(90));
+  });
+
   test('asked first, it may take longer, as often as it says so', () async {
     final limit = make();
     final watch = Stopwatch()..start();

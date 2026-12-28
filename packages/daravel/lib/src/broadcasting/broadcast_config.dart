@@ -49,6 +49,7 @@ final class BroadcastConfig implements ConfigSection {
     this.scalingDriver = 'database',
     this.scalingConnection,
     this.scalingPoll = const Duration(milliseconds: 100),
+    this.scalingReconcile = const Duration(seconds: 30),
     this.serverId,
   });
 
@@ -132,6 +133,10 @@ final class BroadcastConfig implements ConfigSection {
       scalingPoll: env.duration(
         'REVERB_SCALING_POLL',
         const Duration(milliseconds: 100),
+      ),
+      scalingReconcile: env.duration(
+        'REVERB_SCALING_RECONCILE',
+        const Duration(seconds: 30),
       ),
       serverId: env.maybeString('REVERB_SERVER_ID'),
     );
@@ -309,6 +314,15 @@ final class BroadcastConfig implements ConfigSection {
   /// cannot notify it (PostgreSQL does, through `LISTEN`).
   final Duration scalingPoll;
 
+  /// How often a server compares the members of the presence channels it has
+  /// clients on with what it told them, and sends them the difference
+  /// (`REVERB_SCALING_RECONCILE`, 30 s; `0` for never): between servers a
+  /// `member_added` or `member_removed` can be lost, or overtake another one,
+  /// and a client showed a wrong list until the next change. Also a moment
+  /// after the connection to Redis was away. A client that shows what is so
+  /// gets nothing.
+  final Duration scalingReconcile;
+
   /// This server's name among the others (`REVERB_SERVER_ID`); by default
   /// the host name and process id, shared by its worker isolates.
   final String? serverId;
@@ -354,6 +368,7 @@ final class BroadcastConfig implements ConfigSection {
       'driver': scalingDriver,
       'connection': scalingConnection,
       'poll_ms': scalingPoll.inMilliseconds,
+      'reconcile_ms': scalingReconcile.inMilliseconds,
       'server_id': serverId,
     },
   };

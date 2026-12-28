@@ -48,10 +48,12 @@ void main() {
     expect(tree.lookup('/users/new'), isNull);
   });
 
-  test('supports colon syntax and normalizes slashes', () {
+  test('supports colon syntax and slashes at the end', () {
     final tree = RadixTree<String>()..insert('posts/:slug/', 'post');
     expect(tree.lookup('/posts/hello-world/')!.params['slug'], 'hello-world');
-    expect(tree.lookup('//posts//hello')!.params['slug'], 'hello');
+    expect(tree.lookup('/posts/hello//')!.params['slug'], 'hello');
+    expect(tree.lookup('//posts/hello'), isNull);
+    expect(tree.lookup('/posts//hello'), isNull);
     expect(tree.lookup('/posts'), isNull);
     expect(tree.lookup('/posts/a/b'), isNull);
   });
@@ -79,6 +81,35 @@ void main() {
     tree.insert('/a/{y}', 2);
     expect(tree.lookup('/a/1', accept: (v, _) => v == 2)!.params, {'y': '1'});
     expect(() => tree.insert('/a/{rest*}/b', 3), throwsArgumentError);
+  });
+
+  test('a wildcard that has nothing for a path answers it last', () {
+    final tree = RadixTree<String>()
+      ..yields = (value, params) => value == 'files' && params['path'] != 'a/b';
+    tree
+      ..insert('/{path*}', 'files')
+      ..insert('/x/{path*}', 'files')
+      ..insert('/{any}', 'page')
+      ..insertSpanning('/{any}', 'page', {'any': RegExp(r'^[a-z/]+$')})
+      ..insert('/a/{one}', 'one')
+      ..insertSpanning('/a/{one}', 'one', {'one': RegExp(r'^[a-e/]+$')});
+    for (final (path, value, params) in [
+      ('/a/b', 'one', {'one': 'b'}),
+      ('/b/c', 'page', {'any': 'b/c'}),
+      ('/b/1', 'files', {'path': 'b/1'}),
+      // Below the wildcard's place, the most specific path first.
+      ('/a/b/c', 'one', {'one': 'b/c'}),
+      ('/a/b/z', 'page', {'any': 'a/b/z'}),
+      ('/a/b/1', 'files', {'path': 'a/b/1'}),
+      // Not above it: a file that is missing is missing.
+      ('/x/1/2', 'files', {'path': '1/2'}),
+      ('/x/a/b', 'files', {'path': 'a/b'}),
+      ('/x/a', 'files', {'path': 'a'}),
+    ]) {
+      final match = tree.lookup(path)!;
+      expect(match.value, value, reason: path);
+      expect(match.params, params, reason: path);
+    }
   });
 
   test('first accepted registration wins for the same path', () {

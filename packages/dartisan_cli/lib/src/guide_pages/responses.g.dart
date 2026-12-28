@@ -66,7 +66,22 @@ final class PostResource extends JsonResource<Post> {
   paginators produces Laravel's `{data, links: {first, last, prev, next},
   meta}`, where `meta` is the paginator array without `data` and the URLs.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})` and
-  `withMeta(request)` (Laravel's `with()`) are available.
+  `withMeta(request)` (Laravel's `with()`) are available. A key that an
+  entry and a merge both give keeps the value that comes first, as in
+  Laravel, and `whenLoaded` gives null for a loaded relation that is null,
+  without calling its function.
+- `ResourceWrapping.wrap('items')` names another key than `data`, for the
+  rows of a page too; `ResourceWrapping.disable()` leaves it out. A page is
+  then still under `data`, and so is an item or a list with `additional` or
+  `withMeta` data beside it, as in Laravel. The OpenAPI document and the
+  generated Flutter client follow it, so call it where the application is
+  built, not in a request.
+- Three answers do not follow it. A `JsonApiResource` always has `data`, and
+  so has a paginator that a route returns without a resource. A resource with
+  a member of the wrapper's name (a notification that has `data`) gets no
+  wrapper, as in Laravel. The Flutter client reads all three. The document
+  knows the last one by its schema; for the other two the route
+  [says it](routing.md#declared-validation-and-responses).
 
 ### JSON:API
 
@@ -795,6 +810,12 @@ missing directory aborts the boot. Several `withStatic` calls add directories;
 `asset` uses the first that has the file, and `prefix: '/'` serves from the root
 without hiding your routes.
 
+For a single page application whose build is served from the root,
+`get('/{any}', page).where('any', '[^.]*')` gives the page for every path without a
+dot, `/` and `/users/42/edit` among them, and leaves `/favicon.ico` and
+`/js/app.js` to the files. With `.*` a file in a folder still goes before the
+route, and one at the root does not: a parameter of one segment goes before files.
+
 With `APP_ENV=local` (or `rescan: true`) a new file is found without a restart
 and an edited one gets a new version. In production the files found at boot are
 all there is: deploy, then restart. Hashing reads every file once at boot (per
@@ -908,8 +929,8 @@ for a failed validation and for every `HttpException` below 500.
 
 With `APP_DEBUG=true` (never in production: the boot refuses it with
 `APP_ENV=production`), an exception that is not an HTTP one gets an error
-page, as Laravel's Ignition. A browser (`Accept: text/html`, not a JSON
-request) sees:
+page, as Laravel's Ignition. A browser (`Accept` names `text/html`, and JSON
+is not what it prefers, by `q` and then by order) sees:
 
 - the exception and its message, and the frames of the stack trace, the
   application's apart from the framework's, each with the 15 lines of

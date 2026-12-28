@@ -102,7 +102,10 @@ Without `WithMapping`, a model is written as its JSON values, a map as its
 values, a list as it is. Numbers, booleans and dates keep their type in
 XLSX (a `DateTime` at midnight is formatted as a date, otherwise as date
 and time); text is written inline, so no shared-strings table grows in
-memory. A CSV encloses every field, as PhpSpreadsheet's writer does, and
+memory. A control character in a text is written as Excel escapes it
+(`_x0001_`) and read back as that character; a text that only looks like
+such an escape stays that text (`_x005F_x0001_` in the file). A NUL is left
+out. A CSV encloses every field, as PhpSpreadsheet's writer does, and
 holds the first sheet.
 
 A spreadsheet runs a CSV cell that starts with `=`, `+`, `-` or `@` as a

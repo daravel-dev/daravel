@@ -3,7 +3,7 @@
 # Konfigurasi
 
 ## File environment
-<!-- sha256:094c224c9c1a -->
+<!-- sha256:11b9e7eb77c2 -->
 
 Konfigurasi berasal dari environment, dibaca dengan urutan ini (yang
 belakangan menang):
@@ -22,6 +22,7 @@ sama di Laravel dan Daravel.
 Beri tanda kutip pada nilai yang berisi `#`. Tanpa kutip, Laravel mengakhiri
 nilai di `#` mana pun (`ab#cd` menjadi `ab`), sedangkan Daravel hanya di `#`
 yang didahului spasi atau tab, jadi keduanya membaca nilai yang berbeda.
+`dartisan doctor` menyebutkan key seperti itu, bukan nilainya (sejak 1.35.0).
 
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
 default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,
@@ -128,7 +129,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:2c3b5ff255a1 -->
+<!-- sha256:70406c967819 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -158,6 +159,7 @@ setelah boot.
 | `REVERB_SCALING_ENABLED`, `REVERB_SCALING_CONNECTION` | `false`, koneksi default | Beberapa server berbagi broadcasting melalui database ([Broadcasting](broadcasting.md#beberapa-server)) |
 | `REVERB_SCALING_DRIVER` | `database` | Sarana berbagi antarserver: `database`, atau `redis` dengan [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, nama host dan id proses | Seberapa sering server membaca event server lain tanpa `NOTIFY` (PostgreSQL memilikinya), dan nama server ini |
+| `REVERB_SCALING_RECONCILE` | `30s` | Seberapa sering setiap server membandingkan anggota channel presence-nya dengan apa yang sudah diberitahukannya kepada client, lalu mengirim yang belum mereka terima; `0` untuk tidak pernah ([Broadcasting](broadcasting.md#beberapa-server)) |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
@@ -186,7 +188,7 @@ setelah boot.
 | `QUEUE_SIGNAL_STORE` | `file` dengan queue database, selain itu lock store | Cache store untuk sinyal `queue:restart` dan `queue:pause`; `database` menjangkau worker di semua mesin |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Hashing password (seperti Laravel) |
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
-| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | Level terendah yang ditulis, dan channel, dipisah koma (`json` untuk produksi) |
+| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | Level terendah yang ditulis, dan channel, dipisah koma (`json` untuk produksi); nama-namanya ada di bawah |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
 | `TRUSTED_PROXIES` | tidak diisi (tidak ada) | Proxy yang header `X-Forwarded-*`-nya dipercaya: alamat dan rentang CIDR, dipisah koma, atau `*` untuk semua peer; memasang `TrustProxiesMiddleware`; nilai yang salah menghentikan boot, sejak 1.30.0 ([Deployment](deployment.md#di-belakang-load-balancer)) |
 | `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
@@ -196,7 +198,7 @@ setelah boot.
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Berapa lama penghentian tetap menerima koneksi, dengan `/up/ready` menjawab `503`, sebelum menutup port: isi dengan interval health check proxy atau load balancer, agar request yang dikirimnya sebelum menyadarinya dijawab, bukan di-reset ([Operasional](operations.md#graceful-shutdown)) |
 | `SERVER_READY_TIMEOUT` | `30s` | Berapa lama worker isolate (`APP_ISOLATES` di atas 1) atau proses `APP_PROCESSES` boleh mem-boot aplikasi sampai siap, saat server start, setelah dijalankan ulang, dan saat swap; harus lebih dari 0 ([Deployment](deployment.md#konkurensi)) |
 | `SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`, `SERVER_MEMORY_FAIL_READINESS` | `80`, `0` (mati), `false` | Sejak bagian ini dari batas memori container, server mencatat peringatan, melakukan drain dan keluar dengan kode 12 untuk dijalankan lagi (`APP_PROCESSES`: mengganti satu proses), dan, hanya bila ada instance lain, menggagalkan `/up/ready` sejak peringatan itu, sejak 1.31.0 ([Operasional](operations.md#mendekati-batas-memori)) |
-| `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Pada `dart:io`, nilai ini juga mengakhiri koneksi yang bagian awal request-nya (baris request dan header) belum lengkap, setelah 1 sampai 2 kali nilainya: pasang [reverse proxy](deployment.md#topologi) di depannya, atau turunkan nilainya. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
+| `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Pada `dart:io`, nilai ini juga mengakhiri koneksi yang bagian awal request-nya (baris request dan header) belum lengkap, setelah 1 sampai 2 kali nilainya: pasang [reverse proxy](deployment.md#topologi) di depannya, atau turunkan nilainya. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba. Klien yang selama ini tidak mengambil apa pun dari jawaban seperti itu diputus, untuk jawaban sampai 64 KB setelah satu detik; yang membacanya pelan-pelan tidak |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | Batas body yang dimiliki setiap request sejak awal (`413` di atasnya; `0` untuk tanpa batas). Body JSON dan form mendapat batas sendiri yang lebih rendah, di bawah. `BodyLimitsMiddleware` tidak pernah melampauinya; `bodyLimit` pada route boleh |
 | `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | Body JSON terbesar (`application/json` dan `+json`), sejak 1.28.0; tidak pernah di atas `HTTP_MAX_BODY`. `BodyLimitsMiddleware` menggantinya dengan batasnya sendiri (juga yang lebih besar, tetapi tidak pernah di atas `HTTP_MAX_BODY`); `bodyLimit` pada route mengganti semuanya dan boleh lebih besar daripada `HTTP_MAX_BODY`. `0` membuat JSON tanpa batas sendiri (hanya `HTTP_MAX_BODY`), seperti sebelum 1.28.0: satu body besar lalu membuat worker mengurai dan memvalidasi seluruhnya (lihat catatan rilis) |
 | `HTTP_MAX_FORM_BODY` | `1048576` (1 MiB) | Sama, untuk body `application/x-www-form-urlencoded` |
@@ -216,6 +218,25 @@ setelah boot.
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | Berapa lama body 1 MiB atau lebih menunggu isolate worker bagi `CompressResponseMiddleware`, termasuk waktu untuk menjalankan worker baru; lewat dari itu body dikirim tanpa kompresi. `0` tidak pernah menunggu worker yang sibuk, hanya worker yang baru dijalankannya, berapa pun lamanya ([Kompresi](responses.md#caching-dan-kompresi)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 | `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |
+
+`LOG_CHANNEL` (`stack`) dan `LOG_STACK` menerima nama-nama ini:
+
+| Channel | Yang ditulis |
+|---|---|
+| `console` | Baris untuk dibaca: peringatan ke atas ke stderr, sisanya ke stdout |
+| `json` | Satu objek JSON per baris, ke stdout |
+| `daily` | `daravel-2026-12-28.log` di `LOG_PATH` (`storage/logs`), satu objek JSON per baris, satu file per hari, sebanyak `LOG_DAILY_DAYS` (`14`) |
+| `single` | `daravel.log` di `LOG_PATH`, satu file yang terus membesar sampai ada yang merotasinya (`logrotate`); sejak 1.35.0 |
+| `stderr`, `errorlog` | Seperti `console`, tetapi semua level ke stderr; sejak 1.35.0 |
+| `stack` | Ke semua channel di `LOG_STACK` |
+| `null` | Tidak ada |
+
+Nama lain di `config/logging.php` Laravel tidak lagi menghentikan boot sejak
+1.35.0. `emergency` sama dengan `single`. Daravel tidak punya `slack`,
+`papertrail`, atau `syslog`: di samping channel yang menulis, ketiganya
+dilewati; selain itu barisnya ke stderr, dan sebuah peringatan saat boot
+menyebutkan yang mana. `LOG_STDERR_FORMATTER` dan variabel `LOG_SLACK_*` tidak
+dibaca.
 
 `dartisan doctor` mengecek konfigurasi dan koneksi database;
 `doctor --production` memperlakukan peringatan sebagai kegagalan dan

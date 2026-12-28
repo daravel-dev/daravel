@@ -109,6 +109,9 @@ final class _Pair {
   /// The last command of the client, on MySQL.
   int _command = 0;
 
+  /// Whether the last that the client gets is on its way.
+  bool _ends = false;
+
   void start() {
     client.listen(
       (bytes) {
@@ -154,6 +157,10 @@ final class _Pair {
 
   /// Ends both once the client was sent [bytes] and what a PgBouncer says.
   void _endWith(List<int> bytes) {
+    if (_ends) {
+      return; // More of the answer, behind the place it is cut at.
+    }
+    _ends = true;
     final words = _waits?.words;
     if (bytes.isEmpty && words == null) {
       end();

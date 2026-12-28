@@ -11,6 +11,22 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
+/// Notes each statement that reads `media`.
+final class _Reads extends ServiceProvider {
+  const _Reads(this.reads);
+
+  final List<String> reads;
+
+  @override
+  void boot(Container container) =>
+      container.make<DatabaseManager>().listen((query) {
+        final sql = query.sql.toLowerCase();
+        if (sql.startsWith('select') && sql.contains('from "media"')) {
+          reads.add(sql);
+        }
+      });
+}
+
 /// Spatie's README model: an avatar, documents, a thumb now and a preview
 /// on the queue.
 final class Post extends Model with InteractsWithMedia {
@@ -39,6 +55,15 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 
+/// Keeps a paid draft, whatever deletes it.
+final class DraftGuard extends ModelObserver<Draft> {
+  const DraftGuard();
+
+  @override
+  Future<bool?> deleting(Draft model) async =>
+      model.getAttr<String>('title') == 'paid' ? false : null;
+}
+
 /// Soft deletes: its media stay until a force delete.
 final class Draft extends Model with InteractsWithMedia {
   static final ModelDefinition<Draft> definition = ModelDefinition<Draft>(
@@ -46,7 +71,7 @@ final class Draft extends Model with InteractsWithMedia {
     factory: Draft.new,
     fillable: ['title'],
     softDeletes: true,
-    observers: [MediaObserver<Draft>()],
+    observers: [const DraftGuard(), MediaObserver<Draft>()],
   );
 
   @override
@@ -422,6 +447,47 @@ void main() {
     });
   });
 
+  test('a forceDelete() that an observer before it cancels leaves the media '
+      'where they are', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final draft = await Draft.definition.query().create({'title': 'paid'});
+      final media = await draft
+          .addMediaFromBytes(utf8.encode('%PDF-1.4'), fileName: 'p.pdf')
+          .toMediaCollection();
+      expect(await draft.forceDelete(), isFalse);
+      expect(await Draft.definition.query().count(), 1);
+      expect(await Media.query().count(), 1);
+      expect(folder('${media.id}').existsSync(), isTrue);
+
+      await draft.update({'title': 'free'});
+      expect(await draft.forceDelete(), isTrue);
+      expect(await Media.query().count(), 0);
+      expect(folder('${media.id}').existsSync(), isFalse);
+    });
+  });
+
+  test('forceDelete() of a media, or of a model without soft deletes, takes '
+      'the files along', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'F'});
+      final one = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'one.jpg')
+          .toMediaCollection();
+      final two = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
+          .toMediaCollection();
+      expect(await one.forceDelete(), isTrue);
+      expect(folder('${one.id}').existsSync(), isFalse);
+      expect(folder('${two.id}').existsSync(), isTrue);
+
+      expect(await post.forceDelete(), isTrue);
+      expect(await Media.query().count(), 0);
+      expect(folder('${two.id}').existsSync(), isFalse);
+    });
+  });
+
   test('a model or media whose key was changed and not saved deletes the '
       'media and files of the row it deletes', () async {
     final app = await migrated();
@@ -615,6 +681,55 @@ void main() {
     expect(folder('999').existsSync(), isFalse);
     expect(stored('${media.id}/conversions/r-old.jpg').existsSync(), isFalse);
     expect(thumb.existsSync(), isTrue);
+  });
+
+  // A library of a million files is a million rows.
+  test('media:regenerate and media:clean read the rows in parts', () async {
+    final app = await migrated();
+    late Media media;
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'R'});
+      media = await post
+          .addMediaFromBytes(jpeg(60, 40), fileName: 'r.jpg')
+          .toMediaCollection();
+      final row = (await DB.table('media').first())!..remove('uuid');
+      // Of a post that is gone, so that nothing is asked of the disk for them.
+      for (var part = 0; part < 6; part++) {
+        await DB.table('media').insert([
+          for (var i = 1; i <= 100; i++)
+            {...row, 'id': 1000 + part * 100 + i, 'model_id': 77},
+        ]);
+      }
+    });
+    for (final id in [1001, 1600, 1601]) {
+      stored('$id/r.jpg')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync([1]);
+    }
+
+    final reads = <String>[];
+    Future<int?> dartisan(List<String> args) => DartisanRunner(
+      () =>
+          Application.configure(basePath: dir.path)
+              .withMediaLibrary()
+              .withEnv(env(const {}))
+              .withModels([Post.definition])
+              .withProviders([_Reads(reads)])
+              .create(),
+      commands: mediaLibraryCommands,
+    ).run(args);
+
+    expect(await dartisan(['media:regenerate', '--ids=${media.id}']), 0);
+    expect(reads, isNotEmpty);
+    expect(reads, everyElement(contains('limit')));
+    reads.clear();
+    expect(await dartisan(['media:clean']), 0);
+    expect(reads, hasLength(greaterThan(2)));
+    expect(reads, everyElement(anyOf(contains('limit'), contains('"id" in'))));
+    expect(folder('${media.id}').existsSync(), isTrue);
+    expect(folder('1001').existsSync(), isTrue);
+    expect(folder('1600').existsSync(), isTrue);
+    expect(folder('1601').existsSync(), isFalse, reason: 'no row has it');
   });
 
   group('images', () {

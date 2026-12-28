@@ -238,7 +238,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
-<!-- sha256:08dcb1876d8d -->
+<!-- sha256:c92fd7e6c6bf -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -269,6 +269,18 @@ JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
 yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
 model, di setiap database dan tanpa cast, memakai ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
+
+Kolom bertipe yang hanya ada di PostgreSQL masuk ke JSON sebagai teks yang
+ditampilkan `::text`, seperti yang diberikan PDO: `timetz`, `interval`, `bit`,
+`xml`, range (`[1,5)`), `point` (`(1,2)`) dan bentuk geometri lain, `tsvector`,
+enum yang dibuat dengan `CREATE TYPE`, dan `citext`. Di Dart nilainya objek dari
+`package:postgres` (`IntRange`, `Point`, `UndecodedBytes`), kecuali model
+meng-cast kolom itu: `Cast.string` membaca teksnya, `EnumCast` enum-nya.
+Sebagian tidak punya teks sendiri di sana, dan jawaban yang memuatnya gagal:
+`money`, yang jumlah desimalnya bergantung pada `lc_monetary` server, array dari
+tipe-tipe ini, composite, dan tipe extension yang disimpan sebagai byte
+(`hstore`, `geometry`). Sembunyikan kolom seperti itu, atau pilih teksnya:
+`selectRaw('price::text AS price')`.
 
 Model yang ditemui lagi lewat relasinya sendiri yang sudah dimuat (post dengan
 author-nya, author dengan post-nya) ditulis di sana dengan atribut dan
@@ -303,12 +315,18 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:ceac08b6b9cf -->
+<!-- sha256:dae292ea3400 -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
 polimorfik `MorphOne`, `MorphMany`, `MorphTo`, `MorphToMany`, dan
 `MorphedByMany` (lihat [Relasi polimorfik](#relasi-polimorfik)).
+
+`HasManyThrough` dan `HasOneThrough` melewatkan apa yang dicapai lewat model
+yang di-soft-delete: komentar pada post yang dihapus tidak termasuk komentar
+milik penulisnya. `.withTrashedParents()` pada relasi itu menyertakannya,
+seperti di Laravel; `withTrashed()` pada query adalah tentang model terkait
+itu sendiri.
 
 `foreignKey:` boleh dihilangkan di tempat Laravel menebaknya: `BelongsTo`
 memakai nama relasi (`author` membaca `author_id`, `coAuthor` membaca
@@ -593,7 +611,7 @@ adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
 di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ### Tambahan untuk relasi
-<!-- sha256:c675c1171a6b -->
+<!-- sha256:551ab7d3be2c -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -608,15 +626,32 @@ HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
+
+await user.sync('roles', {
+  1: {'expires': true},
+  2: null, // hanya id-nya
+});
 ```
 
 `sync` dan `toggle` mengambil setiap id sekali dan menulis detach serta attach
 dalam satu transaksi, berupa savepoint bila sudah ada transaksi terbuka: insert
 yang gagal membiarkan pivot seperti semula. Seperti di Laravel, `attached`
 memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
-dikembalikan pivot. Id dibandingkan sebagai nilai Dart, jadi `'1'` bukan `1`.
-Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
-`attach` dan `detach`.
+dikembalikan pivot, dan `'1'` adalah id `1`: id dari sebuah form bisa diberikan
+apa adanya, dan baris yang tetap ada mempertahankan kolom lainnya. Baris dalam
+jumlah banyak ditulis bertahap sesuai batas database, juga untuk `attach` dan
+`detach`.
+
+`attach`, `sync`, `syncWithoutDetaching` dan `toggle` juga menerima map berisi
+id beserta kolom pivot masing-masing: `sync([1 => ['expires' => true], 2])`
+milik Laravel. Kolom itu ditulis ke baris id yang di-attach. Kedua sync juga
+menulisnya ke baris id yang sudah ter-attach, dan memuat id itu di `updated`
+bila barisnya berubah. Key dari map yang dibaca dari JSON berupa string, yang
+menunjuk id yang sama.
+
+Dalam JSON, pivot yang memiliki `created_at` memuat kolom itu dan `updated_at`
+sebagai tanggal (`2026-01-02T03:04:05.000000Z`), sama seperti timestamp sebuah
+model; kolom lainnya apa adanya dari driver, seperti di Laravel.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
 disimpan.
@@ -721,7 +756,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:f439125f0bfd -->
+<!-- sha256:cc38c21690a3 -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -800,6 +835,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.
+- Model yang tidak ada barisnya, karena belum pernah disimpan atau sudah
+  dihapus, di-insert oleh `save()`. `update()` padanya mengembalikan `false`
+  tanpa mengisi atau menulis apa pun, dan `refresh()` mengembalikannya apa
+  adanya, seperti di Laravel.
 - Model yang dibaca tanpa key-nya (`select(['title'])`) bisa dibaca, tidak bisa
   ditulis: `save()` yang membawa perubahan, `delete()`, `forceDelete()`,
   `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
@@ -808,8 +847,13 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   key-nya ke `select`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
-  `restored`, dan event force-delete; mengembalikan `false` dari hook
-  `*ing` membatalkan operasinya. Pada model yang sudah ada,
+  `restored`, `forceDeleting`, dan `forceDeleted`; mengembalikan `false`
+  dari hook `*ing` membatalkan operasinya. `forceDelete()` memicu
+  `forceDeleting`, lalu `deleting` dan `deleted` seperti setiap delete,
+  lalu `forceDeleted`, seperti di Laravel: `model.isForceDeleting` bernilai
+  true di dalam `deleting` dan `deleted` itu, untuk observer yang memisahkan
+  soft delete dari penghapusan permanen. Model tanpa soft delete hanya
+  memicu `deleting` dan `deleted` untuk itu. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
   berdasarkan key saat model dibaca atau terakhir disimpan, tanpa global
@@ -845,7 +889,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
   massal tidak memicu event model, sama seperti Laravel:
   `Post.query().where('id', id).update({'tenant_id': other})` akan
-  memindahkan baris yang terlihat oleh tenant ke tenant lain.
+  memindahkan baris yang terlihat oleh tenant ke tenant lain. Dengan
+  timestamps, `update`, `increment`, dan `decrement` ikut menulis
+  `updated_at`, kecuali nilai yang diberikan (untuk dua yang terakhir
+  argumen ketiganya) menyebut kolom itu.
   `bulkWriteGuards:` pada definisi melihat setiap penulisan massal lebih
   dulu (`write.kind`, `write.values` yang hanya-baca beserta `updated_at`
   yang ditambahkan model, `write.query`) dan menolaknya dengan melempar

@@ -20,12 +20,14 @@ final ProcessSignal _stopSignal = Platform.isWindows
     : ProcessSignal.sigterm;
 
 void main() {
-  /// Four free consecutive ports below the ephemeral ranges: two banks of
-  /// two children.
+  /// Four free consecutive ports: two banks of two children. Below the ports of
+  /// all other tests (support/free_port.dart; serve_swap_test.dart has those
+  /// below 17000): nobody listens on the second bank until a swap, which fails
+  /// when a server of a test beside this one has taken one of them.
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
-      final port = 20000 + random.nextInt(12000);
+      final port = 17000 + random.nextInt(2996);
       final bound = <ServerSocket>[];
       try {
         for (var i = 0; i < 4; i++) {
@@ -122,7 +124,11 @@ void main() {
     }
     final server = await HttpServer.bind('127.0.0.1', at, shared: true);
     servers.add(server);
-    unawaited(child.exitCode.then((_) => server.close(force: true)));
+    // Nobody listens any more on the port of a process that has exited.
+    child.exitCode = child.exitCode.then((code) async {
+      await server.close(force: true);
+      return code;
+    });
     server.listen((request) {
       if (request.uri.path != '/up/ready') {
         request.response.statusCode = 200;
@@ -1144,10 +1150,15 @@ void main() {
     await pumpUntil(() => children[0].signals.isNotEmpty);
     await manager.stop();
     for (final child in children.take(2)) {
-      expect(child.signals, [
-        if (!Platform.isWindows) ProcessSignal.sigterm,
-        ProcessSignal.sigkill,
-      ]);
+      // Asked once. Killed in the end: by the swap, and by the stop too when
+      // its time is over before the exit of the child is told, which does no
+      // harm.
+      expect(
+        child.signals.takeWhile((signal) => signal == _stopSignal),
+        hasLength(1),
+      );
+      expect(child.signals.skip(1), everyElement(ProcessSignal.sigkill));
+      expect(child.signals.last, ProcessSignal.sigkill);
     }
     await outcome;
   }, timeout: const Timeout(Duration(seconds: 30)));
@@ -1254,7 +1265,7 @@ final class _FakeChild implements Process {
   }
 
   @override
-  Future<int> get exitCode => _exit.future;
+  late Future<int> exitCode = _exit.future;
 
   @override
   Stream<List<int>> get stdout => const Stream<List<int>>.empty();

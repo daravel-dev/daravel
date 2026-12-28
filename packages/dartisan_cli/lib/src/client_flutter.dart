@@ -284,6 +284,15 @@ const Set<String> _reserved = {
   'yield',
 };
 
+/// Members of a generated model that a field must not shadow.
+const Set<String> _modelMembers = {
+  'hashCode',
+  'noSuchMethod',
+  'runtimeType',
+  'toJson',
+  'toString',
+};
+
 /// Members of the generated client class that operations must not shadow.
 const Set<String> _clientMembers = {
   'baseUri',
@@ -357,6 +366,17 @@ final class _Type {
 
   String typeName({required bool nullable}) =>
       nullable && !name.endsWith('?') ? '$name?' : name;
+
+  /// This type where a `null` may stand in its place: an element of a list,
+  /// or a whole answer.
+  _Type get orNull => name.endsWith('?')
+      ? this
+      : _Type(
+          '$name?',
+          (json) => decode(json, nullable: true),
+          _encode == null ? null : (value, _) => encode(value, nullable: true),
+          binary: binary,
+        );
 }
 
 const _Type _object = _Type('Object?', _same, null);
@@ -364,8 +384,13 @@ const _Type _object = _Type('Object?', _same, null);
 String _same(String json) => json;
 
 final class _Field {
-  _Field(this.key, this.type, {required this.required, required this.nullable})
-    : name = _camel(key);
+  _Field(
+    this.key,
+    this.type, {
+    required this.required,
+    required this.nullable,
+    String? name,
+  }) : name = name ?? _camel(key);
 
   final String key;
   final String name;
@@ -377,6 +402,19 @@ final class _Field {
   /// May be `null` (not required, or `null` in the type).
   final bool nullable;
 }
+
+/// A member of a generated class, with the schema of its type.
+typedef _Member = ({
+  String key,
+  String name,
+  Map<String, Object?> schema,
+  bool required,
+  bool nullable,
+});
+
+/// A schema where it stands: the name of a class made of it, if it has none
+/// of its own, and the `$ref` that led to it.
+typedef _Spot = ({Map<String, Object?> schema, String name, Set<String> open});
 
 final class _Generator {
   _Generator(
@@ -400,7 +438,14 @@ final class _Generator {
   final StringBuffer _inputs = StringBuffer();
   final Map<String, StringBuffer> _groups = <String, StringBuffer>{};
   final StringBuffer _root = StringBuffer();
-  final Set<String> _modelNames = <String>{};
+
+  /// The object that each generated model was made of, by name.
+  final Map<String, Map<String, Object?>> _modelSchemas = {};
+
+  /// The schemas that a `$ref` can name, by the name of their model: those that
+  /// `.returns(name: ...)` registers, and then those with a `title`
+  /// ([_registerTitles]).
+  final Map<String, Map<String, Object?>> _components = {};
   final Set<String> _methodNames = <String>{};
   final List<String> _notes = <String>[];
   var _operations = 0;
@@ -411,11 +456,33 @@ final class _Generator {
 
   GeneratedClient run(Iterable<RouteEntry> routes) {
     for (final route in routes) {
-      if ((route.routeName ?? '').startsWith('daravel.') || route.isFallback) {
-        continue;
+      if (route.declaredResponse case RouteResponse(
+        :final name?,
+        :final schema,
+      )) {
+        final model = _pascal(name);
+        // One that only names itself says nothing; another route may.
+        if (_refOf(schema) != model) {
+          _components[model] ??= schema;
+        }
       }
-      _operation(route);
     }
+    final served = [
+      for (final route in routes)
+        if (!(route.routeName ?? '').startsWith('daravel.') &&
+            !route.isFallback)
+          route,
+    ];
+    final walked = <Object>{};
+    for (final route in served) {
+      if (route.declaredResponse case final response?
+          when response.status != 204 &&
+              !response.isFile &&
+              !route.isWebSocket) {
+        _registerTitles(response.schema, walked);
+      }
+    }
+    served.forEach(_operation);
     final files = <String, String>{
       'pubspec.yaml': _pubspec(),
       'analysis_options.yaml': _analysisOptions,
@@ -433,7 +500,7 @@ final class _Generator {
     return GeneratedClient(
       files,
       operations: _operations,
-      models: _modelNames.length,
+      models: _modelSchemas.length,
       inputs: _inputCount,
       notes: _notes,
     );
@@ -694,10 +761,15 @@ final class _Generator {
     if (response.isFile) {
       return ('ApiFile', 'json');
     }
-    final model = _modelFor(response.schema, response.name ?? '${base}Item');
+    final schema = response.schema;
+    final named = _modelFor(schema, response.name ?? '${base}Item');
+    final model = _nullableType(schema) ? named.orNull : named;
     final item = model.decode('e', nullable: false);
     final itemFn = item == 'e' ? '(e) => e' : '(e) => $item';
-    final data = "jsonObject(json)['data']";
+    final data = _dataOf(response);
+    // A page has its rows under `data` when there is no wrapper.
+    final key = ResourceWrapping.key;
+    final rows = key == null || key == 'data' ? '' : ', rows: ${_str(key)}';
     return switch (response.shape) {
       ResponseShape.item => (model.name, model.decode(data, nullable: false)),
       ResponseShape.raw => (model.name, model.decode('json', nullable: false)),
@@ -707,17 +779,57 @@ final class _Generator {
       ),
       ResponseShape.paginated => (
         'ApiPage<${model.name}>',
-        'ApiPage.fromJson(json, $itemFn)',
+        'ApiPage.fromJson(json, $itemFn$rows)',
       ),
       ResponseShape.simplePaginated => (
         'SimplePage<${model.name}>',
-        'SimplePage.fromJson(json, $itemFn)',
+        'SimplePage.fromJson(json, $itemFn$rows)',
       ),
       ResponseShape.cursorPaginated => (
         'CursorPage<${model.name}>',
-        'CursorPage.fromJson(json, $itemFn)',
+        'CursorPage.fromJson(json, $itemFn$rows)',
       ),
     };
+  }
+
+  /// Where an answer has its item or its list: under the server's wrapper, or
+  /// as the body itself. The route may return JSON:API, which always has
+  /// `data`, and need not say so: `jsonUnwrapped` looks for that too.
+  String _dataOf(RouteResponse response) {
+    if (response.raw) {
+      return 'json';
+    }
+    final wrapper = ResourceWrapping.key;
+    final key = wrapper ?? 'data';
+    if (response.shape == ResponseShape.item) {
+      final item = _itemOf(response.schema);
+      final members = item['properties'];
+      if (members is Map && (wrapper == null || members.containsKey(key))) {
+        // An item with that member gets no wrapper, unless it leaves it out,
+        // and without a wrapper it can have one that its schema leaves out:
+        // its other members tell.
+        String names(Iterable<Object?> names) =>
+            'const [${names.map((name) => _str('$name')).join(', ')}]';
+        final required = switch (item['required']) {
+          final List<Object?> all when all.isNotEmpty => ', ${names(all)}',
+          _ => '',
+        };
+        return 'jsonUnwrapped(json, ${_str(key)}, ${names(members.keys)}'
+            '$required)';
+      }
+    }
+    return wrapper == 'data'
+        ? "jsonObject(json)['data']"
+        : 'jsonUnwrapped(json, ${_str(key)})';
+  }
+
+  /// What [schema] is behind a `$ref` and behind `oneOf: [it, {type: null}]`.
+  Map<String, Object?> _itemOf(Map<String, Object?> schema) {
+    final seen = <Object>{};
+    while (seen.add(schema)) {
+      schema = _nonNullVariant(schema) ?? _components[_refOf(schema)] ?? schema;
+    }
+    return schema;
   }
 
   // -------------------------------------------------------------------------
@@ -739,14 +851,28 @@ final class _Generator {
     if (single != null) {
       return _typeOf(single, name, models: models);
     }
-    final ref = schema[r'$ref'];
-    if (ref is String && ref.startsWith('#/components/schemas/')) {
-      final model = _pascal(ref.split('/').last);
-      return _Type(
-        model,
-        (json) => '$model.fromJson($json)',
-        (value, nullable) => nullable ? '$value?.toJson()' : '$value.toJson()',
-      );
+    if (_refOf(schema) case final model?) {
+      final component = _components[model];
+      if (component == null) {
+        final note =
+            '$model: a `\$ref` names it, but no route returns a model with that '
+            '`name:` or `title`; it is `Object?`';
+        if (!_notes.contains(note)) {
+          _notes.add(note);
+        }
+        return _object;
+      }
+      // An object may hold itself: its class has a name. A list of itself, or
+      // two names for each other, would have no end.
+      final outermost = _open.add(model);
+      if (!outermost && component['properties'] is! Map) {
+        return _object;
+      }
+      final type = _typeOf(component, model, models: models);
+      if (outermost) {
+        _open.remove(model);
+      }
+      return type;
     }
     final type = _primaryType(schema);
     final format = schema['format'];
@@ -766,9 +892,12 @@ final class _Generator {
         return const _Type('String', _asString, null);
       case 'array':
         final items = schema['items'];
-        final item = items is Map<String, Object?>
+        final element = items is Map<String, Object?>
             ? _typeOf(items, '${name}Item', models: models)
             : _object;
+        final item = items is Map<String, Object?> && _nullableType(items)
+            ? element.orNull
+            : element;
         final decodeItem = item.decode('e', nullable: false);
         final encodeItem = item.encode('e', nullable: false);
         return _Type(
@@ -784,11 +913,7 @@ final class _Generator {
       case 'object':
         final properties = schema['properties'];
         if (models && properties is Map && properties.isNotEmpty) {
-          // A `title` names the model, so one schema reused in several
-          // responses (`UserResource.schema`) is one class.
-          final title = schema['title'];
-          final model = _pascal(title is String ? title : name);
-          _emitModel(model, schema);
+          final model = _emitModel(_className(schema, name), schema);
           return _Type(
             model,
             (json) => '$model.fromJson($json)',
@@ -800,6 +925,46 @@ final class _Generator {
       default:
         return _object;
     }
+  }
+
+  /// Lets a `$ref` name the models of [schema] by their `title`, where no
+  /// `.returns(name: ...)` has that name: the first of a title, which is the
+  /// one that gets it as the name of its class.
+  void _registerTitles(Map<String, Object?> schema, Set<Object> walked) {
+    if (!walked.add(schema)) {
+      return;
+    }
+    final behind =
+        _nonNullVariant(schema) ??
+        _components[_refOf(schema)] ??
+        (_primaryType(schema) == 'array' ? schema['items'] : null);
+    if (behind is Map<String, Object?>) {
+      _registerTitles(behind, walked);
+      return;
+    }
+    final properties = schema['properties'];
+    if (_primaryType(schema) != 'object' || properties is! Map) {
+      return;
+    }
+    if (schema['title'] case final String title when properties.isNotEmpty) {
+      _components[_pascal(title)] ??= schema;
+    }
+    for (final property in properties.values) {
+      if (property is Map<String, Object?>) {
+        _registerTitles(property, walked);
+      }
+    }
+  }
+
+  /// The names of `$ref` that [_typeOf] is resolving.
+  final Set<String> _open = {};
+
+  /// The model that the `$ref` of [schema] names, or null without one.
+  static String? _refOf(Map<String, Object?> schema) {
+    final ref = schema[r'$ref'];
+    return ref is String && ref.startsWith('#/components/schemas/')
+        ? _pascal(ref.split('/').last)
+        : null;
   }
 
   static String? _primaryType(Map<String, Object?> schema) {
@@ -846,27 +1011,190 @@ final class _Generator {
     Map<String, Object?> schema,
     String owner, {
     required bool models,
-  }) {
+  }) => [
+    for (final member in _members(schema, models: models))
+      _Field(
+        member.key,
+        _typeOf(member.schema, '$owner${_pascal(member.key)}', models: models),
+        required: member.required,
+        nullable: member.nullable,
+        name: member.name,
+      ),
+  ];
+
+  /// The members of the class made of the object [schema], before their types.
+  List<_Member> _members(Map<String, Object?> schema, {required bool models}) {
     final properties = schema['properties'];
     if (properties is! Map) {
-      return const <_Field>[];
+      return const <_Member>[];
     }
     final required = (schema['required'] as List<Object?>?) ?? const [];
+    final members = {
+      ..._modelMembers,
+      if (!models) ...{'rules', 'validate'},
+      if (!models &&
+          properties.values.any((p) => p is Map && p['format'] == 'binary'))
+        'files',
+    };
+    final taken = {...members};
+    String unique(String key) {
+      final name = _camel(key);
+      var free = members.contains(name) ? '${name}Value' : name;
+      for (var i = 2; !taken.add(free); i++) {
+        free = '$name$i';
+      }
+      return free;
+    }
+
     return [
       for (final MapEntry(:key, :value) in properties.entries)
         if (value is Map<String, Object?>)
-          _Field(
-            '$key',
-            _typeOf(value, '$owner${_pascal('$key')}', models: models),
+          (
+            key: '$key',
+            name: unique('$key'),
+            schema: value,
             required: required.contains(key),
             nullable: !required.contains(key) || _nullableType(value),
           ),
     ];
   }
 
-  void _emitModel(String name, Map<String, Object?> schema) {
-    if (!_modelNames.add(name)) {
-      return;
+  /// Whether [_typeOf] makes one Dart type of [a] and [b]: the same members
+  /// under the same names, of the same types, `null` in the same places. How
+  /// they are described and what else limits them is nothing to it.
+  ///
+  /// [assumed] has the pairs of objects being compared, for one may hold
+  /// itself.
+  bool _sameType(
+    _Spot a,
+    _Spot b,
+    Set<(Map<String, Object?>, Map<String, Object?>)> assumed,
+  ) {
+    a = _behindRefs(a);
+    b = _behindRefs(b);
+    final (one, other) = (a.schema, b.schema);
+    final type = _primaryType(one);
+    if (type == 'array' && _primaryType(other) == 'array') {
+      Map<String, Object?> itemsOf(Map<String, Object?> schema) =>
+          switch (schema['items']) {
+            final Map<String, Object?> items => items,
+            _ => const {},
+          };
+      final (items, others) = (itemsOf(one), itemsOf(other));
+      return _nullableType(items) == _nullableType(others) &&
+          _sameType(
+            (schema: items, name: '${a.name}Item', open: a.open),
+            (schema: others, name: '${b.name}Item', open: b.open),
+            assumed,
+          );
+    }
+    bool isModel(Map<String, Object?> schema) =>
+        _primaryType(schema) == 'object' &&
+        switch (schema['properties']) {
+          final Map<Object?, Object?> all => all.isNotEmpty,
+          _ => false,
+        };
+    if (!isModel(one) || !isModel(other)) {
+      // What is left has a type of its own, each a constant.
+      bool isPlain(Map<String, Object?> schema) =>
+          !isModel(schema) && _primaryType(schema) != 'array';
+      return isPlain(one) &&
+          isPlain(other) &&
+          _typeOf(one, a.name, models: true) ==
+              _typeOf(other, b.name, models: true);
+    }
+    final name = _className(one, a.name);
+    if (name != _className(other, b.name)) {
+      return false;
+    }
+    return !assumed.add((one, other)) ||
+        _sameMembers(
+          (schema: one, name: name, open: a.open),
+          (schema: other, name: name, open: b.open),
+          assumed,
+        );
+  }
+
+  /// Whether the classes made of the objects [a] and [b] have the same
+  /// members ([_sameType]).
+  bool _sameMembers(
+    _Spot a,
+    _Spot b,
+    Set<(Map<String, Object?>, Map<String, Object?>)> assumed,
+  ) {
+    final members = _members(a.schema, models: true);
+    final others = {
+      for (final member in _members(b.schema, models: true)) member.key: member,
+    };
+    return members.length == others.length &&
+        members.every((member) {
+          final other = others[member.key];
+          final below = _pascal(member.key);
+          return other != null &&
+              member.name == other.name &&
+              member.nullable == other.nullable &&
+              _sameType(
+                (schema: member.schema, name: '${a.name}$below', open: a.open),
+                (schema: other.schema, name: '${b.name}$below', open: b.open),
+                assumed,
+              );
+        });
+  }
+
+  /// What [spot] is behind `oneOf: [it, {type: null}]` and behind a `$ref`,
+  /// where [_typeOf] finds it: nothing known (`{}`) behind one that names
+  /// nothing, or a list that holds itself.
+  _Spot _behindRefs(_Spot spot) {
+    while (true) {
+      final (:schema, :name, :open) = spot;
+      if (_nonNullVariant(schema) case final single?) {
+        spot = (schema: single, name: name, open: open);
+        continue;
+      }
+      final model = _refOf(schema);
+      if (model == null) {
+        return spot;
+      }
+      final component = _components[model];
+      if (component == null ||
+          open.contains(model) && component['properties'] is! Map) {
+        return (schema: const {}, name: name, open: open);
+      }
+      spot = (schema: component, name: model, open: {...open, model});
+    }
+  }
+
+  /// The name of the class made of the object [schema]: its `title`, so that
+  /// one schema reused in several responses (`UserResource.schema`) is one
+  /// class, or else [name].
+  static String _className(Map<String, Object?> schema, String name) {
+    final title = schema['title'];
+    return _pascal(title is String ? title : name);
+  }
+
+  /// Writes the class [name] for the object [schema], unless there is one
+  /// already, and returns its name: another one when [name] is that of an
+  /// object of which another class is made ([_sameMembers]).
+  String _emitModel(String name, Map<String, Object?> schema) {
+    final wanted = name;
+    for (var i = 2; _modelSchemas[name] != null; i++) {
+      final written = _modelSchemas[name]!;
+      if (identical(written, schema) ||
+          _sameMembers(
+            (schema: written, name: wanted, open: _open),
+            (schema: schema, name: wanted, open: _open),
+            {(written, schema)},
+          )) {
+        return name;
+      }
+      name = '$wanted$i';
+    }
+    _modelSchemas[name] = schema;
+    if (name != wanted) {
+      _notes.add(
+        '$name: another object is called $wanted too, with other fields or '
+        'types; give each a `title` of its own',
+      );
     }
     final fields = _fields(schema, name, models: true);
     final out = StringBuffer();
@@ -908,6 +1236,7 @@ final class _Generator {
     }
     out.write('      };\n}\n\n');
     _models.write(out);
+    return name;
   }
 
   // -------------------------------------------------------------------------
@@ -935,6 +1264,7 @@ final class _Generator {
                 const _Type('String', _asString, null),
                 required: field.required,
                 nullable: field.nullable,
+                name: field.name,
               )
             : field,
     ];
@@ -956,7 +1286,7 @@ final class _Generator {
     final checks = StringBuffer();
     final validators = StringBuffer();
     for (final MapEntry(key: path, value: list) in parsed.entries) {
-      if (path.contains('*')) {
+      if (path.contains('*') || _holdsDot(path)) {
         serverOnly.add('`$path`');
         continue;
       }
@@ -1000,7 +1330,13 @@ final class _Generator {
         };
         final check = conditional || onServer
             ? null
-            : _check(rule, path, message, file: fileKeys.contains(path));
+            : _check(
+                rule,
+                path,
+                message,
+                file: fileKeys.contains(path),
+                array: list.any((rule) => rule is ArrayRule),
+              );
         if (check == null) {
           skipped.add(rule.name);
         } else {
@@ -1146,9 +1482,11 @@ final class _Generator {
 
   /// Whether [rules] without a type rule still only accept strings (or
   /// values sent as strings): `in:` with string values, patterns, digits.
+  /// Not beside `array`, where `in` is about the elements.
   static bool _stringRules(List<Rule> rules) => rules.any(
     (rule) => switch (rule) {
-      InRule(:final values, negate: false) => values.every((v) => v is String),
+      InRule(:final values, negate: false) =>
+        values.every((v) => v is String) && !rules.any((r) => r is ArrayRule),
       EmailRule() || UuidRule() || UlidRule() || AlphaRule() => true,
       AlphaNumRule() || AlphaDashRule() || AsciiRule() || RegexRule() => true,
       LowercaseRule() || UppercaseRule() || UrlRule() => true,
@@ -1158,14 +1496,22 @@ final class _Generator {
     },
   );
 
+  static const _webSchemes = {'http', 'https'};
+
+  /// Whether a rule names a key with a dot in it (`a\.b`): the client reads
+  /// each dot as a step into the data, so only the server finds it.
+  static bool _holdsDot(String name) => name.contains(r'\.');
+
   /// The `Check` expression of [rule], or `null` when only the server can
   /// check it (database lookups, dates, files, closures, ...). [file]: the
-  /// field is a file, whose size rules count kilobytes.
+  /// field is a file, whose size rules count kilobytes. [array]: it has the
+  /// `array` rule, with which `in` is about each element.
   String? _check(
     Rule rule,
     String path,
     String Function(String key) m, {
     bool file = false,
+    bool array = false,
   }) {
     String pattern(String name, RegExp regex, {bool negate = false}) =>
         'Check.pattern(${_str(name)}, ${_str(regex.pattern)}, ${m(name)}'
@@ -1196,7 +1542,11 @@ final class _Generator {
         regex,
         negate: negate,
       ),
-      UrlRule() => 'Check.url(${m('url')})',
+      // The client knows `http` and `https`; other schemes are the server's.
+      UrlRule(:final protocols) =>
+        protocols.every((p) => _webSchemes.contains(p.toLowerCase()))
+            ? 'Check.url(${m('url')})'
+            : null,
       LowercaseRule() => 'Check.lowercase(${m('lowercase')})',
       UppercaseRule() => 'Check.uppercase(${m('uppercase')})',
       MinRule(:final min) => "Check.size('min', ${sizes('min')}, a: $min)",
@@ -1207,11 +1557,18 @@ final class _Generator {
       DigitsRule(:final length) => 'Check.digits(${m('digits')}, $length)',
       DigitsBetweenRule(:final min, :final max) =>
         'Check.digitsBetween(${m('digits_between')}, $min, $max)',
-      InRule(:final values, :final negate) => _oneOf(rule, values, negate, m),
+      InRule(:final values, :final negate) => _oneOf(
+        rule,
+        values,
+        negate,
+        m,
+        each: array && !negate,
+      ),
       StartsWithRule(:final prefixes) =>
         'Check.startsWith(${m('starts_with')}, [${prefixes.map(_str).join(', ')}])',
       EndsWithRule(:final suffixes) =>
         'Check.endsWith(${m('ends_with')}, [${suffixes.map(_str).join(', ')}])',
+      ConfirmedRule(:final field?) when _holdsDot(field) => null,
       ConfirmedRule(:final field) =>
         'Check.confirmed(${m('confirmed')}, ${_str(field ?? '${path}_confirmation')})',
       PasswordRule(
@@ -1238,14 +1595,15 @@ final class _Generator {
     Rule rule,
     List<Object?> values,
     bool negate,
-    String Function(String) m,
-  ) {
+    String Function(String) m, {
+    required bool each,
+  }) {
     final literals = values.map(_literal).toList();
     if (literals.contains(null)) {
       return null;
     }
     return 'Check.oneOf(${m(rule.name)}, [${literals.join(', ')}]'
-        '${negate ? ', negate: true' : ''})';
+        '${negate ? ', negate: true' : ''}${each ? ', each: true' : ''})';
   }
 
   // -------------------------------------------------------------------------

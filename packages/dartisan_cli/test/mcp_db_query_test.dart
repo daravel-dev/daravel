@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -160,6 +161,43 @@ Future<void> main() async {
         await db.table('mcp_q').insert({'id': 4, 'name': 'd'});
         expect(await count(), 4);
       });
+
+      if (name == 'mysql' || name == 'mariadb') {
+        test('the tool answers a number above 2^63 - 1, as text', () async {
+          final app = Application.configure(basePath: Directory.systemTemp.path)
+              .withEnv({
+                'APP_ENV': 'local',
+                'APP_KEY':
+                    'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
+                'DB_DATABASE': ':memory:',
+              })
+              .withRouting(api: (_) {})
+              .create();
+          await app.boot();
+          addTearDown(app.shutdown);
+          app.container.instance<DatabaseManager>(open());
+          final answer = await McpServer(app).handle({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {
+              'name': 'db_query',
+              'arguments': {'sql': 'SELECT CAST(-1 AS UNSIGNED) AS most'},
+            },
+          });
+          final result = answer!['result']! as Map<String, Object?>;
+          final content = (result['content']! as List<Object?>).single;
+          expect(
+            jsonDecode((content! as Map<String, Object?>)['text']! as String),
+            {
+              'rows': [
+                {'most': '18446744073709551615'},
+              ],
+              'truncated': false,
+            },
+          );
+        });
+      }
 
       if (name == 'sqlite') {
         test('a long statement is stopped at the timeout, and the connection '

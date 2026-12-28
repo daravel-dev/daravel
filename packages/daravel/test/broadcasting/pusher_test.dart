@@ -668,6 +668,205 @@ void main() {
     await b.close();
   });
 
+  test('a client event on a presence channel says who sent it', () async {
+    Future<_Client> join(String token) async {
+      final client = await connect();
+      final (_, body) = await authorize(
+        client.socketId,
+        'presence-chat.1',
+        token: token,
+      );
+      await client.subscribe(
+        'presence-chat.1',
+        auth: body['auth']! as String,
+        channelData: body['channel_data']! as String,
+      );
+      return client;
+    }
+
+    final teo = await join('user-1');
+    final ana = await join('user-2');
+    expect((await teo.next())['event'], 'pusher_internal:member_added');
+    ana.send({
+      'event': 'client-typing',
+      'channel': 'presence-chat.1',
+      'data': {'typing': true},
+      // Not the sender's to say.
+      'user_id': '1',
+    });
+    expect(await teo.next(), {
+      'event': 'client-typing',
+      'channel': 'presence-chat.1',
+      'data': {'typing': true},
+      'user_id': '2',
+    });
+    await teo.close();
+    await ana.close();
+  });
+
+  test('a client event on a channel that was not joined is a 4009', () async {
+    final client = await connect();
+    client.send({
+      'event': 'client-typing',
+      'channel': 'private-orders.7',
+      'data': {'who': 'a'},
+    });
+    expect(await client.next(), {
+      'event': 'pusher:error',
+      'data': jsonEncode({
+        'code': 4009,
+        'message': 'The client is not a member of the specified channel.',
+      }),
+    });
+    // The connection stays.
+    client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+    expect(await client.next(), {'event': 'pusher:pong'});
+    await client.close();
+  });
+
+  test('events and batch_events answer the info they are asked for', () async {
+    final client = await connect();
+    await client.subscribe('news');
+    final (_, auth) = await authorize(
+      client.socketId,
+      'presence-chat.1',
+      token: 'user-2',
+    );
+    await client.subscribe(
+      'presence-chat.1',
+      auth: auth['auth']! as String,
+      channelData: auth['channel_data']! as String,
+    );
+    Future<Object?> post(String path, Object body, [int answer = 200]) async {
+      final (status, text) = await api('POST', '/apps/$appId/$path', body);
+      expect(status, answer, reason: text);
+      return jsonDecode(text);
+    }
+
+    final event = {'name': 'published', 'data': '{}'};
+    final news = {...event, 'channel': 'news'};
+    expect(
+      await post('events', {
+        ...event,
+        'channels': ['news', 'presence-chat.1', 'empty'],
+        'info': 'user_count,subscription_count',
+      }),
+      {
+        'channels': {
+          'news': {'subscription_count': 1},
+          'presence-chat.1': {'user_count': 1, 'subscription_count': 1},
+          'empty': {'subscription_count': 0},
+        },
+      },
+    );
+    expect(await post('events', news), <String, Object?>{});
+    expect(
+      await post('batch_events', {
+        'batch': [
+          {...news, 'info': 'subscription_count'},
+          news,
+          {...event, 'channel': 'presence-chat.1', 'info': 'user_count'},
+        ],
+      }),
+      {
+        'batch': [
+          {'subscription_count': 1},
+          <String, Object?>{},
+          {'user_count': 1},
+        ],
+      },
+    );
+    expect(
+      await post('batch_events', {
+        'batch': [news],
+      }),
+      {'batch': <String, Object?>{}},
+    );
+    await post('events', {...news, 'info': 1}, 422);
+    await post('batch_events', {
+      'batch': [
+        {...news, 'info': true},
+      ],
+    }, 422);
+    await client.close();
+  });
+
+  test('the list of channels has their subscription_count', () async {
+    final a = await connect();
+    final b = await connect();
+    await a.subscribe('news');
+    await b.subscribe('news');
+    await b.subscribe('sport');
+    Future<Object?> channels(String info) async => jsonDecode(
+      (await api(
+        'GET',
+        '/apps/$appId/channels',
+        null,
+        query: {'info': info},
+      )).$2,
+    );
+    expect(await channels('subscription_count,user_count'), {
+      'channels': {
+        'news': {'subscription_count': 2},
+        'sport': {'subscription_count': 1},
+      },
+    });
+    await a.close();
+    await b.close();
+  });
+
+  test('GET /connections counts the subscribed connections', () async {
+    Future<(int, String)> connections() =>
+        api('GET', '/apps/$appId/connections', null);
+    final a = await connect();
+    final b = await connect();
+    expect(await connections(), (200, '{"connections":0}'));
+    await a.subscribe('news');
+    await a.subscribe('sport');
+    await b.subscribe('news');
+    expect(await connections(), (200, '{"connections":2}'));
+    await b.close();
+    expect(await connections(), (200, '{"connections":1}'));
+    expect(
+      (await api('GET', '/apps/$appId/connections', null, secret: 'wrong')).$1,
+      401,
+    );
+    await a.close();
+  });
+
+  test('terminate_connections closes the connections of a user', () async {
+    Future<_Client> join(String token, String channel) async {
+      final client = await connect();
+      final (_, body) = await authorize(client.socketId, channel, token: token);
+      await client.subscribe(
+        channel,
+        auth: body['auth']! as String,
+        channelData: body['channel_data']! as String,
+      );
+      return client;
+    }
+
+    final teo = await join('user-1', 'presence-chat.1');
+    final again = await join('user-1', 'presence-chat.2');
+    final ana = await join('user-2', 'presence-chat.3');
+    Future<(int, String)> terminate(String user, {String? secret}) => api(
+      'POST',
+      '/apps/$appId/users/$user/terminate_connections',
+      null,
+      secret: secret ?? appSecret,
+    );
+    expect((await terminate('1', secret: 'wrong')).$1, 401);
+    expect(await terminate('1'), (200, '{}'));
+    await teo.reading.asFuture<void>().timeout(const Duration(seconds: 5));
+    await again.reading.asFuture<void>().timeout(const Duration(seconds: 5));
+    // As Reverb: a plain close, after which a client connects again and has
+    // to be authorized again.
+    expect(teo.socket.closeCode, WebSocketStatus.noStatusReceived);
+    ana.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+    expect(await ana.next(), {'event': 'pusher:pong'});
+    await ana.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();

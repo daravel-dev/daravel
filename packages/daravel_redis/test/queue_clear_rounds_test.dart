@@ -30,11 +30,61 @@ void main() {
     final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
     addTearDown(client.close);
     final answers = [':1000', ':1000', ':3'];
-    server.answer = (args, _) =>
-        args.first.toUpperCase() == 'EVALSHA' ? answers.removeAt(0) : null;
+    server.answer = (args, _) => switch (args.first.toUpperCase()) {
+      'EVALSHA' => answers.removeAt(0),
+      'LLEN' => ':2003',
+      'ZCARD' => ':0',
+      _ => null,
+    };
 
     expect(await RedisQueue(client).clear('default'), 2003);
     expect(answers, isEmpty);
+  });
+
+  test('a producer that is faster does not keep it going for ever', () async {
+    final server = await FakeRedis.listen();
+    addTearDown(server.stop);
+    final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
+    addTearDown(client.close);
+    var rounds = 0;
+    server.answer = (args, _) => switch (args.first.toUpperCase()) {
+      // 2,000 wait when it begins, 300 are delayed and 50 reserved.
+      'LLEN' => ':2000',
+      'ZCARD' => args[1].endsWith(':delayed') ? ':300' : ':50',
+      // As many as it deletes have come since the round before; for fifty
+      // rounds, so that the test ends.
+      'EVALSHA' => ++rounds > 50 ? ':0' : ':1000',
+      _ => null,
+    };
+
+    expect(await RedisQueue(client).clear('default'), 3000);
+    expect(rounds, 3);
+  });
+
+  test('a producer that is slower does not end it before the queue is '
+      'empty', () async {
+    final server = await FakeRedis.listen();
+    addTearDown(server.stop);
+    final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
+    addTearDown(client.close);
+    var waiting = 50000;
+    server.answer = (args, _) {
+      switch (args.first.toUpperCase()) {
+        case 'LLEN':
+          return ':$waiting';
+        case 'ZCARD':
+          return ':0';
+        case 'EVALSHA':
+          final round = min(waiting, 1000);
+          // A hundred are pushed while a thousand go.
+          waiting += (round == 1000 ? 100 : 0) - round;
+          return ':$round';
+      }
+      return null;
+    };
+
+    await RedisQueue(client).clear('default');
+    expect(waiting, 0);
   });
 
   final url = Platform.environment['DARAVEL_TEST_REDIS'];

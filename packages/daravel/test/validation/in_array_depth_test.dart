@@ -595,16 +595,15 @@ List<Object?> _leavesLaravel(Map<String, Object?> data, String pattern) {
 
 /// The leaves of `Arr::dot` that `distinct` compares, as Laravel finds
 /// them in its data with placeholders: each key of the input one key, so a
-/// part of [pattern] matches a key whole, a `*` any key of one character
-/// or more (`[^.]+` against a key that holds no dot once its dots are
-/// placeholders). Keyed by the path.
+/// part of [pattern] matches a key whole, a `*` any key (`[^.]*` against a
+/// key that holds no dot once its dots are placeholders). Keyed by the path.
 Map<InputPath, Object?> _leavesByKey(
   Map<String, Object?> data,
   String pattern,
 ) {
   final parts = [
     for (final part in pattern.split('.'))
-      RegExp('^${part.split('*').map(RegExp.escape).join(r'[\s\S]+')}\$'),
+      RegExp('^${part.split('*').map(RegExp.escape).join(r'[\s\S]*')}\$'),
   ];
   final leaves = <InputPath, Object?>{};
   void walk(Object? node, List<String> path) {

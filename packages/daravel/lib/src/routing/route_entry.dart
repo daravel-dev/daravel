@@ -86,7 +86,20 @@ final class RouteEntry {
     return this;
   }
 
+  static final RegExp _oneParameter = RegExp(r'^\{[^{}]+\}$');
+  static final RegExp _mixed = RegExp(r'[{}]|^:.*[.:]');
+
   static Map<String, String> _bindingFieldsOf(String path) {
+    for (final segment in RadixTree.splitPath(path)) {
+      if (_mixed.hasMatch(segment) && !_oneParameter.hasMatch(segment)) {
+        throw ArgumentError(
+          'A path segment is fixed text or one parameter, but "$segment" in '
+          'the route "$path" is more than that. Take the whole segment as '
+          "one parameter (`{file}`), give its form with `where('file', "
+          "r'...')`, and divide the value in the handler.",
+        );
+      }
+    }
     final fields = <String, String>{};
     for (final match in RegExp(r'\{([^{}:]+):([^{}]*)\}').allMatches(path)) {
       final column = match[2]!.replaceFirst(RegExp(r'\?$'), '');
@@ -176,6 +189,7 @@ final class RouteEntry {
   String? _summary;
   List<String> _tags = const <String>[];
   FormRequest? _formRequest;
+  bool _isTyped = false;
   Map<String, Object>? _rules;
   RouteResponse? _response;
   IdempotentMiddleware? _idempotency;
@@ -444,6 +458,10 @@ final class RouteEntry {
   }
 
   /// Constrains [param] to [pattern] (anchored automatically).
+  ///
+  /// A pattern that allows a slash lets [param] take several segments, as
+  /// in Laravel: `/app/{any}` with `where('any', '.*')` answers every path
+  /// under `/app/`. A route with a more specific path goes before it.
   RouteEntry where(String param, Object pattern) {
     _wheres[param] = pattern is RegExp ? pattern : RegExp('^(?:$pattern)\$');
     return this;
@@ -507,12 +525,26 @@ final class RouteEntry {
   /// `authorize()` false answers 403, invalid input 422. The handler reads
   /// the result with `request.validated()`. The rules also document the
   /// route (`dartisan openapi:generate`, generated clients).
+  ///
+  /// Of two form requests the last one counts. A route of
+  /// `Router.postValidated` and its relatives refuses one of another class
+  /// than its own: its handler takes the input of that one. One of the same
+  /// class counts, also where that class takes its rules from its constructor.
   RouteEntry validates(FormRequest request) {
+    if (_isTyped && request.runtimeType != _formRequest.runtimeType) {
+      throw StateError(
+        'The handler of route [${methods.join('|')} $path] takes the input '
+        'of ${_formRequest.runtimeType}, so ${request.runtimeType} cannot '
+        'validate it. Register the route with that form request and a '
+        'handler of its input.',
+      );
+    }
     _formRequest = request;
     return this;
   }
 
-  /// Like [validates] with inline rules (`request.validate(rules)`).
+  /// Like [validates] with inline rules (`request.validate(rules)`). Beside a
+  /// form request they do not run: they only document the input.
   RouteEntry rules(Map<String, Object> rules) {
     _rules = Map.unmodifiable(rules);
     return this;
@@ -599,13 +631,32 @@ final class RouteEntry {
   /// example one resource's `toArray`), [shape] says how it is returned
   /// (`{"data": item}`, a collection or one of Laravel's paginators) and
   /// [name] registers it under `components/schemas`.
+  ///
+  /// So a `JsonResource` answers, under the key that `ResourceWrapping` has.
+  /// What does not follow that key, the route has to say:
+  /// - a `JsonApiResource` always has `data`: give its [contentType],
+  ///   `application/vnd.api+json`;
+  /// - a list or a paginator that is no resource is [raw]: `[item, ...]`, or
+  ///   `{"current_page": 1, "data": [item, ...], ...}` without `meta`;
+  /// - after `ResourceWrapping.disable()`, what has `additional` or
+  ///   `withMeta` data beside it is under `data`: give the schema of the whole
+  ///   body, with `shape: .raw`.
   RouteEntry returns(
     Map<String, Object?> schema, {
     String? name,
     ResponseShape shape = .item,
     int? status,
+    String? contentType,
+    bool raw = false,
   }) {
-    _response = RouteResponse(schema, name: name, shape: shape, status: status);
+    _response = RouteResponse(
+      schema,
+      name: name,
+      shape: shape,
+      status: status,
+      contentType: contentType,
+      raw: raw,
+    );
     return this;
   }
 
@@ -637,8 +688,82 @@ final class RouteEntry {
   /// Marks this route as the fallback. Called by `Router.fallback`.
   void markFallback() => _isFallback = true;
 
+  /// Marks the handler as one that takes the input of the form request the
+  /// route has. Called by `Router.postValidated` and its relatives.
+  @internal
+  void markTyped() => _isTyped = true;
+
   /// Marks this route as a WebSocket endpoint. Called by `Router.ws`.
   void markWebSocket() => _isWebSocket = true;
+
+  /// Set for a `{path*}` that can tell beforehand that it has nothing for a
+  /// path, as `withStatic` for a file that is not there: a route of the same
+  /// place whose parameter takes several segments answers it then.
+  @internal
+  bool Function(Map<String, String> params)? hasNothingFor;
+
+  /// Whether the constraint of [param] may allow a slash, so that the
+  /// parameter takes several segments of a path.
+  @internal
+  bool maySpan(String param, Map<String, RegExp> globalPatterns) {
+    final pattern = _wheres[param] ?? globalPatterns[param];
+    return pattern != null && _mayMatchSlash(pattern.pattern);
+  }
+
+  /// The constraints of the parameters that [maySpan], by parameter, each
+  /// for the whole text.
+  @internal
+  Map<String, RegExp> spanningPatterns(Map<String, RegExp> globalPatterns) {
+    if (_wheres.isEmpty && globalPatterns.isEmpty) {
+      return const <String, RegExp>{};
+    }
+    return {
+      for (final param in parameterNames)
+        if (maySpan(param, globalPatterns))
+          param: _whole(_wheres[param] ?? globalPatterns[param]!),
+    };
+  }
+
+  static RegExp _whole(RegExp pattern) => RegExp(
+    '^(?:${pattern.pattern})\$',
+    caseSensitive: pattern.isCaseSensitive,
+    multiLine: pattern.isMultiLine,
+    unicode: pattern.isUnicode,
+    dotAll: pattern.isDotAll,
+  );
+
+  static final RegExp _patternPart = RegExp(
+    r'\\.|\[(?:\\.|[^\]\\])*\]|.',
+    dotAll: true,
+  );
+  static final RegExp _classRange = RegExp(r'([^\\])-\\?(.)', dotAll: true);
+
+  /// An escape for characters among which a slash may be: `\S`, `\x2F`.
+  static final RegExp _wideEscape = RegExp(r'\\[SDWPpxuc0]');
+
+  /// Whether a text with a slash may match [source]. Yes where that is not
+  /// plain: the pattern itself then decides, for each path.
+  static bool _mayMatchSlash(String source) {
+    for (final match in _patternPart.allMatches(source)) {
+      final part = match[0]!;
+      if (part.startsWith('[^')) {
+        if (!part.contains('/')) {
+          return true;
+        }
+      } else if (part == '.' ||
+          part.contains('/') ||
+          part.contains(_wideEscape)) {
+        return true;
+      } else if (part.length > 2 && part.startsWith('[')) {
+        for (final range in _classRange.allMatches(part, 1)) {
+          if (range[1]!.compareTo('/') <= 0 && range[2]!.compareTo('/') >= 0) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
 
   /// Whether every captured parameter satisfies this route's constraints
   /// (and the router-wide [globalPatterns] for unconstrained parameters).
@@ -1105,6 +1230,7 @@ final class RouteResponse {
     this.shape = ResponseShape.item,
     this.status,
     this.contentType,
+    this.raw = false,
   });
 
   /// The schema of a file body: `{"type": "string", "format": "binary"}`.
@@ -1119,6 +1245,10 @@ final class RouteResponse {
   /// The media type of the body, when it is not `application/json`
   /// (see [RouteEntry.returnsFile]).
   final String? contentType;
+
+  /// Whether the route returns the item, the list or the paginator itself
+  /// and no resource (see [RouteEntry.returns]).
+  final bool raw;
 
   /// Whether the body is a file: a [binarySchema] returned as is, or a
   /// [contentType] other than JSON.

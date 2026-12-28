@@ -83,13 +83,55 @@ void main() {
       expect(changes.detach, isEmpty);
     });
 
-    test('ids compare with ==, so 1 and "1" are two keys', () {
-      final changes = pivotSyncChanges(['1'], [1], detaching: true);
-      expect(changes.attach, ['1']);
-      expect(changes.detach, [1]);
+    test(
+      'the text of a whole number is that number, as in an array of PHP',
+      () {
+        final synced = pivotSyncChanges(
+          ['1', 2, '3', 3, '01', 'x', ' 4', '-5'],
+          [1, '2', 4, -5, 'x', 6],
+          detaching: true,
+        );
+        expect(synced.attach, ['3', '01', ' 4']);
+        expect(synced.detach, [4, 6]);
+        expect(synced.kept, ['1', 2, 'x', '-5']);
+        final toggled = pivotToggleChanges(['1', '3', 3, '01'], [1, 4]);
+        expect(toggled.attach, ['3', '01']);
+        expect(toggled.detach, [1]);
+      },
+    );
+
+    test('so is that of one which only a BigInt holds', () {
+      const big = '9223372036854775808'; // A BIGINT UNSIGNED of MySQL.
+      final synced = pivotSyncChanges(
+        [big, '7', BigInt.from(8)],
+        [BigInt.parse(big), BigInt.from(7), 8],
+        detaching: true,
+      );
+      expect(synced.attach, isEmpty);
+      expect(synced.detach, isEmpty);
+      expect(synced.kept, [big, '7', BigInt.from(8)]);
+      expect(pivotToggleChanges([big], [BigInt.parse(big)]).attach, isEmpty);
     });
 
-    test('and 1 and 1.0 are one, as null and null', () {
+    test('a whole number is one that fits, as PHP has it', () {
+      for (final (text, number) in [
+        ('0', 0),
+        ('7', 7),
+        ('-7', -7),
+        ('9223372036854775807', 0x7fffffffffffffff),
+        ('-9223372036854775808', -0x7fffffffffffffff - 1),
+        for (final text in [
+          '', '-', '-0', '+7', '07', '7 ', ' 7', '7.0', '7e0', '0x7', //
+          '٧', '9223372036854775808', '-9223372036854775809',
+          '7' * 21,
+        ])
+          (text, null),
+      ]) {
+        expect(wholeNumber(text), number, reason: '"$text"');
+      }
+    });
+
+    test('1 and 1.0 are one, as null and null', () {
       const wanted = [1.0, null, 2, 2.0, '3'];
       const current = [1, null, '3', 4];
       final synced = pivotSyncChanges(wanted, current, detaching: true);
@@ -234,6 +276,48 @@ void main() {
         ]);
         expect(deleted, 20000);
         expect(await attached(), isEmpty);
+      }),
+    );
+
+    test(
+      'the ids of a form or of JSON are those of the table: the rows that '
+      'stay keep their other columns, and none is doubled',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await DB.statement('ALTER TABLE label_reader ADD COLUMN note TEXT');
+        Future<List<(Object?, Object?)>> rows() async => [
+          for (final row
+              in await DB.table('label_reader').orderBy('label_id').get())
+            (row['label_id'], row['note']),
+        ];
+
+        await labels().attach(reader, db, [1, 2, 3], const {'note': 'kept'});
+        expect(await labels().sync(reader, db, ['1', '2', '4']), {
+          'attached': [4],
+          'detached': [3],
+          'updated': isEmpty,
+        });
+        expect(await rows(), [(1, 'kept'), (2, 'kept'), (4, null)]);
+        // The keys of a map in JSON are texts.
+        expect(
+          await labels().sync(reader, db, {
+            '1': {'note': 'new'},
+            '2': null,
+            '4': <String, Object?>{},
+          }),
+          {
+            'attached': isEmpty,
+            'detached': isEmpty,
+            'updated': [1],
+          },
+        );
+        expect(await rows(), [(1, 'new'), (2, 'kept'), (4, null)]);
+        expect(await labels().toggle(reader, db, ['2', '5']), {
+          'attached': [5],
+          'detached': [2],
+        });
+        expect(await rows(), [(1, 'new'), (4, null), (5, null)]);
       }),
     );
 

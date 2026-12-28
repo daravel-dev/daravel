@@ -39,8 +39,9 @@ DB_TIMEZONE=               # session time zone: empty is UTC (+00:00), SYSTEM th
 
 - Tested on MySQL 8.4 (`caching_sha2_password`) and MariaDB 11 and 12.
 - Values with bindings run as server-side prepared statements.
-- Results read like Laravel's: `TINYINT(1)` as `0`/`1`, `DECIMAL` and
-  `JSON` as strings, dates as `Y-m-d H:i:s` text.
+- Results read like Laravel's: `TINYINT(1)` and `BIT` as the number they hold,
+  `DECIMAL` and `JSON` as strings, dates as `Y-m-d H:i:s` text with as many
+  digits of the second as their column has: three for a `DATETIME(3)`.
 - The session time zone is UTC unless `DB_TIMEZONE` is set, so a `TIMESTAMP`
   column holds the instant that was written whatever the zone of the server.
   A Laravel application on the same database stores the same instants when

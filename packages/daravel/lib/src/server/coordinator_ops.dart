@@ -518,7 +518,10 @@ sealed class ChannelsOp {
         DescribeChannel.op => DescribeChannel(args['channel']! as String),
         ListChannels.op => ListChannels(args['prefix'] as String? ?? ''),
         ListUsers.op => ListUsers(args['channel']! as String),
-        CountConnections.op => const CountConnections(),
+        ListMembers.op => ListMembers(
+          (args['channels']! as List).cast<String>(),
+        ),
+        CountConnections.op => CountConnections(app: args['app'] as String?),
         OpenConnection.op => OpenConnection(
           socket: args['socket']! as String,
           max: (args['max'] as num?)?.toInt() ?? 0,
@@ -677,10 +680,43 @@ final class ListUsers extends ChannelsOp {
   Map<String, Object?> toArgs() => {'channel': channel};
 }
 
+/// `members`: who is on the presence [channels], to compare with what their
+/// clients were told. By channel: `members`, user id to user info, and
+/// `silent`, the users whose servers are all silent. A new client is not told
+/// of these; whether they are there is seen when a server comes back, or is
+/// taken for dead. Null when the state cannot tell now who left.
+final class ListMembers extends ChannelsOp {
+  /// Who is on [channels].
+  const ListMembers(this.channels);
+
+  /// Its name.
+  static const String op = 'members';
+
+  /// The presence channels.
+  final List<String> channels;
+
+  @override
+  String get name => op;
+
+  @override
+  Map<String, Object?> toArgs() => {'channels': channels};
+}
+
 /// `connections`: how many connections are subscribed to something.
 final class CountConnections extends ChannelsOp {
-  /// The subscribed connections.
-  const CountConnections();
+  /// The subscribed connections, of one [app] when given.
+  const CountConnections({this.app});
+
+  /// The application whose topics count (`<app>:<channel>`): the settings'
+  /// for an empty text, whose topics have no `:`, and every one for null.
+  final String? app;
+
+  /// Whether a connection on [topic] counts.
+  bool counts(String topic) => switch (app) {
+    null => true,
+    '' => !topic.contains(':'),
+    final app => topic.startsWith('$app:'),
+  };
 
   /// Its name.
   static const String op = 'connections';
@@ -689,7 +725,7 @@ final class CountConnections extends ChannelsOp {
   String get name => op;
 
   @override
-  Map<String, Object?> toArgs() => const {};
+  Map<String, Object?> toArgs() => {'app': ?app};
 }
 
 /// `open`: counts [socket] against the connection quota [max] of [app]

@@ -12,8 +12,8 @@ import 'package:meta/meta.dart';
 /// value of a polynomial, whose coefficients are the characters of the text or
 /// the bits of the number, at a place that is drawn for each isolate: two
 /// texts, or two whole numbers, that were chosen without knowing it have one
-/// hash code with a probability of their length in 2^30. The bits of the value
-/// are mixed then ([_mixed]).
+/// hash code with a probability of at most their length in 2^30. The bits of
+/// the value are mixed then ([_mixed]).
 ///
 /// The whole text is read each time, where Dart keeps the `hashCode` of a text
 /// with it: a map that is asked for one key again and again has a
@@ -50,8 +50,8 @@ int Function(Object? key) newSecretHash() {
 int Function(Object? key) secretHashAt(int place) =>
     (key) => _mixed(_hashAt(key, place));
 
-/// [value] with a part of each of its bits in all others. Two values from 0 to
-/// 2^32 - 1 have two results.
+/// [value] with its high bits brought into the low ones, by two products and
+/// three shifts. Two values from 0 to 2^32 - 1 have two results.
 ///
 /// A map takes the lowest bits of a hash code for the place of a key, and a
 /// linked one the next free place when that is taken. Names that differ in a

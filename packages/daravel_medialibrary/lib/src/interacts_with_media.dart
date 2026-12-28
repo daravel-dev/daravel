@@ -521,27 +521,20 @@ base mixin InteractsWithMedia on Model {
 /// Deletes a model's media with the model (Spatie's
 /// `bootInteractsWithMedia()`): on delete, or on force delete when the
 /// model soft deletes, unless it was [InteractsWithMedia.deletePreservingMedia].
+///
+/// They go before the row does: an observer whose `deleting` can cancel the
+/// delete belongs before this one in `observers`.
 final class MediaObserver<T extends Model> extends ModelObserver<T> {
   /// Deletes a model's media with it.
   const MediaObserver();
 
   @override
   Future<bool?> deleting(T model) async {
-    if (!model.modelDefinition.softDeletes) {
-      await _deleteMedia(model);
-    }
-    return null;
-  }
-
-  @override
-  Future<bool?> forceDeleting(T model) async {
-    await _deleteMedia(model);
-    return null;
-  }
-
-  static Future<void> _deleteMedia(Model model) async {
-    if (model is InteractsWithMedia && !model.shouldDeletePreservingMedia) {
+    if (model is InteractsWithMedia &&
+        !model.shouldDeletePreservingMedia &&
+        (model.isForceDeleting || !model.modelDefinition.softDeletes)) {
       await model.deleteAllMedia();
     }
+    return null;
   }
 }

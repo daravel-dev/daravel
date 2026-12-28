@@ -14,8 +14,9 @@ import 'stop_census.dart';
 /// `Transfer-Encoding: chunked` together with a `Content-Length` or that
 /// names `chunked` more than once, is refused (RFC 9112 §6.1), and so is
 /// one with more than one `Host` line (§3.2), of which `dart:io` keeps the
-/// last and a proxy in front may have read the first, or with a `\` in the
-/// path of its target, which is no `/` (RFC 3986 §3.3). `dart:io`
+/// last and a proxy in front may have read the first, or whose target has a
+/// path that [Uri] makes another one of: with a `\`, which is no `/`
+/// (RFC 3986 §3.3), or with a segment `.` or `..`. `dart:io`
 /// does not always expose `Content-Length` when `Transfer-Encoding` is
 /// present, so the head is read here, from the bytes, as `dart:io`'s
 /// parser reads it (`_HttpParser` of Dart 3.14), and each body is skipped
@@ -23,6 +24,12 @@ import 'stop_census.dart';
 /// the [marker] header added and, if its body is chunked, an empty one, and
 /// nothing after it is: the engine answers it 400 and closes the connection
 /// ([isRefused]).
+///
+/// A line of the chunks of a body that has not the form of RFC 9112 §7.1, or
+/// more than 1 KiB, ends the connection too, as on the native core: `dart:io`
+/// takes one that a LF alone ends, one without a size, any byte in an
+/// extension and any number of CRs at the end. In place of the byte that makes
+/// the line so, `dart:io` gets what it fails on.
 ///
 /// What `dart:io` refuses itself (a transfer coding that does not end in
 /// `chunked`, a `Content-Length` that is not digits or comes twice, a
@@ -45,6 +52,11 @@ import 'stop_census.dart';
 /// tens of thousands of names that want one place there. So of a head with
 /// more of them than [ServeOptions.maxHeaders] it is given no more than that
 /// many, and once all of it has come the head is refused.
+///
+/// A target may come as the bytes of its text, `/é` in UTF-8, which RFC 3986
+/// does not allow and PHP takes. `dart:io` reads each byte as a character
+/// and encodes that, so nobody could tell `é` from `Ã©` afterwards. Such a
+/// byte is handed on percent-encoded.
 final class RequestFraming {
   /// For requests that may have [maxHeaders] headers, or any number for null.
   RequestFraming({this._maxHeaders});
@@ -67,7 +79,7 @@ final class RequestFraming {
   static bool isRefused(HttpRequest request) => request.headers[marker] != null;
 
   /// Whether [request], one [isRefused], had more than one `Host` line, or a
-  /// `\` in the path of its target.
+  /// target whose path [Uri] makes another one of.
   static bool hadMalformedTarget(HttpRequest request) =>
       request.headers.value(marker) == 'host';
 
@@ -94,6 +106,10 @@ final class RequestFraming {
   static const int _colon = 58;
   static const int _question = 63;
   static const int _backslash = 92;
+  static const int _slash = 47;
+  static const int _hash = 35;
+  static const int _percent = 37;
+  static const int _dot = 46;
 
   /// `HTTP` and `HTTP/1.1`, as dart:io matches a request line's version.
   static const List<int> _http = [0x48, 0x54, 0x54, 0x50];
@@ -115,10 +131,13 @@ final class RequestFraming {
   int _index = 0;
   int _uriLength = 0;
 
-  /// Whether the query of the target has begun, and whether there was a `\`
-  /// before it, where RFC 3986 allows none and [Uri] would read a `/`.
+  /// Whether the query of the target has begun, and whether [Uri] makes
+  /// another path of what came before it.
   bool _inQuery = false;
-  bool _hasBackslash = false;
+  bool _otherPath = false;
+
+  /// What the segment of the path being read is so far ([_segmentAfter]).
+  int _segment = 0;
 
   /// A CR that may begin the empty line ending a head, held back from the
   /// end of the last chunk so the marker can still go before it.
@@ -177,6 +196,15 @@ final class RequestFraming {
   // The body being skipped: what is left of it, or of its current chunk.
   int _remaining = 0;
 
+  /// How long the line with the size of a chunk is so far, and the most it
+  /// may be. Its extensions count for no limit on a body.
+  int _chunkLine = 0;
+  static const int _chunkLineLimit = 1024;
+
+  /// Whether a line of the chunks has not the form of RFC 9112 §7.1, for the
+  /// byte it failed on, though `dart:io` takes it.
+  bool _isOddLine = false;
+
   /// How many requests were read to their end, body included.
   int _whole = 0;
 
@@ -213,8 +241,27 @@ final class RequestFraming {
   }
 
   /// What of [chunk] to hand on to `dart:io`, in order: [chunk] itself as
-  /// long as nothing is refused or taken out, or `null` for nothing.
+  /// long as nothing is refused, escaped or taken out, or `null` for nothing.
   Uint8List? take(Uint8List chunk) {
+    var handed = _take(chunk);
+    if (_behind == null) {
+      return handed;
+    }
+    final out = BytesBuilder(copy: false);
+    while (true) {
+      if (handed != null) {
+        out.add(handed);
+      }
+      final behind = _behind;
+      if (behind == null) {
+        return out.isEmpty ? null : out.takeBytes();
+      }
+      _behind = null;
+      handed = _take(behind);
+    }
+  }
+
+  Uint8List? _take(Uint8List chunk) {
     if (_mode == _Mode.pass) {
       return chunk;
     }
@@ -283,16 +330,30 @@ final class RequestFraming {
             if (byte == _sp) {
               _index = 0;
               _mode = _uriLength == 0 ? _Mode.failed : _Mode.version;
+              _otherPath |= !_inQuery && _isDots(_segment);
               break;
             }
             if (byte == _cr || byte == _lf) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
             }
-            if (byte == _question) {
-              _inQuery = true;
-            } else if (byte == _backslash && !_inQuery) {
-              _hasBackslash = true;
+            if (!_inQuery) {
+              if (byte == _slash || byte == _question || byte == _hash) {
+                _otherPath |= _isDots(_segment);
+                _inQuery = byte == _question;
+                _segment = 0;
+              } else if (byte == _backslash) {
+                _otherPath = true;
+              } else if (_segment >= 0) {
+                _segment = _segmentAfter(_segment, byte);
+              }
+            }
+            if (byte >= 0x80) {
+              // Only as far as the target goes: what is behind it is taken
+              // on its own, so nothing is copied for each target. The two
+              // digits behind the `%` are read as the rest of it.
+              chunk = _escapedTarget(chunk, i - 1);
+              n = chunk.length;
             }
             _uriLength++;
           }
@@ -440,17 +501,30 @@ final class RequestFraming {
               _mode = _Mode.chunkDataEnd;
             }
           }
+        case _Mode.chunkStart:
+          final byte = chunk[i++];
+          final digit = _hexDigit(byte);
+          if (digit >= 0) {
+            _chunkLine = 1;
+            _remaining = digit;
+            _mode = _Mode.chunkSize;
+          } else {
+            _mode = _Mode.failed;
+            _isOddLine = byte == _cr || byte == _lf || byte == _semicolon;
+          }
         case _Mode.chunkSize:
           final byte = chunk[i++];
+          _chunkLine++;
           if (byte == _cr) {
             _mode = _Mode.chunkSizeEnd;
-          } else if (byte == _lf) {
-            _chunkSizeRead();
           } else if (byte == _semicolon) {
             _mode = _Mode.chunkExtension;
           } else {
             final digit = _hexDigit(byte);
-            if (digit < 0 || _remaining > _chunkSizeLimit >> 4) {
+            if (byte == _lf || digit >= 0 && _chunkLine > _chunkLineLimit) {
+              _mode = _Mode.failed;
+              _isOddLine = true;
+            } else if (digit < 0 || _remaining > _chunkSizeLimit >> 4) {
               _mode = _Mode.failed; // dart:io fails on it
             } else {
               _remaining = _remaining * 16 + digit;
@@ -458,35 +532,40 @@ final class RequestFraming {
           }
         case _Mode.chunkExtension:
           final byte = chunk[i++];
+          _chunkLine++;
           if (byte == _cr) {
             _mode = _Mode.chunkSizeEnd;
-          } else if (byte == _lf) {
-            _chunkSizeRead();
+          } else if (byte < 0x20 && byte != _ht ||
+              byte == 0x7F ||
+              _chunkLine > _chunkLineLimit) {
+            _mode = _Mode.failed;
+            _isOddLine = true;
           }
         case _Mode.chunkSizeEnd:
-          if (chunk[i++] == _lf) {
-            _chunkSizeRead();
-          } else {
+          if (chunk[i++] != _lf) {
             _mode = _Mode.failed;
+          } else {
+            _mode = _remaining > 0 ? _Mode.chunkData : _Mode.lastChunkEnd;
           }
-        case _Mode.chunkDataEnd:
+        case _Mode.chunkDataEnd || _Mode.lastChunkEnd:
           final byte = chunk[i++];
-          if (byte == _lf) {
-            _mode = _Mode.chunkSize;
-          } else if (byte == _cr) {
-            _mode = _Mode.chunkDataEndLf;
+          if (byte == _cr) {
+            _mode = _mode == _Mode.chunkDataEnd
+                ? _Mode.chunkDataEndLf
+                : _Mode.lastChunkEndLf;
           } else {
             _mode = _Mode.failed;
+            _isOddLine = byte == _lf;
           }
         case _Mode.chunkDataEndLf:
-          _mode = chunk[i++] == _lf ? _Mode.chunkSize : _Mode.failed;
-        case _Mode.lastChunkEnd:
-          // dart:io takes any number of CRs before the LF here.
+          _mode = chunk[i++] == _lf ? _Mode.chunkStart : _Mode.failed;
+        case _Mode.lastChunkEndLf:
           final byte = chunk[i++];
           if (byte == _lf) {
             _nextHead();
-          } else if (byte != _cr) {
+          } else {
             _mode = _Mode.failed;
+            _isOddLine = byte == _cr;
           }
         case _Mode.refused:
           // The head that ended just before i is refused: the marker goes
@@ -607,6 +686,42 @@ final class RequestFraming {
     return Uint8List.sublistView(buffer, 0, length);
   }
 
+  /// What is behind a target that [_escapedTarget] escaped, still to be
+  /// read.
+  Uint8List? _behind;
+
+  /// [chunk] up to the end of the target it is in at [from], with every byte
+  /// past ASCII from there on percent-encoded. The rest is [_behind].
+  Uint8List _escapedTarget(Uint8List chunk, int from) {
+    var end = from;
+    var more = 0;
+    for (; end < chunk.length; end++) {
+      final byte = chunk[end];
+      if (byte == _sp || byte == _cr || byte == _lf) {
+        break;
+      }
+      if (byte >= 0x80) {
+        more += 2;
+      }
+    }
+    _behind = Uint8List.sublistView(chunk, end);
+    final out = Uint8List(end + more)..setRange(0, from, chunk);
+    var at = from;
+    for (var i = from; i < end; i++) {
+      final byte = chunk[i];
+      if (byte < 0x80) {
+        out[at++] = byte;
+      } else {
+        out[at++] = 0x25;
+        out[at++] = _upperHex.codeUnitAt(byte >> 4);
+        out[at++] = _upperHex.codeUnitAt(byte & 0xf);
+      }
+    }
+    return out;
+  }
+
+  static const String _upperHex = '0123456789ABCDEF';
+
   /// [chunk] with [_upgradeLines] replaced.
   Uint8List _withoutUpgrade(Uint8List chunk) {
     final out = BytesBuilder(copy: false);
@@ -631,6 +746,10 @@ final class RequestFraming {
       _mode = _Mode.refused;
       return _refuse(chunk, held, -1, end);
     }
+    if (_isOddLine) {
+      // Wherever that byte is, dart:io fails on a CR with no LF after it.
+      return Uint8List.fromList([...?_handOn(chunk, held, end - 1), _cr, 0]);
+    }
     final bytes = _handOn(chunk, held, end);
     return bytes == null || !_isNoName
         ? bytes
@@ -654,9 +773,7 @@ final class RequestFraming {
   /// with too many headers is handed on without those.
   Uint8List _refuse(Uint8List chunk, bool held, int blank, int end) {
     final out = BytesBuilder(copy: false);
-    final markerLine = _hosts > 1 || _hasBackslash
-        ? _hostMarkerLine
-        : _markerLine;
+    final markerLine = _hosts > 1 || _otherPath ? _hostMarkerLine : _markerLine;
     if (_tooManyAt case final at?) {
       if (_handOn(chunk, held, at) case final before?) {
         out.add(before);
@@ -864,7 +981,7 @@ final class RequestFraming {
       _mode = _Mode.failed; // dart:io refuses it
       return;
     }
-    if (_hosts > 1 || _hasBackslash) {
+    if (_hosts > 1 || _otherPath) {
       _mode = _Mode.refused;
       return;
     }
@@ -875,8 +992,7 @@ final class RequestFraming {
 
     if (_transfer) {
       _resetHead();
-      _remaining = 0;
-      _mode = _Mode.chunkSize;
+      _mode = _Mode.chunkStart;
       return;
     }
     if (_lengths > 1) {
@@ -895,10 +1011,6 @@ final class RequestFraming {
       _remaining = length;
       _mode = _Mode.body;
     }
-  }
-
-  void _chunkSizeRead() {
-    _mode = _remaining > 0 ? _Mode.chunkData : _Mode.lastChunkEnd;
   }
 
   void _nextHead() {
@@ -923,8 +1035,26 @@ final class RequestFraming {
     _takenOut = 0;
     _hosts = 0;
     _inQuery = false;
-    _hasBackslash = false;
+    _otherPath = false;
+    _segment = 0;
   }
+
+  /// The segment of a path read so far, with [byte], which does not end it:
+  /// three times its dots, plus 1 after the `%` and 2 after the `%2` of an
+  /// escaped one (`%2e`), or -1 once it is more than one or two dots.
+  static int _segmentAfter(int segment, int byte) {
+    final escape = segment % 3;
+    if (escape == 0 && byte == _dot || escape == 2 && byte | 0x20 == 0x65) {
+      return segment < 6 ? segment - escape + 3 : -1;
+    }
+    if (escape == 0 && byte == _percent || escape == 1 && byte == 0x32) {
+      return segment + 1;
+    }
+    return -1;
+  }
+
+  /// Whether a whole [segment] is `.` or `..`.
+  static bool _isDots(int segment) => segment == 3 || segment == 6;
 
   /// The index of the first CR, LF or NUL in [chunk] from [from], or its
   /// length: eight bytes at a time through [words] (a view of [chunk]),
@@ -1095,6 +1225,7 @@ enum _Mode {
   foldOrEnd,
   headEnding,
   body,
+  chunkStart,
   chunkSize,
   chunkExtension,
   chunkSizeEnd,
@@ -1102,6 +1233,7 @@ enum _Mode {
   chunkDataEnd,
   chunkDataEndLf,
   lastChunkEnd,
+  lastChunkEndLf,
 
   /// A head was refused: nothing more is handed on.
   refused,
@@ -1202,24 +1334,43 @@ final class RequestFramingSocket extends Stream<Uint8List>
   bool? _askedMore;
 
   bool get _waitsInSystem {
-    if (!Platform.isLinux) {
+    final info = _info;
+    if (info == null) {
       return false;
     }
+    // `tcpi_bytes_received`, with the end of the client's side as one more:
+    // it has come in the state `CLOSE_WAIT`.
+    final came = info.getUint64(128, Endian.host);
+    return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
+  }
+
+  /// How many bytes have reached the client (`tcpi_bytes_acked`), and whether
+  /// that is all once the server has closed its side. Only Linux tells, whose
+  /// own buffer takes megabytes that a slow client gets for seconds.
+  ({int bytes, bool isAll})? get reached => switch (_info) {
+    final info? => (
+      bytes: info.getUint64(120, Endian.host),
+      isAll: info.getUint8(0) != _finWait1,
+    ),
+    null => null,
+  };
+
+  ByteData? get _info {
+    if (!Platform.isLinux) {
+      return null;
+    }
     try {
-      final info = ByteData.sublistView(
+      return ByteData.sublistView(
         _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(136))),
       );
-      // `tcpi_bytes_received`, with the end of the client's side as one more:
-      // it has come in the state `CLOSE_WAIT`.
-      final came = info.getUint64(128, Endian.host);
-      return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
     } on Object {
-      return false; // No TCP, an older system, or the socket is gone.
+      return null; // No TCP, an older system, or the socket is gone.
     }
   }
 
   static const int _tcp = 6;
   static const int _tcpInfo = 11;
+  static const int _finWait1 = 4;
   static const int _closeWait = 8;
 
   /// The answer to its request is being written, and nobody waits for that:

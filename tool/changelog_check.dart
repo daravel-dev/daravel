@@ -15,7 +15,8 @@ import 'changelog.dart';
 ///   (`packages/<pkg>/lib/*.dart`) also adds an upgrade note, under the
 ///   upgrade label or under `### Upgrade notes` of a fragment, since a new
 ///   public name can break an application that declares the same name. A
-///   change to a release that has no tag yet adds it under that version;
+///   change to a release that has no tag yet adds it under that version, and
+///   one for the release after it in a fragment, as ever;
 /// - every name that `api/<package>.txt` lists as exported (its `lib` lines)
 ///   and did not at the last release is in backticks in an upgrade note
 ///   written since: this sees a name added to a file that is exported

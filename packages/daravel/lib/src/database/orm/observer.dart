@@ -25,10 +25,11 @@ enum ModelEvent {
   /// After any save.
   saved,
 
-  /// Before a model is deleted (or soft deleted); `false` cancels it.
+  /// Before a model is deleted, soft deleted or deleted for good; `false`
+  /// cancels it.
   deleting,
 
-  /// After a model is deleted.
+  /// After a model is deleted, soft deleted or deleted for good.
   deleted,
 
   /// Before a soft deleted model is restored; `false` cancels it.
@@ -37,10 +38,12 @@ enum ModelEvent {
   /// After a soft deleted model is restored.
   restored,
 
-  /// Before a model is deleted for good; `false` cancels it.
+  /// Before the [deleting] of a model with soft deletes that is deleted for
+  /// good; `false` cancels it.
   forceDeleting,
 
-  /// After a model is deleted for good.
+  /// After the [deleted] of a model with soft deletes that is deleted for
+  /// good.
   forceDeleted,
 }
 
@@ -71,10 +74,11 @@ abstract class ModelObserver<T extends Model> {
   /// Called after [model] is saved.
   FutureOr<bool?> saved(T model) => null;
 
-  /// Called before [model] is deleted; return `false` to cancel.
+  /// Called before [model] is deleted, soft or for good
+  /// ([Model.isForceDeleting]); return `false` to cancel.
   FutureOr<bool?> deleting(T model) => null;
 
-  /// Called after [model] is deleted.
+  /// Called after [model] is deleted, soft or for good.
   FutureOr<bool?> deleted(T model) => null;
 
   /// Called before [model] is restored; return `false` to cancel.
@@ -83,10 +87,12 @@ abstract class ModelObserver<T extends Model> {
   /// Called after [model] is restored.
   FutureOr<bool?> restored(T model) => null;
 
-  /// Called before [model] is deleted for good; return `false` to cancel.
+  /// Called before the [deleting] of a [model] with soft deletes that is
+  /// deleted for good; return `false` to cancel.
   FutureOr<bool?> forceDeleting(T model) => null;
 
-  /// Called after [model] is deleted for good.
+  /// Called after the [deleted] of a [model] with soft deletes that is
+  /// deleted for good.
   FutureOr<bool?> forceDeleted(T model) => null;
 
   /// Dispatches [event] to the matching hook.

@@ -14,8 +14,8 @@ import 'package:test/test.dart';
 /// `ValidationRuleParser::explodeWildcardRules` :161 and
 /// `ValidationData::extractValuesForWildcards` :58), `in_array`'s `*`
 /// matches it (`Str::is`, `.*`, `src/Illuminate/Support/Str.php` :546),
-/// and `distinct`'s does not (`[^.]+`,
-/// `ValidatesAttributes::extractDistinctValues` :925).
+/// and so does `distinct`'s (`[^.]*` since 12.75,
+/// `ValidatesAttributes::extractDistinctValues` :1269).
 void main() {
   Future<Map<String, List<String>>> errors(
     Map<String, Object?> data,
@@ -146,10 +146,10 @@ void main() {
   });
 
   group('KeyPattern is the pattern Laravel writes', () {
-    test('distinct: a `*` never matches an empty key', () {
+    test('distinct: a `*` matches an empty key', () {
       final pattern = KeyPattern('*.a.*', crossDots: false);
-      expect(pattern.matches('.a.x'), isFalse);
-      expect(pattern.matches('k.a.'), isFalse);
+      expect(pattern.matches('.a.x'), isTrue);
+      expect(pattern.matches('k.a.'), isTrue);
       expect(pattern.matches('k.a.x'), isTrue);
     });
 
@@ -209,21 +209,21 @@ void main() {
       expect(result, isEmpty);
     });
 
-    test('distinct: values under an empty key are not compared, as in '
-        'Laravel (`[^.]+`)', () async {
+    test('distinct: values under an empty key are compared, as in '
+        'Laravel (`[^.]*`)', () async {
       expect(
-        await errors(
+        (await errors(
           {
             '': {
               'a': {'x': 'DUP', 'y': 'DUP'},
             },
           },
           {'*.a.*': 'distinct'},
-        ),
-        isEmpty,
+        )).keys,
+        ['.a.x', '.a.y'],
       );
       expect(
-        await errors(
+        (await errors(
           {
             'items': {
               '': {
@@ -232,10 +232,10 @@ void main() {
             },
           },
           {'items.*.a.*': 'distinct'},
-        ),
-        isEmpty,
+        )).keys,
+        ['items..a.x', 'items..a.y'],
       );
-      // The same values under a named key are compared.
+      // As the same values under a named key are.
       expect(
         (await errors(
           {
@@ -356,7 +356,7 @@ void main() {
             continue;
           }
           final value = ValidationContext.dig(input, attribute);
-          final others = leaves(input, pattern, '[^.]+', except: attribute);
+          final others = leaves(input, pattern, '[^.]*', except: attribute);
           if (others.any(
             (other) => strict
                 ? phpIdentical(value, other)
@@ -484,7 +484,7 @@ void main() {
       expect(status, 200);
     });
 
-    test('distinct: as Laravel, values under an empty key are not '
+    test('distinct: as Laravel, values under an empty key are '
         'compared', () async {
       expect(
         (await post('/distinct-top-empty', {
@@ -492,7 +492,7 @@ void main() {
             'a': {'x': 'DUP', 'y': 'DUP'},
           },
         })).$1,
-        200,
+        422,
       );
       expect(
         (await post('/distinct-mid-empty', {
@@ -502,7 +502,7 @@ void main() {
             },
           },
         })).$1,
-        200,
+        422,
       );
     });
 

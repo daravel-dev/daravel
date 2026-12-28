@@ -30,7 +30,8 @@ import 'validation_exception.dart';
 ///
 /// Rule keys may contain `*` wildcards (`items.*.id`); each concrete
 /// attribute present in the input is validated separately and errors are
-/// reported under the concrete path (`items.2.id`). Semantics follow
+/// reported under the concrete path (`items.2.id`). `a\.b` is the key `a.b`
+/// itself, not `b` below `a`, reported as `a.b`. Semantics follow
 /// Laravel: implicit rules (`required*`, `present`, `prohibited`) always run;
 /// other rules are skipped for absent attributes and empty strings;
 /// `nullable` stops on `null`; `sometimes` skips absent attributes; `bail`
@@ -71,8 +72,20 @@ final class Validator {
   /// attribute (`items.0.price`) or its rule key (`items.*.price`). An
   /// attribute without one is named by the application's translation line
   /// `validation.attributes.<attribute>` in [locale], else by itself with
-  /// `_` as spaces ([ValidationContext.displayName]).
+  /// `_` as spaces ([ValidationContext.displayName]). An escaped dot of the
+  /// rule key (`r'a\.b'`, a `Field`) may stay escaped here.
   final Map<String, String> attributes;
+
+  // [attributes] by the names they are looked up with, where a dot is never
+  // escaped. One written so already goes first.
+  late final Map<String, String> _names =
+      attributes.keys.any((name) => name.contains(r'\.'))
+      ? {
+          for (final MapEntry(:key, :value) in attributes.entries)
+            PathPattern.parse(key).dotted: value,
+          ...attributes,
+        }
+      : attributes;
 
   /// The container rules resolve services from (`unique`, `exists`).
   final Container? container;
@@ -750,7 +763,7 @@ final class Validator {
     locale: locale,
     numeric: numeric,
     booleanFields: _booleans,
-    attributeNames: attributes,
+    attributeNames: _names,
     memo: _memo,
     isArray: isArray,
     dateFormats: _dateFormats,
@@ -867,13 +880,13 @@ final class Validator {
   }
 
   String _message(String key, ValidationContext context, Rule rule) {
-    final ValidationContext(:attribute, :pattern) = context;
+    final ValidationContext(:attribute, :rulePattern) = context;
     final display = context.ownDisplayName;
     final override = messages.isEmpty
         ? null
         : messages['$attribute.${rule.name}'] ??
               (context.matchesRuleKey
-                  ? messages['$pattern.${rule.name}']
+                  ? messages['${rulePattern.dotted}.${rule.name}']
                   : null) ??
               messages[rule.name] ??
               messages[key];

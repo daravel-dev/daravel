@@ -11,7 +11,15 @@ void main() {
   late FakeMySql server;
   late MySqlDriver driver;
 
-  Future<void> open() async {
+  const mariaDb = '11.8.10-MariaDB';
+
+  Future<void> open({String version = '8.4.13'}) async {
+    // Its greeting says it: nothing is asked for that.
+    server.version = version;
+    final other = server.other;
+    server.other = (command, text) => text.contains('VERSION()')
+        ? MySqlReply.error(1064, 'You have an error in your SQL syntax')
+        : other(command, text);
     driver = MySqlDriver(
       host: '127.0.0.1',
       port: server.port,
@@ -52,6 +60,68 @@ void main() {
     await open();
     server.answer = (value, right) => value == 7 ? MySqlReply.ok() : right;
     expect(await driver.execute('INSERT INTO t VALUES (?)', [7]), 0);
+  });
+
+  // MariaDB says OK of an UPDATE or a DELETE that is stopped while it is
+  // planned, now and then, as if no row matched. It has changed nothing, and
+  // neither has one that found none: so it is told as one that timed out.
+  for (final sql in [
+    'UPDATE t SET n = n + 1 WHERE id = ?',
+    'DELETE FROM t WHERE id = ?',
+    '/* of a job */ update t set n = n + 1 where id = ?',
+  ]) {
+    test('one that says after its time that it changed nothing may have been '
+        'stopped: $sql', () async {
+      answerWhenStopped();
+      await open(version: mariaDb);
+      server.answer = (value, right) => value == 7 ? MySqlReply.ok() : right;
+      await expectLater(
+        driver.execute(sql, [7]),
+        throwsA(
+          isA<StatementTimeoutException>()
+              .having((e) => e.isUnanswered, 'isUnanswered', isFalse)
+              .having(driver.mayStillRun, 'mayStillRun', isFalse),
+        ),
+      );
+    });
+
+    test('and one that says that it changed a row is done: $sql', () async {
+      answerWhenStopped();
+      await open(version: mariaDb);
+      server.answer = (value, right) =>
+          value == 7 ? MySqlReply.ok(1, 2, 1) : right;
+      expect(await driver.execute(sql, [7]), 1);
+    });
+
+    test('so is one of MySQL, which gives its error when it stops one: '
+        '$sql', () async {
+      answerWhenStopped();
+      await open();
+      server.answer = (value, right) => value == 7 ? MySqlReply.ok() : right;
+      expect(await driver.execute(sql, [7]), 0);
+    });
+  }
+
+  test('a CALL that says OK after its time is done', () async {
+    answerWhenStopped();
+    await open(version: mariaDb);
+    server.answer = (value, right) => value == 7 ? MySqlReply.ok() : right;
+    expect(await driver.execute('CALL p(?)', [7]), 0);
+  });
+
+  test('a transaction is not committed without the UPDATE that nobody waited '
+      'for and that was stopped', () async {
+    answerWhenStopped();
+    await open(version: mariaDb);
+    server.answer = (value, right) => value == 7 ? MySqlReply.ok() : right;
+    await expectLater(
+      driver.transaction((tx) async {
+        await tx.select('SELECT ? AS n', [1]);
+        tx.execute('UPDATE t SET n = n + 1 WHERE id = ?', [7]).ignore();
+      }),
+      throwsA(isA<Exception>()),
+    );
+    expect(server.texts, isNot(contains('COMMIT')));
   });
 
   test('a read that is stopped has timed out, also with an answer', () async {

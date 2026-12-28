@@ -294,6 +294,11 @@ Notifikasi `amountMismatch` yang dikirim ulang diperiksa lagi dan mengirim
 `PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten. Order
 yang dibayar dua kali dijawab `unchanged`.
 
+Notifikasi dari gateway yang kuncinya belum lengkap di `.env` dijawab 503,
+yang dikirim ulang oleh gateway (Midtrans empat kali), dan log menyebut
+setelan yang belum ada: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
+.env.`
+
 ## Rekonsiliasi
 
 Notifikasi bisa saja hilang. `dartisan payment:check ORDER-42` menanyakan

@@ -20,6 +20,10 @@ import 'broadcast_config.dart';
 /// coordinator (one server, every isolate) or the database
 /// ([DatabaseChannelState], several servers). The operations and their
 /// results are the coordinator's `ChannelMembershipService`'s.
+///
+/// A state may tell the servers itself, as it changes the list, that a user
+/// joined or left: through the relay, this server too, and with `relayed: true`
+/// in its answer. The server then sends the others nothing.
 abstract interface class ChannelState {
   /// Runs [op] with [args] on the shared state.
   Future<Object?> call(String op, Map<String, Object?> args);
@@ -39,6 +43,21 @@ abstract interface class BroadcastRelay {
 
   /// Stops relaying.
   Future<void> close();
+}
+
+/// A [BroadcastRelay] whose connection can be lost, and with it what the other
+/// servers send until it is back: Redis' Pub/Sub keeps nothing. (The database
+/// does: [DatabaseBroadcastRelay] reads on where it stopped.)
+abstract interface class ReconnectingRelay implements BroadcastRelay {
+  /// Whether it hears nothing now: its connection is lost. A client that
+  /// subscribes to a presence channel waits a moment for it to be back, since
+  /// what is sent until then is missing in the list of members it gets.
+  bool get away;
+
+  /// An event each time it listens again after it was away, from when it was
+  /// started ([start]). The Pusher server then compares the members of the
+  /// presence channels it has clients on with what it told them.
+  Stream<void> get resumed;
 }
 
 /// The channel state and relay of a scaling driver.
@@ -497,12 +516,17 @@ final class DatabaseChannelState implements ChannelState {
         return counts;
       case ListUsers(:final channel):
         return _users(await _members(channel)).keys.toList();
+      case ListMembers(:final channels):
+        return _listMembers(channels);
       case CountConnections():
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
-            .select(['socket'])
+            .select(['channel', 'socket'])
             .get();
-        return {for (final row in rows) row['socket']}.length;
+        return {
+          for (final row in rows)
+            if (call.counts('${row['channel']}')) row['socket'],
+        }.length;
       case CacheFrame(:final channel, :final frame):
         await _table('broadcast_cache').upsert(
           <String, Object?>{
@@ -526,6 +550,43 @@ final class DatabaseChannelState implements ChannelState {
     }
   }
 
+  /// The users on [channels], and those whose servers are all silent: they do
+  /// not count, and are not gone before somebody has buried them.
+  Future<Map<String, Object?>> _listMembers(List<String> channels) async {
+    final live = (await _liveServers()).toSet();
+    final rows = await _table('broadcast_members')
+        .whereIn('channel', channels)
+        .whereNotNull('user_id')
+        .orderBy('id')
+        .get();
+    final byChannel = {
+      for (final channel in channels) channel: <Map<String, Object?>>[],
+    };
+    for (final row in rows) {
+      byChannel['${row['channel']}']?.add(row);
+    }
+    return byChannel.map((channel, rows) => MapEntry(channel, _by(live, rows)));
+  }
+
+  /// The users in [rows], by whether a server of theirs is among those that
+  /// [live].
+  static Map<String, Object?> _by(
+    Set<String> live,
+    List<Map<String, Object?>> rows,
+  ) {
+    final members = _users([
+      for (final row in rows)
+        if (live.contains('${row['server']}')) row,
+    ]);
+    return {
+      'members': members,
+      'silent': {
+        for (final row in rows)
+          if (!members.containsKey('${row['user_id']}')) '${row['user_id']}',
+      }.toList(),
+    };
+  }
+
   Future<Map<String, Object?>> _join(
     String channel,
     String socket,
@@ -541,8 +602,10 @@ final class DatabaseChannelState implements ChannelState {
       await _returning[(channel, socket)];
     }
     // Not to be put back as it was, while it is written anew.
-    _forget(channel, socket);
-    var added = false;
+    final before = _forget(channel, socket);
+    // The clients may have been told that the user left, while this server was
+    // silent. One that knows the user does not hear of it again.
+    var added = userId != null && before != null && _restores > 0;
     while (true) {
       final losses = _losses;
       final joined = userId != null && maxMembers > 0
@@ -550,6 +613,10 @@ final class DatabaseChannelState implements ChannelState {
           : await _write(channel, socket, present);
       if (joined['full'] == true) {
         _forget(channel, socket);
+        if (before != null) {
+          // Refused as another user: it is on the channel as it was.
+          (_present[channel] ??= {})[socket] = before;
+        }
         return joined;
       }
       (_present[channel] ??= {})[socket] = present;
@@ -558,7 +625,8 @@ final class DatabaseChannelState implements ChannelState {
         return {...joined, 'added': added};
       }
       // This server was taken for dead as the row was on its way, and did
-      // not know of it as it put the others back: written again.
+      // not know of it as it put the others back: written again, and told.
+      added = userId != null;
     }
   }
 
@@ -569,11 +637,13 @@ final class DatabaseChannelState implements ChannelState {
     }
   }
 
-  void _forget(String channel, String socket) {
+  _Present? _forget(String channel, String socket) {
     final sockets = _present[channel];
-    if (sockets != null && sockets.remove(socket) != null && sockets.isEmpty) {
+    final present = sockets?.remove(socket);
+    if (sockets != null && sockets.isEmpty) {
       _present.remove(channel);
     }
+    return present;
   }
 
   /// A new user past the limit is refused, nothing written. The count and the

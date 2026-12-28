@@ -11,8 +11,7 @@ import 'response.dart';
 
 /// `Content-Disposition` by RFC 6266: an ASCII `filename` for old clients and
 /// `filename*` (RFC 5987) when the name is not plain ASCII. A name with a
-/// path or a control character is a programming error, as in Symfony's
-/// `HeaderUtils::makeDisposition`.
+/// path or a control character is a programming error, as in Laravel.
 String contentDisposition(String name, {bool inline = false}) {
   if (name.isEmpty || name.contains(RegExp(r'[/\\\x00-\x1f\x7f]'))) {
     throw ArgumentError.value(name, 'name', 'Not a file name.');

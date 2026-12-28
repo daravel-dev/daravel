@@ -22,7 +22,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     .tinyInteger || ColumnType.smallInteger => 'SMALLINT',
     .bigInteger => 'BIGINT',
     .decimal => 'DECIMAL(${column.precision ?? 8}, ${column.scale ?? 2})',
-    .float => 'REAL',
+    .float => 'FLOAT${_fraction(column)}',
     .doublePrecision => 'DOUBLE PRECISION',
     .boolean => 'BOOLEAN',
     .date => 'DATE',
@@ -47,11 +47,17 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       'CREATE INDEX ${wrap(index.nameFor(table))} ON ${wrap(table)} USING hnsw '
       '(${index.columns.map((c) => '${wrap(c)} vector_cosine_ops').join(', ')})';
 
+  /// [value] as a literal: `TRUE` or `FALSE` for a bool, and a text with a
+  /// backslash as `E'...'`, which means the same whatever
+  /// `standard_conforming_strings` says.
   @override
-  String literal(Object? value) => switch (value) {
-    bool() => value ? 'TRUE' : 'FALSE',
-    _ => super.literal(value),
-  };
+  String literal(Object? value) {
+    if (value is bool) {
+      return value ? 'TRUE' : 'FALSE';
+    }
+    final text = super.literal(value);
+    return text.contains(r'\') ? 'E${text.replaceAll(r'\', r'\\')}' : text;
+  }
 
   @override
   List<Object?> tableBindings(String table) {
@@ -170,12 +176,23 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     r'^\(\s*-\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*\)$',
   );
 
+  /// The default of a serial column; in quotes, as each name the server
+  /// prints, when its `quote_all_identifiers` is on.
+  static final RegExp _nextval = RegExp(r'^"?nextval"?\(');
+
+  /// A name in quotes that needs none: it has them with that setting only.
+  /// (The type `"char"` is another than `char`.)
+  static final RegExp _plainName = RegExp(r'"((?!char")[a-z_][a-z0-9_$]*)"');
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) {
     final dflt = row['dflt'] as String?;
     return ColumnInfo(
       name: row['name'] as String,
-      type: row['type'] as String,
+      type: (row['type'] as String).replaceAllMapped(
+        _plainName,
+        (match) => match[1]!,
+      ),
       primary: row['pkey'] == true,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
@@ -186,8 +203,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
           !_negativeNumber.hasMatch(dflt.trim()),
       // A serial column (nextval) or an identity one.
       autoIncrement:
-          (dflt != null && dflt.startsWith('nextval(')) ||
-          row['identity'] == 'YES',
+          (dflt != null && _nextval.hasMatch(dflt)) || row['identity'] == 'YES',
       // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
       // stored; before PostgreSQL 18 every generated column is stored.
       generation: row['generated'] == 'ALWAYS'
@@ -264,10 +280,23 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
 /// MySQL/MariaDB DDL grammar.
 final class MySqlSchemaGrammar extends SchemaGrammar {
   /// The MySQL schema grammar, or MariaDB's with [dialect].
-  const MySqlSchemaGrammar([this.dialect = SqlDialect.mysql]);
+  const MySqlSchemaGrammar([
+    this.dialect = SqlDialect.mysql,
+    this.nativeUuid = false,
+  ]);
 
   @override
   final SqlDialect dialect;
+
+  /// Whether [Blueprint.uuid] is the server's own `UUID` type, which MariaDB
+  /// has since 10.7, not `CHAR(36)`. A [SchemaBuilder] on a `mariadb`
+  /// connection asks the server for its version.
+  final bool nativeUuid;
+
+  /// [value] as a literal, its backslashes doubled: one starts an escape in
+  /// a string of MySQL, unless the `sql_mode` has `NO_BACKSLASH_ESCAPES`.
+  @override
+  String literal(Object? value) => super.literal(value).replaceAll(r'\', r'\\');
 
   /// On MySQL, in parentheses when it needs them (8.0.13 takes an
   /// expression default only so); MariaDB takes it either way and gets it
@@ -349,7 +378,7 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .smallInteger => 'SMALLINT',
     .bigInteger => 'BIGINT',
     .decimal => 'DECIMAL(${column.precision ?? 8}, ${column.scale ?? 2})',
-    .float => 'FLOAT',
+    .float => 'FLOAT${_fraction(column)}',
     .doublePrecision => 'DOUBLE',
     .boolean => 'TINYINT(1)',
     .date => 'DATE',
@@ -357,7 +386,7 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .time => 'TIME${_fraction(column)}',
     .timestamp => 'TIMESTAMP${_fraction(column)}',
     .json => 'JSON',
-    .uuid => 'CHAR(36)',
+    .uuid => nativeUuid ? 'UUID' : 'CHAR(36)',
     .binary => 'BLOB',
     .enumeration => 'ENUM(${column.allowed.map(literal).join(', ')})',
     .vector => column.length == null ? 'vector' : 'vector(${column.length})',
@@ -374,14 +403,16 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
 
   /// `CURRENT_TIMESTAMP(p)` for [ColumnDefinition.useCurrent] on a date
   /// column with a precision: MySQL and MariaDB refuse a default of another
-  /// precision than the column's.
+  /// precision than the column's. `(CURDATE())` on a [Blueprint.date]
+  /// column, as Laravel's `MySqlGrammar::typeDate`.
   @override
-  String defaultClause(ColumnDefinition column) =>
-      column.usesCurrent &&
-          (column.type == .dateTime || column.type == .timestamp) &&
-          _fraction(column).isNotEmpty
-      ? ' DEFAULT CURRENT_TIMESTAMP${_fraction(column)}'
-      : super.defaultClause(column);
+  String defaultClause(ColumnDefinition column) => switch (column.type) {
+    .date when column.usesCurrent => ' DEFAULT (CURDATE())',
+    .dateTime || .timestamp
+        when column.usesCurrent && _fraction(column).isNotEmpty =>
+      ' DEFAULT CURRENT_TIMESTAMP${_fraction(column)}',
+    _ => super.defaultClause(column),
+  };
 
   @override
   String compileTableExists() =>
@@ -493,9 +524,7 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   String compileColumn(ColumnDefinition column) {
     final compiled = super.compileColumn(column);
     final text = column.commentText;
-    return text == null
-        ? compiled
-        : '$compiled COMMENT ${literal(text.replaceAll(r'\', r'\\'))}';
+    return text == null ? compiled : '$compiled COMMENT ${literal(text)}';
   }
 
   @override

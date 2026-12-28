@@ -20,7 +20,8 @@ final class WritesInParts extends Stream<RawSocketEvent> implements RawSocket {
         _source?.resume();
         _tell();
       }
-      ..onCancel = () => _source?.cancel();
+      // The one of `dart:io` closes when nobody listens any more.
+      ..onCancel = close;
   }
 
   static const int most = 64 * 1024;
@@ -51,6 +52,7 @@ final class WritesInParts extends Stream<RawSocketEvent> implements RawSocket {
       onError: _events.addError,
       onDone: () {
         _isClosing = true;
+        _underWay = null; // Nobody has to wait for it any more.
         _sent?.complete();
         _sent = null;
         _events.close();

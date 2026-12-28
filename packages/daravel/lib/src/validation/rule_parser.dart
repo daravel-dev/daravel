@@ -76,7 +76,9 @@ abstract final class RuleParser {
         for (final (i, segment) in segments.indexed)
           (
             segment,
-            _unchanging.contains(segment.split(':').first) ? rules[i] : null,
+            segment == 'url' || _unchanging.contains(segment.split(':').first)
+                ? rules[i]
+                : null,
           ),
       ];
       _kept[dsl] = (
@@ -99,10 +101,11 @@ abstract final class RuleParser {
   /// The rules with nothing in them that can be changed, so that one can
   /// serve every request. Any other has a list, a map or a set of its
   /// arguments (`in:a,b`), which is its caller's to change: it is made anew.
+  /// `url` is one of them only without schemes.
   static const Set<String> _unchanging = {
     'required', 'nullable', 'sometimes', 'bail', 'present', 'filled', //
     'prohibited', 'missing', 'exclude', 'string',
-    'integer', 'int', 'numeric', 'boolean', 'bool', 'list', 'url', 'uuid',
+    'integer', 'int', 'numeric', 'boolean', 'bool', 'list', 'uuid',
     'ulid', 'ip', 'ipv4', 'ipv6', 'json', 'alpha', 'alpha_num', 'alpha_dash',
     'ascii', 'lowercase', 'uppercase', 'hex_color', 'mac_address', 'base64',
     'date', 'min', 'max', 'between', 'size', 'digits', 'digits_between',
@@ -133,9 +136,52 @@ abstract final class RuleParser {
 
   static const Set<String> _looking = {
     'in', 'not_in', 'array', 'map', 'object', 'starts_with', 'ends_with', //
+    'url',
   };
   static const int _mostKept = 512;
   static const int _longestKept = 512;
+
+  /// The arguments of [text], which are read as Laravel's `str_getcsv` reads
+  /// them, but trimmed: one in double quotes may hold a comma, and a quote
+  /// written twice (`in:"a,b","5"""`), and is taken as it is.
+  static List<String> _arguments(String text) {
+    if (!text.contains('"')) {
+      return [for (final part in text.split(',')) part.trim()];
+    }
+    final arguments = <String>[];
+    var at = 0;
+    while (true) {
+      final quote = _quote.matchAsPrefix(text, at);
+      final argument = StringBuffer();
+      if (quote != null) {
+        at = quote.end;
+        while (at < text.length) {
+          final char = text[at++];
+          if (char == '"') {
+            if (!text.startsWith('"', at)) {
+              break;
+            }
+            at++;
+          } else if (char == r'\' && at < text.length) {
+            // As PHP: what follows is no end of the text, and both stay.
+            argument.write(char);
+            argument.write(text[at++]);
+            continue;
+          }
+          argument.write(char);
+        }
+      }
+      final comma = text.indexOf(',', at);
+      final rest = text.substring(at, comma < 0 ? text.length : comma);
+      arguments.add(quote == null ? rest.trim() : '$argument$rest');
+      if (comma < 0) {
+        return arguments;
+      }
+      at = comma + 1;
+    }
+  }
+
+  static final RegExp _quote = RegExp(r'\s*"');
 
   /// Parses one `name[:arg,arg]` segment.
   static Rule parseOne(String segment) {
@@ -143,11 +189,13 @@ abstract final class RuleParser {
     final name = colon == -1 ? segment : segment.substring(0, colon);
     final args = colon == -1
         ? const <String>[]
-        : segment.substring(colon + 1).split(',').map((a) => a.trim()).toList();
+        : _arguments(segment.substring(colon + 1));
     num number(int i) => num.parse(args[i]);
     int integer(int i) => int.parse(args[i]);
     // Laravel's validateBoolean: only a first parameter that is exactly `strict`.
+    // So validateInteger and validateNumeric, and `ascii` in validateAlpha.
     final strict = args.isNotEmpty && args[0] == 'strict';
+    final ascii = args.isNotEmpty && args[0] == 'ascii';
     return switch (name) {
       'required' => Rules.required(),
       'nullable' => Rules.nullable(),
@@ -214,8 +262,8 @@ abstract final class RuleParser {
       'timezone' => Rules.timezone(_timezoneGroup(args)),
       'required_without' => Rules.requiredWithout(args),
       'string' => Rules.string(),
-      'integer' || 'int' => Rules.integer(),
-      'numeric' => Rules.numeric(),
+      'integer' || 'int' => Rules.integer(strict: strict),
+      'numeric' => Rules.numeric(strict: strict),
       'boolean' || 'bool' => Rules.boolean(strict: strict),
       'array' => Rules.array(args.isEmpty ? null : args),
       'list' => Rules.list(),
@@ -225,7 +273,7 @@ abstract final class RuleParser {
       'current_password' => Rules.currentPassword(
         guard: args.isEmpty ? null : args.first,
       ),
-      'url' => Rules.url(),
+      'url' => Rules.url(protocols: args),
       'file' => Rules.file(),
       'image' => Rules.image(allowSvg: args.contains('allow_svg')),
       'dimensions' => DimensionsRule({
@@ -237,15 +285,16 @@ abstract final class RuleParser {
       'mimes' => Rules.mimes([for (final a in args) a.toLowerCase()]),
       'mimetypes' => Rules.mimetypes(args),
       'extensions' => Rules.extensions([for (final a in args) a.toLowerCase()]),
-      'uuid' => Rules.uuid(),
+      // Laravel's validateUuid: a version only when it is the one parameter.
+      'uuid' => Rules.uuid(version: args.length == 1 ? args[0] : null),
       'ulid' => Rules.ulid(),
       'ip' => Rules.ip(),
       'ipv4' => Rules.ipv4(),
       'ipv6' => Rules.ipv6(),
       'json' => Rules.json(),
-      'alpha' => Rules.alpha(),
-      'alpha_num' => Rules.alphaNum(),
-      'alpha_dash' => Rules.alphaDash(),
+      'alpha' => Rules.alpha(ascii: ascii),
+      'alpha_num' => Rules.alphaNum(ascii: ascii),
+      'alpha_dash' => Rules.alphaDash(ascii: ascii),
       'ascii' => Rules.ascii(),
       'lowercase' => Rules.lowercase(),
       'uppercase' => Rules.uppercase(),

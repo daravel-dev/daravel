@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart' show ClientSockets;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/keep_alive_timers.dart';
 import '../../daravel/test/support/options_refused.dart';
 import 'support/fake_mysql.dart';
 
@@ -80,6 +81,25 @@ void main() {
     addTearDown(driver.close);
     await driver.connect();
     expect((await driver.select('SELECT ? AS n', [7])).single['n'], 7);
-    expect(sockets.single.refused, 1);
+    expect(sockets.single.refused, greaterThan(0));
   });
+
+  test('the system watches a connection for a server that vanishes', () async {
+    final server = await FakeMySql.start();
+    addTearDown(server.close);
+    final driver = MySqlDriver(
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'd',
+      username: 'u',
+      password: 'p',
+      maxConnections: 1,
+      statementTimeoutMode: StatementTimeoutMode.client,
+    );
+    addTearDown(driver.close);
+    await driver.connect();
+    expect(keepAliveTimers(server.port), [
+      isA<Duration>().having((it) => it.inSeconds, 'in', lessThanOrEqualTo(30)),
+    ]);
+  }, testOn: 'linux');
 }

@@ -43,6 +43,30 @@ void main() {
   });
 
   group('DailyFileHandler', () {
+    test('a file that could not be opened is opened again once retryAfter has '
+        'passed, not before', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      const pause = Duration(milliseconds: 600);
+      final handler = DailyFileHandler(dir.path, retryAfter: pause);
+      final path = handler.pathFor(day);
+      Directory(path).createSync();
+      final failed = Stopwatch()..start();
+      handler.handle(record(day, 'lost'));
+      await handler.flush();
+      Directory(path).deleteSync();
+      handler.handle(record(day, 'too early'));
+      await handler.flush();
+      final early = failed.elapsed < pause;
+      await Future<void>.delayed(pause);
+      handler.handle(record(day, 'kept'));
+      await handler.close();
+      if (early) {
+        expect(messagesIn(File(path)), ['kept']);
+        expect(handler.dropped, 2);
+      }
+      expect(messagesIn(File(path)), contains('kept'));
+    });
+
     test('a file that cannot be opened is no uncaught error, and later lines '
         'land once it can be', () async {
       final day = DateTime.utc(2026, 11, 6, 12);

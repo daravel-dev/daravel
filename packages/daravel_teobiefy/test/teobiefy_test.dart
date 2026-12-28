@@ -949,12 +949,12 @@ void main() {
       test('a wildcard matches as Str::is, anchored at both ends', () async {
         app = await boot(const {}, allowlist);
         final session = await handshake();
-        // A trailing or doubled slash reaches the same route, and its name
-        // decides, not the path as sent.
+        // A slash at the end or an escape reaches the same route, and its
+        // name decides, not the path as sent.
         for (final path in [
           '/api/posts/7/comments',
           '/api/posts/7/',
-          '/api//posts/7',
+          '/api/posts/%37',
         ]) {
           final body = await json(await get(path, session.id));
           expect(body.keys, contains('data_enc'), reason: path);

@@ -147,8 +147,62 @@ void main() {
       final body = await response.bodyText();
       final temp =
           (jsonDecode(body) as Map<String, Object?>)['temp']! as String;
-      expect(temp, contains('daravel-uploads'));
       expect(File(temp).existsSync(), isFalse);
+      expect(File(temp).parent.existsSync(), isFalse);
+      expect(File(temp).parent.parent.path, Directory.systemTemp.path);
+    });
+
+    test(
+      'each upload is in a directory that no other user can enter',
+      () async {
+        final modes = <String, int>{};
+        final body = await parseMultipart(
+          Stream.value(
+            utf8.encode(
+              [
+                for (final name in ['a', 'b'])
+                  '--b\r\nContent-Disposition: form-data; name="$name"; '
+                      'filename="$name.txt"\r\n\r\n$name\r\n',
+                '--b--\r\n',
+              ].join(),
+            ),
+          ),
+          'b',
+        );
+        for (final file in body.files) {
+          final directory = File(file.path!).parent;
+          expect(directory.listSync(), hasLength(1));
+          modes[directory.path] = directory.statSync().mode & 0x1FF;
+        }
+        expect(modes, hasLength(2));
+        if (!Platform.isWindows) {
+          expect(modes.values, everyElement(0x1C0)); // rwx------
+        }
+        await deleteUploadedFiles(body.files);
+        for (final path in modes.keys) {
+          expect(Directory(path).existsSync(), isFalse);
+        }
+      },
+    );
+
+    test('a directory is left alone where the application put a file beside '
+        'the upload', () async {
+      final body = await parseMultipart(
+        Stream.value(
+          utf8.encode(
+            '--b\r\nContent-Disposition: form-data; name="a"; '
+            'filename="a.txt"\r\n\r\na\r\n--b--\r\n',
+          ),
+        ),
+        'b',
+      );
+      final directory = File(body.files.single.path!).parent;
+      addTearDown(() => directory.delete(recursive: true));
+      final thumbnail = File('${directory.path}/thumbnail')
+        ..writeAsStringSync('small');
+      await deleteUploadedFiles(body.files);
+      expect(directory.listSync().single.path, endsWith('thumbnail'));
+      expect(thumbnail.readAsStringSync(), 'small');
     });
 
     test('a body over the limit answers 413', () async {

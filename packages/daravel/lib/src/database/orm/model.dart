@@ -17,11 +17,12 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../column_rows.dart';
 import '../database_manager.dart';
-import '../postgres/pg_time_text.dart';
+import '../postgres/pg_value_text.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import '../result_buffer.dart';
 import 'casts.dart';
+import 'decimal_text.dart';
 import 'discarded_attributes.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
@@ -1002,7 +1003,7 @@ abstract base class Model extends _ModelHooks {
   static String? _numericTextOf(Object? value) => switch (value) {
     int() => '$value',
     double() => _floatText(value),
-    String() when _numericText.hasMatch(_phpTrim(value)) => value,
+    String() when DecimalText.isNumeric(_phpTrim(value)) => value,
     _ => null,
   };
 
@@ -1450,8 +1451,13 @@ abstract base class Model extends _ModelHooks {
   /// Deletes without firing events.
   Future<bool> deleteQuietly() => withoutEvents(delete);
 
-  /// Mass assigns and saves.
+  /// Mass assigns and saves a model that [exists]. Any other, new or
+  /// deleted, is left as it is and nothing is written: the result is
+  /// `false`, as in Laravel. [save] inserts one.
   Future<bool> update(Map<String, Object?> attributes) {
+    if (!exists) {
+      return Future.value(false);
+    }
     fill(attributes);
     return save();
   }
@@ -1470,12 +1476,17 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       modelDefinition.softDeletes ? await _requireRow() : await _findRow();
     }
+    return _delete(soft: modelDefinition.softDeletes);
+  }
+
+  /// The delete of [delete] and of [forceDelete], between its events.
+  Future<bool> _delete({required bool soft}) async {
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.deleting)) {
       return false;
     }
-    if (modelDefinition.softDeletes) {
+    if (soft) {
       setAttr(modelDefinition.deletedAt, _now());
       if (modelDefinition.timestamps) {
         setAttr(modelDefinition.updatedAt, _now());
@@ -1502,8 +1513,16 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Permanently deletes a soft-deletable model: the row it was read or
-  /// last saved as.
+  /// last saved as. Of a model without soft deletes it is [delete], as in
+  /// Laravel.
+  ///
+  /// Its observers hear `forceDeleting`, then `deleting` and `deleted` as of
+  /// any delete, with [isForceDeleting] true, then `forceDeleted`. A
+  /// [delete] the model overrides is not called, where Laravel calls it.
   Future<bool> forceDelete() async {
+    if (!modelDefinition.softDeletes) {
+      return delete();
+    }
     if (!exists) {
       return false;
     }
@@ -1511,18 +1530,27 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       await _findRow();
     }
-    if (_unheard) {
-      await null;
-    } else if (!await _fire(ModelEvent.forceDeleting)) {
+    if (!_unheard && !await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
-    exists = false;
+    _forceDeleting = true;
+    try {
+      if (!await _delete(soft: false)) {
+        return false;
+      }
+    } finally {
+      _forceDeleting = false;
+    }
     if (!_unheard) {
       await _fire(ModelEvent.forceDeleted);
     }
     return true;
   }
+
+  /// Whether a [forceDelete] is at its delete: true for the observers of its
+  /// `deleting` and `deleted`, as Laravel's `isForceDeleting()`.
+  bool get isForceDeleting => _forceDeleting;
+  bool _forceDeleting = false;
 
   /// Restores a soft-deleted model.
   Future<bool> restore() async {
@@ -1556,8 +1584,13 @@ abstract base class Model extends _ModelHooks {
   /// Reloads attributes (and drops loaded relations) from the database:
   /// the row the model was read or last saved as. The generated columns
   /// ([ModelDefinition.generated]) come back as the database computed
-  /// them.
+  /// them. A model that does not [exists] is given back as it is, as in
+  /// Laravel; one whose row is gone all the same is a
+  /// [ModelNotFoundException].
   Future<Model> refresh() async {
+    if (!exists) {
+      return this;
+    }
     _requireKey();
     if (_unsureKeys != null) {
       await _requireRow();
@@ -1920,12 +1953,16 @@ abstract base class Model extends _ModelHooks {
       final String raw => _phpTrim(raw),
       _ => throw _notANumber(column, value),
     };
-    if (text != null && !_numericText.hasMatch(text)) {
-      throw _notANumber(column, value);
-    }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
-      return cast.set(_decimalSum(text, amount))!;
+      final held = DecimalText.tryParse(text);
+      if (held == null) {
+        throw _notANumber(column, value);
+      }
+      return (held + _decimal(amount)).toFixed(cast.places);
+    }
+    if (text != null && !DecimalText.isNumeric(text)) {
+      throw _notANumber(column, value);
     }
     final current = text == null
         ? value as num
@@ -1945,12 +1982,6 @@ abstract base class Model extends _ModelHooks {
         'increment() of a value that is not a number',
       );
 
-  /// PHP's numeric string, without the white space around it: digits with
-  /// an optional sign, fraction and exponent.
-  static final RegExp _numericText = RegExp(
-    r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
-  );
-
   /// [text] without the white space PHP allows around a numeric string:
   /// " \t\n\r\v\f", and no other (not a no-break space, which Dart's
   /// `trim()` removes).
@@ -1967,55 +1998,12 @@ abstract base class Model extends _ModelHooks {
     return text.substring(start, end);
   }
 
-  /// [text] (PHP's numeric string) plus [amount], as exact decimal text.
-  static String _decimalSum(String text, num amount) {
-    final (a, aScale) = _scaled(text);
-    final (b, bScale) = _scaled(_plainDecimal(amount));
-    final scale = aScale > bScale ? aScale : bScale;
-    final ten = BigInt.from(10);
-    final sum = a * ten.pow(scale - aScale) + b * ten.pow(scale - bScale);
-    final digits = sum.abs().toString().padLeft(scale + 1, '0');
-    final sign = sum.isNegative ? '-' : '';
-    return scale == 0
-        ? '$sign$digits'
-        : '$sign${digits.substring(0, digits.length - scale)}.'
-              '${digits.substring(digits.length - scale)}';
-  }
-
-  /// Decimal text (with an optional exponent) as an integer and the
-  /// number of its digits after the point.
-  static (BigInt, int) _scaled(String text) {
-    final match = _decimalText.firstMatch(text)!;
-    var whole = match[2]!;
-    var fraction = match[3] ?? '';
-    var exponent = int.parse(match[4] ?? '0');
-    // Moves the point by the exponent.
-    while (exponent > 0) {
-      whole += fraction.isEmpty ? '0' : fraction[0];
-      fraction = fraction.isEmpty ? '' : fraction.substring(1);
-      exponent--;
-    }
-    while (exponent < 0) {
-      fraction = (whole.isEmpty ? '0' : whole[whole.length - 1]) + fraction;
-      whole = whole.isEmpty ? '' : whole.substring(0, whole.length - 1);
-      exponent++;
-    }
-    final digits = '$whole$fraction';
-    final value = BigInt.parse(digits.isEmpty ? '0' : digits);
-    return (match[1] == '-' ? -value : value, fraction.length);
-  }
-
-  static final RegExp _decimalText = RegExp(
-    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$',
-  );
-
-  /// [amount] as decimal text: the shortest text that reads back as it,
-  /// an exponent included (`1e-7`), which [_scaled] reads.
-  static String _plainDecimal(num amount) {
+  /// [amount] digit for digit: the shortest number that reads back as it.
+  static DecimalText _decimal(num amount) {
     if (!amount.isFinite) {
       throw ArgumentError.value(amount, 'amount', 'not a finite number');
     }
-    return '$amount';
+    return DecimalText.tryParse('$amount')!;
   }
 
   /// [increment] on a model that does not exist: by its current key, with
@@ -2460,11 +2448,28 @@ abstract base class Model extends _ModelHooks {
         );
       }
     }
-    if (pivot != null && show('pivot')) {
-      result['pivot'] = pivot;
+    if (pivot case final pivot? when show('pivot')) {
+      result['pivot'] = _pivotJson(pivot);
     }
     return result;
   }
+
+  /// [pivot] with its timestamps as dates when it has a `created_at`, as
+  /// Laravel's pivot model writes them (`AsPivot::hasTimestampAttributes`),
+  /// and its other columns as they are.
+  static Map<String, Object?> _pivotJson(Map<String, Object?> pivot) =>
+      pivot.containsKey('created_at')
+      ? {
+          for (final MapEntry(:key, :value) in pivot.entries)
+            key: key == 'created_at' || key == 'updated_at'
+                ? switch (value) {
+                    final String text => _timestampJson(text),
+                    final DatabaseDateTime date => jsonDate(date.plain),
+                    _ => value,
+                  }
+                : value,
+        }
+      : pivot;
 
   /// The names `toJson` is held to, or none when every one shows. What
   /// `makeVisible` named joins the `visible` list of a model that has one.
@@ -2537,17 +2542,19 @@ abstract base class Model extends _ModelHooks {
         _isTimestamp(key) &&
         modelDefinition.casts[key] == null &&
         !modelDefinition.accessors.containsKey(key)) {
-      return _jsonOfSqlDate(value, dateOnly: false) ??
-          _serialize(
-            // With an offset. Anything else that reads as a date (a zero
-            // date, a number) would come out as another one.
-            _sqlDateStart.hasMatch(value)
-                ? parseDateTime(value) ?? value
-                : value,
-          );
+      return _timestampJson(value);
     }
     return _serialize(value);
   }
+
+  /// The driver's text of a timestamp, [value], as JSON has the date.
+  static Object? _timestampJson(String value) =>
+      _jsonOfSqlDate(value, dateOnly: false) ??
+      _serialize(
+        // With an offset. Anything else that reads as a date (a zero date, a
+        // number) would come out as another one.
+        _sqlDateStart.hasMatch(value) ? parseDateTime(value) ?? value : value,
+      );
 
   static final RegExp _sqlDateStart = RegExp(
     r'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[ T][0-9]{2}:',
@@ -2710,8 +2717,9 @@ abstract base class Model extends _ModelHooks {
 
   /// A value as `toJson` writes it, through collections: a [Model] (also
   /// inside any `Iterable` or string-keyed `Map`, at any depth) becomes its
-  /// `toJson`, a [DateTime] its JSON date, an [Enum] its name. Laravel's
-  /// `toArray` does the same through `Arrayable` collections and arrays.
+  /// `toJson`, a [DateTime] its JSON date, an [Enum] its name, a [BigInt] its
+  /// text. Laravel's `toArray` does the same through `Arrayable` collections
+  /// and arrays.
   /// Any other [JsonSerializable] keeps its own `toJson`, even when it is an
   /// `Iterable` (as Laravel calls an `Arrayable`'s own `toArray`).
   static Object? _serialize(Object? value) => switch (value) {
@@ -2719,6 +2727,7 @@ abstract base class Model extends _ModelHooks {
     JsonSerializable() => value.toJson(),
     DateTime() => jsonDate(value),
     Enum() => value.name,
+    BigInt() => '$value',
     RawExpression() => value.sql,
     Map<String, Object?>() => {
       for (final MapEntry(:key, :value) in value.entries)
@@ -2726,7 +2735,7 @@ abstract base class Model extends _ModelHooks {
     },
     Iterable<Object?>() => [for (final item in value) _serialize(item)],
     null || String() || num() || bool() => value,
-    _ => pgTimeText(value) ?? value,
+    _ => pgValueText(value) ?? value,
   };
 
   @override

@@ -108,6 +108,12 @@ di `bundle/lib/`. Salin seluruh direktori `bundle/` ke server lalu jalankan
 `bin/server`. (`dart compile exe` tidak bisa dipakai karena menolak paket yang
 punya build hook.)
 
+`bin/server` tidak menerima argumen; pengaturannya datang dari environment dan
+`.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0 `bin/server.dart` dari
+proyek baru meneruskan argumennya ke `serveWith(createApp, arguments: args)`,
+yang lalu mengatakannya dan berakhir dengan exit code 64. Tanpa `arguments:`,
+`--port=8080` diabaikan.
+
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
 
@@ -474,9 +480,12 @@ per detik selama 30 detik, dengan satu isolate dimatikan di tengahnya:
 | server | mengganti isolate itu dan terus melayani | berakhir dengan exit code 1 setelah 1,1 detik |
 | request tanpa jawaban | 23 dari 60.000, di koneksi milik isolate itu | 1.690 di koneksi yang terputus, dan 4.277 ditolak sampai prosesnya berjalan lagi 2 detik kemudian |
 
-Di [engine native](#engine-http-native-eksperimental) dengan `relic`, yaitu
-bawaannya, jalankan paling sedikit dua proses di belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga
-server tetap hidup selama yang pertama dimulai lagi, dan hanya request di proses
+[Engine native](#engine-http-native-eksperimental) dengan
+[core milik Daravel sendiri](#core-milik-daravel-sendiri) mengganti isolate itu
+seperti `dart:io`. Dengan `relic`, yang melayani kalau build tidak punya library
+core itu, jalankan paling sedikit dua proses di
+belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga server tetap
+hidup selama yang pertama dimulai lagi, dan hanya request di proses
 yang hilang yang terputus. Di kedua engine, proxy yang mencoba ulang `GET` ke
 proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
@@ -1192,6 +1201,19 @@ penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
 menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
 dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 
+Di Linux `SIGHUP` menghentikan server dengan cara yang sama: proses
+menerimanya ketika terminalnya hilang. Server yang dijalankan agar hidup lebih
+lama dari terminalnya (`nohup`) terus berjalan, dan dengan `APP_PROCESSES` di
+atas 1 sinyal itu adalah [swap](#berganti-ke-rilis-baru). Di macOS
+sinyal itu langsung mengakhiri proses.
+
+Exit code sebuah penghentian adalah 0, juga bila `SHUTDOWN_TIMEOUT` yang
+mengakhirinya. Nilainya 1 bila sebuah worker isolate crash saat drain (baris di
+bawah menyebutnya di `missing_workers`), atau bila sebuah proses dari
+`APP_PROCESSES` berakhir dengan galatnya sendiri: siapa pun yang menghentikan
+server jadi tahu bahwa penghentiannya tidak bersih. systemd lalu menampilkan
+unit itu sebagai failed, dan tidak menjalankannya lagi setelah `systemctl stop`.
+
 Koneksi yang dibuat tepat saat socket pendengar ditutup akan di-reset, dan
 yang datang sesudahnya ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
 beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
@@ -1274,9 +1296,9 @@ Yang perlu dilakukan bila ada yang hilang:
 - **`write_failed`.** Bersama `timed_out`: klien yang membaca terlalu lambat,
   atau stream yang tidak berakhir sendiri. Naikkan `SHUTDOWN_TIMEOUT`, atau
   akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
-  klien yang dalam satu detik belum menerima penolakan atau jawaban atas body
-  yang masih dikirimnya, atau body yang sumbernya gagal, yang punya warning
-  sendiri.
+  klien yang selama satu detik tidak mengambil apa pun dari penolakan atau dari
+  jawaban atas body yang masih dikirimnya, atau body yang sumbernya gagal, yang
+  punya warning sendiri.
 - **`missing_workers`.** Cari `Killing worker` atau `exited unexpectedly` di
   atas baris itu. Worker yang dimatikan paksa tanpa melapor sedang terblokir,
   biasanya oleh handler yang menghitung tanpa jeda. Worker yang tertahan oleh
@@ -1462,6 +1484,13 @@ tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
 proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
 bertahan di sana.
 
+Di container dengan batas memori kecil, jalankan server di engine ini dengan
+`MALLOC_ARENA_MAX=1` di environment prosesnya (bukan di `.env`: glibc membacanya
+saat start). Thread library native lalu berbagi satu arena glibc, bukan
+masing-masing menyimpan memori yang sudah dibebaskan di arena sendiri. Pada beban
+sedang, 505 request/s, server terukur sama cepatnya dengan tanpa pengaturan itu;
+pada beban penuh, saat thread akan saling menunggu, belum diukur.
+
 ### Yang dihemat
 
 Diukur dengan `relic`. Waktu CPU proses server per request, untuk build AOT
@@ -1529,7 +1558,8 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
     tidak ditulis dengan huruf kapital (`get`, `PURGE`, `QUERY`): `400`
     kosong, dan koneksi ditutup;
   - head yang tidak bisa di-parse (byte NUL di sebuah field, dua field
-    `Content-Type`): `400` kosong, dan koneksi ditutup;
+    `Content-Type`, byte di luar ASCII pada target, `/é` alih-alih
+    `/%C3%A9`): `400` kosong, dan koneksi ditutup;
   - lebih dari satu field `Host`, juga jika isinya sama: sama;
   - HTTP/1.1 tanpa field `Host`, juga dengan target absolut: sama. `dart:io`
     melayaninya dengan alamat tempat ia listen, jadi health check yang memakai
@@ -1694,9 +1724,8 @@ menghitung sendiri. Yang sengaja berbeda:
 
 - **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang
-  dilanjutkan di baris berikutnya; baris di head, atau di potongan (chunk)
-  sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
-  atau baris ukuran chunk di atas 1 KB; target berupa URL utuh
+  dilanjutkan di baris berikutnya; baris di head yang hanya diakhiri LF;
+  target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
   yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
   `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa
@@ -1869,7 +1898,7 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
   Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
   karena peer mana pun bisa mengisi skema dan host.
-- Setiap hop `X-Forwarded-For` dibaca seperti Symfony membacanya:
+- Setiap hop `X-Forwarded-For` dibaca seperti Laravel membacanya:
   `203.0.113.7:50001` adalah `203.0.113.7` (gateway seperti Azure
   Application Gateway menambahkan port klien, yang tanpa ini memberi
   setiap koneksi `request.ip` dan batas laju sendiri),
@@ -1882,8 +1911,8 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
 - Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
   IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96
   atau lebih panjang) adalah rentang IPv4. Rentang IPv6 lain (`::/0`,
-  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak. IpUtils
-  Symfony juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
+  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak.
+  Laravel juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
   pernah mencocokkan peer IPv4 dengan rentang mapped; Daravel membaca
   alamat mapped sebagai host IPv4-nya, agar `::/0` tidak memercayai setiap
   klien IPv4 di socket dual-stack.
@@ -2152,6 +2181,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2178,6 +2208,17 @@ apa pun lainnya yang membuka file atau koneksi gagal dengan
 `Too many open files`. Unit queue dan scheduler di bawah memegang sedikit
 file dan memakai bawaannya; queue atau scheduler yang di-embed berjalan di
 proses server dan berbagi batasnya.
+
+Dengan tiga setelan `MALLOC_` itu, glibc mengembalikan memori bekas upload atau
+download yang besar. Bawaannya, buffer seperti itu tetap disimpan setelah
+dilepas, per thread, sehingga proses tetap kira-kira sebesar saat melayani file
+itu, di engine mana pun. Ini bukan kebocoran, tetapi batas memori (`MemoryMax`,
+atau batas container) jadi lebih dekat. Dengan login, stream yang terbuka, dan
+file 20 sampai 60 MB, tiga server memegang 500 sampai 650 MB setelah dua jam,
+sedangkan satu server dengan setelan ini sekitar 100 MB setelah satu jam, dengan
+waktu prosesor per request yang sama. glibc membacanya saat proses dimulai, jadi
+tempatnya di unit, atau di `environment:` sebuah container, bukan di `.env`.
+musl (Alpine) mengabaikannya.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:

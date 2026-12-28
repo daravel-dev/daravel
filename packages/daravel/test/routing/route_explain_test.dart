@@ -197,6 +197,29 @@ void main() {
       expect(tenant('/teams').source, RouteParameterSource.host);
     });
 
+    test('nor does one of a way that the lookup refused', () {
+      final (router: _, :kernel) = build((r) {
+        r
+            .get('/{dir}/{tenant?}', (_) => 'x')
+            .domain('{tenant}.example.test')
+            .where('dir', '[a-z/]+')
+            .where('tenant', 'acme|other');
+      });
+      for (final (path, tenant, source) in [
+        ('/a', 'acme', RouteParameterSource.host),
+        ('/a/b', 'acme', RouteParameterSource.host),
+        ('/a/other', 'other', RouteParameterSource.path),
+        ('/a/acme', 'acme', RouteParameterSource.path),
+      ]) {
+        final detail = kernel
+            .explain('GET', path, host: 'acme.example.test')
+            .parameterDetails
+            .firstWhere((detail) => detail.name == 'tenant');
+        expect(detail.value, tenant, reason: path);
+        expect(detail.source, source, reason: path);
+      }
+    });
+
     test('a domain route: the host parameters come first', () {
       final (router: _, :kernel) = build((r) {
         r.get('/who/{id}', (_) => 'x').domain('{org}.example.test');
@@ -856,6 +879,58 @@ void main() {
             c.route.routeName,
         ],
         ['first', 'second'],
+      );
+    });
+
+    test('a route reached in several ways: the one in which only the method '
+        'is wrong counts', () {
+      final (:router, :kernel) = build((r) {
+        r
+            .post('/{dir}/{file}/{rev?}', (_) => 'x')
+            .where('dir', '[a-z/]+')
+            .where('file', '[a-z/]+');
+      });
+      expect(router.lookup('POST', '/a/b/1'), isNotNull);
+      final candidate = router.candidates('GET', '/a/b/1').single;
+      expect(candidate.rejection, RouteRejection.method);
+      expect(candidate.parameters, {'dir': 'a', 'file': 'b', 'rev': '1'});
+      expect(
+        kernel.explain('GET', '/a/b/1').outcome,
+        RouteOutcome.methodNotAllowed,
+      );
+      // Here it is the last way in which nothing else is wrong.
+      final (router: last, kernel: _) = build((r) {
+        r
+            .post('/{dir}/{file}/{rev?}', (_) => 'x')
+            .where('dir', '[a-z/]+')
+            .whereNumber('file');
+      });
+      expect(last.lookup('POST', '/a/b/1'), isNotNull);
+      final other = last.candidates('GET', '/a/b/1').single;
+      expect(other.rejection, RouteRejection.method);
+      expect(other.parameters, {'dir': 'a/b', 'file': '1'});
+      // With the values that the lookup of its own method gives.
+      final (router: both, kernel: _) = build((r) {
+        r
+            .post('/{dir}/{file}', (_) => 'x')
+            .where('dir', '.*')
+            .where('file', '.*');
+      });
+      expect(
+        both.candidates('GET', '/a/b/c').single.parameters,
+        both.lookup('POST', '/a/b/c')!.params,
+      );
+      final (router: optional, kernel: _) = build((r) {
+        r.post('/{dir}/{file?}', (_) => 'x').where('dir', '.*');
+      });
+      expect(
+        optional.candidates('GET', '/a/b').single.parameters,
+        optional.lookup('POST', '/a/b')!.params,
+      );
+      // In none of them: the constraint, as before.
+      expect(
+        router.candidates('GET', '/a/1/2').single.rejection,
+        RouteRejection.constraint,
       );
     });
 

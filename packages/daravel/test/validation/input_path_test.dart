@@ -284,7 +284,11 @@ void main() {
       expect(PathPattern.parse('x*y.**.*').parts, ['x*y', '**', null]);
       expect(PathPattern.parse('').parts, ['']);
       expect(PathPattern.parse('a..').parts, ['a', '', '']);
-      expect(PathPattern.parse(r'a\.*').parts, [r'a\', null]);
+      expect(PathPattern.parse(r'a\.*').parts, ['a.*']);
+      expect(PathPattern.parse(r'a\.b.*.c\\.d').parts, ['a.b', null, r'c\.d']);
+      expect(PathPattern.parse(r'\.a.\.\..').parts, ['.a', '..', '']);
+      expect(PathPattern.parse(r'a\.b.*').written, r'a\.b.*');
+      expect(PathPattern.parse(r'a\.b.*').dotted, 'a.b.*');
       expect(PathPattern.parse('items.*.id').written, 'items.*.id');
       expect(PathPattern.parse('items.*.id').lastPart, 'id');
       expect(PathPattern.parse('items.*').lastPart, '*');

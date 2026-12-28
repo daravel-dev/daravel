@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 
 void main() {
   // As the core's secret_hash_test.dart has it, whose hash this one is.
-  group('wherever the hash is drawn, a name soon finds a free place: ', () {
+  group('for 2,000 places drawn, a name soon finds a free one: ', () {
     for (final (label, nameOf) in <(String, String Function(int))>[
       ('with a number', (i) => 'r$i'),
       ('with a number inside', (i) => 'column $i (new)'),

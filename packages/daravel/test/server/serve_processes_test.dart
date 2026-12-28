@@ -63,12 +63,16 @@ void main() {
 
   /// Starts the fixture on [port] and returns once it says its two
   /// processes listen, or fails with what it printed when it exits first.
-  Future<_Served> serve(int port) async {
+  /// [refusing] arguments, it has the port from its environment.
+  Future<_Served> serve(int port, {bool refusing = false}) async {
     final directory = await Directory.systemTemp.createTemp('daravel_procs_');
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [program, '$port'],
-      environment: {'SERVED_DIRECTORY': directory.path},
+      [program, if (!refusing) '$port'],
+      environment: {
+        'SERVED_DIRECTORY': directory.path,
+        if (refusing) 'SERVED_PORT': '$port',
+      },
     );
     final served = _Served(process);
     // A child has the parent's stdin as its lifeline: killing the parent
@@ -110,6 +114,23 @@ void main() {
         served.output.where((line) => line.contains('restarting')),
         isEmpty,
         reason: 'no child exited:\n${served.output.join('\n')}',
+      );
+    },
+  );
+
+  test(
+    'a server that refuses arguments starts its children with those it '
+    'chose for them',
+    timeout: const Timeout(Duration(minutes: 8)),
+    () async {
+      final port = await freePort();
+      final served = await serve(port, refusing: true);
+      expect(await which(port), '0');
+      expect(await which(port + 1), '1');
+      expect(
+        served.output.where((line) => line.contains('takes no arguments')),
+        isEmpty,
+        reason: served.output.join('\n'),
       );
     },
   );

@@ -204,14 +204,15 @@ final class PostgresValueChecks {
   }
 
   /// The values of [definition] (`pg_get_constraintdef`) when it says no
-  /// more than that [column] is one of a list of strings, else null.
+  /// more than that [column] is one of a list of strings, else null. A type
+  /// is in quotes when the server's `quote_all_identifiers` is on.
   static List<String>? listedValues(String definition, String column) {
     final name = '(?:${RegExp.escape(column)}|"${RegExp.escape(column)}")';
-    const cast = r'(?:::[a-z ]+(?:\(\d+\))?)?';
+    const cast = r'(?:::"?[a-z ]+"?(?:\(\d+\))?)?';
     const value = "\\(?E?'(?:[^']|'')*'$cast\\)?$cast";
     final match = RegExp(
-      '^CHECK \\(+$name\\)?(?:::text)? = '
-      '(?:ANY \\(+ARRAY\\[($value(?:, $value)*)\\]\\)*(?:::text\\[\\])?|'
+      '^CHECK \\(+$name\\)?(?:::"?text"?)? = '
+      '(?:ANY \\(+ARRAY\\[($value(?:, $value)*)\\]\\)*(?:::"?text"?\\[\\])?|'
       '($value))\\)+\$',
     ).firstMatch(definition);
     final list = match?.group(1) ?? match?.group(2);

@@ -1,24 +1,30 @@
 <!-- source: upgrading.md -->
-<!-- sha256:cdad6630b0f5 -->
-# Upgrade ke 1.34
+<!-- sha256:7952ac4e15f7 -->
+# Upgrade ke 1.35
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.33.x dan akan pindah
-ke 1.34. Semua perubahan yang tidak kompatibel di 1.34 disebutkan di sini.
-Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
-hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.34.x dan akan pindah
+ke 1.35. Semua perubahan yang tidak kompatibel di 1.35 disebutkan di sini.
+Setiap butir diawali dengan apa yang harus dikerjakan atau apa yang kini berlaku,
+dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya. Daftar
+lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.34 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.33. Aplikasi yang
-masih di 1.32 mengerjakan [Upgrade ke 1.33](#upgrade-ke-133) di bawah lebih dulu;
-sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.34 dalam satu langkah.
+1.35 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.34. Aplikasi yang
+masih di 1.33 mengerjakan [Upgrade ke 1.34](#upgrade-ke-134) di bawah lebih dulu;
+sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.35 dalam satu langkah.
 
-Periksa satu hal lebih dulu: **body `DB.transaction` yang mengakhiri transaksinya
-sendiri**, dengan `ROLLBACK` atau `COMMIT` sebagai SQL
-([di bawah](#yang-berubah-di-134)). `dartisan upgrade` menyebutkan file yang berisi
-SQL seperti itu. Di 1.34 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak
-perlu mengubah apa pun.
+Periksa dua hal lebih dulu. Compiler, test, dan start tidak melaporkannya:
+
+- **Klien yang menggabungkan base URL dengan path.** `https://api.example.com/` dan
+  `/posts` menjadi `//posts`, yang kini dijawab `404`
+  ([di bawah](#135-yang-gagal-saat-berjalan)).
+- **Kolom `TINYINT(1)` dan `BIT` di MySQL dan MariaDB.** Kini yang terbaca adalah angka
+  yang disimpannya ([di bawah](#135-yang-memberi-hasil-lain-tanpa-error)).
+
+Di 1.35 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
+pun.
 
 ## Langkah-langkahnya
-<!-- sha256:0de408217ccf -->
+<!-- sha256:6b44b092cfc7 -->
 
 1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang
    bisa ditemukan:
@@ -28,26 +34,435 @@ perlu mengubah apa pun.
    dartisan upgrade         # moves every Daravel package, names what to look at
    dart fix --apply
    dart analyze
+   dartisan lint
    dart test
    dartisan doctor
    ```
 
-   Bila dikerjakan sendiri, tulis `^1.34.0` di `pubspec.yaml` untuk `daravel` dan
+   Bila dikerjakan sendiri, tulis `^1.35.0` di `pubspec.yaml` untuk `daravel` dan
    semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
    `dart pub upgrade`.
-2. Perbaiki apa yang disebut `dart test` dan `dartisan doctor`. `doctor` membuat
-   setiap singleton aplikasi, jadi jalankan di tempat database dan Redis dari
-   `.env` Anda bisa dihubungi.
-3. Telusuri daftar di bawah. Pencariannya memakai `git grep`, yang bekerja sama di
-   semua shell dan membaca file yang dilacak git. Bila pencarian tidak menemukan
+2. Perbaiki apa yang disebut perintah-perintah itu. `doctor` membuat setiap singleton
+   aplikasi, jadi jalankan di tempat database dan Redis dari `.env` Anda bisa
+   dihubungi.
+3. Telusuri daftar-daftar di bawah. Pencariannya memakai `git grep`, yang bekerja sama
+   di semua shell dan membaca file yang dilacak git. Bila pencarian tidak menemukan
    apa-apa, butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
    `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
 5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy.
-   1.34 tidak membawa migration sendiri.
+   1.35 tidak membawa migration sendiri.
 
-## Yang berubah di 1.34
-<!-- sha256:b162df2b9dec -->
+## Yang berubah di 1.35
+<!-- sha256:a44a8fa3a399 -->
+
+### 1.35: yang bisa menghentikan start
+<!-- sha256:68bdcf0f565f -->
+
+- **Ambil satu segmen path utuh sebagai satu parameter.** Route dengan parameter di
+  samping teks tetap atau parameter lain, seperti `/files/{name}.{ext}` atau
+  `/@{user}`, menjadi `ArgumentError` saat didaftarkan. Dulu route itu terdaftar, tetapi
+  `routeParams['name']` tidak pernah ada. Tulis `/files/{file}` dengan
+  `where('file', ...)`, lalu bagi nilainya di handler. Errornya menyebut path-nya; untuk
+  menemukan semuanya sekaligus:
+
+  ```bash
+  git grep -nE "[A-Za-z0-9@._~-]\{[A-Za-z0-9_]+[?*]?\}|/\{[A-Za-z0-9_:]+[?*]?\}[A-Za-z0-9@._~{-]|/:[A-Za-z0-9_]+[.:]" -- '*.dart'
+  ```
+- **Berikan form request langsung ke route bertipenya**
+  (`git grep -nE "\.validates\(|(post|put|patch|delete)Validated\(" -- '*.dart'`).
+  `postValidated`, `putValidated`, `patchValidated`, atau `deleteValidated` dengan form
+  request lain di `.validates(...)` menjadi `StateError` saat didaftarkan. Dulu yang ada
+  di `.validates` menggantikan milik route itu sendiri, sehingga `authorize()`-nya tidak
+  ditanya.
+- **Ganti nama anggota `embed` di `Mailable`** (`git grep -nw "embed" -- '*.dart'`).
+  `Mailable` kini punya method bernama itu, yang menaruh gambar di dalam pesan
+  ([Mail](mail.md)), jadi anggota dengan signature lain tidak lagi bisa dikompilasi.
+- **MariaDB: `foreignUuid()` baru ke id lama memerlukan `CHAR(36)`**
+  (`git grep -n "foreignUuid(" -- '*.dart'`). Dengan driver `mariadb` di 10.7 atau lebih
+  baru, `uuid()`, `foreignUuid()`, dan `uuidMorphs()` membuat kolom `UUID`, bukan lagi
+  `CHAR(36)`, padahal MariaDB hanya menghubungkan kolom yang tipenya sama: migration-nya
+  gagal. Untuk id yang dibuat sebelum 1.35, tulis:
+
+  ```dart
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+  ```
+
+  Di tempat semua migration dijalankan lagi, misalnya database untuk test, semua kolom
+  itu menjadi `UUID`. Kolom seperti itu menolak teks yang bukan UUID, dan mengembalikan
+  huruf besar sebagai huruf kecil
+  ([Database](database.md#tipe-yang-bergantung-pada-database)).
+- **`arguments: args` untuk `serveWith` boleh Anda tambahkan sendiri.** Dengan itu,
+  server hasil kompilasi yang diberi argumen mengatakannya dan berakhir dengan exit code
+  64; tanpa itu, argumennya diabaikan seperti semula. Periksa dulu apa yang menjalankan
+  server: unit file atau container yang memberi argumen tidak lagi bisa menjalankannya.
+
+### 1.35: yang gagal saat berjalan
+<!-- sha256:e61a28f91d91 -->
+
+- **Hilangkan satu garis miring di tempat klien menggabungkan base URL dengan path.**
+  Path dengan segmen kosong sebelum akhirnya (`//posts`, `/api//posts`) dijawab `404`,
+  seperti di Laravel; dulu sampai ke route `/posts`. Hanya route yang mengambil sisa path
+  (`{path*}`, atau batasan seperti `.*`) yang masih menjawabnya. Garis miring di akhir
+  tetap tidak berpengaruh. Di kode dan pengaturan setiap klien, cari base URL yang
+  diakhiri garis miring, dan di access log cari `//`:
+
+  ```bash
+  git grep -nE 'https?://[A-Za-z0-9.:_/-]+/([^A-Za-z0-9.:_/{#?%$-]|$)'
+  ```
+- **Selesaikan `.` dan `..` sebelum mengirim path.** Path dengan segmen seperti itu, juga
+  yang ditulis `%2e`, dijawab `400` di setiap engine. Browser dan sebagian besar HTTP
+  client sudah menyelesaikannya sendiri ([Routing](routing.md)).
+- **Akhiri setiap baris pada body yang chunked dengan CRLF.** Klien yang menulis sendiri
+  chunk-nya dengan LF kini juga diputus koneksinya di `dart:io`, seperti di engine native.
+- **Sebutkan method yang dimiliki route di `_method` dan `X-HTTP-Method-Override`**
+  (`git grep -niE "_method|x-http-method-override"`, juga di klien). Kata yang tidak
+  dimiliki route mana pun (`FOO`) dijawab `405`, dan yang bukan kata (`P-T`) `400`; dulu
+  route `POST`-nya yang berjalan. Nilai kosong, `GET`, `HEAD`, `OPTIONS`, `CONNECT`, dan
+  `TRACE` tetap diabaikan.
+- **Periksa parameter `integer`, `numeric`, `alpha`, `alpha_num`, `alpha_dash`, `url`, dan
+  `uuid`: kini parameter itu berlaku.** Dulu diabaikan. `url:https` menolak `http://…`,
+  `integer:strict` menolak `'5'` dari form atau query, `alpha:ascii` menolak `é`, dan
+  `url:ftp` menerima `ftp`, tidak lagi `http`. `dartisan lint` melaporkan parameter yang
+  tidak dikenal rule-nya (`uuid:v4`) ([Validasi](validation.md)). Untuk menemukannya:
+
+  ```bash
+  git grep -nE "[^A-Za-z_](integer|numeric|alpha|alpha_num|alpha_dash|url|uuid):[A-Za-z0-9]" -- '*.dart'
+  ```
+- **Tanda kutip ganda di sekitar parameter rule tidak lagi menjadi bagian dari nilainya**
+  (`git grep -nE '[a-z_]:([^ ]*,)?[!-#]' -- '*.dart'`). `in:"a"` menerima `a`, dulu `"a"`.
+  Dengan begitu sebuah parameter bisa berisi koma: `in:"red, dark",blue`. Tanda kutip yang
+  memang bagian dari nilainya ditulis dua kali: `in:"6"" pipe"` menerima `6" pipe`.
+- **Backslash sebelum titik di kunci rule membuat titik itu bagian dari kunci**
+  (`git grep -nE "[A-Za-z_*][\\]\.[A-Za-z_*]" -- '*.dart'`, yang juga menampilkan regular
+  expression). `r'a\.b'` adalah kunci `a.b` di input itu sendiri; dulu kunci `b` di bawah
+  kunci `a\`. Hal yang sama berlaku untuk field yang disebut sebuah rule.
+- **Baca `list<T>()` dari data tervalidasi dengan tipe yang dijamin rule-nya**
+  (`git grep -n "\.list<" -- '*.dart'`). Semua isinya dikonversi sekaligus, jadi
+  `list<int>('ids')` bisa dipakai untuk form, dan isi yang bukan `T` menjadi `StateError`
+  saat dipanggil. Dulu baru gagal saat isinya dipakai. Hasilnya daftar baru: apa yang
+  Anda tulis ke dalamnya tidak lagi muncul di data tervalidasi.
+- **MySQL dan MariaDB: naikkan `DB_QUERY_TIMEOUT` bila sebuah `COMMIT` bisa berlangsung
+  lebih lama** dari nilai itu ditambah lima detik, misalnya saat ada backup yang memegang
+  `FLUSH TABLES WITH READ LOCK`. Hasilnya kini
+  [`UnknownCommitException`](database.md#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit),
+  dan koneksinya ditutup; dulu ditunggu selama apa pun.
+- **MySQL dan MariaDB: `SELECT` di dalam transaksi kehilangan koneksinya setelah waktu
+  yang sama**, beserta transaksinya, seperti `SELECT` di luar transaksi. Biasanya server
+  sudah menghentikannya lebih dulu. Itu tidak terjadi bila Anda memasang
+  `max_execution_time` atau `max_statement_time` yang lebih panjang di luar transaksi,
+  misalnya di `onConnectionOpen` (`git grep -niE "max_(execution|statement)_time"`), dan
+  di MySQL juga tidak untuk stored function yang menulis. Naikkan `DB_QUERY_TIMEOUT` di
+  sana, atau beri statement-nya hint: `/*+ MAX_EXECUTION_TIME(600000) */`
+  ([Database](database.md#statement-timeout-di-mysql-dan-mariadb)).
+- **MariaDB: statement yang dihentikan server pada `DB_QUERY_TIMEOUT` menjadi
+  `StatementTimeoutException`, juga bila MariaDB tidak memberi error.** Dulu, setelah
+  server sempat berhenti total, sebagian dijawab seolah-olah tidak menemukan apa pun:
+  tanpa baris, hitungan 0, tidak ada baris yang berubah.
+- **`daravel_permission`: beri setiap model alias bila memakai
+  `Relation.enforceMorphMap`** (`git grep -n "enforceMorphMap(" -- '*.dart'`). Memberi
+  role atau permission ke model tanpa alias kini melempar error, seperti di Laravel; dulu
+  class-nya yang disimpan.
+- **`daravel_permission`: bilangan bulat adalah id permission**
+  (`git grep -nE "(givePermissionTo|revokePermissionTo|syncPermissions)\(" -- '*.dart'`).
+  Di ketiga method ini dulu angka dibaca sebagai nama permission. Teks yang berisi angka
+  tetap sebuah nama.
+- **`daravel_payments`: tangkap `ServiceUnavailableHttpException` di sekitar pemanggilan
+  `handleWebhook` milik Anda sendiri** (`git grep -n "handleWebhook(" -- '*.dart'`).
+  Itulah yang dilempar gateway yang key-nya belum lengkap, dengan `ConfigException`
+  sebagai `cause`-nya; dulu `ConfigException` itu sendiri yang dilempar. Gateway-nya
+  mendapat `503`, tidak lagi `500`.
+
+### 1.35: yang memberi hasil lain, tanpa error
+<!-- sha256:9c4f5aa28c47 -->
+
+- **Periksa setiap route yang batasannya mengizinkan garis miring** (`.*`, `.+`, `[^.]+`,
+  `\S+`, `pattern` untuk seluruh router, `whereIn` dengan nilai yang berisi garis miring).
+  Parameternya mengambil beberapa segmen, seperti di Laravel, jadi route itu juga menjawab
+  path yang lebih dalam, dan `/{any}` juga menjawab `/`, yang dulu tidak dijawab route mana
+  pun: `404`, atau `405` untuk path sebuah route `POST`, atau sampai ke route fallback atau
+  `withUpstream`. Yang dulu dijawab route lain atau file `withStatic` tetap dijawab
+  olehnya. Agar tetap satu segmen, tulis `[^/]+`. Pencarian ini juga menampilkan query
+  dengan teks seperti itu:
+
+  ```bash
+  git grep -nE "(where|pattern)\('[A-Za-z0-9_]+', *r?'.*([.][*+]|\[\^|[\\][SDW]|/)" -- '*.dart'
+  ```
+- **Klien yang menginginkan JSON perlu menyebutnya paling awal di `Accept`**
+  (`git grep -niE "accept.{0,6}:.*,.*json"`, juga di klien). Dengan
+  `Accept: text/html, application/json`, klien mendapat apa yang didapat browser: redirect
+  untuk tamu atau form yang tidak valid, dan halaman error HTML di mode debug. Dulu cukup
+  bila JSON disebut di mana saja. Yang menentukan adalah tipe dengan `q` tertinggi, dan
+  bila ada beberapa, yang pertama. Klien yang hanya mengirim `application/json` tidak
+  terpengaruh.
+- **Bandingkan boolean dengan `data.boolean('flag')`, bukan sebagai teks**
+  (`git grep -nE "[!=]= *'(true|false)'" -- '*.dart'`). `string` dan `maybeString` dari
+  data tervalidasi menghasilkan `'1'` untuk true dan `''` untuk false, seperti PHP, dan
+  `'10'` untuk `10.0` di JSON. Dulu `'true'`, `'false'`, dan `'10.0'`.
+- **`request.integer('flag')` dan `request.float('flag')` menghasilkan 1 atau 0 untuk
+  boolean**, seperti di Laravel. Dulu hasilnya nilai fallback.
+- **Tambahkan `required` pada field lainnya bila field itu harus ada.** Dengan
+  `date_format` pada sebuah field, `before:other`, `after:other`, dan sejenisnya lolos
+  selama `other` tidak ada atau `null`, seperti di Laravel; dulu gagal. Untuk
+  menemukannya:
+
+  ```bash
+  git grep -nE "date_format:[^']*(before|after)|(before|after)[^']*date_format:" -- '*.dart'
+  ```
+- **Tulis `uuid:4` bila yang dimaksud adalah id versi itu**
+  (`git grep -nwE "uuid" -- '*.dart'`). `uuid` saja juga meloloskan UUID nil dan GUID
+  lama, seperti di Laravel; dulu hanya versi 1 sampai 8.
+- **`in` menerima boolean dan angka menurut teks yang diberikan PHP**: `in:1,0` menerima
+  `true`, dan `in:1` menerima `1.0` di JSON. Dulu keduanya ditolak. Tidak ada nilai yang
+  dulu diterima lalu kini ditolak.
+- **Kunci kosong ikut dihitung dalam path sebuah nilai.** `distinct` juga membandingkan
+  nilai di bawah kunci seperti itu, yang dulu lolos. `except` milik
+  `TrimStringsMiddleware`, atau input transformer buatan sendiri, melihat path lengkapnya:
+  `.password`, bukan `password`, untuk `{"": {"password": …}}`.
+- **MySQL dan MariaDB: beri cast `boolean` pada `TINYINT(1)` yang Anda bandingkan dengan
+  1**, bila isinya bisa selain 0 dan 1. Cast itu bernilai true untuk setiap angka selain
+  0. Kolom seperti itu kini terbaca sebagai angka yang disimpannya, seperti di Laravel.
+  Dulu setiap angka di atas 0 terbaca 1 dan yang di bawahnya 0, jadi status 2 menjadi 1 di
+  query, di model, dan di JSON-nya. Kolom-kolomnya:
+
+  ```sql
+  SELECT table_name, column_name, column_type FROM information_schema.columns
+  WHERE table_schema = DATABASE()
+    AND (data_type = 'bit' OR column_type LIKE 'tinyint(1)%');
+  ```
+
+  Perbandingan dengan 0 atau 1, dan kode yang membaca byte pertama sebuah `BIT` (butir
+  berikutnya):
+
+  ```bash
+  git grep -nE "\['[A-Za-z_]+'\](\[0\]| *[!=]= *[01]\b)" -- '*.dart'
+  ```
+- **MySQL dan MariaDB: baca `BIT` sebagai angka**, `row['flags']` sebagai ganti
+  `row['flags'][0]`. Dulu hasilnya daftar byte. Di atas 2^63 - 1 hasilnya `BigInt`.
+  Jalankan lagi `dartisan model:sync` untuk model dengan kolom seperti itu: accessor-nya
+  kini `int`. Penulisan tetap menerima byte. Beberapa ekspresi atas `BIT` memerlukan
+  `+ 0` ([Database](database.md)).
+- **MySQL dan MariaDB: `DATETIME`, `TIMESTAMP`, atau `TIME` punya angka pecahan detik
+  sebanyak yang dimiliki kolomnya**, seperti di Laravel: `2026-02-28 13:14:15.120` untuk
+  `DATETIME(3)`. Dulu query dengan binding memberi enam angka, atau tidak satu pun bila
+  semuanya nol. Periksa kode dan klien yang membandingkan atau memotong teks ini.
+- **MySQL dan MariaDB: kirim `'$number'` bila sebuah `BigInt` dimaksudkan sebagai teks**
+  (`git grep -nw "BigInt" -- '*.dart'`). `BigInt` kini dikirim sebagai angka bila muat di
+  `BIGINT`; dulu sebagai teks. Yang dimaksud adalah teks bila Anda membandingkannya dengan
+  kolom teks atau path JSON, menyimpannya sebagai teks di bawah path JSON, atau menyebut
+  anggota `ENUM` atau `SET`. Tanpa itu, yang ditemukan atau disimpan bisa lain, tanpa
+  error. Kolom JSON utuh dan `JSON_CONTAINS` di MySQL menolak angka
+  ([Database](database.md)).
+- **PostgreSQL: pakai `whereLike()` atau `'ilike'` untuk mencari di `citext` tanpa
+  membedakan huruf besar dan kecil** (`git grep -n ", *'like'," -- '*.dart'`).
+  `where(column, 'like', ...)` membandingkan teks kolomnya, seperti di Laravel, jadi huruf
+  besar dan kecil dibedakan; `char(n)` dibandingkan tanpa spasi pengisinya. `text` dan
+  `varchar` tetap seperti semula.
+- **Migration: `float()` baru adalah double, `uuid()` baru di MariaDB adalah `UUID`**
+  (`git grep -nE "\.(float|uuid|foreignUuid|uuidMorphs|nullableUuidMorphs)\(" -- '*.dart'`).
+  Tabel yang sudah ada mempertahankan tipenya, dan `dartisan schema:diff` melaporkan
+  bedanya. Ubah kolomnya di migration baru, `table.float('ratio').change()`, atau tulis
+  migration lama sesuai tabelnya: `table.float('ratio', precision: 24)`,
+  `table.char('id', length: 36)`.
+- **Migration di MySQL dan MariaDB: tulis setiap backslash di nilai default atau nilai
+  enumeration satu kali**
+  (`git grep -nE "(defaultTo|enumeration)\(.*[\\][\\]" -- '*.dart'`; di teks tanpa `r`,
+  `\\` berarti satu). Dua backslash menjadi dua bila migration-nya dijalankan lagi untuk
+  database baru; dulu satu di antaranya hilang. Di koneksi yang `modes`-nya berisi
+  `NO_BACKSLASH_ESCAPES`, beri nilai default-nya dengan `defaultRaw()`. Tabel yang sudah
+  ada mempertahankan default-nya:
+  `t.string('type').defaultTo(r'App\Models\User').change()` memperbaiki default yang
+  kehilangan backslash-nya.
+- **Hitung lewat `DB.table('posts')` bila `updated_at` harus tetap**
+  (`git grep -nE "\.(increment|decrement)\(" -- '*.dart'`).
+  `Post.query().increment('views')` dan `decrement` memperbarui `updated_at` baris-barisnya,
+  seperti di Laravel, dan dengan itu juga daftar yang diurutkan menurut kolom itu, kunci
+  cache, atau ETag. `DB.table` tidak mengenal scope milik model: tulis sendiri kondisinya.
+  Guard di `bulkWriteGuards` melihat `updated_at` di antara `values`. Beri
+  `timestamps: false` pada model yang tabelnya tidak punya kolom itu.
+- **Buat baris dengan `create({...})`, bukan dengan `update({...})` pada model baru**
+  (`git grep -nE "newInstance\(|ModelNotFoundException" -- '*.dart'`). `update()` dan
+  `updateQuietly()` pada model yang belum pernah disimpan atau sudah dihapus tidak menulis
+  apa pun dan menghasilkan `false`; dulu barisnya ditambahkan. `refresh()` pada model
+  seperti itu mengembalikannya apa adanya, dulu melempar `ModelNotFoundException`: periksa
+  `model.exists`.
+- **`forceDelete()` juga memicu `deleting` dan `deleted`**, di antara `forceDeleting` dan
+  `forceDeleted`, seperti di Laravel (`git grep -nE "forceDelet(ing|ed|e\()" -- '*.dart'`).
+  Observer yang mengerjakan hal yang sama di keduanya kini mengerjakannya dua kali: simpan
+  di `deleting` saja, atau periksa `model.isForceDeleting` di sana. Observer untuk model
+  tanpa soft delete hanya mendengar `deleting` dan `deleted`, jadi pindahkan ke sana apa
+  yang mendengarkan dua event lainnya. `deleted` yang menyimpan model menulis barisnya
+  lagi: periksa `model.exists` dulu.
+- **Upgrade `daravel_activitylog` dan `daravel_medialibrary` bersama `daravel`.** Di samping
+  1.35, `daravel_activitylog` versi 1.34 mencatat dua activity `deleted` untuk satu
+  `forceDelete()`, dan `daravel_medialibrary` versi 1.34 menghapus media sebelum observer
+  `deleting` sempat membatalkannya. Di daftar `observers`, tulis observer yang `deleting`-nya
+  bisa membatalkan sebelum `MediaObserver` (`git grep -n "MediaObserver" -- '*.dart'`): bila
+  ditanya sesudahnya, barisnya tetap ada tetapi medianya sudah hilang.
+- **`sync`, `syncWithoutDetaching`, dan `toggle` menganggap teks `'1'` sebagai id 1**
+  (`git grep -nE "\.(sync|syncWithoutDetaching|toggle)\(" -- '*.dart'`), seperti di Laravel.
+  `toggle(['1'])` melepas baris yang ada, dan `sync(['1'])` membiarkannya; dulu ditulis baris
+  kedua, atau baris baru sebagai gantinya. `attached` kini berisi angka.
+- **`created_at` dan `updated_at` milik pivot menjadi tanggal ISO-8601 di JSON**,
+  `2026-01-02T03:04:05.000000Z`; dulu teks kolomnya (`git grep -niw "pivot"`, di klien).
+  `model.pivot` di Dart tetap seperti semula. Nilai yang Anda berikan ke `attach()` ditulis
+  apa adanya; dulu relasi dengan `withTimestamps` menulis waktu pemanggilannya.
+- **`ResourceWrapping.wrap('items')` juga menamai baris-baris sebuah halaman**
+  (`git grep -n "ResourceWrapping" -- '*.dart'`): `{items, links, meta}`, seperti di Laravel.
+  Dulu tetap di bawah `data`, jadi buat klien membacanya di kunci yang baru, dan tulis ulang
+  klien Flutter dengan `dartisan client:flutter`.
+- **Setelah `ResourceWrapping.disable()`, baca resource dengan data `additional` atau
+  `withMeta` di bawah `data`** (`git grep -nE "additional\(|withMeta\(" -- '*.dart'`).
+  Jawabannya `{"data": {"id": 1}, "version": 1}`, seperti di Laravel; dulu
+  `{"id": 1, "version": 1}`. Untuk dokumen OpenAPI, beri route seperti itu schema seluruh
+  body-nya, dengan `shape: .raw`.
+- **Taruh entri resource sebelum merge yang berisi kunci yang sama**
+  (`git grep -nE "merge(When)?\(|whenLoaded\(" -- '*.dart'`). Untuk kunci yang muncul dua
+  kali, nilai pertama yang dipakai, seperti di Laravel; dulu yang terakhir. Fungsi di
+  `whenLoaded` tidak lagi dijalankan untuk relasi termuat yang null: entrinya menjadi null.
+- **Dengan wrapper selain `data`, beri tahu dokumen OpenAPI route mana yang tidak
+  mengikutinya**: `contentType: 'application/vnd.api+json'` di `returns` untuk
+  `JsonApiResource`, `raw: true` untuk paginator tanpa resource
+  ([Routing](routing.md#validasi-dan-respons-yang-dideklarasikan)). Sampai itu ditulis,
+  dokumennya menyebut wrapper itu juga untuk route tersebut. Terima apa yang kemudian
+  dilaporkan `dartisan api:breaking` tentang route dengan `raw: true`, dan tentang route yang
+  item-nya punya anggota bernama sama dengan wrapper-nya: yang berubah dokumennya, bukan
+  jawabannya.
+- **Dokumen OpenAPI memuat nilai `in` dalam tipe field-nya**: `[1, 2]` untuk
+  `integer|in:1,2`. Dulu isinya teks `["1", "2"]`. Periksa apa yang membaca dokumen itu,
+  misalnya klien yang dibuat dengan alat lain.
+- **Klien Flutter yang dibuat ulang bisa punya tipe lain**: `List<int?>` dan `Future<User?>`
+  bila metadata mengatakan bahwa isi daftar atau jawabannya boleh `null`, dan `Tag2` untuk
+  objek kedua yang berjudul `Tag`. Tangani `null`-nya, atau sebutkan class-nya;
+  `dart analyze` menunjukkan tempatnya. Jawaban API-nya tetap sama.
+- **Klien itu mengirim boolean di query sebagai `1` atau `0`**, tidak lagi `true` atau
+  `false`. Rule `boolean` dan `request.boolean` membaca keduanya. Ubah handler yang
+  membandingkan teksnya, `request.query['active'] == 'true'` (pencarian `'true'` di atas
+  menemukannya).
+- **`daravel_permission`: lihat baris yang memakai alias sebelum deploy**, bila aplikasi punya
+  morph map (`git grep -nE "[mM]orphMap\(" -- '*.dart'`) dan berbagi tabel dengan Laravel.
+  Role dan permission yang diberikan Laravel dengan alias dulu tidak berpengaruh di Daravel,
+  dan kini berlaku. Baris baru memakai alias; yang memakai class tetap berlaku
+  ([Permission](permissions.md#berbagi-role-dengan-aplikasi-laravel)).
+
+  ```sql
+  SELECT model_type, COUNT(*) FROM model_has_roles GROUP BY model_type;
+  SELECT model_type, COUNT(*) FROM model_has_permissions GROUP BY model_type;
+  ```
+- **`daravel_excel`: karakter kontrol tetap ada di ekspor XLSX**, ditulis seperti cara Excel
+  (`_x0001_`); dulu dihilangkan. Impor membaca `_x005F_x0001_` sebagai teks `_x0001_`, sesuai
+  maksud Excel. PhpSpreadsheet tidak mengenal `_x005F_`.
+- **`CACHE_LIMITER=file`: jendela rate limit yang sedang terbuka dimulai lagi satu kali**, saat
+  upgrade. Selama proses lama dan baru berjalan berdampingan, setiap versi menghitung
+  sendiri-sendiri.
+- **`REVERB_SCALING_ENABLED`: setiap isolate worker membaca anggota presence channel-nya setiap
+  30 detik** dan mengirim ke kliennya apa yang terlewat. Atur waktunya dengan
+  `REVERB_SCALING_RECONCILE`, atau `0` agar tidak pernah
+  ([Broadcasting](broadcasting.md#beberapa-server)).
+- **Masuk dulu ke channel sebelum mengirim client event di sana** (`whisper` milik Echo). Klien
+  yang belum masuk mendapat `pusher:error` dengan kode `4009`; dulu event-nya dibuang tanpa
+  pemberitahuan.
+- **`daravel_mcp`: klien yang membaca kode error menemukan `-32022`** untuk
+  `MCP-Protocol-Version` yang tidak dikenal server, dengan versi yang dikenal di
+  `data.supported`. Dulu `-32000`; statusnya tetap `400`. `GET` atau `DELETE` dengan header
+  seperti itu dijawab `405`.
+- **Di Linux, `SIGHUP` menghentikan server seperti `SIGTERM`**
+  (`git grep -niE "sighup|kill.* -(1|hup)\b"`, di skrip dan unit file). Dulu prosesnya langsung
+  berakhir, dan pada server yang menjadi proses 1 di sebuah container sinyal itu tidak
+  berpengaruh. Di bawah `nohup` server tetap berjalan, dan dengan `APP_PROCESSES` di atas 1
+  sinyal itu tetap berarti swap.
+- **Penghentian yang di dalamnya sebuah isolate worker crash berakhir dengan exit code 1**,
+  begitu juga bila sebuah proses dari `APP_PROCESSES` berakhir dengan error sendiri. Dulu 0.
+  Periksa apa yang membaca exit code itu, misalnya systemd atau skrip deploy.
+- **`LOG_CHANNEL`, `LOG_STACK`, dan `Log.channel` mengenal semua nama channel milik Laravel**
+  (`git grep -n "Log\.channel(" -- '*.dart'`). Dulu `single` dan yang lainnya melempar
+  `ConfigException`. Channel yang Anda daftarkan sendiri dengan nama itu tetap didahulukan.
+  Daravel tidak punya `slack`, `papertrail`, atau `syslog`: peringatan saat boot menyebut ke
+  mana barisnya pergi ([Konfigurasi](configuration.md)).
+
+### 1.35: nama baru
+<!-- sha256:08af513fb772 -->
+
+- **`AdvisingHealthCheck` dan `ReconnectingRelay`** baru di `package:daravel`. Ganti nama milik
+  Anda, atau sembunyikan nama dari package di import-nya, bila `dart analyze` melaporkan
+  bentrok.
+- **`extension` buatan sendiri yang menambahkan apa yang kini dimiliki class-nya tidak dipakai
+  lagi**, dan tidak ada yang melaporkannya: `Request.wantsJson`, `Model.isForceDeleting`, atau
+  frekuensi scheduler seperti `everyThreeMinutes()`. Hapus milik Anda
+  (`git grep -nE "extension (.* )?on (Request|Model|ScheduledTask|HasManyThrough)" -- '*.dart'`).
+- **`ChannelState` buatan sendiri dengan relay kini ditanya `members`**
+  (`git grep -nE "implements .*(ChannelState|BroadcastRelay)" -- '*.dart'`):
+  `{'channels': [...]}`, dijawab per channel dengan
+  `{'members': {userId: userInfo}, 'silent': [userId, ...]}`, atau dengan null bila saat itu
+  tidak bisa dipastikan. Yang menolaknya disebut satu kali di log, dan kliennya diberi tahu apa
+  yang juga diberitahukan sebelumnya. Relay yang koneksinya bisa terputus mengimplementasikan
+  `ReconnectingRelay`.
+
+## Kembali ke 1.34
+<!-- sha256:e3140235fe1d -->
+
+Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru, misalnya
+`model.isForceDeleting` atau `float(precision:)`, tidak bisa dikompilasi dengan 1.34, dan
+sebagian dari yang diminta halaman ini berarti lain di sana: `givePermissionTo(3)` kembali
+berarti sebuah nama, dan parameter `uuid:4` diabaikan.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
+  worker, dan scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
+- **Di project**, kembalikan revisi dari sebelum upgrade beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang dibangun
+  dengan 1.35 tidak boleh di-deploy lagi: build ulang.
+- **Di `.env`**, hapus nama channel yang tidak dikenal 1.34 dari `LOG_CHANNEL` dan
+  `LOG_STACK`: `single`, `stderr`, `errorlog`, `emergency`, `slack`, `papertrail`, `syslog`.
+  1.34 tidak bisa start dengan salah satunya.
+
+1.35 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan worker
+dari kedua versi bisa berjalan berdampingan di satu database dan satu Redis selama Anda
+berpindah, dan selama Anda kembali; presence channel juga. Ketahui apa yang tidak mereka bagi:
+
+- **`daravel_permission` dengan morph map.** 1.34 tidak melihat role dan permission yang disimpan
+  1.35 dengan alias, dan juga tidak mencabutnya. Beri dan cabut hanya setelah semua proses
+  menjalankan versi yang sama. Setelah kembali, dan bila tidak ada aplikasi Laravel yang berbagi
+  tabelnya, isi class di baris-baris itu, juga di `model_has_permissions`:
+
+  ```sql
+  UPDATE model_has_roles SET model_type = 'App\\Models\\User' WHERE model_type = 'user';
+  ```
+
+  Itu untuk MySQL dan MariaDB; di PostgreSQL dan SQLite tulis setiap backslash satu kali.
+- **`CACHE_LIMITER=file`.** Setiap versi menghitung percobaan sendiri-sendiri, jadi sebuah batas
+  bisa meloloskan dua kali lipat, dan hitungannya dimulai lagi satu kali saat Anda kembali.
+- **Tabel yang dibuat 1.35 di MariaDB dengan `uuid()`** mempertahankan kolom `UUID`-nya. 1.34
+  membuat `CHAR(36)` untuk `foreignUuid()`, yang tidak bisa dihubungkan MariaDB ke kolom itu:
+  jangan jalankan migration seperti itu dengan 1.34.
+- **Angka di MySQL dan MariaDB.** `TINYINT(1)` yang berisi 2 kembali menjadi 1 di jawaban 1.34,
+  dan `BIT` menjadi daftar byte.
+- **Mail di antrean dengan gambar dari `embed()`.** Worker 1.34 mengirim gambarnya sebagai
+  lampiran, dan pesannya tidak menampilkannya. Pindahkan worker lebih dulu, dan kembalikan
+  paling akhir.
+
+## Upgrade ke 1.34
+<!-- sha256:c3a6d11462e5 -->
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.33.x, baik yang berhenti di 1.34
+maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak kompatibel di 1.34
+disebutkan di sini. Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku
+untuk Anda hanya bila Anda memakai apa yang disebutnya. 1.34 mensyaratkan Dart 3.14 atau
+lebih baru, sama seperti 1.33. Aplikasi yang masih di 1.32 mengerjakan
+[Upgrade ke 1.33](#upgrade-ke-133) di bawah lebih dulu.
+
+Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
+1.34, tulis sendiri `">=1.34.0 <1.35.0"` untuk semua package Daravel, lalu jalankan
+`dart pub upgrade`: `^1.34.0` juga mengambil versi sesudahnya. 1.34 tidak membawa
+migration sendiri, dan tidak ada pengaturan yang harus diubah.
+
+Periksa satu hal lebih dulu: **body `DB.transaction` yang mengakhiri transaksinya
+sendiri**, dengan `ROLLBACK` atau `COMMIT` sebagai SQL
+([di bawah](#yang-berubah-di-134)). `dartisan upgrade` menyebutkan file yang berisi
+SQL seperti itu.
+
+### Yang berubah di 1.34
+<!-- sha256:5d2284d83dd7 -->
 
 - **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
   SQL.** Body `DB.transaction` yang mengirim `ROLLBACK` atau `ABORT`, juga di dalam
@@ -133,15 +548,30 @@ perlu mengubah apa pun.
   `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
   `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
   (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
+- **Class milik Anda yang bernama `StopCensus` atau `ServerTransportCounted`**
+  bentrok dengan class baru Daravel. Di tempat yang dilaporkan `dart analyze`,
+  sembunyikan milik Daravel di import-nya:
+  `import 'package:daravel/daravel.dart' hide StopCensus;` (begitu juga
+  `package:daravel/http.dart`).
+- **`LOG_STACK=daily` dengan beberapa isolate atau proses: ganti setiap proses 1.33
+  yang menulis ke `storage/logs` yang sama.** Mulai 1.34 para penulis sebuah file
+  bergantian, dan baris yang dulu saling menimpa, lebih dari sepertiga pada laju
+  tinggi, kini tersimpan. Proses 1.33 tidak ikut bergantian: selama masih ada yang
+  berjalan di sampingnya, seperti pada rolling deployment dengan `storage/` bersama
+  atau `queue:work` yang terlupa, baris dari kedua versi hilang. Jadi file itu, dan
+  apa pun yang menghitung barisnya, membesar setelah upgrade walaupun log-nya tidak
+  bertambah: periksa disk dan alert atas jumlah baris. File yang dipindahkan
+  `logrotate` dibuat lagi dalam satu detik, jadi `copytruncate` atau restart
+  sesudahnya tidak perlu.
 - **Setiap kali berhenti, server menulis satu baris log lagi** tentang nasib setiap
   koneksi: `warning` bila ada request yang hilang atau mungkin hilang, selain itu
   `info`. Periksa alert Anda bila alert itu menghitung warning saat deploy
   ([Deployment](deployment.md#nasib-setiap-koneksi)).
 
-## Kembali ke 1.33
-<!-- sha256:ce1807bd32a0 -->
+### Kembali ke 1.33
+<!-- sha256:019b0a70523d -->
 
-Apa yang diminta halaman ini juga berjalan di 1.33, jadi kode itu boleh tetap ada.
+Apa yang diminta bagian ini juga berjalan di 1.33, jadi kode itu boleh tetap ada.
 
 - **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
   worker, dan scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
@@ -151,21 +581,22 @@ Apa yang diminta halaman ini juga berjalan di 1.33, jadi kode itu boleh tetap ad
 
 1.34 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan
 worker dari kedua versi bisa berjalan berdampingan di satu database dan satu Redis
-selama Anda berpindah, dan selama Anda kembali.
+selama Anda berpindah, dan selama Anda kembali; hanya baris di file log harian yang
+dipakai bersama yang hilang sementara itu.
 
 ## Upgrade ke 1.33
-<!-- sha256:e5e77ade7911 -->
+<!-- sha256:b004c360950d -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.32.x, baik yang berhenti di 1.33
-maupun yang lanjut ke 1.34. Semua perubahan yang tidak kompatibel di 1.33 disebutkan
-di sini. Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
+maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak kompatibel di 1.33
+disebutkan di sini. Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
 hanya bila Anda memakai apa yang disebutnya. 1.33 mensyaratkan Dart 3.14 atau lebih
 baru, sama seperti 1.32. Aplikasi yang masih di 1.31 mengerjakan
 [Upgrade ke 1.32](#upgrade-ke-132) di bawah lebih dulu.
 
 Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
 1.33, tulis sendiri `">=1.33.0 <1.34.0"` untuk semua package Daravel, lalu jalankan
-`dart pub upgrade`: `^1.33.0` juga mengambil 1.34. 1.33 tidak membawa migration sendiri.
+`dart pub upgrade`: `^1.33.0` juga mengambil versi sesudahnya. 1.33 tidak membawa migration sendiri.
 
 Periksa satu hal lebih dulu, apa pun yang dipakai aplikasi Anda: **singleton yang
 mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam

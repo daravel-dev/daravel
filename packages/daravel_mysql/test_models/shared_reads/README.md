@@ -26,7 +26,7 @@ not that the two agree.
 
 Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
-way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (300s) and
+way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (900s) and
 `TLC_WORKERS` (2) can be set, and `JOBS` (2), how many mutants run at a time.
 
 ## The slices
@@ -36,18 +36,21 @@ statements of one connection. W is a transaction or a write that wants a
 connection too. "Lost" is how many connections may end, the pool's, one that is
 being opened or that of a KILL; "odd" how often the server, or something in
 between, gives one answer too many or too few; "error" how many reads the server
-refuses; "gone" how many callers are cancelled.
+refuses; "gone" how many callers are cancelled; "asked" how often the driver asks,
+behind the last answer of a batch, how many statements the server's own limit has
+hit.
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `One` | 627,729 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1 |
-| `Three` | 3,327,039 | a pool of one; 3 reads and W; lost 1, odd 1, error 1 |
-| `Two` | 1,632,320 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
-| `Live` | 66,010 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
+| `One` | 2,271,345 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1, asked 1 |
+| `Three` | 6,957,180 | a pool of one; 3 reads and W; odd 1, error 1 |
+| `Two` | 3,437,150 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
+| `Live` | 164,796 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
 | `Kept` | 6,006,164 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
 
-Side by side, with two workers each, they took 85 seconds, which is the time of
-`Three`.
+`Three` takes longest: six and a half minutes with four workers, on a laptop that
+had other work. With "lost 1" as well it has 15,191,424 states, and holds, too,
+in twice the time.
 
 ## What holds, within those bounds
 
@@ -59,6 +62,10 @@ Side by side, with two workers each, they took 85 seconds, which is the time of
 - `NextUserSafe`: a KILL stops nobody but a read of the batch it was for.
 - `NoForeignStop`: a read that was stopped for the others is not told so. It
   runs once more.
+- `NothingCut`: nor does it get the answer to nothing (no rows, or a count of 0)
+  with which a MariaDB now and then ends a read that it stops, without an error.
+  In `One`, `Three` and `Live` the server does that at any time; in `Two` it
+  gives an error each time, as a MySQL does, and rows are believed there.
 - `NoStaleSend`: nothing is sent for a caller that is gone, or was told
   something already.
 - `BackOnce`, `NothingUnread`: a connection goes back to the pool once, with
@@ -96,6 +103,12 @@ that KILL could stop. Now such a connection is closed (`_Kill.unknown`;
 `KillLost`, mutant `lost`; `shared_reads_test.dart`, "whose KILL was sent before
 its own connection ended"). One whose KILL was never sent is kept, as before.
 
+That a MariaDB stops a read without an error was measured, not found here: the
+server of this model gave an error each time. Now it may do both, and the rule
+of before, by which only an error made a read run once more, breaks `NothingCut`
+(mutant `cut`; `shared_reads_test.dart`, "whose KILL ends … with the answer to
+nothing").
+
 Something else came up when the model was compared with the code once more, in
 what it leaves out: the pool asked a connection that had rested for a minute
 `SELECT 1` without a limit, and one whose server says nothing any more kept its
@@ -104,47 +117,51 @@ place in the pool. Now it has the limit that the same question has after an erro
 
 ## Which code a step stands for
 
-By line as of 1.34.0; `stamps.txt` has them by name. *driver* is
+By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
 `lib/src/mysql_driver.dart`; *connection*, *pool* are files of
 `lib/src/wire/src/mysql_client/`.
 
 | Step of `Shared` | Code |
 | --- | --- |
-| `Ask` | driver 1728 `_withConnection`, 1772 `_onReady`, 1870 `_onNext`; pool 354 `takeReady` |
-| `Open`, `Live` | pool 383 `_getFreeConnection`, 716 `_mayOpen`, 754 `_wakeNextWaiter` |
-| `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2407 `_whenFree` |
-| `WaitOver` | driver 2513 `_watchWaits` |
-| `Use`, `Together`, `Alone` | driver 2138 `_goTogether`, 2871 `_SharedRead.goInto`; connection 4215 `ReadBatch.send` |
-| `Read`, `Result` | connection 4312 `ReadBatch.packet`, 4343 `_answered`; driver 2326 `_finish`, 2860 `wasStopped` |
-| `Ended`, `Over`, `AfterKill` | connection 4391 `ReadBatch._end`; driver 2196 `ended` in `_goTogether` |
-| `Fail` | connection 4411 `ReadBatch.fail`, 3013 `_forceClose` |
-| `HandOn` | driver 1988 `_handOn` |
-| `Back` | pool 557 `_releaseConnection`, 583 `_returnConnection`, 694 `_retireConnection` |
-| `Look` | driver 2273 `_lookAtSent` |
-| `KillSent`, `KillRefused`, `KillSeen`, `KillLost` | connection 2549 `_killRunningQuery`, 4258 `ReadBatch.stop`; driver 1036 `_mayKill` |
-| `KillLate`, `Stopped` | driver 2309 `_stop` |
-| `Late` | connection 4274 `ReadBatch._tellLate`; driver 2187 `onLate`, 2894 `_SharedRead.next` |
-| `LateAlone` | connection 2484 `_stopCommand` |
-| `Grace` | connection 4302 `ReadBatch._tooLate` |
-| `Lost` | connection 3013 `_forceClose` |
+| `Ask` | driver 1778 `_withConnection`, 1822 `_onReady`, 1920 `_onNext`; pool 354 `takeReady` |
+| `Open`, `Live` | pool 383 `_getFreeConnection`, 718 `_mayOpen`, 756 `_wakeNextWaiter` |
+| `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2455 `_whenFree` |
+| `WaitOver` | driver 2561 `_watchWaits` |
+| `Use`, `Together`, `Alone` | driver 2188 `_goTogether`, 2960 `_SharedRead.goInto`; connection 4462 `ReadBatch.send` |
+| `Read`, `Result` | connection 4575 `ReadBatch.packet`, 4606 `_answered`; driver 2374 `_finish`, 2902 `_SentReads.undone` |
+| `Ended`, `Over`, `AfterKill` | connection 4660 `ReadBatch._end`, 4688 `_finish`; driver 2246 `ended` in `_goTogether` |
+| `AskLate` | connection 4303 `_LimitCheck.fail`, 4677 `ReadBatch._settle` |
+| `Fail` | connection 4701 `ReadBatch.fail`, 3165 `_forceClose` |
+| `HandOn` | driver 2038 `_handOn` |
+| `Back` | pool 559 `_releaseConnection`, 585 `_returnConnection`, 696 `_retireConnection` |
+| `Look` | driver 2322 `_lookAtSent` |
+| `KillSent`, `StaleSent`, `KillRefused`, `KillSeen`, `KillLost` | connection 2688 `_killRunningQuery`, 4505 `ReadBatch.stop`; driver 1059 `_mayKill` |
+| `KillLate`, `Stopped` | driver 2358 `_stop` |
+| `Late` | connection 4537 `ReadBatch._tellLate`; driver 2237 `onLate`, 2983 `_SharedRead.next` |
+| `LateAlone` | connection 2566 `_stopCommand` |
+| `Grace` | connection 4565 `ReadBatch._tooLate` |
+| `Lost` | connection 3165 `_forceClose` |
 
 `Serve`, `Odd`, `KillRuns` and `StaleRuns` are the server's, `Gone` the
 application's.
 
 | Step of `Kept` | Code |
 | --- | --- |
-| `One` | connection 2277 `_getOrCreateAutoPreparedStmt`, 2307 `_knownStmt`, 3579 `_isOld` |
-| `Prepared` | connection 2277 `_getOrCreateAutoPreparedStmt` |
-| `Refused` | connection 2609 `_prepareMakingRoom` |
-| `Begin`, `Add` | connection 1399 `readTogether`, 4198 `ReadBatch.add` |
-| `Go` | connection 4215 `ReadBatch.send`, 1442 `_send` |
-| `Alter` | connection 2392 `_invalidateAutoPreparedStmts` |
+| `One` | connection 2355 `_getOrCreateAutoPreparedStmt`, 2385 `_knownStmt`, 3729 `_isOld` |
+| `Prepared` | connection 2355 `_getOrCreateAutoPreparedStmt` |
+| `Refused` | connection 2750 `_prepareMakingRoom` |
+| `Begin`, `Add` | connection 1442 `readTogether`, 4445 `ReadBatch.add` |
+| `Go` | connection 4462 `ReadBatch.send`, 1489 `_send` |
+| `Alter` | connection 2470 `_invalidateAutoPreparedStmts` |
 
 ## What it takes for granted
 
 - A KILL that comes while the session waits for a command, or has only the PING
   to answer, stops nothing.
 - When the server has answered the KILL, it has done it.
+- A KILL stops one read at most, and a read gets the error of a stopped one from
+  nothing else. (1034, which a MariaDB gives at times for it, is also that of a
+  damaged table.)
 - The number of a session is not given again while a KILL for it is on its way.
 - The answers come in the order of the questions, and nothing in between makes up
   an OK. Two answers with the same columns that change places are not noticed,
@@ -167,6 +184,12 @@ application's.
   it is not the right one.
 - A read alone, or a transaction, is one statement here, and its own time limit
   one step: its KILL is that of every statement, and older than the shared reads.
+- Nothing about the server's own limit, which a MariaDB may apply without an
+  error too: only that a question goes out behind the last answer then, and that
+  nobody may answer it (`AskLate`), not what the count says that it asks for.
+  `shared_batch_test.dart` and `shared_reads_test.dart` have that.
+- Nothing about the order in which those run that have to run once more: the one
+  that took long is the last of them.
 - Nothing about the `SELECT 1` after an error and after a long rest, how old a
   connection may be, the pause after a refusal, or closing the pool.
 - In `Kept`, nothing about a statement whose time is up while it is prepared, nor

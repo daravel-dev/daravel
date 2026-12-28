@@ -263,8 +263,8 @@ final class Role extends Model {
       '${row['name']}',
   ];
 
-  /// Grants [permissions] (names, [Permission]s, or a list of them) of this
-  /// role's guard; names must exist ([PermissionDoesNotExist]).
+  /// Grants [permissions] (names, ids, [Permission]s, or a list of them) of
+  /// this role's guard; they must exist ([PermissionDoesNotExist]).
   Future<void> givePermissionTo(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
     await CancellationToken.unbroken(() => _give(resolved));
@@ -306,7 +306,8 @@ final class Role extends Model {
     });
   }
 
-  /// Whether the role has [permission].
+  /// Whether the role has [permission]; false for a name that no permission
+  /// has, where Spatie throws.
   Future<bool> hasPermissionTo(String permission) async {
     final names = await permissionNames();
     return PermissionRegistrar.current.config.wildcard
@@ -390,13 +391,23 @@ final class Permission extends Model {
         _missing(guardName, PermissionDoesNotExist.named(name, guardName));
   }
 
+  /// The permission with [id]; throws [PermissionDoesNotExist] without one.
+  static Future<Permission> findById(int id, {String? guard}) async {
+    final guardName = guard ?? PermissionRegistrar.current.config.guard;
+    return await query()
+            .where('id', id)
+            .where('guard_name', guardName)
+            .first() ??
+        _missing(guardName, PermissionDoesNotExist.withId(id, guardName));
+  }
+
   /// The permission [name], created when missing.
   static Future<Permission> findOrCreate(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ?? create(name, guard: guardName);
   }
 
-  /// [permissions] (a name, a [Permission], or a list of them) as stored
+  /// [permissions] (a name, an id, a [Permission], or a list of them) as stored
   /// permissions of [guard]; a [Permission] of another guard throws
   /// [GuardDoesNotMatch].
   static Future<List<Permission>> resolve(
@@ -411,6 +422,7 @@ final class Permission extends Model {
           permission.guardName,
           guard,
         ),
+        final int id => await findById(id, guard: guard),
         _ => await findByName('$item', guard: guard),
       },
   ];

@@ -104,6 +104,12 @@ hooks: SQLite is downloaded (hash-verified) and placed in `bundle/lib/`.
 Copy the whole `bundle/` directory to the server and start `bin/server`.
 (`dart compile exe` cannot be used: it refuses packages with build hooks.)
 
+`bin/server` takes no arguments; its settings come from the environment and
+`.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart` of a
+new project hands what it is given to `serveWith(createApp, arguments: args)`,
+which then says so and ends with exit code 64. Without `arguments:` a
+`--port=8080` is ignored.
+
 The bundle holds the executables and their libraries, not the files the
 server reads from disk. `--include` copies those in at the same relative
 path:
@@ -450,10 +456,12 @@ one isolate killed on the way:
 | the server | replaces the isolate and serves on | ends with exit code 1 after 1.1 s |
 | requests without an answer | 23 of 60,000, on connections of that isolate | 1,690 on connections that were cut, and 4,277 refused until the process ran again 2 s later |
 
-On the [native engine](#native-http-engine-experimental) with `relic`, which it
-uses unless told otherwise, run at least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
-up while the first starts again, and only the requests in the lost process are
-cut. On both engines, a proxy that tries a `GET` again on the other process hides
+The [native engine](#native-http-engine-experimental) with
+[Daravel's own core](#daravels-own-core) replaces the isolate as `dart:io` does.
+With `relic`, which serves where a build has no library of the core, run at
+least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps
+the server up while the first starts again, and only the requests in the lost
+process are cut. On both engines, a proxy that tries a `GET` again on the other process hides
 most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
 for that.
 
@@ -1119,6 +1127,18 @@ and the process ends with exit code 0. A boot that hangs is given
 `SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
 second signal ends it at once.
 
+On Linux `SIGHUP` stops a server in the same way: a process gets it when its
+terminal goes away. A server that was started to outlive the terminal
+(`nohup`) goes on, and with `APP_PROCESSES` above 1 the signal is the
+[swap](#swapping-to-a-new-release). On macOS it ends the process at once.
+
+The exit code of a stop is 0, also when `SHUTDOWN_TIMEOUT` ended it. It is 1
+when a worker isolate crashed while it drained (the line below has it among
+`missing_workers`), or when a process of `APP_PROCESSES` ended with an error of
+its own: whoever stopped the server learns that the stop was not a clean one.
+systemd then shows the unit as failed, and does not start it again after a
+`systemctl stop`.
+
 A connection made in the moment in which the listening socket closes is
 reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal
@@ -1193,9 +1213,9 @@ What to do when something was lost:
   and never ends them.
 - **`write_failed`.** With `timed_out`, clients that read too slowly, or
   streams that do not end by themselves: raise `SHUTDOWN_TIMEOUT`, or end the
-  stream when the server stops. Without it, clients that left, a client that did
-  not take a refusal or an answer to a body still on its way within a second, or a
-  body whose source failed, which has a warning of its own.
+  stream when the server stops. Without it, clients that left, a client that took
+  nothing for a second of a refusal or of an answer to a body still on its way, or
+  a body whose source failed, which has a warning of its own.
 - **`missing_workers`.** Look for `Killing worker` or `exited unexpectedly`
   above the line. A worker that is killed without a report was blocked, mostly
   by a handler that computes without pause. One that was held by something the
@@ -1370,6 +1390,13 @@ half an hour after the start, until its first full collection, and then stays
 level: that is not a leak. In a run of two hours with two isolates per process
 it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 
+In a container with a small memory limit, start the server on this engine with
+`MALLOC_ARENA_MAX=1` in the environment of the process (not in `.env`: glibc
+reads it at the start). The threads of the native library then share one arena
+of glibc instead of each keeping freed memory in its own. At a moderate load of
+505 requests/s the server was measured to be as fast as without it; at full
+load, where the threads would wait for one another, it has not been measured.
+
 ### What it saves
 
 Measured with `relic`. The CPU time of the server process per request, for the same AOT build on
@@ -1434,7 +1461,8 @@ and probes of both engines found them:
     not in capitals (`get`, `PURGE`, `QUERY`): an empty `400`, and the
     connection closes;
   - a head that does not parse (a NUL byte in a field, two
-    `Content-Type` fields): an empty `400`, and the connection closes;
+    `Content-Type` fields, a byte past ASCII in the target, `/é` for
+    `/%C3%A9`): an empty `400`, and the connection closes;
   - more than one `Host` field, also when they are equal: the same;
   - no `Host` field on HTTP/1.1, also with an absolute target: the same.
     `dart:io` serves it under the address it listens on, so a health check
@@ -1587,14 +1615,13 @@ isolate for itself. What it does otherwise, on purpose:
 
 - **It refuses more requests.** `400`, and the connection closes, where
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
-  on the next line; a line of the head, or of the chunks of a body, that ends
-  with LF alone; a control character in a chunk's extension, or a chunk size
-  line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
-  another host or port than `Host` names, with a user in it, or of another
-  scheme than `http` and `https`; a list in `Transfer-Encoding` with an empty
-  element; chunks on HTTP/1.0. Two readers of such a request can disagree on
-  what it says, which is how a request is smuggled past a proxy. A health check
-  that speaks HTTP/1.1 has to send `Host`.
+  on the next line; a line of the head that ends with LF alone; a target that
+  is a whole URL (`GET http://a/ HTTP/1.1`) of another host or port than `Host`
+  names, with a user in it, or of another scheme than `http` and `https`; a
+  list in `Transfer-Encoding` with an empty element; chunks on HTTP/1.0. Two
+  readers of such a request can disagree on what it says, which is how a
+  request is smuggled past a proxy. A health check that speaks HTTP/1.1 has to
+  send `Host`.
 - **What it refuses itself does not reach the application**: such a `400`, the
   `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
   `431` for a head far over the limits have no log line and are not counted.
@@ -1753,7 +1780,7 @@ choose `request.host`, `request.port` and `fullUrl`:
   address there, the one the peer saw. Use it only when nothing but the
   proxy can reach the application, since any peer may set the scheme and
   host.
-- Each hop of `X-Forwarded-For` is read as Symfony reads it:
+- Each hop of `X-Forwarded-For` is read as Laravel reads it:
   `203.0.113.7:50001` is `203.0.113.7` (a gateway such as Azure
   Application Gateway appends the client's port, which would otherwise
   give each connection its own `request.ip` and its own rate limit),
@@ -1766,7 +1793,7 @@ choose `request.host`, `request.port` and `fullUrl`:
 - An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
   ranges, and a range written `::ffff:10.0.0.0/104` (IPv4-mapped, /96 or
   longer) is an IPv4 range. Other IPv6 ranges (`::/0`, `::ffff:0:0/95`)
-  hold no IPv4 address, mapped or not. Symfony's IpUtils also matches a
+  hold no IPv4 address, mapped or not. Laravel also matches a
   mapped address against IPv6 ranges and never an IPv4 peer against a
   mapped range; Daravel reads a mapped address as the IPv4 host it is, so
   that `::/0` does not trust every IPv4 client of a dual-stack socket.
@@ -2014,6 +2041,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2038,6 +2066,16 @@ and the proxy time out, and nothing is logged for them; anything else that
 opens a file or a connection fails with `Too many open files`. The queue
 and scheduler units below hold few files and keep the default; an embedded
 queue or scheduler runs in the server's process and shares its limit.
+
+With the three `MALLOC_` settings glibc gives back the memory of a large upload
+or download. By default it keeps such buffers after they are freed, for each
+thread of its own, so the process stays about as large as its files made it, on
+either engine. That is no leak, but a memory limit (`MemoryMax`, a container's)
+is nearer. With logins, open streams and files of 20 to 60 MB three servers held
+500 to 650 MB after two hours, and one with these settings about 100 after one,
+for the same processor time a request. glibc reads them when the process starts,
+so they belong in the unit, or in `environment:` of a container, not in `.env`.
+musl (Alpine) ignores them.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:

@@ -68,7 +68,7 @@ void main() {
       await limits.attempt('login', 2, minute);
     }
     expect((await limits.attempt('login', 2, minute)).allowed, isFalse);
-    final file = spoil('rate_limiter:login');
+    final file = spoil('rate_limiter:login:window');
     // As with a Redis that is down: told, and counted by itself, by the reads
     // and the attempts together.
     expect(await limits.attempts('login', minute), 0);

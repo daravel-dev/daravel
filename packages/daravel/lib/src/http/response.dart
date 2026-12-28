@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
-import '../database/postgres/pg_time_text.dart';
+import '../database/postgres/pg_value_text.dart';
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import '../foundation/php_json_writer.dart';
@@ -311,7 +311,7 @@ final class Response {
   /// as it is produced, never held whole (a large CSV export), as an
   /// attachment called [name]. [contentType] defaults to the type of
   /// [name]'s extension ([mimeTypeOf]), else `application/octet-stream`
-  /// (Laravel's leaves it to Symfony's `text/html`); [contentLength], when
+  /// (in Laravel it is `text/html`); [contentLength], when
   /// known, lets the client show progress.
   ///
   /// A client that goes away cancels [body]'s subscription, so an
@@ -604,10 +604,13 @@ final class Response {
     if (value is Enum) {
       return value.name;
     }
+    if (value is BigInt) {
+      return '$value'; // PHP holds it as a string.
+    }
     if (value is PhpObject) {
       return value.properties;
     }
-    if (pgTimeText(value) case final text?) {
+    if (pgValueText(value) case final text?) {
       return text;
     }
     throw JsonUnsupportedObjectError(value);

@@ -52,6 +52,21 @@ Element card({
 ]);
 // #endregion html-layout
 
+/// mail.md, "Mailables".
+final class LogoExample extends Mailable {
+  @override
+  Envelope envelope() => const Envelope(subject: 'Shipped');
+
+  // #region mail-embed
+  @override
+  MailContent content() {
+    final logo = embed(MailAttachment.file('public/images/logo.png'));
+    return MailContent(html: '<img src="$logo" alt="Example Ltd">');
+  }
+
+  // #endregion mail-embed
+}
+
 // #region htmx
 Element postRow(Post post) => tr(id: 'post-${post.id}', [
   td([post.title]),
@@ -655,6 +670,15 @@ void main() {
       '/api/avatar',
       files: {'avatar': UploadedFile.fake.image('big.png', kilobytes: 3000)},
     )).assertUnprocessable().assertJsonValidationErrors(['avatar']);
+  });
+
+  test('a mail embeds the image it shows', () {
+    final message = LogoExample().build(
+      defaultFrom: MailAddress('noreply@example.com'),
+    );
+    final logo = message.attachments.single;
+    expect(logo.filename, 'logo.png');
+    expect(message.html, contains('src="cid:${logo.contentId}"'));
   });
 
   // #region typed-request-test

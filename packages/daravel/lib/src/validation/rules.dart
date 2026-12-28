@@ -10,6 +10,7 @@ import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/json_text.dart';
 import '../foundation/secret_hash.dart';
 import '../foundation/untrusted_json.dart';
 import '../http/uploaded_file.dart';
@@ -300,11 +301,13 @@ abstract final class Rules {
   /// `string`: a string.
   static Rule string() => const StringRule();
 
-  /// `integer`: an integer, or a string of one.
-  static Rule integer() => const IntegerRule();
+  /// `integer`: an integer, or a string of one. With [strict]
+  /// (`integer:strict`), an integer only.
+  static Rule integer({bool strict = false}) => IntegerRule(strict: strict);
 
-  /// `numeric`: a number, or a string of one.
-  static Rule numeric() => const NumericRule();
+  /// `numeric`: a number, or a string of one. With [strict]
+  /// (`numeric:strict`), a number only.
+  static Rule numeric({bool strict = false}) => NumericRule(strict: strict);
 
   /// `boolean`: `true`, `false`, `1`, `0`, `'1'`, `'0'`, `'true'` or
   /// `'false'` (Laravel accepts the first six and not the last two, nor
@@ -373,8 +376,10 @@ abstract final class Rules {
   static Rule can(String ability, [List<Object?> arguments = const []]) =>
       CanRule(ability, arguments);
 
-  /// `url`: an absolute URL with a scheme and host.
-  static Rule url() => const UrlRule();
+  /// `url`: an absolute `http` or `https` URL with a host; with [protocols]
+  /// (`url:https`, `url:ftp,sftp`), one of these schemes.
+  static Rule url({List<String> protocols = const []}) =>
+      protocols.isEmpty ? const UrlRule() : UrlRule(protocols: protocols);
 
   /// `file`: an uploaded file.
   static Rule file() => const FileRule();
@@ -417,8 +422,11 @@ abstract final class Rules {
   /// `extensions`: an uploaded file whose name ends with one of [extensions].
   static Rule extensions(List<String> extensions) => ExtensionsRule(extensions);
 
-  /// `uuid`: a UUID.
-  static Rule uuid() => const UuidRule();
+  /// `uuid`: a UUID, the nil UUID and those that are of no version of RFC
+  /// 9562 included. With a [version] (`uuid:4`), one of that version: 1 to 8,
+  /// 0 for the nil UUID, or `'max'` for the one of ones.
+  static Rule uuid({Object? version}) =>
+      UuidRule(version: version == null ? null : '$version');
 
   /// `ulid`: a ULID.
   static Rule ulid() => const UlidRule();
@@ -435,14 +443,17 @@ abstract final class Rules {
   /// `json`: a string holding valid JSON.
   static Rule json() => const JsonRule();
 
-  /// `alpha`: Unicode letters only.
-  static Rule alpha() => const AlphaRule();
+  /// `alpha`: Unicode letters only; with [ascii] (`alpha:ascii`), `a` to `z`
+  /// and `A` to `Z`.
+  static Rule alpha({bool ascii = false}) => AlphaRule(ascii: ascii);
 
-  /// `alpha_num`: Unicode letters and digits only.
-  static Rule alphaNum() => const AlphaNumRule();
+  /// `alpha_num`: Unicode letters and digits only; with [ascii]
+  /// (`alpha_num:ascii`), those of ASCII.
+  static Rule alphaNum({bool ascii = false}) => AlphaNumRule(ascii: ascii);
 
-  /// `alpha_dash`: letters, digits, `-` and `_` only.
-  static Rule alphaDash() => const AlphaDashRule();
+  /// `alpha_dash`: letters, digits, `-` and `_` only; with [ascii]
+  /// (`alpha_dash:ascii`), those of ASCII.
+  static Rule alphaDash({bool ascii = false}) => AlphaDashRule(ascii: ascii);
 
   /// `ascii`: 7-bit ASCII characters only.
   static Rule ascii() => const AsciiRule();
@@ -1140,7 +1151,10 @@ final class StringRule extends Rule {
 /// `integer`: see [Rules.integer].
 final class IntegerRule extends Rule {
   /// The integer rule; use [Rules.integer].
-  const IntegerRule();
+  const IntegerRule({this.strict = false});
+
+  /// Whether a string of an integer fails (`integer:strict`).
+  final bool strict;
   @override
   String get name => 'integer';
   @override
@@ -1148,6 +1162,7 @@ final class IntegerRule extends Rule {
   @override
   String? passes(ValidationContext c) => switch (c.value) {
     int() => null,
+    _ when strict => 'integer',
     // PHP filters the text of a number: 1.0 is "1", 1e20 is "1.0E+20".
     final double value when _isWritten(phpNumberString(value)) => null,
     final String value when _isWritten(value) => null,
@@ -1202,14 +1217,17 @@ final class IntegerRule extends Rule {
 /// `numeric`: see [Rules.numeric].
 final class NumericRule extends Rule {
   /// The numeric rule; use [Rules.numeric].
-  const NumericRule();
+  const NumericRule({this.strict = false});
+
+  /// Whether a string of a number fails (`numeric:strict`).
+  final bool strict;
   @override
   String get name => 'numeric';
   @override
   Map<String, Object?> get schemaHint => const {'type': 'number'};
   @override
   String? passes(ValidationContext c) =>
-      asNum(c.value) == null ? 'numeric' : null;
+      asNum(c.value) == null || strict && c.value is String ? 'numeric' : null;
 
   /// [value] as a number: itself, or parsed from a string that PHP calls
   /// numeric (not `NaN`, `Infinity` or `0x1A`); null otherwise.
@@ -1497,7 +1515,10 @@ final class ActiveUrlRule extends Rule {
 /// `url`: see [Rules.url].
 final class UrlRule extends Rule {
   /// The URL rule; use [Rules.url].
-  const UrlRule();
+  const UrlRule({this.protocols = const []});
+
+  /// The schemes that may be used; `http` and `https` when it is empty.
+  final List<String> protocols;
 
   /// Longest URL accepted.
   static const int maxLength = 8192;
@@ -1544,7 +1565,9 @@ final class UrlRule extends Rule {
     final uri = Uri.tryParse(value);
     final ok =
         uri != null &&
-        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        (protocols.isEmpty
+            ? uri.scheme == 'http' || uri.scheme == 'https'
+            : protocols.any((p) => p.toLowerCase() == uri.scheme)) &&
         uri.host.isNotEmpty;
     return ok ? null : 'url';
   }
@@ -1553,14 +1576,47 @@ final class UrlRule extends Rule {
 /// `uuid`: see [Rules.uuid].
 final class UuidRule extends _PatternRule {
   /// The UUID rule; use [Rules.uuid].
-  const UuidRule();
+  const UuidRule({this.version});
+
+  /// The version asked for, as `uuid:4` writes it; null for any UUID.
+  final String? version;
+
+  static const String _hex = '[0-9a-fA-F]';
+
+  // Laravel's `Str::isUuid` without a version: any digits.
   static final RegExp _uuid = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+    '^$_hex{8}-$_hex{4}-$_hex{4}-$_hex{4}-$_hex{12}\$',
   );
+  static final RegExp _nil = RegExp(r'^0{8}-0{4}-0{4}-0{4}-0{12}$');
+  static final RegExp _max = RegExp(
+    r'^[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12}$',
+  );
+  static final RegExp _none = RegExp('(?!)');
+
+  // Each of its version and of the variant of RFC 9562, the only one that
+  // has versions.
+  static final Map<String, RegExp> _versions = {
+    for (final version in const ['1', '2', '3', '4', '5', '6', '7', '8'])
+      version: RegExp(
+        '^$_hex{8}-$_hex{4}-$version$_hex{3}-[89abAB]$_hex{3}-$_hex{12}\$',
+      ),
+  };
+
+  // The number that PHP's `(int)` reads of a version, `''` for 0: `4x` is 4
+  // and `x` is 0.
+  static final RegExp _number = RegExp(r'^\+?0*(\d*)');
+
   @override
   String get name => 'uuid';
   @override
-  RegExp get pattern => _uuid;
+  RegExp get pattern => switch (version) {
+    null => _uuid,
+    'max' => _max,
+    final version => switch (_number.firstMatch(version)?.group(1)) {
+      null || '' => _nil,
+      final number => _versions[number] ?? _none,
+    },
+  };
   @override
   Map<String, Object?> get schemaHint => const {
     'type': 'string',
@@ -1619,33 +1675,35 @@ final class JsonRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    if (value is! String) {
-      return 'json';
-    }
-    try {
-      decodeUntrustedJsonText(value);
-      return null;
-    } on FormatException {
-      return 'json';
-    }
+    return value is String && isJsonText(value) && !jsonTextKeysCollide(value)
+        ? null
+        : 'json';
   }
 }
 
 /// `alpha`: see [Rules.alpha].
 final class AlphaRule extends _CharactersRule {
   /// The alpha rule; use [Rules.alpha].
-  const AlphaRule();
+  const AlphaRule({this.ascii = false});
+
+  /// Whether only the letters of ASCII pass (`alpha:ascii`).
+  final bool ascii;
   static final RegExp _alpha = RegExp(r'^[\p{L}\p{M}]+$', unicode: true);
+  static final RegExp _ofAscii = RegExp(r'^[a-zA-Z]+$');
   @override
   String get name => 'alpha';
   @override
-  RegExp get pattern => _alpha;
+  RegExp get pattern => ascii ? _ofAscii : _alpha;
 }
 
 /// `alpha_num`: see [Rules.alphaNum].
 final class AlphaNumRule extends _CharactersRule {
   /// The alpha_num rule; use [Rules.alphaNum].
-  const AlphaNumRule();
+  const AlphaNumRule({this.ascii = false});
+
+  /// Whether only the letters and digits of ASCII pass (`alpha_num:ascii`).
+  final bool ascii;
+  static final RegExp _ofAscii = RegExp(r'^[a-zA-Z0-9]+$');
   static final RegExp _alphaNum = RegExp(
     r'^[\p{L}\p{M}\p{N}]+$',
     unicode: true,
@@ -1653,13 +1711,18 @@ final class AlphaNumRule extends _CharactersRule {
   @override
   String get name => 'alpha_num';
   @override
-  RegExp get pattern => _alphaNum;
+  RegExp get pattern => ascii ? _ofAscii : _alphaNum;
 }
 
 /// `alpha_dash`: see [Rules.alphaDash].
 final class AlphaDashRule extends _CharactersRule {
   /// The alpha_dash rule; use [Rules.alphaDash].
-  const AlphaDashRule();
+  const AlphaDashRule({this.ascii = false});
+
+  /// Whether only the letters and digits of ASCII pass, with `-` and `_`
+  /// (`alpha_dash:ascii`).
+  final bool ascii;
+  static final RegExp _ofAscii = RegExp(r'^[a-zA-Z0-9_-]+$');
   static final RegExp _alphaDash = RegExp(
     r'^[\p{L}\p{M}\p{N}_-]+$',
     unicode: true,
@@ -1667,7 +1730,7 @@ final class AlphaDashRule extends _CharactersRule {
   @override
   String get name => 'alpha_dash';
   @override
-  RegExp get pattern => _alphaDash;
+  RegExp get pattern => ascii ? _ofAscii : _alphaDash;
 }
 
 /// `ascii`: see [Rules.ascii].
@@ -2076,8 +2139,18 @@ final class InRule extends Rule {
         });
   }
 
-  bool _lists(Object? value) =>
-      values.any((v) => v == value || '$v' == '$value');
+  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too), or
+  /// as Dart does: `in:true` lists true here.
+  bool _lists(Object? value) {
+    final text = '$value';
+    final form = phpStringForm(value);
+    return values.any(
+      (v) =>
+          v == value ||
+          '$v' == text ||
+          form != null && phpStringForm(v) == form,
+    );
+  }
 }
 
 /// `distinct`: see [Rules.distinct].
@@ -2713,9 +2786,17 @@ DateTime? parseDate(Object? value) => switch (value) {
 /// No date is longer than this: [DateTime.tryParse] reads with a pattern,
 /// on which the engine gives up for millions of digits (see [RegexRule]).
 DateTime? _parseDateText(String text) {
+  // Its pattern begins with a sign or a digit. Most texts that are no date
+  // do not, the name of a field in `after:other` among them.
+  if (text.isEmpty || !_beginsNumber(text.codeUnitAt(0))) {
+    return null;
+  }
   final date = text.length > 1 << 20 ? null : DateTime.tryParse(text);
   return date != null && _exists(text) ? date : null;
 }
+
+bool _beginsNumber(int unit) =>
+    unit ^ 0x30 <= 9 || unit == 0x2B || unit == 0x2D;
 
 /// The fields of a date that [DateTime.tryParse] has read.
 final RegExp _dateFields = RegExp(
@@ -2808,6 +2889,13 @@ final RegExp _relativePart = RegExp(
 DateTime? _relativeDate(String text, DateTime now) {
   final source = text.trim();
   if (source.isEmpty) {
+    return null;
+  }
+  // What _relativePart begins with: a number, or the first letter of one of
+  // its words.
+  final first = source.codeUnitAt(0);
+  if (!_beginsNumber(first) &&
+      !const {0x6E, 0x74, 0x79, 0x6D, 0x61}.contains(first | 0x20)) {
     return null;
   }
   int? hour; // null keeps the time of [now]
@@ -3013,7 +3101,8 @@ final class DateCompareRule extends Rule {
   ///    A field named `today` is therefore not read by `after:today`, as
   ///    in Laravel;
   /// 3. otherwise the value of another field (`'start_date'`,
-  ///    `'items.*.start'`); a value that is not a date fails the rule.
+  ///    `'items.*.start'`); a value that is not a date fails the rule, and
+  ///    so does none, but with `date_format` on the attribute.
   ///
   /// With `date_format` on the attribute, the value and the parameter are
   /// read in its format first, and the other field in that of its own
@@ -3065,6 +3154,17 @@ final class DateCompareRule extends Rule {
         );
     if (other == null && !c.has(dateOrField)) {
       _warnUnreadDate(dateOrField, c);
+    }
+    // Laravel's `checkDateTimeOrder`: with a format, a field without a value
+    // is not compared with. A date that is not read here (`2026-01-15Z`,
+    // `next monday`) is no such field.
+    if (other == null &&
+        format != null &&
+        c.root(dateOrField) == null &&
+        dateOrField.isNotEmpty &&
+        !_beginsNumber(dateOrField.codeUnitAt(0)) &&
+        !_looksLikeDate(dateOrField)) {
+      return null;
     }
     if (value == null || other == null) {
       return operator;
@@ -3279,9 +3379,13 @@ final class CompareRule extends Rule {
     final compared = context.root(target);
     final numeric = context.numeric || _decimalOf(context.value) != null;
     return {
-      'value': compared == null
-          ? context.displayName(target)
-          : _sizeOfTarget(context, numeric: numeric),
+      'value': switch (compared) {
+        null => context.displayName(target),
+        // Laravel's `getSize` counts the characters of PHP's text of it: `1`
+        // or none.
+        final bool compared => compared ? 1 : 0,
+        _ => _sizeOfTarget(context, numeric: numeric),
+      },
     };
   }
 
@@ -3436,10 +3540,13 @@ final class TimezoneRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
+    final region = group.toLowerCase();
     final ok =
         value is String &&
         Clock.isTimeZone(value) &&
-        (group == 'all' || value.toLowerCase().startsWith(group.toLowerCase()));
+        (region == 'all' ||
+            region == 'all_with_bc' ||
+            value.toLowerCase().startsWith(region));
     return ok ? null : 'timezone';
   }
 }

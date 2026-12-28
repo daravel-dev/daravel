@@ -69,7 +69,8 @@ abstract final class ClientSockets {
   }
 
   /// A plain connection of [client] to [host], from [openerFor] or from
-  /// `dart:io`; with [secure], one that the caller puts TLS on.
+  /// `dart:io`; with [secure], one that the caller puts TLS on. The system
+  /// watches it ([keepAlive]).
   ///
   /// It fails with a [SocketException]. `dart:io` itself throws a bare
   /// [OSError], which is none, when the other side resets the connection the
@@ -83,14 +84,58 @@ abstract final class ClientSockets {
   }) async {
     final opener = openerFor(host, client: client, secure: secure);
     try {
-      return await (opener == null
+      final socket = await (opener == null
           ? RawSocket.connect(host, port, timeout: timeout)
           : opener(host, port, timeout: timeout));
+      keepAlive(socket);
+      return socket;
     } on OSError catch (error, stack) {
       Error.throwWithStackTrace(
         SocketException('Connection failed', osError: error, port: port),
         stack,
       );
+    }
+  }
+
+  /// Has the operating system find out that the other side of [socket] is
+  /// gone, which nothing says when its host or the network between has
+  /// vanished: the connection then ends after about a minute, with an error.
+  ///
+  /// After half a minute without a word it asks for a sign of life, three
+  /// times, ten seconds apart. The system of the other side answers, so a
+  /// server that is busy with a long statement is not given up, and a firewall
+  /// between the two sees that the connection is in use. What was sent is sent
+  /// again for a minute; Windows gives up sooner by itself. On Linux that
+  /// minute is also all the time a server has that is there but takes nothing
+  /// of what still waits to be sent. Left alone, Linux first asks after two
+  /// hours, and sends again for a quarter of one.
+  ///
+  /// [connect] does this. A socket that does not take the options (a Unix
+  /// socket, one of the native engine) works as it does without them.
+  static void keepAlive(RawSocket socket) {
+    final tcp = RawSocketOption.levelTcp;
+    final options = switch (Platform.operatingSystem) {
+      // SO_KEEPALIVE; TCP_KEEPIDLE, _KEEPINTVL, _KEEPCNT and _USER_TIMEOUT.
+      'linux' || 'android' => const [(4, 30), (5, 10), (6, 3), (18, 60000)],
+      // TCP_KEEPALIVE, _KEEPINTVL, _KEEPCNT and _RXT_CONNDROPTIME.
+      'macos' ||
+      'ios' => const [(0x10, 30), (0x101, 10), (0x102, 3), (0x80, 60)],
+      // TCP_KEEPIDLE, _KEEPINTVL and _KEEPCNT, from Windows 10 on.
+      'windows' => const [(3, 30), (17, 10), (16, 3)],
+      _ => null,
+    };
+    if (options == null) return;
+    final on = Platform.isLinux || Platform.isAndroid ? 9 : 8;
+    try {
+      socket.setRawOption(
+        RawSocketOption.fromInt(RawSocketOption.levelSocket, on, 1),
+      );
+      for (final (option, value) in options) {
+        socket.setRawOption(RawSocketOption.fromInt(tcp, option, value));
+      }
+    } on Object {
+      // Not offered here, or the other side has reset the connection already,
+      // which whoever reads from it hears.
     }
   }
 }

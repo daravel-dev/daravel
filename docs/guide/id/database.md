@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:9afb7e097e52 -->
+<!-- sha256:a3eebb17cb90 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -17,9 +17,42 @@ SQLite dan PostgreSQL untuk saat ini sudah tertanam. Lihat [Driver dan
 koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
-Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
-`0`/`1`, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
-`Y-m-d H:i:s`). Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
+Di MySQL, hasil query terbaca seperti di Laravel: `TINYINT(1)` dan `BIT`
+sebagai angka isinya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
+`Y-m-d H:i:s` dengan digit detik sebanyak yang dimiliki kolomnya. Hanya
+`FLOAT` presisi tunggal yang berbeda, dalam query dengan binding: ia terbaca
+sebagai angka yang benar-benar disimpannya, `1.100000023841858` untuk `1.1`,
+yang oleh PHP dibulatkan menjadi enam digit. Dengan angka itu
+`cursorPaginate` dan `db:transfer` tidak kehilangan apa pun; pakai `DOUBLE`
+atau `DECIMAL` untuk angka yang ditampilkan.
+
+Ekspresi atas `BIT` (`MAX(flags)`, `COALESCE(flags, other)`) juga terbaca
+sebagai angkanya, meskipun server mengirim banyak di antaranya sebagai digit dan
+tetap menyebutnya `BIT`. Bila digit itu bisa juga berupa bit, tidak ada yang
+membedakannya: angka satu digit dari `BIT` sepanjang 6 sampai 8 bit, angka dua
+digit dari 14 sampai 16 bit, dan seterusnya. Di situ `COALESCE`, `IFNULL`,
+`GREATEST`, `LEAST`, dan `ANY_VALUE` di MySQL membaca 5 sebagai 53, dan
+`UNION ALL` serta fungsi window di MariaDB membaca 53 sebagai 5. Tambahkan nol
+agar server mengirim angka: `COALESCE(flags, other) + 0`, `MAX(flags + 0)`. Di
+MySQL lakukan itu untuk setiap `IF` dan `CASE` atas `BIT`, yang membuat teks
+dari bitnya.
+
+`BIGINT UNSIGNED` atau `BIT(64)` mulai dari 2^63 tidak muat dalam `int` dan
+terbaca sebagai `BigInt`. Di JSON ia menjadi teks, `"18446744073709551615"`,
+seperti di Laravel, karena PHP menyimpannya sebagai string. Dalam binding, setiap
+`BigInt` yang muat dalam `BIGINT`, signed atau tidak, adalah angka, seperti
+`int`. Bind `'$number'` bila yang dimaksud adalah teks:
+
+- untuk membandingkannya dengan kolom teks atau JSON path
+  (`where('data->ref', ...)`), karena MySQL membulatkan teks dan angka saat
+  membandingkan keduanya;
+- untuk menyimpannya sebagai teks di JSON path,
+  `update({'data->ref': '$number'})`;
+- untuk kolom JSON secara utuh di MySQL, yang menolak angka;
+- untuk nama anggota `ENUM` atau `SET`: angka berarti urutan anggota di `ENUM`,
+  dan bit para anggota di `SET`.
+
+Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
 [Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom
 `TIMESTAMP`, pada aplikasi Laravel di database yang sama, dan pada upgrade.
@@ -839,7 +872,7 @@ varying`. Index dan foreign key tidak dibandingkan. Dengan
 membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:a1cc65986084 -->
+<!-- sha256:53900738052d -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -867,9 +900,12 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
-  PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+  interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
+  PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
+  Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
+  kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
+  `DATETIME` biasa.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
@@ -887,11 +923,16 @@ database.
   menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
-  `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), dipaginasi
-  berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
+  `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), masing-masing
+  mulai setelah primary key terakhir dari potongan sebelumnya, juga bila key-nya
+  terdiri dari beberapa kolom (sejak 1.35.0). Tabel tanpa primary key dibaca
+  dengan offset, dan setiap potongan lebih lama daripada yang sebelumnya; begitu
+  juga tabel yang key-nya punya kolom yang boleh `NULL` di SQLite, atau yang bukan
+  bilangan bulat, teks, atau UUID di database lain. `--tables=users,posts`
+  membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:dd59ab43c4ac -->
+<!-- sha256:969d25cb1ca0 -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
 dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
@@ -906,13 +947,61 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 
 | `statement_timeout_mode` | Cara | Catatan |
 | :-- | :-- | :-- |
-| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL hanya membatasi `SELECT`; di luar transaksi, backstop 5 detik kemudian menutup koneksi yang belum juga menjawab, lalu pool membuka koneksi baru |
+| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL hanya membatasi `SELECT`; backstop 5 detik kemudian menutup koneksi yang belum juga menjawab, lalu pool membuka koneksi baru |
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
-Di dalam transaksi hanya server yang membatasi statement: timeout di sisi
-client akan membuat `ROLLBACK` mengantre di belakangnya. Timeout milik job
-atau request yang menjalankan statement itu berlaku di kedua mode, juga di
-dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan statement-nya
+MariaDB (diukur pada 11.8) menghentikan sebagian statement tanpa error:
+statement yang saat itu masih direncanakannya dijawab seolah-olah tidak ada yang
+ditemukan, yaitu tanpa baris, dengan hitungan 0, atau `UPDATE` atas 0 baris.
+`CALL` atas prosedur yang berisi statement seperti itu menjawab bahwa semuanya
+beres. Itu terutama terjadi bila server sempat diam selama `DB_QUERY_TIMEOUT`:
+mesin virtual yang dijeda, atau disk yang tidak menjawab. Karena itu, dalam mode
+`server`, sesudah setiap statement yang selama itu atau hampir, Daravel bertanya
+kepada MariaDB berapa statement yang sudah dihentikannya, lalu melempar
+`StatementTimeoutException` yang tidak diberikan server. Pertanyaan itu juga
+sebuah statement: `FOUND_ROWS()`, `ROW_COUNT()`, dan `SHOW WARNINGS` tepat
+sesudah statement yang selambat itu menjawab untuk pertanyaan tersebut. `CALL`
+yang gagal seperti ini mungkin sudah selesai bekerja, sama seperti bila error
+itu datang dari server. Skrip yang dijalankan dengan `DB.unprepared` dipercaya.
+Bila hal itu tidak bisa diketahui (proxy bisa menolak pertanyaan itu, atau
+menanyakannya ke koneksi lain), pembacaan, `UPDATE`, atau `DELETE` yang selama
+itu dan tidak menemukan apa pun dianggap habis waktu.
+
+Dalam mode `client`, dan saat waktu job atau request sudah habis, `UPDATE` atau
+`DELETE` di MariaDB yang sesudah waktunya mengatakan tidak mengubah apa pun juga
+dianggap habis waktu, sedangkan `CALL` yang mengatakan selesai dipercaya. Tidak
+ada yang menunjukkan bila sebuah statement berakhir seperti itu karena
+`KILL QUERY` dari pihak lain, atau karena batas lebih pendek yang dipasang
+aplikasi sendiri (`SET STATEMENT max_statement_time`).
+
+Di dalam transaksi, backstop berlaku di tempat server menjawab, atau
+menghentikan statement-nya, dalam waktu itu: pada `SELECT`, saat transaksi
+bersarang memasang atau melepas savepoint-nya, dan di kedua mode pada awal
+transaksi serta `COMMIT`-nya. Koneksi yang diam saja pada salah satunya sudah
+hilang (host yang lenyap, firewall yang melupakannya), dan server me-rollback apa
+yang masih terbuka. `COMMIT` tanpa jawaban adalah
+[`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit).
+Yang mungkin memang bekerja lebih lama tetap ditunggu: statement tulis (MariaDB
+menghentikannya tepat waktu, tetapi baru menjawab setelah tulisannya dibatalkan),
+`CALL`, `ALTER TABLE`, skrip `DB.unprepared`, dan di kedua mode rollback transaksi
+bersarang, yang lamanya mengikuti apa yang dibatalkannya. Teks lain yang tidak
+diawali `SELECT` juga ditunggu: `SHOW`, `WITH`, yang bisa berupa statement tulis,
+dan `SELECT` di belakang komentar. Begitu juga `SELECT` dengan batas waktunya
+sendiri, lewat `/*+ MAX_EXECUTION_TIME(600000) */` atau `SET SESSION` sebelumnya
+dalam transaksi itu, dan setiap `SELECT` sesudah `CALL` atau skrip, yang mungkin
+telah mengubah batas waktu itu. `SET SESSION` di luar transaksi, misalnya di
+`onConnectionOpen`, tidak dihitung. Bila `COMMIT` bisa
+lebih lama daripada `DB_QUERY_TIMEOUT` ditambah lima detik, misalnya karena
+backup yang memegang `FLUSH TABLES WITH READ LOCK`, naikkan timeout itu.
+
+Dalam transaksi, beri hint itu juga pada `SELECT` atas stored function yang
+menulis, bila ia bisa lebih lama dari itu. MySQL tidak menghentikan `SELECT`
+seperti itu, MariaDB baru menjawab setelah tulisannya dibatalkan, dan teksnya
+tidak menunjukkannya: koneksinya akan ditutup di sana, dan transaksinya hilang.
+
+Timeout milik job atau request yang menjalankan statement itu berlaku di kedua
+mode, juga di dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan
+statement-nya
 ([Operasional](operations.md#request-yang-melewati-timeout)). Setiap koneksi
 juga memasang `innodb_lock_wait_timeout` (default server 50 detik), jadi
 statement yang menunggu lock baris, baik statement tulis maupun locking
@@ -1318,7 +1407,7 @@ MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
 [Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
 
 ### Query baca pendek dalam satu write di MySQL dan MariaDB
-<!-- sha256:d273284217cc -->
+<!-- sha256:ff583ab80e17 -->
 
 Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
 dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
@@ -1359,8 +1448,13 @@ Harganya:
   kurang dari setengah waktu yang sudah dihabiskan query itu, Daravel
   menghentikannya dengan `KILL QUERY`, yang juga mengurungkan perubahannya
   (kecuali di tabel MyISAM), lalu menjalankannya sekali lagi: di koneksi yang
-  sama, setelah yang lain dan sendirian. Seperti di PostgreSQL, ini hanya untuk
-  sedikit query, dan tidak terjadi bila server sedang lambat untuk semua.
+  sama, setelah yang lain dan sendirian. Bila MariaDB tidak mengatakan query mana
+  yang dihentikannya, semua yang dijawab sesudah `KILL` itu dijalankan sekali
+  lagi, karena query baca yang dihentikan saat masih direncanakan kadang
+  dijawabnya dengan hasil kosong, atau hitungan 0, bukan dengan error. Begitu
+  juga query baca yang diakhiri `DB_QUERY_TIMEOUT` dengan cara itu, bila masih
+  ada waktu. Seperti di PostgreSQL, hanya sedikit query yang dihentikan, dan
+  tidak ada bila server sedang lambat untuk semua.
   `db_pool_reads_sent_again_total` menghitungnya.
 - Server database yang tidak punya sisa CPU bisa menjadi lebih lambat karenanya.
   Dalam satu pengujian aplikasi di server dengan dua core yang sibuk, di
@@ -1643,6 +1737,32 @@ salah. Bila itu tidak boleh terjadi,
 tambahkan kolom dengan tipe baru, isi, biarkan aplikasi memakainya, lalu hapus
 kolom lama di deploy berikutnya; atau jalankan dengan
 `DB_STATEMENT_CACHE_SIZE=0` selama perubahan itu.
+
+### Tipe yang bergantung pada database
+<!-- sha256:868ae382eba6 -->
+
+Seperti di Laravel, baris migration yang sama membuat tipe yang berbeda di
+tiap database:
+
+| Migration | PostgreSQL | MySQL | MariaDB | SQLite |
+| --- | --- | --- | --- | --- |
+| `table.float('ratio')` | `FLOAT(53)`: double | `FLOAT(53)`: double | `FLOAT(53)`: double | `FLOAT`: double |
+| `table.float('ratio', precision: 24)` | Presisi tunggal, sekitar tujuh digit | Presisi tunggal | Presisi tunggal | `FLOAT`: double |
+| `table.uuid('id')`, `foreignUuid`, `uuidMorphs` | `UUID` | `CHAR(36)` | `UUID` sejak 10.7 dengan driver `mariadb`, selain itu `CHAR(36)` | `VARCHAR(36)` |
+| `table.date('day').useCurrent()` | `DEFAULT CURRENT_DATE` | `DEFAULT (CURDATE())`, sejak 8.0.13 | `DEFAULT (CURDATE())` | `DEFAULT CURRENT_DATE` |
+
+Kolom `UUID` menolak teks yang bukan UUID, dan mengembalikan UUID yang ditulis
+dengan huruf besar dalam huruf kecil. Di MariaDB kolom ini tidak bisa menjadi
+foreign key ke id `CHAR(36)`: untuk tabel yang dibuat dengan driver `mysql`,
+atau sebelum Daravel 1.35, tulis kolomnya sama seperti id itu:
+
+```dart
+await schema.create('orders', (table) {
+  table.id();
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+});
+```
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->
@@ -2360,7 +2480,7 @@ await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
 ```
 
 ## Mencocokkan pola
-<!-- sha256:1a7dfbba4330 -->
+<!-- sha256:feae048b6237 -->
 
 `whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
 `LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
@@ -2368,9 +2488,13 @@ huruf besar-kecil, sejauh database melipatnya:
 
 | Database | SQL | Huruf yang besar-kecilnya diabaikan |
 | :-- | :-- | :-- |
-| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
+| PostgreSQL | `LOWER(column::text) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
 | MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
 | SQLite | `LIKE`, dengan pola apa adanya | hanya `A` sampai `Z` |
+
+Kolom yang bukan teks, seperti angka, tanggal, atau `uuid`, dibandingkan
+sebagai teksnya di semua database itu, begitu juga dengan `where('id', 'like',
+'12%')`, yang membedakan huruf besar-kecil seperti `LIKE` milik database.
 
 Di SQLite inilah yang ditulis Laravel 12 dan 13. `LIKE` bawaan SQLite hanya
 melipat huruf ASCII, jadi `É` dan `é` adalah huruf yang berbeda di sana:
@@ -2435,7 +2559,7 @@ kelas karakter `GLOB`. MySQL 8.4 menjawab dengan peringatan deprecation
 besar-kecil di SQLite dan di collation bawaan MySQL dan MariaDB.
 
 ## Nama kolom dari input
-<!-- sha256:d5f2c08ec191 -->
+<!-- sha256:b34ca2e1e567 -->
 
 Nilai masuk ke binding; nama kolom masuk ke teks SQL, di-quote oleh
 grammar, yang menolak karakter yang tidak semestinya ada di sebuah nama.
@@ -2471,6 +2595,19 @@ method `*Raw` menyisipkan SQL-nya apa adanya; `RawExpression.sql` adalah
 `SqlFragment`, sebuah `String` yang hanya dibuat oleh framework. Kedua tipe
 ini bukan jaminan terhadap injection: nilai tetap masuk ke binding, yang
 diperiksa oleh `no_sql_string_interpolation`.
+
+`DB.raw(...)` juga bisa dipakai di tempat sebuah kondisi atau penulisan
+menerima nilai, dengan binding-nya sendiri:
+
+```dart
+await DB.table('users').whereBetween('votes', 1, DB.raw('? * 2', [limit])).get();
+await DB.table('users').whereMonth('born_at', DB.raw('MONTH(CURRENT_DATE)')).get();
+await DB.table('users').update({'meta->votes': DB.raw('votes + 1')});
+```
+
+Begitu juga nilai `having` dan `whereJsonLength`, serta salah satu nilai
+`whereIn`. Untuk path JSON dan di `whereJsonContains`, PostgreSQL menerima
+`jsonb`: `DB.raw('to_jsonb(votes + 1)')`.
 
 ## Kolom JSON
 <!-- sha256:36f9beca4bb8 -->
@@ -2749,7 +2886,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:a786151af6f6 -->
+<!-- sha256:4e9c69bca067 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2772,6 +2909,22 @@ yang sama setelah `DB_CONNECT_TIMEOUT`, bukan kabar bahwa pool penuh (dengan
 `DB_PGSQL_CLIENT=package` masih begitu). Windows butuh sekitar dua detik untuk
 menolak koneksi ke port yang tidak didengarkan siapa pun, jadi di sana gangguan
 baru terlihat lebih lambat daripada di Linux.
+
+Host yang kehilangan listrik atau jaringan tidak menutup koneksi apa pun, dan
+firewall bisa melupakan koneksi yang diam. Karena itu sistem operasi mengawasi
+koneksinya (TCP keep-alive): setelah 30 detik tanpa sepatah kata ia meminta tanda
+hidup dari sisi sana, tiga kali, berjarak sepuluh detik, dan apa yang dikirim
+tetapi tidak diterima dalam satu menit ia hentikan (Windows lebih cepat). Sekitar
+satu menit setelah server hilang, semua yang menunggu di koneksi itu
+mengetahuinya, juga penulisan di MySQL yang tidak dibatasi timeout apa pun. Yang
+menjawab adalah sistem operasi di sana, bukan servernya, jadi statement yang lama
+tidak terpotong. (Di Linux, server yang ada tetapi selama satu menit tidak
+mengambil apa pun dari yang masih harus dikirim Daravel juga dianggap hilang.)
+Koneksi Redis diawasi dengan cara yang sama. Yang tidak: koneksi dari
+`DB_PGSQL_CLIENT=package`, dari `LISTEN`, dan dari kunci `migrate`, serta semua
+koneksi tanpa TLS bila native core milik Daravel yang melayani
+(`DARAVEL_ENGINE=native`). Semuanya memakai waktu bawaan sistem, dua jam di
+Linux.
 
 Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
 `{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis

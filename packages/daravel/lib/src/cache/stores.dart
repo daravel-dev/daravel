@@ -91,6 +91,13 @@ final class MemoryStore
 
   int get _now => _clock().millisecondsSinceEpoch;
 
+  /// [_now] for the locks: by the [ProcessClock], so that a change of the
+  /// system's time neither hands a held lock to a second owner nor keeps one
+  /// for longer; the test's time when a test gives one or has faked [Clock].
+  int get _lockNow => !identical(_clock, _utcNow) || Clock.isFaked
+      ? _now
+      : ProcessClock.sinceEpoch(ProcessClock.now) ~/ 1000;
+
   _Entry? _live(String key) {
     final entry = _entries.remove(key);
     if (entry == null) {
@@ -218,7 +225,7 @@ final class MemoryStore
 
   @override
   Future<int> pruneExpired() async {
-    final now = _now;
+    final now = _lockNow;
     final locks = _locks.length;
     _locks.removeWhere((_, lock) => lock.expiresAt <= now);
     return _removeExpiredEntries() + locks - _locks.length;
@@ -235,7 +242,7 @@ final class MemoryStore
   bool acquireLockSync(String name, String owner, Duration ttl) {
     final existing = _locks[name];
     if (existing != null &&
-        existing.expiresAt > _now &&
+        existing.expiresAt > _lockNow &&
         existing.owner != owner) {
       return false;
     }
@@ -245,12 +252,12 @@ final class MemoryStore
       // ones are swept once there are as many as cache entries may be, and
       // the next sweep waits until the map doubled: with that many live
       // locks a sweep on every new name made each acquire O(n).
-      final now = _now;
+      final now = _lockNow;
       _locks.removeWhere((_, lock) => lock.expiresAt <= now);
       _lockSweeps++;
       _lockSweepAt = max(maxEntries, _locks.length * 2);
     }
-    _locks[name] = (owner: owner, expiresAt: _now + ttl.inMilliseconds);
+    _locks[name] = (owner: owner, expiresAt: _lockNow + ttl.inMilliseconds);
     return true;
   }
 
@@ -262,7 +269,7 @@ final class MemoryStore
   /// has not expired, synchronously.
   bool refreshLockSync(String name, String owner, Duration ttl) {
     final existing = _locks[name];
-    final now = _now;
+    final now = _lockNow;
     if (existing == null ||
         existing.owner != owner ||
         existing.expiresAt <= now) {
@@ -295,7 +302,7 @@ final class MemoryStore
   /// The owner of the lock [name], synchronously.
   String? lockOwnerSync(String name) {
     final existing = _locks[name];
-    if (existing == null || existing.expiresAt <= _now) {
+    if (existing == null || existing.expiresAt <= _lockNow) {
       return null;
     }
     return existing.owner;
@@ -1060,7 +1067,8 @@ final class FileStore
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
         PrunableCacheStore,
-        StrictReadCacheStore {
+        StrictReadCacheStore,
+        WindowCounterStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1828,6 +1836,59 @@ final class FileStore
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
+
+  /// Atomic across processes and the isolates of each, and in one write: the
+  /// entry holds the hits, and its expiration is the end of the window, so a
+  /// process killed at any moment leaves no count without an end. What is no
+  /// count with an end starts over, a damaged entry too.
+  @override
+  Future<({bool allowed, int hits, DateTime resetAt})> hitWindow(
+    String key,
+    int maxHits,
+    Duration window,
+  ) async {
+    if (maxHits <= 0) {
+      return (
+        allowed: false,
+        hits: 0,
+        resetAt: _time(_now + window.inMilliseconds),
+      );
+    }
+    return _exclusive(key, () async {
+      final open = _window(await _readUndamaged(key));
+      if (open != null && open.hits >= maxHits) {
+        return (allowed: false, hits: maxHits, resetAt: open.resetAt);
+      }
+      final hits = (open?.hits ?? 0) + 1;
+      final now = _now;
+      final end =
+          open?.resetAt.millisecondsSinceEpoch ?? now + window.inMilliseconds;
+      await _write(key, hits, Duration(milliseconds: end - now));
+      return (allowed: true, hits: hits, resetAt: _time(end));
+    });
+  }
+
+  @override
+  Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
+    try {
+      return _window(await _readStrict(key));
+    } on DamagedCacheEntryException {
+      return null; // The next hit starts over: [hitWindow].
+    }
+  }
+
+  /// The window that [entry] counts, or null when it is none.
+  static ({int hits, DateTime resetAt})? _window(Map<String, Object?>? entry) =>
+      switch (entry) {
+        {'e': final int end, 'v': final int hits} => (
+          hits: hits,
+          resetAt: _time(end),
+        ),
+        _ => null,
+      };
+
+  static DateTime _time(int milliseconds) =>
+      DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true);
 
   @override
   Future<void> forever(String key, Object? value) => _write(key, value, null);

@@ -262,10 +262,9 @@ final class InputPath {
   static final InputPath root = InputPath._(const <PathSegment>[]);
 
   /// A path as code writes it (`ValidationContext.dig`, a sibling key):
-  /// one segment for each part between dots.
-  static InputPath parse(String written) => InputPath._([
-    for (final part in _writtenParts(written)) PathSegment(part),
-  ]);
+  /// one segment for each part between dots, as Laravel's `data_get` reads it.
+  static InputPath parse(String written) =>
+      InputPath._([for (final part in written.split('.')) PathSegment(part)]);
 
   /// [dotted], an attribute as [InputPath.dotted] rendered it, read back as
   /// a path: split at every dot, so a key that holds a dot comes back as
@@ -423,7 +422,8 @@ final class PathPattern {
   PathPattern._(this.written, this.parts);
 
   /// [written] as a pattern: one part for each part between dots, and a
-  /// part that is `*` alone a wildcard.
+  /// part that is `*` alone a wildcard. A dot behind a backslash is one of
+  /// the key, without the backslash: `a\.b` is the key `a.b`.
   static PathPattern parse(String written) => PathPattern._(written, [
     for (final part in _writtenParts(written)) part == '*' ? null : part,
   ]);
@@ -452,9 +452,14 @@ final class PathPattern {
     [for (final segment in concrete.segments) segment.key],
   );
 
-  /// The pattern as it was written: what `ValidationContext.pattern` holds
-  /// and custom messages and attribute names are keyed by.
+  /// The pattern as it was written: what `ValidationContext.pattern` holds.
   final String written;
+
+  /// The pattern as custom messages and attribute names are keyed by: as
+  /// [written], an escaped dot without its backslash.
+  late final String dotted = written.contains(_escapedDot)
+      ? [for (final part in parts) part ?? '*'].join('.')
+      : written;
 
   /// The parts, the outermost first; null is a wildcard.
   final List<String?> parts;
@@ -474,6 +479,19 @@ final class PathPattern {
   /// are `items.*.meta.id`).
   PathPattern append(String key) =>
       PathPattern._('$written.$key', [...parts, ...parse(key).parts]);
+
+  /// Whether a `*` of this pattern stands for a key of [path] that holds a
+  /// dot. `[^.]*`, which Laravel compares names with, does not match it.
+  bool takesDot(InputPath path) {
+    final segments = path.segments;
+    for (var i = 0; i < segments.length; i++) {
+      final key = segments[i].key;
+      if (key.contains('.') && (i >= parts.length || parts[i] != key)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Whether one path can match both this pattern and [other].
   bool meets(PathPattern other) {
@@ -583,7 +601,7 @@ final class PathPattern {
   /// Every part as the key it writes, a wildcard as the key `*`.
   late final InputPath own = InputPath._([
     for (final part in parts) PathSegment(part ?? '*'),
-  ]).._dotted = written;
+  ]).._dotted = dotted;
 
   // By its parts: a key may hold a dot, so two patterns may be written alike.
   @override
@@ -610,6 +628,25 @@ final class PathPattern {
   String toString() => written;
 }
 
-// The parts of a path or pattern as code writes it: the text between its
-// dots. The one reader of a written path.
-List<String> _writtenParts(String written) => written.split('.');
+const String _escapedDot = r'\.';
+
+// The parts of a pattern: the text between its dots, but for those behind a
+// backslash, which are of the key (Laravel's `encodeAttributeWithPlaceholder`,
+// 12.75 Validator.php :1756-1759). The one reader of a pattern.
+List<String> _writtenParts(String written) {
+  if (!written.contains(_escapedDot)) {
+    return written.split('.');
+  }
+  final parts = <String>[];
+  var part = '';
+  final keys = written.split(_escapedDot);
+  for (var i = 0; i < keys.length; i++) {
+    final between = keys[i].split('.');
+    part = i == 0 ? between.first : '$part.${between.first}';
+    for (final next in between.skip(1)) {
+      parts.add(part);
+      part = next;
+    }
+  }
+  return parts..add(part);
+}

@@ -346,7 +346,7 @@ void main() {
 
     test('a background refresh that never ends does not keep its isolate from '
         'the key for good', () async {
-      CacheRepository.debugRefreshLimit = const Duration(milliseconds: 50);
+      CacheRepository.debugRefreshLimit = const Duration(milliseconds: 600);
       addTearDown(() => CacheRepository.debugRefreshLimit = null);
       Clock.freeze();
       final cache = CacheRepository(MemoryStore());
@@ -362,7 +362,7 @@ void main() {
       expect(await read(() => 2), 1);
       await ms(10);
       expect(await read(() => 3), 1, reason: 'it may still end');
-      await ms(50);
+      await ms(600);
       expect(await read(() => 4), 1);
       await ms(10);
       expect(await read(() => 5), 4);

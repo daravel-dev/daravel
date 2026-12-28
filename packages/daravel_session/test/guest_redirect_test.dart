@@ -97,6 +97,7 @@ void main() {
             });
             router.post('/back', Response.back);
             router.get('/page', (_) => 'page');
+            router.fallback((_) => 'app').middleware(['auth:web']);
             if (loginRoute) {
               router.get('/login', (_) => 'form').name('login');
             }
@@ -313,11 +314,11 @@ void main() {
 
     // A path that starts with `//` stays a path of this host.
     final guest = TestClient(app).browser();
-    (await guest.get('//dashboard?x=1')).assertStatus(302);
-    expect(await intended(guest), 'http://localhost//dashboard?x=1');
+    (await guest.get('//app.test/a?x=1')).assertStatus(302);
+    expect(await intended(guest), 'http://localhost//app.test/a?x=1');
     expect(
       (await guest.post('/login')).headers.first('location'),
-      'http://localhost//dashboard?x=1',
+      'http://localhost//app.test/a?x=1',
     );
   });
 

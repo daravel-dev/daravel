@@ -15,6 +15,8 @@ import '../../daravel/test/broadcasting/cluster_races_test.dart'
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
 import '../../daravel/test/database/binary_columns_test.dart'
     show binaryColumnTests;
+import '../../daravel/test/database/bulk_increment_test.dart'
+    show bulkIncrementTests;
 import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
@@ -56,12 +58,21 @@ import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
+import '../../daravel/test/database/pivot_values_test.dart'
+    show pivotValueTests;
 import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
+import '../../daravel/test/database/query_dialects_test.dart'
+    show queryDialectTests;
 import '../../daravel/test/database/query_findings_test.dart'
     show queryFindingTests;
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
+import '../../daravel/test/database/raw_values_test.dart' show rawValueTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
+import '../../daravel/test/database/schema_texts_test.dart'
+    show schemaTextTests;
+import '../../daravel/test/database/schema_types_test.dart'
+    show schemaTypeTests;
 import '../../daravel/test/database/through_soft_deletes_test.dart'
     show throughSoftDeletesTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
@@ -113,6 +124,12 @@ void main() {
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
+  group('bulk increments', () => bulkIncrementTests(open));
+  group('pivot values', () => pivotValueTests(open));
+  group('raw values', () => rawValueTests(open));
+  group('a query in each dialect', () => queryDialectTests(open));
+  group('texts in a migration', () => schemaTextTests(open));
+  group('types in a migration', () => schemaTypeTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

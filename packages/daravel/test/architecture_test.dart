@@ -540,8 +540,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'listened to only to be cancelled at once, in the request',
   ),
   'http/server_engine.dart': (
-    6,
-    'the engine at start (lag sampler, sockets), and per connection',
+    7,
+    'the engine at start (lag sampler, sockets, signals), and per '
+        'connection',
   ),
   'http/transport_handshake.dart': (
     1,
@@ -582,7 +583,7 @@ const Map<String, (int, String)> _knownLongLived = {
         '(a swap), the parent watch',
   ),
   'server/supervisor.dart': (
-    8,
+    9,
     'the isolate supervisor; a worker\'s session reports until it drains',
   ),
   'support/facades.dart': (1, 'DB.listen, a call'),
@@ -610,6 +611,8 @@ const Map<String, String> _knownFutureFields = {
       'completed with no error, in the finally of its subscription',
   'broadcasting/pusher_server.dart:_serving':
       'each completed with no error, in the finally of its connection',
+  'broadcasting/pusher_server.dart:_waiting':
+      'completed with no error, also when the relay is closed',
   'cache/cache.dart:_turn':
       'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':

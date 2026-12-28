@@ -20,7 +20,8 @@ a password such as `p$ss` reads the same in Laravel and Daravel.
 
 Put a value with a `#` in quotes. Without them Laravel ends the value at any
 `#` (`ab#cd` is `ab`), Daravel only at one with a blank in front of it, so
-the two read different values.
+the two read different values. `dartisan doctor` names such keys, not their
+values (since 1.35.0).
 
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
 `APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
@@ -150,6 +151,7 @@ frozen after boot.
 | `REVERB_SCALING_ENABLED`, `REVERB_SCALING_CONNECTION` | `false`, default connection | Several servers share broadcasting through the database ([Broadcasting](broadcasting.md#several-servers)) |
 | `REVERB_SCALING_DRIVER` | `database` | What the servers share through: `database`, or `redis` with [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, host and process id | How often servers read each other's events without `NOTIFY` (PostgreSQL has it), and this server's name |
+| `REVERB_SCALING_RECONCILE` | `30s` | How often each server compares the members of its presence channels with what it told its clients, and sends them what they missed; `0` for never ([Broadcasting](broadcasting.md#several-servers)) |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | none | 32 bytes in base64 that `private-encrypted-` channels are encrypted with (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` with `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; set it for another zone, such as `SYSTEM` for the zone of the server's host (see [Database](database.md#session-time-zone)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | server's | MySQL and MariaDB session settings, as Laravel's `'strict'`, `'modes'` and `'isolation_level'` ([Database](database.md)) |
@@ -178,7 +180,7 @@ frozen after boot.
 | `QUEUE_SIGNAL_STORE` | `file` with the database queue, else the lock store | Cache store of `queue:restart` and `queue:pause` signals; `database` reaches workers on every machine |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Password hashing (as Laravel) |
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most each HTTP isolate's share of the processors (2 with several, when that is less and the processors and the VM allow it) ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
-| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | The lowest level written, and the channels, comma separated (`json` for production) |
+| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | The lowest level written, and the channels, comma separated (`json` for production); the names are below |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
 | `TRUSTED_PROXIES` | unset (none) | The proxies whose `X-Forwarded-*` headers are trusted: addresses and CIDR ranges, comma-separated, or `*` for every peer; mounts `TrustProxiesMiddleware`; a bad value stops the boot, since 1.30.0 ([Deployment](deployment.md#behind-a-load-balancer)) |
 | `TRUSTED_HEADERS` | all | The forwarded headers taken from a trusted proxy: `for`, `proto`, `host`, `port`, or `aws-elb` (`for,proto,port`), since 1.30.0 |
@@ -188,7 +190,7 @@ frozen after boot.
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | How long a stop keeps accepting connections, `/up/ready` answering `503`, before it closes the port: set it to the health-check interval of the proxy or load balancer, so a request it sends before noticing is answered rather than reset ([Operations](operations.md#graceful-shutdown)) |
 | `SERVER_READY_TIMEOUT` | `30s` | How long a worker isolate (`APP_ISOLATES` above 1) or a process of `APP_PROCESSES` may take to boot and be ready, at the start, after a restart and in a swap; longer than 0 ([Deployment](deployment.md#concurrency)) |
 | `SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`, `SERVER_MEMORY_FAIL_READINESS` | `80`, `0` (off), `false` | From this part of the container's memory limit on, the server logs a warning, drains and exits with code 12 to be started again (`APP_PROCESSES`: replaces one process), and, only with other instances, fails `/up/ready` from the warning on, since 1.31.0 ([Operations](operations.md#near-the-memory-limit)) |
-| `HTTP_IDLE_TIMEOUT` | `60s` | A keep-alive connection idle this long between requests is closed by the server. On `dart:io` it also ends a connection whose request head is not complete, after 1 to 2 times the setting: put a [reverse proxy](deployment.md#topology) in front, or lower it. Within a request, a body the application does not read is not waited for: the server answers at once (after up to 1 s for a body of at most 256 KiB, to keep the connection) and closes the connection if the body has not arrived |
+| `HTTP_IDLE_TIMEOUT` | `60s` | A keep-alive connection idle this long between requests is closed by the server. On `dart:io` it also ends a connection whose request head is not complete, after 1 to 2 times the setting: put a [reverse proxy](deployment.md#topology) in front, or lower it. Within a request, a body the application does not read is not waited for: the server answers at once (after up to 1 s for a body of at most 256 KiB, to keep the connection) and closes the connection if the body has not arrived. A client that takes nothing of such an answer for this long is disconnected, of one up to 64 KB after a second; one that reads it slowly is not |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | The body limit every request starts with (`413` above it; `0` for none). JSON and form bodies get a lower one of their own, below. `BodyLimitsMiddleware` never exceeds it; a route's `bodyLimit` may |
 | `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | The largest JSON body (`application/json` and `+json`), since 1.28.0; never above `HTTP_MAX_BODY`. `BodyLimitsMiddleware` replaces it with its own limit (also a larger one, but never above `HTTP_MAX_BODY`); a route's `bodyLimit` replaces them all and may be larger than `HTTP_MAX_BODY`. `0` gives JSON no limit of its own (only `HTTP_MAX_BODY`), as before 1.28.0: one large body then makes a worker parse and validate all of it (see the release notes) |
 | `HTTP_MAX_FORM_BODY` | `1048576` (1 MiB) | The same for `application/x-www-form-urlencoded` bodies |
@@ -208,6 +210,24 @@ frozen after boot.
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | How long a body of 1 MiB or more waits for a worker isolate of `CompressResponseMiddleware`, a new one's start included; past it the body is sent uncompressed. `0` never waits for a busy worker, only for one it starts, however long that takes ([Compression](responses.md#caching-and-compression)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
 | `SERVER_EMBED_QUEUE_WORKERS` | none (one worker on `SERVER_EMBED_QUEUES`) | [Embedded queue workers](deployment.md#one-process-embedded-queue-and-scheduler) per group of queues: `webhooks,messages;media*2` |
+
+`LOG_CHANNEL` (`stack`) and `LOG_STACK` take these names:
+
+| Channel | Writes |
+|---|---|
+| `console` | Lines to read: warnings and above to stderr, the rest to stdout |
+| `json` | A JSON object per line, to stdout |
+| `daily` | `daravel-2026-12-28.log` in `LOG_PATH` (`storage/logs`), a JSON object per line, a file a day, `LOG_DAILY_DAYS` (`14`) of them |
+| `single` | `daravel.log` in `LOG_PATH`, one file that grows until something rotates it (`logrotate`); since 1.35.0 |
+| `stderr`, `errorlog` | As `console`, but every level to stderr; since 1.35.0 |
+| `stack` | To all of `LOG_STACK` |
+| `null` | Nothing |
+
+The other names of Laravel's `config/logging.php` do not stop the boot since
+1.35.0. `emergency` is `single`. Daravel has no `slack`, `papertrail` or
+`syslog`: beside a channel that writes they are left out, otherwise their lines
+go to stderr, and a warning at boot says which. `LOG_STDERR_FORMATTER` and the
+`LOG_SLACK_*` variables are not read.
 
 `dartisan doctor` checks the configuration and the database connection;
 `doctor --production` treats warnings as failures and requires

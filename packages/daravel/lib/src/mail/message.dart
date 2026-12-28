@@ -80,6 +80,7 @@ final class MailAttachment {
   MailAttachment.bytes(List<int> data, this.filename, {String? contentType})
     : _data = data,
       _path = null,
+      contentId = null,
       contentType = _checkedType(
         contentType ?? lookupMimeType(filename) ?? 'application/octet-stream',
       );
@@ -88,10 +89,28 @@ final class MailAttachment {
   MailAttachment.file(String path, {String? as, String? contentType})
     : _data = null,
       _path = path,
+      contentId = null,
       filename = as ?? path.split(RegExp(r'[\\/]')).last,
       contentType = _checkedType(
         contentType ?? lookupMimeType(as ?? path) ?? 'application/octet-stream',
       );
+
+  MailAttachment._embedded(MailAttachment file, String this.contentId)
+    : _data = file._data,
+      _path = file._path,
+      filename = file.filename,
+      contentType = file.contentType;
+
+  /// This file as a part of the message that its HTML shows under
+  /// `cid:<contentId>`, with a [contentId] of its own (`Mailable.embed`).
+  MailAttachment embedded() {
+    final random = Random.secure();
+    final id = [
+      for (var i = 0; i < 16; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return MailAttachment._embedded(this, '$id@daravel');
+  }
 
   /// The content type goes straight into a part header: a line break in it
   /// would inject headers, so it must be a plain media type.
@@ -116,6 +135,10 @@ final class MailAttachment {
   /// The MIME type.
   final String contentType;
 
+  /// The name the HTML of the message shows it under, for one that is
+  /// [embedded]; null for one that is attached.
+  final String? contentId;
+
   /// The content, read from disk for a file attachment.
   List<int> get bytes => _data ?? File(_path!).readAsBytesSync();
 
@@ -123,16 +146,25 @@ final class MailAttachment {
   Map<String, Object?> toJson() => {
     'filename': filename,
     'content_type': contentType,
+    'content_id': ?contentId,
     'data': base64.encode(bytes),
   };
 
   /// An attachment read back from its JSON (queued mail).
-  factory MailAttachment.fromJson(Map<String, Object?> json) =>
-      MailAttachment.bytes(
-        base64.decode(json['data']! as String),
-        json['filename']! as String,
-        contentType: json['content_type'] as String?,
-      );
+  factory MailAttachment.fromJson(Map<String, Object?> json) {
+    final file = MailAttachment.bytes(
+      base64.decode(json['data']! as String),
+      json['filename']! as String,
+      contentType: json['content_type'] as String?,
+    );
+    return switch (json['content_id']) {
+      // It goes into a header too.
+      final String id when !RegExp(r'^[\w.+-]+@[\w.-]+$').hasMatch(id) =>
+        throw ArgumentError.value(id, 'content_id', 'must be a message id'),
+      final String id => MailAttachment._embedded(file, id),
+      _ => file,
+    };
+  }
 }
 
 /// A message ready to send: what a [Mailable] renders to.
@@ -188,7 +220,8 @@ final class MailMessage {
   /// The plain text body.
   final String? text;
 
-  /// The attachments.
+  /// The attachments, and the files the [html] shows
+  /// ([MailAttachment.contentId]).
   final List<MailAttachment> attachments;
 
   /// Extra headers.
@@ -284,7 +317,11 @@ final class MailMessage {
     header('MIME-Version', '1.0');
 
     final body = _alternative(boundary);
-    if (attachments.isEmpty) {
+    final attached = [
+      for (final file in attachments)
+        if (file.contentId == null || html == null) file,
+    ];
+    if (attached.isEmpty) {
       out
         ..write(body.headers)
         ..write('\r\n')
@@ -299,25 +336,42 @@ final class MailMessage {
       ..write(body.headers)
       ..write('\r\n')
       ..write(body.content);
-    for (final attachment in attachments) {
-      out
-        ..write('\r\n--$mixed\r\n')
-        ..write(
-          'Content-Type: ${attachment.contentType}; '
-          'name="${_asciiFilename(attachment.filename)}"\r\n',
-        )
-        ..write('Content-Transfer-Encoding: base64\r\n')
-        ..write(
-          _fold(
-            'Content-Disposition: attachment; '
-            '${_filenameParameter(attachment.filename)}',
-          ),
-        )
-        ..write('\r\n')
-        ..write(_base64Lines(attachment.bytes));
+    for (final attachment in attached) {
+      out.write('\r\n--$mixed\r\n${_file(attachment, 'attachment')}');
     }
     out.write('\r\n--$mixed--\r\n');
     return out.toString();
+  }
+
+  static String _file(MailAttachment file, String disposition) =>
+      'Content-Type: ${file.contentType}; '
+      'name="${_asciiFilename(file.filename)}"\r\n'
+      'Content-Transfer-Encoding: base64\r\n'
+      '${_fold('Content-Disposition: $disposition; '
+      '${_filenameParameter(file.filename)}')}'
+      '${disposition == 'inline' ? 'Content-ID: <${file.contentId}>\r\n' : ''}'
+      '\r\n'
+      '${_base64Lines(file.bytes)}';
+
+  /// The HTML part, with the files it shows.
+  ({String headers, String content}) _related(
+    ({String headers, String content}) html,
+    String Function() boundary,
+  ) {
+    final files = attachments.where((file) => file.contentId != null).toList();
+    if (files.isEmpty) {
+      return html;
+    }
+    final b = boundary();
+    return (
+      headers:
+          'Content-Type: multipart/related; boundary="$b"; '
+          'type="text/html"\r\n',
+      content:
+          '--$b\r\n${html.headers}\r\n${html.content}'
+          '${[for (final file in files) '\r\n--$b\r\n${_file(file, 'inline')}'].join()}'
+          '\r\n--$b--\r\n',
+    );
   }
 
   /// The body without attachments: one part, or text and html together.
@@ -333,7 +387,7 @@ final class MailMessage {
     if (plain != null && rich != null) {
       final b = boundary();
       final textPart = part('text/plain', plain);
-      final htmlPart = part('text/html', rich);
+      final htmlPart = _related(part('text/html', rich), boundary);
       return (
         headers: 'Content-Type: multipart/alternative; boundary="$b"\r\n',
         content:
@@ -342,7 +396,9 @@ final class MailMessage {
             '--$b--\r\n',
       );
     }
-    return rich != null ? part('text/html', rich) : part('text/plain', plain!);
+    return rich != null
+        ? _related(part('text/html', rich), boundary)
+        : part('text/plain', plain!);
   }
 }
 

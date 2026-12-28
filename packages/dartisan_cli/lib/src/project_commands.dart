@@ -156,6 +156,38 @@ final class DoctorCheck {
   };
 }
 
+/// The keys, never the values, that Laravel reads shorter from the plain
+/// `.env` files in [root] than Daravel does.
+DoctorCheck? _cutByLaravel(String root) {
+  final keys = <String>[];
+  for (final file in Directory(root).listSync().whereType<File>()) {
+    final name = p.basename(file.path);
+    if (!RegExp(r'^\.env(\.[\w-]+)?$').hasMatch(name) ||
+        name == '.env.example' ||
+        name == '.env.encrypted') {
+      continue;
+    }
+    try {
+      keys.addAll([
+        for (final key in Env.keysCutByLaravel(file.readAsStringSync()))
+          '$key ($name)',
+      ]);
+    } on EnvException {
+      // The boot says what is wrong with the one it reads.
+    } on FileSystemException {
+      // Not readable, or not text.
+    }
+  }
+  return keys.isEmpty
+      ? null
+      : DoctorCheck(
+          CheckStatus.notice,
+          'Laravel ends ${keys.length} value(s) at a `#`, Daravel does not',
+          '${(keys..sort()).join(', ')}: put it in single quotes, and both '
+              'read all of it.',
+        );
+}
+
 /// The "Native" checks: which HTTP engine a server with [serve] would use
 /// (`DARAVEL_ENGINE`), and why it is `dart:io` when another was asked for;
 /// for that engine, or the native one when it is registered and `dart:io`
@@ -976,6 +1008,9 @@ final class DoctorCommand extends DaravelCommand {
                 ),
         );
       }
+      if (_cutByLaravel(root) case final check?) {
+        checks.add(check);
+      }
     }
 
     final app = createApp();
@@ -1372,6 +1407,32 @@ final class DoctorCommand extends DaravelCommand {
           '$error',
         ),
       );
+    }
+    for (final check
+        in app.healthChecker.checks.whereType<AdvisingHealthCheck>()) {
+      try {
+        for (final (:title, :detail) in await check.advice().timeout(
+          const Duration(seconds: 10),
+        )) {
+          checks.add(
+            // A note with --production: a container starts with that gate,
+            // and the application has worked with the service as it is.
+            DoctorCheck(
+              production ? CheckStatus.notice : CheckStatus.warning,
+              title,
+              detail,
+            ),
+          );
+        }
+      } on Object catch (error) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            'How [${check.name}] is set up could not be read',
+            redactUrlInText('$error'),
+          ),
+        );
+      }
     }
     // `serve` would refuse to start: an error, and the checks that need
     // what it reads are left out.
