@@ -1743,12 +1743,13 @@ final class Request {
     return converted ?? fallback;
   }
 
-  /// `$request->integer('page', 1)`: the input as an `int`, or [fallback]
-  /// when it is missing or not a number.
+  /// `$request->integer('page', 1)`: the input as an `int` (a boolean as 1 or
+  /// 0), or [fallback] when it is missing or not a number.
   Future<int> integer(String key, [int fallback = 0]) async =>
       _asInt(_dig(await all(), key), fallback);
 
-  /// `$request->float('price')`: the input as a `double`, or [fallback].
+  /// `$request->float('price')`: the input as a `double` (a boolean as 1 or
+  /// 0), or [fallback].
   Future<double> float(String key, [double fallback = 0]) async =>
       _asDouble(_dig(await all(), key), fallback);
 
@@ -1798,12 +1799,14 @@ final class Request {
     final int value => value,
     final num value => _finiteInt(value) ?? fallback,
     final String value => _convert<int>(value) ?? fallback,
+    final bool value => value ? 1 : 0,
     _ => fallback,
   };
 
   static double _asDouble(Object? value, double fallback) => switch (value) {
     final num value => value.toDouble(),
     final String value => _convert<double>(value) ?? fallback,
+    final bool value => value ? 1 : 0,
     _ => fallback,
   };
 

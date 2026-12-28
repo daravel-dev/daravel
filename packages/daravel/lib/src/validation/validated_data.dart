@@ -13,9 +13,9 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// Whether [path] exists.
   bool has(String path) => ValidationContext.exists(_data, path);
 
-  /// The value at [path] as a string; throws when it is missing.
-  String string(String path) =>
-      _require<String>(path, (v) => v is String ? v : '$v');
+  /// The value at [path] as a string (`true` is `'1'` and `false` is `''`, as
+  /// PHP writes them); throws when it is missing.
+  String string(String path) => _require<String>(path, _asText);
 
   /// The uploaded file at [path] (validate it with `file`, `image` or
   /// `mimes`).
@@ -28,20 +28,19 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// The value at [path] as a string, or null when missing or null.
   String? maybeString(String path) {
     final value = get(path);
-    return value == null ? null : (value is String ? value : '$value');
+    return value == null ? null : _asText(value);
   }
 
-  /// The value at [path] as an int (`'42'` included); throws when missing
-  /// or not an integer.
-  int integer(String path) =>
-      _require<int>(path, IntegerRule.asInt, expected: 'integer');
+  /// The value at [path] as an int (`'42'` included, and a boolean as 1 or
+  /// 0); throws when missing or not an integer.
+  int integer(String path) => _require<int>(path, _asInt, expected: 'integer');
 
   /// The value at [path] as an int, or null.
-  int? maybeInteger(String path) => IntegerRule.asInt(get(path));
+  int? maybeInteger(String path) => _asInt(get(path));
 
-  /// The value at [path] as a number; throws when missing or not numeric.
-  num number(String path) =>
-      _require<num>(path, NumericRule.asNum, expected: 'number');
+  /// The value at [path] as a number (a boolean as 1 or 0); throws when
+  /// missing or not numeric.
+  num number(String path) => _require<num>(path, _asNum, expected: 'number');
 
   /// The value at [path] as a double; throws when missing or not numeric.
   double decimal(String path) => number(path).toDouble();
@@ -140,9 +139,9 @@ extension type const ValidatedData(Map<String, Object?> _data)
     }
     final Object? converted = switch (_base<T>()) {
       _Kind.string => raw is String ? raw : null,
-      _Kind.integer => IntegerRule.asInt(raw),
-      _Kind.float => NumericRule.asNum(raw)?.toDouble(),
-      _Kind.number => NumericRule.asNum(raw),
+      _Kind.integer => _asInt(raw),
+      _Kind.float => _asNum(raw)?.toDouble(),
+      _Kind.number => _asNum(raw),
       _Kind.boolean => BooleanRule.asBool(raw),
       _Kind.dateTime => parseDate(raw),
       _Kind.data => switch (raw) {
@@ -178,6 +177,25 @@ extension type const ValidatedData(Map<String, Object?> _data)
     if (isType<ValidatedData>()) return _Kind.data;
     return _Kind.other;
   }
+
+  // What a rule let through by the text that PHP writes for it (`in:0,1`
+  // takes `true` and `1.0`) reads as PHP's cast of it.
+
+  static int? _asInt(Object? value) =>
+      value is bool ? (value ? 1 : 0) : IntegerRule.asInt(value);
+
+  static num? _asNum(Object? value) =>
+      value is bool ? (value ? 1 : 0) : NumericRule.asNum(value);
+
+  /// Any other number keeps all of its digits, where PHP writes 14.
+  static String _asText(Object? value) => switch (value) {
+    final String text => text,
+    true => '1',
+    false => '',
+    final double number when number.abs() < 1e15 && number % 1 == 0 =>
+      '${number.toInt()}',
+    _ => '$value',
+  };
 
   T _require<T>(
     String path,
