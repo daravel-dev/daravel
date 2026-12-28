@@ -702,7 +702,9 @@ dan controller. Request di atas itu menunggu giliran, menurut urutan
 kedatangan, sebelum handler-nya memuat apa pun. Giliran dikembalikan ketika
 handler sudah mengembalikan respons atau melempar error, sebelum respons
 ditulis dan sebelum `terminate()` berjalan, sehingga klien yang membaca
-lambat, respons streaming atau SSE, dan WebSocket yang terbuka tidak
+lambat, respons streaming atau SSE
+([panggilan MCP yang diam](mcp.md#client-2026-07-28) menjadi itu setelah lima
+detik), dan WebSocket yang terbuka tidak
 menahan giliran. Body request dibaca oleh handler, sehingga klien yang
 *mengirim* dengan lambat tetap menahan giliran, sampai body-nya tiba atau
 `HTTP_REQUEST_TIMEOUT` mengakhiri handler: pasang proxy yang mem-buffer

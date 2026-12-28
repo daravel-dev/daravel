@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:63ba8ffcf0a3 -->
+<!-- sha256:9d05c0dbf15b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mcp
@@ -77,6 +77,9 @@ Application createApp() =>
   progres (`context.progress`) atau log (`context.log`); `GET` mengalirkan
   pesan server dengan replay `Last-Event-ID`, dan `DELETE` mengakhiri
   session.
+- **2026-07-28**, yang tidak punya `initialize` maupun session, di endpoint
+  yang sama dan lewat stdio: setiap request dijawab sendiri, di belakang
+  middleware yang sama.
 - **stdio**: `dartisan mcp:app [name]` dengan `mcpAppCommands` di
   `bootstrap/commands.dart`, untuk client lokal seperti Claude Desktop.
 - **Keamanan**: `Origin` diperiksa untuk mencegah DNS rebinding, session
@@ -89,8 +92,8 @@ Application createApp() =>
 
 `MCP_ALLOWED_ORIGINS`, `MCP_SESSION_STORE` (`process`), `MCP_SESSION_TTL`
 (`2h`), `MCP_MAX_BODY` (4 MiB), `MCP_MAX_JSON_DEPTH` (64), `MCP_MAX_BATCH`
-(16), `MCP_STREAM_REPLAY` (100), dan `MCP_STREAM_POLL` (`1s`) menentukan
-default setiap endpoint.
+(16), `MCP_STREAM_REPLAY` (100), `MCP_STREAM_POLL` (`1s`), dan
+`MCP_STREAM_AFTER` (`5s`) menentukan default setiap endpoint.
 
 Ini adalah server MCP aplikasi Anda. `dartisan mcp:serve` (di
 `dartisan_cli`) adalah server untuk development, yang memberi coding agent
@@ -98,4 +101,5 @@ route dan schema project Anda; keduanya tidak pernah memakai nama class
 yang sama.
 
 Panduan: [Server MCP](https://daravel.dev/mcp.html). Belum didukung:
-sampling, elicitation, roots, completions, dan subscription resource.
+sampling, elicitation, roots, completions, dan subscription resource, serta
+extension opsional dari 2026-07-28.

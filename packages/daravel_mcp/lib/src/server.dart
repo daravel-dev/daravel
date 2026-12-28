@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:daravel/daravel.dart';
 
 import 'content.dart';
+import 'modern.dart';
 import 'primitives.dart';
 import 'protocol.dart';
 
@@ -123,7 +124,8 @@ final class McpServerDefinition {
   final int pageSize;
 
   /// The lowest level of log message sent before the client chooses one
-  /// with `logging/setLevel`.
+  /// with `logging/setLevel`. A client of 2026-07-28 names a level with the
+  /// request, or gets none.
   final McpLogLevel defaultLogLevel;
 
   /// Requests running in this isolate, by session and id, for
@@ -157,8 +159,10 @@ final class McpServerDefinition {
 
   /// Handles one JSON-RPC payload (a message, or a batch when [exchange]'s
   /// protocol revision allows them) and returns the responses to send:
-  /// none for notifications and for requests that were cancelled. Used by
-  /// the transports; a custom transport may call it too.
+  /// none for notifications and for requests that were cancelled. A request
+  /// that names revision 2026-07-28 in its `_meta` is answered by that,
+  /// whatever the session. Used by the transports; a custom transport may
+  /// call it too.
   Future<List<Map<String, Object?>>> handleMessage(
     Object? payload,
     McpExchange exchange,
@@ -183,7 +187,7 @@ final class McpServerDefinition {
     McpExchange exchange,
   ) async {
     if (message is! Map<String, Object?> || message['jsonrpc'] != '2.0') {
-      return jsonRpcError(null, McpErrorCode.invalidRequest, 'Invalid Request');
+      return _invalid(message);
     }
     final method = message['method'];
     final hasId = message.containsKey('id');
@@ -193,11 +197,7 @@ final class McpServerDefinition {
       if (message.containsKey('result') || message.containsKey('error')) {
         return null;
       }
-      return jsonRpcError(
-        hasId && _validId(id) ? id : null,
-        McpErrorCode.invalidRequest,
-        'Invalid Request',
-      );
+      return _invalid(message);
     }
     final rawParams = message['params'];
     if (rawParams != null && rawParams is! Map<String, Object?>) {
@@ -211,10 +211,18 @@ final class McpServerDefinition {
       return null;
     }
     if (!_validId(id)) {
-      return jsonRpcError(null, McpErrorCode.invalidRequest, 'Invalid Request');
+      return _invalid(message);
     }
     final session = exchange.session;
-    if (!session.initialized && method != 'initialize' && method != 'ping') {
+    // Before a handshake `server/discover` is that of 2026-07-28, also when it
+    // forgets to say so: it is told what is missing, not to `initialize`.
+    final modern =
+        isModern(message) ||
+        (method == 'server/discover' && !session.initialized);
+    if (!modern &&
+        !session.initialized &&
+        method != 'initialize' &&
+        method != 'ping') {
       return jsonRpcError(
         id,
         McpErrorCode.invalidRequest,
@@ -232,22 +240,27 @@ final class McpServerDefinition {
       exchange.onRequest?.call(id, token);
     }
     try {
-      final result = await _method(method, id, params, exchange, token);
+      final result = modern
+          ? await _modernMethod(method, id, params, exchange, token)
+          : await _method(method, id, params, exchange, token);
       if (token.isCancelled) {
         return null; // The client gave up on it: no response.
       }
       return jsonRpcResult(id, result);
-    } on OperationCancelledException {
-      return null;
     } on McpError catch (error) {
-      return token.isCancelled
-          ? null
-          : <String, Object?>{
-              'jsonrpc': '2.0',
-              'id': id,
-              'error': error.toJson(),
-            };
+      if (token.isCancelled) {
+        return null;
+      }
+      final response = <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': error.toJson(),
+      };
+      methodMissing[response] = methodMissing[error];
+      return response;
     } catch (error, stackTrace) {
+      // Also an OperationCancelledException of the client's own cancelling.
+      // One of a step with a token of its own is a failure as any other.
       if (token.isCancelled) {
         return null;
       }
@@ -268,6 +281,17 @@ final class McpServerDefinition {
   }
 
   static bool _validId(Object? id) => id is String || id is int;
+
+  /// The answer to a [message] that is no request, with its id when that
+  /// could be read; without one 2026-07-28 leaves it out, where the
+  /// revisions before say null.
+  static Map<String, Object?> _invalid(Object? message) {
+    const error = McpError(McpErrorCode.invalidRequest, 'Invalid Request');
+    final id = requestIdOf(message);
+    return isModern(message)
+        ? modernError(id, error)
+        : jsonRpcError(id, error.code, error.message);
+  }
 
   void _notification(
     String method,
@@ -374,15 +398,99 @@ final class McpServerDefinition {
       case 'prompts/get' when prompts.isNotEmpty:
         return _getPrompt(params, context());
       default:
-        throw McpError(
-          McpErrorCode.methodNotFound,
-          'Method not found: $method',
-        );
+        throw _notFound(method);
     }
+  }
+
+  /// [_method] for a client of 2026-07-28. Its request stands alone: it
+  /// tells in its `_meta` what a session would know, and nothing of
+  /// [exchange]'s session is used or changed.
+  Future<Object?> _modernMethod(
+    String method,
+    Object? id,
+    Map<String, Object?> params,
+    McpExchange exchange,
+    CancellationToken token,
+  ) async {
+    final alone = McpExchange(
+      session: McpSession._ofRequest(this, requestMetaOf(params)),
+      request: exchange.request,
+      notify: exchange.notify,
+    );
+    final Object? result;
+    try {
+      result = switch (method) {
+        'server/discover' => <String, Object?>{
+          // The client picks one for the requests that follow. The older
+          // revisions are none for them: they begin with `initialize`.
+          'supportedVersions': modernProtocolVersions,
+          'capabilities': _capabilities,
+          'instructions': ?instructions,
+        },
+        // Gone with the session.
+        'initialize' || 'ping' || 'logging/setLevel' => throw _notFound(method),
+        _ => await _method(method, id, params, alone, token),
+      };
+    } on McpError catch (error) {
+      final code = _modernCode(error.code);
+      if (code == error.code) {
+        rethrow;
+      }
+      throw McpError(code, error.message, data: error.data);
+    }
+    return <String, Object?>{
+      'resultType': 'complete',
+      ...result! as Map<String, Object?>,
+      // What a user gets may not be what the next one gets (`authorize`),
+      // nor what they get later.
+      if (cacheableMethods.contains(method)) ...{
+        'ttlMs': 0,
+        'cacheScope': 'private',
+      },
+      '_meta': <String, Object?>{
+        metaServerInfo: _serverInfo(alone.session.protocolVersion),
+      },
+    };
+  }
+
+  /// What a client of 2026-07-28 gets for the [code] of an error. The
+  /// revision took back `-32002` for `-32602`, and `-32042`, and keeps the
+  /// codes to `-32099` for itself: one that it gives no meaning may not be
+  /// sent.
+  static int _modernCode(int code) => switch (code) {
+    McpErrorCode.resourceNotFound => McpErrorCode.invalidParams,
+    headerMismatch ||
+    missingClientCapability ||
+    unsupportedProtocolVersion => code,
+    <= -32020 && >= -32099 => McpErrorCode.internalError,
+    _ => code,
+  };
+
+  static McpError _notFound(String method) {
+    final error = McpError(
+      McpErrorCode.methodNotFound,
+      'Method not found: $method',
+    );
+    methodMissing[error] = true;
+    return error;
   }
 
   bool get _offersResources =>
       resources.isNotEmpty || resourceTemplates.isNotEmpty;
+
+  Map<String, Object?> get _capabilities => <String, Object?>{
+    'logging': const <String, Object?>{},
+    if (tools.isNotEmpty) 'tools': const {'listChanged': false},
+    if (_offersResources)
+      'resources': const {'subscribe': false, 'listChanged': false},
+    if (prompts.isNotEmpty) 'prompts': const {'listChanged': false},
+  };
+
+  Map<String, Object?> _serverInfo(String protocolVersion) => <String, Object?>{
+    'name': name,
+    'version': version,
+    if (mcpProtocolAtLeast(protocolVersion, '2025-06-18')) 'title': ?title,
+  };
 
   Map<String, Object?> _initialize(
     Map<String, Object?> params,
@@ -414,18 +522,8 @@ final class McpServerDefinition {
     );
     return <String, Object?>{
       'protocolVersion': version,
-      'capabilities': <String, Object?>{
-        'logging': const <String, Object?>{},
-        if (tools.isNotEmpty) 'tools': const {'listChanged': false},
-        if (_offersResources)
-          'resources': const {'subscribe': false, 'listChanged': false},
-        if (prompts.isNotEmpty) 'prompts': const {'listChanged': false},
-      },
-      'serverInfo': <String, Object?>{
-        'name': name,
-        'version': this.version,
-        if (mcpProtocolAtLeast(version, '2025-06-18')) 'title': ?title,
-      },
+      'capabilities': _capabilities,
+      'serverInfo': _serverInfo(version),
       'instructions': ?instructions,
     };
   }
@@ -467,15 +565,15 @@ final class McpServerDefinition {
   }
 
   Map<String, Object?> _describeTool(McpServerTool tool, String version) {
-    final modern = mcpProtocolAtLeast(version, '2025-06-18');
+    final sinceJune2025 = mcpProtocolAtLeast(version, '2025-06-18');
     final schema = rulesToJsonSchema(tool.rules);
     final annotations = tool.annotations?.toJson();
     return <String, Object?>{
       'name': tool.name,
-      if (modern) 'title': ?tool.title,
+      if (sinceJune2025) 'title': ?tool.title,
       'description': tool.description,
       'inputSchema': schema,
-      if (modern) 'outputSchema': ?tool.outputSchema,
+      if (sinceJune2025) 'outputSchema': ?tool.outputSchema,
       if (annotations != null &&
           annotations.isNotEmpty &&
           mcpProtocolAtLeast(version, '2025-03-26'))
@@ -535,8 +633,6 @@ final class McpServerDefinition {
         final value = await found.handle(validator.validated(), context);
         return McpToolResult.from(value);
       });
-    } on OperationCancelledException {
-      rethrow;
     } on McpError {
       rethrow;
     } on ValidationException catch (error) {
@@ -555,6 +651,9 @@ final class McpServerDefinition {
         error.message.isEmpty ? 'Error ${error.status}.' : error.message,
       ).toJson(version);
     } catch (error, stackTrace) {
+      if (error is OperationCancelledException && context.isCancelled) {
+        rethrow; // Nobody waits for an answer.
+      }
       _report('MCP tool ${found.name} failed', error, stackTrace);
       return _internalToolError(error).toJson(version);
     }
@@ -762,7 +861,8 @@ bool _debug() {
 /// The state of one client's session: the negotiated revision, who the
 /// client is, and the log level it chose. Kept in the cache between
 /// Streamable HTTP requests ([id] is the `Mcp-Session-Id`), in memory for
-/// stdio, and made fresh for every request of a stateless endpoint.
+/// stdio, and made fresh for every request of a stateless endpoint and of
+/// a client of 2026-07-28.
 final class McpSession {
   McpSession._({
     required this.id,
@@ -774,6 +874,7 @@ final class McpSession {
     this._answered = false,
     this._clientReady = false,
     this._stateless = false,
+    this._wantsLogs = true,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? Clock.now().toUtc();
 
@@ -786,6 +887,10 @@ final class McpSession {
   /// One request of a stateless endpoint: nothing is kept, nothing can be
   /// cancelled.
   final bool _stateless;
+
+  /// Whether log messages are sent at all: a request of 2026-07-28 that
+  /// names no level gets none.
+  final bool _wantsLogs;
 
   /// A session that has not been initialized yet (stdio, or the
   /// `initialize` request of a Streamable HTTP endpoint), bound to the
@@ -814,6 +919,21 @@ final class McpSession {
     clientReady: true,
     stateless: true,
   );
+
+  /// What stands for a session while one request of 2026-07-28 is answered:
+  /// what its [meta] says.
+  factory McpSession._ofRequest(McpServerDefinition server, RequestMeta meta) =>
+      McpSession._(
+        id: null,
+        protocolVersion: meta.protocolVersion,
+        logLevel: meta.logLevel ?? server.defaultLogLevel,
+        clientInfo: meta.clientInfo,
+        clientCapabilities: meta.clientCapabilities,
+        answered: true,
+        clientReady: true,
+        stateless: true,
+        wantsLogs: meta.logLevel != null,
+      );
 
   /// A session read back from [json] (what [toJson] wrote).
   factory McpSession.fromJson(String id, Map<String, Object?> json) =>
@@ -982,8 +1102,9 @@ final class McpContext {
   final Request? request;
 
   /// Cancelled when the client sends `notifications/cancelled` for this
-  /// request. `DB.transaction` rolls back instead of committing once it
-  /// is, and long work should check [isCancelled].
+  /// request or, with 2026-07-28 over HTTP, closes its stream.
+  /// `DB.transaction` rolls back instead of committing once it is, and
+  /// long work should check [isCancelled].
   final CancellationToken cancellation;
 
   final McpNotificationSink? _notify;
@@ -1033,7 +1154,10 @@ final class McpContext {
   /// least the level the session asked for.
   void log(McpLogLevel level, Object? data, {String? logger}) {
     final sink = _notify;
-    if (sink == null || level.index < session.logLevel.index || isCancelled) {
+    if (sink == null ||
+        !session._wantsLogs ||
+        level.index < session.logLevel.index ||
+        isCancelled) {
       return;
     }
     sink(

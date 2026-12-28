@@ -129,9 +129,9 @@ String _e(Object? value) => _escape.convert('$value');
 /// (their names and titles), where the guide comes from, the limits
 /// ([rateLimit] requests a minute, [maxBatchSize] messages a request, the
 /// length and words of a query) and a search box that calls its
-/// [DocsSearch] tool on [mcpPath] with [protocolVersion] (the newest the server speaks
-/// unless given). It links [assets] by their hashed URLs. Every value is
-/// escaped.
+/// [DocsSearch] tool on [mcpPath] with [protocolVersion] (unless given, the
+/// newest whose requests need no metadata). It links [assets] by their
+/// hashed URLs. Every value is escaped.
 String homePage({
   required McpServerDefinition server,
   required BuildInfo build,

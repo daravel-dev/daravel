@@ -145,7 +145,8 @@ final class RestockAll extends McpServerTool {
 `context.progress` sends `notifications/progress` when the client asked
 for it (`_meta.progressToken`); each value must be higher than the last.
 `context.log` sends `notifications/message` at or above the level the
-client chose with `logging/setLevel` (`info` until then). Over HTTP, the
+client chose with `logging/setLevel` (`info` until then); a client of
+2026-07-28 names a level in each request, or gets none. Over HTTP, the
 first notification turns the response into a server-sent event stream:
 the notifications as they come, then the result. A client must accept both
 `application/json` and `text/event-stream`, as the specification asks, or
@@ -155,7 +156,8 @@ notifications.
 `notifications/cancelled` cancels `context.cancellation`, Daravel's
 `CancellationToken`: `isCancelled` turns true, `throwIfCancelled()` throws,
 a query does not start, and a `DB.transaction` rolls back instead of
-committing. No response is sent for a cancelled request. The same happens to a
+committing. No response is sent for a cancelled request. A client of
+2026-07-28 cancels over HTTP by closing the connection. The same happens to a
 call whose HTTP request passes its timeout before the answer has begun, with
 `HTTP_CANCEL_ON_TIMEOUT=enforce`; the client gets the `503`. When the cancellation reaches another isolate
 than the one running the tool, it goes through the session store and is
@@ -211,8 +213,8 @@ base64), `McpResourceContents` or a list of them, or any other JSON value.
 Templates follow RFC 6570 levels 1 and 2: `{name}` matches one value
 without `/`, `{+name}` may hold `/`. The variables are validated against
 `rules` (`-32602` with the errors); a URI that matches nothing, or a 404,
-is `-32002` (resource not found). Matching never backtracks, so a crafted
-URI cannot make it slow.
+is `-32002` (resource not found), and `-32602` to a client of 2026-07-28.
+Matching never backtracks, so a crafted URI cannot make it slow.
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-prompt -->
 ```dart
@@ -307,6 +309,59 @@ JSON-RPC batches are accepted in the two older revisions only, as the
 specification removed them in 2025-06-18, and hold at most `MCP_MAX_BATCH`
 messages.
 
+### Clients of 2026-07-28
+
+The revision 2026-07-28 is spoken beside those four, on every endpoint and
+over stdio, with nothing to switch on. It has no `initialize` and no
+session: each request says in its `_meta` which revision it speaks and what
+the client is and can do. `server/discover` tells a client what the server
+offers, and which revisions it speaks without a handshake.
+
+- **No session.** `context.session` holds what the request itself said, and
+  has no `id`; nothing is kept for the next request, on a stateful endpoint
+  either. `GET` and `DELETE` are a 405, and `Mcp.notify` cannot reach such a
+  client.
+- **The same guards.** The middleware of the route runs before every
+  request. What `_meta` says of the client is its own word: the user is the
+  one the middleware authenticated.
+- **What the client can do** is in `context.session.clientCapabilities`. A
+  tool that needs more throws `McpError(-32021, ...)` with the missing ones in
+  `data`, under `requiredCapabilities`, which is a 400. Let it do so before it
+  reports progress or starts long work: once the answer is a stream, its
+  status is 200.
+- **Error codes.** The revision keeps `-32020` to `-32099` for itself. For a
+  code of an `McpError` that it gives no meaning, such as the older `-32042`,
+  the client gets `-32603`, with the message and `data` of the error.
+- **Headers.** Over HTTP, `MCP-Protocol-Version`, `Mcp-Method` and, for a
+  tool, a prompt or a resource, `Mcp-Name` repeat what the body says. When
+  one is missing, comes twice or says something else, the request is a 400
+  (`-32020`), so a proxy must pass them on as they are.
+- **Leaving is cancelling.** The server learns that a client has closed the
+  connection only while it writes to it. A call that has sent nothing for
+  `MCP_STREAM_AFTER` (`5s`) is therefore answered with an event stream from
+  then on, which has no request timeout and writes a comment every 15 seconds
+  until the result is there. When the server drains, a stream ends and its
+  call is cancelled. An endpoint with `streaming: false` does not learn that
+  its client has gone, nor does a call that sends nothing under
+  `HTTP_CANCEL_ON_TIMEOUT=enforce`: there the timeout stops it.
+- **A stream ends the route.** When it begins, the middleware around the route
+  comes to its end while the call still runs: a lock that one of them holds is
+  given back, and so is the turn of `HTTP_MAX_CONCURRENCY`. Take such a lock
+  in the tool, or have silent calls waited for, with `MCP_STREAM_AFTER=0` or,
+  for one endpoint, `streamAfter: Duration.zero`: such a call has the request
+  timeout, and does not learn that its client has gone. A call is waited for
+  in any case inside a transaction that a middleware opened around the route,
+  where what it reports comes with its result, and once the server drains,
+  where it is left out. A transaction belongs in the tool all the same: a
+  tool that throws is answered with its failure, for clients of every
+  revision, and the transaction around the route commits.
+- **Caching.** Lists and resources say that they are not to be cached
+  (`ttlMs: 0`, `cacheScope: private`), since `authorize` may show the next
+  user something else.
+
+A revision that the server does not know is a 400 with `-32022` and the list
+of those it does.
+
 ### Messages to a session
 
 `Mcp.notify(server, sessionId, method, params: ...)` queues a notification
@@ -347,7 +402,10 @@ carries only protocol messages; logs and `print` go to stderr.
 - **Sessions** are bound to their user, their ids never stored as cache
   keys (a SHA-256 is), and a stateless client cannot cancel another
   client's request.
-- **Errors** carry no stack trace or exception text unless `APP_DEBUG=true`.
+- **Errors** carry no stack trace. The client reads what is meant for it: an
+  `McpError`, validation messages, and the message of an exception with a 4xx
+  status, such as the 403 of `Gate.authorize`. The text of any other exception
+  is sent with `APP_DEBUG=true` only.
 
 Put a rate limit on authenticated endpoints (`Mw.throttle('mcp')` with a
 `Limit` per user); sessions also count against the cache store's entries
@@ -384,7 +442,9 @@ await mcp.initialize();
 ```
 <!-- /include -->
 
-`assertToolFailed`, `assertTextContains`, `assertError(code)` and
+With `protocolVersion: '2026-07-28'` the client speaks that revision;
+`initialize()` then asks `server/discover`, so the same test runs with
+either. `assertToolFailed`, `assertTextContains`, `assertError(code)` and
 `assertNotified('notifications/progress')` check the rest; a streamed
 response's notifications are in `notifications`. The
 [`mcp_demo`](https://github.com/daravel-dev/daravel/tree/main/apps/mcp_demo)
@@ -392,4 +452,6 @@ application has a public stateless server and a token-protected workspace
 server with policies, transactions and progress, and their tests.
 
 Not covered yet: sampling, elicitation, roots, completions and resource
-subscriptions.
+subscriptions; of 2026-07-28 also `subscriptions/listen`, input-required
+results, tool parameters in headers (`x-mcp-header`) and the extensions,
+such as tasks.

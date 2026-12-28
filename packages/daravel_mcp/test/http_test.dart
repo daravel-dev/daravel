@@ -9,6 +9,22 @@ import 'package:test/test.dart';
 
 import 'support.dart';
 
+/// A resource that is what [step] gives.
+final class _Step extends McpServerResource {
+  _Step(this.step);
+
+  final Future<Object?> Function() step;
+
+  @override
+  String get uri => 'docs://step';
+
+  @override
+  String get name => 'step';
+
+  @override
+  Future<Object?> read(McpContext context) => step();
+}
+
 void main() {
   late Application app;
   late TestClient http;
@@ -488,6 +504,17 @@ void main() {
       ]);
     });
 
+    test('also when the only one is sent right before the response', () async {
+      (await mcp.request('logging/setLevel', {
+        'level': 'error',
+      })).assertSuccessful();
+      final response = await mcp.callTool('import', {'steps': 1}, 'tok-1');
+      response
+        ..assertStructured({'imported': 1})
+        ..assertNotified('notifications/progress');
+      expect(response.streamed, isTrue);
+    });
+
     test('logging/setLevel changes what the session receives', () async {
       (await mcp.request('logging/setLevel', {
         'level': 'debug',
@@ -530,6 +557,45 @@ void main() {
         expect(response.status, 202, reason: 'no response to a cancelled call');
       },
     );
+
+    // The client is still there, and waits.
+    test('a step that a handler itself gave up is its failure, not a '
+        'cancelled call', () async {
+      Future<Object?> step() async {
+        final step = CancellationToken()..cancel('It took too long.');
+        return step.run(() async {
+          CancellationToken.current!.throwIfCancelled();
+          return 'not reached';
+        });
+      }
+
+      final app = buildApp(
+        server: McpServerDefinition(
+          name: 'steps',
+          tools: [
+            McpServerTool.from(
+              name: 'step',
+              description: 'Has a step with a limit of its own.',
+              handle: (input, context) => step(),
+            ),
+          ],
+          resources: [_Step(step)],
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      for (final version in ['2025-11-25', '2026-07-28']) {
+        final mcp = McpTestClient(TestClient(app), protocolVersion: version);
+        await mcp.initialize();
+        (await mcp.callTool('step'))
+          ..assertToolFailed()
+          ..assertTextContains('An internal error occurred.');
+        final read = await mcp.request('resources/read', {
+          'uri': 'docs://step',
+        });
+        read.assertError(McpErrorCode.internalError);
+      }
+    });
 
     test('a call whose HTTP request ran past its timeout is stopped with '
         'enforce, and not without it', () async {

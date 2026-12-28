@@ -69,6 +69,28 @@ void main() {
       expect(info['instructions'], contains('from its main branch'));
     });
 
+    test('a client of 2026-07-28 needs no initialize', () async {
+      final modern = McpTestClient(http, protocolVersion: '2026-07-28');
+      final discovered = await modern.request('server/discover');
+      discovered.assertSuccessful();
+      expect(discovered.result!['supportedVersions'], contains('2026-07-28'));
+      expect(
+        discovered.result!['instructions'],
+        mcp.serverInfo!['instructions'],
+      );
+      (await modern.listTools()).assertToolExists('docs_search');
+      (await modern.callTool('docs_search', {'query': 'rate limit'}))
+        ..assertToolSucceeded()
+        ..assertStructured({
+          'version': 'main',
+          'results': searchGuide('rate limit'),
+        });
+      final pages = await modern.listResources();
+      final uri = ((pages.result!['resources']! as List).first as Map)['uri'];
+      (await modern.readResource(uri as String)).assertSuccessful();
+      expect(modern.sessionId, isNull);
+    });
+
     test('tools/list: four read-only, idempotent tools', () async {
       await expectVersions(['main']);
       (await mcp.callTool('docs_pages', {'version': '1.29'}))
@@ -780,6 +802,17 @@ void main() {
         http.withHeaders({'x-forwarded-for': '198.51.100.1, 203.0.113.7'}),
       );
       expect((await spoofed.ping()).status, 429);
+    });
+
+    test('and clients of 2026-07-28 with the others', () async {
+      await boot({'DOCS_MCP_RATE_LIMIT': '3'});
+      final modern = McpTestClient(http, protocolVersion: '2026-07-28');
+      expect((await modern.request('server/discover')).status, 200);
+      expect((await modern.callTool('conventions')).status, 200);
+      // One that is refused counts, too.
+      expect((await modern.ping()).status, 404);
+      expect((await modern.callTool('conventions')).status, 429);
+      expect((await mcp.ping()).status, 429);
     });
 
     test('an IPv6 client is counted by its /64', () async {

@@ -70,6 +70,9 @@ Application createApp() =>
   becomes a server-sent event stream when the tool reports progress
   (`context.progress`) or logs (`context.log`); `GET` streams server
   messages with `Last-Event-ID` replay and `DELETE` ends the session.
+- **2026-07-28**, which has no `initialize` and no session, on the same
+  endpoints and over stdio: each request is answered on its own, behind the
+  same middleware.
 - **stdio**: `dartisan mcp:app [name]` with `mcpAppCommands` in
   `bootstrap/commands.dart`, for local clients such as Claude Desktop.
 - **Security**: `Origin` checked against DNS rebinding, sessions bound to
@@ -81,12 +84,13 @@ Application createApp() =>
 
 `MCP_ALLOWED_ORIGINS`, `MCP_SESSION_STORE` (`process`), `MCP_SESSION_TTL`
 (`2h`), `MCP_MAX_BODY` (4 MiB), `MCP_MAX_JSON_DEPTH` (64), `MCP_MAX_BATCH`
-(16), `MCP_STREAM_REPLAY` (100) and `MCP_STREAM_POLL` (`1s`) set the
-defaults of every endpoint.
+(16), `MCP_STREAM_REPLAY` (100), `MCP_STREAM_POLL` (`1s`) and
+`MCP_STREAM_AFTER` (`5s`) set the defaults of every endpoint.
 
 This is your application's MCP server. `dartisan mcp:serve` (in
 `dartisan_cli`) is the development one, which gives coding agents your
 project's routes and schema; the two never share a class name.
 
 Guide: [MCP servers](https://daravel.dev/mcp.html). Not covered yet:
-sampling, elicitation, roots, completions and resource subscriptions.
+sampling, elicitation, roots, completions and resource subscriptions, and
+the optional extensions of 2026-07-28.

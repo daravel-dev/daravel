@@ -18,6 +18,7 @@ ctor McpConfig.new(maxBodyBytes:) optional int = 4 << 20
 ctor McpConfig.new(maxJsonDepth:) optional int = 64
 ctor McpConfig.new(sessionStore:) optional String = 'process'
 ctor McpConfig.new(sessionTtl:) optional Duration = const Duration(hours: 2)
+ctor McpConfig.new(streamAfter:) optional Duration = const Duration(seconds: 5)
 ctor McpConfig.new(streamPollInterval:) optional Duration = const Duration(seconds: 1)
 ctor McpConfig.new(streamReplay:) optional int = 100
 ctor McpContent.audio factory
@@ -71,6 +72,7 @@ ctor McpHttpEndpoint.new(maxBodyBytes:) optional int?
 ctor McpHttpEndpoint.new(sessionStore:) optional String?
 ctor McpHttpEndpoint.new(sessionTtl:) optional Duration?
 ctor McpHttpEndpoint.new(stateless:) optional bool = false
+ctor McpHttpEndpoint.new(streamAfter:) optional Duration?
 ctor McpHttpEndpoint.new(streaming:) optional bool = true
 ctor McpImageContent.new const generative
 ctor McpImageContent.new(0) required String
@@ -285,6 +287,7 @@ member McpConfig.maxBodyBytes field final int
 member McpConfig.maxJsonDepth field final int
 member McpConfig.sessionStore field final String
 member McpConfig.sessionTtl field final Duration
+member McpConfig.streamAfter field final Duration
 member McpConfig.streamPollInterval field final Duration
 member McpConfig.streamReplay field final int
 member McpConfig.toMap method -> Map<String, Object?>
@@ -340,6 +343,7 @@ member McpHttpEndpoint.server field final McpServerDefinition
 member McpHttpEndpoint.sessionStore field final String?
 member McpHttpEndpoint.sessionTtl field final Duration?
 member McpHttpEndpoint.stateless field final bool
+member McpHttpEndpoint.streamAfter field final Duration?
 member McpHttpEndpoint.streaming field final bool
 member McpImageContent.data field final String
 member McpImageContent.mimeType field final String
@@ -390,6 +394,7 @@ member McpRouter.mcp(server:) required McpServerDefinition
 member McpRouter.mcp(sessionStore:) optional String?
 member McpRouter.mcp(sessionTtl:) optional Duration?
 member McpRouter.mcp(stateless:) optional bool = false
+member McpRouter.mcp(streamAfter:) optional Duration?
 member McpRouter.mcp(streaming:) optional bool = true
 member McpServerDefinition.cancelRequest method -> bool
 member McpServerDefinition.cancelRequest(0) required McpSession
