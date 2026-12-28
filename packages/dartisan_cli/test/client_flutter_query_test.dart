@@ -57,6 +57,21 @@ void main() {
         ['1'],
       ],
     },
+    // But an empty list is a null there, so it has one only where it must:
+    // before an item that is sent, and where nothing else is beside it.
+    "api.any(query: {'sets': [[1], [], [[], {}]], 'none': [[], {'tags': []}], "
+        "'notes': [{'by': null, 'tags': []}, {'tags': [], 'of': [[]]}, "
+        "{'by': 'x', 'tags': []}, {'tags': []}], 'sizes': [4, null]})": {
+      'sets': [
+        ['1'],
+      ],
+      'notes': [
+        {'by': ''},
+        {'tags': '', 'of': ''},
+        {'by': 'x'},
+      ],
+      'sizes': ['4', ''],
+    },
     "api.scans(scan: http.MultipartFile.fromBytes('scan', [1], "
         "filename: 'a.txt'), tags: ['x', 'y'], public: false, "
         "places: {'home': [1.5, 2]})": {

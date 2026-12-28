@@ -210,6 +210,8 @@ where there is no null, it is sent as an empty text. A list or a map is written
 there as PHP's `http_build_query` does, `ids[0]=1&ids[1]=2`, and a boolean as
 `1` or `0`. An empty list is not sent there, so to the server it is a field that
 was not given: next to a file, say with another field that a list was emptied.
+Inside a list, an empty one with items after it arrives as null, as the others
+keep their places.
 
 `confirmed` compares two fields, so a single-field validator skips it unless
 you pass the other values: `validatePassword(value, {'password_confirmation':

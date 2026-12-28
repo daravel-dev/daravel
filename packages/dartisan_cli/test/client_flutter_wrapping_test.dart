@@ -33,7 +33,7 @@ final class _OrderResource extends JsonResource<int> {
 }
 
 /// Nothing but a member that is called like the wrapper, always.
-final class _NoteResource extends JsonResource<String?> {
+final class _NoteResource extends JsonResource<Object?> {
   _NoteResource(super.resource);
 
   @override
@@ -348,6 +348,30 @@ void main() {
             {'n': 2, 'at': 'noon'},
           ],
         ),
+        // Nothing of it is required and `data` is left out, so that its
+        // wrapper has as many of the names as it has.
+        'post': (
+          () => _NumberResource(5),
+          (r) => r.returns(const {
+            'type': 'object',
+            'properties': {
+              'n': integer,
+              'data': {'type': 'string'},
+            },
+          }, name: 'Post'),
+          [5, null],
+        ),
+        // Never wrapped under `data`, whatever it has there.
+        'deepNote': (
+          () => _NoteResource({'data': 1}),
+          (r) => r.returns(const {
+            'type': 'object',
+            'properties': {
+              'data': {'type': 'object'},
+            },
+          }, name: 'DeepNote'),
+          {'data': 1},
+        ),
         // JSON:API and a paginator have `data`, whatever the wrapper is.
         'api': (
           () => _NumberApi(1),
@@ -523,6 +547,8 @@ Object? tell(Object? answer) => switch (answer) {
   SignedNote(:final data) => data,
   Event(:final n, :final data) => [n, data],
   Meeting(:final n, :final data) => [n, data],
+  Post(:final n, :final data) => [n, data],
+  DeepNote(:final data) => data,
   List() => [for (final each in answer) tell(each)],
   ApiPage(:final items) =>
     'page \${answer.currentPage} of \${answer.lastPage}, \${answer.total} in '

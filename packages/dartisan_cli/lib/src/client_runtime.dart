@@ -293,27 +293,40 @@ List<Object?> jsonArray(Object? value) {
 
 /// [values] as a query or a form has them, in texts alone: as PHP's
 /// `http_build_query` writes them, `ids[0]=1&ids[1]=2`, a boolean as 1 or 0,
-/// 2.0 as 2, and nothing for null or an empty list. An item of a list that
-/// would be nothing is an empty text, which the server reads as null, so that
-/// the others keep their places.
+/// 2.0 as 2, and nothing for null or an empty list. In a list a null is an
+/// empty text, which the server reads as null, and so is an item that has
+/// nothing to send before one that has, so that this one keeps its place.
 Map<String, String> _fields(Map<Object?, Object?> values) {
   final fields = <String, String>{};
-  void add(String key, Object? value, {bool always = false}) {
+  void add(
+    String key,
+    Object? value, {
+    bool nulls = false,
+    bool empties = false,
+  }) {
     switch (value) {
       case Map(isNotEmpty: true):
         value.forEach(
-          (name, each) => add('$key[$name]', each, always: always),
+          (name, each) =>
+              add('$key[$name]', each, nulls: nulls, empties: empties),
         );
-      case Iterable(isNotEmpty: true):
-        for (final (index, each) in value.indexed) {
-          final before = fields.length;
-          add('$key[$index]', each);
-          if (fields.length == before) {
-            add('$key[$index]', each, always: true);
-          }
+      case Iterable() when _holds(value):
+        final items = value.toList();
+        final end = items.lastIndexWhere(_holds) + 1;
+        for (final (index, each) in items.take(end).indexed) {
+          add(
+            '$key[$index]',
+            each,
+            nulls: !_holds(each, nulls: false),
+            empties: !_holds(each),
+          );
         }
-      case null || Map() || Iterable():
-        if (always) {
+      case null:
+        if (nulls) {
+          fields[key] = '';
+        }
+      case Map() || Iterable():
+        if (empties) {
           fields[key] = '';
         }
       case bool():
@@ -328,6 +341,14 @@ Map<String, String> _fields(Map<Object?, Object?> values) {
   values.forEach((key, value) => add('$key', value));
   return fields;
 }
+
+/// Whether [value] has a text to send, or with [nulls] a null: an empty list
+/// or map has none, nor has one of such alone.
+bool _holds(Object? value, {bool nulls = true}) => switch (value) {
+  Map() => value.values.any((each) => _holds(each, nulls: nulls)),
+  Iterable() => value.any((each) => _holds(each, nulls: nulls)),
+  _ => nulls || value != null,
+};
 
 /// What an answer holds: under [key], the server's wrapper, or under `data`,
 /// where JSON:API has it whatever that wrapper is. A body with neither has no
@@ -348,7 +369,8 @@ Object? jsonUnwrapped(
   }
   // The item is where all of [required] are, else where more of [members]
   // are, since what is beside it can have their names; where as many are, it
-  // is the one with fewer others.
+  // is the one with fewer others. One with nothing but what may be the wrapper
+  // is taken for that, unless it can have no other member.
   bool whole(Map<Object?, Object?> level) => required.every(level.containsKey);
   int found(Map<Object?, Object?> level) =>
       members.where(level.containsKey).length;
@@ -360,7 +382,9 @@ Object? jsonUnwrapped(
     ),
     final Map<Object?, Object?> data when found(json) != found(data) =>
       found(json) > found(data),
-    final Map<Object?, Object?> data => json.length <= data.length,
+    final Map<Object?, Object?> data =>
+      json.length <= data.length &&
+          (others.isEmpty || others.any(json.containsKey)),
     // No item, unless there is more of one.
     null when others.isNotEmpty => others.any(json.containsKey),
     _ => true,

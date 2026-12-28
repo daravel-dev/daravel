@@ -219,7 +219,8 @@ mengenal null, field itu dikirim sebagai teks kosong. List atau map ditulis di
 sana seperti `http_build_query` dari PHP, `ids[0]=1&ids[1]=2`, dan boolean
 sebagai `1` atau `0`. List kosong tidak dikirim di sana, jadi bagi server field
 itu tidak diberikan: di samping file, sampaikan lewat field lain bahwa sebuah
-list dikosongkan.
+list dikosongkan. Di dalam sebuah list, list kosong yang masih diikuti item lain
+tiba sebagai null, karena item yang lain tetap di tempatnya.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,
