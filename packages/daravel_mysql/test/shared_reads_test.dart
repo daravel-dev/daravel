@@ -348,13 +348,14 @@ void main() {
     final late = isA<StatementTimeoutException>();
 
     /// What 1 to 4 got, of which the first run of each of [slow] took that
-    /// part of the limit, and with [isEmpty] had no row. The server's count is
-    /// [hits] then, or refused.
+    /// part of the limit, and with [isEmpty] had no row, as that of each of
+    /// [empty]. The server's count is [hits] then, or refused.
     Future<Map<int, Object?>> run(
       Map<int, double> slow, {
       String version = mariaDb,
       int? hits = 0,
       bool isEmpty = false,
+      Set<int> empty = const {},
     }) async {
       server.other = (_, text) => switch (text) {
         'SELECT VERSION() AS v' => MySqlReply.texts({'v': version}),
@@ -364,7 +365,7 @@ void main() {
       };
       await open(make(timeout: limit, mode: StatementTimeoutMode.server));
       final left = {...slow};
-      final cut = <int>{};
+      final cut = <int>{...empty};
       server
         ..before = (value) {
           final part = left.remove(value);
@@ -437,6 +438,17 @@ void main() {
         expect(server.asked.nonNulls, [0, 1, 2, 3, 4]);
       });
     }
+
+    test('may have been another behind it, which found nothing then: both run '
+        'once more', () async {
+      expect(await run({1: 0.92}, hits: 1, empty: {3}), {
+        1: 1,
+        2: 2,
+        3: 3,
+        4: 4,
+      });
+      expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 1, 3]);
+    });
 
     for (final (hits, last) in [(1, 3), (2, late)]) {
       test('is not taken for another that was told: $hits hit', () async {

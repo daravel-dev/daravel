@@ -958,12 +958,14 @@ beres. Itu terutama terjadi bila server sempat diam selama `DB_QUERY_TIMEOUT`:
 mesin virtual yang dijeda, atau disk yang tidak menjawab. Karena itu, dalam mode
 `server`, sesudah setiap statement yang selama itu atau hampir, Daravel bertanya
 kepada MariaDB berapa statement yang sudah dihentikannya, lalu melempar
-`StatementTimeoutException` yang tidak diberikan server. `CALL` yang gagal
-seperti ini mungkin sudah selesai bekerja, sama seperti bila error itu datang
-dari server. Skrip yang dijalankan dengan `DB.unprepared` dipercaya. Bila hal itu
-tidak bisa diketahui (proxy bisa menolak pertanyaan itu, atau menanyakannya ke
-koneksi lain), pembacaan, `UPDATE`, atau `DELETE` yang selama itu dan tidak
-menemukan apa pun dianggap habis waktu.
+`StatementTimeoutException` yang tidak diberikan server. Pertanyaan itu juga
+sebuah statement: `FOUND_ROWS()`, `ROW_COUNT()`, dan `SHOW WARNINGS` tepat
+sesudah statement yang selambat itu menjawab untuk pertanyaan tersebut. `CALL`
+yang gagal seperti ini mungkin sudah selesai bekerja, sama seperti bila error
+itu datang dari server. Skrip yang dijalankan dengan `DB.unprepared` dipercaya.
+Bila hal itu tidak bisa diketahui (proxy bisa menolak pertanyaan itu, atau
+menanyakannya ke koneksi lain), pembacaan, `UPDATE`, atau `DELETE` yang selama
+itu dan tidak menemukan apa pun dianggap habis waktu.
 
 Dalam mode `client`, dan saat waktu job atau request sudah habis, `UPDATE` atau
 `DELETE` di MariaDB yang sesudah waktunya mengatakan tidak mengubah apa pun juga

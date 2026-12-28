@@ -4388,8 +4388,9 @@ final class BatchedRead {
   int ended = 0;
 
   /// Whether the server may have stopped it at its own limit and not said so:
-  /// it took as long, and [MySQLConnection.serverLimit] has hit more of the
-  /// batch than have the error; or nobody knows, and it has found nothing.
+  /// it took as long, or found nothing once all up to it had, and
+  /// [MySQLConnection.serverLimit] has hit more of the batch than have the
+  /// error; or nobody knows, and it has found nothing.
   bool mayBeCut = false;
 
   IResultSet? _result;
@@ -4610,7 +4611,12 @@ final class ReadBatch implements _Reply {
       _check(result?.resultColumns, read._stmt, statusFlags!);
       _statusFlags = statusFlags;
     }
-    if (_connection._mayBeHit(read.ended - read.begun, error)) {
+    // An isolate that was busy reads several answers at once: the time that
+    // this one took is then in that of one ahead of it.
+    if (_connection._mayBeHit(read.ended - read.begun, error) ||
+        error == null &&
+            _connection._mayBeHit(read.ended - _reads.first.begun, null) &&
+            MySQLConnection._saysNothing(result!)) {
       _mayBeHit = true;
       read.mayBeCut = error == null;
       if (error?.errorCode == _LimitCheck.code) {
