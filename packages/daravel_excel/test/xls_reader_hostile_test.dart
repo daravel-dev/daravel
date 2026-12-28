@@ -753,7 +753,8 @@ void _round3() {
     test('a MULBLANK without a cell, or whose last column is wrong', () async {
       await expectLater(
         _sheet([
-          record(0x00BE, [...le(0, 2), ...le(3, 2), ...le(3, 2)]),
+          // The last column no cell gives: only the count is wrong.
+          record(0x00BE, [...le(0, 2), ...le(3, 2), ...le(2, 2)]),
         ]),
         _format,
       );
