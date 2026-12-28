@@ -40,6 +40,23 @@ void main() {
           'filter': {'by': 'n'},
           'page': '2',
         },
+    // A whole double has no point, as in PHP, so `in:1,2` finds it. An item of
+    // a list that has nothing to send still has its place.
+    "api.any(query: {'n': 2.0, 'half': -0.5, 'notes': [{'by': null}, "
+        "{'by': 'x', 'at': null}], 'sets': [[], {}, [1]], 'none': [], "
+        "'nothing': {}})": {
+      'n': '2',
+      'half': '-0.5',
+      'notes': [
+        {'by': ''},
+        {'by': 'x'},
+      ],
+      'sets': [
+        '',
+        '',
+        ['1'],
+      ],
+    },
     "api.scans(scan: http.MultipartFile.fromBytes('scan', [1], "
         "filename: 'a.txt'), tags: ['x', 'y'], public: false, "
         "places: {'home': [1.5, 2]})": {

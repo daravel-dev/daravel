@@ -331,6 +331,23 @@ void main() {
             {'n': 2, 'at': 'noon'},
           ],
         ),
+        // One that leaves out a member which is a name under `data`.
+        'meeting': (
+          () => _EventResource(1),
+          (r) => r.returns(const {
+            'type': 'object',
+            'required': ['n'],
+            'properties': {
+              'n': integer,
+              'at': {'type': 'string'},
+              'data': {'type': 'object'},
+            },
+          }, name: 'Meeting'),
+          [
+            1,
+            {'n': 2, 'at': 'noon'},
+          ],
+        ),
         // JSON:API and a paginator have `data`, whatever the wrapper is.
         'api': (
           () => _NumberApi(1),
@@ -505,6 +522,7 @@ Object? tell(Object? answer) => switch (answer) {
   Note(:final data) => data,
   SignedNote(:final data) => data,
   Event(:final n, :final data) => [n, data],
+  Meeting(:final n, :final data) => [n, data],
   List() => [for (final each in answer) tell(each)],
   ApiPage(:final items) =>
     'page \${answer.currentPage} of \${answer.lastPage}, \${answer.total} in '

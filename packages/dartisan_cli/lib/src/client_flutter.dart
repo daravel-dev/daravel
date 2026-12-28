@@ -779,13 +779,20 @@ final class _Generator {
     final wrapper = ResourceWrapping.key;
     final key = wrapper ?? 'data';
     if (response.shape == ResponseShape.item) {
-      final members = _itemOf(response.schema)['properties'];
+      final item = _itemOf(response.schema);
+      final members = item['properties'];
       if (members is Map && (wrapper == null || members.containsKey(key))) {
         // An item with that member gets no wrapper, unless it leaves it out,
         // and without a wrapper it can have one that its schema leaves out:
         // its other members tell.
-        final names = members.keys.map((name) => _str('$name')).join(', ');
-        return 'jsonUnwrapped(json, ${_str(key)}, const [$names])';
+        String names(Iterable<Object?> names) =>
+            'const [${names.map((name) => _str('$name')).join(', ')}]';
+        final required = switch (item['required']) {
+          final List<Object?> all when all.isNotEmpty => ', ${names(all)}',
+          _ => '',
+        };
+        return 'jsonUnwrapped(json, ${_str(key)}, ${names(members.keys)}'
+            '$required)';
       }
     }
     return wrapper == 'data'

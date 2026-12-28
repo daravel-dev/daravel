@@ -292,20 +292,36 @@ List<Object?> jsonArray(Object? value) {
 }
 
 /// [values] as a query or a form has them, in texts alone: as PHP's
-/// `http_build_query` writes them, `ids[0]=1&ids[1]=2`, a boolean as 1 or 0
-/// and nothing for null. Null in a list is an empty text, which the server
-/// reads as null, so that the others keep their places.
+/// `http_build_query` writes them, `ids[0]=1&ids[1]=2`, a boolean as 1 or 0,
+/// 2.0 as 2, and nothing for null or an empty list. An item of a list that
+/// would be nothing is an empty text, which the server reads as null, so that
+/// the others keep their places.
 Map<String, String> _fields(Map<Object?, Object?> values) {
   final fields = <String, String>{};
-  void add(String key, Object? value) {
-    if (value is Map) {
-      value.forEach((name, each) => add('$key[$name]', each));
-    } else if (value is Iterable) {
-      for (final (index, each) in value.indexed) {
-        add('$key[$index]', each ?? '');
-      }
-    } else if (value != null) {
-      fields[key] = value is bool ? (value ? '1' : '0') : '$value';
+  void add(String key, Object? value, {bool always = false}) {
+    switch (value) {
+      case Map(isNotEmpty: true):
+        value.forEach(
+          (name, each) => add('$key[$name]', each, always: always),
+        );
+      case Iterable(isNotEmpty: true):
+        for (final (index, each) in value.indexed) {
+          final before = fields.length;
+          add('$key[$index]', each);
+          if (fields.length == before) {
+            add('$key[$index]', each, always: true);
+          }
+        }
+      case null || Map() || Iterable():
+        if (always) {
+          fields[key] = '';
+        }
+      case bool():
+        fields[key] = value ? '1' : '0';
+      case double() when value % 1 == 0 && value.abs() < 1e15:
+        fields[key] = value.toStringAsFixed(0);
+      default:
+        fields[key] = '$value';
     }
   }
 
@@ -316,11 +332,12 @@ Map<String, String> _fields(Map<Object?, Object?> values) {
 /// What an answer holds: under [key], the server's wrapper, or under `data`,
 /// where JSON:API has it whatever that wrapper is. A body with neither has no
 /// wrapper, nor has an item with a member of that name itself, which its
-/// [members] tell.
+/// [members] tell, and those of them that every item has ([required]).
 Object? jsonUnwrapped(
   Object? json,
   String key, [
   List<String> members = const [],
+  List<String> required = const [],
 ]) {
   if (json is! Map) {
     return json;
@@ -329,15 +346,24 @@ Object? jsonUnwrapped(
   if (!json.containsKey(at)) {
     return json;
   }
+  // The item is where all of [required] are, else where more of [members]
+  // are, since what is beside it can have their names; where as many are, it
+  // is the one with fewer others.
+  bool whole(Map<Object?, Object?> level) => required.every(level.containsKey);
   int found(Map<Object?, Object?> level) =>
       members.where(level.containsKey).length;
   final others = members.where((name) => name != at);
   final bare = switch (json[at]) {
-    // Where more of them are: data beside the item can have their names.
-    final Map<Object?, Object?> data => found(json) > found(data),
+    _ when members.isEmpty => false,
+    final Map<Object?, Object?> data when whole(json) != whole(data) => whole(
+      json,
+    ),
+    final Map<Object?, Object?> data when found(json) != found(data) =>
+      found(json) > found(data),
+    final Map<Object?, Object?> data => json.length <= data.length,
     // No item, unless there is more of one.
     null when others.isNotEmpty => others.any(json.containsKey),
-    _ => members.isNotEmpty,
+    _ => true,
   };
   return bare ? json : json[at];
 }

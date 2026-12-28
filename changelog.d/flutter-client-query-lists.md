@@ -4,4 +4,5 @@
 
 ### Fixed
 
-- Flutter client: a list or a map in a query, or beside a file, is sent as PHP's `http_build_query` writes it, `ids[0]=1&ids[1]=2`, so a GET route or an upload with an `array` rule can be called. It was sent as the text `[1, 2]`, and the server answered 422.
+- Flutter client: a list or a map in a query, or beside a file, is sent as PHP's `http_build_query` writes it, `ids[0]=1&ids[1]=2`, so a GET route or an upload with an `array` rule can be called. It was sent as the text `[1, 2]`, and the server answered 422. An empty one is not sent, as in PHP.
+- Flutter client: a whole `double` in a query, or beside a file, has no point, `2` for `2.0`, as in PHP and as on the web already, so `in:1,2` takes it.
