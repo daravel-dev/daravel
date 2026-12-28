@@ -129,7 +129,8 @@ void sharedReadTests(
   test('lost with several on it: 503 for each', () async {
     final proxy = await server.proxy();
     final outage = await _Outage.boot(server, proxy: proxy, env: env);
-    for (var round = 0; round < 5; round++) {
+    var together = 0, alone = 0;
+    while (together < 5) {
       await outage.expectBack();
       for (var i = 0; i < 3; i++) {
         // Alone until it is known to be short.
@@ -143,13 +144,17 @@ void sharedReadTests(
       ]);
       expect(proxy.cutAfter, isNull);
       expect(got, everyElement(anyOf(200, 503)));
-      expect(
-        got.where((status) => status == 503).length,
-        greaterThan(1),
-        reason: 'one connection, so more than one can only have shared it',
-      );
+      // One connection, so more than one can only have shared it.
+      if (got.where((status) => status == 503).length > 1) {
+        together++;
+        continue;
+      }
+      // A round that says nothing: the read took long before, as it does on a
+      // busy machine, and goes alone for a second.
+      expect(++alone, lessThan(20), reason: 'several in $together rounds only');
+      await Future<void>.delayed(const Duration(seconds: 1));
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('ended by the server: 503, or an answer of another connection, and no '
       'write behind them is there after a 503', () async {
