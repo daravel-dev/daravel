@@ -71,20 +71,40 @@ final class StartStop {
 
   /// Hears the end of the parent until [close], in a child of
   /// `APP_PROCESSES`.
-  void watchParent(Map<String, String> environment) =>
-      _stopWatchingParent = watchSupervisorParent(environment, () async {
-        if (_parentGone) {
-          return;
-        }
-        _parentGone = true;
-        if (onParentGone case final gone?) {
-          _asked = true;
-          // Nobody else ends an orphan, which would keep its port.
-          await _exitAfter(gone);
-        } else {
-          _ask('Parent process is gone');
-        }
-      });
+  void watchParent(Map<String, String> environment) {
+    if (environment['DARAVEL_PROCESS_WATCH_PARENT'] == 'stdin' &&
+        !Platform.isWindows) {
+      _outliveTerminate().ignore();
+    }
+    _stopWatchingParent = watchSupervisorParent(environment, () async {
+      if (_parentGone) {
+        return;
+      }
+      _parentGone = true;
+      if (onParentGone case final gone?) {
+        _asked = true;
+        // Nobody else ends an orphan, which would keep its port.
+        await _exitAfter(gone);
+      } else {
+        _ask('Parent process is gone');
+      }
+    });
+  }
+
+  /// Hears `SIGTERM` until the process ends, and does nothing: what drains
+  /// hears the first only, and the next would end the process with its
+  /// requests in flight. A child of a launcher gets two at a stop, when the
+  /// process manager signals every process (`KillMode=control-group`, the
+  /// default of systemd) and the launcher its children. The launcher kills
+  /// one that takes too long. A second Ctrl-C still ends it at once.
+  ///
+  /// In an isolate of its own: no isolate but the main one keeps a process
+  /// running.
+  static Future<void> _outliveTerminate() =>
+      Isolate.spawn(_hearTerminate, null, debugName: 'daravel-signals');
+
+  static void _hearTerminate(Object? _) =>
+      ProcessSignal.sigterm.watch().listen((_) {});
 
   void _ask(String why) {
     if (_asked) {

@@ -38,6 +38,15 @@ Application createApp() =>
               stdout.writeln('request started');
               return Completer<String>().future;
             })
+            ..get('/timer', (_) {
+              Timer.periodic(const Duration(hours: 1), (_) {});
+              return 'a timer is left';
+            })
+            ..get('/slow', (_) async {
+              stdout.writeln('request started');
+              await Future<void>.delayed(const Duration(milliseconds: 600));
+              return 'whole';
+            })
             ..get('/stop', (_) {
               unawaited(App.make<Application>().restart());
               return 'stopping';

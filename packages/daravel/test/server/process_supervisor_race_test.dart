@@ -95,16 +95,21 @@ void main() {
       );
     }
 
-    for (final (code, expected, what) in [
-      (1, 1, 'whose worker crashed'),
-      (0, 0, 'that ended well'),
-      (12, 0, 'that ended for its memory'),
-      (13, 13, 'that cut requests off, and was asked to say so'),
-      (-9, 0, 'that was killed'),
+    for (final (code, report, expected, what) in [
+      (1, true, 1, 'whose worker crashed'),
+      (0, true, 0, 'that ended well'),
+      (12, true, 0, 'that ended for its memory'),
+      (13, false, 13, 'that cut requests off, and was asked to say so'),
+      (-9, false, 0, 'that something killed'),
+      (-9, true, 13, 'that something killed, as the system out of memory'),
+      (-15, true, 13, 'that a second SIGTERM ended'),
+      // How this program itself stops a child there.
+      if (Platform.isWindows) (-1, true, 0, 'that Windows ended for the stop'),
     ]) {
-      test('a child $what in the stop: exit code $expected', () async {
+      test('a child $what in the stop: exit code $expected with '
+          'reportForcedStop: $report', () async {
         final starts = <(int, Completer<Process>)>[];
-        final manager = supervisor(1, starts);
+        final manager = supervisor(1, starts, reportForcedStop: report);
         final child = _FakeChild(301, exitOnSignal: false);
         final starting = manager.start().then<void>((_) {}, onError: (_) {});
         await pumpEventQueue();

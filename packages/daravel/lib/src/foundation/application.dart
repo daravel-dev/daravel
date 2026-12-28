@@ -3554,6 +3554,20 @@ final class Application {
                     stackTrace: stackTrace,
                   ),
             );
+    // Since the server was told to stop: the launcher of a child counts too.
+    final sinceStop = Stopwatch();
+    void onServerStopping() {
+      sinceStop.start();
+      if (embedded != null) {
+        unawaited(stopEmbedded());
+      }
+    }
+
+    void limitExit(int code) => probe._limitExit(
+      options,
+      code,
+      stopping: child ? sinceStop.elapsed : null,
+    );
     Supervisor? supervisor;
     // Whether the requests of this isolate's own server were cut off.
     var forced = false;
@@ -3595,6 +3609,11 @@ final class Application {
     // parent-gone path to exit only then.
     final released = Completer<void>();
     try {
+      if (options.isolates <= 1) {
+        // The server's stop, not a drain marked on its own
+        // (Application.markDraining changes readiness only).
+        probe._onServerStopping = onServerStopping;
+      }
       if (roles.isNotEmpty || options.embedWorkers.isNotEmpty) {
         final workers = embedded = EmbeddedWorkers(
           factory,
@@ -3617,11 +3636,6 @@ final class Application {
             EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
           },
         );
-        if (options.isolates <= 1) {
-          // The server's stop, not a drain marked on its own
-          // (Application.markDraining changes readiness only).
-          probe._onServerStopping = () => unawaited(stopEmbedded());
-        }
         await workers.start();
       }
       if (starting.asked) {
@@ -3662,9 +3676,7 @@ final class Application {
         probe._onServed = (engine) {
           forced = engine.stopCensus?.wasForced ?? false;
           if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
-            unawaited(
-              codeOf(code).then((code) => probe._limitExit(options, code)),
-            );
+            unawaited(codeOf(code).then(limitExit));
           }
         };
         try {
@@ -3697,17 +3709,14 @@ final class Application {
         // The embedded workers still use it until they have stopped:
         // closed below.
         ownsCoordinator: false,
-        onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        onStopping: onServerStopping,
         terminateSession: sessionEnder?.terminate,
       );
       unawaited(
         started.done.then((_) {
           if (started.stoppedBySignal ||
               started.exitCode == MemoryThresholds.exitCode) {
-            unawaited(
-              codeOf(started.exitCode)
-                  .then((code) => probe._limitExit(options, code)),
-            );
+            unawaited(codeOf(started.exitCode).then(limitExit));
           }
         }),
       );
@@ -4648,8 +4657,17 @@ final class Application {
   /// Ends the process with [code] when something still keeps it running
   /// after its server, told to end, has stopped: what is left has as long as
   /// the requests had (two seconds more, as a worker of the supervisor).
-  void _limitExit(ServeOptions options, int code) {
-    final limit = options.shutdownTimeout + const Duration(seconds: 2);
+  ///
+  /// Given how long a child of a launcher has been [stopping], it ends one
+  /// second before the launcher would kill it, so that [code] is heard: a
+  /// killed child looks as if it had cut requests off.
+  void _limitExit(ServeOptions options, int code, {Duration? stopping}) {
+    final own = options.shutdownTimeout + const Duration(seconds: 1);
+    final limit = stopping == null
+        ? options.shutdownTimeout + const Duration(seconds: 2)
+        : stopping < own
+        ? own - stopping
+        : Duration.zero;
     unawaited(
       ExitBackstop.arm(limit, code, () async {
         final step = _releasingStep;

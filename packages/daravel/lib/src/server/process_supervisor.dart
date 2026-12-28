@@ -596,8 +596,12 @@ final class ProcessSupervisor {
   }
 
   void _onExit(int index, Process process, int code) {
-    if (_stopping && code == ServeOptions.forcedStopExitCode) {
-      // It says so only when it was asked to, by the `.env` of its release.
+    // A child says so only when it was asked to, by the `.env` of its
+    // release. One that a signal ended says nothing: the system out of
+    // memory, a second signal.
+    if (_stopping &&
+        (code == ServeOptions.forcedStopExitCode ||
+            options.reportForcedStop && code < 0 && !_endedHere(code))) {
       _forced();
     }
     if (_outgoing.remove(process)) {
@@ -625,8 +629,7 @@ final class ProcessSupervisor {
       if (code > 0 &&
           code != MemoryThresholds.exitCode &&
           code != ServeOptions.forcedStopExitCode) {
-        // Not one that a signal ended (below 0), as the kill of a child that
-        // did not stop in time does.
+        // Not one that a signal ended (below 0): see above.
         _exitCode = 1;
       }
       _finishIfStopped();
@@ -644,6 +647,10 @@ final class ProcessSupervisor {
     }
     _crashed(index, 'exited ($code)');
   }
+
+  /// Whether [code] is that of a child [_drain] ended on Windows, where
+  /// `TerminateProcess` is given -1. A crash is below 0 there too.
+  static bool _endedHere(int code) => Platform.isWindows && code == -1;
 
   /// The stop cut requests or jobs of a child off. A crash says more.
   void _forced() {

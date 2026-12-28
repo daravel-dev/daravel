@@ -26,11 +26,15 @@ void main() {
   tearDownAll(() => deleteTempDirectory(directory));
 
   /// Runs the server with [settings], asks for [requests] and stops it: with
-  /// so many SIGTERM, or by itself when there are none. Its exit code.
+  /// so many SIGTERM, or by itself when there are none, and [alsoChild] of a
+  /// launcher with two more. Its exit code; [answer] gets that of the last
+  /// request.
   Future<int> stopped(
     Map<String, String> settings, {
     List<String> requests = const [],
     int signals = 0,
+    bool alsoChild = false,
+    Completer<String>? answer,
     String ready = 'listening on',
   }) async {
     final port = await freePort();
@@ -71,16 +75,34 @@ void main() {
     addTearDown(() => client.close(force: true));
     for (final path in requests) {
       final request = await client.get('127.0.0.1', port, path);
-      request.close().ignore();
+      final answered = request.close().then(
+        (response) => response.transform(utf8.decoder).join(),
+      );
+      if (path == '/timer') {
+        await answered;
+        continue;
+      }
+      answered.then((body) => answer?.complete(body)).ignore();
       await says('request started');
     }
+    final child = switch (RegExp(r'Process 0 \(pid (\d+)\)')
+        .firstMatch('$output')) {
+      final match? when alsoChild => int.parse(match[1]!),
+      _ => null,
+    };
     if (signals == 0) {
       final request = await client.get('127.0.0.1', port, '/stop');
       (await request.close()).drain<void>().ignore();
     }
     for (var i = 0; i < signals; i++) {
       server.kill(ProcessSignal.sigterm);
+      if (child != null) {
+        Process.killPid(child);
+      }
       await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (child != null) {
+        Process.killPid(child);
+      }
     }
     return server.exitCode.timeout(
       const Duration(seconds: 20),
@@ -127,6 +149,43 @@ void main() {
         expect(await stopped(all, signals: 1, ready: ready), 0);
       });
     }
+
+    // systemd signals every process of a unit without KillMode=mixed, and the
+    // launcher its child: two for that one, however they fall.
+    for (final settings in const [
+      {'SERVER_SWAP': 'true'},
+      {'SERVER_SWAP': 'true', 'APP_ISOLATES': '2'},
+    ]) {
+      test('a second one does not end the child of a launcher, which finishes '
+          'its request: 0 with $settings', () async {
+        final answer = Completer<String>();
+        expect(
+          await stopped(
+            {...report, ...settings},
+            requests: ['/slow'],
+            signals: 1,
+            alsoChild: true,
+            answer: answer,
+            ready: 'process listening',
+          ),
+          0,
+        );
+        expect(await answer.future, 'whole');
+      });
+    }
+
+    test('a child that something keeps running after its last request: 0, for '
+        'nothing was cut', () async {
+      expect(
+        await stopped(
+          {...report, 'SERVER_SWAP': 'true'},
+          requests: ['/timer'],
+          signals: 1,
+          ready: 'process listening',
+        ),
+        0,
+      );
+    });
 
     test('a second one ends the server at once, as ever', () async {
       expect(
