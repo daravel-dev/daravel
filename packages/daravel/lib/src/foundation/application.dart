@@ -3078,7 +3078,9 @@ final class Application {
   /// With [processes] (or `APP_PROCESSES`) above 1, a [ProcessSupervisor]
   /// runs that many copies of this program with [childArguments]; each
   /// child serves on the host and the port of its own that the supervisor
-  /// gives it, whatever [host] and [port] it passes here.
+  /// gives it, whatever [host] and [port] it passes here. With
+  /// `SERVER_SWAP=true` and without [processes], it runs a single one too, so
+  /// that a server of one process can [ProcessSupervisor.swap].
   ///
   /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
   /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
@@ -3306,7 +3308,11 @@ final class Application {
     // [processes] says.
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
-    if (processCount > 1 && !child) {
+    // SERVER_SWAP=true: one process that can swap needs the supervisor too.
+    // Not where the code or the command line says how many there are: what
+    // passes 1 (`reverb:start`) has no arguments for a child.
+    final swaps = processes == null && probe.env.boolean('SERVER_SWAP');
+    if ((processCount > 1 || swaps) && !child) {
       final options = ServeOptions.fromEnv(
         probe.env,
         host: host,
@@ -3335,8 +3341,10 @@ final class Application {
         if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
         if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
       };
+      if (processCount > 1) {
+        probe._ensureProcessesShareState(processCount);
+      }
       probe
-        .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
         .._ensureClusterSharesState()
@@ -3379,7 +3387,7 @@ final class Application {
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
-        processes: processCount,
+        processes: processCount < 1 ? 1 : processCount,
         logger: logger,
         readinessPath: health == null
             ? null
@@ -3415,10 +3423,11 @@ final class Application {
       // swap may have started this child from another one.
       final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
       if (siblings > 1) {
-        probe
-          .._ensureProcessesShareState(siblings)
-          // The parent has said the warnings, once for all its children.
-          .._ensureClusterSharesState(warns: false);
+        probe._ensureProcessesShareState(siblings);
+      }
+      // The parent has said the warnings, once for all its children.
+      if (probe.env.has('DARAVEL_PROCESS_COUNT')) {
+        probe._ensureClusterSharesState(warns: false);
       }
     } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.

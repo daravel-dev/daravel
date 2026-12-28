@@ -16,7 +16,8 @@ import 'swap_report.dart';
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
-/// `serve --processes=N`.
+/// `serve --processes=N`. With `SERVER_SWAP=true` it runs a single one, for
+/// [swap].
 ///
 /// The isolates of one process share a heap, so an endpoint that allocates
 /// a lot per request (a thousand wide rows decoded and encoded as JSON)
@@ -387,6 +388,10 @@ final class ProcessSupervisor {
   /// The ports of the current generation's children.
   List<int> get ports => [for (var i = 0; i < processes; i++) portOf(i)];
 
+  /// [ports] in a line of the log.
+  String get _range =>
+      processes == 1 ? '${ports.first}' : '${ports.first}-${ports.last}';
+
   /// The ports of both banks, for the proxy configuration.
   List<int> get allPorts => [
     for (var bank = 0; bank < 2; bank++)
@@ -422,8 +427,9 @@ final class ProcessSupervisor {
     await Future.wait([for (var i = 0; i < processes; i++) _waitReady(i)]);
     _started = true;
     logger.info(
-      'Daravel: $processes processes listening on ${options.host}:'
-      '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
+      'Daravel: $processes ${processes == 1 ? 'process' : 'processes'} '
+      'listening on ${options.host}:$_range. '
+      'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
     report?.serving(hangupSwaps: _hangupSwaps);
@@ -992,8 +998,8 @@ final class ProcessSupervisor {
       case Swapped(:final generation, :final elapsed):
         final message =
             'Swapped to generation $generation in '
-            '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on ports '
-            '${ports.first}-${ports.last}.';
+            '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on '
+            '${processes == 1 ? 'port' : 'ports'} $_range.';
         logger.info(message);
         report?.ended(swapped: true, message: '$message It runs $_executable.');
       case SwapRolledBack(:final reason):

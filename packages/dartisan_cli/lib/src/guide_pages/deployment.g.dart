@@ -469,8 +469,9 @@ for that.
 
 ### Swapping to a new release
 
-With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
-processes for new ones without a refused request:
+With `APP_PROCESSES` above 1, or with
+[`SERVER_SWAP=true`](#one-process-that-can-swap), `SIGHUP` to the supervisor
+swaps its processes for new ones without a refused request:
 
 1. It starts a new generation from what is now at the path it was started
    from (point a `current` symlink at the new release first), on the
@@ -565,11 +566,35 @@ directory a process should run in is gone, an error in the log says so and
 the process runs in the directory of its bundle.
 
 What places and sizes the server is read once, when it is started:
-`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
-`SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`. Changing one of
-these takes a restart, not a swap. A release whose `.env` names stores that
+`APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`.
+Changing one of these takes a restart, not a swap. A release whose `.env` names stores that
 the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
 back, as such a server refuses to start.
+
+#### One process that can swap
+
+`SERVER_SWAP=true` (since 1.36.0) gives a server of one process the supervisor
+too: it starts the server as a process of its own on `APP_PORT`, and the next
+release on `APP_PORT + 1`, then back. Without the setting nothing changes. All
+that is said above holds, with these differences to several processes:
+
+- `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` may stay
+  `process`: one process serves at a time. A swap starts with empty ones, as a
+  restart does, and during the drain the old process and the new one each count
+  and lock for themselves. Use `database` or Redis for a lock that must hold
+  then too.
+- A process that exits is started again after a second, as by systemd, and
+  nothing serves meanwhile.
+- The supervisor is one process more. It holds no database connection and
+  answers no request; for the compiled starter application it took 25 MB of
+  memory (20 MB of its own) beside the 33 MB of the server with four isolates,
+  measured on Windows. During a swap the old server and the new one run side by
+  side: leave room in the memory limit and in the database's connections for
+  both.
+
+A command that says itself how many processes it runs (`serve --processes=1`,
+`reverb:start`) ignores the setting.
 
 #### Waiting for the outcome
 
@@ -1160,8 +1185,8 @@ second signal ends it at once.
 
 On Linux `SIGHUP` stops a server in the same way: a process gets it when its
 terminal goes away. A server that was started to outlive the terminal
-(`nohup`) goes on, and with `APP_PROCESSES` above 1 the signal is the
-[swap](#swapping-to-a-new-release). On macOS it ends the process at once.
+(`nohup`) goes on, and with `APP_PROCESSES` above 1 or `SERVER_SWAP=true` the
+signal is the [swap](#swapping-to-a-new-release). On macOS it ends the process at once.
 
 The exit code of a stop is 0, also when `SHUTDOWN_TIMEOUT` ended it. It is 1
 when a worker isolate crashed while it drained (the line below has it among

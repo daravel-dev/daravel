@@ -494,8 +494,9 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 
 ### Berganti ke rilis baru
 
-Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
-prosesnya dengan proses baru tanpa satu request pun ditolak:
+Dengan `APP_PROCESSES` di atas 1, atau dengan
+[`SERVER_SWAP=true`](#satu-proses-yang-bisa-swap), `SIGHUP` ke supervisor
+mengganti prosesnya dengan proses baru tanpa satu request pun ditolak:
 
 1. Supervisor menjalankan generasi baru dari apa yang sekarang ada di
    path tempat ia dijalankan (arahkan symlink `current` ke rilis baru
@@ -596,11 +597,36 @@ sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
 error dan proses itu berjalan di direktori bundle-nya.
 
 Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
-`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
-`SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
-satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
+`APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`.
+Mengubah salah satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
 yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
+
+#### Satu proses yang bisa swap
+
+`SERVER_SWAP=true` (sejak 1.36.0) memberi server satu proses sebuah supervisor
+juga: supervisor menjalankan server sebagai proses tersendiri di `APP_PORT`, dan
+rilis berikutnya di `APP_PORT + 1`, lalu kembali lagi. Tanpa pengaturan ini
+tidak ada yang berubah. Semua yang dijelaskan di atas berlaku, dengan perbedaan
+berikut dari beberapa proses:
+
+- `CACHE_STORE`, `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` boleh tetap
+  `process`: hanya satu proses yang melayani pada satu waktu. Setelah swap
+  isinya mulai dari kosong, seperti setelah restart, dan selama drain proses
+  lama dan proses baru masing-masing menghitung dan mengunci sendiri. Pakai
+  `database` atau Redis untuk lock yang harus tetap berlaku saat itu.
+- Proses yang mati dijalankan lagi setelah satu detik, seperti oleh systemd, dan
+  selama itu tidak ada yang melayani.
+- Supervisor adalah satu proses tambahan. Ia tidak memegang koneksi database dan
+  tidak menjawab request; untuk aplikasi starter yang sudah dikompilasi ia
+  memakai memori 25 MB (20 MB miliknya sendiri) di samping 33 MB milik server
+  dengan empat isolate, diukur di Windows. Selama swap server lama dan server
+  baru berjalan berdampingan: sediakan ruang untuk keduanya di batas memori dan
+  di jumlah koneksi database.
+
+Perintah yang menentukan sendiri jumlah prosesnya (`serve --processes=1`,
+`reverb:start`) mengabaikan pengaturan ini.
 
 #### Menunggu hasilnya
 
@@ -1236,8 +1262,8 @@ dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 Di Linux `SIGHUP` menghentikan server dengan cara yang sama: proses
 menerimanya ketika terminalnya hilang. Server yang dijalankan agar hidup lebih
 lama dari terminalnya (`nohup`) terus berjalan, dan dengan `APP_PROCESSES` di
-atas 1 sinyal itu adalah [swap](#berganti-ke-rilis-baru). Di macOS
-sinyal itu langsung mengakhiri proses.
+atas 1 atau `SERVER_SWAP=true` sinyal itu adalah
+[swap](#berganti-ke-rilis-baru). Di macOS sinyal itu langsung mengakhiri proses.
 
 Exit code sebuah penghentian adalah 0, juga bila `SHUTDOWN_TIMEOUT` yang
 mengakhirinya. Nilainya 1 bila sebuah worker isolate crash saat drain (baris di

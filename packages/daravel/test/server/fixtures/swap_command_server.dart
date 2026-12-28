@@ -8,7 +8,8 @@ import 'package:daravel/daravel.dart';
 ///
 /// Each process reads the version it serves from the `version` file of
 /// `SERVED_DIRECTORY` when it starts. The version `unready` never gets ready.
-/// `GET /version` answers it.
+/// `GET /version` answers it. `SERVED_PROCESSES` is the number that the code
+/// itself passes, as `reverb:start` does.
 Application createApp() {
   final directory = Platform.environment['SERVED_DIRECTORY']!;
   final version = File('$directory${Platform.pathSeparator}version')
@@ -42,5 +43,9 @@ Application createApp() {
 }
 
 Future<void> main(List<String> arguments) async {
-  exitCode = await Application.serveWith(createApp, arguments: arguments);
+  exitCode = await Application.serveWith(
+    createApp,
+    processes: int.tryParse(Platform.environment['SERVED_PROCESSES'] ?? ''),
+    arguments: arguments,
+  );
 }

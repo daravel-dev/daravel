@@ -257,8 +257,8 @@ Future<SwapAnswer> requestSwap(
           'No server that can swap runs here'
           '${port == null ? '' : ' on port $port'}: none told of itself in '
           'storage/framework of ${basePaths.join(' or ')}. It needs '
-          'APP_PROCESSES above 1, and one storage/ that every release '
-          'links to.',
+          'APP_PROCESSES above 1 or SERVER_SWAP=true, and one storage/ that '
+          'every release links to.',
     );
   }
   if (running.length > 1) {

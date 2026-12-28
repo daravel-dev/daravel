@@ -65,7 +65,10 @@ void main() {
     };
   });
 
-  Future<Process> serve(Map<String, String> settings) async {
+  Future<Process> serve(
+    Map<String, String> settings, {
+    String until = 'Proxy upstream',
+  }) async {
     final server = await Process.start(
       Platform.resolvedExecutable,
       [program],
@@ -81,9 +84,9 @@ void main() {
       await server.exitCode.timeout(const Duration(seconds: 20));
     });
     final waited = Stopwatch()..start();
-    while (!'$output'.contains('Proxy upstream')) {
+    while (!'$output'.contains(until)) {
       if (code != null || waited.elapsed > const Duration(minutes: 2)) {
-        fail('no upstream, exit code $code:\n$output');
+        fail('no "$until", exit code $code:\n$output');
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
@@ -118,8 +121,20 @@ void main() {
     expect('${unknown.stderr}', contains('--prot'));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('SERVER_SWAP=true leaves a server alone whose code says how many '
+      'processes it runs', () async {
+    await serve({
+      'SERVER_SWAP': 'true',
+      'SERVED_PROCESSES': '1',
+    }, until: 'listening on');
+    expect('$output', isNot(contains('Proxy upstream')));
+    expect(await served(port), '1');
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
   for (final settings in [
     {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
+    // One process and its launcher; its state is its own, as without it.
+    {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'},
   ]) {
     test(
       'with $settings it waits for the outcome',
@@ -127,6 +142,15 @@ void main() {
       () async {
         final server = await serve(settings);
         final processes = int.parse(settings['APP_PROCESSES'] ?? '1');
+        for (var bank = 0; bank < 2; bank++) {
+          for (var i = 0; i < processes; i++) {
+            expect(
+              '$output',
+              contains('server 127.0.0.1:${port + bank * processes + i} '),
+            );
+          }
+        }
+        expect(await served(port), '1');
         release('2');
         final first = await swap();
         if (Platform.isWindows) {
