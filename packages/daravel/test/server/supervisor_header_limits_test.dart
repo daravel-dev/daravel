@@ -109,6 +109,9 @@ void main() {
       'memory':
           'the supervisor watches it: the workers are isolates of its process '
           'and share its heap and limit (memory_restart_test.dart)',
+      'reportForcedStop':
+          'the exit code is that of the process: a worker says in its census '
+          'what it cut off, whatever the setting (Supervisor.wasForced)',
     };
     final engine = File('lib/src/http/server_engine.dart').readAsStringSync();
     final constructor = RegExp(

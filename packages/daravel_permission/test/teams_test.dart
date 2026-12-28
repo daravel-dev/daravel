@@ -3137,12 +3137,17 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
   test('the add-teams migration that an assignment made meanwhile stops '
       'half way does not say that nothing was changed (SQLite)', () async {
     final before = await boot(env: const {});
+    final sqlite = await before.run(
+      () async => (await Schema.builder()).grammar.dialect == SqlDialect.sqlite,
+    );
+    if (!sqlite) {
+      markTestSkipped('the write between the two checks is timed for SQLite');
+      return;
+    }
     await migrate(before);
-    late bool sqlite;
     late int writer;
     await before.run(() async {
       final schema = await Schema.builder();
-      sqlite = schema.grammar.dialect == SqlDialect.sqlite;
       writer = (await Role.create('writer')).id;
       // As a run left it that stopped before the copy.
       await schema.rename('model_has_roles', 'model_has_roles_before_teams');
@@ -3164,10 +3169,6 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         ),
       );
     });
-    if (!sqlite) {
-      markTestSkipped('the write between the two checks is timed for SQLite');
-      return;
-    }
     await before.shutdown();
     apps.remove(before);
     final after = await boot(
