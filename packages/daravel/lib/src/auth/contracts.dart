@@ -294,13 +294,31 @@ final class AuthenticationException extends HttpException {
   }
 }
 
-/// 403 — the user may not perform the ability (`Gate.authorize`).
+/// 403 — the user may not perform the ability (`Gate.authorize`) — or the
+/// status that the policy gave.
 final class AuthorizationException extends HttpException {
   /// A 403 with a message.
   const AuthorizationException([
     String message = 'This action is unauthorized.',
     this.code,
-  ]) : super(403, message);
+  ]) : hasStatus = false,
+       super(403, message);
+
+  /// A denial answered with [status] (`AuthorizationException::withStatus`).
+  /// Without a [message] it says what the status is called (`Not Found`), as
+  /// Laravel's `Handler::prepareException` does.
+  AuthorizationException.withStatus(int status, [String? message, this.code])
+    : hasStatus = true,
+      super(
+        status,
+        message == null || message.isEmpty
+            ? reasonPhrases[status] ??
+                  'Whoops, looks like something went wrong.'
+            : message,
+      );
+
+  /// Whether the status was given, and is not the 403 of any denial.
+  final bool hasStatus;
 
   /// Application-defined code from `AuthResponse.deny(message, code)`.
   final Object? code;

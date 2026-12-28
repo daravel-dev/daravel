@@ -236,6 +236,12 @@ final class PostPolicy extends Policy<Post> {
       user is User && user.id == post.userId;
 
   @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
+
+  @override
   AuthResponse delete(Authenticatable? user, Post post) =>
       user is User && user.isEditor
       ? const AuthResponse.allow()
@@ -617,6 +623,14 @@ void main() {
       await expectLater(
         Gate.authorize('create', [Post]),
         throwsA(isA<AuthorizationException>()),
+      );
+      await expectLater(
+        Gate.authorize('view', [post]),
+        throwsA(
+          isA<AuthorizationException>()
+              .having((e) => e.status, 'status', 404)
+              .having((e) => e.message, 'message', 'Not Found'),
+        ),
       );
     });
   });

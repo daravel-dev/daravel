@@ -651,6 +651,12 @@ final class PostPolicy extends Policy<Post> {
       user is User && user.id == post.userId;
 
   @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
+
+  @override
   AuthResponse delete(Authenticatable? user, Post post) =>
       user is User && user.isEditor
       ? const AuthResponse.allow()
@@ -697,6 +703,20 @@ await Gate.authorize('create', [Post]); // or a 403
 `allows` dan `denies` mengembalikan `Future<bool>`, jadi pakai `await`;
 `authorize` dan `inspect` mengembalikan `Future<AuthResponse>`. `Mw.can`
 hanya meneruskan parameter route, jadi periksa `create` di handler.
+
+Jawaban 403 memberi tahu orang luar bahwa barisnya ada.
+`AuthResponse.denyAsNotFound()` menjawab 404 dengan `Not Found`, dan
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` menjawab status lain,
+dari mana pun ability itu ditanyakan: `Gate.authorize`, `Mw.can`, sebuah hook,
+dan form request yang `authorize`-nya menunggu `Gate.authorize`. Pesannya
+tidak sama dengan pesan untuk baris yang memang tidak ada, begitu juga di
+Laravel: model yang diikat route menjawab
+`No query results for model [App\Models\Post] 7`. Bila orang luar tidak boleh
+melihat bedanya, beri policy itu pesan yang sama
+(`denyAsNotFound('No query results for model [App\\Models\\Post] ${post.id}')`)
+atau daftarkan renderer yang menulis satu body untuk semua 404. Policy juga
+boleh melempar `AuthorizationException.withStatus(404)`; `Gate.allows` dan
+`Gate.inspect` menganggap yang dilemparnya sebagai penolakan.
 
 ## Padanan Laravel
 

@@ -642,7 +642,7 @@ pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
 implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
-<!-- sha256:cc3d4a58a6b0 -->
+<!-- sha256:b3dba2cfff7b -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
@@ -656,6 +656,12 @@ final class PostPolicy extends Policy<Post> {
   @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
 
   @override
   AuthResponse delete(Authenticatable? user, Post post) =>
@@ -704,6 +710,20 @@ await Gate.authorize('create', [Post]); // or a 403
 `allows` dan `denies` mengembalikan `Future<bool>`, jadi pakai `await`;
 `authorize` dan `inspect` mengembalikan `Future<AuthResponse>`. `Mw.can`
 hanya meneruskan parameter route, jadi periksa `create` di handler.
+
+Jawaban 403 memberi tahu orang luar bahwa barisnya ada.
+`AuthResponse.denyAsNotFound()` menjawab 404 dengan `Not Found`, dan
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` menjawab status lain,
+dari mana pun ability itu ditanyakan: `Gate.authorize`, `Mw.can`, sebuah hook,
+dan form request yang `authorize`-nya menunggu `Gate.authorize`. Pesannya
+tidak sama dengan pesan untuk baris yang memang tidak ada, begitu juga di
+Laravel: model yang diikat route menjawab
+`No query results for model [App\Models\Post] 7`. Bila orang luar tidak boleh
+melihat bedanya, beri policy itu pesan yang sama
+(`denyAsNotFound('No query results for model [App\\Models\\Post] ${post.id}')`)
+atau daftarkan renderer yang menulis satu body untuk semua 404. Policy juga
+boleh melempar `AuthorizationException.withStatus(404)`; `Gate.allows` dan
+`Gate.inspect` menganggap yang dilemparnya sebagai penolakan.
 
 ## Padanan Laravel
 <!-- sha256:5fe6dbabfffe -->

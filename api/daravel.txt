@@ -101,6 +101,13 @@ ctor AuthResponse.allow(0) optional String?
 ctor AuthResponse.deny const generative
 ctor AuthResponse.deny(0) optional String? = 'This action is unauthorized.'
 ctor AuthResponse.deny(1) optional Object?
+ctor AuthResponse.denyAsNotFound const generative
+ctor AuthResponse.denyAsNotFound(0) optional String?
+ctor AuthResponse.denyAsNotFound(1) optional Object?
+ctor AuthResponse.denyWithStatus const generative
+ctor AuthResponse.denyWithStatus(0) required int
+ctor AuthResponse.denyWithStatus(1) optional String?
+ctor AuthResponse.denyWithStatus(2) optional Object?
 ctor AuthScope.new generative
 ctor AuthState.new generative
 ctor Authenticatable.new generative
@@ -113,6 +120,10 @@ ctor AuthenticationException.new(redirectTo:) optional String?
 ctor AuthorizationException.new const generative
 ctor AuthorizationException.new(0) optional String = 'This action is unauthorized.'
 ctor AuthorizationException.new(1) optional Object?
+ctor AuthorizationException.withStatus generative
+ctor AuthorizationException.withStatus(0) required int
+ctor AuthorizationException.withStatus(1) optional String?
+ctor AuthorizationException.withStatus(2) optional Object?
 ctor AuthorizationGate.new generative
 ctor AuthorizationGate.new(userResolver:) optional Future<Authenticatable?> Function()?
 ctor AuthorizeMiddleware.fromParams factory
@@ -5355,6 +5366,7 @@ member AuthResponse.denied getter -> bool
 member AuthResponse.from static method -> AuthResponse
 member AuthResponse.from(0) required Object?
 member AuthResponse.message field final String?
+member AuthResponse.status field final int?
 member AuthScope.request static method -> Request?
 member AuthScope.state static method -> AuthState
 member AuthState.activeGuard field var String?
@@ -5385,6 +5397,7 @@ member AuthenticationException.redirectTo field final String?
 member AuthenticationException.render method -> Response?
 member AuthenticationException.render(0) required Request
 member AuthorizationException.code field final Object?
+member AuthorizationException.hasStatus field final bool
 member AuthorizationGate.abilities getter -> Iterable<String>
 member AuthorizationGate.after method -> void
 member AuthorizationGate.after(0) required FutureOr<Object?> Function(Authenticatable?, String, AuthResponse, List<Object?>)

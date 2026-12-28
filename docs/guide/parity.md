@@ -503,6 +503,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `php artisan env:encrypt / env:decrypt` | `dartisan env:encrypt / env:decrypt` | Same .env.encrypted file (default and --readable); decrypted in memory at boot with DARAVEL_ENV_ENCRYPTION_KEY or LARAVEL_ENV_ENCRYPTION_KEY. |
 | `Gate::define / allows / denies / authorize` | `Gate.define / allows / denies / authorize` | **async** |
 | `class PostPolicy` | `final class PostPolicy extends Policy<Post>` |  |
+| `Response::denyAsNotFound() / denyWithStatus(423, $message)` | `AuthResponse.denyAsNotFound() / AuthResponse.denyWithStatus(423, message)` | Without a message the body says what the status is called (Not Found), as Laravel's handler. In a form request, await Gate.authorize(...) in authorize. |
+| `(new AuthorizationException)->withStatus(404) / ->asNotFound()` | `AuthorizationException.withStatus(404)` | Thrown in a policy, it is the answer of Gate.allows and Gate.inspect too. |
 | `RateLimiter::for('login', fn)` | `limiter.define('login', (request) => Limit.perMinute(5))` |  |
 | `Limit::perMinute(60)->by($key)` | `Limit.perMinute(60).by(key)` |  |
 

@@ -37,22 +37,41 @@ typedef GateAfterHook = FutureOr<Object?> Function(
 /// Result of an authorization check with an optional message and code.
 final class AuthResponse {
   /// Allowed, with an optional [message].
-  const AuthResponse.allow([this.message]) : allowed = true, code = null;
+  const AuthResponse.allow([this.message])
+    : allowed = true,
+      code = null,
+      status = null;
 
   /// Denied, with a message and code for the 403.
   const AuthResponse.deny([
     this.message = 'This action is unauthorized.',
     this.code,
-  ]) : allowed = false;
+  ]) : allowed = false,
+       status = null;
+
+  /// Denied, and answered with [status] in place of 403
+  /// (`Response::denyWithStatus`). Without a [message] the answer says what
+  /// the status is called.
+  const AuthResponse.denyWithStatus(int this.status, [this.message, this.code])
+    : allowed = false;
+
+  /// Denied, and answered with a 404 (`Response::denyAsNotFound`), so that
+  /// the status does not tell a stranger that the row exists.
+  const AuthResponse.denyAsNotFound([this.message, this.code])
+    : allowed = false,
+      status = 404;
 
   /// Whether the action is allowed.
   final bool allowed;
 
-  /// The message of the answer, shown in a 403.
+  /// The message of the answer, shown in a 403 (or in one of [status]).
   final String? message;
 
   /// An application code of the denial.
   final Object? code;
+
+  /// The HTTP status of the denial, `null` for the 403.
+  final int? status;
 
   /// Whether the action is denied.
   bool get denied => !allowed;
@@ -60,10 +79,17 @@ final class AuthResponse {
   /// Throws [AuthorizationException] when denied.
   void authorize() {
     if (!allowed) {
-      throw AuthorizationException(
-        message ?? 'This action is unauthorized.',
-        code,
-      );
+      throw switch (status) {
+        final status? => AuthorizationException.withStatus(
+          status,
+          message,
+          code,
+        ),
+        null => AuthorizationException(
+          message ?? 'This action is unauthorized.',
+          code,
+        ),
+      };
     }
   }
 
@@ -311,7 +337,8 @@ final class AuthorizationGate {
     List<Object?> args = const [],
   ]) async => !(await any(abilities, args));
 
-  /// Throws [AuthorizationException] (403) when denied.
+  /// Throws [AuthorizationException] when denied: a 403, or the status that
+  /// the policy gave ([AuthResponse.denyAsNotFound]).
   Future<AuthResponse> authorize(
     String ability, [
     List<Object?> args = const [],
@@ -321,7 +348,8 @@ final class AuthorizationGate {
     return response;
   }
 
-  /// Full result with message/code.
+  /// Full result with message, code and status. An [AuthorizationException]
+  /// that a policy, an ability or a hook throws is a denial.
   Future<AuthResponse> inspect(
     String ability, [
     List<Object?> args = const [],
@@ -332,16 +360,23 @@ final class AuthorizationGate {
     List<Object?> args,
     List<Object?> captured,
   ) async {
-    final user = await _resolveUser();
-    final result = AuthResponse.from(await _raw(user, ability, args, captured));
-    var response = result;
-    for (final hook in _after) {
-      final override = await hook(user, ability, response, args);
-      if (override != null) {
-        response = AuthResponse.from(override);
+    try {
+      final user = await _resolveUser();
+      var response = AuthResponse.from(
+        await _raw(user, ability, args, captured),
+      );
+      for (final hook in _after) {
+        final override = await hook(user, ability, response, args);
+        if (override != null) {
+          response = AuthResponse.from(override);
+        }
       }
+      return response;
+    } on AuthorizationException catch (e) {
+      return e.hasStatus
+          ? AuthResponse.denyWithStatus(e.status, e.message, e.code)
+          : AuthResponse.deny(e.message, e.code);
     }
-    return response;
   }
 
   /// Finds the policy registered for [target] (an instance or a [Type]).
@@ -413,8 +448,8 @@ final class AuthorizationGate {
 /// Middleware `can:ability,param1,param2` — route parameters are passed as
 /// their bound models (see `Router.bind`) or raw strings.
 final class AuthorizeMiddleware implements Middleware {
-  /// The `can` middleware: 403 unless [ability] is allowed, with route
-  /// parameters [params] as arguments.
+  /// The `can` middleware: 403 (or the status that the policy gave) unless
+  /// [ability] is allowed, with route parameters [params] as arguments.
   const AuthorizeMiddleware(this.ability, [this.params = const <String>[]]);
 
   /// Parses `can:update,post` into the ability and its parameters.

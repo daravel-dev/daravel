@@ -610,6 +610,12 @@ final class PostPolicy extends Policy<Post> {
       user is User && user.id == post.userId;
 
   @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
+
+  @override
   AuthResponse delete(Authenticatable? user, Post post) =>
       user is User && user.isEditor
       ? const AuthResponse.allow()
@@ -655,6 +661,19 @@ await Gate.authorize('create', [Post]); // or a 403
 `allows` and `denies` return a `Future<bool>`, so `await` them; `authorize`
 and `inspect` return a `Future<AuthResponse>`. `Mw.can` passes route
 parameters only, so check `create` in the handler.
+
+A 403 tells a stranger that the row exists. `AuthResponse.denyAsNotFound()`
+answers 404 with `Not Found` instead, and
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` any other status, from
+wherever the ability is asked: `Gate.authorize`, `Mw.can`, a hook, and a form
+request whose `authorize` awaits `Gate.authorize`. The message is not the one
+of a row that is not there, in Laravel neither: a model that a route binds
+answers `No query results for model [App\Models\Post] 7`. Where a stranger
+must not see a difference, give the policy that message
+(`denyAsNotFound('No query results for model [App\\Models\\Post] ${post.id}')`)
+or register a renderer that writes one body for every 404. A policy may also
+throw `AuthorizationException.withStatus(404)`; `Gate.allows` and
+`Gate.inspect` take what it throws as its denial.
 
 ## Laravel equivalents
 
