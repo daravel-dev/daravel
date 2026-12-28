@@ -11,6 +11,7 @@ import '../../foundation/wall_clock.dart';
 import '../postgres/pg_value_text.dart';
 import '../postgres_infinity.dart';
 import '../query_executor.dart';
+import 'decimal_text.dart';
 
 /// Attribute casting (Laravel `$casts`). [get] converts a raw database
 /// value into the Dart value exposed by the model; [set] converts a Dart
@@ -174,52 +175,17 @@ final class DecimalStringCast extends Cast {
   /// The digits after the decimal point.
   final int places;
 
-  static final RegExp _number = RegExp(r'^([+-]?)(\d*)(?:\.(\d*))?$');
-  static final RegExp _exponent = RegExp(
-    r'^([+-]?)(\d+)(?:\.(\d*))?[eE]([+-]?\d{1,3})$',
-  );
-
-  /// [text] without its exponent: a double close to 0 or of 22 digits is
-  /// written with one (`5.5e-17`).
-  static String _plain(String text) {
-    // Nearly every number is without one, and this is much cheaper to see
-    // than with a pattern.
-    if (!text.contains('e') && !text.contains('E')) {
-      return text;
-    }
-    final match = _exponent.firstMatch(text);
-    if (match == null) {
-      return text;
-    }
-    final sign = match[1]!;
-    final digits = '${match[2]}${match[3] ?? ''}';
-    final point = match[2]!.length + int.parse(match[4]!);
-    if (point <= 0) {
-      return '${sign}0.${'0' * -point}$digits';
-    }
-    return point >= digits.length
-        ? '$sign${digits.padRight(point, '0')}'
-        : '$sign${digits.substring(0, point)}.${digits.substring(point)}';
-  }
-
   @override
   Object? get(Object? raw) {
     if (raw == null) {
       return null;
     }
-    final match = _number.firstMatch(_plain('$raw'.trim()));
-    final fraction = (match?[3] ?? '').padRight(places + 1, '0');
-    if (match == null || '${match[2]}${match[3] ?? ''}'.isEmpty) {
+    // A double close to 0 or of 22 digits is written with an exponent.
+    final number = DecimalText.tryParse('$raw'.trim());
+    if (number == null) {
       throw FormatException('Unable to cast value to a decimal.', raw);
     }
-    final scaled =
-        BigInt.parse('${match[2]}${fraction.substring(0, places)}') +
-        (fraction.codeUnitAt(places) >= 0x35 ? BigInt.one : BigInt.zero);
-    final digits = scaled.toString().padLeft(places + 1, '0');
-    final whole = digits.substring(0, digits.length - places);
-    final decimals = digits.substring(digits.length - places);
-    final sign = match[1] == '-' && scaled != BigInt.zero ? '-' : '';
-    return places == 0 ? '$sign$whole' : '$sign$whole.$decimals';
+    return number.toFixed(places);
   }
 
   @override

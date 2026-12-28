@@ -22,6 +22,7 @@ import '../query/query_ast.dart';
 import '../query_executor.dart';
 import '../result_buffer.dart';
 import 'casts.dart';
+import 'decimal_text.dart';
 import 'discarded_attributes.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
@@ -1957,7 +1958,9 @@ abstract base class Model extends _ModelHooks {
     }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
-      return cast.set(_decimalSum(text, amount))!;
+      return (DecimalText.tryParse(text)! + _decimal(amount)).toFixed(
+        cast.places,
+      );
     }
     final current = text == null
         ? value as num
@@ -1999,55 +2002,12 @@ abstract base class Model extends _ModelHooks {
     return text.substring(start, end);
   }
 
-  /// [text] (PHP's numeric string) plus [amount], as exact decimal text.
-  static String _decimalSum(String text, num amount) {
-    final (a, aScale) = _scaled(text);
-    final (b, bScale) = _scaled(_plainDecimal(amount));
-    final scale = aScale > bScale ? aScale : bScale;
-    final ten = BigInt.from(10);
-    final sum = a * ten.pow(scale - aScale) + b * ten.pow(scale - bScale);
-    final digits = sum.abs().toString().padLeft(scale + 1, '0');
-    final sign = sum.isNegative ? '-' : '';
-    return scale == 0
-        ? '$sign$digits'
-        : '$sign${digits.substring(0, digits.length - scale)}.'
-              '${digits.substring(digits.length - scale)}';
-  }
-
-  /// Decimal text (with an optional exponent) as an integer and the
-  /// number of its digits after the point.
-  static (BigInt, int) _scaled(String text) {
-    final match = _decimalText.firstMatch(text)!;
-    var whole = match[2]!;
-    var fraction = match[3] ?? '';
-    var exponent = int.parse(match[4] ?? '0');
-    // Moves the point by the exponent.
-    while (exponent > 0) {
-      whole += fraction.isEmpty ? '0' : fraction[0];
-      fraction = fraction.isEmpty ? '' : fraction.substring(1);
-      exponent--;
-    }
-    while (exponent < 0) {
-      fraction = (whole.isEmpty ? '0' : whole[whole.length - 1]) + fraction;
-      whole = whole.isEmpty ? '' : whole.substring(0, whole.length - 1);
-      exponent++;
-    }
-    final digits = '$whole$fraction';
-    final value = BigInt.parse(digits.isEmpty ? '0' : digits);
-    return (match[1] == '-' ? -value : value, fraction.length);
-  }
-
-  static final RegExp _decimalText = RegExp(
-    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$',
-  );
-
-  /// [amount] as decimal text: the shortest text that reads back as it,
-  /// an exponent included (`1e-7`), which [_scaled] reads.
-  static String _plainDecimal(num amount) {
+  /// [amount] digit for digit: the shortest number that reads back as it.
+  static DecimalText _decimal(num amount) {
     if (!amount.isFinite) {
       throw ArgumentError.value(amount, 'amount', 'not a finite number');
     }
-    return '$amount';
+    return DecimalText.tryParse('$amount')!;
   }
 
   /// [increment] on a model that does not exist: by its current key, with
