@@ -288,7 +288,9 @@ void main() {
     expect(trip.without(1500), inInclusiveRange(900, 1000));
   });
 
-  /// A driver on [server] whose read has run once, so that it may share.
+  /// A driver on [server] whose read has run once, so that it may share. With
+  /// [rounds] it has run as often on all connections, and never slowly: after
+  /// two slow runs it does not share for a while.
   Future<PostgresDriver> open(
     _Server server, {
     int pool = 1,
@@ -296,6 +298,7 @@ void main() {
     Duration queryTimeout = const Duration(seconds: 5),
     Duration connectTimeout = const Duration(seconds: 5),
     bool tls = false,
+    int rounds = 0,
   }) async {
     for (var attempt = 1; ; attempt++) {
       await server.start(tls: tls);
@@ -312,9 +315,23 @@ void main() {
         sslMode: tls ? PostgresSslMode.require : PostgresSslMode.disable,
       )..poolWaits = (_) {};
       await driver.connect();
+      if (rounds > 0) {
+        // Each needs one alone: all are open before a read is timed.
+        await Future.wait([
+          for (var i = 0; i < pool; i++)
+            driver.select('$read FOR UPDATE', [1000]),
+        ]);
+      }
       final watch = Stopwatch()..start();
       await driver.select(read, [1]);
-      final isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      var isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      for (var round = 0; isShort && round < rounds; round++) {
+        watch.reset();
+        await Future.wait([
+          for (var i = 0; i < pool; i++) driver.select(read, [i]),
+        ]);
+        isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      }
       server.asked.clear();
       if (isShort || attempt == 50) {
         addTearDown(() async {
@@ -788,12 +805,8 @@ void main() {
     test('and is to be run again when the cancel could go out: that would hit '
         'the next', () async {
       final server = _Server();
-      final driver = await open(server, pool: 2, tls: true);
       // Both connections keep the statement.
-      for (var i = 0; i < 4; i++) {
-        await all([ask(driver, 0), ask(driver, 1)]);
-      }
-      server.asked.clear();
+      final driver = await open(server, pool: 2, tls: true, rounds: 4);
       server.hold();
       final heads = [ask(driver, 0), ask(driver, 1)];
       await until(() => server.asked.length == 2);
