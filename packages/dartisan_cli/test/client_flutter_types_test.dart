@@ -283,4 +283,134 @@ void main(List<String> args) {
     expect(files, matches(RegExp(r'Future<List<.*Object\?>+ tree\(')));
     expect(files, contains('Future<Object?> one('));
   });
+
+  /// The client of routes that return [schemas], one each; a schema with a
+  /// name beside it is returned under that `name:`.
+  Future<(String, List<String>)> clientOf(
+    List<(Map<String, Object?>, String?)> schemas,
+  ) async {
+    Future<Response> nothing(Request _) async => Response.json(const {});
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withRouting(
+          api: (r) {
+            for (final (i, (schema, name)) in schemas.indexed) {
+              r.get('/r$i', nothing).name('r$i').returns(schema, name: name);
+            }
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final client = generateClient(
+      routesUnder(app.router.routes, '/api'),
+      packageName: 'some_client',
+      baseUrl: 'http://127.0.0.1:8000',
+    );
+    return (
+      '${client.files['lib/src/models.dart']}\n'
+          '${client.files['lib/src/api.dart']}',
+      client.notes,
+    );
+  }
+
+  group(r'a $ref to a model known by its title', () {
+    const ref = {r'$ref': '#/components/schemas/User'};
+    const team = {
+      'type': 'object',
+      'properties': {
+        'owner': ref,
+        'members': {'type': 'array', 'items': ref},
+      },
+      'required': ['owner', 'members'],
+    };
+    const user = {
+      'type': 'object',
+      'title': 'User',
+      'properties': {
+        'id': {'type': 'integer'},
+        'boss': {
+          'anyOf': [
+            ref,
+            {'type': 'null'},
+          ],
+        },
+      },
+      'required': ['id', 'boss'],
+    };
+
+    test('is that class, before and after the route that has it', () async {
+      for (final schemas in [
+        [(user, null), (team, 'Team')],
+        [(team, 'Team'), (user, null)],
+      ]) {
+        final (files, notes) = await clientOf(schemas);
+        expect(files, contains('final User owner;'));
+        expect(files, contains('final List<User> members;'));
+        expect(files, contains('final User? boss;'));
+        expect('final class User {'.allMatches(files), hasLength(1));
+        expect(files, isNot(contains('class User2')));
+        expect(notes, isEmpty);
+      }
+    });
+
+    test('is that class where the schema is inside another one', () async {
+      final (files, notes) = await clientOf([
+        (team, 'Team'),
+        (
+          const {
+            'type': 'object',
+            'properties': {
+              'users': {
+                'type': 'array',
+                'items': {
+                  'oneOf': [
+                    user,
+                    {'type': 'null'},
+                  ],
+                },
+              },
+            },
+          },
+          'Page',
+        ),
+      ]);
+      expect(files, contains('final User owner;'));
+      expect(files, contains('final List<User?>? users;'));
+      expect(notes, isEmpty);
+    });
+
+    test('is the model of that name first', () async {
+      final (files, _) = await clientOf([
+        (user, null),
+        (team, 'Team'),
+        (
+          const {
+            'type': 'object',
+            'title': 'Account',
+            'properties': {
+              'iban': {'type': 'string'},
+            },
+          },
+          'User',
+        ),
+      ]);
+      expect(files, contains('final Account owner;'));
+    });
+
+    test('is not known without one, and one note says so', () async {
+      final (files, notes) = await clientOf([
+        (team, 'Team'),
+        // No class is made of these.
+        (const {'type': 'object', 'title': 'User'}, null),
+        (const {'type': 'string', 'title': 'User'}, null),
+      ]);
+      expect(files, contains('final Object? owner;'));
+      expect(files, contains('final List<Object?> members;'));
+      expect(notes, [
+        r'User: a `$ref` names it, but no route returns a model with that '
+            '`name:` or `title`; it is `Object?`',
+      ]);
+    });
+  });
 }

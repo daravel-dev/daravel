@@ -430,8 +430,9 @@ final class _Generator {
   /// The generated models: what each was made of ([_shapeOf]), by name.
   final Map<String, String> _modelShapes = <String, String>{};
 
-  /// The schemas that `.returns(name: ...)` registers for `$ref`, by the name
-  /// of their model.
+  /// The schemas that a `$ref` can name, by the name of their model: those that
+  /// `.returns(name: ...)` registers, and then those with a `title`
+  /// ([_registerTitles]).
   final Map<String, Map<String, Object?>> _components = {};
   final Set<String> _methodNames = <String>{};
   final List<String> _notes = <String>[];
@@ -454,12 +455,22 @@ final class _Generator {
         }
       }
     }
-    for (final route in routes) {
-      if ((route.routeName ?? '').startsWith('daravel.') || route.isFallback) {
-        continue;
+    final served = [
+      for (final route in routes)
+        if (!(route.routeName ?? '').startsWith('daravel.') &&
+            !route.isFallback)
+          route,
+    ];
+    final walked = <Object>{};
+    for (final route in served) {
+      if (route.declaredResponse case final response?
+          when response.status != 204 &&
+              !response.isFile &&
+              !route.isWebSocket) {
+        _registerTitles(response.schema, walked);
       }
-      _operation(route);
     }
+    served.forEach(_operation);
     final files = <String, String>{
       'pubspec.yaml': _pubspec(),
       'analysis_options.yaml': _analysisOptions,
@@ -831,6 +842,12 @@ final class _Generator {
     if (_refOf(schema) case final model?) {
       final component = _components[model];
       if (component == null) {
+        final note =
+            '$model: a `\$ref` names it, but no route returns a model with that '
+            '`name:` or `title`; it is `Object?`';
+        if (!_notes.contains(note)) {
+          _notes.add(note);
+        }
         return _object;
       }
       // An object may hold itself: its class has a name. A list of itself, or
@@ -901,6 +918,35 @@ final class _Generator {
         return const _Type('Map<String, Object?>', _toMap, null);
       default:
         return _object;
+    }
+  }
+
+  /// Lets a `$ref` name the models of [schema] by their `title`, where no
+  /// `.returns(name: ...)` has that name: the first of a title, which is the
+  /// one that gets it as the name of its class.
+  void _registerTitles(Map<String, Object?> schema, Set<Object> walked) {
+    if (!walked.add(schema)) {
+      return;
+    }
+    final behind =
+        _nonNullVariant(schema) ??
+        _components[_refOf(schema)] ??
+        (_primaryType(schema) == 'array' ? schema['items'] : null);
+    if (behind is Map<String, Object?>) {
+      _registerTitles(behind, walked);
+      return;
+    }
+    final properties = schema['properties'];
+    if (_primaryType(schema) != 'object' || properties is! Map) {
+      return;
+    }
+    if (schema['title'] case final String title when properties.isNotEmpty) {
+      _components[_pascal(title)] ??= schema;
+    }
+    for (final property in properties.values) {
+      if (property is Map<String, Object?>) {
+        _registerTitles(property, walked);
+      }
     }
   }
 
