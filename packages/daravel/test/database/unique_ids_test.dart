@@ -32,6 +32,43 @@ final class _Watcher extends ModelObserver<Parcel> {
   }
 }
 
+/// A key that the application makes, of either type.
+final class Ticket extends Model {
+  Ticket(this.type);
+
+  static final ModelDefinition<Ticket> uuids = _of(.uuid);
+  static final ModelDefinition<Ticket> ulids = _of(.ulid);
+
+  static ModelDefinition<Ticket> _of(KeyType type) => ModelDefinition<Ticket>(
+    table: 'uid_tickets',
+    factory: () => Ticket(type),
+    timestamps: false,
+    fillable: ['name'],
+    keyType: type,
+    observers: const [_TicketWatcher()],
+  );
+
+  final KeyType type;
+
+  @override
+  ModelDefinition<Ticket> get modelDefinition => type == .uuid ? uuids : ulids;
+}
+
+final class _TicketWatcher extends ModelObserver<Ticket> {
+  const _TicketWatcher();
+
+  static Object? seen;
+
+  @override
+  bool? creating(Ticket model) {
+    seen = model.key;
+    if (model['name'] == 'taken away') {
+      model['id'] = null;
+    }
+    return model['name'] != 'refused';
+  }
+}
+
 final class Depot extends Model {
   static final ModelDefinition<Depot> definition = ModelDefinition<Depot>(
     table: 'uid_depots',
@@ -57,7 +94,15 @@ void main() {
 
     setUp(() async {
       db = open();
-      final schema = await freshSchema(db, ['uid_parcels', 'uid_depots']);
+      final schema = await freshSchema(db, [
+        'uid_parcels',
+        'uid_depots',
+        'uid_tickets',
+      ]);
+      await schema.create('uid_tickets', (t) {
+        t.string('id').primary();
+        t.string('name').nullable();
+      });
       await schema.create('uid_depots', (t) {
         t.id();
         t.string('name').nullable();
@@ -141,6 +186,44 @@ void main() {
       final parcel = await query().create({'name': 'a'});
       expect(_Watcher.seen, isNotNull);
       expect(_Watcher.seen, parcel['public_id']);
+    });
+
+    test('it sees the key too, and what it leaves is written', () async {
+      for (final definition in [Ticket.uuids, Ticket.ulids]) {
+        final ticket = await definition.query(db: db).create({'name': 'a'});
+        expect(_TicketWatcher.seen, isNotNull);
+        expect(ticket.key, _TicketWatcher.seen);
+        expect((await ticket.fresh())!['name'], 'a');
+
+        final set = definition.factory()
+          ..attachDatabase(db)
+          ..forceFill({'id': 'own-${definition.keyType.name}'});
+        await set.save();
+        expect(_TicketWatcher.seen, 'own-${definition.keyType.name}');
+
+        final again = await definition.query(db: db).create({
+          'name': 'taken away',
+        });
+        expect(again.key, isNotNull);
+        expect(again.key, isNot(_TicketWatcher.seen));
+      }
+      expect(await db.table('uid_tickets').count(), 6);
+      final refused = Ticket(.ulid)
+        ..attachDatabase(db)
+        ..fill({'name': 'refused'});
+      expect(await refused.save(), isFalse);
+      expect(await db.table('uid_tickets').count(), 6);
+    });
+
+    test('a ULID is written in lower case, as HasUlids does', () async {
+      final parcel = await Parcel.definition.query(db: db).create({
+        'name': 'a',
+      });
+      final ticket = await Ticket.ulids.query(db: db).create({'name': 'a'});
+      for (final id in ['${parcel['tracking']}', '${ticket.key}']) {
+        expect(id, id.toLowerCase());
+        expect(Str.isUlid(id), isTrue);
+      }
     });
 
     test('replicate leaves them out, and the copy gets its own', () async {

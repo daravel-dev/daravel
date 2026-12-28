@@ -368,7 +368,7 @@ abstract final class Str {
   static String uuid() => KeyGenerator.uuid();
 
   /// Sortable ULID (26 Crockford base32 characters).
-  static String ulid([DateTime? time]) => KeyGenerator.ulid(time);
+  static String ulid([DateTime? time]) => KeyGenerator.ulid(time).toUpperCase();
 
   // -- Transliteration ---------------------------------------------------------
 

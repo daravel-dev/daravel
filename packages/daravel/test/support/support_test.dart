@@ -122,7 +122,9 @@ void main() {
       expect(Str.random(), hasLength(16));
       expect(Str.random(40), matches(RegExp(r'^[A-Za-z0-9]{40}$')));
       expect(Str.isUuid(Str.uuid()), isTrue);
-      expect(Str.ulid(), hasLength(26));
+      final ulid = Str.ulid();
+      expect(ulid, hasLength(26));
+      expect(ulid, ulid.toUpperCase()); // as Str::ulid()
     });
 
     test('plural and singular (English)', () {

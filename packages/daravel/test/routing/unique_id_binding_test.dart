@@ -104,6 +104,27 @@ void main() {
     expect((await client.get('/orders/$other')).status, 404);
   });
 
+  test('an upper-case ULID of before is found as a new one is', () async {
+    // What `.ulid` wrote before it wrote lower case, as Laravel does.
+    expect(_ulid, _ulid.toUpperCase());
+    late final Paper paper;
+    late final Order order;
+    await app.run(() async {
+      paper = await Paper.definition.query().create({});
+      order = await Order.definition.query().create({'name': 'second'});
+    });
+    for (final (path, id) in [
+      ('/papers', _ulid),
+      ('/papers', '${paper.key}'),
+      ('/codes', _ulid),
+      ('/codes', '${order['code']}'),
+    ]) {
+      expect((await client.get('$path/$id')).status, 200, reason: '$path/$id');
+    }
+    expect((await client.get('/codes/$_ulid')).json, {'id': _uuid});
+    expect('${paper.key}', '${paper.key}'.toLowerCase());
+  });
+
   test('a malformed one is a 404 without a query', () async {
     for (final (path, value, model) in [
       ('/orders/7', '7', 'Order'),

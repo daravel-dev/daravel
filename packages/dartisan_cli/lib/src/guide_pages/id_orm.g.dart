@@ -70,7 +70,8 @@ static final ModelDefinition<Order> definition = ModelDefinition<Order>(
 - Semua yang menyimpan model baru mengisinya: `save`, `create`,
   `firstOrCreate`, `updateOrCreate`, `create` dari sebuah relasi, dan factory.
   Yang sudah diisi dipertahankan, kecuali `null` dan teks kosong. Observer
-  `creating` sudah melihatnya. Kolomnya tidak perlu ada di `fillable`.
+  `creating` sudah melihatnya, begitu pula kunci `.uuid` atau `.ulid`.
+  Kolomnya tidak perlu ada di `fillable`.
 - `replicate` tidak menyalinnya, sehingga salinannya mendapat id sendiri.
 - `insert` dan `upsert` dari `DB.table` tidak mengenal model dan tidak
   menambahkannya, seperti `insert` di Laravel. `upsert` milik Eloquent
@@ -82,6 +83,13 @@ static final ModelDefinition<Order> definition = ModelDefinition<Order>(
 - UUID-nya acak (versi 4), seperti yang diberikan `HasVersion4Uuids`; UUID dari
   `HasUuids` di Laravel 12 adalah versi 7, yang diawali waktu. Keduanya muat
   di kolom yang sama.
+- ULID-nya berhuruf kecil, seperti dari `HasUlids`; `Str.ulid()` memberi huruf
+  besar, seperti `Str::ulid()`. Sebelum 1.36 kunci `.ulid` berhuruf besar.
+  Baris seperti itu tetap ditemukan dengan id-nya. Database yang membandingkan
+  byte (SQLite, PostgreSQL dengan collation `C`) mengurutkan id berhuruf kecil
+  sesudahnya: urutan menurut umur, kecuali bila aplikasi Laravel sudah lebih
+  dulu menulis id berhuruf kecil ke tabel itu. Urutkan tabel seperti itu
+  dengan `created_at`.
 
 ### Mass assignment
 

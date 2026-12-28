@@ -66,7 +66,7 @@ static final ModelDefinition<Order> definition = ModelDefinition<Order>(
 - Whatever saves a new model fills them: `save`, `create`, `firstOrCreate`,
   `updateOrCreate`, a relation's `create` and factories. One that is set
   already is kept, `null` and an empty text are not. A `creating` observer sees
-  them. They need not be in `fillable`.
+  them, and a `.uuid` or `.ulid` key. They need not be in `fillable`.
 - `replicate` leaves them out, so the copy gets its own.
 - `insert` and `upsert` of `DB.table` know no model and add none, as Laravel's
   `insert`. Eloquent's `upsert` adds them: here, put `Str.uuid()` in the rows,
@@ -77,6 +77,12 @@ static final ModelDefinition<Order> definition = ModelDefinition<Order>(
 - The UUIDs are random ones (version 4), as `HasVersion4Uuids` gives them;
   those of `HasUuids` in Laravel 12 are version 7, which begin with the time.
   Both fit one column.
+- The ULIDs are in lower case, as those of `HasUlids`; `Str.ulid()` gives upper
+  case, as `Str::ulid()`. Before 1.36 a `.ulid` key was in upper case. Such rows
+  are found by their id as before. A database that compares bytes (SQLite,
+  PostgreSQL with the `C` collation) sorts the lower-case ids after them: the
+  order by age, unless a Laravel application wrote lower-case ids to the table
+  before. Order that one by `created_at`.
 
 ### Mass assignment
 

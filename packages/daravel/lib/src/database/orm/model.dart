@@ -1293,6 +1293,22 @@ abstract base class Model extends _ModelHooks {
     return _finishSave(wrote: false);
   }
 
+  /// The key of a model without one, where the application makes it.
+  void _setGeneratedKey() {
+    if (key == null) {
+      switch (modelDefinition.keyType) {
+        case .uuid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
+        case .ulid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
+        case .manualInt:
+        case .autoInt:
+        case .string:
+          break;
+      }
+    }
+  }
+
   /// Laravel's `setUniqueIds()`: a value that is `empty()` is none.
   void _setUniqueIds() {
     for (final MapEntry(key: column, value: type)
@@ -1309,6 +1325,7 @@ abstract base class Model extends _ModelHooks {
   /// The insert of [save].
   Future<bool> _insert() async {
     // Before the event, as Laravel's performInsert() does.
+    _setGeneratedKey();
     if (modelDefinition.uniqueIds.isNotEmpty) {
       _setUniqueIds();
     }
@@ -1328,21 +1345,13 @@ abstract base class Model extends _ModelHooks {
         setAttr(modelDefinition.updatedAt, now);
       }
     }
-    if (key == null) {
-      switch (modelDefinition.keyType) {
-        case .uuid:
-          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
-        case .ulid:
-          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
-        case .manualInt:
-          throw StateError(
-            '${modelDefinition.table}.${modelDefinition.primaryKey} is '
-            'not generated: set it before saving.',
-          );
-        case .autoInt:
-        case .string:
-          break;
-      }
+    // Again, for an observer that took it away.
+    _setGeneratedKey();
+    if (key == null && modelDefinition.keyType == .manualInt) {
+      throw StateError(
+        '${modelDefinition.table}.${modelDefinition.primaryKey} is '
+        'not generated: set it before saving.',
+      );
     }
     final values = _withoutGenerated(_attributes);
     for (final MapEntry(:key, :value) in values.entries) {
