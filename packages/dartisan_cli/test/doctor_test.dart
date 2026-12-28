@@ -646,6 +646,31 @@ void main() {
     },
   );
 
+  test('the pool formula names what a swap of SERVER_SWAP takes', () async {
+    const settings = {
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'SERVER_SWAP': 'true',
+    };
+    expect(
+      notices(await diagnose(settings)),
+      contains(
+        'Connection pool: 5 × 3 isolates = 15, 30 during a swap per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+    // Not read there: its processes swap without it.
+    expect(
+      notices(await diagnose({...settings, 'APP_PROCESSES': '2'})),
+      contains(
+        startsWith('Connection pool: 5 × 3 isolates × 2 processes = 30 '),
+      ),
+    );
+  });
+
   test('says what a server would start with, as its start line', () async {
     DoctorCheck? sizing(List<DoctorCheck> checks) => [
       for (final c in checks)

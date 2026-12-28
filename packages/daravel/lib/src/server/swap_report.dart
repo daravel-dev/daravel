@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart' show internal;
 import 'package:path/path.dart' as p;
 
 import '../foundation/file_mutex.dart';
@@ -76,15 +77,17 @@ final class SwapReport {
 
   String _state = 'starting';
   bool _hangupSwaps = true;
+  List<int> _ports = const [];
   int _swaps = 0;
   ({bool swapped, String message})? _last;
   bool _closed = false;
 
-  /// The server serves; a `SIGHUP` swaps it if [hangupSwaps], and stops it
-  /// otherwise.
-  void serving({required bool hangupSwaps}) {
+  /// The server serves on [ports]; a `SIGHUP` swaps it if [hangupSwaps], and
+  /// stops it otherwise.
+  void serving({required bool hangupSwaps, List<int> ports = const []}) {
     _state = 'serving';
     _hangupSwaps = hangupSwaps;
+    _ports = ports;
     _write();
   }
 
@@ -102,11 +105,16 @@ final class SwapReport {
     _write();
   }
 
-  /// The swap is over.
-  void ended({required bool swapped, required String message}) {
+  /// The swap is over, and the server serves on [ports].
+  void ended({
+    required bool swapped,
+    required String message,
+    List<int> ports = const [],
+  }) {
     if (_state != 'stopping') {
       _state = 'serving';
     }
+    _ports = ports;
     _swaps++;
     _last = (swapped: swapped, message: message);
     _write();
@@ -160,6 +168,7 @@ final class SwapReport {
           'state': _state,
           'hangup_swaps': _hangupSwaps,
           'limit_ms': _limit.inMilliseconds,
+          'ports': _ports,
           'swaps': _swaps,
           if (_last case (:final swapped, :final message)) ...{
             'swapped': swapped,
@@ -221,6 +230,11 @@ final class _Reported {
   bool get swapped => _values['swapped'] == true;
   String get message => '${_values['message']}';
 
+  List<int> get ports => switch (_values['ports']) {
+    final List<Object?> ports => [...ports.whereType<int>()],
+    _ => const [],
+  };
+
   int get swaps => switch (_values['swaps']) {
     final int swaps => swaps,
     _ => 0,
@@ -244,6 +258,28 @@ Future<bool> _isHeld(File lock) async {
   } finally {
     await mutex.close();
   }
+}
+
+/// The ports on which the server with `APP_PORT` [port] of the application at
+/// [basePath] serves now: others after every other swap. Empty when it does
+/// not tell.
+@internal
+Future<List<int>> servingPorts(String basePath, int port) async {
+  final name = p.join(basePath, 'storage', 'framework', 'server-$port');
+  final lock = File('$name.lock');
+  try {
+    if (await _isHeld(lock)) {
+      final reported = _Reported.read(File('$name.json'), port);
+      if (reported != null &&
+          reported.isOf(lock) &&
+          reported.host == Platform.localHostname) {
+        return reported.ports;
+      }
+    }
+  } on FileSystemException {
+    // Not to be read by this user.
+  }
+  return const [];
 }
 
 final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');

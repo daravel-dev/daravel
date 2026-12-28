@@ -200,6 +200,9 @@ export 'src/replication/replicator.dart';
 export 'src/replication/wal.dart';
 export 'src/server/process_supervisor.dart';
 export 'src/server/supervisor.dart';
+// For `doctor --live`.
+// ignore: invalid_export_of_internal_element
+export 'src/server/swap_report.dart' show servingPorts;
 export 'src/server/worker_reports.dart';
 export 'src/support/cache_facade.dart' hide EventDispatcherCacheSink;
 export 'src/events/events.dart';

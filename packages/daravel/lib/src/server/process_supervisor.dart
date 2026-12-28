@@ -436,7 +436,7 @@ final class ProcessSupervisor {
       'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
-    report?.serving(hangupSwaps: _hangupSwaps);
+    report?.serving(hangupSwaps: _hangupSwaps, ports: ports);
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -1033,11 +1033,15 @@ final class ProcessSupervisor {
             '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on '
             '${processes == 1 ? 'port' : 'ports'} $_range.';
         logger.info(message);
-        report?.ended(swapped: true, message: '$message It runs $_executable.');
+        report?.ended(
+          swapped: true,
+          message: '$message It runs $_executable.',
+          ports: ports,
+        );
       case SwapRolledBack(:final reason):
         final message = 'Swap rolled back: $reason.';
         logger.error(message);
-        report?.ended(swapped: false, message: message);
+        report?.ended(swapped: false, message: message, ports: ports);
     }
     onSwap?.call(outcome);
     return outcome;
