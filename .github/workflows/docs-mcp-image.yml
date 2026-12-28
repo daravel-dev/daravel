@@ -11,23 +11,37 @@ name: Docs MCP image
 # checks ran on. No pull request starts this workflow, and in a fork no job
 # runs. By hand on another branch than main it builds and checks only.
 #
-# It runs by hand only: nothing is published before the maintainer has decided
-# on the public image. What it holds changes with the guide, the packages of
-# apps/docs_mcp and a new stable tag: run it after those.
+# It follows main and the releases by itself. Every push counts, so that the
+# revision the site names is main's and no list of paths can miss one. A
+# release adds the guide of its tag, once its packages are on pub.dev; that
+# run is main's too, not the tag's.
 on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Publish to pub.dev]
+    types: [completed]
   workflow_dispatch:
 
 permissions: {}
 
-# One after the other. Of the runs that wait, GitHub keeps the newest.
+# One after the other. Of the runs that wait, GitHub keeps the newest, and it
+# looks at no `if` for that: the one after a release that failed, which does
+# nothing, has a group of its own, or it could end one of main that waits.
 concurrency:
-  group: docs-mcp-image-${{ github.ref }}
+  group: >-
+    docs-mcp-image-${{ (github.event_name != 'workflow_run' ||
+    github.event.workflow_run.conclusion == 'success') &&
+    github.ref || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   build:
     name: Build and check (${{ matrix.arch }})
-    if: github.repository == 'daravel-dev/daravel'
+    if: >-
+      github.repository == 'daravel-dev/daravel' &&
+      (github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success')
     strategy:
       matrix:
         include:
@@ -122,8 +136,9 @@ jobs:
           path: images
 
       # The platforms first, under tags of their own, then the two tags
-      # people use, which name both. A run of an older commit that is started
-      # again leaves `latest` on the newer one.
+      # people use, which name both. `latest` only goes forward: a run of an
+      # older commit that is started again leaves it on the newer one, and
+      # nothing moves it when the registry does not say where it is.
       - name: Push
         id: push
         env:
@@ -135,13 +150,13 @@ jobs:
             docker tag "docs-mcp:$arch" "$IMAGE:$GITHUB_SHA-$arch"
             docker push "$IMAGE:$GITHUB_SHA-$arch"
           done
-          tags=(-t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest")
-          if latest=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}'); then
-            order=$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$GITHUB_SHA" --jq .status)
-            if [ "$order" = behind ]; then
-              echo "::notice::latest is $latest, newer than this commit: it stays."
-              tags=(-t "$IMAGE:$GITHUB_SHA")
-            fi
+          tags=(-t "$IMAGE:$GITHUB_SHA")
+          latest=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}')
+          order=$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$GITHUB_SHA" --jq .status)
+          if [ "$order" = ahead ] || [ "$order" = identical ]; then
+            tags+=(-t "$IMAGE:latest")
+          else
+            echo "::notice::latest is $latest, and this commit is $order: it stays."
           fi
           docker buildx imagetools create "${tags[@]}" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

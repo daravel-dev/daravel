@@ -135,7 +135,7 @@ melebihi 16 MiB, atau jumlah berkas melebihi 2.048.
   (channel `json` dari framework).
 
 ## Docker
-<!-- sha256:86e458f390f9 -->
+<!-- sha256:964a40cd7666 -->
 
 Aplikasi ini bagian dari pub workspace Daravel, jadi image dibangun dari
 root repositori. Image berisi server dan `dartisan` yang dikompilasi AOT
@@ -169,10 +169,11 @@ pemeriksaan ini secara luring, jalankan `dart tool/docs_mcp_fresh_selftest.dart`
 dari root repositori.
 
 Workflow **Docs MCP image** membuat image ini untuk `linux/amd64` dan
-`linux/arm64`. Workflow ini hanya dijalankan secara manual: setelah isinya
-berubah, dan setelah rilis stabil agar panduannya ikut tersedia. `tool/ci/docs_mcp_versions.sh` menambahkan
-panduan dari tiga versi minor stabil terbaru. Workflow menjalankan image
-tersebut dan membandingkan setiap halaman yang disajikan dengan sumbernya
+`linux/arm64`: setiap kali `main` berubah, dan setelah sebuah rilis terbit di
+pub.dev agar panduannya ikut tersedia. Workflow ini juga bisa dijalankan
+secara manual. `tool/ci/docs_mcp_versions.sh` menambahkan panduan dari tiga
+versi minor stabil terbaru. Workflow menjalankan image tersebut dan
+membandingkan setiap halaman yang disajikan dengan sumbernya
 (`tool/docs_mcp_image_check.dart`). Setelah semuanya cocok, barulah image
 dikirim ke `ghcr.io/daravel-dev/docs-mcp` dengan tag SHA lengkap commit dan
 `latest`, disertai atestasi asal-usul build. Untuk menguji kedua program

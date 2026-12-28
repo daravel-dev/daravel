@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:yaml/yaml.dart';
+
 import 'docs_mcp_image_check.dart' as image;
 
 /// Tests, in CI, of what `.github/workflows/docs-mcp-image.yml` relies on:
-/// `dart run tool/docs_mcp_image_selftest.dart`. `docs_mcp_image_check.dart`
-/// against a server of this program's own, and `ci/docs_mcp_versions.sh`
-/// (on Linux, where the workflow runs) in repositories of its own.
+/// `dart run tool/docs_mcp_image_selftest.dart`. What starts it,
+/// `docs_mcp_image_check.dart` against a server of this program's own, and
+/// `ci/docs_mcp_versions.sh` (on Linux, where the workflow runs) in
+/// repositories of its own.
 Future<void> main() async {
   var failures = 0;
   void check(String name, Object? actual, Object? expected) {
@@ -20,6 +23,7 @@ Future<void> main() async {
 
   final temporary = Directory.systemTemp.createTempSync('docs_mcp_image_');
   try {
+    _triggers(check);
     await _image(temporary, check);
     if (Platform.isLinux) {
       _versions(temporary, check);
@@ -36,6 +40,24 @@ Future<void> main() async {
 }
 
 typedef _Check = void Function(String name, Object? actual, Object? expected);
+
+/// The image follows main and the releases by itself. GitHub neither starts
+/// a workflow nor says so when `workflow_run` names one that is not there,
+/// as after a new name for the one that publishes.
+void _triggers(_Check check) {
+  final root = File.fromUri(Platform.script).parent.parent.path;
+  YamlMap workflow(String file) =>
+      loadYaml(File('$root/.github/workflows/$file').readAsStringSync())
+          as YamlMap;
+  final on = workflow('docs-mcp-image.yml')['on'] as YamlMap;
+  check('every push to main starts it', on['push'], {
+    'branches': ['main'],
+  });
+  check('and every release', on['workflow_run'], {
+    'workflows': [workflow('publish.yml')['name']],
+    'types': ['completed'],
+  });
+}
 
 Future<void> _image(Directory temporary, _Check check) async {
   final root = '${temporary.path}/image';
