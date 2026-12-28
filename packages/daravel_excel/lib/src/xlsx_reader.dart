@@ -33,7 +33,7 @@ final class XlsxReader {
   /// Whether the workbook counts its dates from 1904 (`workbookPr
   /// date1904`, an option of Excel for Mac): its date serials are then
   /// 1,462 days lower than in the 1900 system. Pass it to
-  /// [ExcelDate.toDateTime].
+  /// [ExcelDate.toDateTime], which knows it only within an import.
   final bool date1904;
   final List<String> _shared;
 

@@ -286,10 +286,13 @@ saved.
 Cells come as `int`, `double`, `bool` or `String`. A date cell is its
 Excel serial number, as Laravel Excel returns it: `ExcelDate.toDateTime`
 turns that number into a `DateTime`. A workbook saved with the 1904 date
-system (an option of Excel for Mac) holds serials 1,462 days lower:
-`XlsxReader.date1904` and `XlsReader.date1904` say so, and
-`ExcelDate.toDateTime(value, date1904: true)` reads them. A formula cell gives the
-value Excel computed when the file was saved. In a CSV, `true` and
+system (an option of Excel for Mac) holds serials 1,462 days lower. Within
+an import, `ExcelDate` knows the system of the workbook that is imported.
+Rows that you use after the import, in a queued job or from `Excel.toArray`
+do not say it: convert the dates in the import, or pass
+`date1904: await Excel.date1904(source)` to `ExcelDate.toDateTime`. An export
+writes the 1900 system, so give it the `DateTime`, not the number of the row.
+A formula cell gives the value Excel computed when the file was saved. In a CSV, `true` and
 `false` (in any case) become booleans and numeric text becomes a number
 unless it has a leading zero (`0123` stays text), as PhpSpreadsheet reads
 it, and the delimiter is detected among `,`, `;`, tab and `|`.

@@ -1,6 +1,8 @@
 /// Column letters, Excel dates and number formats.
 library;
 
+import 'dart:async';
+
 /// `0` → `A`, `25` → `Z`, `26` → `AA` (zero-based index to letters).
 String columnLetter(int index) {
   var n = index + 1;
@@ -64,8 +66,35 @@ int columnIndex(String letters) {
 String _quoted(String letters) =>
     letters.length <= 16 ? letters : '${letters.substring(0, 16)}…';
 
+/// The date system of the file that an import reads, for the [ExcelDate] of
+/// what runs in it (PhpSpreadsheet's `Date::setExcelCalendar`). A value of the
+/// zone, since an isolate runs many imports at once.
+final class DateSystem {
+  static final Object _read = Object();
+  static final Object _written = Object();
+
+  /// Whether the file counts its days from 1904, once it is open.
+  bool date1904 = false;
+
+  /// Runs [body], an import, with the dates of this system.
+  R run<R>(R Function() body) =>
+      runZoned(body, zoneValues: {_read: this, _written: this});
+
+  /// Runs [body], an export: it writes the 1900 system, and what it reads is
+  /// still of the import that it may run in.
+  static R runExport<R>(R Function() body) =>
+      runZoned(body, zoneValues: {_written: null});
+
+  static bool _uses1904(Object key) =>
+      (Zone.current[key] as DateSystem?)?.date1904 ?? false;
+}
+
 /// Excel's serial dates (the 1900 system, with its phantom 29 February
-/// 1900): what a date cell holds.
+/// 1900, or the 1904 system): what a date cell holds.
+///
+/// Within an import, both ways use the date system of the workbook that is
+/// imported, unless `date1904` says which; elsewhere, the 1900 system. An
+/// export writes the 1900 system, also within an import.
 abstract final class ExcelDate {
   static final DateTime _epoch = DateTime.utc(1899, 12, 30);
 
@@ -74,7 +103,7 @@ abstract final class ExcelDate {
   /// [value] as an Excel serial number (days since 1899-12-30, the time
   /// as a fraction), read in UTC; with [date1904], days since 1904-01-01
   /// (a workbook whose reader says `date1904`).
-  static double fromDateTime(DateTime value, {bool date1904 = false}) {
+  static double fromDateTime(DateTime value, {bool? date1904}) {
     final utc = value.isUtc
         ? value
         : DateTime.utc(
@@ -87,7 +116,7 @@ abstract final class ExcelDate {
             value.millisecond,
             value.microsecond,
           );
-    if (date1904) {
+    if (date1904 ?? DateSystem._uses1904(DateSystem._written)) {
       return utc.difference(_epoch1904).inMicroseconds /
           Duration.microsecondsPerDay;
     }
@@ -104,8 +133,8 @@ abstract final class ExcelDate {
   /// The date of the serial [value] (`Date::excelToDateTimeObject`), in
   /// UTC; with [date1904], a serial of a workbook that counts from
   /// 1904-01-01 (its reader's `date1904`).
-  static DateTime toDateTime(num value, {bool date1904 = false}) {
-    if (date1904) {
+  static DateTime toDateTime(num value, {bool? date1904}) {
+    if (date1904 ?? DateSystem._uses1904(DateSystem._read)) {
       final micros = (value * Duration.microsecondsPerDay).round();
       return _epoch1904.add(Duration(microseconds: micros));
     }

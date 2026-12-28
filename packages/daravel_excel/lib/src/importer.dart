@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
+import 'cells.dart';
 import 'concerns.dart';
 import 'csv.dart';
 import 'exporter.dart';
@@ -52,6 +53,7 @@ final class ImportSource {
 /// A workbook's sheets and their rows, of an `.xlsx` or an `.xls`.
 typedef _Workbook = ({
   List<SheetInfo> sheets,
+  bool date1904,
   Stream<SheetRow> Function(SheetInfo sheet) rows,
   Future<void> Function() close,
 });
@@ -68,10 +70,20 @@ Future<_Workbook> _openWorkbook(
   try {
     if (type == ExcelType.xls) {
       final reader = await XlsReader.open(file, fileName: fileName);
-      return (sheets: reader.sheets, rows: reader.rows, close: reader.close);
+      return (
+        sheets: reader.sheets,
+        date1904: reader.date1904,
+        rows: reader.rows,
+        close: reader.close,
+      );
     }
     final reader = await XlsxReader.open(file);
-    return (sheets: reader.sheets, rows: reader.rows, close: reader.close);
+    return (
+      sheets: reader.sheets,
+      date1904: reader.date1904,
+      rows: reader.rows,
+      close: reader.close,
+    );
   } catch (_) {
     await file.close();
     rethrow;
@@ -88,9 +100,11 @@ Future<void> runImport(
   bool transaction = true,
   String? fileName,
 }) async {
+  final dates = DateSystem();
   Future<void> body() async {
     if (type == ExcelType.xlsx || type == ExcelType.xls) {
       final reader = await _openWorkbook(source, type, fileName);
+      dates.date1904 = reader.date1904;
       try {
         for (final (sheetImport, sheet) in _selectSheets(
           import,
@@ -122,11 +136,23 @@ Future<void> runImport(
     );
   }
 
-  if (transaction) {
-    await DB.transaction(body);
-  } else {
-    await body();
+  // Around the transaction, for the callbacks that wait for its end.
+  await dates.run(() => transaction ? DB.transaction(body) : body());
+}
+
+/// Whether [source] is a workbook of the 1904 date system
+/// (`Excel.date1904`).
+Future<bool> readDate1904(
+  ImportSource source,
+  ExcelType type, {
+  String? fileName,
+}) async {
+  if (type != ExcelType.xlsx && type != ExcelType.xls) {
+    return false;
   }
+  final reader = await _openWorkbook(source, type, fileName);
+  await reader.close();
+  return reader.date1904;
 }
 
 /// Every sheet's rows (`Excel.toArray`): keyed by the first row's

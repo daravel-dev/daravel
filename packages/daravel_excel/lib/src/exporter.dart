@@ -71,10 +71,12 @@ Stream<List<int>> exportStream(Object export, ExcelType type) {
   controller = StreamController<List<int>>(
     onListen: () {
       subscription = zone.run(
-        () => _produce(export, type, () => cancelled).listen(
-          controller.add,
-          onError: controller.addError,
-          onDone: controller.close,
+        () => DateSystem.runExport(
+          () => _produce(export, type, () => cancelled).listen(
+            controller.add,
+            onError: controller.addError,
+            onDone: controller.close,
+          ),
         ),
       );
     },

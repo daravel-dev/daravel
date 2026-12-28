@@ -50,7 +50,8 @@ final class XlsReader {
 
   /// Whether the workbook counts its dates from 1904 (an option of Excel
   /// for Mac): its date serials are then 1,462 days lower than in the
-  /// 1900 system. Pass it to `ExcelDate.toDateTime`.
+  /// 1900 system. Pass it to `ExcelDate.toDateTime`, which knows it only
+  /// within an import.
   final bool date1904;
 
   /// The largest `Workbook` stream read: a defence against a file that
