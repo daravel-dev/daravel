@@ -10,4 +10,4 @@
 
 ### Fixed
 
-- `router.match(['GET', …])` answers `HEAD` too, as in Laravel and as `router.get` does: beside an `any` route that takes the same path, the `HEAD` request went to that one. `route:list` and the file of `names:sync` name `HEAD` for such a route, so write that file again where CI runs `names:sync --check`.
+- `router.match(['GET', …])` answers `HEAD` too, as in Laravel and as `router.get` does: beside an `any` route that takes the same path, the `HEAD` request went to that one. `route:list` and the file of `names:sync` name `HEAD` for such a route: run `names:sync` once more where CI runs `names:sync --check`.
