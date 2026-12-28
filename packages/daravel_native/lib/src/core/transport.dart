@@ -423,17 +423,24 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 /// the first byte of an `é`.
 @visibleForTesting
 Uri coreTarget(String target) {
-  for (var i = 0; i < target.length; i++) {
-    if (target.codeUnitAt(i) >= 0x80) {
-      target = target.replaceAllMapped(
-        RegExp(r'[\x80-\xff]'),
-        (byte) => '%${byte[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
-      );
-      break;
+  var isAscii = true;
+  var query = -1;
+  for (var i = target.length - 1; i >= 0; i--) {
+    final unit = target.codeUnitAt(i);
+    if (unit == 0x3f) {
+      query = i; // The first `?`, at last.
+    } else if (unit >= 0x80) {
+      isAscii = false;
     }
   }
-  final query = target.indexOf('?');
-  checkRequestPath(query < 0 ? target : target.substring(0, query));
+  if (!isAscii) {
+    target = target.replaceAllMapped(
+      RegExp(r'[\x80-\xff]'),
+      (byte) => '%${byte[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
+    );
+    query = target.indexOf('?');
+  }
+  checkRequestPath(target, query < 0 ? null : query);
   if (!target.startsWith('//')) return Uri.parse(target);
   final read = '${Uri.parse(target)}';
   return Uri.parse(read.startsWith('//') ? '/.$read' : read);
