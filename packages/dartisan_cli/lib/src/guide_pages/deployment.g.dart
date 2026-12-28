@@ -1773,6 +1773,11 @@ for 1 to 2 times `HTTP_IDLE_TIMEOUT` (60 seconds by default): lower it when
 nothing stands in front. One that reads a large answer slowly keeps all of it in
 memory ([Large answers and slow readers](responses.md#large-answers-and-slow-readers)).
 
+A rule of the proxy that guards a path has to decode the path before it compares
+it, for `/%61dmin` is `/admin`. nginx does so for a `location`; in HAProxy compare
+`path,url_dec`, not `path`. Guard the route in the application too: a middleware
+on it holds however the path was written.
+
 On the [native engine](#native-http-engine-experimental) the proxy is not
 optional: it has to frame request bodies again (nginx's default request
 buffering, Caddy, HAProxy), and no client reaches the engine directly.

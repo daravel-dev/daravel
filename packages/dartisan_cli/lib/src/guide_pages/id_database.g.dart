@@ -2226,6 +2226,11 @@ tidak memeriksa apakah database itu ada di server yang sama.
 database, sedangkan Laravel menerapkan cast modelnya.
 `(await Post.query().get()).pluck('meta')` memberikan nilai yang sudah di-cast.
 
+MySQL dan MariaDB membandingkan kolom teks dengan angka sebagai angka:
+`where('code', 5)` juga menemukan `'05'` dan `'5 boxes'`, dan membaca semua
+baris karena tidak ada index yang terpakai. Tulis `where('code', '5')`.
+PostgreSQL dan SQLite membandingkan teksnya.
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar

@@ -1890,6 +1890,11 @@ pun di depan aplikasi. Klien yang membaca jawaban besar dengan lambat menahan
 seluruh jawaban itu di memori
 ([Jawaban besar dan klien yang lambat](responses.md#jawaban-besar-dan-klien-yang-lambat)).
 
+Aturan di proxy yang menjaga sebuah path harus membandingkan path itu setelah
+di-decode, sebab `/%61dmin` adalah `/admin`. nginx melakukannya untuk `location`;
+di HAProxy bandingkan `path,url_dec`, bukan `path`. Jaga juga rutenya di
+aplikasi: middleware pada rute itu berlaku bagaimanapun path-nya ditulis.
+
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request
 bawaan nginx, Caddy, HAProxy), dan tidak ada klien yang menjangkau engine

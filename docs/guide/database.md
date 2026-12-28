@@ -2086,6 +2086,11 @@ itself, and does not look whether it is on the same server.
 Laravel applies the model's casts. `(await Post.query().get()).pluck('meta')`
 gives them cast.
 
+MySQL and MariaDB compare a text column with a number as numbers:
+`where('code', 5)` finds `'05'` and `'5 boxes'` too, and reads every row, for no
+index serves it. Write `where('code', '5')`. PostgreSQL and SQLite compare the
+text.
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and

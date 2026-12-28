@@ -1896,7 +1896,7 @@ milik package ini. Apache-2.0 tidak cocok dengan GPL-2.0-only: aplikasi dengan
 lisensi itu sebaiknya tidak mendistribusikan library-nya.
 
 ## Topologi
-<!-- sha256:50628e878065 -->
+<!-- sha256:b5fb16bac27b -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
 dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
@@ -1918,6 +1918,11 @@ Proxy itu juga menjauhkan klien yang lambat dari aplikasi. Tanpa proxy, pada
 pun di depan aplikasi. Klien yang membaca jawaban besar dengan lambat menahan
 seluruh jawaban itu di memori
 ([Jawaban besar dan klien yang lambat](responses.md#jawaban-besar-dan-klien-yang-lambat)).
+
+Aturan di proxy yang menjaga sebuah path harus membandingkan path itu setelah
+di-decode, sebab `/%61dmin` adalah `/admin`. nginx melakukannya untuk `location`;
+di HAProxy bandingkan `path,url_dec`, bukan `path`. Jaga juga rutenya di
+aplikasi: middleware pada rute itu berlaku bagaimanapun path-nya ditulis.
 
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request
