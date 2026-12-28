@@ -149,9 +149,10 @@ final class JsonWebKeySet {
 /// new one before the provider has answered, so the tries are spread evenly:
 /// whatever ids arrive, a key is refused for 10 seconds and the time of a
 /// fetch at most once the provider serves it, and the provider is asked 6
-/// times a minute at most, by each isolate and application container. A key
-/// replaced under the `kid` it had is seen when the set's life is over, or
-/// after [flush]. Time passes by the wall clock and by one that is never set
+/// times a minute at most, by each isolate and application container: 12
+/// while it holds no key, and more with a [refetchInterval] under a minute.
+/// A key replaced under the `kid` it had is seen when the set's life is over,
+/// or after [flush]. Time passes by the wall clock and by one that is never set
 /// back, whichever shows more of it, so neither a clock set back nor a
 /// suspended machine prolongs a life by itself.
 ///

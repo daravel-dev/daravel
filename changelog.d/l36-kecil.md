@@ -9,7 +9,7 @@
 ### Upgrade notes
 
 - `Context`: what a listener of a job's events adds in a queue worker no longer stays for the jobs after it, nor in the worker's log entries after the job. Add what describes the whole worker before it begins.
-- `JwksVerifier` can ask the provider for its keys more often: for tokens whose `kid` is not among the keys held, up to 6 times a minute in each isolate and application container, at least 10 seconds after the last fetch, where it was once a minute. The gap is a sixth of `refetchInterval`, but not under 5 seconds; with `refetchInterval: const Duration(minutes: 6)` it is a minute.
+- `JwksVerifier` can ask the provider for its keys more often: for tokens whose `kid` is not among the keys held, up to 6 times a minute in each isolate and application container, at least 10 seconds after the last fetch, where it was once a minute. The gap is a sixth of `refetchInterval`, but not under 5 seconds unless `refetchInterval` itself is; with `refetchInterval: const Duration(minutes: 6)` it is a minute. While no key is held at all it is 5 seconds, as before.
 
 ### Fixed
 

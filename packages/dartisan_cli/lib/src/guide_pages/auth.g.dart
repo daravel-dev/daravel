@@ -494,8 +494,10 @@ a day at most, or for a minute (`refetchInterval`) with `no-store` or
 unknown fetches them again, since providers rotate keys, but not sooner than
 10 seconds after the last fetch (a sixth of `refetchInterval`), whoever sent
 it. So made-up names make each isolate ask the provider 6 times a minute at
-most, and a new key is refused for about 10 seconds at most once the provider
-serves it. A key replaced under the same `kid` is noticed
+most (12 while it holds no key at all, as when the provider cannot be reached
+from the start), and a new key is refused for about 10 seconds at most once the
+provider serves it. A `refetchInterval` under a minute lets it ask more often.
+A key replaced under the same `kid` is noticed
 only when the set's time is up. `flush()` forgets the keys at once, in the
 isolate that calls it. It is for a key known to be withdrawn, not for the path
 of a request: after every call the provider is asked again.
