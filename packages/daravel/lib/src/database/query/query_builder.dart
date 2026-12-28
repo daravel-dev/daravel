@@ -64,7 +64,7 @@ class DaravelQueryException implements Exception {
 /// string checked when it is made), with the same SQL for both. Those typed
 /// `Object` also take a model's typed column (`User.cols.email`), which is
 /// a string at run time.
-final class QueryBuilder {
+final class QueryBuilder implements Subquery {
   /// A query on [table] through the database manager; `DB.table(...)` creates
   /// it, on the given connection or the default one.
   QueryBuilder(this._db, String table, {this._connection, QueryAst? ast})
@@ -92,6 +92,10 @@ final class QueryBuilder {
   /// to a builder, so copies share it.
   QueryBuilder clone() =>
       QueryBuilder(_db, _ast.table, connection: _connection, ast: _ast.clone());
+
+  @internal
+  @override
+  QueryAst subqueryAst() => _ast.clone();
 
   /// Creates a builder for a sub-query on [table] (same connection).
   QueryBuilder newQuery(String table) =>
@@ -123,11 +127,8 @@ final class QueryBuilder {
 
   /// Adds `(subquery) AS alias` to the select list (`selectSub`), or
   /// `EXISTS(subquery) AS alias` when [exists].
-  QueryBuilder selectSub(
-    QueryBuilder query,
-    String alias, {
-    bool exists = false,
-  }) => addSelect([SubSelect(query._ast.clone(), alias, exists: exists)]);
+  QueryBuilder selectSub(Subquery query, String alias, {bool exists = false}) =>
+      addSelect([SubSelect(query.subqueryAst(), alias, exists: exists)]);
 
   /// Selects only distinct rows (`SELECT DISTINCT`).
   QueryBuilder distinct([bool value = true]) {
@@ -146,9 +147,9 @@ final class QueryBuilder {
 
   /// Queries the result of [sub] as a derived table named [alias]:
   /// `DB.table('x').fromSub(DB.table('orders').select([...]), 'o')`.
-  QueryBuilder fromSub(QueryBuilder sub, String alias) {
+  QueryBuilder fromSub(Subquery sub, String alias) {
     _ast
-      ..fromSubQuery = sub._ast.clone()
+      ..fromSubQuery = sub.subqueryAst()
       ..tableAlias = alias;
     return this;
   }
@@ -259,7 +260,13 @@ final class QueryBuilder {
           return NullWhere('$column', not: true, boolean: boolean);
       }
     }
-    return BasicWhere(column, op, value, boolean: boolean, escaped: escaped);
+    return BasicWhere(
+      column,
+      op,
+      value is Subquery ? value.subqueryAst() : value,
+      boolean: boolean,
+      escaped: escaped,
+    );
   }
 
   /// [clause] joined with [boolean] instead of its own: a typed condition
@@ -360,21 +367,21 @@ final class QueryBuilder {
   QueryBuilder orWhereColumn(String first, String operator, String second) =>
       whereColumn(first, operator, second, 'OR');
 
-  /// `column IN (...)` for a list of [values], or for the rows of a
-  /// [QueryBuilder] subquery; [not] makes it `NOT IN`. An empty list matches
-  /// nothing, as in Laravel.
+  /// `column IN (...)` for a list of [values], or for the rows of a subquery,
+  /// a [QueryBuilder] or a model's query; [not] makes it `NOT IN`. An empty
+  /// list matches nothing, as in Laravel.
   QueryBuilder whereIn(
     String column,
     Object values, {
     bool not = false,
     String boolean = 'AND',
   }) {
-    if (values is QueryBuilder) {
+    if (values is Subquery) {
       return _add(
         InWhere(
           column,
           const [],
-          subQuery: values._ast.clone(),
+          subQuery: values.subqueryAst(),
           not: not,
           boolean: boolean,
         ),
@@ -443,20 +450,19 @@ final class QueryBuilder {
 
   /// `EXISTS (subquery)`; [not] makes it `NOT EXISTS`.
   QueryBuilder whereExists(
-    QueryBuilder sub, {
+    Subquery sub, {
     bool not = false,
     String boolean = 'AND',
-  }) => _add(ExistsWhere(sub._ast.clone(), not: not, boolean: boolean));
+  }) => _add(ExistsWhere(sub.subqueryAst(), not: not, boolean: boolean));
 
   /// `NOT EXISTS (subquery)`.
-  QueryBuilder whereNotExists(QueryBuilder sub) => whereExists(sub, not: true);
+  QueryBuilder whereNotExists(Subquery sub) => whereExists(sub, not: true);
 
   /// [whereExists] joined with `OR`.
-  QueryBuilder orWhereExists(QueryBuilder sub) =>
-      whereExists(sub, boolean: 'OR');
+  QueryBuilder orWhereExists(Subquery sub) => whereExists(sub, boolean: 'OR');
 
   /// [whereNotExists] joined with `OR`.
-  QueryBuilder orWhereNotExists(QueryBuilder sub) =>
+  QueryBuilder orWhereNotExists(Subquery sub) =>
       whereExists(sub, not: true, boolean: 'OR');
 
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
@@ -894,7 +900,7 @@ final class QueryBuilder {
 
   /// Joins the result of [sub] as [alias] on `first operator second`.
   QueryBuilder joinSub(
-    QueryBuilder sub,
+    Subquery sub,
     String alias,
     String first,
     String operator,
@@ -906,7 +912,7 @@ final class QueryBuilder {
             type: type,
             table: alias,
             alias: alias,
-            subQuery: sub._ast.clone(),
+            subQuery: sub.subqueryAst(),
           )
           ..conditions.add(
             JoinCondition(
@@ -1135,7 +1141,7 @@ final class QueryBuilder {
   ///
   /// As in Laravel, an order, a limit and an offset from before the first
   /// union are those of this query alone, and those after it of all rows.
-  QueryBuilder union(QueryBuilder other, {bool all = false}) {
+  QueryBuilder union(Subquery other, {bool all = false}) {
     if (_ast.unions.isEmpty) {
       _ast
         ..firstOrders = <OrderClause>[..._ast.orders]
@@ -1145,12 +1151,12 @@ final class QueryBuilder {
         ..limit = null
         ..offset = null;
     }
-    _ast.unions.add(UnionClause(other._ast.clone(), all: all));
+    _ast.unions.add(UnionClause(other.subqueryAst(), all: all));
     return this;
   }
 
   /// Appends `UNION ALL` [other].
-  QueryBuilder unionAll(QueryBuilder other) => union(other, all: true);
+  QueryBuilder unionAll(Subquery other) => union(other, all: true);
 
   /// Applies [callback] only when [condition] is true (else [otherwise]).
   QueryBuilder when(

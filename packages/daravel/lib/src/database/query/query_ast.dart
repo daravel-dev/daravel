@@ -4,6 +4,15 @@ import 'group_limit.dart';
 
 part 'sql_types.dart';
 
+/// A query that another query can hold as a subquery: a `QueryBuilder`, or
+/// a `ModelQuery`, which is held with its global scopes and without its soft
+/// deleted rows, as Laravel takes an Eloquent builder.
+abstract interface class Subquery {
+  /// The query as it is now, for another query to keep.
+  @internal
+  QueryAst subqueryAst();
+}
+
 /// A subquery in the select list: `(SELECT ...) AS alias`, or
 /// `EXISTS(SELECT ...) AS alias` when [exists]. Compiled in the same pass as
 /// the outer query, so dialects with numbered placeholders stay in order.

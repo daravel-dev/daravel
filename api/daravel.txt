@@ -2690,6 +2690,7 @@ ctor SubSelect.new const generative
 ctor SubSelect.new(0) required QueryAst
 ctor SubSelect.new(1) required String
 ctor SubSelect.new(exists:) optional bool = false
+ctor Subquery.new generative
 ctor Supervisor.new generative
 ctor Supervisor.new(0) required Application Function()
 ctor Supervisor.new(1) required ServeOptions
@@ -3868,6 +3869,7 @@ lib daravel.dart StringEncrypter
 lib daravel.dart StringRule
 lib daravel.dart StringSchema
 lib daravel.dart SubSelect
+lib daravel.dart Subquery
 lib daravel.dart Supervisor
 lib daravel.dart SupervisorHook
 lib daravel.dart SwapOutcome
@@ -4249,6 +4251,7 @@ lib database.dart SqliteTableRebuilder
 lib database.dart SqliteVersion
 lib database.dart StringCast
 lib database.dart SubSelect
+lib database.dart Subquery
 lib database.dart TextColumnConditions
 lib database.dart TransactionEvent
 lib database.dart TransactionFailure
@@ -10904,7 +10907,7 @@ member ModelQuery.orWhereDoesntHaveMorph(0) required String
 member ModelQuery.orWhereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereExists method -> ModelQuery<T>
-member ModelQuery.orWhereExists(0) required QueryBuilder
+member ModelQuery.orWhereExists(0) required Subquery
 member ModelQuery.orWhereFuture method -> ModelQuery<T>
 member ModelQuery.orWhereFuture(0) required Object
 member ModelQuery.orWhereHas method -> ModelQuery<T>
@@ -10943,7 +10946,7 @@ member ModelQuery.orWhereNotBetween(0) required String
 member ModelQuery.orWhereNotBetween(1) required Object?
 member ModelQuery.orWhereNotBetween(2) required Object?
 member ModelQuery.orWhereNotExists method -> ModelQuery<T>
-member ModelQuery.orWhereNotExists(0) required QueryBuilder
+member ModelQuery.orWhereNotExists(0) required Subquery
 member ModelQuery.orWhereNotIn method -> ModelQuery<T>
 member ModelQuery.orWhereNotIn(0) required String
 member ModelQuery.orWhereNotIn(1) required Object
@@ -11075,7 +11078,7 @@ member ModelQuery.whereDoesntHaveMorph(0) required String
 member ModelQuery.whereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereExists method -> ModelQuery<T>
-member ModelQuery.whereExists(0) required QueryBuilder
+member ModelQuery.whereExists(0) required Subquery
 member ModelQuery.whereFuture method -> ModelQuery<T>
 member ModelQuery.whereFuture(0) required Object
 member ModelQuery.whereHas method -> ModelQuery<T>
@@ -11124,7 +11127,7 @@ member ModelQuery.whereNotBetween(0) required String
 member ModelQuery.whereNotBetween(1) required Object?
 member ModelQuery.whereNotBetween(2) required Object?
 member ModelQuery.whereNotExists method -> ModelQuery<T>
-member ModelQuery.whereNotExists(0) required QueryBuilder
+member ModelQuery.whereNotExists(0) required Subquery
 member ModelQuery.whereNotIn method -> ModelQuery<T>
 member ModelQuery.whereNotIn(0) required String
 member ModelQuery.whereNotIn(1) required Object
@@ -12451,7 +12454,7 @@ member QueryBuilder.from method -> QueryBuilder
 member QueryBuilder.from(0) required String
 member QueryBuilder.from(alias:) optional String?
 member QueryBuilder.fromSub method -> QueryBuilder
-member QueryBuilder.fromSub(0) required QueryBuilder
+member QueryBuilder.fromSub(0) required Subquery
 member QueryBuilder.fromSub(1) required String
 member QueryBuilder.get method -> Future<List<Map<String, Object?>>>
 member QueryBuilder.getBindings method -> List<Object?>
@@ -12487,7 +12490,7 @@ member QueryBuilder.join(2) optional String?
 member QueryBuilder.join(3) optional String?
 member QueryBuilder.join(4) optional JoinType = .inner
 member QueryBuilder.joinSub method -> QueryBuilder
-member QueryBuilder.joinSub(0) required QueryBuilder
+member QueryBuilder.joinSub(0) required Subquery
 member QueryBuilder.joinSub(1) required String
 member QueryBuilder.joinSub(2) required String
 member QueryBuilder.joinSub(3) required String
@@ -12555,7 +12558,7 @@ member QueryBuilder.orWhereDay(0) required String
 member QueryBuilder.orWhereDay(1) required Object
 member QueryBuilder.orWhereDay(2) optional Object? = absent
 member QueryBuilder.orWhereExists method -> QueryBuilder
-member QueryBuilder.orWhereExists(0) required QueryBuilder
+member QueryBuilder.orWhereExists(0) required Subquery
 member QueryBuilder.orWhereFuture method -> QueryBuilder
 member QueryBuilder.orWhereFuture(0) required Object
 member QueryBuilder.orWhereIn method -> QueryBuilder
@@ -12587,7 +12590,7 @@ member QueryBuilder.orWhereNotBetween(0) required String
 member QueryBuilder.orWhereNotBetween(1) required Object?
 member QueryBuilder.orWhereNotBetween(2) required Object?
 member QueryBuilder.orWhereNotExists method -> QueryBuilder
-member QueryBuilder.orWhereNotExists(0) required QueryBuilder
+member QueryBuilder.orWhereNotExists(0) required Subquery
 member QueryBuilder.orWhereNotIn method -> QueryBuilder
 member QueryBuilder.orWhereNotIn(0) required String
 member QueryBuilder.orWhereNotIn(1) required Object
@@ -12663,7 +12666,7 @@ member QueryBuilder.selectRaw method -> QueryBuilder
 member QueryBuilder.selectRaw(0) required String
 member QueryBuilder.selectRaw(1) optional List<Object?> = const []
 member QueryBuilder.selectSub method -> QueryBuilder
-member QueryBuilder.selectSub(0) required QueryBuilder
+member QueryBuilder.selectSub(0) required Subquery
 member QueryBuilder.selectSub(1) required String
 member QueryBuilder.selectSub(exists:) optional bool = false
 member QueryBuilder.selectVector method -> QueryBuilder
@@ -12695,10 +12698,10 @@ member QueryBuilder.toRawSql method -> String
 member QueryBuilder.toSql method -> String
 member QueryBuilder.truncate method -> Future<void>
 member QueryBuilder.union method -> QueryBuilder
-member QueryBuilder.union(0) required QueryBuilder
+member QueryBuilder.union(0) required Subquery
 member QueryBuilder.union(all:) optional bool = false
 member QueryBuilder.unionAll method -> QueryBuilder
-member QueryBuilder.unionAll(0) required QueryBuilder
+member QueryBuilder.unionAll(0) required Subquery
 member QueryBuilder.unless method -> QueryBuilder
 member QueryBuilder.unless(0) required bool
 member QueryBuilder.unless(1) required void Function(QueryBuilder)
@@ -12754,7 +12757,7 @@ member QueryBuilder.whereDay(0) required String
 member QueryBuilder.whereDay(1) required Object
 member QueryBuilder.whereDay(2) optional Object? = absent
 member QueryBuilder.whereExists method -> QueryBuilder
-member QueryBuilder.whereExists(0) required QueryBuilder
+member QueryBuilder.whereExists(0) required Subquery
 member QueryBuilder.whereExists(boolean:) optional String = 'AND'
 member QueryBuilder.whereExists(not:) optional bool = false
 member QueryBuilder.whereFuture method -> QueryBuilder
@@ -12797,7 +12800,7 @@ member QueryBuilder.whereNotBetween(0) required String
 member QueryBuilder.whereNotBetween(1) required Object?
 member QueryBuilder.whereNotBetween(2) required Object?
 member QueryBuilder.whereNotExists method -> QueryBuilder
-member QueryBuilder.whereNotExists(0) required QueryBuilder
+member QueryBuilder.whereNotExists(0) required Subquery
 member QueryBuilder.whereNotIn method -> QueryBuilder
 member QueryBuilder.whereNotIn(0) required String
 member QueryBuilder.whereNotIn(1) required Object
@@ -18189,7 +18192,7 @@ type ModelEvent enum
 type ModelFactory <T extends Model> final class
 type ModelNotFoundException final class extends HttpException
 type ModelObserver <T extends Model> abstract class
-type ModelQuery <T extends Model> final class
+type ModelQuery <T extends Model> final class implements Subquery
 type ModelRef <T extends Model> final class
 type ModelRegistry final class
 type ModelRules <M extends Model> extension type (ModelDefinition<M>) implements Object
@@ -18288,7 +18291,7 @@ type PusherObservers final class extends PusherObserver
 type PusherServer final class
 type PusherSignature abstract final class
 type QueryAst final class
-type QueryBuilder final class
+type QueryBuilder final class implements Subquery
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
@@ -18501,6 +18504,7 @@ type StringEncrypter abstract interface class
 type StringRule final class extends Rule
 type StringSchema final class extends SchemaType
 type SubSelect final class
+type Subquery abstract interface class
 type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
 type SwapOutcome sealed class

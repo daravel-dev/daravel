@@ -28,7 +28,7 @@ import 'relations.dart';
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
 /// and hydrates models, applies global scopes and soft deletes, eager loads
 /// relations and offers `whereHas` / `withCount`.
-final class ModelQuery<T extends Model> {
+final class ModelQuery<T extends Model> implements Subquery {
   /// A query on the model of [definition]; `Model.query()` and the
   /// generated statics create it. Relations listed in the definition's `with`
   /// are eager loaded by default.
@@ -238,18 +238,17 @@ final class ModelQuery<T extends Model> {
       _on((b) => b.orWhereColumn(first, operator, second));
 
   /// `EXISTS (subquery)`, as [QueryBuilder.whereExists].
-  ModelQuery<T> whereExists(QueryBuilder sub) => _on((b) => b.whereExists(sub));
+  ModelQuery<T> whereExists(Subquery sub) => _on((b) => b.whereExists(sub));
 
   /// `NOT EXISTS (subquery)`.
-  ModelQuery<T> whereNotExists(QueryBuilder sub) =>
+  ModelQuery<T> whereNotExists(Subquery sub) =>
       _on((b) => b.whereNotExists(sub));
 
   /// [whereExists] joined with `OR`.
-  ModelQuery<T> orWhereExists(QueryBuilder sub) =>
-      _on((b) => b.orWhereExists(sub));
+  ModelQuery<T> orWhereExists(Subquery sub) => _on((b) => b.orWhereExists(sub));
 
   /// [whereNotExists] joined with `OR`.
-  ModelQuery<T> orWhereNotExists(QueryBuilder sub) =>
+  ModelQuery<T> orWhereNotExists(Subquery sub) =>
       _on((b) => b.orWhereNotExists(sub));
 
   /// A raw condition with `?` [bindings]. Never interpolate input into
@@ -1196,6 +1195,16 @@ final class ModelQuery<T extends Model> {
   /// delete constraint and the `withCount` columns applied. The query itself
   /// is left as it is, so it can be extended and run again.
   QueryBuilder prepared() => _applyScopes()._compiled();
+
+  /// This query for another one to hold, as Laravel's `toBase()` gives it:
+  /// with its scopes, and without the columns that only an eager load reads.
+  @internal
+  @override
+  QueryAst subqueryAst() {
+    final scoped = _applyScopes();
+    scoped._with.clear();
+    return scoped._compiled().ast;
+  }
 
   /// A copy of this query with its global scopes, named global scopes and
   /// soft delete constraint applied, each through [_callScope] as Laravel's

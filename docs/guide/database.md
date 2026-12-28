@@ -2053,6 +2053,18 @@ A query runs as it is when you call it, and a subquery counts as it is when you
 give it to another query: what you add to either builder afterwards is for its
 next use.
 
+A subquery is a `QueryBuilder` or a model's query, as in Laravel: `whereIn`,
+`whereExists` and their relatives, `selectSub`, `fromSub`, `joinSub`, `union`
+and the value of a `where` take both. A model's query keeps its global scopes
+there, so soft deleted rows are not in the subquery unless it asks for them
+with `withTrashed()`:
+
+```dart
+final posts = await Post.query()
+    .whereIn('user_id', User.query().where('active', true).select(['id']))
+    .get();
+```
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and

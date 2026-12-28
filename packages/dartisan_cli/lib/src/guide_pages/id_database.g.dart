@@ -2192,6 +2192,18 @@ Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
 sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
 kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
 
+Subquery adalah `QueryBuilder` atau query sebuah model, seperti di Laravel:
+`whereIn`, `whereExists` dan kerabatnya, `selectSub`, `fromSub`, `joinSub`,
+`union`, dan nilai pada `where` menerima keduanya. Query model tetap membawa
+global scope-nya di sana, sehingga baris yang di-soft delete tidak ada di
+subquery kecuali diminta dengan `withTrashed()`:
+
+```dart
+final posts = await Post.query()
+    .whereIn('user_id', User.query().where('active', true).select(['id']))
+    .get();
+```
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
