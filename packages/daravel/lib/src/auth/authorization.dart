@@ -26,7 +26,9 @@ typedef GateBeforeHook = FutureOr<Object?> Function(
   List<Object?> args,
 );
 
-/// `after` hook: may override the result by returning non-null.
+/// `after` hook: sees every result. What it returns is the result only where
+/// nothing else gave one: the ability is not defined, or its callback, the
+/// policy and the `before` hooks returned null. It never replaces an answer.
 typedef GateAfterHook = FutureOr<Object?> Function(
   Authenticatable? user,
   String ability,
@@ -51,9 +53,11 @@ final class AuthResponse {
 
   /// Denied, and answered with [status] in place of 403
   /// (`Response::denyWithStatus`). Without a [message] the answer says what
-  /// the status is called.
-  const AuthResponse.denyWithStatus(int this.status, [this.message, this.code])
-    : allowed = false;
+  /// the status is called. A [status] outside 400 to 599 is an
+  /// [ArgumentError].
+  AuthResponse.denyWithStatus(int status, [this.message, this.code])
+    : allowed = false,
+      status = RangeError.checkValueInInterval(status, 400, 599, 'status');
 
   /// Denied, and answered with a 404 (`Response::denyAsNotFound`), so that
   /// the status does not tell a stranger that the row exists.
@@ -103,7 +107,8 @@ final class AuthResponse {
 
 /// Groups authorization logic for one model type (Laravel `Policy`).
 ///
-/// Methods default to deny; override the ones you need and add custom
+/// Methods default to no opinion, which denies unless an `after` hook of the
+/// gate allows; override the ones you need and add custom
 /// abilities through [extra].
 abstract class Policy<T extends Object> {
   /// Policies are usually const.
@@ -114,25 +119,25 @@ abstract class Policy<T extends Object> {
   FutureOr<Object?> before(Authenticatable? user, String ability) => null;
 
   /// Whether [user] may list models (`viewAny`).
-  FutureOr<Object?> viewAny(Authenticatable? user) => false;
+  FutureOr<Object?> viewAny(Authenticatable? user) => null;
 
   /// Whether [user] may view [model].
-  FutureOr<Object?> view(Authenticatable? user, T model) => false;
+  FutureOr<Object?> view(Authenticatable? user, T model) => null;
 
   /// Whether [user] may create models.
-  FutureOr<Object?> create(Authenticatable? user) => false;
+  FutureOr<Object?> create(Authenticatable? user) => null;
 
   /// Whether [user] may update [model].
-  FutureOr<Object?> update(Authenticatable? user, T model) => false;
+  FutureOr<Object?> update(Authenticatable? user, T model) => null;
 
   /// Whether [user] may delete [model].
-  FutureOr<Object?> delete(Authenticatable? user, T model) => false;
+  FutureOr<Object?> delete(Authenticatable? user, T model) => null;
 
   /// Whether [user] may restore the soft deleted [model].
-  FutureOr<Object?> restore(Authenticatable? user, T model) => false;
+  FutureOr<Object?> restore(Authenticatable? user, T model) => null;
 
   /// Whether [user] may delete [model] for good.
-  FutureOr<Object?> forceDelete(Authenticatable? user, T model) => false;
+  FutureOr<Object?> forceDelete(Authenticatable? user, T model) => null;
 
   /// Non-standard abilities keyed by name.
   Map<String, GateCallback> get extra => const <String, GateCallback>{};
@@ -271,7 +276,8 @@ final class AuthorizationGate {
     ),
   );
 
-  /// Runs [hook] after every check.
+  /// Runs [hook] after every check. It decides only what nothing else did
+  /// (`Gate::after`; see [GateAfterHook]).
   void after(GateAfterHook hook) => _after.add(hook);
 
   /// Whether [ability] is defined.
@@ -362,16 +368,18 @@ final class AuthorizationGate {
   ) async {
     try {
       final user = await _resolveUser();
-      var response = AuthResponse.from(
-        await _raw(user, ability, args, captured),
-      );
+      var result = await _raw(user, ability, args, captured);
       for (final hook in _after) {
-        final override = await hook(user, ability, response, args);
-        if (override != null) {
-          response = AuthResponse.from(override);
-        }
+        final after = await hook(
+          user,
+          ability,
+          AuthResponse.from(result),
+          args,
+        );
+        // Laravel's `$result ??= $afterResult` (Gate.php, callAfterCallbacks).
+        result ??= after;
       }
-      return response;
+      return AuthResponse.from(result);
     } on AuthorizationException catch (e) {
       return e.hasStatus
           ? AuthResponse.denyWithStatus(e.status, e.message, e.code)
@@ -429,11 +437,7 @@ final class AuthorizationGate {
       final policyArgs = args.first is Type ? args.sublist(1) : args;
       return policy.dispatch(user, ability, policyArgs);
     }
-    final callback = _abilities[ability];
-    if (callback == null) {
-      return false;
-    }
-    return callback(user, args);
+    return _abilities[ability]?.call(user, args);
   }
 
   Future<Authenticatable?> _resolveUser() async {

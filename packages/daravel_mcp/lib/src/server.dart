@@ -641,7 +641,7 @@ final class McpServerDefinition {
         found.outputSchema == null,
       ).toJson(version);
     } on HttpException catch (error, stackTrace) {
-      if (error.status >= 500) {
+      if (_failed(error)) {
         _report('MCP tool ${found.name} failed', error, stackTrace);
         return _internalToolError(error).toJson(version);
       }
@@ -748,7 +748,7 @@ final class McpServerDefinition {
         if (error.status == 404) {
           throw McpError.resourceNotFound(uri);
         }
-        if (error.status >= 500) {
+        if (_failed(error)) {
           _report('MCP resource $uri failed', error, stackTrace);
           rethrow;
         }
@@ -828,13 +828,18 @@ final class McpServerDefinition {
           data: <String, Object?>{'errors': error.errors},
         );
       } on HttpException catch (error) {
-        if (error.status >= 500) {
+        if (_failed(error)) {
           rethrow;
         }
         throw McpError.invalidParams(error.message);
       }
     });
   }
+
+  /// Whether [error] is a failure of the server. A denial is an answer whatever
+  /// its status, which Laravel does not report.
+  static bool _failed(HttpException error) =>
+      error.status >= 500 && error is! AuthorizationException;
 
   static void _report(String message, Object error, StackTrace stackTrace) {
     try {

@@ -635,6 +635,59 @@ void main() {
     });
   });
 
+  test('one body for every 404 hides which rows there are', () async {
+    final base = Directory.systemTemp.createTempSync('hidden_404');
+    final ApplicationBuilder builder =
+        Application.configure(basePath: base.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withLogLevel(LogLevel.critical)
+            .withPolicies(registerPolicies)
+            .withRouting(
+              web: (router) {
+                router.bindModel('post', Post.definition);
+                router.get('/view/{post}', (_) => 'ok').middleware([
+                  Mw.can('view', ['post']),
+                ]);
+              },
+            );
+    // #region auth-hidden-404
+    // bootstrap/app.dart
+    builder.withExceptions((exceptions) {
+      exceptions.render<HttpException>(
+        (error, request) => error.status == 404
+            ? Response.json({'message': 'Not Found'}, status: 404)
+            : null,
+      );
+    });
+    // #endregion auth-hidden-404
+    final app = builder.create();
+    await app.boot();
+    try {
+      await app.run(() async {
+        await Schema.create('posts', (t) {
+          t.id();
+          t.integer('user_id');
+          t.string('title');
+          t.timestamps();
+        });
+        await DB.table('posts').insert({'id': 7, 'user_id': 1, 'title': 'x'});
+      });
+      final client = TestClient(app);
+      final bodies = <String>{};
+      // Row 7 is there, 8 is not; one id is written in three ways.
+      for (final id in ['7', '8', '007', '008', '+7', '+8', '%207', 'x']) {
+        final answer = await client.get('/view/$id');
+        expect(answer.status, 404, reason: id);
+        bodies.add('${answer.headers['content-type']} ${answer.body}');
+      }
+      expect(bodies, hasLength(1));
+      expect(bodies.single, isNot(contains('Post')));
+    } finally {
+      await app.shutdown();
+      base.deleteSync(recursive: true);
+    }
+  });
+
   test('features resolve, are checked and changed', () async {
     final ana = await user('ana@company.com');
     final bob = await user('bob@example.com');

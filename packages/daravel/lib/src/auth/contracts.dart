@@ -4,6 +4,7 @@ import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/relations.dart';
 import '../foundation/container.dart';
+import '../http/expected_answer.dart';
 import '../http/http_exceptions.dart';
 import '../http/middleware.dart' show guestRedirectFor;
 import '../http/request.dart';
@@ -296,7 +297,8 @@ final class AuthenticationException extends HttpException {
 
 /// 403 — the user may not perform the ability (`Gate.authorize`) — or the
 /// status that the policy gave.
-final class AuthorizationException extends HttpException {
+final class AuthorizationException extends HttpException
+    implements ExpectedAnswer {
   /// A 403 with a message.
   const AuthorizationException([
     String message = 'This action is unauthorized.',
@@ -306,11 +308,12 @@ final class AuthorizationException extends HttpException {
 
   /// A denial answered with [status] (`AuthorizationException::withStatus`).
   /// Without a [message] it says what the status is called (`Not Found`), as
-  /// Laravel's `Handler::prepareException` does.
+  /// Laravel's `Handler::prepareException` does. A [status] outside 400 to
+  /// 599 is an [ArgumentError].
   AuthorizationException.withStatus(int status, [String? message, this.code])
     : hasStatus = true,
       super(
-        status,
+        RangeError.checkValueInInterval(status, 400, 599, 'status'),
         message == null || message.isEmpty
             ? reasonPhrases[status] ??
                   'Whoops, looks like something went wrong.'

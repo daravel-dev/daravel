@@ -507,6 +507,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Crypt::encrypt / decrypt` | `await Crypt.encrypt / decrypt` | **async**; PHP serialize() inside, as Laravel: maps and lists are arrays on both sides. |
 | `php artisan env:encrypt / env:decrypt` | `dartisan env:encrypt / env:decrypt` | Same .env.encrypted file (default and --readable); decrypted in memory at boot with DARAVEL_ENV_ENCRYPTION_KEY or LARAVEL_ENV_ENCRYPTION_KEY. |
 | `Gate::define / allows / denies / authorize` | `Gate.define / allows / denies / authorize` | **async** |
+| `Gate::before(fn) / Gate::after(fn)` | `Gate.before((user, ability, args) => ...) / Gate.after((user, ability, result, args) => ...)` | result is an AuthResponse, denied where Laravel's is null. An after hook decides only what nothing else decided. |
 | `class PostPolicy` | `final class PostPolicy extends Policy<Post>` |  |
 | `Response::denyAsNotFound() / denyWithStatus(423, $message)` | `AuthResponse.denyAsNotFound() / AuthResponse.denyWithStatus(423, message)` | Without a message the body says what the status is called (Not Found), as Laravel's handler. In a form request, await Gate.authorize(...) in authorize. |
 | `(new AuthorizationException)->withStatus(404) / ->asNotFound()` | `AuthorizationException.withStatus(404)` | Thrown in a policy, it is the answer of Gate.allows and Gate.inspect too. |

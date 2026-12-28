@@ -23,7 +23,7 @@ final class LetterPolicy extends Policy<Letter> {
 
   @override
   Object? delete(Authenticatable? user, Letter model) =>
-      const AuthResponse.denyWithStatus(423);
+      AuthResponse.denyWithStatus(423);
 
   @override
   Object? restore(Authenticatable? user, Letter model) =>
@@ -95,7 +95,7 @@ void main() {
         denial(404, 'Not Found'),
       );
       expect(
-        const AuthResponse.denyWithStatus(499).authorize,
+        AuthResponse.denyWithStatus(499).authorize,
         denial(499, 'Whoops, looks like something went wrong.'),
       );
     });
@@ -117,7 +117,7 @@ void main() {
       );
     });
 
-    test('before and after hooks give and replace it', () async {
+    test('before and after hooks give it, and none replaces it', () async {
       final before = newGate()
         ..before((_, _, _) => const AuthResponse.denyAsNotFound());
       await expectLater(before.authorize('any'), denial(404, 'Not Found'));
@@ -128,21 +128,42 @@ void main() {
         ..after((_, ability, result, _) {
           statuses.add(result.status);
           return switch (ability) {
-            'open' => const AuthResponse.denyAsNotFound(),
-            'view' => const AuthResponse.deny('Not yours.'),
-            _ => null,
+            'nowhere' => const AuthResponse.denyAsNotFound(),
+            'view' => result.allowed,
+            _ => const AuthResponse.deny('Not yours.'),
           };
         });
-      await expectLater(after.authorize('open'), denial(404, 'Not Found'));
+      await after.authorize('open');
+      await expectLater(after.authorize('nowhere'), denial(404, 'Not Found'));
+      // A 404 of the policy stays one after a hook that gives `allowed`.
       await expectLater(
         after.authorize('view', [letter]),
-        denial(403, 'Not yours.'),
+        denial(404, 'Not Found'),
       );
       await expectLater(
         after.authorize('update', [letter]),
         denial(404, 'No letter 7.', 'not-owner'),
       );
-      expect(statuses, [null, 404, 404]);
+      expect(statuses, [null, null, 404, 404]);
+    });
+
+    test('a status that is no error is refused', () {
+      for (final status in [-1, 0, 99, 200, 302, 399, 600, 1000]) {
+        expect(
+          () => AuthResponse.denyWithStatus(status),
+          throwsArgumentError,
+          reason: '$status',
+        );
+        expect(
+          () => AuthorizationException.withStatus(status),
+          throwsArgumentError,
+          reason: '$status',
+        );
+      }
+      for (final status in [400, 599]) {
+        expect(AuthResponse.denyWithStatus(status).status, status);
+        expect(AuthorizationException.withStatus(status).status, status);
+      }
     });
   });
 
@@ -165,12 +186,21 @@ void main() {
               router.get('/delete/{letter}', (_) => 'ok').middleware([
                 Mw.can('delete', ['letter']),
               ]);
+              router.get('/busy', (_) => 'ok').middleware([Mw.can('busy')]);
+              router.get('/broken', (_) => throw const HttpException(503, 'x'));
               router
                   .post('/form/{letter}', (_) => 'ok')
                   .validates(const LetterRequest());
             },
           )
-          .withPolicies((gate) => gate.policy<Letter>(const LetterPolicy()))
+          .withPolicies(
+            (gate) => gate
+              ..policy<Letter>(const LetterPolicy())
+              ..define(
+                'busy',
+                (_, _) => AuthResponse.denyWithStatus(503, 'Come back later.'),
+              ),
+          )
           .withExceptions((e) => exceptions?.call(e))
           .create();
       await app.boot();
@@ -195,6 +225,21 @@ void main() {
       final locked = await client.get('/api/delete/7');
       expect(locked.status, 423);
       expect(locked.json, {'message': 'Locked'});
+    });
+
+    test('one of 500 or more is answered, and not logged', () async {
+      final reported = <Object>[];
+      await boot((e) => e.report<Object>((error, _, _) => reported.add(error)));
+      final log = MemoryHandler();
+      app.container.make<ExceptionHandler>().logger = Logger(handlers: [log]);
+      final answer = await client.get('/api/busy');
+      expect(answer.status, 503);
+      expect(answer.json, {'message': 'Come back later.'});
+      expect(log.records, isEmpty);
+      expect(reported.single, isA<AuthorizationException>());
+      // Any other 503 is.
+      expect((await client.get('/api/broken')).status, 503);
+      expect(log.records, hasLength(1));
     });
 
     test('an error page of the application gets the 404', () async {

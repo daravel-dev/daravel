@@ -12,6 +12,7 @@ import '../foundation/retry_after.dart';
 import '../logging/logger.dart';
 import 'debug_error_page.dart';
 import 'error_report.dart';
+import 'expected_answer.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'maintenance_answers.dart';
@@ -347,7 +348,9 @@ final class ExceptionHandler {
       return;
     }
     if (error is HttpException &&
-        (error.status < 500 || maintenanceAnswers[error] == true)) {
+        (error.status < 500 ||
+            error is ExpectedAnswer ||
+            maintenanceAnswers[error] == true)) {
       return;
     }
     // Every request of a spike or an outage fails alike, and a log line with a

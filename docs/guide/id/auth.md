@@ -644,7 +644,7 @@ pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
 implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
-<!-- sha256:b3dba2cfff7b -->
+<!-- sha256:aba66122b29f -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
@@ -689,8 +689,8 @@ void registerPolicies(AuthorizationGate gate) {
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
 unauthorized.`), dan middleware `Mw.can('update', ['post'])`
-(`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
-`false`, dan method yang ditulis `make:policy --model` menjawab `false`
+(`can:update,post`) bekerja seperti di Laravel. Method policy yang tidak Anda
+tulis menolak, dan method yang ditulis `make:policy --model` menjawab `false`
 sampai Anda mengubahnya.
 
 `viewAny` dan `create` hanya menerima user, method lain menerima user dan
@@ -715,17 +715,39 @@ hanya meneruskan parameter route, jadi periksa `create` di handler.
 
 Jawaban 403 memberi tahu orang luar bahwa barisnya ada.
 `AuthResponse.denyAsNotFound()` menjawab 404 dengan `Not Found`, dan
-`AuthResponse.denyWithStatus(423, 'Locked for now.')` menjawab status lain,
-dari mana pun ability itu ditanyakan: `Gate.authorize`, `Mw.can`, sebuah hook,
-dan form request yang `authorize`-nya menunggu `Gate.authorize`. Pesannya
-tidak sama dengan pesan untuk baris yang memang tidak ada, begitu juga di
-Laravel: model yang diikat route menjawab
-`No query results for model [App\Models\Post] 7`. Bila orang luar tidak boleh
-melihat bedanya, beri policy itu pesan yang sama
-(`denyAsNotFound('No query results for model [App\\Models\\Post] ${post.id}')`)
-atau daftarkan renderer yang menulis satu body untuk semua 404. Policy juga
-boleh melempar `AuthorizationException.withStatus(404)`; `Gate.allows` dan
-`Gate.inspect` menganggap yang dilemparnya sebagai penolakan.
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` menjawab status lain
+dari 400 sampai 599, dari mana pun ability itu ditanyakan: `Gate.authorize`,
+`Mw.can`, sebuah hook `before`, dan form request yang `authorize`-nya menunggu
+`Gate.authorize`. Penolakan adalah jawaban: tidak ada yang dicatat sebagai
+error, `503` pun tidak. Policy juga boleh melempar
+`AuthorizationException.withStatus(404)`; `Gate.allows` dan `Gate.inspect`
+menganggap yang dilemparnya sebagai penolakan.
+
+Statusnya saja tidak menyembunyikan barisnya, begitu juga di Laravel: model
+yang diikat route dan tidak ditemukan menjawab `No query results for model
+[App\Models\Post] 8`, sedangkan penolakan menjawab `Not Found`. Pesan di
+policy tidak membuat keduanya sama. Bila orang luar tidak boleh melihat
+bedanya, daftarkan renderer yang menulis satu body untuk semua 404:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-hidden-404 -->
+```dart
+// bootstrap/app.dart
+builder.withExceptions((exceptions) {
+  exceptions.render<HttpException>(
+    (error, request) => error.status == 404
+        ? Response.json({'message': 'Not Found'}, status: 404)
+        : null,
+  );
+});
+```
+<!-- /include -->
+
+Hook `gate.before` yang mengembalikan sesuatu memutuskan pemeriksaannya. Hook
+`gate.after` melihat setiap hasil, dan yang dikembalikannya hanya berlaku bila
+tidak ada yang menjawab, seperti di Laravel: ability-nya tidak didefinisikan,
+atau callback atau method policy-nya mengembalikan `null` atau tidak ditulis.
+Hook itu tidak bisa menarik kembali sebuah jawaban; lakukan itu di
+`gate.before`.
 
 ## Padanan Laravel
 <!-- sha256:5fe6dbabfffe -->

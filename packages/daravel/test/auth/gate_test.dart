@@ -166,7 +166,7 @@ void main() {
     );
   });
 
-  test('before hooks short-circuit, after hooks may override', () async {
+  test('before hooks short-circuit, after hooks see the result', () async {
     final gate = gateFor(stranger)
       ..before(
         (user, ability, _) => user is FakeUser && user.admin ? true : null,
@@ -178,11 +178,44 @@ void main() {
     final audited = <String>[];
     gate.after((user, ability, result, _) {
       audited.add('$ability:${result.allowed}');
-      return ability == 'delete' ? true : null;
+      return true;
     });
-    expect(await gate.allows('delete', [post]), isTrue);
+    // The policy said no, and no hook after it says yes.
     expect(await gate.allows('update', [post]), isFalse);
-    expect(audited, ['delete:false', 'update:false']);
+    expect(audited, ['update:false']);
+  });
+
+  // `$result ??= $afterResult` (Gate.php, callAfterCallbacks).
+  test('an after hook decides only what nothing else decided', () async {
+    final results = <bool>[];
+    final gate = AuthorizationGate(userResolver: () async => owner)
+      ..policy<Post>(const PostPolicy())
+      ..define('no', (_, _) => false)
+      ..define('yes', (_, _) => true)
+      ..define('none', (_, _) => null)
+      ..after((_, ability, _, _) => ability == 'yes' ? false : null)
+      ..after((_, _, _, _) => true)
+      ..after((_, _, result, _) {
+        results.add(result.allowed);
+        return const AuthResponse.deny('too late');
+      });
+    expect(await gate.allows('no'), isFalse);
+    expect(await gate.allows('yes'), isTrue);
+    expect(await gate.allows('none'), isTrue);
+    expect(await gate.allows('nowhere defined'), isTrue);
+    // A policy method that is not written has no answer either.
+    expect(await gate.allows('restore', [post]), isTrue);
+    expect(results, [false, true, true, true, true]);
+
+    final before = AuthorizationGate(userResolver: () async => owner)
+      ..before((_, _, _) => false)
+      ..after((_, _, _, _) => true);
+    expect(await before.allows('nowhere defined'), isFalse);
+    final silent = AuthorizationGate(userResolver: () async => owner)
+      ..policy<Post>(const PostPolicy())
+      ..after((_, _, _, _) => null);
+    expect(await silent.allows('restore', [post]), isFalse);
+    expect(await silent.allows('nowhere defined'), isFalse);
   });
 
   test(

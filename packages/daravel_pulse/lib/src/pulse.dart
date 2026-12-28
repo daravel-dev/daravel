@@ -161,6 +161,8 @@ abstract final class Pulse {
     container.make<ExceptionHandler>().report<Object>((error, stack, _) {
       final client =
           (error is HttpException && error.status < 500) ||
+          // An answer whatever its status, which Laravel does not report.
+          error is AuthorizationException ||
           error is ValidationException;
       if (!client) {
         recorder.recordException(error, stack);
