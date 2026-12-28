@@ -261,6 +261,15 @@ void storageTests({String? databaseUrl}) {
     dir.deleteSync(recursive: true);
   });
 
+  /// The settings of a [server] that records nothing by itself, for a test
+  /// that counts whole tables. With the thresholds below every query of the
+  /// test is a slow one, the migrations too, and the application writes them
+  /// to the same tables five seconds later.
+  const recordsNothing = {
+    'PULSE_SLOW_QUERIES_THRESHOLD': '600000',
+    'PULSE_POOL_WAIT_THRESHOLD': '600000',
+  };
+
   /// A server of the cluster: its own application, the shared database.
   Future<Application> server({
     bool fresh = false,
@@ -424,7 +433,7 @@ void storageTests({String? databaseUrl}) {
 
   test('an older write of a server does not replace a newer one, and a '
       'day later the data is gone', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNothing);
     await app.run(() async {
       Clock.fake(DateTime.utc(2026, 12, 21, 8));
       final storage = App.make<PulseStorage>();
@@ -599,7 +608,7 @@ void storageTests({String? databaseUrl}) {
 
   test('a long catch-up is written in pieces, and old rows are pruned in '
       'pieces by one isolate at a time', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNothing);
     await app.run(() async {
       final start = DateTime.utc(2026, 12, 21);
       Clock.fake(start);
@@ -1654,7 +1663,7 @@ void storageTests({String? databaseUrl}) {
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('the first writes of many recorders at once are all stored', () async {
-    final app = await server(fresh: true);
+    final app = await server(fresh: true, env: recordsNothing);
     await app.run(() async {
       final storage = App.make<PulseStorage>();
       final recorders = [
