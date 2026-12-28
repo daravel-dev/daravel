@@ -197,6 +197,29 @@ void main() {
       expect(tenant('/teams').source, RouteParameterSource.host);
     });
 
+    test('nor does one of a way that the lookup refused', () {
+      final (router: _, :kernel) = build((r) {
+        r
+            .get('/{dir}/{tenant?}', (_) => 'x')
+            .domain('{tenant}.example.test')
+            .where('dir', '[a-z/]+')
+            .where('tenant', 'acme|other');
+      });
+      for (final (path, tenant, source) in [
+        ('/a', 'acme', RouteParameterSource.host),
+        ('/a/b', 'acme', RouteParameterSource.host),
+        ('/a/other', 'other', RouteParameterSource.path),
+        ('/a/acme', 'acme', RouteParameterSource.path),
+      ]) {
+        final detail = kernel
+            .explain('GET', path, host: 'acme.example.test')
+            .parameterDetails
+            .firstWhere((detail) => detail.name == 'tenant');
+        expect(detail.value, tenant, reason: path);
+        expect(detail.source, source, reason: path);
+      }
+    });
+
     test('a domain route: the host parameters come first', () {
       final (router: _, :kernel) = build((r) {
         r.get('/who/{id}', (_) => 'x').domain('{org}.example.test');
@@ -886,6 +909,17 @@ void main() {
       final other = last.candidates('GET', '/a/b/1').single;
       expect(other.rejection, RouteRejection.method);
       expect(other.parameters, {'dir': 'a/b', 'file': '1'});
+      // With the values that the lookup of its own method gives.
+      final (router: both, kernel: _) = build((r) {
+        r
+            .post('/{dir}/{file}', (_) => 'x')
+            .where('dir', '.*')
+            .where('file', '.*');
+      });
+      expect(
+        both.candidates('GET', '/a/b/c').single.parameters,
+        both.lookup('POST', '/a/b/c')!.params,
+      );
       // In none of them: the constraint, as before.
       expect(
         router.candidates('GET', '/a/1/2').single.rejection,

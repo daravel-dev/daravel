@@ -297,7 +297,8 @@ final class RadixTree<T extends Object> {
   /// [lookup] that hands [accept] the working map of the search, not a
   /// copy: for a predicate that neither keeps nor changes the map. Without
   /// [spans] it stops before the routes that have [path] only where one
-  /// parameter takes several segments of it ([insertSpanning]).
+  /// parameter takes several segments of it ([insertSpanning]), but where it
+  /// finds a route that [yields] it goes on to those all the same.
   @internal
   RouteMatch<T>? lookupTrusted(
     String path, {

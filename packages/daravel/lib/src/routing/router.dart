@@ -892,12 +892,16 @@ final class Router {
     return null;
   }
 
-  /// Which captures came from the host alone. Only explanations need
-  /// this distinction. Replay the winning route in its tree to recover the
-  /// path captures before merging, including a supplied optional parameter
-  /// whose value happens to equal the host's.
+  /// Which of the captures [found] came from the host alone. Only
+  /// explanations need this distinction. Replay the winning route in its tree
+  /// to recover the path captures before merging, including a supplied
+  /// optional parameter whose value happens to equal the host's.
   @internal
-  Set<String> hostOnlyParameters(RouteEntry route, String path) {
+  Set<String> hostOnlyParameters(
+    RouteEntry route,
+    String path,
+    Map<String, String> found,
+  ) {
     final names = route.domainPattern?.names;
     if (names == null || names.isEmpty) {
       return const {};
@@ -907,7 +911,10 @@ final class Router {
     }
     final match = _trees[route.methods.first]!.lookupTrusted(
       path,
-      accept: (candidate, _) => identical(candidate, route),
+      // The way that the lookup took, not one that it refused before.
+      accept: (candidate, params) =>
+          identical(candidate, route) &&
+          params.entries.every((entry) => found[entry.key] == entry.value),
     )!;
     return names.toSet()..removeAll(match.params.keys);
   }
@@ -956,13 +963,13 @@ final class Router {
       tree.lookupTrusted(
         path,
         accept: (route, params) {
-          if (found[route]?.rejection == RouteRejection.method) {
-            return false;
-          }
           if (_rejection(route, params, name) case (
             :final captured,
             :final constraint,
           )) {
+            if (found[route]?.rejection == RouteRejection.method) {
+              return false;
+            }
             found[route] = RouteCandidate(
               route: route,
               parameters: Map<String, String>.of(captured),

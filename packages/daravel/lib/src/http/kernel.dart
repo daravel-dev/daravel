@@ -752,7 +752,7 @@ final class HttpKernel {
         );
       }
     }
-    final hostOnly = router.hostOnlyParameters(route, path);
+    final hostOnly = router.hostOnlyParameters(route, path, match.params);
     final patterns = router.patterns;
     final constraints = route.constraints;
     return RouteExplanation(
