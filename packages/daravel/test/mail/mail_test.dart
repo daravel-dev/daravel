@@ -215,6 +215,28 @@ void main() {
       expect(mime, contains(base64.encode(utf8.encode('a,b\n1,2\n'))));
     });
 
+    test('an embedded image read back writes no header of its own', () {
+      final message = LogoMail().build(
+        defaultFrom: MailAddress('noreply@daravel.dev'),
+      );
+      final json = message.attachments
+          .firstWhere((file) => file.contentId != null)
+          .toJson();
+      expect(MailAttachment.fromJson(json).contentId, json['content_id']);
+      for (final id in [
+        'a@b>\r\nX-Extra: 1\r\nX: <c@d',
+        'a@b\n',
+        'a b@c',
+        '',
+      ]) {
+        expect(
+          () => MailAttachment.fromJson({...json, 'content_id': id}),
+          throwsArgumentError,
+          reason: jsonEncode(id),
+        );
+      }
+    });
+
     test('an embedded image goes with the html that shows it', () {
       final from = MailAddress('noreply@daravel.dev');
       final mail = LogoMail();

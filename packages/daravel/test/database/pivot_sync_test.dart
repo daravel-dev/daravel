@@ -100,6 +100,19 @@ void main() {
       },
     );
 
+    test('so is that of one which only a BigInt holds', () {
+      const big = '9223372036854775808'; // A BIGINT UNSIGNED of MySQL.
+      final synced = pivotSyncChanges(
+        [big, '7', BigInt.from(8)],
+        [BigInt.parse(big), BigInt.from(7), 8],
+        detaching: true,
+      );
+      expect(synced.attach, isEmpty);
+      expect(synced.detach, isEmpty);
+      expect(synced.kept, [big, '7', BigInt.from(8)]);
+      expect(pivotToggleChanges([big], [BigInt.parse(big)]).attach, isEmpty);
+    });
+
     test('a whole number is one that fits, as PHP has it', () {
       for (final (text, number) in [
         ('0', 0),

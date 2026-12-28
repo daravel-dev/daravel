@@ -158,6 +158,9 @@ final class MailAttachment {
       contentType: json['content_type'] as String?,
     );
     return switch (json['content_id']) {
+      // It goes into a header too.
+      final String id when !RegExp(r'^[\w.+-]+@[\w.-]+$').hasMatch(id) =>
+        throw ArgumentError.value(id, 'content_id', 'must be a message id'),
       final String id => MailAttachment._embedded(file, id),
       _ => file,
     };

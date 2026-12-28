@@ -24,8 +24,9 @@ int? wholeNumber(String text) {
 const _longestNumber = '-9223372036854775808';
 
 /// [keys] once each, in the order first given, by what they are compared by:
-/// a text that is a [wholeNumber] by the number, any other key by itself. A
-/// client may write them, and choose many that want the same places of a map.
+/// a text that is a [wholeNumber] by the number, a [BigInt] as its text, any
+/// other key by itself. A client may write them, and choose many that want the
+/// same places of a map.
 Map<Object?, Object?> _once(List<Object?> keys) {
   final once = LinkedHashMap<Object?, Object?>(hashCode: newSecretHash());
   for (final key in keys) {
@@ -34,7 +35,11 @@ Map<Object?, Object?> _once(List<Object?> keys) {
   return once;
 }
 
-Object? _form(Object? key) => key is String ? wholeNumber(key) ?? key : key;
+Object? _form(Object? key) => switch (key) {
+  String() => wholeNumber(key) ?? key,
+  BigInt() => _form('$key'),
+  _ => key,
+};
 
 /// What `sync` of [wanted] does to a pivot holding [current], as Laravel's
 /// `sync`: each requested key once, in the order first given, attached
