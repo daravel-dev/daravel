@@ -291,6 +291,28 @@ List<Object?> jsonArray(Object? value) {
   throw FormatException('Expected a JSON array, got ${value.runtimeType}');
 }
 
+/// [values] as a query or a form has them, in texts alone: as PHP's
+/// `http_build_query` writes them, `ids[0]=1&ids[1]=2`, a boolean as 1 or 0
+/// and nothing for null. Null in a list is an empty text, which the server
+/// reads as null, so that the others keep their places.
+Map<String, String> _fields(Map<Object?, Object?> values) {
+  final fields = <String, String>{};
+  void add(String key, Object? value) {
+    if (value is Map) {
+      value.forEach((name, each) => add('$key[$name]', each));
+    } else if (value is Iterable) {
+      for (final (index, each) in value.indexed) {
+        add('$key[$index]', each ?? '');
+      }
+    } else if (value != null) {
+      fields[key] = value is bool ? (value ? '1' : '0') : '$value';
+    }
+  }
+
+  values.forEach((key, value) => add('$key', value));
+  return fields;
+}
+
 /// What an answer holds: under [key], the server's wrapper, or under `data`,
 /// where JSON:API has it whatever that wrapper is. A body with neither has no
 /// wrapper, nor has an item with a member of that name itself, which its
@@ -477,10 +499,7 @@ class DaravelClient {
 
   /// The URL of [path] (`/api/users/1`) with [query].
   Uri uri(String path, [Map<String, Object?>? query]) {
-    final values = <String, String>{
-      for (final MapEntry(:key, :value) in (query ?? const {}).entries)
-        if (value != null) key: '$value',
-    };
+    final values = _fields(query ?? const {});
     return baseUri.replace(
       path: '${baseUri.path}$path',
       queryParameters: values.isEmpty ? null : values,
@@ -564,11 +583,7 @@ class DaravelClient {
     if (files.isNotEmpty) {
       final multipart = http.MultipartRequest(method, target)..files.addAll(files);
       if (body is Map) {
-        for (final MapEntry(:key, :value) in body.entries) {
-          if (value != null) {
-            multipart.fields['$key'] = value is bool ? (value ? '1' : '0') : '$value';
-          }
-        }
+        multipart.fields.addAll(_fields(body));
       }
       request = multipart;
     } else {

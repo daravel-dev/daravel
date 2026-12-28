@@ -206,7 +206,9 @@ example, the email is taken.
 
 A field that is null is not sent, except one with `present|nullable`: the
 server refuses the request without its key. In a query and next to a file,
-where there is no null, it is sent as an empty text.
+where there is no null, it is sent as an empty text. A list or a map is written
+there as PHP's `http_build_query` does, `ids[0]=1&ids[1]=2`, and a boolean as
+`1` or `0`.
 
 `confirmed` compares two fields, so a single-field validator skips it unless
 you pass the other values: `validatePassword(value, {'password_confirmation':

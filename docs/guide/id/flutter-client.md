@@ -185,7 +185,7 @@ Kirim nilai yang sama setiap kali: nilai lain dengan key yang sama menjadi
 `422`, yang dilempar sebagai `ValidationException` tanpa error per field.
 
 ## Validasi di perangkat
-<!-- sha256:73589631966c -->
+<!-- sha256:b16b0eae19b2 -->
 
 Setiap kelas input menyimpan rule server sebagai `static const rules`,
 method `validate()` yang mengembalikan pesan per field, dan satu fungsi
@@ -217,7 +217,9 @@ mendapat 422 bila, misalnya, email-nya sudah dipakai.
 
 Field yang null tidak dikirim, kecuali yang memakai `present|nullable`: server
 menolak request tanpa key-nya. Di query dan di samping file, yang tidak
-mengenal null, field itu dikirim sebagai teks kosong.
+mengenal null, field itu dikirim sebagai teks kosong. List atau map ditulis di
+sana seperti `http_build_query` dari PHP, `ids[0]=1&ids[1]=2`, dan boolean
+sebagai `1` atau `0`.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,
