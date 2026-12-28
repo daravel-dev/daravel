@@ -1667,7 +1667,8 @@ without `charset()` and `collation()` is `utf8mb4` with
 server adds the other that belongs to it, where Laravel adds the one of the
 connection, which the server may refuse. A name takes letters, digits and
 `_`, and on PostgreSQL `.`, `-`, `@` and a space too; any other is an
-`ArgumentError` before anything runs.
+`ArgumentError` before anything runs, on a database that uses the name: one
+that ignores it does not look at it.
 
 A `change()` that does not name them again gives the column the character
 set and collation of the table on MySQL and MariaDB, and the default
@@ -2069,6 +2070,26 @@ final posts = await Post.query()
     .get();
 ```
 
+All of a query runs on one connection. A subquery from a connection to another
+database is therefore an `ArgumentError`, also the one that `whereHas` and
+`withCount` make for a model with a `connection` of its own: it would read a
+table of that name in the wrong database. Read the values first
+(`final ids = await reports.pluck('id')`) and give those to `whereIn`.
+
+- Two connections to one database (the same server, another user) are fine.
+- On MySQL and MariaDB another database of the same server is fine once every
+  table of the subquery is named with it (`reporting.reports`), and on
+  PostgreSQL another `search_path` once every table is named with its schema.
+- Two names of one server count as two, also those of a primary and its
+  replica: write the subquery on the connection of the query.
+
+Laravel writes the name of the other database before the first table by
+itself, and does not look whether it is on the same server.
+
+`pluck()` on a model's query gives the values as the database holds them, where
+Laravel applies the model's casts. `(await Post.query().get()).pluck('meta')`
+gives them cast.
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
@@ -2214,8 +2235,9 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
 A closure that builds a query cannot be `async`: it runs at once and nothing
 waits for it, so a condition added after its first `await` would be missing.
 Such a closure is refused with an `ArgumentError` before the query runs, in
-the groups, `when`, `unless`, `tap`, joins, scopes, `whereHas`, `withCount`,
-eager loads and `Schema.create`/`table`. Get the value before the query:
+the groups, `when`, `unless`, `tap`, joins, scopes, `whereHas`, `withCount`
+and `Schema.create`/`table`; in an eager load before the query of the
+relation, when the parents have been read. Get the value before the query:
 
 ```dart
 final ids = await DB.table('members').where('team_id', 7).pluck('id');

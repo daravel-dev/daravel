@@ -1782,7 +1782,8 @@ memilih namanya. Tabel tanpa `charset()` dan `collation()` memakai `utf8mb4` den
 disebut, server menambahkan pasangannya yang cocok, sedangkan Laravel
 menambahkan milik koneksinya, yang bisa ditolak server. Nama hanya boleh
 berisi huruf, angka, dan `_`, dan di PostgreSQL juga `.`, `-`, `@`, dan
-spasi; selain itu `ArgumentError` sebelum apa pun dijalankan.
+spasi; selain itu `ArgumentError` sebelum apa pun dijalankan, di database yang
+memakai nama itu: yang mengabaikannya tidak memeriksanya.
 
 `change()` yang tidak menyebutnya lagi memberi kolom itu character set dan
 collation milik tabel di MySQL dan MariaDB, dan collation default di
@@ -2204,6 +2205,27 @@ final posts = await Post.query()
     .get();
 ```
 
+Seluruh query berjalan di satu koneksi. Karena itu subquery dari koneksi ke
+database lain ditolak dengan `ArgumentError`, juga yang dibuat `whereHas` dan
+`withCount` untuk model yang punya `connection` sendiri: tabel bernama sama akan
+dibaca di database yang salah. Ambil dulu nilainya
+(`final ids = await reports.pluck('id')`), lalu berikan ke `whereIn`.
+
+- Dua koneksi ke satu database (server yang sama, user lain) boleh.
+- Di MySQL dan MariaDB, database lain di server yang sama boleh asalkan setiap
+  tabel di subquery ditulis dengan nama database-nya (`reporting.reports`). Di
+  PostgreSQL, `search_path` lain boleh asalkan setiap tabel ditulis dengan nama
+  schema-nya.
+- Dua nama untuk satu server dihitung dua, juga nama primary dan replikanya:
+  tulis subquery-nya di koneksi query itu.
+
+Laravel menulis sendiri nama database yang lain di depan tabel pertama, dan
+tidak memeriksa apakah database itu ada di server yang sama.
+
+`pluck()` pada query sebuah model memberikan nilai seperti yang tersimpan di
+database, sedangkan Laravel menerapkan cast modelnya.
+`(await Post.query().get()).pluck('meta')` memberikan nilai yang sudah di-cast.
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
@@ -2362,8 +2384,9 @@ Closure yang membangun query tidak boleh `async`: ia langsung dijalankan dan
 tidak ada yang menunggunya, sehingga kondisi yang ditambahkan setelah `await`
 pertamanya akan hilang. Closure seperti itu ditolak dengan `ArgumentError`
 sebelum query berjalan, di grup, `when`, `unless`, `tap`, join, scope,
-`whereHas`, `withCount`, eager load, dan `Schema.create`/`table`. Ambil
-nilainya sebelum query:
+`whereHas`, `withCount`, dan `Schema.create`/`table`; di eager load sebelum
+query relasinya, saat baris induknya sudah dibaca. Ambil nilainya sebelum
+query:
 
 ```dart
 final ids = await DB.table('members').where('team_id', 7).pluck('id');

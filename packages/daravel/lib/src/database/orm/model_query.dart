@@ -1200,10 +1200,10 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// with its scopes, and without the columns that only an eager load reads.
   @internal
   @override
-  QueryAst subqueryAst() {
+  QueryBuilder subqueryBuilder() {
     final scoped = _applyScopes();
     scoped._with.clear();
-    return scoped._compiled().ast;
+    return scoped._compiled();
   }
 
   /// A copy of this query with its global scopes, named global scopes and
