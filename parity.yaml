@@ -339,6 +339,8 @@ sections:
       - { php: "class User extends Model", dart: "final class User extends Model", symbol: Model }
       - { php: "protected $table / $fillable / $hidden / $casts", dart: "ModelDefinition<User>(table:, fillable:, hidden:, casts:)", symbol: ModelDefinition }
       - { php: "protected $attributes = ['status' => 'draft']", dart: "ModelDefinition<Exam>(attributes: {'status': 'draft'})", symbol: ModelDefinition.attributes, note: "Stored values, before casts; a new model starts with them." }
+      - { php: "use HasUuids; / use HasUlids;", dart: "ModelDefinition<Order>(keyType: .uuid) / (keyType: .ulid)", symbol: ModelDefinition.keyType, note: "UUIDs of version 4, as HasVersion4Uuids; HasUuids gives version 7." }
+      - { php: "public function uniqueIds() { return ['public_id']; }", dart: "ModelDefinition<Order>(uniqueIds: {'public_id': .uuid})", symbol: ModelDefinition.uniqueIds, note: "Columns besides the key. DB.table(...).upsert adds none, where Eloquent's upsert does." }
       - { php: "protected $dateFormat = 'Y-m-d H:i:s.v'", dart: "ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')", symbol: ModelDefinition.dateFormat, note: "Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds." }
       - { php: "(none)", dart: "dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))", symbol: ModelDefinition.idType, note: "Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime." }
       - { php: "$table->vector('embedding', dimensions: 1536)", dart: "table.vector('embedding', dimensions: 1536)", symbol: Blueprint.vector }

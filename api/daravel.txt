@@ -1605,6 +1605,7 @@ ctor ModelDefinition.new(softDeletes:) optional bool = false
 ctor ModelDefinition.new(table:) required String
 ctor ModelDefinition.new(timestamps:) optional bool = true
 ctor ModelDefinition.new(touches:) optional List<String> = const <String>[]
+ctor ModelDefinition.new(uniqueIds:) optional Map<String, KeyType> = const <String, KeyType>{}
 ctor ModelDefinition.new(updatedAt:) optional String = 'updated_at'
 ctor ModelDefinition.new(visible:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(withRelations:) optional List<String> = const <String>[]
@@ -10673,6 +10674,7 @@ member ModelDefinition.table field final String
 member ModelDefinition.timestamps field final bool
 member ModelDefinition.totallyGuarded getter -> bool
 member ModelDefinition.touches field final List<String>
+member ModelDefinition.uniqueIds field final Map<String, KeyType>
 member ModelDefinition.updatedAt field final String
 member ModelDefinition.visible field final List<String>
 member ModelDefinition.withRelations field final List<String>

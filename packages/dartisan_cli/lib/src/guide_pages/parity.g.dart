@@ -374,6 +374,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `class User extends Model` | `final class User extends Model` |  |
 | `protected $table / $fillable / $hidden / $casts` | `ModelDefinition<User>(table:, fillable:, hidden:, casts:)` |  |
 | `protected $attributes = ['status' => 'draft']` | `ModelDefinition<Exam>(attributes: {'status': 'draft'})` | Stored values, before casts; a new model starts with them. |
+| `use HasUuids; / use HasUlids;` | `ModelDefinition<Order>(keyType: .uuid) / (keyType: .ulid)` | UUIDs of version 4, as HasVersion4Uuids; HasUuids gives version 7. |
+| `public function uniqueIds() { return ['public_id']; }` | `ModelDefinition<Order>(uniqueIds: {'public_id': .uuid})` | Columns besides the key. DB.table(...).upsert adds none, where Eloquent's upsert does. |
 | `protected $dateFormat = 'Y-m-d H:i:s.v'` | `ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')` | Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds. |
 | `(none)` | `dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))` | Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime. |
 | `$table->vector('embedding', dimensions: 1536)` | `table.vector('embedding', dimensions: 1536)` |  |

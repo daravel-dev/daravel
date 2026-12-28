@@ -48,6 +48,36 @@ name stored in polymorphic columns, `App\Models\User` by default). With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
+### UUIDs and ULIDs
+
+`keyType: .uuid` or `.ulid` gives a new model its key. `uniqueIds` does the
+same for columns besides the key, as `uniqueIds()` of Laravel's `HasUuids` and
+`HasUlids`: an integer key for the joins, and an id for the outside that does
+not tell how many rows there are.
+
+```dart
+static final ModelDefinition<Order> definition = ModelDefinition<Order>(
+  table: 'orders',
+  factory: Order.new,
+  uniqueIds: {'public_id': .uuid}, // the key stays an integer
+);
+```
+
+- Whatever saves a new model fills them: `save`, `create`, `firstOrCreate`,
+  `updateOrCreate`, a relation's `create` and factories. One that is set
+  already is kept, `null` and an empty text are not. A `creating` observer sees
+  them. They need not be in `fillable`.
+- `replicate` leaves them out, so the copy gets its own.
+- `insert` and `upsert` of `DB.table` know no model and add none, as Laravel's
+  `insert`. Eloquent's `upsert` adds them: here, put `Str.uuid()` in the rows,
+  and leave the column out of those to update.
+- A route that binds such a column (`/orders/{order:public_id}`), or a UUID or
+  ULID key, answers 404 for a value that is not one, without asking the
+  database.
+- The UUIDs are random ones (version 4), as `HasVersion4Uuids` gives them;
+  those of `HasUuids` in Laravel 12 are version 7, which begin with the time.
+  Both fit one column.
+
 ### Mass assignment
 
 `create`, `update` and `fill` write only what `fillable` lists (or all but

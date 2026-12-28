@@ -52,6 +52,37 @@ default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
+### UUID dan ULID
+
+`keyType: .uuid` atau `.ulid` memberi kunci pada model baru. `uniqueIds`
+melakukan hal yang sama untuk kolom selain kunci, seperti `uniqueIds()` milik
+`HasUuids` dan `HasUlids` di Laravel: kunci integer untuk join, dan id untuk
+pihak luar yang tidak memberi tahu berapa banyak barisnya.
+
+```dart
+static final ModelDefinition<Order> definition = ModelDefinition<Order>(
+  table: 'orders',
+  factory: Order.new,
+  uniqueIds: {'public_id': .uuid}, // the key stays an integer
+);
+```
+
+- Semua yang menyimpan model baru mengisinya: `save`, `create`,
+  `firstOrCreate`, `updateOrCreate`, `create` dari sebuah relasi, dan factory.
+  Yang sudah diisi dipertahankan, kecuali `null` dan teks kosong. Observer
+  `creating` sudah melihatnya. Kolomnya tidak perlu ada di `fillable`.
+- `replicate` tidak menyalinnya, sehingga salinannya mendapat id sendiri.
+- `insert` dan `upsert` dari `DB.table` tidak mengenal model dan tidak
+  menambahkannya, seperti `insert` di Laravel. `upsert` milik Eloquent
+  menambahkannya: di sini, isi `Str.uuid()` di barisnya, dan jangan sebut
+  kolomnya di antara yang diperbarui.
+- Route yang mengikat kolom seperti itu (`/orders/{order:public_id}`), atau
+  kunci UUID atau ULID, menjawab 404 untuk nilai yang bukan id semacam itu,
+  tanpa bertanya ke database.
+- UUID-nya acak (versi 4), seperti yang diberikan `HasVersion4Uuids`; UUID dari
+  `HasUuids` di Laravel 12 adalah versi 7, yang diawali waktu. Keduanya muat
+  di kolom yang sama.
+
 ### Mass assignment
 
 `create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau

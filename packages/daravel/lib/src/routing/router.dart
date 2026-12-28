@@ -499,6 +499,9 @@ final class Router {
     Object? parent,
   ) async {
     final column = route?.bindingFields[param] ?? definition.primaryKey;
+    if (_isMalformedId(definition, column, value)) {
+      return null;
+    }
     final manager = Container.current.make<DatabaseManager>();
     final connection = definition.connection;
     final Object? key;
@@ -592,8 +595,9 @@ final class Router {
       } else if (definition != null) {
         final column = route.bindingFields[key] ?? definition.primaryKey;
         final refused =
+            _isMalformedId(definition, column, value) ||
             column == definition.primaryKey &&
-            _keyValue(definition, column, value) == null;
+                _keyValue(definition, column, value) == null;
         explained.add(
           RouteBindingExplanation(
             parameter: key,
@@ -616,6 +620,21 @@ final class Router {
     }
     return explained;
   }
+
+  /// Whether [column] holds a UUID or a ULID and [value] is none: no row has
+  /// it, and the database need not be asked
+  /// (`HasUniqueStringIds::resolveRouteBindingQuery`).
+  static bool _isMalformedId(
+    ModelDefinition<Model> definition,
+    String column,
+    String value,
+  ) => switch (column == definition.primaryKey
+      ? definition.keyType
+      : definition.uniqueIds[column]) {
+    KeyType.uuid => !Str.isUuid(value),
+    KeyType.ulid => !Str.isUlid(value),
+    _ => false,
+  };
 
   /// A word in an integer key can only miss, and PostgreSQL would refuse it.
   /// An integer is read as for an integer column that is no key.

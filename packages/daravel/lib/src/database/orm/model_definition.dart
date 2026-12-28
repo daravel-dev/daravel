@@ -122,6 +122,7 @@ final class ModelDefinition<T extends Model> {
     required this.factory,
     this.primaryKey = 'id',
     this.keyType = .autoInt,
+    this.uniqueIds = const <String, KeyType>{},
     this.idType,
     this.connection,
     this.fillable = const <String>[],
@@ -184,7 +185,19 @@ final class ModelDefinition<T extends Model> {
          for (final entry in mutators.entries)
            entry.key: (Model model, Object? value) =>
                entry.value(model as T, value),
-       };
+       } {
+    for (final MapEntry(key: column, value: type) in uniqueIds.entries) {
+      if (column == primaryKey || type != .uuid && type != .ulid) {
+        throw ArgumentError.value(
+          uniqueIds,
+          'uniqueIds',
+          column == primaryKey
+              ? '[$column] is the key of [$table]: give its keyType'
+              : '[$column] of [$table] can be KeyType.uuid or KeyType.ulid',
+        );
+      }
+    }
+  }
 
   /// The table (`$table`).
   final String table;
@@ -213,6 +226,12 @@ final class ModelDefinition<T extends Model> {
 
   /// How primary keys are made: auto-increment, UUID or ULID.
   final KeyType keyType;
+
+  /// Columns besides the key that get a UUID or a ULID when a model is
+  /// created without one: `{'public_id': KeyType.uuid}` (`uniqueIds()` of
+  /// Laravel's `HasUuids` and `HasUlids`). They are there before the
+  /// `creating` event, and [Model.replicate] leaves them out of the copy.
+  final Map<String, KeyType> uniqueIds;
 
   /// The typed id of this model (opt-in, `IdType.integer(UserId.new)`):
   /// route model binding parses the parameter with it and answers 404 when

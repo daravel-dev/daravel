@@ -1261,8 +1261,25 @@ abstract base class Model extends _ModelHooks {
     return _finishSave(wrote: false);
   }
 
+  /// Laravel's `setUniqueIds()`: a value that is `empty()` is none.
+  void _setUniqueIds() {
+    for (final MapEntry(key: column, value: type)
+        in modelDefinition.uniqueIds.entries) {
+      if ((_attributes[column] ?? '') == '') {
+        setAttr(
+          column,
+          type == .uuid ? KeyGenerator.uuid() : KeyGenerator.ulid(),
+        );
+      }
+    }
+  }
+
   /// The insert of [save].
   Future<bool> _insert() async {
+    // Before the event, as Laravel's performInsert() does.
+    if (modelDefinition.uniqueIds.isNotEmpty) {
+      _setUniqueIds();
+    }
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.creating)) {
@@ -2060,9 +2077,10 @@ abstract base class Model extends _ModelHooks {
   ]) => increment(column, -amount, extra);
 
   /// A copy that does not exist yet (Laravel's `replicate`): the
-  /// attributes without the key, the timestamps, the generated columns
-  /// ([ModelDefinition.generated]), the through key alias of a
-  /// has-many-through read and [except], and the loaded relations.
+  /// attributes without the key, the [ModelDefinition.uniqueIds], the
+  /// timestamps, the generated columns ([ModelDefinition.generated]), the
+  /// through key alias of a has-many-through read and [except], and the
+  /// loaded relations.
   ///
   /// `deleted_at` is left out only on a model with soft deletes, so the
   /// copy is not born trashed (Laravel copies it there too); on another
@@ -2073,6 +2091,7 @@ abstract base class Model extends _ModelHooks {
     final copy = modelDefinition.factory()..attachDatabase(_db);
     final skip = {
       modelDefinition.primaryKey,
+      ...modelDefinition.uniqueIds.keys,
       modelDefinition.createdAt,
       modelDefinition.updatedAt,
       if (modelDefinition.softDeletes) modelDefinition.deletedAt,
