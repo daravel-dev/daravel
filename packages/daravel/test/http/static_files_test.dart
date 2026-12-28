@@ -53,11 +53,18 @@ void main() {
     base.deleteSync(recursive: true);
   });
 
-  Future<Application> boot({bool? rescan, String prefix = '/assets'}) async {
-    final app = Application.configure(basePath: base.path)
+  Future<Application> boot({
+    bool? rescan,
+    String prefix = '/assets',
+    void Function(Router router)? routes,
+  }) async {
+    final builder = Application.configure(basePath: base.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withStatic('public', prefix: prefix, rescan: rescan)
-        .create();
+        .withStatic('public', prefix: prefix, rescan: rescan);
+    if (routes != null) {
+      builder.withRouting(apiPrefix: '', api: routes);
+    }
+    final app = builder.create();
     await app.boot();
     addTearDown(app.shutdown);
     return app;
@@ -161,6 +168,52 @@ void main() {
       final app = await boot(prefix: '/');
       expect((await get(app, '/neo.css')).status, 200);
       expect(await app.run(() => asset('neo.css')), startsWith('/neo.css?v='));
+    });
+
+    test('beside the catch-all of a single page application, a file is the '
+        'file, and any other path the page', () async {
+      final app = await boot(
+        prefix: '/',
+        routes: (router) =>
+            router.get('/{any}', (q) => 'the page').where('any', '.*'),
+      );
+      expect(await text(await get(app, '/js/app.js')), 'console.log(1)');
+      for (final path in ['/', '/users', '/users/42/edit', '/js/none.js']) {
+        final response = await get(app, path);
+        expect(response.status, 200, reason: path);
+        expect(response.body, isNot(isA<StreamBody>()), reason: path);
+      }
+    });
+
+    test(
+      'the page for every path without a dot, and files for the others',
+      () async {
+        final app = await boot(
+          prefix: '/',
+          routes: (router) =>
+              router.get('/{any}', (q) => 'the page').where('any', '[^.]*'),
+        );
+        for (final path in ['/', '/users', '/users/42/edit']) {
+          final response = await get(app, path);
+          expect(response.status, 200, reason: path);
+          expect(response.body, isNot(isA<StreamBody>()), reason: path);
+        }
+        expect(await text(await get(app, '/neo.css')), 'body{}');
+        expect(await text(await get(app, '/js/app.js')), 'console.log(1)');
+        expect((await get(app, '/none.css')).status, 404);
+        expect((await get(app, '/js/none.js')).status, 404);
+      },
+    );
+
+    test('and a missing file is a 404 where no route takes its path', () async {
+      final app = await boot(
+        prefix: '/',
+        routes: (router) => router
+          ..get('/{any}', (q) => 'the page').where('any', '[a-z/]+')
+          ..fallback((q) => Response.text('elsewhere')),
+      );
+      expect((await get(app, '/users/edit')).status, 200);
+      expect((await get(app, '/users/42')).status, 404);
     });
   });
 

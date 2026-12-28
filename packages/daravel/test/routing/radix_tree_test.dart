@@ -83,6 +83,26 @@ void main() {
     expect(() => tree.insert('/a/{rest*}/b', 3), throwsArgumentError);
   });
 
+  test('a wildcard that has nothing for a path answers it last', () {
+    final tree = RadixTree<String>()
+      ..yields = (value, params) => value == 'files' && params['path'] != 'a/b';
+    tree
+      ..insert('/{path*}', 'files')
+      ..insert('/x/{path*}', 'files')
+      ..insert('/{any}', 'page')
+      ..insertSpanning('/{any}', 'page', 'any', RegExp(r'^[a-z/]+$'));
+    for (final (path, value, params) in [
+      ('/a/b', 'files', {'path': 'a/b'}),
+      ('/a/c', 'page', {'any': 'a/c'}),
+      ('/a/1', 'files', {'path': 'a/1'}),
+      ('/x/1/2', 'files', {'path': '1/2'}),
+    ]) {
+      final match = tree.lookup(path)!;
+      expect(match.value, value, reason: path);
+      expect(match.params, params, reason: path);
+    }
+  });
+
   test('first accepted registration wins for the same path', () {
     final tree = RadixTree<int>()
       ..insert('/a', 1)

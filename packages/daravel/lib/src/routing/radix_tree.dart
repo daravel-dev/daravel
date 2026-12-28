@@ -107,10 +107,41 @@ final class _RequestPath {
     _between = (start, end, text);
     return text;
   }
+
+  /// The segments with the empty ones, but for those at the end of the path,
+  /// which has a segment.
+  late final List<String> _withEmpty = _divideAll();
+
+  List<String> _divideAll() {
+    var end = _path.length;
+    while (_path.codeUnitAt(end - 1) == 0x2F) {
+      end--;
+    }
+    return _path.substring(_path.startsWith('/') ? 1 : 0, end).split('/');
+  }
+
+  (int, int, String?)? _whole;
+
+  /// The text from the segment at [start], before which no empty one is, to
+  /// before the last [after], with the empty segments in it, as Laravel's
+  /// expression takes it. Null where one of the last is empty.
+  String? whole(int start, int after) {
+    if (_whole case (final from, final last, final text)
+        when from == start && last == after) {
+      return text;
+    }
+    final end = _withEmpty.length - after;
+    final text = _withEmpty.skip(end).any((segment) => segment.isEmpty)
+        ? null
+        : _withEmpty.getRange(start, end).map(RadixTree._decode).join('/');
+    _whole = (start, after, text);
+    return text;
+  }
 }
 
 /// Segment-based route tree with static > parameter > wildcard priority and
-/// backtracking (BLUEPRINT_V2 §7.3.1).
+/// backtracking (BLUEPRINT_V2 §7.3.1). Last comes a parameter that takes
+/// several segments, as its constraint allows a slash.
 ///
 /// A node may hold several values (routes registered for the same path, e.g.
 /// `/posts/{id}` constrained to digits and `/posts/{slug}` for the rest) and
@@ -122,6 +153,12 @@ final class _RequestPath {
 /// Supported syntaxes: `/users/{id}`, `/users/:id`, `/files/{path*}`,
 /// `/files/*path`. Wildcards must be the last segment.
 final class RadixTree<T extends Object> {
+  /// Whether the value of a wildcard has nothing for what it captured (the
+  /// files of a directory, for one that is not there). A parameter of the same
+  /// place that takes several segments is asked then before the value answers.
+  @internal
+  MatchPredicate<T>? yields;
+
   final _Node<T> _root = _Node<T>();
 
   /// The nodes of the paths without a parameter or a wildcard, by the path
@@ -289,6 +326,27 @@ final class RadixTree<T extends Object> {
     }
 
     final spanning = node.spanning;
+    final wildcardChild = node.wildcard;
+    RouteMatch<T>? emptyHanded;
+    if (wildcardChild != null) {
+      final name = wildcardChild.name!;
+      final previous = params[name];
+      params[name] = path.rest(index);
+      final found = _select(wildcardChild, params, accept);
+      if (found != null) {
+        if (spanning == null ||
+            !(yields?.call(found.value, found.params) ?? false)) {
+          return found;
+        }
+        emptyHanded = RouteMatch<T>(found.value, {...params});
+      }
+      if (previous == null) {
+        params.remove(name);
+      } else {
+        params[name] = previous;
+      }
+    }
+
     if (spanning != null) {
       for (final route in spanning) {
         final found = _matchSpanning(route, path, index, params, accept);
@@ -297,18 +355,7 @@ final class RadixTree<T extends Object> {
         }
       }
     }
-
-    final wildcardChild = node.wildcard;
-    if (wildcardChild != null) {
-      final name = wildcardChild.name!;
-      params[name] = path.rest(index);
-      final found = _select(wildcardChild, params, accept);
-      if (found != null) {
-        return found;
-      }
-      params.remove(name);
-    }
-    return null;
+    return emptyHanded;
   }
 
   /// [route] with two segments or more in its parameter: one is what the
@@ -322,7 +369,8 @@ final class RadixTree<T extends Object> {
   ) {
     final after = route.after;
     final end = path.segments.length - after.length;
-    if (end - index < 2 || path.afterEmpty >= end) {
+    final hasEmpty = path.afterEmpty >= index;
+    if (end - index < (hasEmpty ? 1 : 2)) {
       return null;
     }
     for (var i = 0; i < after.length; i++) {
@@ -334,10 +382,12 @@ final class RadixTree<T extends Object> {
         return null;
       }
     }
-    final value = end == path.segments.length
+    final value = hasEmpty
+        ? path.whole(index, after.length)
+        : end == path.segments.length
         ? path.rest(index)
         : path.between(index, end);
-    if (!route.pattern.hasMatch(value)) {
+    if (value == null || !route.pattern.hasMatch(value)) {
       return null;
     }
     final all = <String, String>{...params, route.name: value};

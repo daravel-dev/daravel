@@ -769,7 +769,13 @@ final class Router {
       }
       final spanning = route.spanningPatterns(_patterns);
       for (final method in route.methods) {
-        final tree = _trees.putIfAbsent(method, RadixTree<RouteEntry>.new);
+        final tree = _trees.putIfAbsent(
+          method,
+          () =>
+              RadixTree<RouteEntry>()
+                ..yields = (route, params) =>
+                    route.hasNothingFor?.call(params) ?? false,
+        );
         for (final variant in expandOptional(route.path)) {
           tree.insert(variant, route);
           for (final MapEntry(:key, :value) in spanning.entries) {
@@ -994,12 +1000,16 @@ final class Router {
   /// the [baseUrl] is prepended.
   ///
   /// An empty value of a parameter is a missing one, as in Laravel, because
-  /// no route matches it. The slashes in the value of a wildcard, and of a
-  /// parameter whose constraint allows one (`where('any', '.*')`), stay
-  /// slashes; its empty segments (`/a//b`)
-  /// are left out, as the route receives it without them, so no path begins
-  /// with `//`. A `.` or `..` segment, which a client resolves before it
-  /// sends the request, is an [ArgumentError].
+  /// no route matches it. The slashes in the value of a wildcard stay
+  /// slashes; its empty segments (`/a//b`) are left out, as the route
+  /// receives it without them, so no path begins with `//`. A `.` or `..`
+  /// segment, which a client resolves before it sends the request, is an
+  /// [ArgumentError].
+  ///
+  /// The slashes in the value of a parameter whose constraint allows one
+  /// (`where('any', '.*')`) stay slashes too, unless it has an empty, `.` or
+  /// `..` segment (base64 may have `//`): then they are escaped, and the
+  /// value comes back as it was.
   ///
   /// A route with a domain gets an absolute URL on its host. A parameter of
   /// that host must be one the route answers: one label of a host name that
@@ -1035,15 +1045,14 @@ final class Router {
         segments.add(RadixTree.spelled(segment));
         continue;
       }
-      final isWildcard =
-          RadixTree.wildcardName(segment) != null ||
-          route.maySpan(paramName, _patterns);
-      var parts = _pathParts(params[paramName], isWildcard: isWildcard);
+      final divide = RadixTree.wildcardName(segment) != null
+          ? _restParts
+          : route.maySpan(paramName, _patterns)
+          ? _spanParts
+          : _onePart;
+      var parts = divide('${params[paramName] ?? ''}');
       if (parts.isEmpty) {
-        parts = _pathParts(
-          route.defaultValues[paramName],
-          isWildcard: isWildcard,
-        );
+        parts = divide('${route.defaultValues[paramName] ?? ''}');
       }
       if (parts.isEmpty) {
         if (RadixTree.isOptional(segment)) {
@@ -1088,15 +1097,25 @@ final class Router {
     return (host: host, path: path);
   }
 
-  /// The path segments [value] fills: one, or those of a wildcard's value
-  /// without the empty ones, which a request's path is matched without too.
-  /// None for null and for an empty value, which no route matches.
-  static List<String> _pathParts(Object? value, {required bool isWildcard}) {
-    final text = '${value ?? ''}';
-    return [
-      for (final part in isWildcard ? text.split('/') : [text])
-        if (part.isNotEmpty) part,
-    ];
+  /// The path segments that the value [text] of a parameter fills: one, and
+  /// none for an empty value, which no route matches.
+  static List<String> _onePart(String text) => [if (text.isNotEmpty) text];
+
+  /// Those of a wildcard's value, without the empty ones, which a request's
+  /// path is matched without too.
+  static List<String> _restParts(String text) => [
+    for (final part in text.split('/'))
+      if (part.isNotEmpty) part,
+  ];
+
+  /// Those of a parameter whose constraint allows a slash. A value that would
+  /// not come back as it is, for an empty segment (base64 has `//`, an address
+  /// `https://`) or one that a client resolves, fills one, its slashes escaped.
+  static List<String> _spanParts(String text) {
+    final parts = text.split('/');
+    return parts.any((part) => part.isEmpty || part == '.' || part == '..')
+        ? _onePart(text)
+        : parts;
   }
 
   /// Refuses a [host] on which [route] would not answer, read as a request

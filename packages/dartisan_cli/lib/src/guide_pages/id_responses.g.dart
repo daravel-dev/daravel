@@ -846,6 +846,13 @@ pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
 
+Untuk single page application yang hasil build-nya disajikan dari root,
+`get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path
+tanpa titik, termasuk `/` dan `/users/42/edit`, dan membiarkan `/favicon.ico` serta
+`/js/app.js` dijawab oleh file. Dengan `.*`, file di dalam folder tetap didahulukan
+dari route itu, tetapi file di root tidak: parameter satu segmen didahulukan dari
+file.
+
 Dengan `APP_ENV=local` (atau `rescan: true`) file baru ditemukan tanpa restart dan
 file yang diubah mendapat versi baru. Di production, file yang ditemukan saat boot
 adalah semua yang ada: deploy, lalu restart. Hashing membaca setiap file sekali

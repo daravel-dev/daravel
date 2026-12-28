@@ -696,6 +696,12 @@ final class RouteEntry {
   /// Marks this route as a WebSocket endpoint. Called by `Router.ws`.
   void markWebSocket() => _isWebSocket = true;
 
+  /// Set for a `{path*}` that can tell beforehand that it has nothing for a
+  /// path, as `withStatic` for a file that is not there: a route of the same
+  /// place whose parameter takes several segments answers it then.
+  @internal
+  bool Function(Map<String, String> params)? hasNothingFor;
+
   /// Whether the constraint of [param] may allow a slash, so that the
   /// parameter takes several segments of a path.
   @internal

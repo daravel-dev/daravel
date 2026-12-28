@@ -810,6 +810,12 @@ missing directory aborts the boot. Several `withStatic` calls add directories;
 `asset` uses the first that has the file, and `prefix: '/'` serves from the root
 without hiding your routes.
 
+For a single page application whose build is served from the root,
+`get('/{any}', page).where('any', '[^.]*')` gives the page for every path without a
+dot, `/` and `/users/42/edit` among them, and leaves `/favicon.ico` and
+`/js/app.js` to the files. With `.*` a file in a folder still goes before the
+route, and one at the root does not: a parameter of one segment goes before files.
+
 With `APP_ENV=local` (or `rescan: true`) a new file is found without a restart
 and an edited one gets a new version. In production the files found at boot are
 all there is: deploy, then restart. Hashing reads every file once at boot (per

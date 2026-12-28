@@ -164,7 +164,8 @@ void main() {
         ('/files/x//y/', 'files'),
         ('/docs/x//y/edit', 'page'),
         ('//docs/x/y/edit', null),
-        ('/docs/x/y//edit', null),
+        ('/docs/x/y//edit', 'page'),
+        ('/docs//edit', null),
       ]) {
         expect(name(r, 'GET', path), expected, reason: path);
         expect(

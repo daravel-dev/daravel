@@ -826,7 +826,7 @@ untuk request sebagai `application/pdf`, yang ditampilkan browser
 hash-nya dicatat.
 
 ## File statis
-<!-- sha256:f2a40f791ab7 -->
+<!-- sha256:3f200b22f9f9 -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:
@@ -859,6 +859,13 @@ file yang ditemukan, sehingga tidak ada bagian URL yang sampai ke file system:
 pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
+
+Untuk single page application yang hasil build-nya disajikan dari root,
+`get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path
+tanpa titik, termasuk `/` dan `/users/42/edit`, dan membiarkan `/favicon.ico` serta
+`/js/app.js` dijawab oleh file. Dengan `.*`, file di dalam folder tetap didahulukan
+dari route itu, tetapi file di root tidak: parameter satu segmen didahulukan dari
+file.
 
 Dengan `APP_ENV=local` (atau `rescan: true`) file baru ditemukan tanpa restart dan
 file yang diubah mendapat versi baru. Di production, file yang ditemukan saat boot

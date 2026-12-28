@@ -2123,10 +2123,14 @@ final class Application {
         );
       }
       assets.directories.add(files);
-      router.get(
-        files.route,
-        (request) => files.serve(request, request.routeParams['path'] ?? ''),
-      );
+      router
+          .get(
+            files.route,
+            (request) =>
+                files.serve(request, request.routeParams['path'] ?? ''),
+          )
+          .hasNothingFor = (params) =>
+          !files.has(params['path'] ?? '');
     }
     container.instance<StaticAssets>(assets);
   }

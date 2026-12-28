@@ -99,8 +99,11 @@ outside a request.
 - A parameter takes one segment, unless its constraint allows a slash, as in
   Laravel: `get('/{any}', spa).where('any', '.*')` answers every path that
   no other route has, `/` included (without the parameter), and
-  `whereIn('page', ['docs/start'])` that path. `url` keeps the slashes of
-  such a value. `{any*}` takes the rest of the path without a constraint.
+  `whereIn('page', ['docs/start'])` that path. Its value is the text of the
+  path, empty segments included: `ab//cd==` for `/leave/ab//cd==`. `url` keeps
+  the slashes of such a value, and escapes them where the value has an empty,
+  `.` or `..` segment, so that it comes back as it was. `{any*}` takes the
+  rest of the path without a constraint and without its empty segments.
   Where several parameters of one route allow a slash, one of them takes
   the extra segments, the first for which the constraints hold.
 - A path is taken as the client wrote it. Slashes at its end make no
@@ -111,8 +114,8 @@ outside a request.
   itself before it sends them.
 - Which route answers does not depend on the order alone, as it does in
   Laravel. In each segment fixed text goes before a parameter, a parameter
-  of one segment before one that takes several, and that before
-  `{path*}`: `/posts/latest` answers also when `/posts/{post}` was
+  of one segment before `{path*}`, and that before a parameter that takes
+  several: `/posts/latest` answers also when `/posts/{post}` was
   registered before it, where Laravel takes the first that matches. Of two
   routes with the same method and path the first one registered answers
   here, the last one in Laravel, so a route that is to replace another (of

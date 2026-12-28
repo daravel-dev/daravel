@@ -37,6 +37,14 @@ void main() {
                 .name('files')
                 .middleware(['signed']);
             router
+                .get(
+                  '/leave/{token}',
+                  (q) => 'token ${q.routeParams['token']}.',
+                )
+                .where('token', '[A-Za-z0-9+/=]+')
+                .name('leave')
+                .middleware(['signed']);
+            router
                 .get('/{path*}', (q) => 'page ${q.routeParams['path']}')
                 .name('page')
                 .middleware(['signed']);
@@ -132,6 +140,20 @@ void main() {
       );
       final query = signed.substring(signed.indexOf('?'));
       expect((await get('/export$query', host: 'one.sign.test')).$1, 403);
+    });
+
+    test('a token of base64 arrives as it was given', () async {
+      for (final token in ['a/b+c=', 'ab//cd==', '/9j/4AAQ==', 'abc/']) {
+        final signed = router().signedUrl(
+          'leave',
+          params: {'token': token},
+          absolute: false,
+        );
+        expect(
+          await get(signed, host: 'plain.test'),
+          answers(200, 'token $token.'),
+        );
+      }
     });
 
     test('a path that begins with two slashes is not signed', () async {

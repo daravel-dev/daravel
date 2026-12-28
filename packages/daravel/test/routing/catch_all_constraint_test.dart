@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// A constraint that allows a slash lets its parameter take several
 /// segments, as in Laravel: `where('any', '.*')` is the catch-all of a
 /// single page application.
@@ -171,10 +173,122 @@ void main() {
     // A parameter of one segment has no other way to hold a slash.
     expect(router.url('one', params: {'p': 'a/b'}), '/one/a%2Fb');
     expect(params(router, '/x/a/b%20c/%C3%A9'), {'p': 'a/b c/é'});
-    expect(
-      () => router.url('x', params: {'p': 'a/../b'}),
-      throwsA(isA<ArgumentError>()),
+  });
+
+  test('url escapes the slashes of a value that would change on its way', () {
+    final router = routes(
+      (r) => r.get('/x/{p}', (_) => null).where('p', '.*').name('x'),
     );
+    for (final value in [
+      'ab//cd==', // Base64, of which a link has any.
+      '/9j/4AAQ==',
+      'abc/',
+      'https://example.com/x',
+      '/',
+      'a/../b',
+      './a',
+    ]) {
+      final url = router.url('x', params: {'p': value});
+      expect(url, '/x/${Uri.encodeComponent(value)}');
+      expect(params(router, url), {'p': value});
+    }
+    // No escape keeps a client from resolving these.
+    for (final value in ['.', '..']) {
+      expect(
+        () => router.url('x', params: {'p': value}),
+        throwsA(isA<ArgumentError>()),
+      );
+    }
+  });
+
+  test('{path*} at the same place goes before it', () {
+    final router = routes(
+      (r) => r
+        ..get('/{any}', (_) => null).where('any', '.*').name('any')
+        ..get('/docs/{page}', (_) => null).where('page', '.*').name('docs')
+        ..get('/{path*}', (_) => null).name('rest'),
+    );
+    String? name(String path) => router.lookup('GET', path)?.value.routeName;
+    expect(name('/a'), 'any');
+    expect(name('/a/b'), 'rest');
+    expect(router.lookup('GET', '/a/b')!.params, {'path': 'a/b'});
+    expect(name('/docs/a/b'), 'docs');
+    expect(name('/'), 'any');
+  });
+
+  test('it answers what the constraint of {path*} refuses', () {
+    final router = routes(
+      (r) => r
+        ..get('/{any}', (_) => null).where('any', '.*').name('any')
+        ..get('/{path*}', (_) => null).where('path', '[a-z/]+').name('rest'),
+    );
+    expect(router.lookup('GET', '/a/b')!.value.routeName, 'rest');
+    final other = router.lookup('GET', '/a/1')!;
+    expect(other.value.routeName, 'any');
+    expect(other.params, {'any': 'a/1'});
+  });
+
+  test('it has the empty segments of the path, as in Laravel', () {
+    // A link that Laravel wrote: `route('leave', ['token' => 'ab//cd=='])`.
+    final router = routes(
+      (r) => r
+        ..get('/x/{p}', (_) => null).where('p', '.*')
+        ..get('/f/{path}/edit', (_) => null).where('path', '.*')
+        ..get(
+          '/g/{path}/{a}/{b}',
+          (_) => null,
+        ).where('path', '.*').where('a', r'\w+').where('b', r'\w+')
+        ..get('/w/{path*}', (_) => null)
+        ..get('/h/{path}/{last}', (_) => null).where('path', '.*!')
+        ..get('/h/{path}', (_) => null).where('path', '.*'),
+    );
+    expect(params(router, '/x/ab//cd=='), {'p': 'ab//cd=='});
+    expect(params(router, '/x//9j/4AAQ=='), {'p': '/9j/4AAQ=='});
+    expect(params(router, '/x/https://example.com/x'), {
+      'p': 'https://example.com/x',
+    });
+    expect(params(router, '/x/a%20b//%C3%A9'), {'p': 'a b//é'});
+    expect(params(router, '/x//a'), {'p': '/a'});
+    expect(params(router, '/f//edit'), isNull);
+    // Slashes at the end of a path make no difference.
+    expect(params(router, '/x/a//b//'), {'p': 'a//b'});
+    expect(params(router, '/f/a//b/edit'), {'path': 'a//b'});
+    expect(params(router, '/f/a/b//edit'), {'path': 'a/b/'});
+    expect(params(router, '/g/a//b/1/2'), {'path': 'a//b', 'a': '1', 'b': '2'});
+    expect(params(router, '/g/a//b/1//2'), isNull);
+    expect(params(router, '/w/a//b'), {'path': 'a/b'});
+    expect(params(router, '/h/a//b!/c'), {'path': 'a//b!', 'last': 'c'});
+    expect(params(router, '/h/a//b/c'), {'path': 'a//b/c'});
+    expect(params(router, 'x/a//b'), {'p': 'a//b'});
+  });
+
+  test('each place gets the text of the path from there on', () {
+    final router = routes(
+      (r) => r
+        ..get('/x/{p}', (_) => null).where('p', '[0-9/]+')
+        ..get('/{any}', (_) => null).where('any', '.*'),
+    );
+    expect(params(router, '/x/1//2'), {'p': '1//2'});
+    expect(params(router, '/x/a//b'), {'any': 'x/a//b'});
+    expect(params(router, 'x/a//b'), {'any': 'x/a//b'});
+  });
+
+  test('a run of slashes in the path costs what its length does', () {
+    final router = routes((r) => r.get('/x/{p}', (_) => null).where('p', '.*'));
+    return expectLinear(256 * 1024, (size) {
+      final value = 'a${'/' * size}b';
+      return () => expect(params(router, '/x/$value'), {'p': value});
+    });
+  });
+
+  test('a wildcard that is passed over leaves the parameters alone', () {
+    final router = routes(
+      (r) => r
+        ..post('/{path}/{path*}', (_) => null)
+        ..get('/{path}/{rest}', (_) => null).where('rest', '.*')
+        ..get('/{path}/{path*}', (_) => null).where('path', '[a-z/]+'),
+    );
+    expect(params(router, '/x1/a/2'), {'path': 'x1', 'rest': 'a/2'});
   });
 
   test('the text before what follows is joined once, not for each route', () {
