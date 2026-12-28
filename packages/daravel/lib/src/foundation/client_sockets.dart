@@ -102,11 +102,13 @@ abstract final class ClientSockets {
   /// vanished: the connection then ends after about a minute, with an error.
   ///
   /// After half a minute without a word it asks for a sign of life, three
-  /// times, ten seconds apart. The system of the other side answers, however
-  /// busy the server itself is, and a firewall between the two sees that the
-  /// connection is in use. What was sent is sent again for a minute; Windows
-  /// gives up sooner by itself. Left alone, Linux first asks after two hours,
-  /// and sends again for a quarter of one.
+  /// times, ten seconds apart. The system of the other side answers, so a
+  /// server that is busy with a long statement is not given up, and a firewall
+  /// between the two sees that the connection is in use. What was sent is sent
+  /// again for a minute; Windows gives up sooner by itself. On Linux that
+  /// minute is also all the time a server has that is there but takes nothing
+  /// of what still waits to be sent. Left alone, Linux first asks after two
+  /// hours, and sends again for a quarter of one.
   ///
   /// [connect] does this. A socket that does not take the options (a Unix
   /// socket, one of the native engine) works as it does without them.

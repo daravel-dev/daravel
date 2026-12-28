@@ -2662,9 +2662,11 @@ of life, three times, ten seconds apart, and what was sent and not received
 within a minute it gives up (Windows sooner). About a minute after the server
 has gone, everything that waits on the connection hears it, also a write on
 MySQL that no timeout bounds. It is the system over there that answers, not the
-server, so a long statement is not cut. Redis' connections are watched in the
-same way. Not so: the connections of `DB_PGSQL_CLIENT=package` and of `LISTEN`,
-and all those without TLS where Daravel's own native core serves
+server, so a long statement is not cut. (On Linux a server that is there but
+for a minute takes nothing of what Daravel still has to send it is given up as
+well.) Redis' connections are watched in the same way. Not so: the connections
+of `DB_PGSQL_CLIENT=package`, of `LISTEN` and of the lock of `migrate`, and all
+those without TLS where Daravel's own native core serves
 (`DARAVEL_ENGINE=native`). They have the timings of the system, two hours on
 Linux.
 
