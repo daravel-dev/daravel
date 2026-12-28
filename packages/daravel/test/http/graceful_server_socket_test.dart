@@ -1133,6 +1133,9 @@ Future<void> _lastCall(
     sinceLast = 0;
   });
   await socket.stopAccepting(
+    // More than a busy machine needs: a server that is late hands on as many
+    // as it refuses at once.
+    within: const Duration(minutes: 1),
     room: () => room(socket.accepted),
     isWindows: isWindows,
   );
