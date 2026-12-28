@@ -129,7 +129,11 @@ message can name a field differently from the server's.
 - A backslash before a dot makes the dot part of the key: the rule key
   `r'a\.b'` is the key `a.b` itself, not `b` below `a`, and so is a field that
   a rule names (`r'required_with:a\.b'`). Errors, `validated()`, custom messages
-  and names have the key without the backslash (`'a.b.required'`).
+  and names have the key without the backslash (`'a.b.required'`). The accessors
+  of `validated()` read it as the rule names it: `data.string(r'a\.b')`, where
+  `data.string('a.b')` is `b` below `a`. So one `Field<String>(r'a\.b')` does for
+  the rule, `data.field(k)`, its message (`k.on(...)`) and its name
+  (`attributes: {k: ...}`).
 - When several keys reach one field (`items.*.qty` and `items.0.qty`), their
   rules are the rules of that field together: `numeric` under one makes
   `max:5` under the other compare the number. In Laravel that holds when the

@@ -72,8 +72,20 @@ final class Validator {
   /// attribute (`items.0.price`) or its rule key (`items.*.price`). An
   /// attribute without one is named by the application's translation line
   /// `validation.attributes.<attribute>` in [locale], else by itself with
-  /// `_` as spaces ([ValidationContext.displayName]).
+  /// `_` as spaces ([ValidationContext.displayName]). An escaped dot of the
+  /// rule key (`r'a\.b'`, a `Field`) may stay escaped here.
   final Map<String, String> attributes;
+
+  // [attributes] by the names they are looked up with, where a dot is never
+  // escaped. One written so already goes first.
+  late final Map<String, String> _names =
+      attributes.keys.any((name) => name.contains(r'\.'))
+      ? {
+          for (final MapEntry(:key, :value) in attributes.entries)
+            PathPattern.parse(key).dotted: value,
+          ...attributes,
+        }
+      : attributes;
 
   /// The container rules resolve services from (`unique`, `exists`).
   final Container? container;
@@ -751,7 +763,7 @@ final class Validator {
     locale: locale,
     numeric: numeric,
     booleanFields: _booleans,
-    attributeNames: attributes,
+    attributeNames: _names,
     memo: _memo,
     isArray: isArray,
     dateFormats: _dateFormats,

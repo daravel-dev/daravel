@@ -1,6 +1,7 @@
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/typed_columns.dart';
+import 'input_path.dart';
 import 'rule.dart';
 import 'rules.dart';
 
@@ -22,8 +23,9 @@ import 'rules.dart';
 /// misspelt field does not compile.
 extension type const Field<T>(String name) implements String {
   /// The key of a custom message for [rule] on this field
-  /// (`email.required`), from the rule's own name.
-  String on(Rule rule) => '$name.${rule.name}';
+  /// (`email.required`), from the rule's own name; an escaped dot of the field
+  /// is written alone there.
+  String on(Rule rule) => '${PathPattern.parse(name).dotted}.${rule.name}';
 }
 
 /// The rules that read a model's table, typed by its columns: made by

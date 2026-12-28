@@ -1,6 +1,6 @@
 import '../http/uploaded_file.dart';
+import 'input_path.dart';
 import 'php_compare.dart';
-import 'rule.dart';
 import 'rules.dart';
 import 'typed_rules.dart';
 
@@ -8,11 +8,18 @@ import 'typed_rules.dart';
 /// rules are included (Laravel `$request->validated()` parity).
 extension type const ValidatedData(Map<String, Object?> _data)
     implements Object {
-  /// Raw value at dot [path].
-  Object? get(String path) => ValidationContext.dig(_data, path);
+  /// Raw value at dot [path]. A dot behind a backslash is part of the key, as
+  /// in a rule key: `r'a\.b'` is the key `a.b`.
+  Object? get(String path) => _at(path).value;
 
   /// Whether [path] exists.
-  bool has(String path) => ValidationContext.exists(_data, path);
+  bool has(String path) => _at(path).found;
+
+  PathLookup _at(String path) =>
+      (path.contains(r'\.')
+              ? PathPattern.parse(path).own
+              : InputPath.parse(path))
+          .lookup(_data);
 
   /// The value at [path] as a string (`true` is `'1'` and `false` is `''`, as
   /// PHP writes them); throws when it is missing.
@@ -130,15 +137,21 @@ extension type const ValidatedData(Map<String, Object?> _data)
 
   /// Subset with only [keys] (top level).
   Map<String, Object?> only(List<String> keys) => {
-    for (final key in keys)
+    for (final key in keys.map(_keyOf))
       if (_data.containsKey(key)) key: _data[key],
   };
 
   /// Everything except [keys] (top level).
-  Map<String, Object?> except(List<String> keys) => {
-    for (final entry in _data.entries)
-      if (!keys.contains(entry.key)) entry.key: entry.value,
-  };
+  Map<String, Object?> except(List<String> keys) {
+    final left = {for (final key in keys) _keyOf(key)};
+    return {
+      for (final entry in _data.entries)
+        if (!left.contains(entry.key)) entry.key: entry.value,
+    };
+  }
+
+  // The key that [written] is as the key of a rule.
+  static String _keyOf(String written) => PathPattern.parse(written).dotted;
 
   /// Mutable copy of the data.
   Map<String, Object?> toMap() => Map<String, Object?>.of(_data);

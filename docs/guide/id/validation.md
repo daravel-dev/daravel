@@ -121,7 +121,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:4203c1ca65a2 -->
+<!-- sha256:411108fc4574 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -140,7 +140,10 @@ yang berbeda dari pesan server.
   key rule `r'a\.b'` adalah key `a.b` itu sendiri, bukan `b` di bawah `a`,
   begitu juga field yang disebut sebuah rule (`r'required_with:a\.b'`). Error,
   `validated()`, pesan kustom, dan nama kustom memakai key tanpa garis miring
-  itu (`'a.b.required'`).
+  itu (`'a.b.required'`). Accessor milik `validated()` membacanya seperti rule
+  menyebutnya: `data.string(r'a\.b')`, sedangkan `data.string('a.b')` adalah `b`
+  di bawah `a`. Jadi satu `Field<String>(r'a\.b')` cukup untuk rule-nya,
+  `data.field(k)`, pesannya (`k.on(...)`), dan namanya (`attributes: {k: ...}`).
 - Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
   rule-rulenya menjadi rule field itu bersama-sama: `numeric` pada yang satu
   membuat `max:5` pada yang lain membandingkan angkanya. Di Laravel itu

@@ -1367,8 +1367,11 @@ Future<Outcome> _observe(
           ...c.rules.keys,
           ..._readPaths,
         })
-          '$path: ${_attempt(() => validated.get(path))} '
-              '${_attempt(() => validated.has(path))}',
+          // One with an escaped dot is read as a rule key is, which the
+          // frozen copy does not know (`escaped_dot_test.dart`).
+          if (!path.contains(r'\.'))
+            '$path: ${_attempt(() => validated.get(path))} '
+                '${_attempt(() => validated.has(path))}',
       ].join('; ');
     }
   } on Object catch (error) {

@@ -181,21 +181,34 @@ void main() {
       );
     });
 
-    // The names Laravel compares have no backslash any more.
-    test('written with the escaped dot are nobody\'s', () async {
-      expect(
-        await errors(
-          {},
-          {r'a\.b': 'required'},
-          messages: {r'a\.b.required': 'Own.'},
-          attributes: {r'a\.b': 'name'},
-        ),
-        {
-          'a.b': ['The a.b field is required.'],
-        },
-      );
-    });
-
+    // The names Laravel compares have no backslash any more. A custom name may
+    // have it here, for a `Field` is such a text; one without goes first.
+    test(
+      'written with the escaped dot are nobody\'s, but for a name',
+      () async {
+        expect(
+          await errors(
+            {},
+            {r'a\.b': 'required'},
+            messages: {r'a\.b.required': 'Own.'},
+            attributes: {r'a\.b': 'name'},
+          ),
+          {
+            'a.b': ['The name field is required.'],
+          },
+        );
+        expect(
+          await errors(
+            {},
+            {r'a\.b': 'required'},
+            attributes: {'a.b': 'plain', r'a\.b': 'name'},
+          ),
+          {
+            'a.b': ['The plain field is required.'],
+          },
+        );
+      },
+    );
     test('of the rule key: `*` is the key at its place', () async {
       Future<List<String>?> of(Map<String, Object?> items) async =>
           (await errors(
@@ -320,6 +333,88 @@ void main() {
           {'p': r'exclude_if:a\.b,yes', 'q': r'exclude_with:c\.d|integer'},
         ),
         {'q': 2},
+      );
+    });
+  });
+
+  group('a typed Field', () {
+    const k = Field<String>(r'a\.b');
+    const data = {
+      'a.b': 'x',
+      'a': {'b': 'below'},
+    };
+
+    test('reads the key that its rule validated', () async {
+      final read = await Validator(data, {
+        k: 'required|string',
+        'a.b': 'required',
+      }).validate();
+      expect(read.field(k), 'x');
+      expect(read.string(k), 'x');
+      expect(read.maybeString(k), 'x');
+      expect(read.get(k), 'x');
+      expect(read.has(k), isTrue);
+      // Without the backslash it is the key below, as before.
+      expect(read.string('a.b'), 'below');
+      expect(read.only([k]), {'a.b': 'x'});
+      expect(read.except([k]), {
+        'a': {'b': 'below'},
+      });
+      final alone = await Validator(
+        const {'a.b': 'x'},
+        {k: 'required'},
+      ).validate();
+      expect(alone.has(k), isTrue);
+      expect(alone.has('a.b'), isFalse);
+      expect(alone.has(r'a\.c'), isFalse);
+    });
+
+    test('reads it below other keys, and other types', () async {
+      const day = Field<DateTime>(r'meta.v1\.0.day');
+      final read = await Validator(
+        const {
+          'meta': {
+            'v1.0': {
+              'day': '2026-12-28',
+              'ids': ['1', '2'],
+            },
+          },
+        },
+        {day: 'required|date', r'meta.v1\.0.ids': 'array'},
+      ).validate();
+      expect(read.field(day), DateTime(2026, 12, 28));
+      expect(read.list<int>(r'meta.v1\.0.ids'), [1, 2]);
+      expect(read.nested(r'meta.v1\.0').has('day'), isTrue);
+    });
+
+    test('is the key of its message and of its name', () async {
+      expect(k.on(Rules.required()), 'a.b.required');
+      expect(const Field<String>('a.b').on(Rules.required()), 'a.b.required');
+      expect(
+        await errors(
+          {},
+          {k: 'required', 'c': r'required_without:a\.b'},
+          messages: {k.on(Rules.required()): 'Own :attribute.'},
+          attributes: {k: 'name'},
+        ),
+        {
+          'a.b': ['Own name.'],
+          'c': ['The c field is required when name is not present.'],
+        },
+      );
+      const inList = Field<String>(r'items.*.a\.b');
+      expect(
+        await errors(
+          {
+            'items': [<String, Object?>{}],
+          },
+          {inList: 'required'},
+          messages: {inList.on(Rules.required()): 'Own :attribute.'},
+          attributes: {inList: 'name'},
+        ),
+        {
+          'items.0.a.b': ['Own name.'],
+        },
       );
     });
   });

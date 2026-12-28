@@ -1,6 +1,6 @@
 ### Added
 
-- Validation: a dot behind a backslash is part of the key, as in Laravel: the rule key `r'a\.b'` is the key `a.b` of the input itself, not `b` below `a`, and so is a field that a rule names (`r'required_with:a\.b'`, `r'same:meta.a\.b'`). Errors, `failed()`, `validated()`, messages, custom names and the JSON schema have the key as `a.b`.
+- Validation: a dot behind a backslash is part of the key, as in Laravel: the rule key `r'a\.b'` is the key `a.b` of the input itself, not `b` below `a`, and so is a field that a rule names (`r'required_with:a\.b'`, `r'same:meta.a\.b'`). Errors, `failed()`, `validated()`, messages, custom names and the JSON schema have the key as `a.b`. The accessors of `validated()` read the key as the rule names it (`data.string(r'a\.b')`, `has`, `only`, `except`), and a `Field(r'a\.b')` is the key of its value, of its message (`k.on(...)`) and of its custom name (`attributes: {k: ...}`).
 
 ### Upgrade notes
 
