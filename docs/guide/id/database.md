@@ -2836,7 +2836,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:31e0ee0ccabe -->
+<!-- sha256:4e9c69bca067 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar

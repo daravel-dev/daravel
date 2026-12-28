@@ -2828,10 +2828,13 @@ tetapi tidak diterima dalam satu menit ia hentikan (Windows lebih cepat). Sekita
 satu menit setelah server hilang, semua yang menunggu di koneksi itu
 mengetahuinya, juga penulisan di MySQL yang tidak dibatasi timeout apa pun. Yang
 menjawab adalah sistem operasi di sana, bukan servernya, jadi statement yang lama
-tidak terpotong. Koneksi Redis diawasi dengan cara yang sama. Yang tidak: koneksi
-dari `DB_PGSQL_CLIENT=package` dan dari `LISTEN`, serta semua koneksi tanpa TLS
-bila native core milik Daravel yang melayani (`DARAVEL_ENGINE=native`). Semuanya
-memakai waktu bawaan sistem, dua jam di Linux.
+tidak terpotong. (Di Linux, server yang ada tetapi selama satu menit tidak
+mengambil apa pun dari yang masih harus dikirim Daravel juga dianggap hilang.)
+Koneksi Redis diawasi dengan cara yang sama. Yang tidak: koneksi dari
+`DB_PGSQL_CLIENT=package`, dari `LISTEN`, dan dari kunci `migrate`, serta semua
+koneksi tanpa TLS bila native core milik Daravel yang melayani
+(`DARAVEL_ENGINE=native`). Semuanya memakai waktu bawaan sistem, dua jam di
+Linux.
 
 Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
 `{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis
