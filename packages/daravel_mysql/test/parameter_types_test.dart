@@ -42,8 +42,8 @@ void main() {
     expect(server.typed, everyElement(isTrue));
   });
 
-  test('a BigInt that a BIGINT UNSIGNED holds is sent as one, any other as '
-      'text', () async {
+  test('a BigInt that a BIGINT holds, signed or not, is sent as one, any other '
+      'as text', () async {
     List<int> text(String digits) => [
       0xfd,
       0,
@@ -56,9 +56,12 @@ void main() {
       ('9223372036854775809', [0x08, 0x80, 1, 0, 0, 0, 0, 0, 0, 0x80]),
       ('18446744073709551615', [0x08, 0x80, ...List.filled(8, 0xff)]),
       ('18446744073709551616', text('18446744073709551616')),
-      ('9223372036854775807', text('9223372036854775807')),
+      // An `int` has the smallest type that holds it.
+      ('9223372036854775807', [0x08, 0, ...List.filled(7, 0xff), 0x7f]),
+      ('-9223372036854775808', [0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0x80]),
       ('-9223372036854775809', text('-9223372036854775809')),
-      ('7', text('7')),
+      ('300', [0x02, 0, 0x2c, 0x01]),
+      ('7', [0x01, 0, 7]),
     ]) {
       await db.select('SELECT ? AS n', [BigInt.parse(digits)]);
       expect(server.values.last, sent, reason: digits);

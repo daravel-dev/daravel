@@ -904,6 +904,20 @@ void main() {
     expect(await db.table('my_digits').orderBy('id').get(), [
       for (final id in [1, 2, 3]) {...row, 'id': id},
     ]);
+    // A BigInt that would fit an int, as a computation gives it.
+    await db.table('my_digits').insert({
+      'id': 4,
+      'most': BigInt.from(5),
+      'first': BigInt.from(9223372036854775807),
+      'n': BigInt.from(7),
+    });
+    expect(await db.table('my_digits').where('id', 4).first(), {
+      'id': 4,
+      'most': 5,
+      'first': 9223372036854775807,
+      'n': 7,
+    });
+    await db.table('my_digits').where('most', BigInt.from(5)).delete();
     for (final column in ['most', 'first', 'n']) {
       expect(
         await db.table('my_digits').where(column, row[column]).count(),

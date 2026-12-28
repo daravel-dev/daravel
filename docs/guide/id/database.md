@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:1756c5bf7397 -->
+<!-- sha256:c8cdbad07fa0 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -39,8 +39,9 @@ dari bitnya.
 
 `BIGINT UNSIGNED` atau `BIT(64)` mulai dari 2^63 tidak muat dalam `int` dan
 terbaca sebagai `BigInt`. Di JSON ia menjadi teks, `"18446744073709551615"`,
-seperti di Laravel, karena PHP menyimpannya sebagai string. Dalam binding ia
-adalah angka: untuk membandingkannya dengan kolom teks, bind `'$number'`.
+seperti di Laravel, karena PHP menyimpannya sebagai string. Dalam binding, setiap
+`BigInt` yang muat dalam `BIGINT`, signed atau tidak, adalah angka: untuk
+membandingkannya dengan kolom teks, bind `'$number'`.
 
 Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
