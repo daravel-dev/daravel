@@ -161,15 +161,7 @@ void main() {
         }
       }
       // Lost before the COMMIT, which was never sent.
-      final lost = await errorOf(
-        insert(
-          50,
-          then: (tx) async {
-            await proxy.drop();
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          },
-        ),
-      );
+      final lost = await errorOf(insert(50, then: (_) => proxy.drop()));
       expect(lost, isNot(anyOf('none', isA<UnknownCommitException>())));
       for (final id in [30, 40, 50]) {
         expect(await isThere(id), isFalse, reason: '$id');
