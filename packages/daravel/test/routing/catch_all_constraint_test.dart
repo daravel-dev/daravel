@@ -309,11 +309,13 @@ void main() {
           (_) => null,
         ).name('contact')
         ..match(['GET'], '/about', (_) => null).name('about')
+        ..ws('/live', (_, _) {}).name('live')
         ..post('/order', (_) => null).name('order'),
     );
     for (final (path, name) in [
       ('/account/contact', 'contact'),
       ('/about', 'about'),
+      ('/live', 'live'),
       ('/order', 'any'),
       ('/a/b', 'any'),
     ]) {
@@ -322,9 +324,82 @@ void main() {
         expect(match.value.routeName, name, reason: '$method $path');
       }
     }
-    // As the routes of Laravel do.
-    expect(router.routes[1].methods, ['GET', 'POST', 'HEAD']);
-    expect(router.routes[3].methods, ['POST']);
+  });
+
+  test('a route for HEAD without GET goes before the others of its path', () {
+    for (final (kind, isFirst) in [
+      for (final kind in ['get', 'match', 'any'])
+        for (final isFirst in [true, false]) (kind, isFirst),
+    ]) {
+      final router = routes((r) {
+        void files() => switch (kind) {
+          'get' => r.get('/files/{path}', (_) => null),
+          'match' => r.match(['GET'], '/files/{path}', (_) => null),
+          _ => r.any('/files/{path}', (_) => null),
+        }.where('path', '.*').name('files');
+        if (isFirst) {
+          files();
+        }
+        r
+          ..match(
+            ['HEAD', 'PATCH'],
+            '/files/{file}',
+            (_) => null,
+          ).where('file', '.*').name('upload')
+          ..match(
+            ['HEAD'],
+            '/{any}',
+            (_) => null,
+          ).where('any', '.*').name('other');
+        if (!isFirst) {
+          files();
+        }
+      });
+      String? name(String method, String path) =>
+          router.lookup(method, path)?.value.routeName;
+      final reason = '$kind, first: $isFirst';
+      for (final path in ['/files/1', '/files/a/b']) {
+        expect(name('GET', path), 'files', reason: reason);
+        expect(name('HEAD', path), 'upload', reason: reason);
+        // That is no reason to go first for another method.
+        expect(
+          name('PATCH', path),
+          kind == 'any' && isFirst ? 'files' : 'upload',
+          reason: reason,
+        );
+      }
+      expect(name('HEAD', '/else'), 'other', reason: reason);
+      expect(name('GET', '/else'), isNull, reason: reason);
+      if (kind != 'any') {
+        expect(
+          router.url('files', params: {'path': 'a/b'}),
+          '/files/a/b',
+          reason: reason,
+        );
+      }
+    }
+  });
+
+  test('on the host of a domain its route goes first, for HEAD too', () {
+    final router = routes(
+      (r) => r
+        ..match(['HEAD'], '/x', (_) => null).name('head')
+        ..match(['GET'], '/x', (_) => null).name('team').domain('{t}.app.test')
+        ..match(
+          ['HEAD'],
+          '/x',
+          (_) => null,
+        ).name('team.head').domain('{t}.app.test')
+        ..get('/x', (_) => null).name('admin').domain('admin.app.test'),
+    );
+    for (final (host, get, head) in [
+      ('admin.app.test', 'admin', 'admin'),
+      ('one.app.test', 'team', 'team.head'),
+      ('example.org', null, 'head'),
+    ]) {
+      expect(router.lookup('GET', '/x', host: host)?.value.routeName, get);
+      expect(router.lookup('HEAD', '/x', host: host)?.value.routeName, head);
+    }
   });
 
   test('before the compile no route answers, and url escapes the slashes', () {

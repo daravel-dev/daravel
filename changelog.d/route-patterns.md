@@ -10,4 +10,4 @@
 
 ### Fixed
 
-- `router.match(['GET', …])` answers `HEAD` too, as in Laravel and as `router.get` does: beside an `any` route that takes the same path, the `HEAD` request went to that one. `route:list` and the file of `names:sync` name `HEAD` for such a route: run `names:sync` once more where CI runs `names:sync --check`.
+- A `HEAD` request goes to the route that answers `GET` for its path, as in Laravel. For a route of `router.match(['GET', …])` or `router.ws` it went to an `any` route instead, where one takes the path too, such as a catch-all. A route for `HEAD` without `GET` on the same path goes first, whichever of the two was registered first; behind a `router.get` it was never reached.

@@ -244,18 +244,15 @@ final class Router {
   RouteEntry any(String path, Handler handler) =>
       match(_allMethods, path, handler);
 
-  /// Registers [handler] for the given [methods], and for `HEAD` where `GET`
-  /// is one of them, as Laravel's routes do.
+  /// Registers [handler] for the given [methods]; `GET` answers `HEAD` too.
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
     RouteEntry.refuseWhileDeciding(this, 'A route was registered');
     final attributes = _current;
-    final verbs = {for (final method in methods) method.toUpperCase()};
-    if (verbs.contains('GET')) {
-      verbs.add('HEAD');
-    }
     final entry = RouteEntry(
-      methods: verbs.toList(growable: false),
+      methods: methods
+          .map((method) => method.toUpperCase())
+          .toList(growable: false),
       path: joinPaths(attributes.prefix, path),
       handler: handler,
       middleware: attributes.middleware,
@@ -710,21 +707,36 @@ final class Router {
 
   /// Every route, the fallbacks last, in the order [compile] resolves them.
   @internal
-  List<RouteEntry> get compileOrder {
-    // A leaf tries its routes in order: the more specific goes first, as a
-    // static segment does before a parameter. Otherwise `{tenant}.example.com`
-    // would swallow `admin.example.com`, or a plain route any domain route.
+  List<RouteEntry> get compileOrder => [
+    ..._byDomain(_routes),
+    ..._byDomain(fallbackRoutes),
+  ];
+
+  /// [routes] as a leaf tries them, in order: the one with the more specific
+  /// domain goes first, as a static segment does before a parameter. Otherwise
+  /// `{tenant}.example.com` would swallow `admin.example.com`, or a plain route
+  /// any domain route.
+  static List<RouteEntry> _byDomain(List<RouteEntry> routes) {
     bool literal(RouteEntry route) =>
         route.domainPattern?.names.isEmpty ?? false;
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
     return [
-      for (final routes in [_routes, fallbackRoutes]) ...[
-        ...routes.where(literal),
-        ...routes.where(parameter),
-        ...routes.where((route) => route.domainPattern == null),
-      ],
+      ...routes.where(literal),
+      ...routes.where(parameter),
+      ...routes.where((route) => route.domainPattern == null),
     ];
+  }
+
+  /// The routes that `HEAD` can reach, as a leaf tries them: it goes where
+  /// `GET` does. But one with `HEAD` and no `GET` is there for that, beside
+  /// the one for `GET`: it goes before the others of its path and domain.
+  List<RouteEntry> get _headOrder {
+    bool answersGet(RouteEntry route) => route.methods.contains('GET');
+    return _byDomain([
+      ..._routes.where((r) => r.methods.contains('HEAD') && !answersGet(r)),
+      ..._routes.where(answersGet),
+    ]);
   }
 
   /// The routes [_named] finds, by name; filled by [compile].
@@ -770,29 +782,38 @@ final class Router {
       if (name != null) {
         byName[name] = route;
       }
-      final spanning = route.spanningPatterns(_patterns);
-      for (final method in route.methods) {
-        final tree = _trees.putIfAbsent(
-          method,
-          () =>
-              RadixTree<RouteEntry>()
-                ..yields = (route, params) =>
-                    route.hasNothingFor?.call(params) ?? false,
-        );
-        for (final variant in expandOptional(route.path)) {
-          tree.insert(variant, route);
-          if (spanning.isNotEmpty) {
-            tree.insertSpanning(variant, route, spanning);
-          }
-        }
-      }
+      _plant(route, route.methods.where((method) => method != 'HEAD'));
+    }
+    for (final route in _headOrder) {
+      _plant(route, const ['HEAD']);
     }
     _byName = byName;
     _compiled = true;
   }
 
+  /// Adds [route] to the trees of [methods].
+  void _plant(RouteEntry route, Iterable<String> methods) {
+    final spanning = route.spanningPatterns(_patterns);
+    for (final method in methods) {
+      final tree = _trees.putIfAbsent(
+        method,
+        () =>
+            RadixTree<RouteEntry>()
+              ..yields = (route, params) =>
+                  route.hasNothingFor?.call(params) ?? false,
+      );
+      for (final variant in expandOptional(route.path)) {
+        tree.insert(variant, route);
+        if (spanning.isNotEmpty) {
+          tree.insertSpanning(variant, route, spanning);
+        }
+      }
+    }
+  }
+
   /// Looks up the route for [method] + [path], honouring constraints.
-  /// `HEAD` falls back to `GET`. The fallback route of [host] (if any)
+  /// `HEAD` goes where `GET` does, but to a route for `HEAD` without `GET`
+  /// first where the same path has one. The fallback route of [host] (if any)
   /// answers `GET` requests that match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
@@ -801,12 +822,6 @@ final class Router {
     final direct = _lookupIn(upper, path, name);
     if (direct != null) {
       return direct;
-    }
-    if (upper == 'HEAD') {
-      final viaGet = _lookupIn('GET', path, name);
-      if (viaGet != null) {
-        return viaGet;
-      }
     }
     return upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null;
   }
@@ -1113,7 +1128,8 @@ final class Router {
 
   /// Whether [route] answers a request for [path], and with [values] for the
   /// parameters of its path: on [host], or on any where it has no domain. None
-  /// does before the compile.
+  /// does before the compile. Beside `GET` nobody asks for `HEAD`, which may
+  /// have a route of its own there.
   bool _answers(
     RouteEntry route,
     String path,
@@ -1121,7 +1137,10 @@ final class Router {
     Map<String, String> values,
   ) {
     final name = _hostName(host);
-    return route.methods.every((method) {
+    final methods = route.methods.contains('GET')
+        ? route.methods.where((method) => method != 'HEAD')
+        : route.methods;
+    return methods.every((method) {
       final match = name != null
           ? _lookupIn(method, path, name)
           // The routes of every domain are asked: on its host one goes first.
