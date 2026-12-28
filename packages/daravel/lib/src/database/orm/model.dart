@@ -1958,9 +1958,11 @@ abstract base class Model extends _ModelHooks {
     }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
-      return (DecimalText.tryParse(text)! + _decimal(amount)).toFixed(
-        cast.places,
-      );
+      final held = DecimalText.tryParse(text);
+      if (held == null) {
+        throw _notANumber(column, value);
+      }
+      return (held + _decimal(amount)).toFixed(cast.places);
     }
     final current = text == null
         ? value as num

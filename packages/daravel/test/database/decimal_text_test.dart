@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 
 import '../support/growth.dart';
 
-final class _Account extends Model {
+base class _Account extends Model {
   static final ModelDefinition<_Account> definition = ModelDefinition<_Account>(
     table: 'accounts',
     factory: _Account.new,
@@ -16,6 +16,12 @@ final class _Account extends Model {
   );
   @override
   ModelDefinition<_Account> get modelDefinition => definition;
+}
+
+/// An account whose accessor gives a text that the cast does not take.
+final class _Endless extends _Account {
+  @override
+  R getAttr<R>(String key) => (key == 'balance' ? '1e1001' : 1) as R;
 }
 
 /// The judge: [text] as one whole number and the digits after its point.
@@ -161,6 +167,14 @@ void main() {
           reason: '$balance + $amount',
         );
       }
+    });
+
+    test('of a text that the cast does not take throws, and says so', () {
+      final account = _Endless()..forceFill({'id': 1, 'balance': 1});
+      return expectLater(
+        account.increment('balance'),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'balance')),
+      );
     });
 
     test('costs the length of the number', () async {
