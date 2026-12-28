@@ -1,4 +1,5 @@
 @Tags(['integration'])
+@Timeout(Duration(minutes: 2))
 library;
 
 import 'dart:async';
@@ -364,21 +365,30 @@ void main() {
       }
 
       final admin = await connected(2);
-      // Looks like a plain read, and leaves a trace that no rollback takes away.
+      // Looks like a plain read, and leaves a trace that no rollback takes away,
+      // and another when it is cancelled: the driver stops one that takes long
+      // for those behind it, and sends it again. Some take longer, so that a
+      // backend also ends while one runs.
+      const drop =
+          'DROP VIEW IF EXISTS ${table}_runs; '
+          'DROP FUNCTION IF EXISTS ${table}_run(); '
+          'DROP SEQUENCE IF EXISTS ${table}_seq, ${table}_stopped;';
       await admin.unprepared(
-        'DROP VIEW IF EXISTS ${table}_runs; '
-        'DROP SEQUENCE IF EXISTS ${table}_seq; '
-        'CREATE SEQUENCE ${table}_seq; '
-        "CREATE VIEW ${table}_runs AS SELECT nextval('${table}_seq') AS run;",
+        '$drop CREATE SEQUENCE ${table}_seq; CREATE SEQUENCE ${table}_stopped; '
+        'CREATE FUNCTION ${table}_run() RETURNS bigint LANGUAGE plpgsql AS '
+        "\$\$ DECLARE run bigint := nextval('${table}_seq'); BEGIN "
+        'IF random() < 0.1 THEN PERFORM pg_sleep(0.02); END IF; RETURN run; '
+        'EXCEPTION WHEN query_canceled THEN '
+        "PERFORM nextval('${table}_stopped'); RAISE; END \$\$; "
+        'CREATE VIEW ${table}_runs AS SELECT ${table}_run() AS run;',
       );
-      addTearDown(
-        () => admin.unprepared(
-          'DROP VIEW ${table}_runs; DROP SEQUENCE ${table}_seq;',
-        ),
-      );
+      addTearDown(() => admin.unprepared(drop));
       final driver = await connected(3, shared: 8);
       driver.poolWaits = (_) {}; // So that poolUsage() counts.
-      const drawn = 'SELECT run, \$1::bigint AS id FROM ${table}_runs';
+      // A statement goes alone for a second when it takes long twice, as every
+      // one does on a busy machine: with many of them, others still share.
+      String drawn(String id) =>
+          'SELECT run, \$1::bigint AS $id FROM ${table}_runs';
       final runs = <Object?>[];
       var failed = 0;
       var goesOn = true;
@@ -386,9 +396,10 @@ void main() {
       Future<void> reader() async {
         while (goesOn) {
           final id = ++next;
+          final name = 'id${id % 100}';
           try {
-            final row = (await driver.select(drawn, [id])).single;
-            expect(row['id'], id);
+            final row = (await driver.select(drawn(name), [id])).single;
+            expect(row[name], id);
             runs.add(row['run']);
           } on Exception catch (error) {
             // Said by the driver when it shared its connection, which it did
@@ -409,9 +420,8 @@ void main() {
       var killed = 0;
       int again() => driver.poolUsage()!.readsSentAgain!;
       final watch = Stopwatch()..start();
-      // A statement rests for a second when it is held up, as by the logins that
-      // follow, on a busy machine: only while they share does it say anything.
-      while (again() < 50 && watch.elapsed < const Duration(seconds: 25)) {
+      // Only while they share does it say anything.
+      while (again() < 50 && watch.elapsed < const Duration(minutes: 1)) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
         if (driver.poolUsage()!.waiting > 30) {
           continue; // Of the 40, more than 10 have a place when they share.
@@ -425,16 +435,21 @@ void main() {
       }
       goesOn = false;
       await Future.wait(readers);
-      final last =
-          (await admin.select('SELECT last_value AS n FROM ${table}_seq'))
-                  .single['n']!
+      // Before the first, its last value is 1 too.
+      Future<int> drawnFrom(String name) async =>
+          (await admin.select(
+                'SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n '
+                'FROM ${table}_$name',
+              )).single['n']!
               as int;
+      final last = await drawnFrom('seq');
+      final stopped = await drawnFrom('stopped');
       print(
         '$killed backends ended: ${runs.length} answers, $failed errors, '
-        '${again()} sent again, $last runs',
+        '${again()} sent again, $last runs, $stopped of them stopped',
       );
       expect(runs.toSet(), hasLength(runs.length));
-      expect(last - runs.length, inInclusiveRange(0, failed));
+      expect(last - stopped - runs.length, inInclusiveRange(0, failed));
       expect(again(), greaterThanOrEqualTo(50));
       // Not more than without sharing: the one that ran.
       expect(failed, lessThanOrEqualTo(killed));
