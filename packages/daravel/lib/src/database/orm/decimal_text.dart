@@ -21,31 +21,73 @@ final class DecimalText {
   static const int _five = 0x35;
   static const int _nine = 0x39;
 
-  static final RegExp _form = RegExp(
-    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,9}))?$',
-  );
+  static const int _plus = 0x2B;
+  static const int _minus = 0x2D;
+  static const int _point = 0x2E;
+
+  /// Whether PHP takes [text], without white space around it, for a number:
+  /// digits with an optional sign, point and exponent.
+  static bool isNumeric(String text) => _parts(text) != null;
+
+  /// Where the digits before the point and after it are, and the exponent, or
+  /// more than 1000 for any above that. Null for what is no number.
+  ///
+  /// Not with a pattern: that ends in a StackOverflowError at some million
+  /// digits.
+  static ({int start, int end, int from, int to, int exponent})? _parts(
+    String text,
+  ) {
+    int unit(int at) => at < text.length ? text.codeUnitAt(at) : -1;
+    int behindSign(int at) => switch (unit(at)) {
+      _plus || _minus => at + 1,
+      _ => at,
+    };
+    int behindDigits(int at) {
+      while (unit(at) >= _zero && unit(at) <= _nine) {
+        at++;
+      }
+      return at;
+    }
+
+    final start = behindSign(0);
+    final end = behindDigits(start);
+    final from = unit(end) == _point ? end + 1 : end;
+    final to = behindDigits(from);
+    if (end == start && to == from) {
+      return null;
+    }
+    var exponent = 0;
+    if (to < text.length) {
+      final first = behindSign(to + 1);
+      final last = behindDigits(first);
+      // `e` or `E`.
+      if (unit(to) | 0x20 != 0x65 || last == first || last < text.length) {
+        return null;
+      }
+      for (var at = first; at < last && exponent <= 1000; at++) {
+        exponent = exponent * 10 + unit(at) - _zero;
+      }
+      if (unit(to + 1) == _minus) {
+        exponent = -exponent;
+      }
+    }
+    return (start: start, end: end, from: from, to: to, exponent: exponent);
+  }
 
   /// Reads [text]: digits with an optional sign, point and exponent, as
   /// Laravel's `decimal` cast does. Null when it is no number, and when its
   /// exponent is over 1000, which Laravel refuses too.
   static DecimalText? tryParse(String text) {
-    final match = _form.firstMatch(text);
-    if (match == null) {
+    final parts = _parts(text);
+    if (parts == null || parts.exponent.abs() > 1000) {
       return null;
     }
-    final negative = match[1] == '-';
-    final whole = match[2]!;
-    final fraction = match[3] ?? '';
-    if (whole.isEmpty && fraction.isEmpty) {
-      return null;
-    }
-    final written = match[4];
-    if (written == null) {
+    final negative = text.codeUnitAt(0) == _minus;
+    final whole = text.substring(parts.start, parts.end);
+    final fraction = text.substring(parts.from, parts.to);
+    final exponent = parts.exponent;
+    if (exponent == 0) {
       return DecimalText._(negative, whole, fraction);
-    }
-    final exponent = int.parse(written);
-    if (exponent.abs() > 1000) {
-      return null;
     }
     final digits = '$whole$fraction';
     final point = whole.length + exponent;

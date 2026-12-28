@@ -116,9 +116,17 @@ void main() {
         reason: '"$text"',
       );
     }
-    // Not a StackOverflowError, which a pattern ends in at such a length.
-    final endless = '1e${'0' * 16000000}5';
-    expect(() => Cast.decimalString(2).get(endless), throwsFormatException);
+  });
+
+  test('a text of any length is read, not a StackOverflowError as a pattern '
+      'ends in', () {
+    final cast = Cast.decimalString(1);
+    final zeros = '0' * 16000000;
+    expect(cast.get('1e${zeros}3'), '1000.0');
+    expect(cast.get('1e0000000003'), '1000.0');
+    expect(cast.get('${zeros}7.5$zeros'), '7.5');
+    expect(() => cast.get('1e${zeros}1001'), throwsFormatException);
+    expect(() => cast.get('${zeros}7.5${zeros}x'), throwsFormatException);
   });
 
   test('a number of many digits costs its length', () async {
@@ -178,6 +186,11 @@ void main() {
         account.increment('balance'),
         throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'balance')),
       );
+    });
+
+    test('takes one of any length', () async {
+      final digits = '7' * 4999999;
+      expect(await sum('${digits}7.5', 1), '${digits}8.50');
     });
 
     test('costs the length of the number', () async {

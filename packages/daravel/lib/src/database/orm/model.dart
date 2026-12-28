@@ -1003,7 +1003,7 @@ abstract base class Model extends _ModelHooks {
   static String? _numericTextOf(Object? value) => switch (value) {
     int() => '$value',
     double() => _floatText(value),
-    String() when _numericText.hasMatch(_phpTrim(value)) => value,
+    String() when DecimalText.isNumeric(_phpTrim(value)) => value,
     _ => null,
   };
 
@@ -1953,9 +1953,6 @@ abstract base class Model extends _ModelHooks {
       final String raw => _phpTrim(raw),
       _ => throw _notANumber(column, value),
     };
-    if (text != null && !_numericText.hasMatch(text)) {
-      throw _notANumber(column, value);
-    }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
       final held = DecimalText.tryParse(text);
@@ -1963,6 +1960,9 @@ abstract base class Model extends _ModelHooks {
         throw _notANumber(column, value);
       }
       return (held + _decimal(amount)).toFixed(cast.places);
+    }
+    if (text != null && !DecimalText.isNumeric(text)) {
+      throw _notANumber(column, value);
     }
     final current = text == null
         ? value as num
@@ -1981,12 +1981,6 @@ abstract base class Model extends _ModelHooks {
         column,
         'increment() of a value that is not a number',
       );
-
-  /// PHP's numeric string, without the white space around it: digits with
-  /// an optional sign, fraction and exponent.
-  static final RegExp _numericText = RegExp(
-    r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
-  );
 
   /// [text] without the white space PHP allows around a numeric string:
   /// " \t\n\r\v\f", and no other (not a no-break space, which Dart's
