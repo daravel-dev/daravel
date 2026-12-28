@@ -19,6 +19,14 @@ final class SaveNoteRequest extends FormRequest<SaveNoteInput> {
   };
 }
 
+/// A form of another input, which everybody may send.
+final class SaveTagRequest extends FormRequest<ValidatedData> {
+  const SaveTagRequest();
+
+  @override
+  Map<String, Object> rules(Request request) => {'tag': 'required'};
+}
+
 extension type const SaveNoteInput(ValidatedData _data)
     implements ValidatedData {
   String get title => _data.field(SaveNoteRequest.title);
@@ -90,6 +98,43 @@ void main() {
 
   test('the route carries its form request, as .validates does', () {
     expect(posted.formRequest, isA<SaveNoteRequest>());
+  });
+
+  // The handler reads the input of its own form, and only that one's
+  // authorize() guards it.
+  test('no other form request takes the place of the one it was given', () {
+    final router = Router();
+    Future<Object?> handler(Request request, SaveNoteInput data) async => null;
+    const form = SaveNoteRequest();
+    for (final (method, route) in [
+      ('POST', router.postValidated('/notes', form, handler)),
+      ('PUT', router.putValidated('/notes', form, handler)),
+      ('PATCH', router.patchValidated('/notes', form, handler)),
+      ('DELETE', router.deleteValidated('/notes', form, handler)),
+    ]) {
+      expect(
+        () => route.validates(const SaveTagRequest()),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            allOf(
+              contains('$method /notes'),
+              contains('SaveNoteRequest'),
+              contains('SaveTagRequest'),
+            ),
+          ),
+        ),
+      );
+      expect(route.formRequest, same(form));
+      expect(route.validates(form), same(route), reason: 'the same one');
+    }
+    // Of a route that reads request.validated() the last one counts.
+    final plain = router.post('/tags', (request) => null).validates(form);
+    expect(
+      plain.validates(const SaveTagRequest()).formRequest,
+      isA<SaveTagRequest>(),
+    );
   });
 }
 

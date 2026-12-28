@@ -206,28 +206,28 @@ final class Router {
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => post(path, _validated(handler)).validates(form);
+  ) => post(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `PUT`.
   RouteEntry putValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => put(path, _validated(handler)).validates(form);
+  ) => put(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `PATCH`.
   RouteEntry patchValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => patch(path, _validated(handler)).validates(form);
+  ) => patch(path, _validated(handler)).validates(form)..markTyped();
 
   /// [postValidated] for `DELETE`.
   RouteEntry deleteValidated<D extends ValidatedData>(
     String path,
     FormRequest<D> form,
     ValidatedHandler<D> handler,
-  ) => delete(path, _validated(handler)).validates(form);
+  ) => delete(path, _validated(handler)).validates(form)..markTyped();
 
   /// The kernel validates before the handler runs (`.validates`), so the
   /// input is there; [D] is an extension type over it, so the cast holds.

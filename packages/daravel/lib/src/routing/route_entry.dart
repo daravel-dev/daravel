@@ -189,6 +189,7 @@ final class RouteEntry {
   String? _summary;
   List<String> _tags = const <String>[];
   FormRequest? _formRequest;
+  bool _isTyped = false;
   Map<String, Object>? _rules;
   RouteResponse? _response;
   IdempotentMiddleware? _idempotency;
@@ -524,12 +525,25 @@ final class RouteEntry {
   /// `authorize()` false answers 403, invalid input 422. The handler reads
   /// the result with `request.validated()`. The rules also document the
   /// route (`dartisan openapi:generate`, generated clients).
+  ///
+  /// Of two form requests the last one counts. A route of
+  /// `Router.postValidated` and its relatives refuses another than its own:
+  /// its handler takes the input of that one.
   RouteEntry validates(FormRequest request) {
+    if (_isTyped && !identical(request, _formRequest)) {
+      throw StateError(
+        'The handler of route [${methods.join('|')} $path] takes the input '
+        'of ${_formRequest.runtimeType}, so ${request.runtimeType} cannot '
+        'validate it. Register the route with that form request and a '
+        'handler of its input.',
+      );
+    }
     _formRequest = request;
     return this;
   }
 
-  /// Like [validates] with inline rules (`request.validate(rules)`).
+  /// Like [validates] with inline rules (`request.validate(rules)`). Beside a
+  /// form request they do not run: they only document the input.
   RouteEntry rules(Map<String, Object> rules) {
     _rules = Map.unmodifiable(rules);
     return this;
@@ -669,6 +683,11 @@ final class RouteEntry {
 
   /// Marks this route as the fallback. Called by `Router.fallback`.
   void markFallback() => _isFallback = true;
+
+  /// Marks the handler as one that takes the input of the form request the
+  /// route has. Called by `Router.postValidated` and its relatives.
+  @internal
+  void markTyped() => _isTyped = true;
 
   /// Marks this route as a WebSocket endpoint. Called by `Router.ws`.
   void markWebSocket() => _isWebSocket = true;
