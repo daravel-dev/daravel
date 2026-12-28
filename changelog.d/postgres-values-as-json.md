@@ -1,4 +1,0 @@
-### Fixed
-
-- A PostgreSQL `timetz`, `bit`, `varbit`, `xml`, `"char"`, `pg_lsn`, range, multirange, `point`, `line`, `lseg`, `box`, `path`, `polygon`, `circle`, `tsvector` or `tsquery`, an enum made with `CREATE TYPE` and a `citext` go to JSON as the text that PostgreSQL shows (`[1,5)`, `10:20:30+07`), which is what Laravel answers. An answer with such a column, also one of a model that was read with all its columns, was a `500` (`Converting object to an encodable object failed`). `Cast.string` reads that text too, where it gave `Instance of 'UndecodedBytes'`. A `money`, an array of these types, a composite and an `hstore` still need `::text` in the query ([Serialization](docs/guide/orm.md#serialization)).
-- An enum cast (`EnumCast`) reads a column of an enum that PostgreSQL has made with `CREATE TYPE`. It read null.

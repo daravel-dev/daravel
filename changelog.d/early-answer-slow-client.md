@@ -1,3 +1,0 @@
-### Fixed
-
-- `dart:io`: a client that needed more than a second for an answer to a request whose body nobody read (one of more than 256 KiB, one sent in chunks, one that was not there within a second) lost the rest of that answer: over 4 Mbit/s it got 737 KB of 1 MB. It gets all of it now, as long as it goes on reading; outside Linux, one that reads slowly while it is still sending that body can lose the end as before, for the system does not tell there what has arrived. One that takes nothing of it is disconnected after `HTTP_IDLE_TIMEOUT`, and after a second when the answer is no longer than 64 KB or the server stops.
