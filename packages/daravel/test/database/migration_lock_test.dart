@@ -154,9 +154,12 @@ void main() {
                 ),
               ),
             );
-            expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(atLeast));
-            // And no longer than it says: this test ends before the minute is
-            // over that a run waits otherwise.
+            // And no longer than it says; the ten seconds are for a busy
+            // machine, which needs its time to connect.
+            expect(
+              watch.elapsedMilliseconds,
+              inInclusiveRange(atLeast, atLeast + 10000),
+            );
           }
           expect(log, ['a up'], reason: 'nothing of the refused runs ran');
           gate.complete();
