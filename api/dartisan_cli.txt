@@ -1675,6 +1675,7 @@ top adaptValue function -> Object?
 top adaptValue(0) required Object?
 top adaptValue(1) required String
 top adaptValue(2) required SqlDialect
+top adaptValue(from:) optional String?
 top addCliToBundle function -> void
 top addCliToBundle(bundle:) required String
 top addCliToBundle(cliBundle:) required String

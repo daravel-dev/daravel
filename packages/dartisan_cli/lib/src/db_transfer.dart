@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -192,6 +193,9 @@ final class DatabaseTransfer {
         case SqlDialect.mysql || SqlDialect.mariadb:
           await executor.execute('SET FOREIGN_KEY_CHECKS = 0');
         case SqlDialect.postgres:
+          if (source.dialectOf() == SqlDialect.postgres) {
+            await _usePlainTexts(executor);
+          }
           // Checked per statement otherwise: a self-reference to a later
           // row (or a cycle) would fail between chunks.
           deferred = await _deferForeignKeys(executor, order.toSet());
@@ -252,6 +256,17 @@ final class DatabaseTransfer {
     return report;
   }
 
+  /// Has PostgreSQL write a value as a text, or read one, in the same form on
+  /// both sides until the transaction ends. A role, a database or a server may
+  /// have settings of its own: a day is a month then on the other side, a
+  /// number ends early, and an amount has other signs.
+  static Future<void> _usePlainTexts(QueryExecutor executor) => executor.select(
+    "SELECT set_config('DateStyle', 'ISO, YMD', true) AS dates, "
+    "set_config('IntervalStyle', 'postgres', true) AS intervals, "
+    "set_config('extra_float_digits', '3', true) AS digits, "
+    "set_config('lc_monetary', 'C', true) AS amounts",
+  );
+
   /// The rows of [table] of the source, without those of the tables of
   /// [copied] that inherit from it or are its partitions: PostgreSQL gives
   /// these with it, and they are copied with their own table.
@@ -307,8 +322,10 @@ final class DatabaseTransfer {
     final written = {
       if (source.dialectOf() == SqlDialect.postgres)
         for (final c in shared)
-          if (!_isRead(c.type, dialect)) c.name,
+          if (!_isRead(c.type, types[c.name]!)) c.name,
     };
+    // SQLite has none: a column that is called `BIT` there holds any value.
+    final hasBits = source.dialectOf() != SqlDialect.sqlite;
     final keys = [
       for (final c in from)
         if (c.primary) c,
@@ -344,15 +361,26 @@ final class DatabaseTransfer {
         }
         query = query.offset(offset);
       }
-      final rows = await query.limit(chunk).get();
+      final page = query.limit(chunk);
+      final rows = written.isEmpty
+          ? await page.get()
+          : await source.transaction(() async {
+              await _usePlainTexts(await source.executor());
+              return page.get();
+            });
       if (rows.isEmpty) {
         return copied;
       }
       final converted = [
         for (final row in rows)
           {
-            for (final name in names)
-              name: adaptValue(row[name], types[name]!, dialect),
+            for (final column in shared)
+              column.name: adaptValue(
+                row[column.name],
+                types[column.name]!,
+                dialect,
+                from: hasBits ? column.type : null,
+              ),
           },
       ];
       for (var i = 0; i < converted.length; i += batch) {
@@ -494,15 +522,16 @@ final class DatabaseTransfer {
     ].join(', ');
   }
 
-  /// Whether a value of PostgreSQL's [type] is one that the [target] takes
-  /// as the driver reads it: a number, a text, a date, bytes. The others are
-  /// read as PostgreSQL writes them. A `time`, an `interval` or a range is an
-  /// object no other driver knows, and a document has lost what tells a text
-  /// from JSON, its `null` from `NULL` and the last digits of a long number.
-  static bool _isRead(String type, SqlDialect target) =>
+  /// Whether a value of PostgreSQL's [type] is one that a column of [into]
+  /// takes as the driver reads it: a number, a text, a date, bytes. The others
+  /// are read as PostgreSQL writes them. A `time`, an `interval` or a range is
+  /// an object no other driver knows, and a document has lost what tells a
+  /// text from JSON, its `null` from `NULL` and the last digits of a long
+  /// number.
+  static bool _isRead(String type, String into) =>
       _readTypes.hasMatch(type) ||
-      // A list becomes a JSON document elsewhere.
-      type == 'ARRAY' && target != SqlDialect.postgres;
+      // A list becomes a JSON document where it does not stay a list.
+      type == 'ARRAY' && into != 'ARRAY';
 
   // `inet::text` would add the mask that the value is shown without.
   static final RegExp _readTypes = RegExp(
@@ -674,8 +703,14 @@ final class DatabaseTransfer {
 /// [value] read from another database, as [dialect] stores a column of
 /// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
 /// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL, with
-/// the fraction of the second that the column keeps.
-Object? adaptValue(Object? value, String type, SqlDialect dialect) {
+/// the fraction of the second that the column keeps. The bits of a column of
+/// the type [from] are a number, digits or bytes, as [type] has it.
+Object? adaptValue(
+  Object? value,
+  String type,
+  SqlDialect dialect, {
+  String? from,
+}) {
   if (value == null) {
     return null;
   }
@@ -688,11 +723,15 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
     return jsonEncode(value);
   }
   final t = type.toLowerCase();
+  if (from != null && from.toLowerCase().startsWith('bit')) {
+    return adaptValue(_bitsFor(value, from, t, dialect), type, dialect);
+  }
   if (dialect == SqlDialect.postgres) {
     if (t.startsWith('bool')) {
       return switch (value) {
         bool() => value,
         num() => value != 0,
+        BigInt() => value != BigInt.zero,
         String() => const {
           '1',
           't',
@@ -703,7 +742,8 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
         _ => value,
       };
     }
-    return value;
+    // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
+    return value is BigInt ? '$value' : value;
   }
   if (value is DateTime) {
     final d = value.toUtc();
@@ -715,20 +755,81 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
         : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
               '${_fraction(d.millisecond * 1000 + d.microsecond, t, dialect)}';
   }
+  if (value is String && dialect.isMySqlFamily) {
+    final digits = _digitsOfSecond(t);
+    return digits == null
+        ? value
+        : value.replaceFirstMapped(
+            _secondFraction,
+            (m) => digits == 0
+                ? ''
+                : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
+          );
+  }
   return value;
 }
 
 /// [micros] as the digits behind a second, cut to those that a column of
-/// [type] keeps: MySQL would round them, up to the next year.
+/// [type] keeps.
 String _fraction(int micros, String type, SqlDialect dialect) {
-  final column = dialect.isMySqlFamily
-      ? RegExp(r'^(datetime|timestamp)(\((\d)\))?').firstMatch(type)
-      : null;
-  final digits = column == null ? 6 : int.parse(column[3] ?? '0');
+  final digits = dialect.isMySqlFamily ? _digitsOfSecond(type) ?? 6 : 6;
   return micros == 0 || digits == 0
       ? ''
       : '.${'$micros'.padLeft(6, '0').substring(0, digits)}';
 }
+
+/// How many digits behind a second a MySQL column of [type] keeps; null for
+/// one that holds no time. The server would round more of them, up to the
+/// next year.
+int? _digitsOfSecond(String type) => switch (_timeType.firstMatch(type)) {
+  null => null,
+  final column => int.parse(column[1] ?? '0'),
+};
+
+final RegExp _timeType = RegExp(
+  r'^(?:datetime|timestamp|date|time)(?:\((\d)\))?',
+);
+final RegExp _secondFraction = RegExp(r'(?<=:\d\d)\.\d+');
+
+/// The bits of [value], a PostgreSQL `bit` as its digits or a MySQL `BIT` as
+/// its number, for a column of [type]: the number that they make in a column
+/// of numbers or of MySQL's bits, digits in one of PostgreSQL's bits, and
+/// their bytes in one of bytes. [from] says how many there are.
+Object _bitsFor(Object value, String from, String type, SqlDialect dialect) {
+  final (bits, width) = value is String
+      ? (BigInt.parse('0$value', radix: 2), value.length)
+      : (
+          BigInt.parse('$value'),
+          int.parse(RegExp(r'\d+').firstMatch(from)?[0] ?? '1'),
+        );
+  if (type.startsWith('bit') && dialect == SqlDialect.postgres) {
+    return value is String ? value : bits.toRadixString(2).padLeft(width, '0');
+  }
+  if (_byteType.hasMatch(type)) {
+    final bytes = Uint8List((width + 7) >> 3);
+    for (var i = 1; i <= bytes.length; i++) {
+      bytes[bytes.length - i] = (bits >> 8 * (i - 1)).toUnsigned(8).toInt();
+    }
+    return bytes;
+  }
+  if (dialect == SqlDialect.sqlite
+      ? !_textType.hasMatch(type)
+      : _numberType.hasMatch(type)) {
+    return bits.isValidInt ? bits.toInt() : bits;
+  }
+  // Its digits would be another number to a document.
+  return value is String && type.startsWith('json') ? jsonEncode(value) : value;
+}
+
+final RegExp _byteType = RegExp(
+  '^(bytea|(var)?binary|(tiny|medium|long)?blob)',
+);
+final RegExp _numberType = RegExp(
+  r'^((tiny|small|medium|big)?int(eger|\d)?|bool(ean)?|bit|dec(imal)?|numeric|'
+  r'real|float|double)\b',
+);
+// In a column of any other type SQLite makes a number of a text of digits.
+final RegExp _textType = RegExp(r'^$|char|clob|text|json');
 
 /// `db:transfer --from=<connection> --to=<connection>`: copies an
 /// application's data to another database (SQLite to PostgreSQL, ...).

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -100,6 +101,7 @@ void main() {
       ('interval', ["'1 day 2 hours'"], ['1 day 02:00:00']),
       ('bit(3)', ["B'101'"], ['101']),
       ('int4range', ["'[1,5)'"], ['[1,5)']),
+      ('daterange', ["'[2024-02-01,2024-03-02)'"], ['[2024-02-01,2024-03-02)']),
       (
         'jsonb',
         ["'\"a text\"'", "'null'", 'NULL', "'true'", "'{\"b\": 1}'"],
@@ -117,6 +119,20 @@ void main() {
           texts,
         );
       });
+    }
+
+    /// A second schema of the database of [source], as a target.
+    Future<DatabaseManager> beside(DatabaseManager source) async {
+      Future<void> clean() async {
+        await source.statement('DROP SCHEMA IF EXISTS xfer_target CASCADE');
+        await source.statement('DROP TYPE IF EXISTS xfer_kind CASCADE');
+      }
+
+      addTearDown(clean);
+      await clean();
+      await source.statement("CREATE TYPE xfer_kind AS ENUM ('it''s', 'b')");
+      await source.statement('CREATE SCHEMA xfer_target');
+      return open(postgres, searchPath: 'xfer_target,public');
     }
 
     test('to PostgreSQL: each type is the same', () async {
@@ -151,16 +167,7 @@ void main() {
         'mark': ('"char"', "'x'"),
       };
       final source = open(postgres);
-      Future<void> clean() async {
-        await source.statement('DROP SCHEMA IF EXISTS xfer_target CASCADE');
-        await source.statement('DROP TYPE IF EXISTS xfer_kind CASCADE');
-      }
-
-      addTearDown(clean);
-      await clean();
-      await source.statement("CREATE TYPE xfer_kind AS ENUM ('it''s', 'b')");
-      await source.statement('CREATE SCHEMA xfer_target');
-      final target = open(postgres, searchPath: 'xfer_target,public');
+      final target = await beside(source);
       final made =
           'CREATE TABLE xfer_values (id INT PRIMARY KEY, '
           '${[for (final MapEntry(:key, :value) in columns.entries) '$key ${value.$1}'].join(', ')})';
@@ -180,6 +187,86 @@ void main() {
       expect(await target.table('xfer_values').count(), 2);
     });
 
+    test('a list to a column of PostgreSQL that has none is JSON', () async {
+      final source = open(postgres);
+      final target = await beside(source);
+      const lists = {
+        'roles': ('text[]', "'{admin,\"b, c\"}'", ['admin', 'b, c']),
+        'ids': ('int[]', "'{1,2}'", [1, 2]),
+        'none': ('int[]', "'{}'", <Object>[]),
+        'missing': ('text[]', 'NULL', null),
+      };
+      for (final into in ['jsonb', 'json', 'text']) {
+        await make(source, [
+          'CREATE TABLE xfer_values (id INT PRIMARY KEY, '
+              '${[for (final MapEntry(:key, :value) in lists.entries) '$key ${value.$1}'].join(', ')})',
+          'INSERT INTO xfer_values VALUES (1, '
+              '${[for (final list in lists.values) list.$2].join(', ')})',
+        ]);
+        await target.statement(
+          'CREATE TABLE xfer_target.xfer_values (id INT PRIMARY KEY, '
+          '${[for (final key in lists.keys) '$key $into'].join(', ')})',
+        );
+        await copy(source, target);
+        final shown = [for (final key in lists.keys) '$key::text'];
+        final row = (await target.select(
+          'SELECT ${shown.join(', ')} FROM xfer_target.xfer_values',
+        )).single;
+        for (final MapEntry(:key, :value) in lists.entries) {
+          final text = row[key] as String?;
+          expect(
+            text == null ? null : jsonDecode(text),
+            value.$3,
+            reason: '$key into $into',
+          );
+        }
+        await target.statement('DROP TABLE xfer_target.xfer_values');
+      }
+    });
+
+    test('the settings of a source do not turn round a day and a month, nor '
+        'cut a number', () async {
+      const columns = {
+        'days': ('daterange', "'[2024-02-01,2024-03-05)'"),
+        'dates': ('date[]', "'{2024-02-01}'"),
+        'span': ('interval', "'-1 year 2 mons -3 days 04:05:06'"),
+        'spot': ('point', "'(0.30000000000000004,1)'"),
+        'rates': ('float8[]', "'{0.30000000000000004}'"),
+      };
+      final source = open(postgres);
+      final target = await beside(source);
+      final made =
+          'xfer_values (id INT PRIMARY KEY, '
+          '${[for (final MapEntry(:key, :value) in columns.entries) '$key ${value.$1}'].join(', ')})';
+      await make(source, [
+        'CREATE TABLE $made',
+        'INSERT INTO xfer_values VALUES (1, '
+            '${[for (final (_, value) in columns.values) value].join(', ')})',
+      ]);
+      await target.statement('CREATE TABLE xfer_target.$made');
+      Future<List<Map<String, Object?>>> shown(DatabaseManager db) => db.select(
+        'SELECT ${[for (final name in columns.keys) '$name::text'].join(', ')} '
+        'FROM xfer_values',
+      );
+      final held = await shown(source);
+      // As a role or a database may have them.
+      await source.transaction(() async {
+        for (final setting in const [
+          "DateStyle = 'SQL, DMY'",
+          "IntervalStyle = 'sql_standard'",
+          'extra_float_digits = 0',
+        ]) {
+          await source.statement('SET LOCAL $setting');
+        }
+        await copy(source, target);
+        // An amount of `money` has the signs of a country.
+        expect(await source.select('SHOW lc_monetary'), [
+          {'lc_monetary': 'C'},
+        ]);
+      });
+      expect(await shown(target), held);
+    });
+
     test('to MySQL: a second keeps the digits that the column has, and none '
         'is rounded up', () async {
       final target = open(mysql);
@@ -197,6 +284,9 @@ void main() {
       }
       for (final (type, value, into, text) in const [
         ('time(6)', "'23:59:59.5'", 'TIME(3)', '23:59:59.500'),
+        ('time(6)', "'23:59:59.999999'", 'TIME(3)', '23:59:59.999'),
+        ('time(6)', "'23:59:59.999999'", 'TIME', '23:59:59'),
+        ('timestamp(6)', "'2024-01-02 01:02:03.5'", 'TIME', '01:02:03'),
         ('jsonb', "'\"a text\"'", 'JSON', '"a text"'),
         ('jsonb', "'null'", 'JSON', 'null'),
         ('int[]', "'{1}'", 'JSON', '[1]'),
@@ -206,6 +296,18 @@ void main() {
           {'v': text},
         ], reason: '$type $value');
       }
+      for (final (type, value, into, hex) in const [
+        ('bit(8)', "B'00000101'", 'BIT(8)', '5'),
+        ('bit(8)', "B'00000101'", 'BIT(64)', '5'),
+        ('bit(8)', "B'00000101'", 'INT', '5'),
+        ('bit(1)', "B'1'", 'BOOLEAN', '1'),
+        ('bit(8)', "B'00000101'", 'BINARY(1)', '05'),
+      ]) {
+        await sent(target, type, [value], into);
+        expect(await target.select('SELECT HEX(v) AS v FROM xfer_values'), [
+          {'v': hex},
+        ], reason: '$type to $into');
+      }
     }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null);
   }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
@@ -213,6 +315,9 @@ void main() {
     const columns = {
       'yes': ('BIT(1)', "b'1'", 'BOOLEAN', 1, 'true'),
       'bits': ('BIT(12)', '2049', 'INT', 2049, '2049'),
+      'flags': ('BIT(8)', '5', 'BIT(8)', 5, '00000101'),
+      'mask': ('BIT(4)', '2', 'BIT VARYING(8)', 2, '0010'),
+      'raw': ('BIT(12)', '258', 'BYTEA', 258, r'\x0102'),
       'state': ('TINYINT(1)', '2', 'INT', 2, '2'),
       'single': ('FLOAT', '16777216', 'REAL', 16777216.0, '1.6777216e+07'),
       'at': (
@@ -278,4 +383,42 @@ void main() {
       );
     }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
   }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
+
+  group('of SQLite', () {
+    test('a column called BIT holds what it holds', () async {
+      final target = open('sqlite::memory:');
+      final source = open('sqlite::memory:');
+      await make(target, ['CREATE TABLE xfer_values (id INTEGER, v BIT)']);
+      await make(source, [
+        'CREATE TABLE xfer_values (id INTEGER, v BIT)',
+        "INSERT INTO xfer_values VALUES (0, 1), (1, 1.5), (2, 'x'), (3, '')",
+      ]);
+      await copy(source, target);
+      expect(await target.table('xfer_values').orderBy('id').pluck('v'), [
+        1,
+        1.5,
+        'x',
+        '',
+      ]);
+    });
+
+    test('a day is read as the target reads one', () async {
+      final target = open(postgres);
+      final source = open('sqlite::memory:');
+      await make(target, [
+        'CREATE TABLE xfer_values (id INT PRIMARY KEY, v DATE)',
+      ]);
+      await make(source, [
+        'CREATE TABLE xfer_values (id INTEGER, v TEXT)',
+        "INSERT INTO xfer_values VALUES (1, '01/02/2024')",
+      ]);
+      await target.transaction(() async {
+        await target.statement("SET LOCAL DateStyle = 'SQL, DMY'");
+        await copy(source, target);
+      });
+      expect(await target.select('SELECT v::text AS v FROM xfer_values'), [
+        {'v': '2024-02-01'},
+      ]);
+    }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
+  });
 }
