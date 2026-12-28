@@ -2,20 +2,26 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r"""# Upgrading to 1.34
+const String pageUpgrading = r"""# Upgrading to 1.35
 
-This page is for an application that runs on Daravel 1.33.x and moves to
-1.34. It names every breaking change of 1.34. Each item begins with what to
-do, and concerns you only when you use what it names. The complete list is
+This page is for an application that runs on Daravel 1.34.x and moves to
+1.35. It names every breaking change of 1.35. Each item begins with what to
+do or what is so now, and concerns you only when you use what it names. The
+complete list is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.34 requires Dart 3.14 or later, as 1.33 does. An application still on 1.32
-does [Upgrading to 1.33](#upgrading-to-133) below first; you can then move to
-1.34 in one step, once you have gone through both.
+1.35 requires Dart 3.14 or later, as 1.34 does. An application still on 1.33
+does [Upgrading to 1.34](#upgrading-to-134) below first; you can then move to
+1.35 in one step, once you have gone through both.
 
-Look at one thing first: **a body of `DB.transaction` that ends its transaction
-itself**, with `ROLLBACK` or `COMMIT` as SQL
-([below](#what-changes-in-134)). `dartisan upgrade` names the files with such SQL.
-1.34 has no setting that you must change, and `dart fix` has nothing to do for it.
+Look at two things first. No compiler, test or start reports them:
+
+- **Clients that join a base URL and a path.** `https://api.example.com/` and
+  `/posts` make `//posts`, which is a `404` now
+  ([below](#135-what-fails-while-it-runs)).
+- **`TINYINT(1)` and `BIT` columns on MySQL and MariaDB.** They read as the number
+  they hold ([below](#135-what-gives-another-result-without-an-error)).
+
+1.35 has no setting that you must change, and `dart fix` has nothing to do for it.
 
 ## The steps
 
@@ -26,24 +32,407 @@ itself**, with `ROLLBACK` or `COMMIT` as SQL
    dartisan upgrade         # moves every Daravel package, names what to look at
    dart fix --apply
    dart analyze
+   dartisan lint
    dart test
    dartisan doctor
    ```
 
-   By hand, name `^1.34.0` in `pubspec.yaml` for `daravel` and for every other
+   By hand, name `^1.35.0` in `pubspec.yaml` for `daravel` and for every other
    Daravel package, all of them together, and run `dart pub upgrade`.
-2. Repair what `dart test` and `dartisan doctor` name. `doctor` makes every
-   singleton of the application, so run it where the database and Redis of your
-   `.env` answer.
-3. Go through the list below. The searches are `git grep`, which works the same
+2. Repair what these commands name. `doctor` makes every singleton of the
+   application, so run it where the database and Redis of your `.env` answer.
+3. Go through the lists below. The searches are `git grep`, which works the same
    in every shell and looks at the files git tracks. A search that finds nothing
    means the item does not concern you, unless the item says otherwise.
 4. If your project has an `AGENTS.md` made by Daravel, run
    `dartisan mcp:install` again: the file names the version the project uses.
 5. Run `dartisan doctor --production` with the settings of the server before the
-   deploy. 1.34 has no migration of its own.
+   deploy. 1.35 has no migration of its own.
 
-## What changes in 1.34
+## What changes in 1.35
+
+### 1.35: what can stop the start
+
+- **Take a whole segment of a path as one parameter.** A route with a parameter
+  beside fixed text or another parameter, such as `/files/{name}.{ext}` or
+  `/@{user}`, is an `ArgumentError` when it is registered. It was registered before,
+  but `routeParams['name']` was never there. Write `/files/{file}` with
+  `where('file', ...)`, and divide the value in the handler. The error names the
+  path; all of them at once:
+
+  ```bash
+  git grep -nE "[A-Za-z0-9@._~-]\{[A-Za-z0-9_]+[?*]?\}|/\{[A-Za-z0-9_:]+[?*]?\}[A-Za-z0-9@._~{-]|/:[A-Za-z0-9_]+[.:]" -- '*.dart'
+  ```
+- **Give a form request to the typed route itself**
+  (`git grep -nE "\.validates\(|(post|put|patch|delete)Validated\(" -- '*.dart'`).
+  A `postValidated`, `putValidated`, `patchValidated` or `deleteValidated` with
+  another form request in `.validates(...)` is a `StateError` when it is registered.
+  The one in `.validates` took the place of the route's own before, whose
+  `authorize()` was then not asked.
+- **Rename a member `embed` of a `Mailable`** (`git grep -nw "embed" -- '*.dart'`).
+  `Mailable` has a method of that name now, which puts an image into the message
+  ([Mail](mail.md)), so one with another signature no longer compiles.
+- **MariaDB: a new `foreignUuid()` to an old id needs a `CHAR(36)`**
+  (`git grep -n "foreignUuid(" -- '*.dart'`). With the `mariadb` driver on 10.7 or
+  newer, `uuid()`, `foreignUuid()` and `uuidMorphs()` make a `UUID` column, no longer
+  `CHAR(36)`, and MariaDB ties columns of one type only: the migration fails. For an
+  id that was made before 1.35 write:
+
+  ```dart
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+  ```
+
+  Where all migrations run again, as for a test database, all of these columns are
+  `UUID`. Such a column refuses a text that is no UUID, and gives one in capitals back
+  in small letters ([Database](database.md#types-that-depend-on-the-database)).
+- **`arguments: args` for `serveWith` is yours to add.** With it, a compiled server
+  that is given arguments says so and ends with 64; without it, it ignores them as
+  before. Look first at what starts the server: a unit file or a container that
+  passes an argument then no longer starts it.
+
+### 1.35: what fails while it runs
+
+- **Leave out one slash where a client joins a base URL and a path.** A path with an
+  empty segment before its end (`//posts`, `/api//posts`) is a `404`, as in Laravel;
+  it reached the route of `/posts`. Only a route that takes the rest of a path
+  (`{path*}`, or a constraint such as `.*`) still answers it. Slashes at the end make
+  no difference, as before. In the code and the settings of each client, look for a
+  base URL that ends with a slash, and in the access log for `//`:
+
+  ```bash
+  git grep -nE 'https?://[A-Za-z0-9.:_/-]+/([^A-Za-z0-9.:_/{#?%$-]|$)'
+  ```
+- **Resolve `.` and `..` before you send a path.** A path with such a segment, also
+  written `%2e`, is a `400`, on every engine. Browsers and most HTTP clients resolve
+  them already ([Routing](routing.md)).
+- **End the lines of a chunked body with CRLF.** A client that writes its chunks by
+  hand with LF gets its connection closed on `dart:io` too, as on the native engines.
+- **Name a method that the route has in `_method` and `X-HTTP-Method-Override`**
+  (`git grep -niE "_method|x-http-method-override"`, in the clients too). A word that
+  no route has (`FOO`) is a `405`, and what is no word (`P-T`) a `400`; the `POST`
+  route ran. An empty value, `GET`, `HEAD`, `OPTIONS`, `CONNECT` and `TRACE` are still
+  ignored.
+- **Check the parameters of `integer`, `numeric`, `alpha`, `alpha_num`, `alpha_dash`,
+  `url` and `uuid`: they count now.** They were ignored. `url:https` refuses
+  `http://…`, `integer:strict` refuses the `'5'` of a form or a query, `alpha:ascii`
+  refuses `é`, and `url:ftp` takes `ftp` and no longer `http`. `dartisan lint` reports a
+  parameter that the rule does not know (`uuid:v4`)
+  ([Validation](validation.md)). To find them:
+
+  ```bash
+  git grep -nE "[^A-Za-z_](integer|numeric|alpha|alpha_num|alpha_dash|url|uuid):[A-Za-z0-9]" -- '*.dart'
+  ```
+- **Double quotes around a parameter of a rule are no part of it any more**
+  (`git grep -nE '[a-z_]:([^ ]*,)?[!-#]' -- '*.dart'`). `in:"a"` takes `a`, where it took
+  `"a"`. So a parameter can hold a comma: `in:"red, dark",blue`. A quote that belongs to
+  the value is written twice: `in:"6"" pipe"` takes `6" pipe`.
+- **A backslash before a dot in a rule key makes the dot part of the key**
+  (`git grep -nE "[A-Za-z_*][\\]\.[A-Za-z_*]" -- '*.dart'`, which shows regular
+  expressions too). `r'a\.b'` is the key `a.b` of the input itself; it was the key `b`
+  below a key `a\`. The same holds for a field that a rule names.
+- **Read a `list<T>()` of the validated data as the type its rules guarantee**
+  (`git grep -n "\.list<" -- '*.dart'`). It converts all items at once, so
+  `list<int>('ids')` works for a form, and an item that is no `T` is a `StateError` at
+  the call. It failed only where the item was used. The list is a new one: what you
+  write into it no longer shows up in the validated data.
+- **MySQL and MariaDB: raise `DB_QUERY_TIMEOUT` where a `COMMIT` can take longer**
+  than that and five seconds, behind a backup that holds
+  `FLUSH TABLES WITH READ LOCK` for example. It is an
+  [`UnknownCommitException`](database.md#when-nobody-knows-whether-it-committed) then,
+  and its connection is closed; it was waited for as long as it took.
+- **MySQL and MariaDB: a `SELECT` in a transaction loses its connection after the same
+  time**, and the transaction with it, as one outside a transaction does. The server
+  stops most of them earlier. It does not where you have set a longer
+  `max_execution_time` or `max_statement_time` outside the transaction, as in
+  `onConnectionOpen` (`git grep -niE "max_(execution|statement)_time"`), nor, on MySQL,
+  for a stored function that writes. Raise `DB_QUERY_TIMEOUT` there, or give the
+  statement a hint: `/*+ MAX_EXECUTION_TIME(600000) */`
+  ([Database](database.md#statement-timeouts-on-mysql-and-mariadb)).
+- **MariaDB: a statement that the server stopped at `DB_QUERY_TIMEOUT` is a
+  `StatementTimeoutException` also where MariaDB gives no error.** After a standstill of
+  the server some of them were answered as if they had found nothing: no rows, a count
+  of 0, no row changed.
+- **`daravel_permission`: give every model an alias under `Relation.enforceMorphMap`**
+  (`git grep -n "enforceMorphMap(" -- '*.dart'`). Giving a role or a permission to a
+  model without one throws, as in Laravel; its class was stored.
+- **`daravel_permission`: a whole number is the id of a permission**
+  (`git grep -nE "(givePermissionTo|revokePermissionTo|syncPermissions)\(" -- '*.dart'`).
+  In these three it was read as the name of one. A text of digits is still a name.
+- **`daravel_payments`: catch `ServiceUnavailableHttpException` around your own call of
+  `handleWebhook`** (`git grep -n "handleWebhook(" -- '*.dart'`). It is what a gateway
+  without all its keys throws, with the `ConfigException` as its `cause`; that one was
+  thrown itself. The gateway gets a `503`, no longer a `500`.
+
+### 1.35: what gives another result, without an error
+
+- **Check each route whose constraint allows a slash** (`.*`, `.+`, `[^.]+`, `\S+`, a
+  router-wide `pattern`, a `whereIn` of values with a slash). Its parameter takes
+  several segments, as in Laravel, so the route answers deeper paths, and `/{any}` also
+  `/`. These were a `404`, or went to the fallback route, to `withUpstream` or to a
+  `{path*}` route nearer to the root. A more specific route still goes first, and so does
+  a file of `withStatic` in a folder. To keep one segment write `[^/]+`. The search shows
+  queries on such texts too:
+
+  ```bash
+  git grep -nE "(where|pattern)\('[A-Za-z0-9_]+', *r?'.*([.][*+]|\[\^|[\\][SDW]|/)" -- '*.dart'
+  ```
+- **Let a client that wants JSON name it first in `Accept`**
+  (`git grep -niE "accept.{0,6}:.*,.*json"`, in the clients too). With
+  `Accept: text/html, application/json` it gets what a browser gets: a redirect for a
+  guest or an invalid form, an HTML error page in debug mode. JSON anywhere in the
+  header was enough. The type with the highest `q` counts, and of several the first.
+  A client that sends only `application/json` sees no change.
+- **Compare a boolean with `data.boolean('flag')`, not as text**
+  (`git grep -nE "[!=]= *'(true|false)'" -- '*.dart'`). `string` and `maybeString` of
+  the validated data give `'1'` for true and `''` for false, as PHP does, and `'10'` for
+  a JSON `10.0`. They gave `'true'`, `'false'` and `'10.0'`.
+- **`request.integer('flag')` and `request.float('flag')` give 1 or 0 for a boolean**,
+  as in Laravel. They gave the fallback.
+- **Add `required` to the other field where it has to be there.** With `date_format`
+  on a field, `before:other`, `after:other` and their kind pass while `other` is
+  missing or `null`, as in Laravel; they failed. To find them:
+
+  ```bash
+  git grep -nE "date_format:[^']*(before|after)|(before|after)[^']*date_format:" -- '*.dart'
+  ```
+- **Write `uuid:4` where an id of that version is meant**
+  (`git grep -nwE "uuid" -- '*.dart'`). `uuid` alone lets the nil UUID and old GUIDs
+  through too, as in Laravel; it took only the versions 1 to 8.
+- **`in` takes a boolean and a number by the text that PHP gives them**: `in:1,0` takes
+  `true`, and `in:1` a JSON `1.0`. They were refused. It refuses nothing that it took.
+- **An empty key counts in the path of a value.** `distinct` compares the values below
+  one too, where it passed them. An `except` of `TrimStringsMiddleware`, or an input
+  transformer of your own, sees the whole path: `.password`, not `password`, for
+  `{"": {"password": …}}`.
+- **MySQL and MariaDB: give a `TINYINT(1)` that you compare with 1 the `boolean` cast**,
+  if it can hold other numbers than 0 and 1. The cast is true for any number but 0. Such
+  a column reads as the number it holds, as in Laravel. Every number above 0 was
+  read as 1, and one below as 0, so a status of 2 was a 1 in queries, in models and in
+  their JSON. The columns:
+
+  ```sql
+  SELECT table_name, column_name, column_type FROM information_schema.columns
+  WHERE table_schema = DATABASE()
+    AND (data_type = 'bit' OR column_type LIKE 'tinyint(1)%');
+  ```
+
+  The comparisons with 0 or 1, and what reads the first byte of a `BIT` (next item):
+
+  ```bash
+  git grep -nE "\['[A-Za-z_]+'\](\[0\]| *[!=]= *[01]\b)" -- '*.dart'
+  ```
+- **MySQL and MariaDB: read a `BIT` as a number**, `row['flags']` in place of
+  `row['flags'][0]`. It was a list of bytes. Above 2^63 - 1 it is a `BigInt`. Run
+  `dartisan model:sync` again for a model with such a column: its accessor is an `int`
+  now. A write still takes bytes. A few expressions over a `BIT` need a `+ 0`
+  ([Database](database.md)).
+- **MySQL and MariaDB: a `DATETIME`, `TIMESTAMP` or `TIME` has as many digits of the
+  second as its column**, as in Laravel: `2026-02-28 13:14:15.120` of a `DATETIME(3)`.
+  A query with a binding gave six, or none where they were zero. Look at code and
+  clients that compare or cut this text.
+- **MySQL and MariaDB: bind `'$number'` where a `BigInt` is meant as text**
+  (`git grep -nw "BigInt" -- '*.dart'`). It is sent as a number when a `BIGINT` holds
+  it; it was sent as text. Text is meant when you compare it with a column of text or a
+  JSON path, store it as a text under a JSON path, or name a member of an `ENUM` or
+  `SET`. Without an error, these find or store something else. A whole JSON column and
+  `JSON_CONTAINS` on MySQL refuse a number ([Database](database.md)).
+- **PostgreSQL: use `whereLike()` or `'ilike'` to search a `citext` without its case**
+  (`git grep -n ", *'like'," -- '*.dart'`). `where(column, 'like', ...)` compares the
+  text of the column, as in Laravel, so with its case; a `char(n)` is compared without
+  the spaces that fill it. `text` and `varchar` are as before.
+- **Migrations: a new `float()` is a double, a new `uuid()` on MariaDB a `UUID`**
+  (`git grep -nE "\.(float|uuid|foreignUuid|uuidMorphs|nullableUuidMorphs)\(" -- '*.dart'`).
+  Tables that exist keep their types, and `dartisan schema:diff` reports the difference.
+  Either change the column in a new migration, `table.float('ratio').change()`, or write
+  the old one as the table is: `table.float('ratio', precision: 24)`,
+  `table.char('id', length: 36)`.
+- **Migrations on MySQL and MariaDB: write each backslash of a default or of an
+  enumeration value once** (`git grep -nE "(defaultTo|enumeration)\(.*[\\][\\]" -- '*.dart'`;
+  in a text without `r`, `\\` is one). Two become two when the migration runs again, for
+  a new database; one was lost. On a connection whose `modes` has
+  `NO_BACKSLASH_ESCAPES`, give the default with `defaultRaw()`. An existing table keeps
+  its default: `t.string('type').defaultTo(r'App\Models\User').change()` mends one that
+  lost its backslashes.
+- **Count through `DB.table('posts')` where `updated_at` must stay**
+  (`git grep -nE "\.(increment|decrement)\(" -- '*.dart'`).
+  `Post.query().increment('views')` and `decrement` move `updated_at` of the rows, as in
+  Laravel, and with it a list ordered by it, a cache key or an ETag. `DB.table` knows
+  none of the scopes of the model: give their conditions yourself. A `bulkWriteGuards`
+  guard sees `updated_at` among the `values`. Give the model of a table without the
+  column `timestamps: false`.
+- **Make a row with `create({...})`, not with `update({...})` of a new model**
+  (`git grep -nE "newInstance\(|ModelNotFoundException" -- '*.dart'`). `update()` and
+  `updateQuietly()` of a model that was never saved, or is deleted, write nothing and
+  give `false`; they inserted it. `refresh()` of such a model gives it back, where it
+  threw a `ModelNotFoundException`: ask `model.exists`.
+- **`forceDelete()` fires `deleting` and `deleted` too**, between `forceDeleting` and
+  `forceDeleted`, as in Laravel (`git grep -nE "forceDelet(ing|ed|e\()" -- '*.dart'`).
+  An observer that does the same work in both does it twice: keep it in `deleting`, or
+  ask `model.isForceDeleting` there. One of a model without soft deletes hears only
+  `deleting` and `deleted`, so move there what listens to the other two. A `deleted`
+  that saves the model writes the row anew: ask `model.exists` first.
+- **Upgrade `daravel_activitylog` and `daravel_medialibrary` together with `daravel`.**
+  Beside 1.35, the first of 1.34 writes two `deleted` activities for one
+  `forceDelete()`, and the second deletes the media before a `deleting` observer can
+  cancel it.
+- **`sync`, `syncWithoutDetaching` and `toggle` take the text `'1'` for the id 1**
+  (`git grep -nE "\.(sync|syncWithoutDetaching|toggle)\(" -- '*.dart'`), as in Laravel.
+  `toggle(['1'])` detaches a row that is there, and `sync(['1'])` leaves it alone; they
+  wrote a second one, or a new one in its place. `attached` has numbers then.
+- **A pivot's `created_at` and `updated_at` are ISO-8601 dates in JSON**,
+  `2026-01-02T03:04:05.000000Z`; they were the text of the column
+  (`git grep -niw "pivot"`, in the clients). `model.pivot` in Dart is as before. Those
+  that you give to `attach()` are written as given, where a relation with
+  `withTimestamps` wrote the time of the call.
+- **`ResourceWrapping.wrap('items')` names the rows of a page too**
+  (`git grep -n "ResourceWrapping" -- '*.dart'`): `{items, links, meta}`, as in Laravel.
+  They stayed under `data`, so let the clients read them under the new key, and write a
+  Flutter client again with `dartisan client:flutter`.
+- **After `ResourceWrapping.disable()`, read a resource with `additional` or `withMeta`
+  data under `data`** (`git grep -nE "additional\(|withMeta\(" -- '*.dart'`). It answers
+  `{"data": {"id": 1}, "version": 1}`, as in Laravel, where it answered
+  `{"id": 1, "version": 1}`. For the OpenAPI document give such a route the schema of
+  the whole body, with `shape: .raw`.
+- **Put the entry of a resource before the merge that has the same key**
+  (`git grep -nE "merge(When)?\(|whenLoaded\(" -- '*.dart'`). Of a key that is there
+  twice the first value stays, as in Laravel; it was the last one. The function of
+  `whenLoaded` no longer runs for a loaded relation that is null: the entry is null.
+- **With another wrapper than `data`, tell the OpenAPI document which routes do not
+  follow it**: `contentType: 'application/vnd.api+json'` in `returns` for a
+  `JsonApiResource`, `raw: true` for a paginator without a resource
+  ([Routing](routing.md#declared-validation-and-responses)). It names the wrapper for
+  them too until then. Accept what `dartisan api:breaking` then says of a route with
+  `raw: true`, and of one whose item has a member of the wrapper's name: their document
+  changed, not their answer.
+- **The OpenAPI document has the values of `in` in the type of the field**: `[1, 2]` for
+  `integer|in:1,2`. It had the texts `["1", "2"]`. Look at what reads the document, such as
+  a client that another tool generates.
+- **A Flutter client that is generated again can have other types**: `List<int?>` and
+  `Future<User?>` where the metadata says that an element or an answer may be `null`,
+  and `Tag2` for a second object of the title `Tag`. Handle the `null`, or name the
+  class; `dart analyze` shows where. The answers of the API are the same.
+- **Such a client sends a boolean in a query as `1` or `0`**, no longer as `true` or
+  `false`. The `boolean` rule and `request.boolean` read both. Change a handler that
+  compares the text, `request.query['active'] == 'true'` (the search for `'true'` above
+  finds it).
+- **`daravel_permission`: look at the rows under an alias before you deploy**, if the
+  application has a morph map (`git grep -nE "[mM]orphMap\(" -- '*.dart'`) and shares its
+  tables with Laravel. The roles and permissions that Laravel gave under the alias had
+  no effect in Daravel, and have one now. New rows carry the alias; those under the
+  class still count ([Permissions](permissions.md#sharing-roles-with-a-laravel-app)).
+
+  ```sql
+  SELECT model_type, COUNT(*) FROM model_has_roles GROUP BY model_type;
+  SELECT model_type, COUNT(*) FROM model_has_permissions GROUP BY model_type;
+  ```
+- **`daravel_excel`: a control character stays in an XLSX export**, written as Excel
+  writes it (`_x0001_`); it was left out. An import reads `_x005F_x0001_` as the text
+  `_x0001_`, as Excel means it. PhpSpreadsheet does not know `_x005F_`.
+- **`CACHE_LIMITER=file`: open windows of rate limits start over once**, at the
+  upgrade. While old and new processes run beside each other, each version counts for
+  itself.
+- **`REVERB_SCALING_ENABLED`: each worker isolate reads the members of its presence
+  channels every 30 seconds** and sends its clients what they missed. Set another time
+  with `REVERB_SCALING_RECONCILE`, or `0` for never
+  ([Broadcasting](broadcasting.md#several-servers)).
+- **Join a channel before you send a client event on it** (`whisper` of Echo). A client
+  that has not joined gets `pusher:error` with the code `4009`; the event was dropped
+  without a word.
+- **`daravel_mcp`: a client that reads the code of an error finds `-32022`** for an
+  `MCP-Protocol-Version` the server does not know, with the known ones in
+  `data.supported`. It was `-32000`; the status is still `400`. A `GET` or `DELETE` with
+  such a header is a `405`.
+- **On Linux, `SIGHUP` stops a server as `SIGTERM` does**
+  (`git grep -niE "sighup|kill.* -(1|hup)\b"`, in scripts and unit files). It ended the
+  process at once, and had no effect on a server that is process 1 of a container. Under
+  `nohup` the server goes on, and with `APP_PROCESSES` above 1 the signal is still the
+  swap.
+- **A stop in which a worker isolate crashed ends with exit code 1**, and so does one in
+  which a process of `APP_PROCESSES` ended with an error of its own. It was 0. Look at
+  what reads the exit code, such as systemd or a deploy script.
+- **`LOG_CHANNEL`, `LOG_STACK` and `Log.channel` know every channel name of Laravel**
+  (`git grep -n "Log\.channel(" -- '*.dart'`). `single` and the others threw a
+  `ConfigException`. One that you registered under such a name still wins. Daravel has no
+  `slack`, `papertrail` or `syslog`: a warning at boot says what becomes of their lines
+  ([Configuration](configuration.md)).
+
+### 1.35: new names
+
+- **`AdvisingHealthCheck` and `ReconnectingRelay`** are new in `package:daravel`. Rename
+  yours, or hide the package's name in the import, where `dart analyze` reports a clash.
+- **An `extension` of your own that added what a class has now gives way to it**, and
+  nothing reports that: `Request.wantsJson`, `Model.isForceDeleting`, or a frequency of
+  the scheduler such as `everyThreeMinutes()`. Delete yours
+  (`git grep -nE "extension (.* )?on (Request|Model|ScheduledTask|HasManyThrough)" -- '*.dart'`).
+- **A `ChannelState` of your own with a relay is asked for `members`**
+  (`git grep -nE "implements .*(ChannelState|BroadcastRelay)" -- '*.dart'`):
+  `{'channels': [...]}`, answered by channel with
+  `{'members': {userId: userInfo}, 'silent': [userId, ...]}`, or with null when it cannot
+  tell now. One that refuses it is named once in the log, and its clients are told what
+  they were told before. A relay whose connection can be lost implements
+  `ReconnectingRelay`.
+
+## Back to 1.34
+
+Your code goes back together with the packages, since code that uses something new,
+such as `model.isForceDeleting` or `float(precision:)`, does not compile with 1.34, and
+some of what this page asks for means something else there: `givePermissionTo(3)` is a
+name again, and the parameters of `uuid:4` are ignored.
+
+- **On the server**, point `current` at the previous release and restart the
+  server, the workers and the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)).
+- **In the project**, put back the revision from before the upgrade, with its
+  `pubspec.yaml` and `pubspec.lock`, and run `dart pub get --enforce-lockfile`. A
+  bundle built with 1.35 must not be deployed any more: build again.
+- **In `.env`**, take out the channel names that 1.34 does not know from `LOG_CHANNEL`
+  and `LOG_STACK`: `single`, `stderr`, `errorlog`, `emergency`, `slack`, `papertrail`,
+  `syslog`. 1.34 does not start with one of them.
+
+1.35 has no migration of its own, so there is none to roll back. Servers and workers of
+both versions can run side by side on one database and one Redis while you change over,
+and while you go back; presence channels too. Know what they do not share:
+
+- **`daravel_permission` with a morph map.** 1.34 does not see the roles and permissions
+  that 1.35 stored under an alias, nor does it take them away. Give and take them only
+  once every process runs the same version. After the way back, and where no Laravel
+  application shares the tables, put the class into those rows, in
+  `model_has_permissions` too:
+
+  ```sql
+  UPDATE model_has_roles SET model_type = 'App\\Models\\User' WHERE model_type = 'user';
+  ```
+
+  That is for MySQL and MariaDB; on PostgreSQL and SQLite write each backslash once.
+- **`CACHE_LIMITER=file`.** Each version counts the attempts for itself, so a limit can
+  let twice as many through, and starts over once on the way back.
+- **Tables that 1.35 made on MariaDB with `uuid()`** keep their `UUID` columns. 1.34
+  makes a `CHAR(36)` for `foreignUuid()`, which MariaDB does not tie to them: do not run
+  such a migration with 1.34.
+- **Numbers on MySQL and MariaDB.** A `TINYINT(1)` that holds a 2 is a 1 again in the
+  answers of 1.34, and a `BIT` a list of bytes.
+- **Queued mail with an image from `embed()`.** A worker of 1.34 sends the image as an
+  attachment, and the message does not show it. Let the workers go over first, and back
+  last.
+
+## Upgrading to 1.34
+
+This part is for an application that runs on Daravel 1.33.x, whether it stops at
+1.34 or goes on to a later one. It names every breaking change of 1.34. Each item
+begins with what to do, and concerns you only when you use what it names. 1.34
+requires Dart 3.14 or later, as 1.33 does. An application still on 1.32 does
+[Upgrading to 1.33](#upgrading-to-133) below first.
+
+The steps are [those above](#the-steps). To stop at 1.34, name
+`">=1.34.0 <1.35.0"` for every Daravel package by hand and run `dart pub upgrade`:
+`^1.34.0` takes the later ones too. 1.34 has no migration of its own, and no setting
+that you must change.
+
+Look at one thing first: **a body of `DB.transaction` that ends its transaction
+itself**, with `ROLLBACK` or `COMMIT` as SQL
+([below](#what-changes-in-134)). `dartisan upgrade` names the files with such SQL.
+
+### What changes in 1.34
 
 - **Roll back a transaction by throwing in its body, not with `ROLLBACK` as SQL.**
   A body of `DB.transaction` that sent `ROLLBACK` or `ABORT`, also in a script or as
@@ -141,9 +530,9 @@ itself**, with `ROLLBACK` or `COMMIT` as SQL
   your alerts if they count warnings during a deploy
   ([Deployment](deployment.md#what-became-of-every-connection)).
 
-## Back to 1.33
+### Back to 1.33
 
-What this page asks for works with 1.33 too, so that code can stay.
+What this part asks for works with 1.33 too, so that code can stay.
 
 - **On the server**, point `current` at the previous release and restart the
   server, the workers and the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)).
@@ -159,14 +548,14 @@ meanwhile.
 ## Upgrading to 1.33
 
 This part is for an application that runs on Daravel 1.32.x, whether it stops at
-1.33 or goes on to 1.34. It names every breaking change of 1.33. Each item begins
-with what to do, and concerns you only when you use what it names. 1.33 requires
-Dart 3.14 or later, as 1.32 does. An application still on 1.31 does
+1.33 or goes on to a later one. It names every breaking change of 1.33. Each item
+begins with what to do, and concerns you only when you use what it names. 1.33
+requires Dart 3.14 or later, as 1.32 does. An application still on 1.31 does
 [Upgrading to 1.32](#upgrading-to-132) below first.
 
 The steps are [those above](#the-steps). To stop at 1.33, name
 `">=1.33.0 <1.34.0"` for every Daravel package by hand and run `dart pub upgrade`:
-`^1.33.0` takes 1.34 too. 1.33 has no migration of its own.
+`^1.33.0` takes the later ones too. 1.33 has no migration of its own.
 
 Look at one thing first, whatever your application uses: **a singleton that
 takes something of one request** no longer does so silently
