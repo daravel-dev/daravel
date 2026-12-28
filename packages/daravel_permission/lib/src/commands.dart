@@ -229,9 +229,13 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   @override
   Future<int> apply(String type, Object id, Role role) {
     final registrar = PermissionRegistrar.current;
+    final stored = morphTypesOf(type).first;
+    if (Relation.requiresMorphMap && Relation.morphedModel(stored) == null) {
+      throw StateError('No morph map defined for model [$type].');
+    }
     return DB.table('model_has_roles').insertOrIgnore({
       'role_id': role.id,
-      'model_type': morphTypesOf(type).first,
+      'model_type': stored,
       'model_id': id,
       if (registrar.teams) registrar.teamsKey: registrar.assignmentTeam(),
     });

@@ -1189,6 +1189,19 @@ void main() {
       expect(await levels('error'), isEmpty);
     });
 
+    test('the test client asks for a level and for progress at once', () async {
+      final client = McpTestClient(http, protocolVersion: '2026-07-28');
+      final answer = await client.request('tools/call', {
+        'name': 'import',
+        'arguments': {'steps': 1},
+        '_meta': {_logLevel: 'info'},
+      }, 'p');
+      expect(answer.notifications.map((message) => message['method']), [
+        'notifications/message',
+        'notifications/progress',
+      ]);
+    });
+
     // https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/logging#error-handling
     test('a level that does not exist is a 400 with -32602', () async {
       final error = _error(

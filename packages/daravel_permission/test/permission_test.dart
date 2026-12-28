@@ -1230,6 +1230,21 @@ void permissionTests({String? databaseUrl}) {
       await app.run(() async {
         expect(await types('model_has_roles'), isEmpty);
       });
+      // As `assignRole` of a model that the enforced map lacks.
+      Relation.requireMorphMap();
+      await expectLater(
+        dartisan([
+          'permission:assign',
+          '${ana.id}',
+          'writer',
+          r'--model=App\Models\Guest',
+        ]),
+        throwsStateError,
+      );
+      await app.run(() async {
+        expect(await types('model_has_roles'), isEmpty);
+      });
+      expect(await dartisan(['permission:assign', '${ana.id}', 'writer']), 0);
     });
 
     test('a model the enforced map lacks can be read, not written', () async {

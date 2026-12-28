@@ -163,7 +163,10 @@ final class McpTestClient {
       'params': <String, Object?>{
         ...?params,
         if (progressToken != null)
-          '_meta': <String, Object?>{'progressToken': progressToken},
+          '_meta': <String, Object?>{
+            if (params?['_meta'] case final Map<String, Object?> meta) ...meta,
+            'progressToken': progressToken,
+          },
       },
   };
 
