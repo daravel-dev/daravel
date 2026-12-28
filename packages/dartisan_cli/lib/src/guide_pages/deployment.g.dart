@@ -2039,6 +2039,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2063,6 +2064,16 @@ and the proxy time out, and nothing is logged for them; anything else that
 opens a file or a connection fails with `Too many open files`. The queue
 and scheduler units below hold few files and keep the default; an embedded
 queue or scheduler runs in the server's process and shares its limit.
+
+With the three `MALLOC_` settings glibc gives back the memory of a large upload
+or download. By default it keeps such buffers after they are freed, for each
+thread of its own, so the process stays about as large as its files made it, on
+either engine. That is no leak, but a memory limit (`MemoryMax`, a container's)
+is nearer. With logins, open streams and files of 20 to 60 MB three servers held
+500 to 650 MB after two hours, and one with these settings about 100 after one,
+for the same processor time a request. glibc reads them when the process starts,
+so they belong in the unit, or in `environment:` of a container, not in `.env`.
+musl (Alpine) ignores them.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:

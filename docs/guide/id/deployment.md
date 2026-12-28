@@ -2145,7 +2145,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:f5a4929ece3f -->
+<!-- sha256:ed288bc22b4a -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -2210,6 +2210,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2236,6 +2237,17 @@ apa pun lainnya yang membuka file atau koneksi gagal dengan
 `Too many open files`. Unit queue dan scheduler di bawah memegang sedikit
 file dan memakai bawaannya; queue atau scheduler yang di-embed berjalan di
 proses server dan berbagi batasnya.
+
+Dengan tiga setelan `MALLOC_` itu, glibc mengembalikan memori bekas upload atau
+download yang besar. Bawaannya, buffer seperti itu tetap disimpan setelah
+dilepas, per thread, sehingga proses tetap kira-kira sebesar saat melayani file
+itu, di engine mana pun. Ini bukan kebocoran, tetapi batas memori (`MemoryMax`,
+atau batas container) jadi lebih dekat. Dengan login, stream yang terbuka, dan
+file 20 sampai 60 MB, tiga server memegang 500 sampai 650 MB setelah dua jam,
+sedangkan satu server dengan setelan ini sekitar 100 MB setelah satu jam, dengan
+waktu prosesor per request yang sama. glibc membacanya saat proses dimulai, jadi
+tempatnya di unit, atau di `environment:` sebuah container, bukan di `.env`.
+musl (Alpine) mengabaikannya.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:
