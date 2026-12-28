@@ -656,7 +656,9 @@ the controller. A request beyond that waits its turn, in the order the
 requests arrived, before its handler has loaded anything. The turn is given
 back when the handler has returned its response or thrown, before the
 response is written and before `terminate()` runs, so a client that reads
-slowly, a streamed or SSE response and an open WebSocket hold none. A
+slowly, a streamed or SSE response (which a
+[silent MCP call](mcp.md#clients-of-2026-07-28) becomes after five seconds)
+and an open WebSocket hold none. A
 request body is read by the handler, so a client that *sends* slowly does
 hold a turn, until its body has arrived or `HTTP_REQUEST_TIMEOUT` ends the
 handler: put a proxy that buffers request bodies in front of a server that

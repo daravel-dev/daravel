@@ -15,6 +15,7 @@ final class McpConfig implements ConfigSection {
     this.maxBatchSize = 16,
     this.streamReplay = 100,
     this.streamPollInterval = const Duration(seconds: 1),
+    this.streamAfter = const Duration(seconds: 5),
   });
 
   /// The settings in `MCP_*`.
@@ -30,6 +31,7 @@ final class McpConfig implements ConfigSection {
       'MCP_STREAM_POLL',
       const Duration(seconds: 1),
     ),
+    streamAfter: env.duration('MCP_STREAM_AFTER', const Duration(seconds: 5)),
   );
 
   /// The defaults, for an application without `withMcp()`.
@@ -84,6 +86,12 @@ final class McpConfig implements ConfigSection {
   /// (`MCP_STREAM_POLL`, `1s`).
   final Duration streamPollInterval;
 
+  /// How long a call of a client of 2026-07-28 may send nothing before its
+  /// answer becomes a stream (`MCP_STREAM_AFTER`, `5s`; `0` for never): only
+  /// while it writes does the server learn that the client has gone. The
+  /// route is over then, with every middleware around it.
+  final Duration streamAfter;
+
   @override
   String get key => 'mcp';
 
@@ -97,6 +105,7 @@ final class McpConfig implements ConfigSection {
     'max_batch': maxBatchSize,
     'stream_replay': streamReplay,
     'stream_poll_ms': streamPollInterval.inMilliseconds,
+    'stream_after_ms': streamAfter.inMilliseconds,
   };
 
   /// The session stores of the stateful endpoints when one names a cache

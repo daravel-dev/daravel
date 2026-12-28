@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import 'src/modern.dart';
 import 'src/protocol.dart';
 
 /// An MCP client for tests, over a [TestClient].
@@ -36,13 +37,15 @@ final class McpTestClient {
   final String path;
 
   /// The revision asked for at [initialize]; afterwards the negotiated one.
+  /// `2026-07-28` needs no [initialize]: every [request] says by itself
+  /// what the client is and speaks.
   String protocolVersion;
 
   /// The `Mcp-Session-Id` the server gave at [initialize] (null for a
   /// stateless endpoint); sent with every later request.
   String? sessionId;
 
-  /// What `initialize` answered.
+  /// What `initialize` (or `server/discover`) answered.
   Map<String, Object?>? serverInfo;
 
   var _nextId = 1;
@@ -51,14 +54,24 @@ final class McpTestClient {
   Map<String, String> get headers => <String, String>{
     'accept': 'application/json, text/event-stream',
     'content-type': 'application/json',
-    if (_initialized) 'mcp-protocol-version': protocolVersion,
+    if (_initialized || _modern) 'mcp-protocol-version': protocolVersion,
     'mcp-session-id': ?sessionId,
   };
 
   bool _initialized = false;
 
+  bool get _modern => modernProtocolVersions.contains(protocolVersion);
+
+  /// What a request of 2026-07-28 says of the client in its `_meta`.
+  Map<String, Object?> _clientMeta = const {
+    metaClientInfo: {'name': 'daravel-mcp-test', 'version': '1.0.0'},
+    metaClientCapabilities: <String, Object?>{},
+  };
+
   /// Sends `initialize` and `notifications/initialized`, keeping the
-  /// session id and the negotiated revision.
+  /// session id and the negotiated revision. For 2026-07-28, which has
+  /// neither, it asks `server/discover`, and every later request carries
+  /// [clientInfo] and [capabilities]: a test runs with either revision.
   Future<McpTestResponse> initialize({
     Map<String, Object?> clientInfo = const {
       'name': 'daravel-mcp-test',
@@ -66,6 +79,15 @@ final class McpTestClient {
     },
     Map<String, Object?> capabilities = const {},
   }) async {
+    if (_modern) {
+      _clientMeta = {
+        metaClientInfo: clientInfo,
+        metaClientCapabilities: capabilities,
+      };
+      final discovered = await request('server/discover');
+      serverInfo = discovered.result;
+      return discovered;
+    }
     final response = await request('initialize', <String, Object?>{
       'protocolVersion': protocolVersion,
       'capabilities': capabilities,
@@ -96,7 +118,35 @@ final class McpTestClient {
   ]) async {
     final id = _nextId++;
     final body = jsonRpcRequest(id, method, params, progressToken);
-    return McpTestResponse.read(await post(body), id);
+    final response = await (_modern ? _postModern(body) : post(body));
+    return McpTestResponse.read(response, id);
+  }
+
+  /// Posts [body] with the metadata of 2026-07-28 (its own `_meta` wins),
+  /// and the headers that repeat what it asks for.
+  Future<TestResponse> _postModern(Map<String, Object?> body) {
+    final params = switch (body['params']) {
+      final Map<String, Object?> params => params,
+      _ => const <String, Object?>{},
+    };
+    final name = params['name'] ?? params['uri'];
+    return post(
+      <String, Object?>{
+        ...body,
+        'params': <String, Object?>{
+          ...params,
+          '_meta': <String, Object?>{
+            metaProtocolVersion: protocolVersion,
+            ..._clientMeta,
+            if (params['_meta'] case final Map<String, Object?> own) ...own,
+          },
+        },
+      },
+      extra: <String, String>{
+        'mcp-method': body['method']! as String,
+        if (name is String) 'mcp-name': encodeHeaderValue(name),
+      },
+    );
   }
 
   /// The JSON-RPC request [id] of [method].

@@ -1,8 +1,9 @@
 import 'package:daravel/daravel.dart';
 
-/// The MCP revisions an application server speaks, newest first. A client
-/// asking for one of them gets it; any other request is answered with the
-/// newest, as the specification's version negotiation says.
+/// The MCP revisions with an `initialize` handshake an application server
+/// speaks, newest first. A client asking for one of them gets it; any other
+/// request is answered with the newest, as their version negotiation says.
+/// Clients of 2026-07-28, which has no handshake, are served beside them.
 const List<String> mcpServerProtocolVersions = [
   '2025-11-25',
   '2025-06-18',
@@ -41,7 +42,8 @@ abstract final class McpErrorCode {
   /// The server failed while answering.
   static const int internalError = -32603;
 
-  /// A resource that does not exist (or is hidden from the caller).
+  /// A resource that does not exist (or is hidden from the caller); a
+  /// client of 2026-07-28 gets [invalidParams] in its place.
   static const int resourceNotFound = -32002;
 
   /// Transport-level refusals (an HTTP status with a JSON-RPC body), as

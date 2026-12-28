@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'modern.dart';
 import 'protocol.dart';
 import 'server.dart';
 import 'session_store.dart';
@@ -31,14 +32,25 @@ extension McpRouter on Router {
   ///
   /// A [stateless] endpoint keeps nothing between requests: `POST` only
   /// (`GET` and `DELETE` are 405), for public read-only servers behind a
-  /// CDN or several machines without a shared store.
+  /// CDN or several machines without a shared store. Clients of
+  /// 2026-07-28 are answered so on either kind of endpoint: that revision
+  /// has no sessions.
   ///
   /// With [streaming] (the default) a `POST` whose handler sends progress
   /// or log notifications is answered as a server-sent event stream, the
-  /// notifications first and the response last; otherwise, and for
-  /// clients that do not accept `text/event-stream`, as JSON. Without
-  /// [streaming] clients need only accept `application/json` and `GET` is
-  /// 405.
+  /// notifications first and the response last, and any other as JSON.
+  /// Without [streaming] clients need only accept `application/json` and
+  /// `GET` is 405. A client of 2026-07-28 that closes the stream cancels its
+  /// request; it also gets a stream when a call has sent nothing for
+  /// [streamAfter] (`MCP_STREAM_AFTER`, `5s`; [Duration.zero] for never),
+  /// for only while it writes does the server learn that the client has
+  /// gone. The middleware around the route ends then, as with any stream.
+  ///
+  /// A call is waited for, whatever it sends, inside a transaction that a
+  /// middleware opened around the route, where its notifications come with
+  /// the response, and once the server drains, where they are left out. So
+  /// is one that sends nothing where the timeout of the request stops its
+  /// work (`HTTP_CANCEL_ON_TIMEOUT=enforce`).
   ///
   /// Browser requests from an `Origin` not in [allowedOrigins]
   /// (`MCP_ALLOWED_ORIGINS`), not `APP_URL`'s and not `localhost` in
@@ -55,6 +67,7 @@ extension McpRouter on Router {
     Duration? sessionTtl,
     int? maxBodyBytes,
     int? maxBatchSize,
+    Duration? streamAfter,
   }) {
     final endpoint = McpHttpEndpoint(
       server,
@@ -65,6 +78,7 @@ extension McpRouter on Router {
       sessionTtl: sessionTtl,
       maxBodyBytes: maxBodyBytes,
       maxBatchSize: maxBatchSize,
+      streamAfter: streamAfter,
     );
     final route = match(
       const <String>['GET', 'POST', 'DELETE'],
@@ -96,8 +110,9 @@ typedef McpEndpointSessions = ({
   String? sessionStore,
 });
 
-/// The handler of `router.mcp`: the Streamable HTTP transport of the
-/// 2025-11-25 specification (and the revisions before it) for one server.
+/// The handler of `router.mcp`: the Streamable HTTP transport for one
+/// server, of the 2026-07-28 specification and of 2025-11-25 and the
+/// revisions before it.
 final class McpHttpEndpoint {
   /// The endpoint of [server]; null settings come from [McpConfig].
   McpHttpEndpoint(
@@ -109,6 +124,7 @@ final class McpHttpEndpoint {
     this.sessionTtl,
     this.maxBodyBytes,
     this.maxBatchSize,
+    this.streamAfter,
   });
 
   /// The server it serves.
@@ -135,19 +151,37 @@ final class McpHttpEndpoint {
   /// The largest batch, or [McpConfig.maxBatchSize].
   final int? maxBatchSize;
 
+  /// How long a call may send nothing before its answer becomes a stream, or
+  /// [McpConfig.streamAfter]; [Duration.zero] for never.
+  final Duration? streamAfter;
+
   static const Map<String, String> _noStore = {'cache-control': 'no-store'};
 
   /// Answers one request of the route.
   Future<Response> handle(Request request) async {
     final config = McpConfig.current;
+    final version = sentVersion(request.headers);
+    final modern = isModern(null, header: version);
     if (!_originAllowed(request.header('origin'), config)) {
-      return _refuse(403, 'Forbidden: the Origin is not allowed.');
+      return _refuse(
+        403,
+        'Forbidden: the Origin is not allowed.',
+        modern: modern,
+      );
     }
+    // GET and DELETE belong to sessions, which 2026-07-28 has none of.
     return switch (request.method.toUpperCase()) {
-      'POST' => _post(request, config),
-      'GET' => _get(request, config),
-      'DELETE' => _delete(request, config),
-      _ => Future.value(_refuse(405, 'Method Not Allowed.', headers: _allow)),
+      'POST' => _post(request, config, version),
+      'GET' when !modern => _get(request, config),
+      'DELETE' when !modern => _delete(request, config),
+      _ => Future.value(
+        _refuse(
+          405,
+          'Method Not Allowed.',
+          headers: modern ? const {'allow': 'POST'} : _allow,
+          modern: modern,
+        ),
+      ),
     };
   }
 
@@ -167,17 +201,29 @@ final class McpHttpEndpoint {
   static Response _refuse(
     int status,
     String message, {
-    int code = McpErrorCode.transportError,
+    int? code,
     Map<String, String>? headers,
+    bool modern = false,
   }) => Response.json(
-    jsonRpcError(null, code, message),
+    // 2026-07-28 leaves the codes from -32000 to -32019 to the past.
+    modern
+        ? modernError(
+            null,
+            McpError(code ?? McpErrorCode.invalidRequest, message),
+          )
+        : jsonRpcError(null, code ?? McpErrorCode.transportError, message),
     status: status,
     headers: <String, String>{..._noStore, ...?headers},
   );
 
   // --- POST --------------------------------------------------------------
 
-  Future<Response> _post(Request request, McpConfig config) async {
+  Future<Response> _post(
+    Request request,
+    McpConfig config,
+    String? headerVersion,
+  ) async {
+    var modern = isModern(null, header: headerVersion);
     final acceptsJson = _accepts(request, 'application', 'json');
     final acceptsStream = _accepts(request, 'text', 'event-stream');
     if (!acceptsJson || (streaming && !acceptsStream)) {
@@ -187,6 +233,7 @@ final class McpHttpEndpoint {
             ? 'Not Acceptable: the client must accept both application/json '
                   'and text/event-stream.'
             : 'Not Acceptable: the client must accept application/json.',
+        modern: modern,
       );
     }
     final contentType = (request.headers.contentType ?? '').toLowerCase();
@@ -194,6 +241,7 @@ final class McpHttpEndpoint {
       return _refuse(
         415,
         'Unsupported Media Type: the body must be application/json.',
+        modern: modern,
       );
     }
     final limit = maxBodyBytes ?? config.maxBodyBytes;
@@ -203,7 +251,11 @@ final class McpHttpEndpoint {
     try {
       bytes = await request.bytes();
     } on PayloadTooLargeHttpException {
-      return _refuse(413, 'Payload Too Large: at most $limit bytes.');
+      return _refuse(
+        413,
+        'Payload Too Large: at most $limit bytes.',
+        modern: modern,
+      );
     }
     if (jsonNestingOf(bytes, limit: config.maxJsonDepth) >
         config.maxJsonDepth) {
@@ -211,25 +263,41 @@ final class McpHttpEndpoint {
         400,
         'The JSON nests deeper than ${config.maxJsonDepth} levels.',
         code: McpErrorCode.invalidRequest,
+        modern: modern,
       );
     }
     final Object? payload;
     try {
       payload = decodeUntrustedJson(bytes);
     } on FormatException {
-      return _refuse(400, 'Parse error', code: McpErrorCode.parseError);
-    }
-
-    final headerVersion = request.header('mcp-protocol-version');
-    if (headerVersion != null &&
-        !mcpServerProtocolVersions.contains(headerVersion)) {
       return _refuse(
         400,
-        'Bad Request: unsupported MCP-Protocol-Version $headerVersion '
-        '(supported: ${mcpServerProtocolVersions.join(', ')}).',
+        'Parse error',
+        code: McpErrorCode.parseError,
+        modern: modern,
       );
     }
+
+    modern = modern || isModern(payload);
+    if (modern) {
+      try {
+        if (payload is Map<String, Object?> &&
+            payload['method'] is String &&
+            !payload.containsKey('id')) {
+          checkModernNotification(payload, headerVersion);
+          return Response(status: 202, headers: Headers(_noStore));
+        }
+        checkModernRequest(payload, request.headers);
+      } on McpError catch (error) {
+        return Response.json(
+          modernError(requestIdOf(payload), error),
+          status: 400,
+          headers: _noStore,
+        );
+      }
+    }
     final isInitialize =
+        !modern &&
         payload is Map<String, Object?> &&
         payload['method'] == 'initialize' &&
         payload.containsKey('id');
@@ -244,10 +312,10 @@ final class McpHttpEndpoint {
       );
     }
 
-    // The session.
+    // The session: none for 2026-07-28, whatever Mcp-Session-Id says.
     final McpSession session;
     McpSessionStore? store;
-    if (stateless) {
+    if (stateless || modern) {
       session = McpSession.stateless(
         server,
         headerVersion ?? mcpFallbackProtocolVersion,
@@ -304,6 +372,13 @@ final class McpHttpEndpoint {
     final firstNotification = Completer<void>();
     StreamController<Object?>? live;
     final wantsStream = streaming && acceptsStream && hasRequests;
+    // A stream would end at once when the server drains, and the call with
+    // it; waited for, it has the time that is left. And the route ends with a
+    // stream: a transaction around it would commit what the call has written
+    // so far. Asked here, not where a handler may have one of its own.
+    final drain = Container.current.tryMake<DrainSignal>();
+    final inTransaction = wantsStream && _inTransaction;
+    bool drains() => drain?.isDraining ?? false;
     void notify(Map<String, Object?> message) {
       final stream = live;
       if (stream != null) {
@@ -313,7 +388,7 @@ final class McpHttpEndpoint {
         return;
       }
       early.add(message);
-      if (!firstNotification.isCompleted) {
+      if (!firstNotification.isCompleted && !inTransaction && !drains()) {
         firstNotification.complete();
       }
     }
@@ -369,19 +444,52 @@ final class McpHttpEndpoint {
       }
     }
 
-    final work = server.handleMessage(payload, exchange);
+    final work = modern
+        ? request.cancellation.run(
+            () => server.handleMessage(payload, exchange),
+          )
+        : server.handleMessage(payload, exchange);
     if (!hasRequests) {
       await work;
       await finish();
       return Response(status: 202, headers: Headers(_noStore));
     }
     if (wantsStream) {
+      final silence = Completer<void>();
+      final after = streamAfter ?? config.streamAfter;
+      // Where the timeout of the request stops the work
+      // (HTTP_CANCEL_ON_TIMEOUT=enforce) it is waited for: a stream has none.
+      final patience =
+          modern &&
+              after > Duration.zero &&
+              CancellationToken.current?.remaining == null
+          ? Timer(after, () {
+              if (!inTransaction && !drains()) {
+                silence.complete();
+              }
+            })
+          : null;
       final streamed = await Future.any<bool>([
-        work.then((_) => false),
+        // A notification may come right before the answer, and both be here
+        // at once; or it was kept until now.
+        work.then((_) => early.isNotEmpty && !drains()),
         firstNotification.future.then((_) => true),
+        silence.future.then((_) => true),
       ]);
+      patience?.cancel();
       if (streamed) {
-        final controller = StreamController<Object?>();
+        final controller = StreamController<Object?>(
+          onCancel: () {
+            // Before 2026-07-28 a disconnect is not a cancellation.
+            if (modern && !(live?.isClosed ?? true)) {
+              request.cancellation.cancel(
+                drains()
+                    ? 'The server is stopping.'
+                    : 'The client closed the stream.',
+              );
+            }
+          },
+        );
         for (final message in early) {
           controller.add(SseEvent(message, event: 'message'));
         }
@@ -422,12 +530,32 @@ final class McpHttpEndpoint {
         isInitialize && sessionId != null && responses.single['result'] != null;
     return Response.json(
       payload is List<Object?> ? responses : responses.single,
+      status: modern ? _statusOf(responses.single) : 200,
       headers: <String, String>{
         ..._noStore,
         if (initialized) 'mcp-session-id': sessionId,
       },
     );
   }
+
+  /// Whether a middleware has opened a transaction around the route, on any
+  /// connection.
+  static bool get _inTransaction =>
+      Container.current
+          .tryMake<DatabaseManager>()
+          // ignore: invalid_use_of_internal_member (as daravel_payments does)
+          ?.inAnyApplicationTransaction ??
+      false;
+
+  /// The status of [response] to a request of 2026-07-28. What a handler
+  /// refuses is a 200: the endpoint and the method are there.
+  static int _statusOf(Map<String, Object?> response) => switch (response) {
+    _ when methodMissing[response] ?? false => 404,
+    // The codes the specification keeps for itself.
+    {'error': {'code': final int code}} when code <= -32020 && code >= -32099 =>
+      400,
+    _ => 200,
+  };
 
   static bool _isRequest(Object? message) =>
       message is Map<String, Object?> &&
@@ -671,9 +799,10 @@ final class McpHttpEndpoint {
     return '$scheme://$shown$port';
   }
 
-  /// Whether [request]'s `Accept` lists [type]/[subtype] (or a wildcard
-  /// for it) without `q=0`.
+  /// Whether [request]'s `Accept` takes [type]/[subtype]: the most specific
+  /// of the ranges for it decides, and one with `q=0` is a no.
   static bool _accepts(Request request, String type, String subtype) {
+    final ranges = <String, bool>{};
     for (final line in request.headers.all('accept')) {
       for (final range in line.split(',')) {
         final parts = range.split(';');
@@ -685,14 +814,12 @@ final class McpHttpEndpoint {
               (p) =>
                   p == 'q=0' || p == 'q=0.0' || p == 'q=0.00' || p == 'q=0.000',
             );
-        if (refused) {
-          continue;
-        }
-        if (media == '$type/$subtype' || media == '$type/*' || media == '*/*') {
-          return true;
-        }
+        ranges[media] = (ranges[media] ?? false) || !refused;
       }
     }
-    return false;
+    return ranges['$type/$subtype'] ??
+        ranges['$type/*'] ??
+        ranges['*/*'] ??
+        false;
   }
 }
