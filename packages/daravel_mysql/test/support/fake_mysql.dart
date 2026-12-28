@@ -51,6 +51,10 @@ final class FakeMySql {
   /// the usual; with [MySqlReply.hangUp] its connection ends instead.
   List<int>? Function(int command, String text) other = (_, _) => null;
 
+  /// Whether a connection says nothing more from this command on. It stays
+  /// open.
+  bool Function(int command, String text) mutes = (_, _) => false;
+
   /// The texts that came.
   final List<String> texts = [];
 
@@ -106,8 +110,8 @@ abstract final class MySqlReply {
     ...payload,
   ];
 
-  static List<int> ok([int sequence = 1]) =>
-      packet(sequence, [0, 0, 0, 2, 0, 0, 0]);
+  static List<int> ok([int sequence = 1, int status = 2]) =>
+      packet(sequence, [0, 0, 0, status, 0, 0, 0]);
 
   static List<int> error(int code, String message, [int sequence = 1]) =>
       packet(sequence, [
@@ -211,6 +215,7 @@ final class _Session {
   final Socket _socket;
   Uint8List _bytes = Uint8List(0);
   bool _isOpen = false;
+  bool _isMute = false;
   Future<void> _last = Future<void>.value();
 
   void _read(Uint8List data) {
@@ -261,6 +266,10 @@ final class _Session {
   };
 
   Future<void> _answer(int command, int? value, String text) async {
+    _isMute = _isMute || _fake.mutes(command, text);
+    if (_isMute) {
+      return;
+    }
     try {
       switch (command) {
         case 0x17 || 0x0e:

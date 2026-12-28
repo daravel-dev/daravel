@@ -1,12 +1,224 @@
 import 'dart:async';
 
+import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart' show SavepointExecutor, SeenEnds;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 import 'support/fake_mysql.dart';
 
+/// A server for [driver], which has one connection and a second for a
+/// statement.
+Future<(FakeMySql, MySqlDriver)> _start({
+  StatementTimeoutMode mode = StatementTimeoutMode.server,
+  bool isMariaDb = false,
+}) async {
+  final server = await FakeMySql.start();
+  final driver = MySqlDriver(
+    host: '127.0.0.1',
+    port: server.port,
+    database: 'd',
+    username: 'u',
+    password: 'p',
+    dialect: isMariaDb ? SqlDialect.mariadb : SqlDialect.mysql,
+    maxConnections: 1,
+    queryTimeout: const Duration(seconds: 1),
+    statementTimeoutMode: mode,
+  );
+  addTearDown(() async {
+    await server.close();
+    await driver.close();
+  });
+  final version = isMariaDb ? '11.8.2-MariaDB' : '8.4.0';
+  server.other = (_, text) =>
+      text.contains('VERSION()') ? MySqlReply.texts({'v': version}) : null;
+  await driver.connect();
+  return (server, driver);
+}
+
+/// What [work] fails with; it has twice the time it may take.
+Future<Object?> _errorOf(Future<Object?> work, {int seconds = 12}) => work
+    .then<Object?>((_) => null, onError: (Object error) => error)
+    .timeout(Duration(seconds: seconds), onTimeout: () => 'no end');
+
 /// A server that stops answering without closing the connection.
 void main() {
+  // MySqlDriver.backstopGrace is five seconds: both ways at once.
+  Future<void> inBothModes(
+    Future<void> Function(FakeMySql server, MySqlDriver driver) body,
+  ) => Future.wait([
+    for (final mode in StatementTimeoutMode.values)
+      _start(mode: mode).then((made) => body(made.$1, made.$2)),
+  ]);
+
+  test('no answer to START TRANSACTION: the server is gone, nothing has '
+      'run, and the next statement has a connection', () async {
+    await inBothModes((server, driver) async {
+      server.mutes = (_, text) => text == 'START TRANSACTION';
+      var runs = 0;
+      final error = await _errorOf(driver.transaction((tx) async => runs++));
+      expect(error, isA<TimeoutException>());
+      expect('$error', contains('START TRANSACTION'));
+      expect(driver.isUnreachable(error!), isTrue);
+      expect(runs, 0);
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('no answer to COMMIT: nobody knows whether it was saved, and the next '
+      'statement has a connection', () async {
+    await inBothModes((server, driver) async {
+      server.mutes = (_, text) => text == 'COMMIT';
+      final error = await _errorOf(
+        driver.transaction((tx) => tx.select('SELECT ? AS n', [1])),
+      );
+      expect(error, isA<UnknownCommitException>());
+      expect(driver.isUnreachable(error!), isFalse);
+      expect(server.texts, isNot(contains('ROLLBACK')));
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('no answer to a statement that the server itself ends in time: it is '
+      'gone, whatever the body waits for', () async {
+    Future<void> lose({required bool isMariaDb, required bool isKept}) async {
+      final (server, driver) = await _start(isMariaDb: isMariaDb);
+      server.before = (value) async {
+        if (value == 1) await Completer<void>().future;
+      };
+      // MariaDB ends every statement, MySQL a SELECT.
+      Future<Object?> run(QueryExecutor tx, int value) => isMariaDb
+          ? tx.execute('UPDATE t SET n = ?', [value])
+          : tx.select('SELECT ? AS n', [value]);
+      Object? then;
+      final error = await _errorOf(
+        driver.transaction((tx) async {
+          if (isKept) await run(tx, 2);
+          try {
+            return await run(tx, 1);
+          } finally {
+            then = await _errorOf(run(tx, 2));
+          }
+        }),
+      );
+      expect(
+        error,
+        isA<StatementTimeoutException>()
+            .having((e) => e.isUnanswered, 'isUnanswered', isTrue)
+            .having((e) => e.timeout, 'timeout', const Duration(seconds: 1)),
+      );
+      expect('$then', contains('connection closed'));
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    }
+
+    await Future.wait([
+      for (final isMariaDb in [false, true])
+        for (final isKept in [false, true])
+          lose(isMariaDb: isMariaDb, isKept: isKept),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('no answer where a server always has one at once, to a savepoint or '
+      'when a text is prepared: it is gone too', () async {
+    const query = 0x03, prepare = 0x16;
+    Future<void> lose(
+      bool Function(int command, String text) mutes,
+      Future<Object?> Function(QueryExecutor tx) body,
+    ) => inBothModes((server, driver) async {
+      server.mutes = mutes;
+      expect(
+        await _errorOf(driver.transaction(body)),
+        isA<StatementTimeoutException>(),
+      );
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+
+    await Future.wait([
+      lose(
+        (command, text) => command == query && text == 'SAVEPOINT s',
+        (tx) => SavepointExecutor.set(tx, 's'),
+      ),
+      lose(
+        (command, text) => command == prepare && text.startsWith('UPDATE'),
+        (tx) => tx.execute('UPDATE t SET n = 1'),
+      ),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('no answer when the server is asked whether an error has ended the '
+      'transaction: it is gone too', () async {
+    await inBothModes((server, driver) async {
+      server
+        ..fails.add(1)
+        ..killError = (1205, 'Lock wait timeout exceeded')
+        ..mutes = ((_, text) => text == 'DO 0')
+        // One is open now, says the server.
+        ..other = (_, text) =>
+            text == 'START TRANSACTION' ? MySqlReply.ok(1, 3) : null;
+      final error = await _errorOf(
+        driver.transaction<void>((tx) async {
+          await tx.execute('UPDATE t SET n = ?', [1]).catchError((_) => 0);
+          await (tx as SeenEnds).settleEnds();
+        }),
+      );
+      expect(server.texts, isNot(contains('COMMIT')));
+      expect(error, isA<MySQLClientException>());
+      expect(driver.isUnreachable(error!), isTrue);
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('a write in a transaction on MySQL, which no server ends, has its '
+      'time, and so has one that waits for its turn', () async {
+    final (server, driver) = await _start();
+    server.before = (value) async {
+      if (value == 1) await Future<void>.delayed(const Duration(seconds: 7));
+    };
+    final rows = await driver
+        .transaction(
+          (tx) => Future.wait([
+            tx.execute('UPDATE t SET n = ?', [1]).then((_) => const []),
+            tx.select('SELECT ? AS n', [2]),
+          ]),
+        )
+        .timeout(const Duration(seconds: 12));
+    expect(rows.last.single, {'n': 2});
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('what may take longer in a transaction is waited for: a script, of '
+      'which MariaDB ends each statement, and a SELECT that has a time of its '
+      'own', () async {
+    Future<void> waits(
+      Future<Object?> Function(QueryExecutor tx) body, {
+      bool isMariaDb = false,
+    }) async {
+      final (server, driver) = await _start(isMariaDb: isMariaDb);
+      server
+        ..mutes = ((_, text) => text.startsWith('INSERT'))
+        ..before = (_) => Completer<void>().future;
+      final error = await _errorOf(driver.transaction(body), seconds: 8);
+      expect(error, 'no end');
+    }
+
+    await Future.wait([
+      waits(isMariaDb: true, (tx) async {
+        await UnpreparedExecutor.run(tx, 'INSERT INTO t VALUES (1); SELECT 1');
+        return null;
+      }),
+      waits(
+        (tx) => tx.select('SELECT /*+ MAX_EXECUTION_TIME(9000) */ ? AS n', [1]),
+      ),
+      for (final (isMariaDb, name) in [
+        (false, 'max_execution_time'),
+        (true, 'MAX_STATEMENT_TIME'),
+      ])
+        waits(isMariaDb: isMariaDb, (tx) async {
+          await tx.execute('SET SESSION $name = 0');
+          return tx.select('SELECT ? AS n', [1]);
+        }),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
   for (final mode in StatementTimeoutMode.values) {
     test('a transaction whose statement is never answered ends, and gives its '
         'place back (timeouts of the ${mode.name})', () async {

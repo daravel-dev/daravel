@@ -612,7 +612,7 @@ class MySQLConnection {
 
   Future<void> _settleEnds() async {
     try {
-      await execute("DO 0");
+      await _boundary("DO 0");
     } catch (_) {
       if (!_connected) return; // The COMMIT tells that.
     }
@@ -1240,7 +1240,9 @@ class MySQLConnection {
           numbers: numbers, rows: rows, isScript: isScript));
 
   /// Daravel: [execute] for a buffered result, bounded by [limit]: past it
-  /// the socket is closed, and the future fails with what [late] gives.
+  /// the socket is closed, and the future fails with what [late] gives. In a
+  /// transaction the time counts from the turn of the command: the ones
+  /// before it have their own.
   Future<IResultSet> executeClosingAfter(
     String query,
     Object? params,
@@ -1248,15 +1250,18 @@ class MySQLConnection {
     Object Function() late, {
     bool numbers = false,
     RowsWanted? rows,
-  }) =>
-      _atOnce(query, params,
-          numbers: numbers, rows: rows, closeAfter: limit, late: late) ??
-      closingAfter(
-        _serialized(() =>
-            _execute(query, params, false, null, numbers: numbers, rows: rows)),
-        limit,
-        late,
-      );
+  }) {
+    if (_atOnce(query, params,
+            numbers: numbers, rows: rows, closeAfter: limit, late: late)
+        case final running?) {
+      return running;
+    }
+    Future<IResultSet> run() =>
+        _execute(query, params, false, null, numbers: numbers, rows: rows);
+    return _inOwnTransaction
+        ? _serialized(() => closingAfter(run(), limit, late))
+        : closingAfter(_serialized(run), limit, late);
+  }
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
   /// comes, after those queued before it, and again once it is prepared.
@@ -1826,9 +1831,12 @@ class MySQLConnection {
   ///
   /// Daravel: past [rollbackLimit] without an answer to the `ROLLBACK`, those
   /// of the commands before it included, the connection is closed instead.
+  /// Likewise past [limit] without one to the `START TRANSACTION` or the
+  /// `COMMIT`.
   Future<T> transactional<T>(
       FutureOr<T> Function(MySQLConnection conn) callback,
-      {Duration? rollbackLimit}) async {
+      {Duration? rollbackLimit,
+      Duration? limit}) async {
     if (_inOwnTransaction ||
         (!_queueConcurrentCalls && _transactionGate != null)) {
       throw MySQLClientException("Already in transaction");
@@ -1839,6 +1847,7 @@ class MySQLConnection {
     final gate = Completer<void>();
     _transactionGate = gate;
     try {
+      _boundaryLimit = limit;
       return await runZoned(() => _runTransaction(callback, rollbackLimit),
           zoneValues: {_transactionZoneKey: gate});
     } finally {
@@ -2034,6 +2043,18 @@ class MySQLConnection {
   static const _betweenWords =
       r'(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
 
+  /// Daravel: sends [sql], which begins the transaction, commits it, or asks
+  /// whether it is open. A server that says nothing to it for [_boundaryLimit]
+  /// is gone: the connection is closed.
+  Future<void> _boundary(String sql) => switch (_boundaryLimit) {
+        null => execute(sql),
+        final limit => executeClosingAfter(sql, null, limit,
+            () => TimeoutException('No answer to $sql', limit)),
+      };
+
+  /// The `limit` of the [transactional] that runs.
+  Duration? _boundaryLimit;
+
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback,
       Duration? rollbackLimit) async {
@@ -2043,7 +2064,7 @@ class MySQLConnection {
     _callbackEnded = false;
     _transactionFailedAt = null;
     _isEnding = true; // Not of the callback yet.
-    await execute("START TRANSACTION");
+    await _boundary("START TRANSACTION");
     _isEnding = _hasEndedEarly = _isInDoubt = _mayBeRolledBack = false;
     _hasSentCommit = false;
     _isProvable = true;
@@ -2066,7 +2087,7 @@ class MySQLConnection {
       final wasConnected = _connected;
       _isEnding = true;
       try {
-        await execute("COMMIT");
+        await _boundary("COMMIT");
       } on MySQLServerException {
         rethrow;
       } catch (error, stackTrace) {

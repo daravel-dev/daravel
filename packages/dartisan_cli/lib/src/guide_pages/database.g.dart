@@ -866,16 +866,28 @@ error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
-| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; outside a transaction a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
+| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
-Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. The timeout of the job or request
-a statement belongs to works in both modes, inside a transaction too: `KILL
-QUERY` through a second connection stops the statement
-([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
-`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
-waiting for a row lock, a write or a locking read (`lockForUpdate`,
+Inside a transaction the backstop holds where the server answers, or stops the
+statement, within that time: at a `SELECT`, on MariaDB at a write too, at a
+savepoint, and in both modes at the start of the transaction and at its
+`COMMIT`. A connection that says nothing to one of these is gone (a host that
+vanished, a firewall that forgot it), and the server rolls back what was open.
+A `COMMIT` without an answer is an
+[`UnknownCommitException`](#when-nobody-knows-whether-it-committed). What may
+be at work for longer is waited for: a write on MySQL, a `CALL`, an
+`ALTER TABLE`, a script of `DB.unprepared`, and a `SELECT` with a time of its
+own, by `/*+ MAX_EXECUTION_TIME(600000) */` or by a `SET SESSION` earlier in the
+transaction. Where a `COMMIT` can take longer than `DB_QUERY_TIMEOUT` and five
+seconds, behind a backup that holds `FLUSH TABLES WITH READ LOCK` for one, raise
+that timeout.
+
+The timeout of the job or request a statement belongs to works in both modes,
+inside a transaction too: `KILL QUERY` through a second connection stops the
+statement ([Operations](operations.md#requests-past-their-timeout)). Each
+connection also sets `innodb_lock_wait_timeout` (the server's default is
+50 s), so a statement waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`
 retries after rolling the whole attempt back, as Laravel retries "Lock
 wait timeout exceeded". In `server` mode the lock wait is
