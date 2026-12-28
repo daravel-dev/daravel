@@ -367,16 +367,23 @@ Map<String, Object?> _envelope(
   };
 }
 
-/// Whether [schema], or the one of [named] that its `$ref` names, has a
-/// member [key].
+/// Whether [schema] has a member [key], behind a `$ref` to one of [named] and
+/// behind `oneOf: [it, {type: null}]`.
 bool _hasMember(
   Map<String, Object?> schema,
   String? key,
   Map<String, Map<String, Object?>> named,
 ) {
-  final ref = schema[r'$ref'];
-  final item = ref is String ? named[ref.split('/').last] : schema;
-  final members = item?['properties'];
+  final seen = <Object>{};
+  while (seen.add(schema)) {
+    schema = switch (schema[r'$ref'] ?? schema['oneOf'] ?? schema['anyOf']) {
+      final String ref => named[ref.split('/').last] ?? schema,
+      [final Map<String, Object?> item, {'type': 'null'}] ||
+      [{'type': 'null'}, final Map<String, Object?> item] => item,
+      _ => schema,
+    };
+  }
+  final members = schema['properties'];
   return members is Map && members.containsKey(key);
 }
 

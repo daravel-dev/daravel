@@ -133,6 +133,28 @@ void main() {
           () => _OrderResource(1),
           (r) => r.returns(const {r'$ref': '#/components/schemas/Order'}),
         ),
+        'such an item or null': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {
+            'oneOf': [
+              {r'$ref': '#/components/schemas/Order'},
+              {'type': 'null'},
+            ],
+          }),
+        ),
+        'null or such an item': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {
+            'anyOf': [
+              {'type': 'null'},
+              order,
+            ],
+          }, name: 'OrderOrNull'),
+        ),
+        'such an item or null by its name': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {r'$ref': '#/components/schemas/OrderOrNull'}),
+        ),
         'a list of such items': (
           () => JsonResource.collection([1, 2], _OrderResource.new),
           (r) => r.returns(order, name: 'Order', shape: .collection),
@@ -166,6 +188,20 @@ void main() {
           (r) => r.returns(integer, shape: .cursorPaginated, raw: true),
         ),
       };
+
+  test('two names for each other come to an end', () {
+    final router = Router();
+    for (final (name, other) in const [('One', 'Other'), ('Other', 'One')]) {
+      router.get('/$name', (_) => null).returns({
+        r'$ref': '#/components/schemas/$other',
+      }, name: name);
+    }
+    final schema = _at(buildOpenApi(router.routes), [
+      'paths', '/One', 'get', 'responses', '200', 'content', //
+      'application/json', 'schema',
+    ]);
+    expect((schema! as Map<String, Object?>)['required'], ['data']);
+  });
 
   for (final wrapper in ['data', 'items', null]) {
     group('under ${wrapper ?? 'no key'}:', () {
@@ -229,6 +265,13 @@ void _expectSchema(
   if (schema[r'$ref'] case final String ref) {
     schema =
         _at(document, ref.split('/').skip(1).toList())! as Map<String, Object?>;
+    return _expectSchema(value, schema, path, document);
+  }
+  if ((schema['oneOf'] ?? schema['anyOf']) case final List<Object?> variants) {
+    schema = variants.cast<Map<String, Object?>>().singleWhere(
+      (each) => (each['type'] == 'null') == (value == null),
+    );
+    return _expectSchema(value, schema, path, document);
   }
   final types = switch (schema['type']) {
     final List<Object?> all => all,

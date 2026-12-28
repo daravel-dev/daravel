@@ -21,7 +21,7 @@ final class _OrderResource extends JsonResource<int> {
   _OrderResource(super.resource, {this.short = false, this.data = 'x'});
 
   final bool short;
-  final String? data;
+  final Object? data;
 
   @override
   Map<String, Object?> toArray(Request? request) => {
@@ -193,6 +193,44 @@ void main() {
             'x',
           ],
         ),
+        // One that can be null, itself or by its name.
+        'maybeOrder': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {
+            'oneOf': [
+              {r'$ref': '#/components/schemas/Order'},
+              {'type': 'null'},
+            ],
+          }),
+          [
+            1,
+            [1, 2],
+            'x',
+          ],
+        ),
+        'orderOrNull': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {
+            'anyOf': [
+              {'type': 'null'},
+              order,
+            ],
+          }, name: 'OrderOrNull'),
+          [
+            1,
+            [1, 2],
+            'x',
+          ],
+        ),
+        'orderOrNullByName': (
+          () => _OrderResource(1),
+          (r) => r.returns(const {r'$ref': '#/components/schemas/OrderOrNull'}),
+          [
+            1,
+            [1, 2],
+            'x',
+          ],
+        ),
         'shortOrder': (
           () => _OrderResource(1, short: true),
           (r) => r.returns(order, name: 'Order'),
@@ -299,6 +337,23 @@ void main() {
           (r) => r.returns(numberApi, name: 'NumberApi'),
           1,
         ),
+        // Its links and meta are beside `data` as well as in it.
+        'apiAndMore': (
+          () => _NumberApi(1).additional({
+            'links': {'self': '/'},
+            'meta': {'version': 1},
+          }),
+          (r) => r.returns({
+            ...numberApi,
+            'properties': const {
+              'id': {'type': 'string'},
+              'attributes': {'title': 'Number', ...number},
+              'links': {'type': 'object'},
+              'meta': {'type': 'object'},
+            },
+          }, name: 'LinkedApi'),
+          1,
+        ),
         'apiList': (
           () => apiRows([1, 2]),
           (r) => r.returns(numberApi, name: 'NumberApi', shape: .collection),
@@ -325,6 +380,26 @@ void main() {
           'then ${cursorPage.nextCursor!.encode()}: [1, 2]',
         ),
       };
+  // Without a wrapper: `data` is the item's, also when its schema forgets it.
+  final bare = <String, Object?>{
+    'bareText': 'x',
+    'bareObject': {'n': 2},
+    'bareNull': null,
+  };
+  for (final MapEntry(key: name, value: data) in bare.entries) {
+    cases[name] = (
+      () => _OrderResource(1, data: data),
+      (r) => r.returns(const {
+        'type': 'object',
+        'required': ['n', 'status'],
+        'properties': {
+          'n': integer,
+          'status': {'type': 'string'},
+        },
+      }, name: 'Payment'),
+      [1, 'paid'],
+    );
+  }
   // The same from a route that says it, and a list, which has to say it.
   RouteEntry say(RouteEntry route, {String? contentType, bool raw = false}) {
     final RouteResponse(:schema, :name, :shape) = route.declaredResponse!;
@@ -384,6 +459,9 @@ void main() {
       );
       final api = client.files['lib/src/api.dart']!;
       for (final MapEntry(key: name, value: (_, _, told)) in cases.entries) {
+        if (wrapper != null && bare.containsKey(name)) {
+          continue;
+        }
         // What the method makes of the decoded body.
         final convert = RegExp(
           '> $name\\([^]*?final json = [^;]*;\\s*return ([^;]*);',
@@ -419,7 +497,10 @@ Object? told(Object? Function(Object? json) read, String body) {
 Object? tell(Object? answer) => switch (answer) {
   Number(:final n) => n,
   NumberApi(:final attributes) => attributes.n,
+  LinkedApi(:final attributes) => attributes.n,
+  Payment(:final n, :final status) => [n, status],
   Order(:final n, :final items, :final data) => [n, items, data],
+  OrderOrNull(:final n, :final items, :final data) => [n, items, data],
   Note(data: null) => [null],
   Note(:final data) => data,
   SignedNote(:final data) => data,

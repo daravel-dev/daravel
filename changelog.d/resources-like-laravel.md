@@ -17,6 +17,6 @@
 
 ### Fixed
 
-- An item whose schema has a member of the wrapper's name itself (a notification with `data`) has no wrapper in the OpenAPI document, as `JsonResource` answers it, and the Flutter client reads it. The document had one, and the client threw.
+- An item whose schema has a member of the wrapper's name itself (a notification with `data`) has no wrapper in the OpenAPI document, as `JsonResource` answers it, and the Flutter client reads it, also when the schema says that it may be null (`oneOf: [it, {type: null}]`). The document had one, and the client threw. After `ResourceWrapping.disable()` the client also reads an item with a `data` member that its schema leaves out.
 - Flutter client: a paginator that a route returns without a resource keeps its page numbers and URLs. It was page 1 of 1, without a next page.
 - `dartisan api:breaking`: a response that goes from one JSON media type to another (`application/json` to `application/vnd.api+json`) is a `WARNING`, and its fields are compared, since the generated client reads any JSON. It was `BREAKING`, and the fields were not looked at.

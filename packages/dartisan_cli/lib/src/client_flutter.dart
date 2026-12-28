@@ -776,20 +776,30 @@ final class _Generator {
     if (response.raw) {
       return 'json';
     }
-    final key = ResourceWrapping.key ?? 'data';
+    final wrapper = ResourceWrapping.key;
+    final key = wrapper ?? 'data';
     if (response.shape == ResponseShape.item) {
-      final schema = response.schema;
-      final members = (_components[_refOf(schema)] ?? schema)['properties'];
-      if (members is Map && members.containsKey(key)) {
-        // Such an item gets no wrapper, unless it leaves that member out:
-        // its others tell.
+      final members = _itemOf(response.schema)['properties'];
+      if (members is Map && (wrapper == null || members.containsKey(key))) {
+        // An item with that member gets no wrapper, unless it leaves it out,
+        // and without a wrapper it can have one that its schema leaves out:
+        // its other members tell.
         final names = members.keys.map((name) => _str('$name')).join(', ');
         return 'jsonUnwrapped(json, ${_str(key)}, const [$names])';
       }
     }
-    return ResourceWrapping.key == 'data'
+    return wrapper == 'data'
         ? "jsonObject(json)['data']"
         : 'jsonUnwrapped(json, ${_str(key)})';
+  }
+
+  /// What [schema] is behind a `$ref` and behind `oneOf: [it, {type: null}]`.
+  Map<String, Object?> _itemOf(Map<String, Object?> schema) {
+    final seen = <Object>{};
+    while (seen.add(schema)) {
+      schema = _nonNullVariant(schema) ?? _components[_refOf(schema)] ?? schema;
+    }
+    return schema;
   }
 
   // -------------------------------------------------------------------------
