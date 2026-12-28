@@ -215,6 +215,9 @@ Unlike those above, these change what the client does.
   may also fail with the system's `SocketException` for a reset: closing a
   connection can reset it when the server had not read all the client sent.
   `connection_reset_test.dart` (Daravel's own) asks for a reset.
+- `performance_regression_test.dart`: the four budgets are for the processor
+  time of the isolate (Daravel's `OwnTime`), not for the time on the clock,
+  which on a busy machine is that of other programs too.
 - `strict-casts`, `strict-inference` and `strict-raw-types` (Daravel's
   analyzer modes): `as String` / `as String?` on `colAt`/`colByName`
   values (`dynamic`) in `concurrency`, `integrations`, `multi_statement`,
