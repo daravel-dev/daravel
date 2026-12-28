@@ -84,8 +84,8 @@ Application createApp() =>
 
 `MCP_ALLOWED_ORIGINS`, `MCP_SESSION_STORE` (`process`), `MCP_SESSION_TTL`
 (`2h`), `MCP_MAX_BODY` (4 MiB), `MCP_MAX_JSON_DEPTH` (64), `MCP_MAX_BATCH`
-(16), `MCP_STREAM_REPLAY` (100) and `MCP_STREAM_POLL` (`1s`) set the
-defaults of every endpoint.
+(16), `MCP_STREAM_REPLAY` (100), `MCP_STREAM_POLL` (`1s`) and
+`MCP_STREAM_AFTER` (`5s`) set the defaults of every endpoint.
 
 This is your application's MCP server. `dartisan mcp:serve` (in
 `dartisan_cli`) is the development one, which gives coding agents your

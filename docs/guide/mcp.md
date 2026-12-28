@@ -330,12 +330,21 @@ speaks and offers.
   proxy must pass them on as they are.
 - **Leaving is cancelling.** The server learns that a client has closed the
   connection only while it writes to it. A call that has sent nothing for
-  5 seconds is therefore answered with an event stream from then on, which
-  has no request timeout and writes a comment every 15 seconds until the
-  result is there. When the server drains, the stream ends and the call is
-  cancelled. An endpoint with `streaming: false` does not learn that its
-  client has gone, nor does a call that sends nothing under
+  `MCP_STREAM_AFTER` (`5s`) is therefore answered with an event stream from
+  then on, which has no request timeout and writes a comment every 15 seconds
+  until the result is there. When the server drains, a stream ends and its
+  call is cancelled. An endpoint with `streaming: false` does not learn that
+  its client has gone, nor does a call that sends nothing under
   `HTTP_CANCEL_ON_TIMEOUT=enforce`: there the timeout stops it.
+- **A stream ends the route.** When it begins, the middleware around the route
+  comes to its end while the call still runs: a lock that one of them holds is
+  given back, and so is the turn of `HTTP_MAX_CONCURRENCY`. Take such a lock
+  in the tool, or have silent calls waited for, with `MCP_STREAM_AFTER=0` or,
+  for one endpoint, `streamAfter: Duration.zero`. A call is waited for in any
+  case inside a transaction that a middleware opened around the route, and
+  once the server drains. A transaction belongs in the tool all the same: a
+  tool that throws is answered with its failure, for clients of every
+  revision, and the transaction around the route commits.
 - **Caching.** Lists and resources say that they are not to be cached
   (`ttlMs: 0`, `cacheScope: private`), since `authorize` may show the next
   user something else.

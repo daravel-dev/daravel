@@ -92,8 +92,8 @@ Application createApp() =>
 
 `MCP_ALLOWED_ORIGINS`, `MCP_SESSION_STORE` (`process`), `MCP_SESSION_TTL`
 (`2h`), `MCP_MAX_BODY` (4 MiB), `MCP_MAX_JSON_DEPTH` (64), `MCP_MAX_BATCH`
-(16), `MCP_STREAM_REPLAY` (100), dan `MCP_STREAM_POLL` (`1s`) menentukan
-default setiap endpoint.
+(16), `MCP_STREAM_REPLAY` (100), `MCP_STREAM_POLL` (`1s`), dan
+`MCP_STREAM_AFTER` (`5s`) menentukan default setiap endpoint.
 
 Ini adalah server MCP aplikasi Anda. `dartisan mcp:serve` (di
 `dartisan_cli`) adalah server untuk development, yang memberi coding agent

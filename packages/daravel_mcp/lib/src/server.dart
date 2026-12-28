@@ -247,17 +247,20 @@ final class McpServerDefinition {
         return null; // The client gave up on it: no response.
       }
       return jsonRpcResult(id, result);
-    } on OperationCancelledException {
-      return null;
     } on McpError catch (error) {
-      return token.isCancelled
-          ? null
-          : <String, Object?>{
-              'jsonrpc': '2.0',
-              'id': id,
-              'error': error.toJson(),
-            };
+      if (token.isCancelled) {
+        return null;
+      }
+      final response = <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': error.toJson(),
+      };
+      methodMissing[response] = methodMissing[error];
+      return response;
     } catch (error, stackTrace) {
+      // Also an OperationCancelledException of the client's own cancelling.
+      // One of a step with a token of its own is a failure as any other.
       if (token.isCancelled) {
         return null;
       }
@@ -438,8 +441,14 @@ final class McpServerDefinition {
     };
   }
 
-  static McpError _notFound(String method) =>
-      McpError(McpErrorCode.methodNotFound, 'Method not found: $method');
+  static McpError _notFound(String method) {
+    final error = McpError(
+      McpErrorCode.methodNotFound,
+      'Method not found: $method',
+    );
+    methodMissing[error] = true;
+    return error;
+  }
 
   bool get _offersResources =>
       resources.isNotEmpty || resourceTemplates.isNotEmpty;
@@ -599,8 +608,6 @@ final class McpServerDefinition {
         final value = await found.handle(validator.validated(), context);
         return McpToolResult.from(value);
       });
-    } on OperationCancelledException {
-      rethrow;
     } on McpError {
       rethrow;
     } on ValidationException catch (error) {
@@ -619,6 +626,9 @@ final class McpServerDefinition {
         error.message.isEmpty ? 'Error ${error.status}.' : error.message,
       ).toJson(version);
     } catch (error, stackTrace) {
+      if (error is OperationCancelledException && context.isCancelled) {
+        rethrow; // Nobody waits for an answer.
+      }
       _report('MCP tool ${found.name} failed', error, stackTrace);
       return _internalToolError(error).toJson(version);
     }

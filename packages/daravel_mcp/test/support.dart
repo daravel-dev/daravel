@@ -291,11 +291,13 @@ Object? guardOutage;
 
 /// An application serving [testServer] at `/mcp` (stateful) and
 /// `/mcp/public` (stateless), and [server] at `/mcp/json` without
-/// streaming.
+/// streaming; [routes] adds more. It has a second database connection,
+/// `shop`.
 Application buildApp({
   Map<String, String> env = const {},
   McpServerDefinition? server,
   String? basePath,
+  void Function(Router router, McpServerDefinition server)? routes,
 }) {
   final definition = server ?? testServer();
   return Application.configure(basePath: basePath ?? Directory.current.path)
@@ -308,6 +310,10 @@ Application buildApp({
         ...env,
       })
       .withLogLevel(LogLevel.critical)
+      .withDatabaseConnection(
+        'shop',
+        (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+      )
       .withMcp(servers: [definition])
       .withAuth((auth) {
         // `Authorization: Bearer member-7` or `admin-1`; actingAs too.
@@ -338,6 +344,7 @@ Application buildApp({
             ..mcp('/mcp', server: definition)
             ..mcp('/mcp/public', server: definition, stateless: true)
             ..mcp('/mcp/json', server: definition, streaming: false);
+          routes?.call(router, definition);
         },
       )
       .create();

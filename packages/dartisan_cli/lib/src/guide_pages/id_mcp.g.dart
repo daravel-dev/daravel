@@ -344,13 +344,23 @@ server.
   (`-32020`), jadi proxy harus meneruskannya apa adanya.
 - **Pergi berarti membatalkan.** Server baru tahu bahwa client sudah menutup
   koneksi saat ia menulis ke koneksi itu. Karena itu panggilan yang belum
-  mengirim apa pun selama 5 detik dijawab dengan event stream sejak saat
-  itu, yang tidak punya request timeout dan menulis komentar setiap 15 detik
-  sampai hasilnya ada. Saat server melakukan drain, stream itu berakhir dan
-  panggilannya dibatalkan. Endpoint dengan `streaming: false` tidak tahu
-  bahwa client-nya sudah pergi, begitu pula panggilan yang tidak mengirim apa
-  pun dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: di sana timeout yang
-  menghentikannya.
+  mengirim apa pun selama `MCP_STREAM_AFTER` (`5s`) dijawab dengan event
+  stream sejak saat itu, yang tidak punya request timeout dan menulis komentar
+  setiap 15 detik sampai hasilnya ada. Saat server melakukan drain, stream
+  berakhir dan panggilannya dibatalkan. Endpoint dengan `streaming: false`
+  tidak tahu bahwa client-nya sudah pergi, begitu pula panggilan yang tidak
+  mengirim apa pun dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: di sana timeout
+  yang menghentikannya.
+- **Stream mengakhiri route.** Saat stream dimulai, middleware di sekeliling
+  route berjalan sampai selesai sementara panggilannya masih bekerja: lock
+  yang dipegang salah satunya dilepas, begitu pula giliran
+  `HTTP_MAX_CONCURRENCY`. Ambil lock seperti itu di dalam tool, atau biarkan
+  panggilan yang diam ditunggu, dengan `MCP_STREAM_AFTER=0` atau, untuk satu
+  endpoint, `streamAfter: Duration.zero`. Panggilan selalu ditunggu di dalam
+  transaction yang dibuka middleware di sekeliling route, dan setelah server
+  mulai drain. Meski begitu, tempat transaction adalah di dalam tool: tool
+  yang melempar exception dijawab dengan kegagalannya, untuk client dari
+  revisi mana pun, dan transaction di sekeliling route tetap di-commit.
 - **Cache.** Daftar dan resource menyebut bahwa isinya tidak untuk di-cache
   (`ttlMs: 0`, `cacheScope: private`), karena `authorize` bisa menampilkan
   hal lain ke user berikutnya.

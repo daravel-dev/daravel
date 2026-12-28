@@ -42,7 +42,10 @@ extension McpRouter on Router {
   /// clients that do not accept `text/event-stream`, as JSON. Without
   /// [streaming] clients need only accept `application/json` and `GET` is
   /// 405. A client of 2026-07-28 that closes the stream cancels its
-  /// request; it also gets a stream when the answer takes over 5 seconds.
+  /// request; it also gets a stream when a call has sent nothing for
+  /// [streamAfter] (`MCP_STREAM_AFTER`, `5s`; [Duration.zero] for never),
+  /// for only while it writes does the server learn that the client has
+  /// gone. The middleware around the route ends then, as with any stream.
   ///
   /// Browser requests from an `Origin` not in [allowedOrigins]
   /// (`MCP_ALLOWED_ORIGINS`), not `APP_URL`'s and not `localhost` in
@@ -59,6 +62,7 @@ extension McpRouter on Router {
     Duration? sessionTtl,
     int? maxBodyBytes,
     int? maxBatchSize,
+    Duration? streamAfter,
   }) {
     final endpoint = McpHttpEndpoint(
       server,
@@ -69,6 +73,7 @@ extension McpRouter on Router {
       sessionTtl: sessionTtl,
       maxBodyBytes: maxBodyBytes,
       maxBatchSize: maxBatchSize,
+      streamAfter: streamAfter,
     );
     final route = match(
       const <String>['GET', 'POST', 'DELETE'],
@@ -114,6 +119,7 @@ final class McpHttpEndpoint {
     this.sessionTtl,
     this.maxBodyBytes,
     this.maxBatchSize,
+    this.streamAfter,
   });
 
   /// The server it serves.
@@ -140,17 +146,16 @@ final class McpHttpEndpoint {
   /// The largest batch, or [McpConfig.maxBatchSize].
   final int? maxBatchSize;
 
-  static const Map<String, String> _noStore = {'cache-control': 'no-store'};
+  /// How long a call may send nothing before its answer becomes a stream, or
+  /// [McpConfig.streamAfter]; [Duration.zero] for never.
+  final Duration? streamAfter;
 
-  /// How long a request of 2026-07-28 may run in silence before its answer
-  /// becomes a stream: only while it writes does the server learn that the
-  /// client has gone, which cancels the request.
-  static const Duration _patience = Duration(seconds: 5);
+  static const Map<String, String> _noStore = {'cache-control': 'no-store'};
 
   /// Answers one request of the route.
   Future<Response> handle(Request request) async {
     final config = McpConfig.current;
-    final version = request.header('mcp-protocol-version')?.trim();
+    final version = sentVersion(request.headers);
     final modern = isModern(null, header: version);
     if (!_originAllowed(request.header('origin'), config)) {
       return _refuse(
@@ -191,13 +196,17 @@ final class McpHttpEndpoint {
   static Response _refuse(
     int status,
     String message, {
-    int code = McpErrorCode.transportError,
+    int? code,
     Map<String, String>? headers,
     bool modern = false,
   }) => Response.json(
+    // 2026-07-28 leaves the codes from -32000 to -32019 to the past.
     modern
-        ? modernError(null, McpError(code, message))
-        : jsonRpcError(null, code, message),
+        ? modernError(
+            null,
+            McpError(code ?? McpErrorCode.invalidRequest, message),
+          )
+        : jsonRpcError(null, code ?? McpErrorCode.transportError, message),
     status: status,
     headers: <String, String>{..._noStore, ...?headers},
   );
@@ -266,13 +275,13 @@ final class McpHttpEndpoint {
 
     modern = modern || isModern(payload);
     if (modern) {
-      if (payload is Map<String, Object?> &&
-          payload['method'] is String &&
-          !payload.containsKey('id')) {
-        // Over HTTP the revision has no notification that asks for anything.
-        return Response(status: 202, headers: Headers(_noStore));
-      }
       try {
+        if (payload is Map<String, Object?> &&
+            payload['method'] is String &&
+            !payload.containsKey('id')) {
+          checkModernNotification(payload, headerVersion);
+          return Response(status: 202, headers: Headers(_noStore));
+        }
         checkModernRequest(payload, request.headers);
       } on McpError catch (error) {
         return Response.json(
@@ -435,10 +444,23 @@ final class McpHttpEndpoint {
     }
     if (wantsStream) {
       final silence = Completer<void>();
+      final drain = Container.current.tryMake<DrainSignal>();
+      final after = streamAfter ?? config.streamAfter;
       // Where the timeout of the request stops the work
       // (HTTP_CANCEL_ON_TIMEOUT=enforce) it is waited for: a stream has none.
-      final patience = modern && CancellationToken.current?.remaining == null
-          ? Timer(_patience, silence.complete)
+      final patience =
+          modern &&
+              after > Duration.zero &&
+              CancellationToken.current?.remaining == null
+          ? Timer(after, () {
+              // A stream would end at once when the server drains, and the
+              // call with it; waited for, it has the time that is left. And
+              // the route ends with a stream: a transaction around it would
+              // commit what the call has written so far.
+              if (!(drain?.isDraining ?? false) && !_inTransaction) {
+                silence.complete();
+              }
+            })
           : null;
       final streamed = await Future.any<bool>([
         // A notification may come right before the answer, and both be here
@@ -453,7 +475,11 @@ final class McpHttpEndpoint {
           onCancel: () {
             // Before 2026-07-28 a disconnect is not a cancellation.
             if (modern && !(live?.isClosed ?? true)) {
-              request.cancellation.cancel('The client closed the stream.');
+              request.cancellation.cancel(
+                drain?.isDraining ?? false
+                    ? 'The server is stopping.'
+                    : 'The client closed the stream.',
+              );
             }
           },
         );
@@ -505,10 +531,19 @@ final class McpHttpEndpoint {
     );
   }
 
+  /// Whether a middleware has opened a transaction around the route, on any
+  /// connection.
+  static bool get _inTransaction =>
+      Container.current
+          .tryMake<DatabaseManager>()
+          // ignore: invalid_use_of_internal_member (as daravel_payments does)
+          ?.inAnyApplicationTransaction ??
+      false;
+
   /// The status of [response] to a request of 2026-07-28. What a handler
   /// refuses is a 200: the endpoint and the method are there.
   static int _statusOf(Map<String, Object?> response) => switch (response) {
-    {'error': {'code': McpErrorCode.methodNotFound}} => 404,
+    _ when methodMissing[response] ?? false => 404,
     // The codes the specification keeps for itself.
     {'error': {'code': final int code}} when code <= -32020 && code >= -32099 =>
       400,

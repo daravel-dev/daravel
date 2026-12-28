@@ -34,6 +34,11 @@ const int headerMismatch = -32020;
 /// The revision asked for is none of [supportedProtocolVersions].
 const int unsupportedProtocolVersion = -32022;
 
+/// The answers of a server that does not have the method, a 404 over HTTP;
+/// also the error that becomes one. A handler that answers with the same
+/// code is there.
+final Expando<bool> methodMissing = Expando('method missing');
+
 /// The methods whose results tell how long they may be cached.
 const Set<String> cacheableMethods = {
   'server/discover',
@@ -143,7 +148,7 @@ void checkModernRequest(Object? payload, Headers headers) {
     {metaProtocolVersion: final String version} => version,
     _ => null,
   };
-  final sent = headers.first('mcp-protocol-version')?.trim();
+  final sent = sentVersion(headers);
   if (version != null) {
     _expect(headers, 'MCP-Protocol-Version', version);
   } else if (sent != null && !supportedProtocolVersions.contains(sent)) {
@@ -151,14 +156,74 @@ void checkModernRequest(Object? payload, Headers headers) {
   }
   requestMetaOf(params);
   _expect(headers, 'Mcp-Method', method);
-  final name = switch (method) {
-    'tools/call' || 'prompts/get' => params['name'],
-    'resources/read' => params['uri'],
+  final field = switch (method) {
+    'tools/call' || 'prompts/get' => 'name',
+    'resources/read' => 'uri',
     _ => null,
   };
-  if (name is String) {
-    _expect(headers, 'Mcp-Name', name, encoded: true);
+  if (field == null) {
+    return;
   }
+  if (params[field] case final String name) {
+    _expect(headers, 'Mcp-Name', name, encoded: true);
+  } else if (headers.all('mcp-name').isNotEmpty) {
+    throw McpError(
+      headerMismatch,
+      'Header mismatch: Mcp-Name is there, but no $field in the body',
+    );
+  }
+}
+
+/// Holds [payload], a message without an id, against what a notification
+/// has to be; throws the error to refuse it with (a 400). [sent] is the
+/// [sentVersion]. What it says is not acted on: the revision has nothing
+/// that a client tells its server over HTTP, and asks for no headers.
+void checkModernNotification(Map<String, Object?> payload, String? sent) {
+  for (final version in [
+    ?sent,
+    if (payload['params'] case {
+      '_meta': {metaProtocolVersion: final String version},
+    })
+      version,
+  ]) {
+    if (!supportedProtocolVersions.contains(version)) {
+      throw unsupportedVersion(version);
+    }
+  }
+  if (payload['jsonrpc'] != '2.0') {
+    throw const McpError(McpErrorCode.invalidRequest, 'Invalid Request');
+  }
+  if ((payload['params'] ?? const <String, Object?>{})
+      is! Map<String, Object?>) {
+    throw const McpError.invalidParams('params must be an object.');
+  }
+}
+
+/// The `MCP-Protocol-Version` of [headers], null without one. Lines that say
+/// different things are together one value, which no revision has: a proxy
+/// may have gone by any of them.
+String? sentVersion(Headers headers) {
+  final values = {
+    for (final value in headers.all('mcp-protocol-version')) _trimmed(value),
+  };
+  return values.isEmpty ? null : values.join(', ');
+}
+
+/// [value] without the whitespace that HTTP allows around it: spaces and
+/// tabs. [String.trim] takes away others too, such as U+00A0, which a proxy
+/// sees as a part of the value.
+String _trimmed(String value) {
+  bool isSpace(int at) =>
+      value.codeUnitAt(at) == 0x20 || value.codeUnitAt(at) == 0x09;
+  var start = 0;
+  var end = value.length;
+  while (start < end && isSpace(start)) {
+    start++;
+  }
+  while (end > start && isSpace(end - 1)) {
+    end--;
+  }
+  return value.substring(start, end);
 }
 
 /// The id of the request [message]; null when it is none a request may have.
@@ -167,8 +232,8 @@ Object? requestIdOf(Object? message) => switch (message) {
   _ => null,
 };
 
-/// Throws unless the header [name] is there, once, with the value [body];
-/// one that may be [encoded] is decoded first.
+/// Throws unless the header [name] is there, once, with the value [body],
+/// which may be [encoded].
 void _expect(
   Headers headers,
   String name,
@@ -180,8 +245,9 @@ void _expect(
     throw McpError(headerMismatch, 'Header mismatch: $name is missing');
   }
   // Two lines of one header are one value, as HTTP reads them.
-  final value = values.join(', ').trim();
-  if ((encoded ? _decodeValue(value) : value) != body) {
+  final value = _trimmed(values.join(', '));
+  if (!_isPlain(value) ||
+      !(encoded ? _standsFor(value, body) : value == body)) {
     throw McpError(
       headerMismatch,
       "Header mismatch: $name header value '$value' does not match body "
@@ -193,33 +259,24 @@ void _expect(
 const String _encodedStart = '=?base64?';
 const String _encodedEnd = '?=';
 
-/// What the header [value] stands for: itself when it is plain ASCII, or
-/// the text in `=?base64?…?=`. Null when it is neither.
-String? _decodeValue(String value) {
-  if (value.length >= _encodedStart.length + _encodedEnd.length &&
-      value.startsWith(_encodedStart) &&
-      value.endsWith(_encodedEnd)) {
-    try {
-      return utf8.decode(
-        base64.decode(
-          value.substring(
-            _encodedStart.length,
-            value.length - _encodedEnd.length,
-          ),
-        ),
-      );
-    } on FormatException {
-      return null;
-    }
-  }
-  return _isPlain(value) ? value : null;
-}
+/// Whether the header [value] is [text], as it is or in `=?base64?…?=`. The
+/// encoded forms are compared, not what they decode to: `utf8.decode` drops
+/// a byte order mark, and `base64.decode` takes other spellings.
+bool _standsFor(String value, String text) =>
+    value.length >= _encodedStart.length + _encodedEnd.length &&
+        value.startsWith(_encodedStart) &&
+        value.endsWith(_encodedEnd)
+    ? value == _encoded(text)
+    : value == text;
+
+String _encoded(String text) =>
+    '$_encodedStart${base64.encode(utf8.encode(text))}$_encodedEnd';
 
 /// [text] as a header value, encoded when it has to be.
 String encodeHeaderValue(String text) =>
     _isPlain(text) && text == text.trim() && !text.startsWith(_encodedStart)
     ? text
-    : '$_encodedStart${base64.encode(utf8.encode(text))}$_encodedEnd';
+    : _encoded(text);
 
 bool _isPlain(String text) => text.codeUnits.every(
   (unit) => unit == 0x09 || (unit >= 0x20 && unit <= 0x7E),

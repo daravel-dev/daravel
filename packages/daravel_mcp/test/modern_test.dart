@@ -130,20 +130,6 @@ Map<String, Object?> _result(TestResponse response) {
   return result! as Map<String, Object?>;
 }
 
-/// Runs [body] with the five seconds a silent call is waited for cut down.
-Future<R> _hurried<R>(Future<R> Function() body) => runZoned(
-  body,
-  zoneSpecification: ZoneSpecification(
-    createTimer: (self, parent, zone, duration, callback) => parent.createTimer(
-      zone,
-      duration == const Duration(seconds: 5)
-          ? const Duration(milliseconds: 50)
-          : duration,
-      callback,
-    ),
-  ),
-);
-
 /// What the handler knows of its caller.
 final class _Caller extends McpServerTool {
   @override
@@ -204,6 +190,19 @@ final class _Sampling extends McpServerTool {
       );
 }
 
+/// Fails with an error of its own choice.
+final class _Refusing extends McpServerTool {
+  @override
+  String get name => 'refusing';
+
+  @override
+  String get description => 'What a server behind this one said.';
+
+  @override
+  Object? handle(ValidatedData input, McpContext context) =>
+      throw const McpError(McpErrorCode.methodNotFound, 'No such method there');
+}
+
 final class _Hello extends McpServerPrompt {
   @override
   String get name => 'Hello, 世界';
@@ -223,6 +222,38 @@ final class _Greeting extends McpServerResource {
   Object? read(McpContext context) => 'Hallo';
 }
 
+/// Two rows that belong together, with a silence between them.
+final class _Booking extends McpServerTool {
+  _Booking(this.connection);
+
+  final String? connection;
+
+  @override
+  String get name => 'book';
+
+  @override
+  String get description => 'Books an order and its payment.';
+
+  @override
+  Future<Object?> handle(ValidatedData input, McpContext context) async {
+    await DB.table('rows', connection: connection).insert({'what': 'order'});
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await DB.table('rows', connection: connection).insert({'what': 'payment'});
+    return 'booked';
+  }
+}
+
+/// `DB.transaction` around the route, on one connection.
+final class _InTransaction implements Middleware {
+  const _InTransaction(this.connection);
+
+  final String? connection;
+
+  @override
+  Future<Response> handle(Request request, Next next) =>
+      DB.transaction(() => next(request), connection: connection);
+}
+
 late Completer<bool> _tickingCancelled;
 
 /// The shared server and what only these tests need.
@@ -238,6 +269,7 @@ McpServerDefinition _server() {
       _Caller(),
       _Ticking(_tickingCancelled),
       _Sampling(),
+      _Refusing(),
     ],
     resources: [...shared.resources, _Greeting()],
     resourceTemplates: shared.resourceTemplates,
@@ -605,6 +637,51 @@ void main() {
       );
     });
 
+    // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#server-validation
+    test('a value is held against the body to the letter: a proxy may have '
+        'judged by it', () async {
+      final call = _tool('add', arguments: {'a': 1, 'b': 2});
+      for (final (header, value) in [
+        // Not the whitespace of HTTP, which is spaces and tabs.
+        ('mcp-name', 'add\u00A0'),
+        ('mcp-name', '\u0085add'),
+        ('mcp-name', 'add\x0B'),
+        ('mcp-name', '\x0Cadd'),
+        ('mcp-method', 'tools/call\u00A0'),
+        ('mcp-protocol-version', '2026-07-28\u00A0'),
+        // Another way to write the same bytes, or one more character.
+        ('mcp-name', '=?base64?77u/YWRk?='),
+        ('mcp-name', '=?base64?YWRk\t?='),
+      ]) {
+        final response = await app.handle(
+          _request(call, headers: {header: value}),
+        );
+        final body = utf8.decode(await response.bodyBytes());
+        expect(response.status, 400, reason: '$header ${jsonEncode(value)}');
+        expect(body, contains('"code":-32020'));
+      }
+      for (final value in ['=?base64?YWI%3D?=', '=?base64?YWI?=']) {
+        mismatch(
+          await post(_tool('ab'), headers: {'mcp-name': value}),
+          'Mcp-Name',
+          reason: value,
+        );
+      }
+      // A name is one also when nothing in the body has it.
+      for (final params in <Map<String, Object?>>[
+        {},
+        {'name': 1},
+      ]) {
+        mismatch(
+          await post(
+            _call('tools/call', params: params),
+            headers: {'mcp-name': 'add'},
+          ),
+          'Mcp-Name',
+        );
+      }
+    });
+
     // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#case-sensitivity
     test('header names have any case, and spaces around a value are not '
         'part of it', () async {
@@ -641,6 +718,42 @@ void main() {
           reason: name,
         );
       }
+    });
+
+    // A proxy may have gone by any of the lines. Without _meta the body
+    // names no revision, so nothing else would tell.
+    test('nor do lines with different versions hide one of them', () async {
+      final whoami = McpTestClient.jsonRpcRequest(1, 'tools/call', {
+        'name': 'whoami',
+      }, 'p');
+      for (final path in ['/mcp', '/mcp/public']) {
+        for (final (first, second) in [
+          ('2025-11-25', '2026-07-28'),
+          ('2026-07-28', '2025-11-25'),
+          ('2025-11-25', '2025-06-18'),
+        ]) {
+          final response = await app.handle(
+            _request(
+              whoami,
+              path: path,
+              headers: {'mcp-protocol-version': first, 'mcp-name': 'add'},
+            )..headers.add('mcp-protocol-version', second),
+          );
+          final body = utf8.decode(await response.bodyBytes());
+          expect(response.status, 400, reason: '$path $first, $second');
+          expect(body, contains('"code":-32022'), reason: body);
+          expect(body, contains('"requested":"$first, $second"'));
+        }
+      }
+      // One version is one, however often it is said.
+      final same = await app.handle(
+        _request(
+          whoami,
+          path: '/mcp/public',
+          headers: {'mcp-protocol-version': '2025-11-25', 'mcp-name': null},
+        )..headers.add('mcp-protocol-version', ' 2025-11-25'),
+      );
+      expect(same.status, 200);
     });
   });
 
@@ -679,6 +792,65 @@ void main() {
       });
       expect(response.status, 202);
       expect(response.body, isEmpty);
+    });
+
+    // The same paragraph: "If the server cannot accept it, it MUST return an
+    // HTTP error status code".
+    test('one that cannot be accepted is a 400', () async {
+      const cancelled = {
+        'jsonrpc': '2.0',
+        'method': 'notifications/cancelled',
+        'params': {'requestId': 1},
+      };
+      for (final path in ['/mcp', '/mcp/public']) {
+        for (final version in ['2099-01-01', '']) {
+          final error = _error(
+            await post(
+              cancelled,
+              path: path,
+              headers: {'mcp-protocol-version': version},
+            ),
+            400,
+            -32022,
+            id: null,
+            reason: '$path "$version"',
+          );
+          expect(error['data'], containsPair('requested', version));
+        }
+        for (final header in ['2026-07-28', null]) {
+          final error = _error(
+            await post(
+              {
+                ...cancelled,
+                'params': {
+                  'requestId': 1,
+                  '_meta': {_version: '2099-01-01'},
+                },
+              },
+              path: path,
+              headers: {'mcp-protocol-version': header},
+            ),
+            400,
+            -32022,
+            id: null,
+            reason: '$path, in _meta beside $header',
+          );
+          expect(error['data'], containsPair('requested', '2099-01-01'));
+        }
+        for (final (message, code) in [
+          ({...cancelled, 'jsonrpc': '1.0'}, -32600),
+          ({'method': 'notifications/cancelled'}, -32600),
+          ({...cancelled, 'params': 5}, -32602),
+        ]) {
+          _error(
+            await post(message, path: path),
+            400,
+            code,
+            id: null,
+            reason: '$path $message',
+          );
+        }
+      }
     });
   });
 
@@ -727,6 +899,9 @@ void main() {
         200,
         -32602,
       );
+      // Its own word: `tools/call` is there.
+      final refusing = _error(await post(_tool('refusing')), 200, -32601);
+      expect(refusing['message'], 'No such method there');
       for (final uri in ['docs://products/missing', 'docs://nope']) {
         final response = await post(
           _call('resources/read', params: {'uri': uri}),
@@ -880,6 +1055,26 @@ void main() {
     Future<EventReader> open(Request request) async =>
         EventReader(((await app.handle(request)).body as StreamBody).stream);
 
+    /// An application with MCP_STREAM_AFTER=[after], and new completers for
+    /// its slow tool.
+    Future<Application> patient(
+      String after, {
+      Map<String, String> env = const {},
+      McpServerDefinition? server,
+      void Function(Router router, McpServerDefinition server)? routes,
+    }) async {
+      slowStarted = Completer<void>();
+      slowFinished = Completer<bool>();
+      final app = buildApp(
+        env: {'MCP_STREAM_AFTER': after, ...env},
+        server: server,
+        routes: routes,
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      return app;
+    }
+
     // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#cancellation
     // https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     test('a client that closes the stream has cancelled its request', () async {
@@ -1008,34 +1203,29 @@ void main() {
 
     test('and a call that says nothing gets JSON, however long it '
         'takes', () async {
-      final response = await _hurried(
-        () => app.handle(legacy('slow', {'ms': 300})),
-      );
+      final app = await patient('50ms');
+      final response = await app.handle(legacy('slow', {'ms': 300}));
       expect(response.headers.contentType, startsWith('application/json'));
       expect(await slowFinished.future, isFalse, reason: 'it ran to its end');
     });
 
     // The paragraphs on cancellation again: a server learns that its client
     // has gone only while it writes to it.
-    test('a call that says nothing for a while is answered with a stream, so '
-        'its client can be missed', () async {
-      final reader = await _hurried(() => open(_request(_tool('slow'))));
+    test('a call that says nothing for MCP_STREAM_AFTER is answered with a '
+        'stream, so its client can be missed', () async {
+      final app = await patient('50ms');
+      final response = await app.handle(_request(_tool('slow')));
+      final reader = EventReader((response.body as StreamBody).stream);
       expect(slowFinished.isCompleted, isFalse, reason: 'it still runs');
       expect(reader.events, isEmpty);
       await reader.cancel();
       expect(await slowFinished.future, isTrue);
 
-      slowStarted = Completer<void>();
-      slowFinished = Completer<bool>();
-      final whole = buildApp();
-      await whole.boot();
-      addTearDown(whole.shutdown);
+      final whole = await patient('50ms');
       final answer = read(
-        await _hurried(
-          () => post(
-            _tool('slow', arguments: {'ms': 300}),
-            client: TestClient(whole, transport: TestTransport.inProcess),
-          ),
+        await post(
+          _tool('slow', arguments: {'ms': 300}),
+          client: TestClient(whole, transport: TestTransport.inProcess),
         ),
       );
       expect(answer.streamed, isTrue);
@@ -1043,22 +1233,143 @@ void main() {
       expect(await slowFinished.future, isFalse);
     });
 
+    test('and never for 0, nor where the endpoint says so', () async {
+      final slow = _tool('slow', arguments: {'ms': 300});
+      Future<void> isJson(Application app, String path) async {
+        final response = await app.handle(_request(slow, path: path));
+        expect(response.headers.contentType, startsWith('application/json'));
+        expect(await slowFinished.future, isFalse, reason: 'to its end');
+      }
+
+      await isJson(await patient('0'), '/mcp');
+      await isJson(
+        await patient(
+          '50ms',
+          routes: (router, server) => router.mcp(
+            '/waits',
+            server: server,
+            stateless: true,
+            streamAfter: Duration.zero,
+          ),
+        ),
+        '/waits',
+      );
+      final hurried = await patient(
+        '0',
+        routes: (router, server) => router.mcp(
+          '/streams',
+          server: server,
+          streamAfter: const Duration(milliseconds: 50),
+        ),
+      );
+      final response = await hurried.handle(_request(slow, path: '/streams'));
+      expect(response.body, isA<StreamBody>());
+      final reader = EventReader((response.body as StreamBody).stream);
+      await reader.waitFor(() => reader.done);
+      expect(() => patient('soon'), throwsA(isA<EnvException>()));
+    });
+
     test('but not where the timeout of the request stops the work: a stream '
         'would have none', () async {
-      slowStarted = Completer<void>();
-      slowFinished = Completer<bool>();
-      final app = buildApp(env: {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'});
-      await app.boot();
-      addTearDown(app.shutdown);
+      final app = await patient(
+        '50ms',
+        env: {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
+      );
       app.kernel.defaultTimeout = const Duration(milliseconds: 500);
-      final response = await _hurried(
-        () => post(
-          _tool('slow'),
-          client: TestClient(app, transport: TestTransport.inProcess),
-        ),
+      final response = await post(
+        _tool('slow'),
+        client: TestClient(app, transport: TestTransport.inProcess),
       );
       expect(response.status, 503);
       expect(await slowFinished.future, isTrue);
+    });
+
+    // The route ends when its answer becomes a stream, and with it what a
+    // middleware began around it: half of the work would be committed.
+    for (final connection in [null, 'shop']) {
+      test('nor inside a transaction around the route '
+          '(${connection ?? 'the default connection'})', () async {
+        final server = McpServerDefinition(
+          name: 'shop',
+          tools: [_Booking(connection)],
+        );
+        final app = await patient(
+          '50ms',
+          server: server,
+          routes: (router, _) => router
+              .mcp('/book', server: server, stateless: true)
+              .middleware([_InTransaction(connection)]),
+        );
+        await app.run(() async {
+          final schema = await Schema.builder(connection);
+          await schema.create('rows', (table) => table.string('what'));
+        });
+        final response = await app.handle(
+          _request(_tool('book'), path: '/book'),
+        );
+        expect(response.headers.contentType, startsWith('application/json'));
+        expect(utf8.decode(await response.bodyBytes()), contains('booked'));
+        expect(
+          await app.run(
+            () => DB.table('rows', connection: connection).pluck('what'),
+          ),
+          ['order', 'payment'],
+        );
+      });
+    }
+
+    test('nor once the server drains, which would end the stream at once: a '
+        'silent call has the time that is left', () async {
+      final app = await patient('200ms');
+      final answer = app.handle(
+        _request(_tool('slow', arguments: {'ms': 500})),
+      );
+      await slowStarted.future;
+      app.markDraining();
+      final response = await answer;
+      expect(response.headers.contentType, startsWith('application/json'));
+      expect(utf8.decode(await response.bodyBytes()), contains('done'));
+      expect(await slowFinished.future, isFalse, reason: 'it ran to its end');
+    });
+
+    test('the reason of the cancellation says who ended the stream', () async {
+      for (final (who, reason) in [
+        ('client', 'The client closed the stream.'),
+        ('server', 'The server is stopping.'),
+      ]) {
+        final given = Completer<Object?>();
+        final app = await patient(
+          '5s',
+          server: McpServerDefinition(
+            name: 'reasons',
+            tools: [
+              McpServerTool.from(
+                name: 'until_cancelled',
+                description: 'Runs until it is cancelled.',
+                handle: (input, context) async {
+                  context.progress(1);
+                  context.cancellation.onCancel(
+                    () => given.complete(context.cancellation.reason),
+                  );
+                  await given.future;
+                  return null;
+                },
+              ),
+            ],
+          ),
+        );
+        final response = await app.handle(
+          _request(_tool('until_cancelled', meta: {'progressToken': 1})),
+        );
+        final reader = EventReader((response.body as StreamBody).stream);
+        await reader.waitFor(() => reader.events.isNotEmpty);
+        if (who == 'client') {
+          await reader.cancel();
+        } else {
+          app.markDraining();
+        }
+        expect(await given.future, reason);
+      }
     });
   });
 
@@ -1295,7 +1606,7 @@ void main() {
           path: path,
           headers: evil,
         );
-        _error(response, 403, -32000, id: null);
+        _error(response, 403, -32600, id: null);
         for (final method in ['GET', 'DELETE']) {
           final other = await http.send(
             method,
@@ -1333,15 +1644,16 @@ void main() {
         id: null,
       );
 
-      await refused(406, -32000, headers: {'accept': 'application/json'});
-      await refused(415, -32000, headers: {'content-type': 'text/plain'});
+      // None of the codes from -32000 to -32019, which are history.
+      await refused(406, -32600, headers: {'accept': 'application/json'});
+      await refused(415, -32600, headers: {'content-type': 'text/plain'});
       await refused(400, -32700, body: '{');
       Object? deep = 1;
       for (var i = 0; i < 70; i++) {
         deep = [deep];
       }
       await refused(400, -32600, message: {...list, 'x': deep});
-      await refused(413, -32000, message: {...list, 'x': 'x' * (5 << 20)});
+      await refused(413, -32600, message: {...list, 'x': 'x' * (5 << 20)});
     });
 
     test('an internal error tells nothing of itself', () async {
