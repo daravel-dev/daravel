@@ -82,17 +82,15 @@ void main() {
     });
   }, timeout: const Timeout(Duration(seconds: 25)));
 
-  test('no answer to a statement that the server itself ends in time: it is '
+  test('no answer to a SELECT, which the server itself ends in time: it is '
       'gone, whatever the body waits for', () async {
     Future<void> lose({required bool isMariaDb, required bool isKept}) async {
       final (server, driver) = await _start(isMariaDb: isMariaDb);
       server.before = (value) async {
         if (value == 1) await Completer<void>().future;
       };
-      // MariaDB ends every statement, MySQL a SELECT.
-      Future<Object?> run(QueryExecutor tx, int value) => isMariaDb
-          ? tx.execute('UPDATE t SET n = ?', [value])
-          : tx.select('SELECT ? AS n', [value]);
+      Future<Object?> run(QueryExecutor tx, int value) =>
+          tx.select('SELECT ? AS n', [value]);
       Object? then;
       final error = await _errorOf(
         driver.transaction((tx) async {
@@ -204,6 +202,99 @@ void main() {
     expect(rows.last.single, {'n': 2});
   }, timeout: const Timeout(Duration(seconds: 25)));
 
+  test('a write that MariaDB stops is answered when what it wrote is undone: '
+      'the transaction goes on', () async {
+    final (server, driver) = await _start(isMariaDb: true);
+    server
+      ..fails.add(1)
+      ..killError = (1969, 'Query execution was interrupted')
+      ..before = (value) async {
+        if (value == 1) await Future<void>.delayed(const Duration(seconds: 7));
+      };
+    Object? stopped;
+    final written = await driver
+        .transaction((tx) async {
+          stopped = await _errorOf(tx.execute('UPDATE t SET n = ?', [1]));
+          return tx.execute('UPDATE t SET n = ?', [2]);
+        })
+        .then<Object?>((rows) => rows, onError: (Object error) => error)
+        .timeout(const Duration(seconds: 12));
+    expect(
+      stopped,
+      isA<StatementTimeoutException>().having((e) => e.code, 'code', 1969),
+    );
+    expect(written, isA<int>());
+    expect(server.texts, contains('COMMIT'));
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('the undo of a nested transaction ends with the time of the work it '
+      'belongs to', () async {
+    await inBothModes((server, driver) async {
+      server.mutes = (command, text) =>
+          command == query && text == 'ROLLBACK TO SAVEPOINT s';
+      // More than DB_QUERY_TIMEOUT, which is not for an undo.
+      final work = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(seconds: 2), 'too late');
+      final error = await _errorOf(
+        work.run(
+          () => driver.transaction((tx) async {
+            await SavepointExecutor.set(tx, 's');
+            await SavepointExecutor.rollbackTo(tx, 's');
+            return null;
+          }),
+        ),
+      );
+      expect(error, isA<MySQLClientException>());
+      expect('$error', contains('timed out'));
+      expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
+    });
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('what work leaves behind that has ended in time has no limit of it any '
+      'more', () async {
+    Future<void> waits(
+      StatementTimeoutMode mode,
+      Future<Object?> Function(QueryExecutor tx) body,
+    ) async {
+      final (server, driver) = await _start(mode: mode);
+      server
+        ..mutes = ((command, text) =>
+            command == query && text == 'ROLLBACK TO SAVEPOINT s')
+        ..before = (value) => value == 1
+            ? Future<void>.delayed(const Duration(milliseconds: 600))
+            : Completer<void>().future;
+      final work = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(seconds: 2), 'too late');
+      final error = _errorOf(
+        work.run(() => driver.transaction(body)),
+        seconds: 8,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // ignore: invalid_use_of_internal_member
+      work.disarm();
+      expect(await error, 'no end');
+    }
+
+    await Future.wait([
+      // Under way by then.
+      waits(StatementTimeoutMode.client, (tx) async {
+        await SavepointExecutor.set(tx, 's');
+        await SavepointExecutor.rollbackTo(tx, 's');
+        return null;
+      }),
+      // Still behind another statement.
+      waits(
+        StatementTimeoutMode.server,
+        (tx) => Future.wait([
+          tx.select('SELECT ? AS n', [1]),
+          tx.execute('UPDATE t SET n = ?', [2]),
+        ]),
+      ),
+    ]);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
   test('what may take longer in a transaction is waited for: a script, of '
       'which MariaDB ends each statement, a SELECT that has a time of its own, '
       'the undo of a nested transaction, and a write that is prepared '
@@ -253,14 +344,24 @@ void main() {
       waits(
         (tx) => tx.select('SELECT /*+ MAX_EXECUTION_TIME(9000) */ ? AS n', [1]),
       ),
-      for (final (isMariaDb, name) in [
-        (false, 'max_execution_time'),
-        (true, 'MAX_STATEMENT_TIME'),
+      for (final (isMariaDb, sets) in [
+        (false, 'SET SESSION max_execution_time = 0'),
+        (true, 'SET SESSION MAX_STATEMENT_TIME = 0'),
+        (false, '/*!50708 SET SESSION max_execution_time = 0 */'),
+        // Whose text does not say it.
+        (true, 'CALL gives_more_time()'),
       ])
         waits(isMariaDb: isMariaDb, (tx) async {
-          await tx.execute('SET SESSION $name = 0');
+          await tx.execute(sets);
           return tx.select('SELECT ? AS n', [1]);
         }),
+      waits((tx) async {
+        await UnpreparedExecutor.run(
+          tx,
+          'SET SESSION max_execution_time = 0; SELECT 1',
+        );
+        return tx.select('SELECT ? AS n', [1]);
+      }),
     ]);
   }, timeout: const Timeout(Duration(seconds: 25)));
 

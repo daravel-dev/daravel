@@ -549,7 +549,7 @@ final class MySqlDriver
   /// without a second connection. A client backstop ([backstopGrace] later)
   /// closes a connection that still has not answered; in a transaction only
   /// where the server had to answer or stop the statement by then, and not a
-  /// write on MySQL or a `CALL`, for one. [StatementTimeoutMode.client] keeps
+  /// write or a `CALL`, for one. [StatementTimeoutMode.client] keeps
   /// the timeout of `mysql_dart` (`KILL QUERY` through a side connection);
   /// the driver falls back to it, with one [onWarning], when the server
   /// refuses `SET SESSION` (error 1227) or does not know the variable.
@@ -2754,9 +2754,13 @@ final class MySqlDriver
 /// How long one statement of [_executor] may take: what its work has left, or
 /// the query timeout.
 final class _StatementLimit {
-  _StatementLimit(this._executor);
+  _StatementLimit(this._executor, {this.mayTakeLong = false});
 
   final _MySqlExecutor _executor;
+
+  /// Whether the query timeout is not for the statement
+  /// ([_MySqlExecutor._mayTakeLong]): only its work limits it.
+  final bool mayTakeLong;
   final CancellationToken? _work = CancellationToken.current;
   Duration _given = Duration.zero;
 
@@ -2766,10 +2770,10 @@ final class _StatementLimit {
   /// The limit when the statement's turn comes. Throws when the work was
   /// given up.
   Duration? atTurn() {
-    final left = _executor._limit();
+    final left = _executor._limit(mayTakeLong: mayTakeLong);
     ofWork = left != null;
     _given = left ?? Duration.zero;
-    return left ?? _executor._queryTimeout;
+    return left ?? (mayTakeLong ? null : _executor._queryTimeout);
   }
 
   /// How much longer it may take once that has passed. What a request leaves
@@ -2787,7 +2791,9 @@ final class _StatementLimit {
     }
     ofWork = false;
     final timeout = _executor._queryTimeout;
-    return timeout == null || (_executor.serverSide && _executor.inTransaction)
+    return timeout == null ||
+            mayTakeLong ||
+            (_executor.serverSide && _executor.inTransaction)
         // No limit of the client's.
         ? const Duration(days: 3650)
         : timeout - _given;
@@ -3408,9 +3414,9 @@ final class _MySqlExecutor
   /// How long the next statement may take because of the work it belongs to;
   /// null when that has no limit, or a longer one than [_queryTimeout] and
   /// that one is sure to end the statement: in a transaction with
-  /// [serverSide] it does not end a write on MySQL. Throws when the work was
-  /// given up.
-  Duration? _limit() {
+  /// [serverSide] it does not end a write on MySQL, and nowhere one that
+  /// [mayTakeLong]. Throws when the work was given up.
+  Duration? _limit({bool mayTakeLong = false}) {
     final token = CancellationToken.current;
     if (token == null) {
       return null;
@@ -3418,7 +3424,8 @@ final class _MySqlExecutor
     token.throwIfCancelled();
     final left = token.remaining;
     final timeout = _queryTimeout;
-    final bounded = timeout != null && !(serverSide && inTransaction);
+    final bounded =
+        timeout != null && !mayTakeLong && !(serverSide && inTransaction);
     return left == null || (bounded && left >= timeout) ? null : left;
   }
 
@@ -3532,9 +3539,10 @@ final class _MySqlExecutor
     bool own = false,
   }) {
     final timeout = _queryTimeout;
+    final mayTakeLong = _mayTakeLong(sql, own: own);
     final bool limited;
     try {
-      limited = _limit() != null;
+      limited = _limit(mayTakeLong: mayTakeLong) != null;
     } catch (error, stack) {
       return Future<T>.error(error, stack);
     }
@@ -3544,8 +3552,8 @@ final class _MySqlExecutor
           .then(read);
     }
     final Future<my.IResultSet> running;
-    final limit = _StatementLimit(this);
-    if (!limited && _mayTakeLong(sql, own: own, isScript: isScript)) {
+    final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
+    if (!limited && mayTakeLong) {
       running = _connection.execute(
         sql,
         values,
@@ -3628,26 +3636,22 @@ final class _MySqlExecutor
   /// It takes the time of what it undoes, no `KILL QUERY` ends it, and a
   /// connection closed at it would lose the outer transaction. The others have
   /// their answer at once.
-  bool _mayTakeLong(String sql, {bool own = false, bool isScript = false}) =>
+  bool _mayTakeLong(String sql, {bool own = false}) =>
       inTransaction &&
       (own
           ? sql.startsWith('ROLLBACK')
-          : serverSide && (isScript || _hasOwnTime || !_isEndedByServer(sql)));
+          : serverSide && (_hasOwnTime || _unknown || !_isEndedByServer(sql)));
 
   /// Whether the server ends [sql] itself within the query timeout, so that
-  /// one without an answer after it will never have one: a `SELECT`
-  /// (`max_execution_time`), and on MariaDB a write (`max_statement_time`). Of
-  /// another statement nobody knows, a `CALL` or an `ALTER TABLE`, nor of one
-  /// with a hint, which may give it a time of its own.
-  bool _isEndedByServer(String sql) =>
-      (dialect == SqlDialect.mariadb ? _readOrWrite : _read).hasMatch(sql);
+  /// one without an answer after it will never have one: a `SELECT`. Not a
+  /// write, which MariaDB stops (`max_statement_time`) but answers only when
+  /// what it wrote is undone. Of another statement nobody knows, a `CALL` or
+  /// an `ALTER TABLE`, nor of one with a hint, which may give it a time of its
+  /// own.
+  static bool _isEndedByServer(String sql) => _read.hasMatch(sql);
 
   static final RegExp _read = RegExp(
     r'^[\s(]*select\b(?!\s*/\*\+)',
-    caseSensitive: false,
-  );
-  static final RegExp _readOrWrite = RegExp(
-    r'^[\s(]*(?:select|insert|update|delete|replace|with)\b(?!\s*/\*\+)',
     caseSensitive: false,
   );
 
@@ -3803,7 +3807,8 @@ final class _MySqlExecutor
   int _unlocked = 0;
 
   /// Whether a statement ran that may have ended the transaction in another
-  /// way than the commit of a `CREATE` ([_note]).
+  /// way than the commit of a `CREATE`, or have set the time that the server
+  /// gives a statement ([_note]).
   bool _unknown = false;
 
   /// Whether the transaction set the time that the server gives a statement.

@@ -923,7 +923,7 @@ database.
   membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:a2480d649e64 -->
+<!-- sha256:5e57205bea9b -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
 dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
@@ -942,25 +942,27 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 Di dalam transaksi, backstop berlaku di tempat server menjawab, atau
-menghentikan statement-nya, dalam waktu itu: pada `SELECT`, di MariaDB juga pada
-statement tulis, saat transaksi bersarang memasang atau melepas savepoint-nya,
-dan di kedua mode pada awal transaksi serta `COMMIT`-nya. Koneksi yang diam saja
-pada salah satunya sudah hilang (host yang lenyap, firewall yang melupakannya),
-dan server me-rollback apa yang masih terbuka. `COMMIT` tanpa jawaban adalah
+menghentikan statement-nya, dalam waktu itu: pada `SELECT`, saat transaksi
+bersarang memasang atau melepas savepoint-nya, dan di kedua mode pada awal
+transaksi serta `COMMIT`-nya. Koneksi yang diam saja pada salah satunya sudah
+hilang (host yang lenyap, firewall yang melupakannya), dan server me-rollback apa
+yang masih terbuka. `COMMIT` tanpa jawaban adalah
 [`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit).
-Yang mungkin memang bekerja lebih lama tetap ditunggu: statement tulis di MySQL,
-`CALL`, `ALTER TABLE`, skrip `DB.unprepared`, `SELECT` dengan batas waktunya
-sendiri, lewat `/*+ MAX_EXECUTION_TIME(600000) */` atau `SET SESSION` sebelumnya
-dalam transaksi itu (yang di `onConnectionOpen` tidak dihitung), dan di kedua
-mode rollback transaksi bersarang, yang lamanya mengikuti apa yang
-dibatalkannya. Bila `COMMIT` bisa lebih lama daripada `DB_QUERY_TIMEOUT` ditambah
-lima detik, misalnya karena backup yang memegang `FLUSH TABLES WITH READ LOCK`,
-naikkan timeout itu.
+Yang mungkin memang bekerja lebih lama tetap ditunggu: statement tulis (MariaDB
+menghentikannya tepat waktu, tetapi baru menjawab setelah tulisannya dibatalkan),
+`CALL`, `ALTER TABLE`, skrip `DB.unprepared`, dan di kedua mode rollback transaksi
+bersarang, yang lamanya mengikuti apa yang dibatalkannya. Begitu juga `SELECT`
+dengan batas waktunya sendiri, lewat `/*+ MAX_EXECUTION_TIME(600000) */` atau
+`SET SESSION` sebelumnya dalam transaksi itu, dan setiap `SELECT` sesudah `CALL`
+atau skrip, yang mungkin telah mengubah batas waktu itu. `SET SESSION` di luar
+transaksi, misalnya di `onConnectionOpen`, tidak dihitung. Bila `COMMIT` bisa
+lebih lama daripada `DB_QUERY_TIMEOUT` ditambah lima detik, misalnya karena
+backup yang memegang `FLUSH TABLES WITH READ LOCK`, naikkan timeout itu.
 
-Dalam transaksi di MySQL, beri hint itu juga pada `SELECT` atas stored function
-yang menulis, bila ia bisa lebih lama dari itu. MySQL tidak menghentikan
-`SELECT` seperti itu, dan teksnya tidak menunjukkannya: koneksinya akan ditutup
-di sana, dan transaksinya hilang.
+Dalam transaksi, beri hint itu juga pada `SELECT` atas stored function yang
+menulis, bila ia bisa lebih lama dari itu. MySQL tidak menghentikan `SELECT`
+seperti itu, MariaDB baru menjawab setelah tulisannya dibatalkan, dan teksnya
+tidak menunjukkannya: koneksinya akan ditutup di sana, dan transaksinya hilang.
 
 Timeout milik job atau request yang menjalankan statement itu berlaku di kedua
 mode, juga di dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan
