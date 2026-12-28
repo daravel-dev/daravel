@@ -84,6 +84,24 @@ void main() {
       'ids': ['1', '', ' '],
     }).validate({'ids': 'array', 'ids.*': 'nullable|integer'});
     expect(data.list<int?>('ids'), [1, null, null]);
+    final others =
+        await post({
+          'lists': [
+            <Object?>[1],
+            '',
+          ],
+          'list': '',
+        }).validate({
+          'lists': 'array',
+          'lists.*': 'nullable|array',
+          'list': 'nullable|array',
+        });
+    expect(others.list<List<Object?>?>('lists'), [
+      [1],
+      null,
+    ]);
+    expect(others.list<Object?>('lists').last, '', reason: 'as sent');
+    expect(others.field(const Field<List<Object?>?>('list')), isNull);
     expect(data.list<String?>('ids'), ['1', '', ' '], reason: 'a text');
     expect(() => data.list<int>('ids'), throwsStateError);
   });

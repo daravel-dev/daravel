@@ -66,7 +66,7 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// [field] reads a value: `list<int>('ids')` of `ids[]=1&ids[]=2` is
   /// `[1, 2]`, and one that [T] cannot hold is a [StateError] that names it,
   /// also where [T] is nullable. An empty text, which only `required` and its
-  /// like refuse, is null there.
+  /// like refuse, is null there, unless [T] holds texts.
   ///
   /// `validated()` keeps each level as it was sent: a JSON object stays a
   /// map even when its keys are numbers. Under an `array` rule (which takes
@@ -93,18 +93,25 @@ extension type const ValidatedData(Map<String, Object?> _data)
     final items = <T>[];
     for (final raw in values) {
       final item = raw == null ? null : _convert(kind, raw);
-      final isNone = raw == null || (raw is String && raw.trim().isEmpty);
-      if (item is! T || (item == null && !isNone)) {
+      if (item is T && item != null) {
+        items.add(item);
+      } else if (null is T && _isEmpty(raw)) {
+        items.add(null as T);
+      } else {
         throw StateError(
           'Validated attribute [$path.${items.length}] is read as $T but '
           '${raw == null ? 'is null' : 'holds ${_described(raw)}'}; add the '
           'rule that guarantees $T, or read the list as another type.',
         );
       }
-      items.add(item);
     }
     return items;
   }
+
+  /// Whether rules take [value] for none, as the texts of a form cannot say
+  /// null.
+  static bool _isEmpty(Object? value) =>
+      value == null || (value is String && value.trim().isEmpty);
 
   /// The map at [path]; throws when missing.
   Map<String, Object?> map(String path) {
@@ -142,9 +149,9 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// The value of [field] as its declared type [T], converted as the typed
   /// accessors do (`int` from `'42'`, `bool` from `'1'`, `DateTime` from a
   /// date string, ...). Null only when [T] is nullable, and the value is
-  /// missing, null, or one that such a type cannot hold. Where [T] is any
-  /// other type, `UploadedFile?` or `List<Object?>?`, a value that is none is
-  /// a [StateError] too.
+  /// missing, null, an empty text, or one that such a type cannot hold. Where
+  /// [T] is any other type, `UploadedFile?` or `List<Object?>?`, a value that
+  /// is none is a [StateError] too.
   ///
   /// Where a value of any type is asked for, as in a map literal, Dart takes
   /// `Object?` for [T] and the value comes as it was sent. Name the type
@@ -170,6 +177,9 @@ extension type const ValidatedData(Map<String, Object?> _data)
     final converted = _convert(_base<T>(), raw);
     if (converted is T) {
       return converted;
+    }
+    if (nullable && _isEmpty(raw)) {
+      return null as T;
     }
     throw StateError(
       'Validated attribute [$field] is declared Field<$T> but holds '
