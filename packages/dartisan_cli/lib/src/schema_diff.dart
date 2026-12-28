@@ -39,7 +39,7 @@ enum SchemaDifferenceKind {
   /// One auto-increments and the other does not.
   autoIncrement('auto increment'),
 
-  /// The server sets one at each update of its row (`ON UPDATE
+  /// The server sets one when an update changes its row (`ON UPDATE
   /// CURRENT_TIMESTAMP`, MySQL and MariaDB) and the other not, or with
   /// another precision.
   onUpdate('on update');

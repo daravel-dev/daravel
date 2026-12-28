@@ -146,8 +146,8 @@ final class ColumnDefinition {
   /// Whether the column defaults to `CURRENT_TIMESTAMP` ([useCurrent]).
   bool get usesCurrent => _useCurrent;
 
-  /// Whether MySQL and MariaDB set the column to the current time at each
-  /// update of its row ([useCurrentOnUpdate]).
+  /// Whether MySQL and MariaDB set the column to the current time when an
+  /// update changes its row ([useCurrentOnUpdate]).
   bool get usesCurrentOnUpdate => _useCurrentOnUpdate;
 
   /// Whether the column has any default: a value, raw SQL or the current time.
@@ -279,7 +279,7 @@ final class ColumnDefinition {
   }
 
   /// On MySQL and MariaDB, sets a date and time or timestamp column to the
-  /// current time at each update of its row that gives it no value:
+  /// current time when an update changes its row and gives it no value:
   /// `ON UPDATE CURRENT_TIMESTAMP`, with the column's precision, whether it
   /// has a default or not. PostgreSQL and SQLite have no such column and
   /// ignore it, as in Laravel, and so does a column of another type.

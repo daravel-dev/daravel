@@ -1649,7 +1649,7 @@ a word:
 | `table.charset('latin1')`, `table.collation('latin1_bin')`, of the table in `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Ignored | Ignored |
 
 `useCurrentOnUpdate()` has the server set a `timestamp` or `dateTime`
-column to the current time at each update of its row that gives it no
+column to the current time when an update changes its row and gives it no
 value, with the column's precision
 (`timestamp('seen_at', precision: 3)` gives
 `ON UPDATE CURRENT_TIMESTAMP(3)`). It works with `useCurrent()`, with
@@ -1793,8 +1793,8 @@ For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
 `expression` as the database writes it. For any other column it is null.
 
-`onUpdate` is what MySQL or MariaDB sets the column to at each update of its
-row that gives it no value: `CURRENT_TIMESTAMP`, or `CURRENT_TIMESTAMP(6)`
+`onUpdate` is what MySQL or MariaDB sets the column to when an update changes
+its row and gives it no value: `CURRENT_TIMESTAMP`, or `CURRENT_TIMESTAMP(6)`
 with a precision, on both in the same spelling. For any other column, and on
 PostgreSQL and SQLite, it is null.
 

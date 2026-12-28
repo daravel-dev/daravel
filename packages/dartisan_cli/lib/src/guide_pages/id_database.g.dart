@@ -1763,8 +1763,8 @@ mengabaikannya tanpa pesan:
 | `table.charset('latin1')`, `table.collation('latin1_bin')`, milik tabel di `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Diabaikan | Diabaikan |
 
 `useCurrentOnUpdate()` membuat server mengisi kolom `timestamp` atau
-`dateTime` dengan waktu sekarang di setiap update barisnya yang tidak
-memberi nilai untuk kolom itu, dengan presisi kolomnya
+`dateTime` dengan waktu sekarang saat sebuah update mengubah barisnya dan
+tidak memberi nilai untuk kolom itu, dengan presisi kolomnya
 (`timestamp('seen_at', precision: 3)` menghasilkan
 `ON UPDATE CURRENT_TIMESTAMP(3)`). Modifier ini bisa dipakai bersama
 `useCurrent()`, bersama default lain, atau tanpa default. Kolom bertipe lain
@@ -1919,8 +1919,8 @@ seperti MariaDB.
 `ColumnGenerationType.stored`) dan `expression`-nya seperti yang ditulis
 database. Untuk kolom lain, isinya null.
 
-`onUpdate` adalah nilai yang diisikan MySQL atau MariaDB ke kolom itu pada
-setiap update barisnya yang tidak memberi nilai untuknya:
+`onUpdate` adalah nilai yang diisikan MySQL atau MariaDB ke kolom itu saat
+sebuah update mengubah barisnya dan tidak memberi nilai untuknya:
 `CURRENT_TIMESTAMP`, atau `CURRENT_TIMESTAMP(6)` dengan presisi, dengan
 ejaan yang sama di keduanya. Untuk kolom lain, dan di PostgreSQL dan SQLite,
 isinya null.
