@@ -920,6 +920,13 @@ void main() {
         both.candidates('GET', '/a/b/c').single.parameters,
         both.lookup('POST', '/a/b/c')!.params,
       );
+      final (router: optional, kernel: _) = build((r) {
+        r.post('/{dir}/{file?}', (_) => 'x').where('dir', '.*');
+      });
+      expect(
+        optional.candidates('GET', '/a/b').single.parameters,
+        optional.lookup('POST', '/a/b')!.params,
+      );
       // In none of them: the constraint, as before.
       expect(
         router.candidates('GET', '/a/1/2').single.rejection,

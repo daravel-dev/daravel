@@ -957,19 +957,19 @@ final class Router {
     // By route: one in several trees (GET and HEAD) is listed once, and
     // its reason is the same in each. Reached in several ways, its reason is
     // the method if that is all that is wrong in one of them.
-    final found = <RouteEntry, RouteCandidate>{};
+    final found = <RouteEntry, RouteCandidate?>{};
     for (final tree in _trees.values) {
       // Every route the lookup reaches, none accepted: the tree's own walk.
       tree.lookupTrusted(
         path,
         accept: (route, params) {
+          if (found.containsKey(route) && found[route] == null) {
+            return false;
+          }
           if (_rejection(route, params, name) case (
             :final captured,
             :final constraint,
           )) {
-            if (found[route]?.rejection == RouteRejection.method) {
-              return false;
-            }
             found[route] = RouteCandidate(
               route: route,
               parameters: Map<String, String>.of(captured),
@@ -982,20 +982,38 @@ final class Router {
             );
           } else if (!route.methods.contains(upper) &&
               !(upper == 'HEAD' && route.methods.contains('GET'))) {
-            found[route] = RouteCandidate(
-              route: route,
-              parameters: Map<String, String>.of(params),
-              rejection: RouteRejection.method,
-            );
+            found[route] = null;
           }
           return false;
         },
       );
     }
     final order = {for (final (i, route) in _routes.indexed) route: i};
-    return found.values.toList()
-      ..sort((a, b) => order[a.route]!.compareTo(order[b.route]!));
+    return [
+      for (final MapEntry(key: route, value: refused) in found.entries)
+        refused ??
+            RouteCandidate(
+              route: route,
+              parameters: _capturesOf(route, path, name),
+              rejection: RouteRejection.method,
+            ),
+    ]..sort((a, b) => order[a.route]!.compareTo(order[b.route]!));
   }
+
+  /// What [route] takes from [path] in the lookup of its own method, were it
+  /// the only one.
+  Map<String, String> _capturesOf(
+    RouteEntry route,
+    String path,
+    String? host,
+  ) => _trees[route.methods.first]!
+      .lookupTrusted(
+        path,
+        accept: (candidate, params) =>
+            identical(candidate, route) &&
+            _rejection(route, params, host) == null,
+      )!
+      .params;
 
   /// Methods that have a route for [path] (used for `405` / `OPTIONS`).
   List<String> allowedMethods(String path, {String? host}) {
