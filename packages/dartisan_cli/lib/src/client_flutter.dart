@@ -1143,7 +1143,13 @@ final class _Generator {
         };
         final check = conditional || onServer
             ? null
-            : _check(rule, path, message, file: fileKeys.contains(path));
+            : _check(
+                rule,
+                path,
+                message,
+                file: fileKeys.contains(path),
+                array: list.any((rule) => rule is ArrayRule),
+              );
         if (check == null) {
           skipped.add(rule.name);
         } else {
@@ -1289,9 +1295,11 @@ final class _Generator {
 
   /// Whether [rules] without a type rule still only accept strings (or
   /// values sent as strings): `in:` with string values, patterns, digits.
+  /// Not beside `array`, where `in` is about the elements.
   static bool _stringRules(List<Rule> rules) => rules.any(
     (rule) => switch (rule) {
-      InRule(:final values, negate: false) => values.every((v) => v is String),
+      InRule(:final values, negate: false) =>
+        values.every((v) => v is String) && !rules.any((r) => r is ArrayRule),
       EmailRule() || UuidRule() || UlidRule() || AlphaRule() => true,
       AlphaNumRule() || AlphaDashRule() || AsciiRule() || RegexRule() => true,
       LowercaseRule() || UppercaseRule() || UrlRule() => true,
@@ -1309,12 +1317,14 @@ final class _Generator {
 
   /// The `Check` expression of [rule], or `null` when only the server can
   /// check it (database lookups, dates, files, closures, ...). [file]: the
-  /// field is a file, whose size rules count kilobytes.
+  /// field is a file, whose size rules count kilobytes. [array]: it has the
+  /// `array` rule, with which `in` is about each element.
   String? _check(
     Rule rule,
     String path,
     String Function(String key) m, {
     bool file = false,
+    bool array = false,
   }) {
     String pattern(String name, RegExp regex, {bool negate = false}) =>
         'Check.pattern(${_str(name)}, ${_str(regex.pattern)}, ${m(name)}'
@@ -1360,7 +1370,13 @@ final class _Generator {
       DigitsRule(:final length) => 'Check.digits(${m('digits')}, $length)',
       DigitsBetweenRule(:final min, :final max) =>
         'Check.digitsBetween(${m('digits_between')}, $min, $max)',
-      InRule(:final values, :final negate) => _oneOf(rule, values, negate, m),
+      InRule(:final values, :final negate) => _oneOf(
+        rule,
+        values,
+        negate,
+        m,
+        each: array && !negate,
+      ),
       StartsWithRule(:final prefixes) =>
         'Check.startsWith(${m('starts_with')}, [${prefixes.map(_str).join(', ')}])',
       EndsWithRule(:final suffixes) =>
@@ -1392,14 +1408,15 @@ final class _Generator {
     Rule rule,
     List<Object?> values,
     bool negate,
-    String Function(String) m,
-  ) {
+    String Function(String) m, {
+    required bool each,
+  }) {
     final literals = values.map(_literal).toList();
     if (literals.contains(null)) {
       return null;
     }
     return 'Check.oneOf(${m(rule.name)}, [${literals.join(', ')}]'
-        '${negate ? ', negate: true' : ''})';
+        '${negate ? ', negate: true' : ''}${each ? ', each: true' : ''})';
   }
 
   // -------------------------------------------------------------------------

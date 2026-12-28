@@ -737,6 +737,7 @@ final class Check {
     this.unicode = false,
     this.caseSensitive = true,
     this.negate = false,
+    this.each = false,
     this.a,
     this.b,
     this.values = const <Object?>[],
@@ -773,8 +774,15 @@ final class Check {
       : this._('digits', message: message, a: length);
   const Check.digitsBetween(String message, int min, int max)
       : this._('digits_between', message: message, a: min, b: max);
-  const Check.oneOf(String message, List<Object?> values, {bool negate = false})
-      : this._('in', message: message, values: values, negate: negate);
+
+  /// `in`, and `not_in` with [negate]. [each]: the field has the `array`
+  /// rule too, so `in` is about each element of a list.
+  const Check.oneOf(
+    String message,
+    List<Object?> values, {
+    bool negate = false,
+    bool each = false,
+  }) : this._('in', message: message, values: values, negate: negate, each: each);
   const Check.startsWith(String message, List<String> values)
       : this._('starts_with', message: message, values: values);
   const Check.endsWith(String message, List<String> values)
@@ -800,6 +808,7 @@ final class Check {
   final bool unicode;
   final bool caseSensitive;
   final bool negate;
+  final bool each;
   final num? a;
   final num? b;
   final List<Object?> values;
@@ -865,11 +874,18 @@ final class Check {
             ? null
             : message;
       case 'in':
-        final text = _plain(value);
-        final contained = values.any(
-          (v) => v == value || '$v' == '$value' || _plain(v) == text,
-        );
-        return contained != negate ? null : message;
+        final elements = switch (value) {
+          List() => value,
+          Map() => value.values,
+          _ => null,
+        };
+        if (negate) {
+          return (elements ?? [value]).any(_excludes) ? message : null;
+        }
+        final ok = elements != null && each
+            ? elements.every((e) => e is! List && e is! Map && _lists(e))
+            : _lists(value);
+        return ok ? null : message;
       case 'starts_with':
         return value is String && values.any((v) => value.startsWith('$v')) ? null : message;
       case 'ends_with':
@@ -914,6 +930,28 @@ final class Check {
         return matches != negate ? null : message;
     }
   }
+
+  /// Whether [value] is one of [values], as PHP writes it or as Dart does.
+  bool _lists(Object? value) {
+    final text = _plain(value);
+    return values.any((v) => v == value || '$v' == '$value' || _plain(v) == text);
+  }
+
+  /// Whether `not_in` is against [value], the value or an element of it: it
+  /// is listed, or a number that is, however it is written (`00` and `0`).
+  bool _excludes(Object? value) {
+    if (value is List || value is Map) {
+      return false;
+    }
+    final number = value == true ? 1 : _asNum(value);
+    return _lists(value) ||
+        number != null &&
+            values.any((v) => switch (_asNum(v)) {
+                  null => false,
+                  final int listed when number is int => listed == number,
+                  final listed => listed.toDouble() == number.toDouble(),
+                });
+  }
 }
 
 /// The checks of one field, run in the server's order and with its rules
@@ -940,7 +978,8 @@ final class FieldChecks {
     if (sometimes && !present) {
       return const <String>[];
     }
-    final emptyString = value is String && value.trim().isEmpty;
+    // Only the white space that PHP trims: a no-break space is a text.
+    final emptyString = value is String && !value.contains(RegExp(r'[^ \t\n\r\v]'));
     final numeric =
         checks.any((check) => check.kind == 'numeric' || check.kind == 'integer');
     final failures = <String>[];
@@ -956,7 +995,8 @@ final class FieldChecks {
       final failure = check.apply(value, data, numeric: numeric);
       if (failure != null) {
         failures.add(failure);
-        if (bail) {
+        // After a failed `required` the other rules say nothing new.
+        if (bail || check.implicit) {
           break;
         }
       }
@@ -1012,11 +1052,16 @@ int? _asInt(Object? value) => switch (value) {
       _ => null,
     };
 
+/// A number, or the text of one as PHP reads it: not `0x1A` or `NaN`, which
+/// Dart reads as well.
 num? _asNum(Object? value) => switch (value) {
       num() => value,
-      String() => num.tryParse(value.trim()),
+      String() when _numeric.hasMatch(value) => num.tryParse(value),
       _ => null,
     };
+
+final _numeric =
+    RegExp(r'^[\t-\r ]*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?[\t-\r ]*$');
 
 bool? _asBool(Object? value) => switch (value) {
       bool() => value,
@@ -1025,14 +1070,65 @@ bool? _asBool(Object? value) => switch (value) {
       _ => null,
     };
 
-/// [value] as the server compares it with those of `in`: true is `1`, false
-/// is empty, and a whole number has no point.
+/// [value] as the server compares it with those of `in`, which is the text
+/// PHP gives it: true is `1`, false is empty.
 String _plain(Object? value) => switch (value) {
       null || false => '',
       true => '1',
-      double() when value == value.roundToDouble() && value.abs() < 1e15 => value.toStringAsFixed(0),
+      // On the web a whole number is a double too, and sent without a point.
+      int() => '$value',
+      double() => _phpNumber(value),
       _ => '$value',
     };
+
+/// A number as PHP writes it, with 14 digits at most: 1.0 is `1`, 0.1 + 0.2
+/// is `0.3` and 1e15 is `1.0E+15`.
+String _phpNumber(double value) {
+  if (value == 0) {
+    return value.isNegative ? '-0' : '0';
+  }
+  if (!value.isFinite) {
+    return '$value';
+  }
+  // Its digits in full: whole / 2^scale is whole * 5^scale / 10^scale.
+  var whole = value.abs();
+  var scale = 0;
+  while (whole != whole.truncateToDouble()) {
+    whole *= 2;
+    scale++;
+  }
+  var digits = '${BigInt.from(whole) * BigInt.from(5).pow(scale)}';
+  var point = digits.length - scale;
+  var zeros = false;
+  if (digits.length > 14) {
+    // Half a digit goes to the even one. A whole number of 15 digits that is
+    // rounded down so keeps the zeros at its end.
+    final rest = digits.substring(14);
+    final half = rest.compareTo('5'.padRight(rest.length, '0'));
+    var kept = int.parse(digits.substring(0, 14));
+    zeros = rest == '5' && point == 15 && kept.isEven;
+    if (half > 0 || half == 0 && kept.isOdd) {
+      kept++;
+    }
+    digits = '$kept';
+    point += digits.length - 14;
+  }
+  if (!zeros) {
+    digits = digits.replaceFirst(RegExp(r'0+$'), '');
+  }
+  final sign = value < 0 ? '-' : '';
+  if (point < -3 || point > 14) {
+    final power = point - 1;
+    final fraction = digits.length > 1 ? digits.substring(1) : '0';
+    return '$sign${digits[0]}.${fraction}E${power < 0 ? '-' : '+'}${power.abs()}';
+  }
+  if (point <= 0) {
+    return '${sign}0.${'0' * -point}$digits';
+  }
+  return digits.length <= point
+      ? '$sign${digits.padRight(point, '0')}'
+      : '$sign${digits.substring(0, point)}.${digits.substring(point)}';
+}
 
 num? _sizeOf(Object? value, {bool numeric = false}) => switch (value) {
       num() => value,
