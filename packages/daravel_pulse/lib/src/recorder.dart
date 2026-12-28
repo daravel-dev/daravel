@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 /// What one isolate saw: request counts by minute, and slow requests, slow
 /// queries, exceptions and slow jobs grouped by what they have in common
@@ -245,25 +246,58 @@ final class PulseRecorder {
   /// buckets recorded into since then, each whole (the totals so far, so
   /// that writing one again changes nothing).
   Map<String, Object?> takeChanges() {
-    final all = report();
-    final minutes = Set.of(_changedMinutes);
-    final buckets = Set.of(_changedBuckets);
-    _changedMinutes.clear();
-    _changedBuckets.clear();
-    return {
-      ...all,
+    final own = _own();
+    final changes = {
+      ...own,
       'instance': instance,
       'sequence': ++_sequence,
-      'minutes': [
-        for (final row in all['minutes']! as List<Object?>)
-          if (minutes.contains((row! as List<Object?>).first)) row,
-      ],
+      'minutes': _minuteRows(_changedMinutes.contains),
       'buckets': [
-        for (final bucket in all['buckets']! as List<Object?>)
-          if (buckets.contains((bucket! as Map<String, Object?>)['at'])) bucket,
+        for (final MapEntry(:key, :value) in _buckets.entries)
+          if (_changedBuckets.contains(key)) {'at': key, ..._json(value)},
       ],
     };
+    _changedMinutes.clear();
+    _changedBuckets.clear();
+    return changes;
   }
+
+  /// What changed since the last call, for the other workers of the server
+  /// (there is no [PulseStorage] then): the report's fields without its
+  /// minutes and buckets, and [instance]; and the ten minutes recorded
+  /// into, each whole: `at`, its `minutes` and its `groups`.
+  @internal
+  ({Map<String, Object?> own, List<Map<String, Object?>> parts}) takeParts() {
+    final own = _own()..['instance'] = instance;
+    final width = bucket.inMilliseconds;
+    final starts = {
+      ..._changedBuckets,
+      for (final minute in _changedMinutes)
+        minute * 60000 - minute * 60000 % width,
+    };
+    _changedMinutes.clear();
+    _changedBuckets.clear();
+    return (
+      own: own,
+      parts: [
+        for (final start in starts)
+          {
+            'at': start,
+            'minutes': _minuteRows(
+              (minute) =>
+                  minute * 60000 >= start && minute * 60000 < start + width,
+            ),
+            'groups': _json(_buckets[start] ?? const {}),
+          },
+      ],
+    );
+  }
+
+  /// Marks the ten minutes of [part] ([takeParts]), which did not arrive,
+  /// as changed again.
+  @internal
+  void giveBackPart(Map<String, Object?> part) =>
+      _changedBuckets.add(part['at']! as int);
 
   /// Marks what [changes] ([takeChanges]) held as changed again, after a
   /// write of it failed: the next [takeChanges] has it.
@@ -278,7 +312,18 @@ final class PulseRecorder {
 
   /// What this isolate recorded, as sendable data for
   /// [PulseSnapshot.build] (and the coordinator, under a supervisor).
-  Map<String, Object?> report() {
+  Map<String, Object?> report() => {
+    ..._own(),
+    'minutes': _minuteRows((_) => true),
+    'buckets': [
+      for (final MapEntry(:key, :value) in _buckets.entries)
+        {'at': key, ..._json(value)},
+    ],
+  };
+
+  /// The report's fields about the isolate itself, once what is older than
+  /// [retention] is gone.
+  Map<String, Object?> _own() {
     _prune(Clock.now());
     return {
       'worker': worker,
@@ -287,19 +332,18 @@ final class PulseRecorder {
       'in_flight': _inFlight,
       'memory_bytes': ProcessInfo.currentRss,
       'reported_at': Clock.now().millisecondsSinceEpoch,
-      'minutes': [
-        for (final MapEntry(:key, :value) in _minutes.entries) [key, ...value],
-      ],
-      'buckets': [
-        for (final MapEntry(:key, :value) in _buckets.entries)
-          {
-            'at': key,
-            for (final MapEntry(key: kind, value: groups) in value.entries)
-              kind: [for (final group in groups.values) group.toJson()],
-          },
-      ],
     };
   }
+
+  List<List<int>> _minuteRows(bool Function(int minute) where) => [
+    for (final MapEntry(:key, :value) in _minutes.entries)
+      if (where(key)) [key, ...value],
+  ];
+
+  static Map<String, Object?> _json(Map<String, Map<String, _Group>> kinds) => {
+    for (final MapEntry(key: kind, value: groups) in kinds.entries)
+      kind: [for (final group in groups.values) group.toJson()],
+  };
 
   _Group? _group(
     String kind,

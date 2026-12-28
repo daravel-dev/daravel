@@ -128,7 +128,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
 ## Cara kerjanya
-<!-- sha256:78bd8bb72d70 -->
+<!-- sha256:970425f4a1a9 -->
 
 Setiap isolate menyimpan sebuah `PulseRecorder`: jumlah request per menit,
 serta request lambat, query lambat, exception, dan job dalam bucket sepuluh
@@ -136,10 +136,11 @@ menit, dikelompokkan (paling banyak 50 kelompok per jenis per bucket),
 selama 24 jam. Pemakaian memori tetap terbatas, seberapa pun sibuknya
 server.
 
-Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirim
-laporannya ke coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`),
-dan isolate yang menjawab dashboard menggabungkan laporan terakhir setiap
-worker dengan laporannya sendiri. Worker yang crash membawa laporannya
+Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirimnya ke
+coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`): hanya sepuluh
+menit tempat ia mencatat, bukan seluruh hari. Isolate yang menjawab dashboard
+menggabungkan kiriman setiap worker, untuk periode yang ditampilkan, dengan
+laporannya sendiri. Worker yang crash membawa laporannya
 pergi. Secara default data hidup di dalam proses: restart dimulai dari nol,
 dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.

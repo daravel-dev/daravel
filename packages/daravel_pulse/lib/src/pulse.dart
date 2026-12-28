@@ -10,6 +10,7 @@ import 'config.dart';
 import 'recorder.dart';
 import 'storage.dart';
 import 'ui.dart';
+import 'worker_share.dart';
 
 /// `withPulse()` on the application builder.
 extension PulseApplicationBuilder on ApplicationBuilder {
@@ -134,7 +135,8 @@ final class _PulseProvider extends ServiceProvider {
 
 /// The dashboard's routes and the hooks that feed it.
 abstract final class Pulse {
-  /// The topic of the isolates' reports on the coordinator.
+  /// The topic of the isolates' reports on the coordinator: what each says
+  /// of itself. The topics of the ten minutes it recorded in start with it.
   static const String topic = 'pulse';
 
   static FutureOr<bool> Function(Request request)? _authUsing;
@@ -215,14 +217,13 @@ abstract final class Pulse {
         };
       recorder.onRecord = writer.schedule;
     } else if (channel.isRemote) {
-      // Under a supervisor each worker sends its report a few seconds
+      // Under a supervisor each worker sends what it recorded a few seconds
       // after recording something; one timer at a time, none when idle.
       // None at the stop: the supervisor forgets a worker that ended.
-      final reports = WorkerReports(channel, worker: recorder.worker);
       final writer = _writer(recorder)
         ..publishEvery = config.publishEvery
         ..arm = () {
-          reports.publish(topic, recorder.report()).ignore();
+          _share(recorder, channel).ignore();
         };
       recorder.onRecord = writer.schedule;
     }
@@ -426,10 +427,21 @@ abstract final class Pulse {
     return Response.json(snapshot, headers: {'cache-control': 'no-store'});
   }
 
+  /// Sends what [recorder] recorded to the coordinator, and sets the timer
+  /// for what did not arrive.
+  static Future<void> _share(
+    PulseRecorder recorder,
+    CoordinatorChannel channel,
+  ) async {
+    if (!await PulseWorkerShare(channel, topic).publish(recorder)) {
+      _writer(recorder).schedule();
+    }
+  }
+
   /// The reports of every isolate: this one's, fresh, and under a
-  /// supervisor the latest the others sent to the coordinator. With a
-  /// [PulseStorage], those of every server that wrote in the [window]
-  /// (a day when null), this isolate's written first.
+  /// supervisor what the others sent to the coordinator of the [window]
+  /// (a day when null). With a [PulseStorage], those of every server that
+  /// wrote in the [window], this isolate's written first.
   static Future<List<Map<String, Object?>>> reports(
     Container container, {
     Duration? window,
@@ -465,10 +477,12 @@ abstract final class Pulse {
     if (!channel.isRemote) {
       return [own];
     }
-    final reports = WorkerReports(channel, worker: recorder.worker);
-    await reports.publish(topic, own);
-    final all = await reports.collect(topic);
-    return [for (final report in all.values) report! as Map<String, Object?>];
+    await _share(recorder, channel);
+    final all = await PulseWorkerShare(
+      channel,
+      topic,
+    ).collect(window ?? PulseRecorder.retention);
+    return [own, ...(all..remove(recorder.worker)).values];
   }
 
   /// The path of `daravel_horizon`'s dashboard (its `horizon.index` route),
