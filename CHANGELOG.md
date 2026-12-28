@@ -13,6 +13,10 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.34.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.35.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.35 requires Dart 3.14 or later, as 1.34 does.
+
+Most of it brings paths, columns, rules and answers closer to Laravel's, so there are more upgrade notes than usual. Look at these first: a path with an empty segment (`//posts`) is a 404, and one with `.` or `..` a 400; on MySQL and MariaDB a `TINYINT(1)` and a `BIT` read as the number they hold; a route with a parameter beside fixed text in one segment (`/files/{name}.{ext}`) is refused when it is registered; `Accept: text/html, application/json` gets what a browser gets; and `ResourceWrapping.wrap('items')` names the rows of a page too.
+
 ### Added
 
 ### Changed
