@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:4089201b0cc3 -->
+<!-- sha256:c793afd58401 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mysql
@@ -42,8 +42,10 @@ DB_TIMEZONE=               # zona waktu session: kosong berarti UTC (+00:00), SY
 
 - Diuji di MySQL 8.4 (`caching_sha2_password`) serta MariaDB 11 dan 12.
 - Nilai dengan binding dijalankan sebagai prepared statement di sisi server.
-- Hasil query terbaca seperti di Laravel: `TINYINT(1)` sebagai `0`/`1`,
-  `DECIMAL` dan `JSON` sebagai string, tanggal sebagai teks `Y-m-d H:i:s`.
+- Hasil query terbaca seperti di Laravel: `TINYINT(1)` dan `BIT` sebagai angka
+  isinya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai teks
+  `Y-m-d H:i:s` dengan digit detik sebanyak yang dimiliki kolomnya: tiga untuk
+  `DATETIME(3)`.
 - Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set, sehingga kolom
   `TIMESTAMP` menyimpan waktu yang ditulis, apa pun zona server. Aplikasi
   Laravel di database yang sama menyimpan waktu yang sama bila koneksinya
