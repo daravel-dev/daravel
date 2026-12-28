@@ -5548,6 +5548,12 @@ member Blueprint.changedColumns getter -> List<ColumnDefinition>
 member Blueprint.char method -> ColumnDefinition
 member Blueprint.char(0) required String
 member Blueprint.char(length:) optional int = 255
+member Blueprint.charset method -> void
+member Blueprint.charset(0) required String
+member Blueprint.charsetName getter -> String?
+member Blueprint.collation method -> void
+member Blueprint.collation(0) required String
+member Blueprint.collationName getter -> String?
 member Blueprint.columns field final List<ColumnDefinition>
 member Blueprint.date method -> ColumnDefinition
 member Blueprint.date(0) required String
@@ -6427,6 +6433,12 @@ member ClosureRule.passes method -> FutureOr<String?>
 member ClosureRule.passes(0) required ValidationContext
 member ColumnDefinition.allowed field final List<String>
 member ColumnDefinition.change method -> ColumnDefinition
+member ColumnDefinition.charset method -> ColumnDefinition
+member ColumnDefinition.charset(0) required String
+member ColumnDefinition.charsetName getter -> String?
+member ColumnDefinition.collation method -> ColumnDefinition
+member ColumnDefinition.collation(0) required String
+member ColumnDefinition.collationName getter -> String?
 member ColumnDefinition.comment method -> ColumnDefinition
 member ColumnDefinition.comment(0) required String
 member ColumnDefinition.commentText getter -> String?
@@ -11310,6 +11322,8 @@ member MySqlQueryGrammar.quoteClose getter -> String
 member MySqlQueryGrammar.quoteOpen getter -> String
 member MySqlQueryGrammar.supportsReturning getter -> bool
 member MySqlSchemaGrammar.autoIncrementClause getter -> String
+member MySqlSchemaGrammar.collateClause method -> String
+member MySqlSchemaGrammar.collateClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.columnInfo method -> ColumnInfo
 member MySqlSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member MySqlSchemaGrammar.compileChange method -> List<String>
@@ -11353,6 +11367,8 @@ member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
 member MySqlSchemaGrammar.quoteOpen getter -> String
 member MySqlSchemaGrammar.supportsUnsigned getter -> bool
+member MySqlSchemaGrammar.tableOptions method -> String
+member MySqlSchemaGrammar.tableOptions(0) required Blueprint
 member MySqlSchemaGrammar.typeFor method -> String
 member MySqlSchemaGrammar.typeFor(0) required ColumnDefinition
 member NestedWhere.not field final bool
@@ -11920,6 +11936,8 @@ member PostgresQueryGrammar.jsonWhere(5) required Compilation
 member PostgresQueryGrammar.parameter method -> String
 member PostgresQueryGrammar.parameter(0) required int
 member PostgresSchemaGrammar.autoIncrementClause getter -> String
+member PostgresSchemaGrammar.collateClause method -> String
+member PostgresSchemaGrammar.collateClause(0) required ColumnDefinition
 member PostgresSchemaGrammar.columnInfo method -> ColumnInfo
 member PostgresSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member PostgresSchemaGrammar.compileAlter method -> List<String>
@@ -15396,6 +15414,8 @@ member SchemaBuilder.table(1) required void Function(Blueprint)
 member SchemaGrammar.autoIncrementClause abstract getter -> String
 member SchemaGrammar.checkGenerated method -> void
 member SchemaGrammar.checkGenerated(0) required ColumnDefinition
+member SchemaGrammar.collateClause method -> String
+member SchemaGrammar.collateClause(0) required ColumnDefinition
 member SchemaGrammar.columnIndexes method -> List<IndexDefinition>
 member SchemaGrammar.columnIndexes(0) required Blueprint
 member SchemaGrammar.columnInfo abstract method -> ColumnInfo
@@ -15472,6 +15492,8 @@ member SchemaGrammar.skipsVectorIndex getter -> bool
 member SchemaGrammar.supportsUnsigned getter -> bool
 member SchemaGrammar.tableBindings method -> List<Object?>
 member SchemaGrammar.tableBindings(0) required String
+member SchemaGrammar.tableOptions method -> String
+member SchemaGrammar.tableOptions(0) required Blueprint
 member SchemaGrammar.typeFor abstract method -> String
 member SchemaGrammar.typeFor(0) required ColumnDefinition
 member SchemaGrammar.wrap method -> String

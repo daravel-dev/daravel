@@ -691,6 +691,9 @@ and column by column. It reports:
   and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
   [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database).
 
+The character set and the collation of a column or a table are not compared:
+look at those yourself (`SHOW CREATE TABLE` on MySQL and MariaDB).
+
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
 fails, a migration that throws, a refused scratch database, a temporary
@@ -1637,6 +1640,9 @@ a word:
 | Migration | MySQL, MariaDB | PostgreSQL | SQLite |
 | --- | --- | --- | --- |
 | `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Ignored | Ignored |
+| `table.string('code').charset('latin1')` | `CHARACTER SET latin1` | Ignored | Ignored |
+| `table.string('code').collation('utf8mb4_bin')` | `COLLATE utf8mb4_bin` | `COLLATE "..."`, with a collation of its own: `C`, `en-x-icu` | `COLLATE "..."`: `NOCASE`, `RTRIM` |
+| `table.charset('latin1')`, `table.collation('latin1_bin')`, of the table in `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Ignored | Ignored |
 
 `useCurrentOnUpdate()` has the server set a `timestamp` or `dateTime`
 column to the current time at each update of its row that gives it no
@@ -1649,6 +1655,21 @@ application there, as a model does with its `updated_at`.
 
 `change()` states the whole column again on MySQL and MariaDB, so a column
 that is changed without `useCurrentOnUpdate()` loses it, as in Laravel.
+
+Each database has collations of its own under its own names, so a migration
+that runs on more than one asks `schema.grammar.dialect` which to name. A table
+without `charset()` and `collation()` is `utf8mb4` with
+`utf8mb4_unicode_ci` on MySQL and MariaDB. With only one of the two, the
+server adds the other that belongs to it, where Laravel adds the one of the
+connection, which the server may refuse. A name takes letters, digits and
+`_`, and on PostgreSQL `.`, `-`, `@` and a space too; any other is an
+`ArgumentError` before anything runs.
+
+A `change()` that does not name them again gives the column the character
+set and collation of the table on MySQL and MariaDB, and the default
+collation on PostgreSQL, as in Laravel. On SQLite the column keeps its
+collation, where Laravel drops it: name `BINARY`, the default there, to be
+rid of it.
 
 ### Generated columns
 

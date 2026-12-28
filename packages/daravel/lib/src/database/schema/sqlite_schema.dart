@@ -975,8 +975,8 @@ final class SqliteTableRebuilder {
   /// [old]. As in Laravel, `change()` states the type, `NOT NULL`, the
   /// default and `AUTOINCREMENT` anew. What a blueprint has no word for, or
   /// states apart from the column, stays: the primary key, `UNIQUE`,
-  /// foreign keys, the collation and `CHECK`s, but for the list of values
-  /// of an enum column ([sqliteEnumCheck]).
+  /// foreign keys, the collation unless [column] names one, and `CHECK`s, but
+  /// for the list of values of an enum column ([sqliteEnumCheck]).
   SqliteColumnSql _define(
     ColumnDefinition column,
     SqliteTableSql sql, {
@@ -994,6 +994,8 @@ final class SqliteTableRebuilder {
         for (final clause in old.clauses)
           if (clause.kind != SqliteClauseKind.nullOrDefault &&
               clause.kind != SqliteClauseKind.generated &&
+              !(clause.kind == SqliteClauseKind.collate &&
+                  column.collationName != null) &&
               !identical(clause, list))
             clause.kind == SqliteClauseKind.primaryKey
                 ? clause.without('AUTOINCREMENT')
@@ -1025,6 +1027,8 @@ final class SqliteTableRebuilder {
             grammar.generatedClause(column, generation),
           ),
         ...kept,
+        if (column.collationName != null)
+          SqliteClause(SqliteClauseKind.collate, grammar.collateClause(column)),
         if (!column.isNullable && !column.isAutoIncrement)
           const SqliteClause(SqliteClauseKind.nullOrDefault, 'NOT NULL'),
         if (column.hasDefault)

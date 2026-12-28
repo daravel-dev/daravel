@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:bf2824dc6c1a -->
+<!-- sha256:5b81d02a555f -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -742,6 +742,9 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
   dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
   [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database).
+
+Character set dan collation kolom atau tabel tidak dibandingkan: periksa
+sendiri (`SHOW CREATE TABLE` di MySQL dan MariaDB).
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -1768,7 +1771,7 @@ await schema.create('orders', (table) {
 ```
 
 ### Modifier kolom yang bergantung pada database
-<!-- sha256:6783544cf49e -->
+<!-- sha256:53f234883bbb -->
 
 Seperti di Laravel, database yang tidak punya sebuah modifier
 mengabaikannya tanpa pesan:
@@ -1776,6 +1779,9 @@ mengabaikannya tanpa pesan:
 | Migration | MySQL, MariaDB | PostgreSQL | SQLite |
 | --- | --- | --- | --- |
 | `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Diabaikan | Diabaikan |
+| `table.string('code').charset('latin1')` | `CHARACTER SET latin1` | Diabaikan | Diabaikan |
+| `table.string('code').collation('utf8mb4_bin')` | `COLLATE utf8mb4_bin` | `COLLATE "..."`, dengan collation miliknya sendiri: `C`, `en-x-icu` | `COLLATE "..."`: `NOCASE`, `RTRIM` |
+| `table.charset('latin1')`, `table.collation('latin1_bin')`, milik tabel di `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Diabaikan | Diabaikan |
 
 `useCurrentOnUpdate()` membuat server mengisi kolom `timestamp` atau
 `dateTime` dengan waktu sekarang di setiap update barisnya yang tidak
@@ -1789,6 +1795,21 @@ lama: isi dari aplikasi, seperti yang dilakukan model pada `updated_at`.
 `change()` menyatakan ulang seluruh kolom di MySQL dan MariaDB. Kolom yang
 diubah tanpa `useCurrentOnUpdate()` kehilangan modifier itu, seperti di
 Laravel.
+
+Setiap database punya collation dengan namanya sendiri, jadi migration yang
+berjalan di lebih dari satu database memeriksa `schema.grammar.dialect` untuk
+memilih namanya. Tabel tanpa `charset()` dan `collation()` memakai `utf8mb4` dengan
+`utf8mb4_unicode_ci` di MySQL dan MariaDB. Bila hanya salah satunya yang
+disebut, server menambahkan pasangannya yang cocok, sedangkan Laravel
+menambahkan milik koneksinya, yang bisa ditolak server. Nama hanya boleh
+berisi huruf, angka, dan `_`, dan di PostgreSQL juga `.`, `-`, `@`, dan
+spasi; selain itu `ArgumentError` sebelum apa pun dijalankan.
+
+`change()` yang tidak menyebutnya lagi memberi kolom itu character set dan
+collation milik tabel di MySQL dan MariaDB, dan collation default di
+PostgreSQL, seperti di Laravel. Di SQLite kolom itu mempertahankan
+collation-nya, sedangkan Laravel menghapusnya: sebut `BINARY`, default di
+sana, untuk melepasnya.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->
