@@ -104,12 +104,15 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   dimiliki route lain, termasuk `/` (tanpa parameternya), dan
   `whereIn('page', ['docs/start'])` menjawab path itu. Nilainya adalah teks
   path itu, termasuk segmen kosongnya: `ab//cd==` untuk `/leave/ab//cd==`.
-  `url` mempertahankan garis miring dalam nilai seperti itu, dan meng-escape
-  garis miring bila nilainya memiliki segmen kosong, `.`, atau `..`, supaya
-  nilai itu kembali utuh. `{any*}` mengambil sisa path tanpa batasan dan
-  tanpa segmen kosongnya. Bila beberapa parameter dalam satu route
-  mengizinkan garis miring, salah satunya mengambil segmen lebihnya: yang
-  pertama yang membuat semua batasan terpenuhi.
+  Bila beberapa parameter dalam satu route mengizinkan garis miring, yang
+  pertama yang membuat semua batasan terpenuhi mengambil semua segmen
+  lebihnya, dan yang lain masing-masing satu segmen. `{any*}` mengambil sisa
+  path tanpa batasan dan tanpa segmen kosongnya.
+- `url` mempertahankan garis miring dalam nilai seperti itu bila route itu
+  menjawab path-nya dengan nilai yang sama. Garis miringnya di-escape bila
+  route lain yang menjawab path itu, bila parameter lain akan mengambil
+  sebagian nilainya, dan bila nilainya memiliki segmen kosong, `.`, atau
+  `..`, supaya nilai itu kembali utuh.
 - Path diterima seperti yang ditulis client. Garis miring di akhir tidak
   berpengaruh (`/posts/` sama dengan `/posts`), tetapi segmen kosong sebelum
   akhir path berpengaruh, seperti di Laravel: `//posts` dan `/posts//42`
@@ -118,13 +121,14 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   dijalankan: client menyelesaikannya sendiri sebelum mengirim.
 - Route mana yang menjawab tidak hanya bergantung pada urutan, berbeda
   dengan Laravel. Di setiap segmen, teks tetap didahulukan dari parameter,
-  parameter satu segmen dari `{path*}`, dan `{path*}` dari parameter yang
-  mengambil beberapa segmen: `/posts/latest` tetap menjawab meskipun
+  dan parameter dari `{path*}`: `/posts/latest` tetap menjawab meskipun
   `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
-  pertama cocok. Bila dua route memiliki method dan path yang sama, di sini
-  yang didaftarkan pertama yang menjawab, di Laravel yang terakhir. Jadi
-  route yang menggantikan route lain (misalnya dari sebuah package) harus
-  didaftarkan sebelum route itu.
+  pertama cocok. Parameter yang mengambil beberapa segmen mendapat giliran
+  setelah semua route lain, termasuk `{path*}` yang lebih dekat ke akar, dan
+  setelah file `withStatic` yang ada. Bila dua route memiliki method dan path
+  yang sama, di sini yang didaftarkan pertama yang menjawab, di Laravel yang
+  terakhir. Jadi route yang menggantikan route lain (misalnya dari sebuah
+  package) harus didaftarkan sebelum route itu.
 - Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
   dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
   `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan

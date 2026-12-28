@@ -205,6 +205,22 @@ void main() {
       },
     );
 
+    test('and beside such a parameter further down', () async {
+      final app = await boot(
+        prefix: '/',
+        routes: (router) => router
+            .get('/{locale}/{slug}', (q) => 'the page')
+            .where('slug', '.*'),
+      );
+      final file = await get(app, '/build/assets/app-4ed993c7.js');
+      expect(await text(file), 'built');
+      for (final path in ['/en/a/b', '/build/assets/none.js']) {
+        final response = await get(app, path);
+        expect(response.status, 200, reason: path);
+        expect(response.body, isNot(isA<StreamBody>()), reason: path);
+      }
+    });
+
     test('and a missing file is a 404 where no route takes its path', () async {
       final app = await boot(
         prefix: '/',

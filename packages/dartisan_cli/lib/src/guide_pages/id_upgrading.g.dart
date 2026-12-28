@@ -177,10 +177,10 @@ pun.
 - **Periksa setiap route yang batasannya mengizinkan garis miring** (`.*`, `.+`, `[^.]+`,
   `\S+`, `pattern` untuk seluruh router, `whereIn` dengan nilai yang berisi garis miring).
   Parameternya mengambil beberapa segmen, seperti di Laravel, jadi route itu juga menjawab
-  path yang lebih dalam, dan `/{any}` juga menjawab `/`. Dulu path itu dijawab `404`, atau
-  sampai ke route fallback, `withUpstream`, atau route `{path*}` yang lebih dekat ke akar.
-  Route yang lebih spesifik tetap didahulukan, begitu juga file `withStatic` di dalam
-  folder. Agar tetap satu segmen, tulis `[^/]+`. Pencarian ini juga menampilkan query
+  path yang lebih dalam, dan `/{any}` juga menjawab `/`, yang dulu tidak dijawab route mana
+  pun: `404`, atau `405` untuk path sebuah route `POST`, atau sampai ke route fallback atau
+  `withUpstream`. Yang dulu dijawab route lain atau file `withStatic` tetap dijawab
+  olehnya. Agar tetap satu segmen, tulis `[^/]+`. Pencarian ini juga menampilkan query
   dengan teks seperti itu:
 
   ```bash
@@ -294,7 +294,9 @@ pun.
 - **Upgrade `daravel_activitylog` dan `daravel_medialibrary` bersama `daravel`.** Di samping
   1.35, `daravel_activitylog` versi 1.34 mencatat dua activity `deleted` untuk satu
   `forceDelete()`, dan `daravel_medialibrary` versi 1.34 menghapus media sebelum observer
-  `deleting` sempat membatalkannya.
+  `deleting` sempat membatalkannya. Di daftar `observers`, tulis observer yang `deleting`-nya
+  bisa membatalkan sebelum `MediaObserver` (`git grep -n "MediaObserver" -- '*.dart'`): bila
+  ditanya sesudahnya, barisnya tetap ada tetapi medianya sudah hilang.
 - **`sync`, `syncWithoutDetaching`, dan `toggle` menganggap teks `'1'` sebagai id 1**
   (`git grep -nE "\.(sync|syncWithoutDetaching|toggle)\(" -- '*.dart'`), seperti di Laravel.
   `toggle(['1'])` melepas baris yang ada, dan `sync(['1'])` membiarkannya; dulu ditulis baris

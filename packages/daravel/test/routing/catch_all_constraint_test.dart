@@ -18,6 +18,11 @@ void main() {
   Map<String, String>? params(Router router, String path) =>
       router.lookup('GET', path)?.params;
 
+  RouteEntry constrain(RouteEntry route, Map<String, String> constraints) {
+    constraints.forEach(route.where);
+    return route;
+  }
+
   test('where(.*) takes the rest of the path', () {
     final router = routes(
       (r) => r.get('/app/{any}', (_) => null).where('any', '.*').name('app'),
@@ -201,18 +206,184 @@ void main() {
     }
   });
 
-  test('{path*} at the same place goes before it', () {
+  test('a link comes back to its route with the values it was given', () {
+    const base64 = '[A-Za-z0-9+/=]+';
+    final router = routes(
+      (r) => r
+        ..get(
+          '/v/{payload}/{mac}',
+          (_) => null,
+        ).where('payload', base64).where('mac', base64).name('token')
+        ..get('/f/{path}/{version?}', (_) => null).where('path', '.*').name('f')
+        ..get('/e/{path}', (_) => null).where('path', '.*').name('e')
+        ..get('/e/{id}/edit', (_) => null)
+        ..get('/r/{path}', (_) => null).where('path', '.*').name('r')
+        ..get('/r/{rest*}', (_) => null)
+        ..get(
+          '/t/{p}',
+          (_) => null,
+        ).where('p', RegExp('^(docs|blog)/')).name('t')
+        ..get('/w/{p}/{rest*}', (_) => null).where('p', '.*').name('w')
+        ..post('/p/{p}', (_) => null).where('p', '.*').name('p')
+        ..get('/p/{rest*}', (_) => null)
+        ..get(
+          '/h/{p}',
+          (_) => null,
+        ).where('p', '.*').domain('{team}.example.test').name('h'),
+    );
+    for (final (name, given, path) in [
+      ('token', {'payload': 'ab/cd', 'mac': 'xy=='}, '/v/ab/cd/xy%3D%3D'),
+      ('token', {'payload': 'ab', 'mac': 'cd/xy'}, '/v/ab/cd%2Fxy'),
+      ('token', {'payload': 'a/b', 'mac': 'c/d'}, '/v/a%2Fb/c%2Fd'),
+      // The optional parameter would get the last segment.
+      ('f', {'path': 'docs/a.txt'}, '/f/docs%2Fa.txt'),
+      ('f', {'path': 'docs/a.txt', 'version': '2'}, '/f/docs/a.txt/2'),
+      ('e', {'path': 'a/b'}, '/e/a/b'),
+      ('e', {'path': 'a/edit'}, '/e/a%2Fedit'),
+      ('r', {'path': 'a/b'}, '/r/a%2Fb'),
+      ('t', {'p': 'docs/b'}, '/t/docs%2Fb'),
+      ('w', {'p': 'a/b', 'rest': 'c/d'}, '/w/a%2Fb/c/d'),
+      ('p', {'p': 'a/b'}, '/p/a/b'),
+      ('h', {'team': 'one', 'p': 'a/b'}, '/h/a/b'),
+    ]) {
+      final link = Uri.parse(router.url(name, params: given));
+      expect(link.path, path, reason: '$name $given');
+      final match = router.lookup(
+        name == 'p' ? 'POST' : 'GET',
+        path,
+        host: name == 'h' ? link.host : null,
+      )!;
+      expect(match.value.routeName, name, reason: '$name $given');
+      expect(match.params, given, reason: '$name $given');
+    }
+  });
+
+  test('before the compile no route answers, and url escapes the slashes', () {
+    final router = Router()
+      ..get('/x/{p}', (_) => null).where('p', '.*').name('x');
+    expect(router.url('x', params: {'p': 'a/b'}), '/x/a%2Fb');
+  });
+
+  test('any value of any such route comes back', () {
+    final random = Random(1350);
+    const letters = ['a', '7', '.', '/', '//', ' ', '=', 'é', '%', '-'];
+    var slashes = 0;
+    for (var round = 0; round < 3000; round++) {
+      final names = ['a', 'b', 'c'].sublist(0, 1 + random.nextInt(3));
+      final several = {
+        for (final name in names)
+          if (random.nextBool())
+            name: ['.*', '.+', r'[^\\]+'][random.nextInt(3)],
+      };
+      final optional = random.nextBool();
+      final path = StringBuffer();
+      for (final name in names) {
+        path.write(random.nextInt(3) == 0 ? '/fix' : '');
+        path.write(optional && name == names.last ? '/{$name?}' : '/{$name}');
+      }
+      final router = routes(
+        (r) => constrain(r.get('$path', (_) => null), several).name('it'),
+      );
+      final given = <String, String>{};
+      for (final name in names) {
+        if (optional && name == names.last && random.nextBool()) {
+          break;
+        }
+        given[name] = [
+          'x',
+          for (var i = random.nextInt(6); i > 0; i--)
+            letters[random.nextInt(letters.length)],
+          if (random.nextBool()) 'y',
+        ].join();
+      }
+      final reason = '$path $several $given';
+      final String url;
+      try {
+        url = router.url('it', params: given);
+      } on ArgumentError {
+        fail(reason);
+      }
+      expect(params(router, url), given, reason: '$reason: $url');
+      slashes += '/'.allMatches(url).length > names.length + 2 ? 1 : 0;
+    }
+    expect(slashes, greaterThan(50)); // Not all of them escaped.
+  });
+
+  test('the first of several such parameters takes the segments, as the '
+      'expression of Laravel does', () {
+    final router = routes(
+      (r) => r
+        ..get(
+          '/compare/{base}/{head}',
+          (_) => null,
+        ).where('base', '.+').where('head', '.+'),
+    );
+    expect(params(router, '/compare/x/y'), {'base': 'x', 'head': 'y'});
+    expect(params(router, '/compare/x/y/z'), {'base': 'x/y', 'head': 'z'});
+    expect(params(router, '/compare/x//y/z'), {'base': 'x//y', 'head': 'z'});
+
+    // The judge is one expression for the whole path, which is what Laravel
+    // makes of a route. It may divide a path in ways a segment tree does not
+    // look for, with slashes in more than one of the parameters.
+    final random = Random(1350);
+    const constraints = ['.+', '.*', '[a-z/]+', '[0-9/]+', '[^/]+', '[a-z]+'];
+    var compared = 0;
+    for (var round = 0; round < 4000; round++) {
+      final names = ['a', 'b', 'c'].sublist(0, 2 + random.nextInt(2));
+      final wheres = {
+        for (final name in names)
+          name: constraints[random.nextInt(constraints.length)],
+      };
+      final one = routes(
+        (r) => constrain(
+          r.get([for (final name in names) '/{$name}'].join(), (_) => null),
+          wheres,
+        ),
+      );
+      final path = [
+        for (var i = names.length + random.nextInt(4); i > 0; i--)
+          '/${['x', 'yz', '7', '10'][random.nextInt(4)]}',
+      ].join();
+      final whole = RegExp(
+        '^${[for (final name in names) '/(?<$name>${wheres[name]})'].join()}\$',
+      ).firstMatch(path);
+      final expected = whole == null
+          ? null
+          : {for (final name in names) name: whole.namedGroup(name)!};
+      final divided = expected?.values.where((v) => v.contains('/')).length;
+      if (divided != null && divided > 1) {
+        continue;
+      }
+      expect(params(one, path), expected, reason: '$wheres $path');
+      compared++;
+    }
+    expect(compared, greaterThan(2000));
+  });
+
+  test('a path that another route answers stays with that route', () {
     final router = routes(
       (r) => r
         ..get('/{any}', (_) => null).where('any', '.*').name('any')
         ..get('/docs/{page}', (_) => null).where('page', '.*').name('docs')
-        ..get('/{path*}', (_) => null).name('rest'),
+        ..get('/docs/api/{rest*}', (_) => null).name('api')
+        ..get(
+          '/{path*}',
+          (_) => null,
+        ).where('path', r'(?!blog/).*[a-z]').name('rest')
+        ..get('/blog/{post}', (_) => null).where('post', '.*').name('blog'),
     );
     String? name(String path) => router.lookup('GET', path)?.value.routeName;
     expect(name('/a'), 'any');
     expect(name('/a/b'), 'rest');
     expect(router.lookup('GET', '/a/b')!.params, {'path': 'a/b'});
-    expect(name('/docs/a/b'), 'docs');
+    expect(name('/docs/a'), 'docs');
+    // Also one nearer to the root than the parameter.
+    expect(name('/docs/a/b'), 'rest');
+    expect(name('/docs/api/b/c'), 'api');
+    // What no route has goes to the most specific path.
+    expect(name('/blog/a/b'), 'blog');
+    expect(name('/docs/a/1'), 'docs');
+    expect(name('/a/1'), 'any');
     expect(name('/'), 'any');
   });
 

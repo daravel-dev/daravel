@@ -90,12 +90,21 @@ void main() {
       ..insert('/{path*}', 'files')
       ..insert('/x/{path*}', 'files')
       ..insert('/{any}', 'page')
-      ..insertSpanning('/{any}', 'page', 'any', RegExp(r'^[a-z/]+$'));
+      ..insertSpanning('/{any}', 'page', {'any': RegExp(r'^[a-z/]+$')})
+      ..insert('/a/{one}', 'one')
+      ..insertSpanning('/a/{one}', 'one', {'one': RegExp(r'^[a-e/]+$')});
     for (final (path, value, params) in [
-      ('/a/b', 'files', {'path': 'a/b'}),
-      ('/a/c', 'page', {'any': 'a/c'}),
-      ('/a/1', 'files', {'path': 'a/1'}),
+      ('/a/b', 'one', {'one': 'b'}),
+      ('/b/c', 'page', {'any': 'b/c'}),
+      ('/b/1', 'files', {'path': 'b/1'}),
+      // Below the wildcard's place, the most specific path first.
+      ('/a/b/c', 'one', {'one': 'b/c'}),
+      ('/a/b/z', 'page', {'any': 'a/b/z'}),
+      ('/a/b/1', 'files', {'path': 'a/b/1'}),
+      // Not above it: a file that is missing is missing.
       ('/x/1/2', 'files', {'path': '1/2'}),
+      ('/x/a/b', 'files', {'path': 'a/b'}),
+      ('/x/a', 'files', {'path': 'a'}),
     ]) {
       final match = tree.lookup(path)!;
       expect(match.value, value, reason: path);

@@ -165,10 +165,10 @@ Look at two things first. No compiler, test or start reports them:
 - **Check each route whose constraint allows a slash** (`.*`, `.+`, `[^.]+`, `\S+`, a
   router-wide `pattern`, a `whereIn` of values with a slash). Its parameter takes
   several segments, as in Laravel, so the route answers deeper paths, and `/{any}` also
-  `/`. These were a `404`, or went to the fallback route, to `withUpstream` or to a
-  `{path*}` route nearer to the root. A more specific route still goes first, and so does
-  a file of `withStatic` in a folder. To keep one segment write `[^/]+`. The search shows
-  queries on such texts too:
+  `/`, which no route answered: a `404`, or a `405` for the path of a `POST` route, or
+  what went to the fallback route or to `withUpstream`. What another route or a file of
+  `withStatic` answered stays with it. To keep one segment write `[^/]+`. The search
+  shows queries on such texts too:
 
   ```bash
   git grep -nE "(where|pattern)\('[A-Za-z0-9_]+', *r?'.*([.][*+]|\[\^|[\\][SDW]|/)" -- '*.dart'
@@ -271,7 +271,9 @@ Look at two things first. No compiler, test or start reports them:
 - **Upgrade `daravel_activitylog` and `daravel_medialibrary` together with `daravel`.**
   Beside 1.35, the first of 1.34 writes two `deleted` activities for one
   `forceDelete()`, and the second deletes the media before a `deleting` observer can
-  cancel it.
+  cancel it. In a list of `observers`, put one whose `deleting` can cancel before
+  `MediaObserver` (`git grep -n "MediaObserver" -- '*.dart'`): asked after it, it keeps a
+  row whose media are gone.
 - **`sync`, `syncWithoutDetaching` and `toggle` take the text `'1'` for the id 1**
   (`git grep -nE "\.(sync|syncWithoutDetaching|toggle)\(" -- '*.dart'`), as in Laravel.
   `toggle(['1'])` detaches a row that is there, and `sync(['1'])` leaves it alone; they

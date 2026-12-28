@@ -778,8 +778,8 @@ final class Router {
         );
         for (final variant in expandOptional(route.path)) {
           tree.insert(variant, route);
-          for (final MapEntry(:key, :value) in spanning.entries) {
-            tree.insertSpanning(variant, route, key, value);
+          if (spanning.isNotEmpty) {
+            tree.insertSpanning(variant, route, spanning);
           }
         }
       }
@@ -1007,9 +1007,11 @@ final class Router {
   /// [ArgumentError].
   ///
   /// The slashes in the value of a parameter whose constraint allows one
-  /// (`where('any', '.*')`) stay slashes too, unless it has an empty, `.` or
-  /// `..` segment (base64 may have `//`): then they are escaped, and the
-  /// value comes back as it was.
+  /// (`where('any', '.*')`) stay slashes too, if the route answers that path
+  /// with the same values. If it does not (another route does, or another
+  /// parameter takes a part of the value), or the value has an empty, `.` or
+  /// `..` segment (base64 may have `//`), they are escaped: the value comes
+  /// back as it was.
   ///
   /// A route with a domain gets an absolute URL on its host. A parameter of
   /// that host must be one the route answers: one label of a host name that
@@ -1037,15 +1039,19 @@ final class Router {
     final route =
         _named(name) ?? (throw ArgumentError('Route [$name] is not defined.'));
     final segments = <String>[];
-    final inPath = <String>{};
+    // The same with one segment for each parameter: its slashes escaped.
+    final escaped = <String>[];
+    final values = <String, String>{};
     for (final segment in RadixTree.splitPath(route.path)) {
       final paramName =
           RadixTree.paramName(segment) ?? RadixTree.wildcardName(segment);
       if (paramName == null) {
         segments.add(RadixTree.spelled(segment));
+        escaped.add(segments.last);
         continue;
       }
-      final divide = RadixTree.wildcardName(segment) != null
+      final isWildcard = RadixTree.wildcardName(segment) != null;
+      final divide = isWildcard
           ? _restParts
           : route.maySpan(paramName, _patterns)
           ? _spanParts
@@ -1070,10 +1076,26 @@ final class Router {
           'a client resolves it, escaped or not, to another path',
         );
       }
-      inPath.add(paramName);
-      segments.addAll(parts.map(Uri.encodeComponent));
+      values[paramName] = parts.join('/');
+      final written = [for (final part in parts) Uri.encodeComponent(part)];
+      segments.addAll(written);
+      isWildcard ? escaped.addAll(written) : escaped.add(written.join('%2F'));
+    }
+    final domain = route.domainPattern;
+    final host = domain?.fill(
+      params,
+      (parameter) => throw ArgumentError(
+        'Missing required parameter [$parameter] for route [$name].',
+      ),
+    );
+    if (domain != null) {
+      _checkHost(route, name, domain, host!, values.keys.toSet());
     }
     var path = '/${segments.join('/')}';
+    if (segments.length > escaped.length &&
+        !_answers(route, path, host, values)) {
+      path = '/${escaped.join('/')}';
+    }
     final queryString = Uri(
       queryParameters: <String, String>{
         for (final entry in query.entries)
@@ -1083,18 +1105,27 @@ final class Router {
     if (queryString.isNotEmpty) {
       path = '$path?$queryString';
     }
-    final domain = route.domainPattern;
-    if (domain == null) {
-      return (host: null, path: path);
-    }
-    final host = domain.fill(
-      params,
-      (parameter) => throw ArgumentError(
-        'Missing required parameter [$parameter] for route [$name].',
-      ),
-    );
-    _checkHost(route, name, domain, host, inPath);
     return (host: host, path: path);
+  }
+
+  /// Whether [route] answers a request for [path] on [host], and with [values]
+  /// for the parameters of its path. None does before the compile.
+  bool _answers(
+    RouteEntry route,
+    String path,
+    String? host,
+    Map<String, String> values,
+  ) {
+    final name = _hostName(host);
+    return _compiled &&
+        route.methods.every((method) {
+          final match = _lookupIn(method, path, name);
+          return match != null &&
+              identical(match.value, route) &&
+              route.parameterNames.every(
+                (name) => match.params[name] == values[name],
+              );
+        });
   }
 
   /// The path segments that the value [text] of a parameter fills: one, and
