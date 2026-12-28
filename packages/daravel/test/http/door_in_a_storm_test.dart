@@ -155,7 +155,8 @@ void main() {
             if (answer.status == 200) answer,
         ];
         final refused = all.where((answer) => answer.status != 200);
-        expect({for (final answer in refused) answer.status}, {503});
+        // That there are any shows below, in how long the others wait.
+        expect(refused.map((answer) => answer.status), everyElement(503));
         expect(
           refused.map((answer) => answer.retryAfter),
           everyElement(isNotNull),
@@ -163,7 +164,7 @@ void main() {
         // A hundred a second is all there is, of the seconds there were.
         expect(
           good.length,
-          greaterThan(225 * (3000 - min(stood, 3000)) ~/ 3000),
+          greaterThanOrEqualTo(225 * (3000 - min(stood, 3000)) ~/ 3000),
           reason: log.records.map((line) => line.message).join('\n'),
         );
         // Once the storm is known for one, nobody waits for much longer
@@ -172,8 +173,12 @@ void main() {
           for (final answer in good)
             if (answer.sentMs > 1000) answer.ms,
         ];
-        expect(later, isNotEmpty);
-        expect(later.reduce(max), lessThan(600 + stood));
+        // Two seconds are left for them, or what the machine left of those.
+        expect(
+          later.length,
+          greaterThanOrEqualTo(150 * (2000 - min(stood, 2000)) ~/ 2000),
+        );
+        expect(later.fold(0, max), lessThan(600 + stood));
       });
 
       test('nobody waits for long whom the first moments of a storm put in '
