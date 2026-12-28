@@ -4,6 +4,9 @@
 
 - `daravel_pulse` without `PULSE_STORAGE_DRIVER=database`: a worker sends the coordinator the ten minutes it recorded in since the last time, not its whole day again, and the dashboard reads those of the period it shows. With a full recorder that is 0.24 MB instead of 34 MB each time, 3 ms of the worker instead of 550. What could not be sent is sent again a few seconds later, also when nothing more is recorded (issue #165).
 
+- `Context` in a queue worker holds after each job what it held when the worker began: what listeners of the job's events (`JobProcessing`, `JobProcessed`, `JobFailed`) added goes with the job, as in Laravel, whose worker resets its scope before each one. `schedule:work` does so each minute for what the conditions of its tasks added. Jobs and scheduled tasks have a context of their own as before (issue #165).
+
 ### Upgrade notes
 
+- `Context`: what a listener of a job's events adds in a queue worker no longer stays for the jobs after it, nor in the worker's log entries after the job. Add what describes the whole worker before it begins.
 - `JwksVerifier` can ask the provider for its keys more often: for tokens whose `kid` is not among the keys held, up to 6 times a minute in each isolate and application container, at least 10 seconds after the last fetch, where it was once a minute. The gap is a sixth of `refetchInterval`, but not under 5 seconds; with `refetchInterval: const Duration(minutes: 6)` it is a minute.

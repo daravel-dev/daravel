@@ -12,6 +12,7 @@ import '../foundation/container.dart';
 import '../cache/cache.dart';
 import '../events/events.dart';
 import '../foundation/exceptions.dart';
+import '../logging/context.dart';
 import '../logging/logger.dart';
 import '../queue/job.dart';
 import '../queue/queue_manager.dart';
@@ -1673,6 +1674,7 @@ final class Scheduler {
     }
 
     String? lastMinute;
+    final forgetContext = Context.keep();
     while (!_stop) {
       final now = _clock();
       final minute = _minuteKey(now);
@@ -1680,6 +1682,7 @@ final class Scheduler {
         if (_restarting) {
           break;
         }
+        forgetContext(); // what conditions and listeners added
         _begun = _minuteStart(now.toUtc());
         final notes = store == null
             ? null

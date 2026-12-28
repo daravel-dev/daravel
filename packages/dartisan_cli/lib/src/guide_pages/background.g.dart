@@ -753,7 +753,11 @@ its visible entries go into every log record made outside them, and it
 travels with every job dispatched from there. Add to it only what
 describes the whole process, and `forget` a key you added for one piece of
 work: a loop that adds a new key each time grows it for the life of the
-isolate.
+isolate. The listeners of a job's events (`JobProcessing`, `JobProcessed`)
+share the context of the worker: what they add is there until the job is
+done, and then the context is what it was when the worker began, as
+Laravel's worker empties its own between jobs. The scheduler does the same
+each minute for the conditions of its tasks (`when`).
 
 ## Scheduling
 

@@ -2930,9 +2930,11 @@ final class QueueWorker {
     // The restart signal at start; read again until a read succeeds.
     var (markKnown, restartMark) = await _restartSignal();
     _running = true;
+    final forgetContext = Context.keep();
     try {
       while (!_stop) {
         final ran = await runNextJob(driver, options);
+        forgetContext(); // what listeners of the job's events added
         if (ran) {
           processed++;
         }
