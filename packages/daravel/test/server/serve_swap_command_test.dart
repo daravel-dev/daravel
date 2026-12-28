@@ -1,0 +1,160 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+import '../support/compiled_program.dart';
+import '../support/temp_directory.dart';
+
+/// `bin/server serve:swap` (#447) with real processes: a server as `dartisan
+/// new` makes it, and the same program asked to swap it. The swap itself needs
+/// SIGHUP, so on Windows only what comes before the signal is seen here;
+/// swap_report_test.dart has the rest without one.
+void main() {
+  late Directory directory;
+  late String program;
+  late int port;
+  late Map<String, String> environment;
+  final output = StringBuffer();
+
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp('daravel_swap_command_');
+    program = await compileProgram(
+      p.join('test', 'server', 'fixtures', 'swap_command_server.dart'),
+      directory,
+    );
+  });
+
+  tearDownAll(() => deleteTempDirectory(directory));
+
+  Future<int> freePorts() async {
+    final random = Random();
+    while (true) {
+      final port = 12000 + random.nextInt(4996);
+      final bound = <ServerSocket>[];
+      try {
+        for (var i = 0; i < 4; i++) {
+          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
+        }
+        return port;
+      } on SocketException {
+        // Taken: try another.
+      } finally {
+        for (final socket in bound) {
+          await socket.close();
+        }
+      }
+    }
+  }
+
+  void release(String version) =>
+      File(p.join(directory.path, 'version')).writeAsStringSync(version);
+
+  setUp(() async {
+    output.clear();
+    release('1');
+    Directory(p.join(directory.path, 'storage')).createSync();
+    port = await freePorts();
+    environment = {
+      'SERVED_DIRECTORY': directory.path,
+      'APP_PORT': '$port',
+      'APP_ISOLATES': '1',
+    };
+  });
+
+  Future<Process> serve(Map<String, String> settings) async {
+    final server = await Process.start(
+      Platform.resolvedExecutable,
+      [program],
+      environment: {...environment, ...settings},
+    );
+    for (final stream in [server.stdout, server.stderr]) {
+      stream.transform(utf8.decoder).listen(output.write);
+    }
+    int? code;
+    unawaited(server.exitCode.then((value) => code = value));
+    addTearDown(() async {
+      server.kill(ProcessSignal.sigkill);
+      await server.exitCode.timeout(const Duration(seconds: 20));
+    });
+    final waited = Stopwatch()..start();
+    while (!'$output'.contains('Proxy upstream')) {
+      if (code != null || waited.elapsed > const Duration(minutes: 2)) {
+        fail('no upstream, exit code $code:\n$output');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return server;
+  }
+
+  Future<ProcessResult> swap([List<String> options = const []]) => Process.run(
+    Platform.resolvedExecutable,
+    [program, 'serve:swap', ...options],
+    environment: environment,
+  );
+
+  Future<Object?> served(int port) async {
+    final client = HttpClient();
+    try {
+      final request = await client.get('127.0.0.1', port, '/version');
+      final response = await request.close();
+      final body = await utf8.decodeStream(response);
+      return (jsonDecode(body) as Map<String, Object?>)['version'];
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  test('where no server runs it ends with 2, and with 64 for an option it '
+      'does not know', () async {
+    final none = await swap();
+    expect(none.exitCode, 2, reason: '${none.stdout}${none.stderr}');
+    expect('${none.stderr}'.trim().split('\n'), hasLength(1));
+    final unknown = await swap(['--prot=1']);
+    expect(unknown.exitCode, 64);
+    expect('${unknown.stderr}', contains('--prot'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  for (final settings in [
+    {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
+  ]) {
+    test(
+      'with $settings it waits for the outcome',
+      timeout: const Timeout(Duration(minutes: 5)),
+      () async {
+        final server = await serve(settings);
+        final processes = int.parse(settings['APP_PROCESSES'] ?? '1');
+        release('2');
+        final first = await swap();
+        if (Platform.isWindows) {
+          expect(first.exitCode, 1, reason: '${first.stdout}${first.stderr}');
+          expect('${first.stderr}', contains('SIGHUP'));
+        } else {
+          expect(first.exitCode, 0, reason: '${first.stderr}\n$output');
+          expect('${first.stdout}', contains('Swapped to generation 1'));
+          expect('${first.stdout}'.trim().split('\n'), hasLength(1));
+          expect(await served(port + processes), '2');
+
+          release('unready');
+          final second = await swap();
+          expect(second.exitCode, 1, reason: '${second.stderr}\n$output');
+          expect('${second.stderr}', contains('was not ready'));
+          expect(await served(port + processes), '2');
+        }
+
+        // Killed outright, it leaves its file: nobody is signalled then.
+        server.kill(ProcessSignal.sigkill);
+        await server.exitCode;
+        final left = Directory(p.join(directory.path, 'storage', 'framework'))
+            .listSync()
+            .map((file) => p.basename(file.path));
+        expect(left, contains('server-$port.json'));
+        final after = await swap();
+        expect(after.exitCode, 2, reason: '${after.stdout}${after.stderr}');
+      },
+    );
+  }
+}

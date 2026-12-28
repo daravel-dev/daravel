@@ -101,6 +101,7 @@ import '../server/exit_backstop.dart';
 import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
+import '../server/swap_report.dart';
 import '../validation/auth_rules.dart';
 import 'config.dart';
 import 'config_validator.dart';
@@ -3086,8 +3087,13 @@ final class Application {
   /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
   ///
   /// [arguments] are those of the program (`main(List<String> args)` of
-  /// `bin/server.dart`). There are none: with any, nothing is served, a
-  /// message says where the settings come from, and the exit code is 64.
+  /// `bin/server.dart`). There is one, `serve:swap`: it serves nothing, asks
+  /// the server that runs for a [ProcessSupervisor.swap] and waits. The exit
+  /// code is 0 when the new release serves, 1 when the one before serves on
+  /// (the line printed says why), and 2 when no server runs here or the
+  /// outcome does not come in time (`--timeout=<seconds>`; `--port=<number>`
+  /// where several run). With any other, nothing is served, a message says
+  /// where the settings come from, and the exit code is 64.
   /// Those of a child of [processes] are [childArguments], and are let
   /// through.
   ///
@@ -3126,13 +3132,18 @@ final class Application {
   }) async {
     if (arguments.isNotEmpty &&
         !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
+      if (arguments.first == swapCommand) {
+        // Not booted: the server that runs has all it needs.
+        return runSwapCommand(factory().basePath, arguments.sublist(1));
+      }
       // Without what follows a `=`, which may be a secret.
       final given = arguments.map((a) => a.split('=').first).join(' ');
       _writeToStderr(
         'The server takes no arguments, but was given: $given. Its settings '
         'come from the environment and .env (APP_HOST, APP_PORT, '
         'APP_ISOLATES, APP_PROCESSES, SERVER_EMBED_QUEUE, ...); the flags '
-        'are those of `dartisan serve`.',
+        'are those of `dartisan serve`. Only `$swapCommand` serves nothing '
+        'and is taken: it swaps the server that runs to a new release.',
       );
       return 64;
     }
@@ -3342,7 +3353,18 @@ final class Application {
       final logger = probe.logger;
       final health = probe.healthPath;
       await probe.shutdown();
+      final report = await SwapReport.open(
+        probe.basePath,
+        port: options.port,
+        // The new processes get ready, then the old ones drain.
+        limit:
+            options.readyTimeout +
+            options.shutdownTimeout +
+            const Duration(seconds: 2),
+        logger: logger,
+      );
       if (starting.asked) {
+        await report?.close();
         return 0;
       }
       // A swap (SIGHUP) starts what is at the path this process was
@@ -3369,7 +3391,7 @@ final class Application {
           // environment given here; checked here as the child reads it.
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
-      );
+      )..report = report;
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
@@ -3380,6 +3402,8 @@ final class Application {
         if (!supervisor.stoppedWhileStarting) {
           rethrow;
         }
+      } finally {
+        await report?.close();
       }
       if (supervisor.stoppedBySignal) {
         probe._limitExit(options, code);

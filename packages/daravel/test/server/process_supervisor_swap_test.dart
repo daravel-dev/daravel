@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/swap_report.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -309,6 +310,53 @@ void main() {
     expect(fresh.map((c) => c.signals), everyElement(isEmpty));
     expect(manager.generation, 1);
     expect(manager.ports, [port + 2, port + 3]);
+  });
+
+  test('serve:swap learns that a swap took over, that one was rolled back, '
+      'and that a second one is refused', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor(
+      nextExecutable: () => 'release-2/server',
+      readyTimeout: const Duration(seconds: 1),
+    )..report = report;
+    addTearDown(manager.stop);
+    Future<SwapAnswer> ask() => requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+
+    expect((await ask()).message, contains('still starting'));
+    await manager.start();
+
+    ready[port + 2] = 503;
+    final first = ask();
+    await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+    expect((await ask()).message, contains('a swap is already running'));
+    ready[port + 2] = 200;
+    final swapped = await first;
+    expect(swapped.code, 0);
+    expect(
+      swapped.message,
+      allOf(contains('to generation 1'), contains('release-2/server')),
+    );
+
+    ready[port] = 503;
+    final rolledBack = await ask();
+    expect(rolledBack.code, 1);
+    expect(rolledBack.message, contains('answered 503'));
+    expect(manager.generation, 1);
   });
 
   test('a child whose readiness answer never ends is not ready, within the '

@@ -12,6 +12,7 @@ import 'memory_watch.dart';
 import 'ready_timeout.dart';
 import 'release_directory.dart';
 import 'supervisor.dart' show Supervisor;
+import 'swap_report.dart';
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
@@ -182,6 +183,13 @@ final class ProcessSupervisor {
 
   /// Called with the outcome of each [swap].
   final void Function(SwapOutcome outcome)? onSwap;
+
+  /// Where `serve:swap` reads how a [swap] ended; null when nobody can ask.
+  @internal
+  SwapReport? report;
+
+  /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
+  bool _hangupSwaps = true;
 
   /// The executable of the current generation, which a child that exits
   /// is restarted from.
@@ -418,6 +426,7 @@ final class ProcessSupervisor {
       '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
+    report?.serving(hangupSwaps: _hangupSwaps);
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -928,7 +937,7 @@ final class ProcessSupervisor {
         // stdin that cannot tell (closed, or not a file): no terminal.
         terminal = false;
       }
-      final swapOnHangup = !terminal;
+      _hangupSwaps = !terminal;
       _signals
         ..add(
           _watchSignal(ProcessSignal.sigterm)
@@ -936,7 +945,7 @@ final class ProcessSupervisor {
         )
         ..add(
           _watchSignal(ProcessSignal.sighup).listen((_) {
-            if (!swapOnHangup) {
+            if (!_hangupSwaps) {
               // The terminal hung up: a foreground run ends, as before.
               _onSignal('SIGHUP');
               return;
@@ -971,6 +980,7 @@ final class ProcessSupervisor {
     }
     SwapOutcome outcome;
     _swapping = true;
+    report?.swapping();
     try {
       outcome = await _swap();
     } on Object catch (error) {
@@ -980,13 +990,16 @@ final class ProcessSupervisor {
     }
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
-        logger.info(
-          'Swapped to generation $generation in '
-          '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on ports '
-          '${ports.first}-${ports.last}.',
-        );
+        final message =
+            'Swapped to generation $generation in '
+            '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on ports '
+            '${ports.first}-${ports.last}.';
+        logger.info(message);
+        report?.ended(swapped: true, message: '$message It runs $_executable.');
       case SwapRolledBack(:final reason):
-        logger.error('Swap rolled back: $reason.');
+        final message = 'Swap rolled back: $reason.';
+        logger.error(message);
+        report?.ended(swapped: false, message: message);
     }
     onSwap?.call(outcome);
     return outcome;

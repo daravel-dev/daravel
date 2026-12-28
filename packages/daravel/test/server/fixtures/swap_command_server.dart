@@ -1,0 +1,46 @@
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+
+/// A `bin/server.dart` as `dartisan new` writes it, for
+/// serve_swap_command_test.dart: the settings come from the environment, and
+/// the arguments go to `Application.serveWith`.
+///
+/// Each process reads the version it serves from the `version` file of
+/// `SERVED_DIRECTORY` when it starts. The version `unready` never gets ready.
+/// `GET /version` answers it.
+Application createApp() {
+  final directory = Platform.environment['SERVED_DIRECTORY']!;
+  final version = File('$directory${Platform.pathSeparator}version')
+      .readAsStringSync()
+      .trim();
+  return Application.configure(basePath: directory)
+      .withEnv({
+        'APP_ENV': 'local',
+        'APP_DEBUG': 'false',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
+        'LOG_CHANNEL': 'console',
+        'SERVER_READY_TIMEOUT': '15s',
+        'SHUTDOWN_TIMEOUT': '5s',
+      })
+      .withHealthChecks([
+        CallbackHealthCheck(
+          'deploy',
+          () => version == 'unready'
+              ? const HealthResult.failed('not ready on purpose')
+              : const HealthResult.ok(),
+        ),
+      ], defaults: false)
+      .withRouting(
+        apiPrefix: '',
+        api: (router) =>
+            router.get('/version', (_) => {'version': version, 'pid': pid}),
+      )
+      .create();
+}
+
+Future<void> main(List<String> arguments) async {
+  exitCode = await Application.serveWith(createApp, arguments: arguments);
+}

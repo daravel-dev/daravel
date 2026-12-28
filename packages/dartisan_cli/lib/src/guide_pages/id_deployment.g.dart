@@ -108,11 +108,13 @@ di `bundle/lib/`. Salin seluruh direktori `bundle/` ke server lalu jalankan
 `bin/server`. (`dart compile exe` tidak bisa dipakai karena menolak paket yang
 punya build hook.)
 
-`bin/server` tidak menerima argumen; pengaturannya datang dari environment dan
-`.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0 `bin/server.dart` dari
-proyek baru meneruskan argumennya ke `serveWith(createApp, arguments: args)`,
-yang lalu mengatakannya dan berakhir dengan exit code 64. Tanpa `arguments:`,
-`--port=8080` diabaikan.
+`bin/server` tidak menerima argumen, kecuali satu; pengaturannya datang dari
+environment dan `.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0
+`bin/server.dart` dari proyek baru meneruskan argumennya ke
+`serveWith(createApp, arguments: args)`, yang lalu mengatakannya dan berakhir
+dengan exit code 64. Tanpa `arguments:`, `--port=8080` diabaikan. Yang satu itu
+adalah `serve:swap`, yang tidak melayani apa pun dan meminta server yang
+berjalan melakukan [swap](#menunggu-hasilnya).
 
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
@@ -575,9 +577,9 @@ saat start).
 
 Swap menjalankan executable yang sama dengan argumen yang sama, jadi
 cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
-rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
-(`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
-tersedia di Windows.
+rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP` dengan
+[`bin/server serve:swap`](#menunggu-hasilnya), yang memberi tahu hasilnya.
+Tidak tersedia di Windows.
 
 Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
 Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
@@ -599,6 +601,36 @@ Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
 satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
 yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
+
+#### Menunggu hasilnya
+
+`bin/server serve:swap` (sejak 1.36.0) mengirim `SIGHUP`, menunggu sampai swap
+selesai, termasuk drain proses lama, lalu mencetak satu baris. Script deploy
+cukup membaca exit code-nya:
+
+| Kode | |
+|---|---|
+| 0 | rilis baru yang melayani |
+| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, dan barisnya menyebut alasannya |
+| 2 | tidak ada server yang bisa swap di sini, server itu berhenti di tengah jalan, atau waktunya habis |
+| 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
+
+Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap
+(`SERVER_READY_TIMEOUT` dan `SHUTDOWN_TIMEOUT`, ditambah 12 detik), atau
+`--timeout=<detik>`. `--port=<nomor>` menyebut `APP_PORT` salah satu dari
+beberapa server. Di checkout, `dartisan serve:swap` melakukan hal yang sama.
+
+Jalankan sebagai user server itu, di mesinnya (di dalam container-nya), dari
+rilis yang baru. Server yang berjalan menulis apa yang dilakukannya ke
+`storage/framework/server-<port>.json`, jadi `storage/` harus satu direktori
+yang ditautkan oleh setiap rilis, di file system yang mendukung lock. Server
+memegang lock `server-<port>.lock` selama ia berjalan: file yang ditinggalkan
+server yang di-kill tidak dikira server yang masih berjalan, dan proses lain
+yang kini memakai pid-nya tidak menerima sinyal itu. Server tanpa direktori
+`storage/` yang bisa ditulisi tetap berjalan dan tetap bisa swap; `serve:swap`
+lalu menjawab 2, dan satu baris di log server menyebut alasannya. Server yang
+dijalankan oleh versi sebelum 1.36.0 tidak menulis file itu: deploy pertama
+1.36.0 memerlukan restart.
 
 ### Beberapa replika
 

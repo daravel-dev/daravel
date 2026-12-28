@@ -104,11 +104,13 @@ hooks: SQLite is downloaded (hash-verified) and placed in `bundle/lib/`.
 Copy the whole `bundle/` directory to the server and start `bin/server`.
 (`dart compile exe` cannot be used: it refuses packages with build hooks.)
 
-`bin/server` takes no arguments; its settings come from the environment and
-`.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart` of a
-new project hands what it is given to `serveWith(createApp, arguments: args)`,
-which then says so and ends with exit code 64. Without `arguments:` a
-`--port=8080` is ignored.
+`bin/server` takes no arguments but one; its settings come from the environment
+and `.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart`
+of a new project hands what it is given to
+`serveWith(createApp, arguments: args)`, which then says so and ends with exit
+code 64. Without `arguments:` a `--port=8080` is ignored. The one is
+`serve:swap`, which serves nothing and asks the running server for a
+[swap](#waiting-for-the-outcome).
 
 The bundle holds the executables and their libraries, not the files the
 server reads from disk. `--include` copies those in at the same relative
@@ -544,9 +546,9 @@ cut, with a warning at the start).
 
 The swap starts the same executable with the same arguments, so it suits
 an AOT binary behind a symlink (`/srv/app/current/server`): build the new
-release next to the old one, move the symlink, send `SIGHUP`
-(`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
-Windows.
+release next to the old one, move the symlink, send `SIGHUP` with
+[`bin/server serve:swap`](#waiting-for-the-outcome), which tells how it
+ended. Not on Windows.
 
 Start the server in the directory of its release
 (`WorkingDirectory=/srv/app/current`). Every process then runs in the
@@ -568,6 +570,35 @@ What places and sizes the server is read once, when it is started:
 these takes a restart, not a swap. A release whose `.env` names stores that
 the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
 back, as such a server refuses to start.
+
+#### Waiting for the outcome
+
+`bin/server serve:swap` (since 1.36.0) sends the `SIGHUP`, waits until the swap
+is over, the drain of the old processes included, and prints one line. A
+deploy script needs only its exit code:
+
+| Code | |
+|---|---|
+| 0 | the new release serves |
+| 1 | the release before serves on: the swap was rolled back or refused, and the line says why |
+| 2 | no server that can swap runs here, it ended meanwhile, or the time was up |
+| 64 | an option it does not know, or several servers run here and `--port` names none |
+
+It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
+and `SHUTDOWN_TIMEOUT`, and 12 seconds more), or `--timeout=<seconds>`.
+`--port=<number>` names the `APP_PORT` of one of several servers. In a
+checkout, `dartisan serve:swap` does the same.
+
+Run it as the user of the server, on its machine (in its container), from the
+new release. The running server writes what it does to
+`storage/framework/server-<port>.json`, so `storage/` has to be one directory
+that every release links to, on a file system with locks. The server holds the
+lock of `server-<port>.lock` while it runs: a file that a killed server left
+behind is not taken for a running one, and no other process that has its pid by
+now gets the signal. A server without a `storage/` directory it can write to
+runs and swaps all the same; `serve:swap` then answers 2, and a line in the log
+of the server says why. A server that was started by a version before 1.36.0
+writes no such file: the first deploy of 1.36.0 takes a restart.
 
 ### Several replicas
 

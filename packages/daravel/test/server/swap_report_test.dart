@@ -1,0 +1,273 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart' show LogHandler, LogRecord, Logger;
+import 'package:daravel/src/server/swap_report.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+import '../support/temp_directory.dart';
+
+/// `bin/server serve:swap` (#447): how it learns what became of a swap, from
+/// the file the launcher writes ([SwapReport]). The signal is a function
+/// here, which plays the launcher.
+void main() {
+  late Directory base;
+  late List<int> signalled;
+  final reports = <SwapReport>[];
+
+  setUp(() async {
+    base = await Directory.systemTemp.createTemp('daravel_swap_report_');
+    Directory(p.join(base.path, 'storage')).createSync();
+    signalled = [];
+  });
+
+  tearDown(() async {
+    for (final report in reports) {
+      await report.close();
+    }
+    reports.clear();
+    await deleteTempDirectory(base);
+  });
+
+  String framework(String name) =>
+      p.join(base.path, 'storage', 'framework', name);
+
+  Future<SwapReport> launcher({int port = 8000, bool swaps = true}) async {
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    reports.add(report!);
+    report.serving(hangupSwaps: swaps);
+    return report;
+  }
+
+  Future<SwapAnswer> ask({
+    void Function()? launcher,
+    int? port,
+    Duration? timeout,
+    String? refused,
+  }) => requestSwap(
+    [base.path],
+    port: port,
+    timeout: timeout,
+    signal: (pid) {
+      signalled.add(pid);
+      launcher?.call();
+      return refused;
+    },
+  );
+
+  test('a swap that took over ends with 0 and says what serves', () async {
+    final report = await launcher();
+    final answer = await ask(
+      launcher: () {
+        report.swapping();
+        Timer(
+          const Duration(milliseconds: 300),
+          () => report.ended(swapped: true, message: 'release 2 serves'),
+        );
+      },
+    );
+    expect(answer, (code: 0, message: 'release 2 serves'));
+    expect(signalled, [pid]);
+  });
+
+  test('a swap that was rolled back ends with 1 and the reason; the next one '
+      'is not taken for it', () async {
+    final report = await launcher();
+    void outcome({required bool swapped, required String message}) {
+      report
+        ..swapping()
+        ..ended(swapped: swapped, message: message);
+    }
+
+    expect(
+      await ask(launcher: () => outcome(swapped: false, message: 'no port')),
+      (code: 1, message: 'no port'),
+    );
+    expect(
+      await ask(launcher: () => outcome(swapped: true, message: 'serves')),
+      (code: 0, message: 'serves'),
+    );
+  });
+
+  test('two that ask at once learn the outcome of the one swap', () async {
+    final report = await launcher();
+    var swaps = 0;
+    void hangUp() {
+      if (swaps++ > 0) {
+        return; // Refused by the launcher: one is running.
+      }
+      report.swapping();
+      Timer(
+        const Duration(milliseconds: 500),
+        () => report.ended(swapped: true, message: 'serves'),
+      );
+    }
+
+    final answers = await Future.wait([
+      ask(launcher: hangUp),
+      ask(launcher: hangUp),
+    ]);
+    // The second may come when the swap runs already: refused, not signalled.
+    expect(answers.map((a) => a.code), contains(0));
+    for (final answer in answers.where((a) => a.code != 0)) {
+      expect(answer.code, 1);
+      expect(answer.message, contains('already running'));
+    }
+  });
+
+  group('nothing is signalled, and it ends with', () {
+    tearDown(() => expect(signalled, isEmpty));
+
+    test('2 where no server ever ran', () async {
+      final answer = await ask();
+      expect(answer.code, 2);
+      expect(answer.message, contains(base.path));
+      // Asking leaves nothing behind.
+      expect(Directory(framework('')).existsSync(), isFalse);
+    });
+
+    test('2 after the server has stopped', () async {
+      final report = await launcher();
+      await report.close();
+      expect(File(framework('server-8000.json')).existsSync(), isFalse);
+      expect((await ask()).code, 2);
+    });
+
+    test('2 when a launcher that was killed left its file, whoever has its '
+        'pid now', () async {
+      final report = await launcher();
+      final left = File(framework('server-8000.json')).readAsStringSync();
+      await report.close();
+      File(framework('server-8000.json')).writeAsStringSync(left);
+      expect((jsonDecode(left) as Map)['pid'], pid);
+      expect((await ask()).code, 2);
+    });
+
+    test('2 when the launcher runs on another machine', () async {
+      await launcher();
+      final file = File(framework('server-8000.json'));
+      file.writeAsStringSync(
+        jsonEncode({
+          ...jsonDecode(file.readAsStringSync()) as Map<String, Object?>,
+          'host': 'another-machine',
+        }),
+      );
+      final answer = await ask();
+      expect(answer.code, 2);
+      expect(answer.message, contains('another-machine'));
+    });
+
+    test('1 while a swap runs', () async {
+      (await launcher()).swapping();
+      final answer = await ask();
+      expect(answer.code, 1);
+      expect(answer.message, contains('a swap is already running'));
+    });
+
+    test('1 where the signal would stop the server: in a terminal', () async {
+      await launcher(swaps: false);
+      final answer = await ask();
+      expect(answer.code, 1);
+      expect(answer.message, contains('terminal'));
+    });
+
+    test('1 while the server starts', () async {
+      final report = await SwapReport.open(
+        base.path,
+        port: 8000,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .critical),
+      );
+      reports.add(report!);
+      final answer = await ask();
+      expect(answer.code, 1);
+      expect(answer.message, contains('starting'));
+    });
+
+    test('64 when several servers run and none is named', () async {
+      await launcher();
+      await launcher(port: 9000);
+      final answer = await ask();
+      expect(answer.code, 64);
+      expect(answer.message, allOf(contains('8000'), contains('9000')));
+    });
+  });
+
+  test('--port chooses the server', () async {
+    await launcher();
+    final other = await launcher(port: 9000);
+    final answer = await ask(
+      port: 9000,
+      launcher: () => other
+        ..swapping()
+        ..ended(swapped: true, message: '9000 serves'),
+    );
+    expect(answer, (code: 0, message: '9000 serves'));
+  });
+
+  test('a signal that cannot be sent is a refusal', () async {
+    await launcher();
+    final answer = await ask(refused: 'not allowed');
+    expect(answer, (code: 1, message: 'Swap refused: not allowed.'));
+  });
+
+  test('2 when the time is up', () async {
+    await launcher();
+    final answer = await ask(timeout: const Duration(milliseconds: 500));
+    expect(answer.code, 2);
+    expect(answer.message, contains('0.5s'));
+  });
+
+  test('2 when the server ends during the swap', () async {
+    final report = await launcher();
+    final answer = await ask(
+      launcher: () {
+        report.swapping();
+        unawaited(report.close());
+      },
+    );
+    expect(answer.code, 2);
+    expect(answer.message, contains('ended'));
+  });
+
+  test('2 when another launcher has started in its place', () async {
+    final report = await launcher();
+    final answer = await ask(
+      launcher: () => unawaited(report.close().then((_) => launcher())),
+    );
+    expect(answer.code, 2);
+    expect(answer.message, contains('ended'));
+  });
+
+  test('without storage/, or where another launcher has the port, the server '
+      'runs without a report', () async {
+    await launcher();
+    final log = <String>[];
+    final logger = Logger(handlers: [_Lines(log)]);
+    Future<SwapReport?> open(String path) =>
+        SwapReport.open(path, port: 8000, limit: Duration.zero, logger: logger);
+    expect(await open(base.path), isNull);
+    expect(await open(p.join(base.path, 'none')), isNull);
+    expect(log, hasLength(2));
+    expect(log, everyElement(contains('serve:swap')));
+  });
+}
+
+final class _Lines implements LogHandler {
+  _Lines(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void handle(LogRecord record) => lines.add(record.message);
+
+  @override
+  Future<void> close() async {}
+}
