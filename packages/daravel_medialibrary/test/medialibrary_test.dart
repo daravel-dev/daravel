@@ -55,6 +55,15 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 
+/// Keeps a paid draft, whatever deletes it.
+final class DraftGuard extends ModelObserver<Draft> {
+  const DraftGuard();
+
+  @override
+  Future<bool?> deleting(Draft model) async =>
+      model.getAttr<String>('title') == 'paid' ? false : null;
+}
+
 /// Soft deletes: its media stay until a force delete.
 final class Draft extends Model with InteractsWithMedia {
   static final ModelDefinition<Draft> definition = ModelDefinition<Draft>(
@@ -62,7 +71,7 @@ final class Draft extends Model with InteractsWithMedia {
     factory: Draft.new,
     fillable: ['title'],
     softDeletes: true,
-    observers: [MediaObserver<Draft>()],
+    observers: [const DraftGuard(), MediaObserver<Draft>()],
   );
 
   @override
@@ -435,6 +444,26 @@ void main() {
       expect(await Media.query().count(), 2);
       await draft.forceDelete();
       expect(await Media.query().count(), 1);
+    });
+  });
+
+  test('a forceDelete() that an observer before it cancels leaves the media '
+      'where they are', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final draft = await Draft.definition.query().create({'title': 'paid'});
+      final media = await draft
+          .addMediaFromBytes(utf8.encode('%PDF-1.4'), fileName: 'p.pdf')
+          .toMediaCollection();
+      expect(await draft.forceDelete(), isFalse);
+      expect(await Draft.definition.query().count(), 1);
+      expect(await Media.query().count(), 1);
+      expect(folder('${media.id}').existsSync(), isTrue);
+
+      await draft.update({'title': 'free'});
+      expect(await draft.forceDelete(), isTrue);
+      expect(await Media.query().count(), 0);
+      expect(folder('${media.id}').existsSync(), isFalse);
     });
   });
 
