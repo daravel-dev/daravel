@@ -618,6 +618,15 @@ berikut dari beberapa proses:
   `database` atau Redis untuk lock yang harus tetap berlaku saat itu.
 - Proses yang mati dijalankan lagi setelah satu detik, seperti oleh systemd, dan
   selama itu tidak ada yang melayani.
+- Worker tertanam (`SERVER_EMBED_*`) berpindah ke rilis baru: di sana worker itu
+  baru mulai setelah rilis itu mengambil alih, dan tidak pernah mulai di rilis
+  yang di-rollback. Sementara itu rilis lama menyelesaikan task dan job yang
+  sedang berjalan, jadi selama itu keduanya tumpang tindih, dan task di menit
+  yang sama bisa berjalan di keduanya. Dengan `QUEUE_UNIQUE_LOCK_STORE` di
+  `database` atau Redis, yang dibagi kedua rilis, `onOneServer()` membatasinya
+  menjadi satu kali dan `withoutOverlapping()` mencegah dua yang bersamaan;
+  store `process` tidak bisa keduanya, karena setiap rilis punya miliknya
+  sendiri.
 - Supervisor adalah satu proses tambahan. Ia tidak memegang koneksi database dan
   tidak menjawab request; untuk aplikasi starter yang sudah dikompilasi ia
   memakai memori 25 MB (20 MB miliknya sendiri) di samping 33 MB milik server
@@ -626,7 +635,7 @@ berikut dari beberapa proses:
   di jumlah koneksi database.
 
 Perintah yang menentukan sendiri jumlah prosesnya (`serve --processes=1`,
-`reverb:start`) mengabaikan pengaturan ini.
+`reverb:start`) mengabaikan pengaturan ini, begitu juga `serve --watch`.
 
 #### Menunggu hasilnya
 
@@ -638,7 +647,7 @@ cukup membaca exit code-nya:
 |---|---|
 | 0 | rilis baru yang melayani |
 | 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, dan barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu berhenti di tengah jalan, atau waktunya habis |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap
@@ -652,11 +661,17 @@ rilis yang baru. Server yang berjalan menulis apa yang dilakukannya ke
 yang ditautkan oleh setiap rilis, di file system yang mendukung lock. Server
 memegang lock `server-<port>.lock` selama ia berjalan: file yang ditinggalkan
 server yang di-kill tidak dikira server yang masih berjalan, dan proses lain
-yang kini memakai pid-nya tidak menerima sinyal itu. Server tanpa direktori
-`storage/` yang bisa ditulisi tetap berjalan dan tetap bisa swap; `serve:swap`
-lalu menjawab 2, dan satu baris di log server menyebut alasannya. Server yang
-dijalankan oleh versi sebelum 1.36.0 tidak menulis file itu: deploy pertama
-1.36.0 memerlukan restart.
+yang kini memakai pid-nya tidak menerima sinyal itu. Begitu juga pid 1, yaitu
+server yang menjadi proses pertama di container-nya: jalankan dengan init
+(`docker run --init`). Server tanpa direktori `storage/` yang bisa ditulisi
+tetap berjalan dan tetap bisa swap; `serve:swap` lalu menjawab 2, dan sebuah
+peringatan di log server menyebut alasannya. Server yang dijalankan oleh versi
+sebelum 1.36.0 tidak menulis file itu: deploy pertama 1.36.0 memerlukan restart.
+
+`bin/server.dart` harus meneruskan argumennya, seperti di proyek baru:
+`Application.serveWith(createApp, arguments: args)`. File dari sebelum 1.35
+tanpa `arguments: args` malah menjalankan server kedua; sejak 1.36.0 hal itu
+ditolak dengan kode 64 di Linux.
 
 ### Beberapa replika
 
@@ -1275,7 +1290,8 @@ unit itu sebagai failed, dan tidak menjalankannya lagi setelah `systemctl stop`.
 Dengan `SHUTDOWN_REPORT_FORCED=true` (bawaannya mati, sejak 1.36.0) nilainya 13
 bila ada request atau job yang diputus karena `SHUTDOWN_TIMEOUT` habis: koneksi
 yang di baris di bawah dihitung hilang pada penghentian yang kehabisan waktu,
-worker, worker tertanam, atau proses yang terpaksa di-kill, atau task terjadwal
+worker, worker tertanam, atau proses yang terpaksa di-kill, proses yang diakhiri
+pihak lain dengan sinyal (sistem yang kehabisan memori), atau task terjadwal
 yang ditinggalkan scheduler. Dengan `APP_PROCESSES` atau `SERVER_SWAP`, itulah
 kode supervisor bila salah satu prosesnya berakhir begitu saat server
 dihentikan. Penghentian yang bersih tetap 0, crash tetap 1, dan batas memori
@@ -2380,7 +2396,12 @@ Ubah baris ini di `api.service`:
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
 ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 ```
+
+`KillMode=mixed` mengirim `SIGTERM` saat unit dihentikan hanya ke supervisor,
+yang menghentikan sendiri proses-prosesnya; bawaannya systemd mengirimnya juga
+ke setiap proses itu.
 
 Setiap proses punya pool dan store cache `process` sendiri, jadi `CACHE_STORE`,
 `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` harus menunjuk ke store bersama;
@@ -2428,8 +2449,14 @@ berikutnya di sampingnya, di `APP_PORT + 1`. Ubah baris ini di `api.service`:
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
 ```
+
+`KillMode=mixed` mengirim `SIGTERM` saat unit dihentikan hanya ke supervisor,
+yang menghentikan sendiri servernya. `bin/server.dart` harus meneruskan
+argumennya (`arguments: args`, [di atas](#menunggu-hasilnya)); kalau tidak,
+`ExecReload` akan menjalankan server kedua.
 
 `systemctl reload` menjalankan `ExecReload` sebagai user unit itu, menunggunya,
 dan gagal bila perintah itu gagal. systemd memberinya waktu `TimeoutStartSec`
@@ -2451,6 +2478,18 @@ server {
     server_name api.example.com;
     # listen, ssl_certificate, ...
 
+    # WebSocket: path milik Anda, /app/ dengan Reverb.
+    location /app/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 1h;
+    }
+
     location / {
         proxy_pass http://api;
         proxy_http_version 1.1;
@@ -2465,7 +2504,9 @@ server {
 Koneksi ke port yang menganggur langsung ditolak, dan nginx mencoba port yang
 satunya, juga untuk `POST`, karena belum ada yang terkirim. Setiap kali itu
 terjadi nginx menulis satu baris di error log-nya
-(`connect() failed (111: Connection refused)`).
+(`connect() failed (111: Connection refused)`). `PUT` atau `DELETE` yang sudah
+terkirim lalu terputus saat drain bisa dikirim sekali lagi, ke rilis yang
+satunya: nginx menganggap keduanya boleh diulang, `POST` dan `PATCH` tidak.
 
 Kedua perubahan itu memerlukan satu kali restart: `sudo systemctl daemon-reload
 && sudo systemctl restart api`, lalu `sudo nginx -t && sudo systemctl reload
@@ -2479,14 +2520,27 @@ set -euo pipefail
 cd "/srv/api/releases/$1"
 before=$(readlink -f /srv/api/current)
 
+# Program yang dijalankan supervisor: dua selama swap, lalu satu.
+running() {
+  ps -o args= --ppid "$(systemctl show --value -p MainPID api)" 2> /dev/null |
+    grep -x '/srv/api/releases/[^/]*/bin/server' | sort -u || true
+}
+
 ln -sfn /srv/api/shared/.env .env
 ln -sfn /srv/api/shared/storage storage
 ./bin/dartisan migrate
 
 ln -sfn "$PWD" /srv/api/current
 if ! sudo systemctl reload api; then
-  # Rilis sebelumnya tetap melayani: restart juga harus menemukannya.
-  ln -sfn "$before" /srv/api/current
+  # Biasanya rilis sebelumnya tetap melayani, tetapi yang baru mungkin sudah
+  # mengambil alih tanpa jawaban: restart harus menemukan yang melayani.
+  for _ in $(seq 60); do
+    serving=$(running)
+    [[ $serving == *$'\n'* ]] || break
+    sleep 1
+  done
+  [[ $serving == /* && $serving != *$'\n'* ]] || serving=$before/bin/server
+  ln -sfn "${serving%/bin/server}" /srv/api/current
   sudo journalctl -u api -n 30 --no-pager
   exit 1
 fi

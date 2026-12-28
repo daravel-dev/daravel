@@ -17653,6 +17653,7 @@ top walChecksum(5) required int
 top watchSupervisorParent function -> Future<void> Function()
 top watchSupervisorParent(0) required Map<String, String>
 top watchSupervisorParent(1) required Future<void> Function()
+top watchSupervisorParent(onTakenOver:) optional void Function()?
 type Ability extension type (String) implements String
 type AbilityChecker abstract interface class
 type AcceptanceConditionRule final class extends Rule

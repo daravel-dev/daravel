@@ -582,6 +582,13 @@ that is said above holds, with these differences to several processes:
   then too.
 - A process that exits is started again after a second, as by systemd, and
   nothing serves meanwhile.
+- Embedded workers (`SERVER_EMBED_*`) go over to the new release: they start
+  there once it has taken over, and never in one that is rolled back. The old
+  release ends the tasks and jobs under way meanwhile, so the two overlap for
+  that long, and a task of the current minute can run in both. With
+  `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis, which both releases share,
+  `onOneServer()` keeps it to one run and `withoutOverlapping()` keeps two runs
+  apart; the `process` store does neither, since each release has its own.
 - The supervisor is one process more. It holds no database connection and
   answers no request; for the compiled starter application it took 25 MB of
   memory (20 MB of its own) beside the 33 MB of the server with four isolates,
@@ -590,7 +597,7 @@ that is said above holds, with these differences to several processes:
   both.
 
 A command that says itself how many processes it runs (`serve --processes=1`,
-`reverb:start`) ignores the setting.
+`reverb:start`) ignores the setting, and so does `serve --watch`.
 
 #### Waiting for the outcome
 
@@ -602,7 +609,7 @@ deploy script needs only its exit code:
 |---|---|
 | 0 | the new release serves |
 | 1 | the release before serves on: the swap was rolled back or refused, and the line says why |
-| 2 | no server that can swap runs here, it ended meanwhile, or the time was up |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
@@ -616,10 +623,17 @@ new release. The running server writes what it does to
 that every release links to, on a file system with locks. The server holds the
 lock of `server-<port>.lock` while it runs: a file that a killed server left
 behind is not taken for a running one, and no other process that has its pid by
-now gets the signal. A server without a `storage/` directory it can write to
-runs and swaps all the same; `serve:swap` then answers 2, and a line in the log
-of the server says why. A server that was started by a version before 1.36.0
-writes no such file: the first deploy of 1.36.0 takes a restart.
+now gets the signal. Nor does pid 1, a server that is the first process of its
+container: start it with an init (`docker run --init`). A server without a
+`storage/` directory it can write to runs and swaps all the same; `serve:swap`
+then answers 2, and a warning in the log of the server says why. A server that
+was started by a version before 1.36.0 writes no such file: the first deploy of
+1.36.0 takes a restart.
+
+`bin/server.dart` has to hand its arguments on, as a new project does:
+`Application.serveWith(createApp, arguments: args)`. One from before 1.35
+without `arguments: args` starts a second server instead; since 1.36.0 it is
+refused with code 64 on Linux.
 
 ### Several replicas
 
@@ -1194,7 +1208,8 @@ systemd then shows the unit as failed, and does not start it again after a
 With `SHUTDOWN_REPORT_FORCED=true` (off by default, since 1.36.0) the code is 13
 when requests or jobs were cut off because `SHUTDOWN_TIMEOUT` was over:
 connections the line below counts as lost in a stop that timed out, a worker, an
-embedded worker or a process that had to be killed, or a scheduled task that the
+embedded worker or a process that had to be killed, a process that something
+else ended by a signal (the system out of memory), or a scheduled task that the
 scheduler gave up. With `APP_PROCESSES` or `SERVER_SWAP` it is the code of the
 supervisor when one of its processes ended so in the stop. A clean stop stays 0,
 a crash 1 and the memory limit 12; a second signal ends the server as before,
@@ -2228,7 +2243,11 @@ Change these lines in `api.service`:
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
 ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 ```
+
+`KillMode=mixed` sends the `SIGTERM` of a stop to the supervisor alone, which
+stops its processes itself; by default systemd sends it to each of them too.
 
 Each process has its own pools and its own `process` cache store, so
 `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` have to name a
@@ -2276,8 +2295,14 @@ release beside it, on `APP_PORT + 1`. Change these lines of `api.service`:
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
 ```
+
+`KillMode=mixed` sends the `SIGTERM` of a stop to the supervisor alone, which
+stops the server itself. `bin/server.dart` has to hand its arguments on
+(`arguments: args`, [above](#waiting-for-the-outcome)), or `ExecReload` would
+start a second server.
 
 `systemctl reload` runs `ExecReload` as the user of the unit, waits for it and
 fails when it does. systemd gives it `TimeoutStartSec` (90 seconds by default):
@@ -2298,6 +2323,18 @@ server {
     server_name api.example.com;
     # listen, ssl_certificate, ...
 
+    # WebSockets: the path of yours, /app/ with Reverb.
+    location /app/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 1h;
+    }
+
     location / {
         proxy_pass http://api;
         proxy_http_version 1.1;
@@ -2311,7 +2348,9 @@ server {
 
 A connection to the idle port is refused at once, and nginx tries the other one,
 also for a `POST`, since nothing was sent yet. It writes a line to its error log
-each time (`connect() failed (111: Connection refused)`).
+each time (`connect() failed (111: Connection refused)`). A `PUT` or `DELETE`
+that was sent and is cut off in the drain may be sent again, to the other
+release: nginx takes both for repeatable, `POST` and `PATCH` not.
 
 Both changes take one restart: `sudo systemctl daemon-reload && sudo systemctl
 restart api`, then `sudo nginx -t && sudo systemctl reload nginx`. From then on
@@ -2325,14 +2364,27 @@ set -euo pipefail
 cd "/srv/api/releases/$1"
 before=$(readlink -f /srv/api/current)
 
+# The programs that the supervisor runs: two during a swap, then one.
+running() {
+  ps -o args= --ppid "$(systemctl show --value -p MainPID api)" 2> /dev/null |
+    grep -x '/srv/api/releases/[^/]*/bin/server' | sort -u || true
+}
+
 ln -sfn /srv/api/shared/.env .env
 ln -sfn /srv/api/shared/storage storage
 ./bin/dartisan migrate
 
 ln -sfn "$PWD" /srv/api/current
 if ! sudo systemctl reload api; then
-  # The release before serves on: a restart must find it too.
-  ln -sfn "$before" /srv/api/current
+  # Mostly the release before serves on, but the new one may have taken over
+  # without the answer: a restart must find the one that serves.
+  for _ in $(seq 60); do
+    serving=$(running)
+    [[ $serving == *$'\n'* ]] || break
+    sleep 1
+  done
+  [[ $serving == /* && $serving != *$'\n'* ]] || serving=$before/bin/server
+  ln -sfn "${serving%/bin/server}" /srv/api/current
   sudo journalctl -u api -n 30 --no-pager
   exit 1
 fi
