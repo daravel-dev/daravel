@@ -14,3 +14,5 @@
 ### Fixed
 
 - `daravel_permission` on SQLite: `AddPermissionTeamFields` makes an existing `roles_global_role_names_unique` again when it names a collation (`name COLLATE BINARY`), so that the index takes two names for one where the column does, `admin` and `Admin` in a `COLLATE NOCASE` column (issue #965).
+- `daravel_permission`: `permission:assign` and `permission:revoke` write in the team that `--team` named and the role was looked up in, whatever team the application's own code sets in between (issue #963).
+- `daravel_permission`: when an assignment written while `AddPermissionTeamFields` runs stops it at its second check, the message says that earlier changes to the tables stay on MySQL, MariaDB and SQLite and that the next run goes on from there, no longer that nothing was changed. The guide says to keep the application from writing meanwhile (issue #963).

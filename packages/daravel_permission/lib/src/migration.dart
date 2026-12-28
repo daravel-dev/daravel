@@ -881,13 +881,20 @@ final class AddPermissionTeamFields extends Migration {
   /// Throws when a stopped run left [pivot] in a state the migration will
   /// not guess about: the renamed copy beside a pivot without the team
   /// column, or the copy still holding rows while the new pivot was
-  /// written to.
+  /// written to. [underWay] once tables may have been changed.
   static Future<void> _refuseUnsure(
     SchemaBuilder schema,
     String pivot,
-    String team,
-  ) async {
+    String team, {
+    bool underWay = false,
+  }) async {
     final before = '${pivot}_before_teams';
+    final outcome = underWay
+        ? 'No assignment was lost. What it changed of the tables before this '
+              'stays where the database commits each change (MySQL, MariaDB, '
+              'SQLite), and the next run goes on from there: keep the '
+              'application from writing roles and permissions meanwhile.'
+        : 'Nothing was changed.';
     if (!await schema.hasTable(before) || !await schema.hasTable(pivot)) {
       return;
     }
@@ -896,7 +903,7 @@ final class AddPermissionTeamFields extends Migration {
         'Both $pivot and $before exist, and $pivot has no $team column: '
         'AddPermissionTeamFields does not know which holds the '
         'assignments. Keep the one that does, under the name $before, and '
-        'run it again. Nothing was changed.',
+        'run it again. $outcome',
       );
     }
     final left = await DB.table(before).count();
@@ -911,7 +918,7 @@ final class AddPermissionTeamFields extends Migration {
         'not merge them, since an assignment taken away from $pivot since '
         'would come back. Compare the two, move the rows of $before that '
         'should stay into $pivot (with their team), empty $before, and run '
-        'it again. Nothing was changed.',
+        'it again. $outcome',
       );
     }
   }
@@ -930,7 +937,7 @@ final class AddPermissionTeamFields extends Migration {
       await _freeNames(schema, pivot, before);
     }
     // Checked again here, for what was written since the check in [up].
-    await _refuseUnsure(schema, pivot, team);
+    await _refuseUnsure(schema, pivot, team, underWay: true);
     if (!await schema.hasTable(pivot)) {
       await schema.create(
         pivot,

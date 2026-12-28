@@ -383,8 +383,12 @@ dua langkah itu), migration berhenti tanpa mengubah apa pun: menggabungkan
 keduanya bisa mengembalikan pemberian yang sudah dicabut. Pindahkan baris
 yang harus tetap secara manual, kosongkan tabel lama, lalu jalankan lagi.
 Kedua pivot diperiksa sebelum tabel mana pun diubah, sehingga penolakan
-itu tidak pernah datang setelah perubahan schema yang sudah di-commit
-MySQL.
+itu tidak datang setelah perubahan schema yang sudah di-commit MySQL.
+Jangan biarkan aplikasi menulis role dan permission selama migration
+berjalan, misalnya dengan maintenance mode: setiap pivot diperiksa lagi
+tepat sebelum disalin, dan pemberian yang ditulis di antaranya menghentikan
+migration di sana, dengan pesan yang menyebut apa yang tetap dan bahwa run
+berikutnya melanjutkannya.
 Baris yang role atau permission-nya sudah dihapus tidak disalin, dengan
 peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis inline di
 `CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya

@@ -254,7 +254,7 @@ berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
 ulang ini berhenti bila proses yang membuat perubahan berakhir.
 
 ## Teams
-<!-- sha256:8291e5362b34 -->
+<!-- sha256:9804bcb5e31b -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -388,8 +388,12 @@ dua langkah itu), migration berhenti tanpa mengubah apa pun: menggabungkan
 keduanya bisa mengembalikan pemberian yang sudah dicabut. Pindahkan baris
 yang harus tetap secara manual, kosongkan tabel lama, lalu jalankan lagi.
 Kedua pivot diperiksa sebelum tabel mana pun diubah, sehingga penolakan
-itu tidak pernah datang setelah perubahan schema yang sudah di-commit
-MySQL.
+itu tidak datang setelah perubahan schema yang sudah di-commit MySQL.
+Jangan biarkan aplikasi menulis role dan permission selama migration
+berjalan, misalnya dengan maintenance mode: setiap pivot diperiksa lagi
+tepat sebelum disalin, dan pemberian yang ditulis di antaranya menghentikan
+migration di sana, dengan pesan yang menyebut apa yang tetap dan bahwa run
+berikutnya melanjutkannya.
 Baris yang role atau permission-nya sudah dihapus tidak disalin, dengan
 peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis inline di
 `CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya

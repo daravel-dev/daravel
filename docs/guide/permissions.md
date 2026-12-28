@@ -358,7 +358,11 @@ application ran between the two steps), the migration stops without
 changing anything: merging could give back an assignment taken away
 since. Move the rows that should stay by hand, empty the old table, and
 run it again. Both pivots are checked before any table is changed, so the
-refusal never comes after a schema change MySQL has already committed. A row whose role or permission was deleted since is not
+refusal does not come after a schema change MySQL has already committed.
+Keep the application from writing roles and permissions while it runs, in
+maintenance mode for example: each pivot is checked again right before its
+copy, and an assignment written in between stops the migration there, with a
+message that says what stays and that the next run goes on. A row whose role or permission was deleted since is not
 copied, with a warning that counts them. On SQLite a unique constraint
 written inline in `CREATE TABLE roles` cannot be dropped as an index, so
 the table is rebuilt without it. The migration runs in a transaction on
