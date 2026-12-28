@@ -2384,6 +2384,10 @@ final class MySqlDriver
     }
     if (isUndone) {
       _sentAgain++;
+      if (shared.read case my.BatchedRead(mayBeCut: true, wasLong: false)) {
+        // Its time went by with another in front of it.
+        shared._since.reset();
+      }
       shared.answer.complete(null);
       return;
     }

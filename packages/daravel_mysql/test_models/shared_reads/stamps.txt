@@ -10,7 +10,7 @@ packages/daravel_mysql/lib/src/mysql_driver.dart
   1c3664de71a7 MySqlDriver._goTogether: Shared.Use Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
   a2e379ef635f MySqlDriver._lookAtSent: Shared.Look
   6bbc3d04fe91 MySqlDriver._stop: Shared.Stopped Shared.KillLate Shared.KillLost
-  837680082d26 MySqlDriver._finish: Shared.Result
+  7d7563e6d6a8 MySqlDriver._finish: Shared.Result
   5a3974400de7 MySqlDriver._dropReaders: Shared.Use
   b04317e7c2c8 MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use
   9863f66da703 MySqlDriver._watchWaits: Shared.WaitOver
@@ -29,7 +29,7 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   f76789c1852c ReadBatch._tellLate: Shared.Late
   80c49f38eabd ReadBatch._tooLate: Shared.Grace
   c16d5204628a ReadBatch.packet: Shared.Read
-  d7cdedc30602 ReadBatch._answered: Shared.Read
+  990416ba6f42 ReadBatch._answered: Shared.Read
   777ebbed5e7a ReadBatch._end: Shared.Read Shared.Ended
   b41967ea0a95 ReadBatch._settle: Shared.Ended
   a76470eeeffb ReadBatch._finish: Shared.Ended

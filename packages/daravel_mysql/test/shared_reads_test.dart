@@ -450,6 +450,17 @@ void main() {
       expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 1, 3]);
     });
 
+    test('leaves one behind it that found nothing the time to run once more, '
+        'though it has none left itself', () async {
+      expect(await run({1: 1.2}, hits: 1, empty: {3}), {
+        1: late,
+        2: 2,
+        3: 3,
+        4: 4,
+      });
+      expect(server.asked.nonNulls, [0, 1, 2, 3, 4, 3]);
+    });
+
     for (final (hits, last) in [(1, 3), (2, late)]) {
       test('is not taken for another that was told: $hits hit', () async {
         server

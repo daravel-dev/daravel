@@ -4393,6 +4393,9 @@ final class BatchedRead {
   /// error; or nobody knows, and it has found nothing.
   bool mayBeCut = false;
 
+  /// With [mayBeCut], whether it took as long itself, not only all up to it.
+  bool wasLong = false;
+
   IResultSet? _result;
   MySQLServerException? _error;
   bool _isWhole = false;
@@ -4613,7 +4616,8 @@ final class ReadBatch implements _Reply {
     }
     // An isolate that was busy reads several answers at once: the time that
     // this one took is then in that of one ahead of it.
-    if (_connection._mayBeHit(read.ended - read.begun, error) ||
+    read.wasLong = _connection._mayBeHit(read.ended - read.begun, error);
+    if (read.wasLong ||
         error == null &&
             _connection._mayBeHit(read.ended - _reads.first.begun, null) &&
             MySQLConnection._saysNothing(result!)) {

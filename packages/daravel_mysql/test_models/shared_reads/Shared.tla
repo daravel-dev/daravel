@@ -226,7 +226,8 @@ Read(k) ==
        ELSE IF a[1] # P                                          \* ping fence
        THEN s' = Fail(t, k)
        ELSE \/ s' = Ended(t, k)
-            \* ReadBatch._end: when one took as long as the server's limit.
+            \* ReadBatch._end: when one took as long as the server's limit, or
+            \* all of them up to one that has found nothing.
             \/ /\ s.left.ask > 0
                /\ s' = [t EXCEPT !.c[k] = [@ EXCEPT !.srv = <<Q>>, !.asks = TRUE],
                                  !.left.ask = @ - 1]
