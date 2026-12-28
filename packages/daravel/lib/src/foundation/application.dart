@@ -3154,6 +3154,15 @@ final class Application {
       );
       return 64;
     }
+    if (arguments.isEmpty && swapArgumentLost()) {
+      _writeToStderr(
+        '`$swapCommand` was not started: bin/server.dart keeps its arguments '
+        'to itself, so this would be a second server. Hand them on: '
+        '`Application.serveWith(createApp, arguments: arguments)`, with '
+        '`main(List<String> arguments)`.',
+      );
+      return 64;
+    }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
     // its boot, at every restart.

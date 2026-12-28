@@ -314,6 +314,20 @@ void main() {
     });
   });
 
+  test('the command line tells that serve:swap was asked for', () {
+    final line = File(p.join(base.path, 'cmdline'));
+    bool lost(List<String> words) {
+      line.writeAsStringSync([...words, ''].join('\x00'));
+      return swapArgumentLost(commandLine: line.path);
+    }
+
+    expect(lost(['/srv/bin/server', 'serve:swap']), isTrue);
+    expect(lost(['/dart', 'bin/server.dart', 'serve:swap', '-x']), isTrue);
+    expect(lost(['/srv/bin/server']), isFalse);
+    expect(lost(['serve:swap']), isFalse);
+    expect(swapArgumentLost(commandLine: '${line.path}-none'), isFalse);
+  });
+
   test('--port chooses the server', () async {
     await launcher();
     final other = await launcher(port: 9000);

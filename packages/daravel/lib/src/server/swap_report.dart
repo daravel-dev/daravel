@@ -407,6 +407,21 @@ String? _hangUp(int pid) {
 /// The arguments of `bin/server` that ask for a swap instead of serving.
 const String swapCommand = 'serve:swap';
 
+/// Whether `bin/server serve:swap` was called, but `bin/server.dart` did not
+/// hand its arguments to `Application.serveWith`: it would start a second
+/// server. Only Linux tells, in [commandLine]; false elsewhere.
+bool swapArgumentLost({String commandLine = '/proc/self/cmdline'}) {
+  try {
+    return File(commandLine)
+        .readAsStringSync()
+        .split('\x00')
+        .skip(1)
+        .contains(swapCommand);
+  } on FileSystemException {
+    return false;
+  }
+}
+
 /// `bin/server serve:swap` with [options] for the application at [basePath]:
 /// prints the line of [requestSwap] and returns its exit code, and 64 for an
 /// option it does not know.
