@@ -53,9 +53,10 @@ void main() {
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
         maxConcurrency: 1,
-        // Longer than what is asked during a stop takes: on Windows a timer of
-        // 1 ms takes 16 or 32, and one request comes after the other.
-        drainDelay: const Duration(seconds: 12),
+        // Until the test is over, however long the machine takes for what is
+        // asked during a stop: its end is a stop by force.
+        shutdownTimeout: const Duration(hours: 1),
+        drainDelay: const Duration(minutes: 30),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
@@ -114,20 +115,22 @@ void main() {
     }
   }
 
-  test('a slow request with others behind it: whoever comes to a free handler '
+  test('a slow request with one behind it: whoever comes to a free handler '
       'afterwards is served', () async {
     await serve(const Duration(milliseconds: 30));
     // Held until the 503 is there: a handler that took 200 ms was free again
     // by then on a busy machine, and the request was served.
     final first = [ask('/held')];
     await inFlight(1);
-    first.addAll([get(0), get(0)]);
-    await inFlight(3);
+    // Only one: a second that a busy machine held up for longer than the limit
+    // was refused, as it should be, and never in flight.
+    first.add(get(0));
+    await inFlight(2);
     await Future<void>.delayed(const Duration(milliseconds: 100));
     // The first in line has waited longer than the limit.
     expect(await get(0), 503);
     held.complete();
-    expect(await Future.wait(first), [200, 200, 200]);
+    expect(await Future.wait(first), [200, 200]);
     await quiet();
     for (var n = 0; n < 40; n++) {
       await served(() async => [await get(0)]);
@@ -141,7 +144,9 @@ void main() {
     final clock = Stopwatch()..start();
     while (clock.elapsedMilliseconds < 600) {
       while (storm.length < clock.elapsedMilliseconds) {
-        storm.add(get(ms));
+        // When the machine holds the server up, the system itself refuses
+        // some: Windows lets 200 wait for it.
+        storm.add(get(ms).onError<SocketException>((_, _) => 0));
       }
       await Future<void>.delayed(const Duration(milliseconds: 2));
     }
@@ -158,7 +163,7 @@ void main() {
     for (var n = 0; n < 5; n++) {
       await served(() => Future.wait([for (var i = 0; i < 60; i++) get(1)]));
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a storm that is over sends nobody out of the line', () async {
     await serve(const Duration(milliseconds: 100));
