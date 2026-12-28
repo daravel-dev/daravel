@@ -61,7 +61,7 @@ void main() {
       0, 1, 2, -1, 1000, 9007199254740992, 9007199254740993,
       0.0, -0.0, 0.5, 1.0, 1.5, 2.0, 1e3, 0.1 + 0.2, 1e-5, 1e15, 1e25,
       0.30000000000000016, 9007199254740992.0,
-      '', ' ', '\t\r\n', '\f', '\u00a0', //
+      '', ' ', '\t\r\n', //
       '0', '1', '-0', '00', '01', '+1', '1.0', '1.', '1.50', '1e3',
       ' 1', '1\f', '\u00a01', '0x1', 'NaN', '0.30000000000000004',
       '9007199254740992', 'null', 'true', 'false', 'x', 'admin',
@@ -132,15 +132,12 @@ void main() => print(jsonEncode($print));
     'in and not_in of the client say what those of the server say',
     () async {
       final inputs = client.files['lib/src/inputs.dart']!;
-      final checks = RegExp(
-        r'static const Map<String, FieldChecks> rules = \{\n[^]*?\n  \};',
-      ).firstMatch(inputs)![0]!;
       final ofClient = await run('''
 [
   for (final MapEntry(key: field, value: checks) in Input.rules.entries)
     for (final value in jsonDecode(${_literal(jsonEncode(values))}) as List)
       checks.run({field: value}, field),
-]''', declared: 'abstract final class Input {\n  $checks\n}');
+]''', declared: _checksIn(inputs));
       expect(ofClient, hasLength(rules.length * values.length));
       // All of them at once: a difference seldom comes alone.
       final differences = <String>[];
@@ -172,6 +169,64 @@ void main() => print(jsonEncode($print));
         }
       }
       expect(differences, isEmpty);
+    },
+  );
+
+  // An application has these two before its rules, as Laravel has them.
+  test(
+    'white space alone is nothing for the client, as for a server',
+    () async {
+      const fields = {'may': 'nullable|email', 'must': 'required|email'};
+      // The last two are not white space.
+      const texts = [
+        '',
+        ' ',
+        '\t\r\n',
+        '\f',
+        '\u00a0',
+        '\u2003',
+        '\u200b',
+        'x',
+      ];
+      final app = Application.configure()
+          .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withMiddleware(
+            (middleware) => middleware.use(const <Middleware>[
+              TrimStringsMiddleware(),
+              ConvertEmptyStringsToNullMiddleware(),
+            ]),
+          )
+          .withRouting(
+            api: (router) =>
+                router.post('/check', (_) => const {'ok': true}).rules(fields),
+          )
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final ofServer = <Object?>[];
+      for (final text in texts) {
+        final answer = await app.handle(
+          Request.fake(
+            method: 'POST',
+            path: '/api/check',
+            json: {for (final field in fields.keys) field: text},
+          ),
+        );
+        final body =
+            jsonDecode(await answer.bodyText()) as Map<String, Object?>;
+        ofServer.add(body['errors'] ?? const <String, Object?>{});
+      }
+      final inputs = generateClient(
+        routesUnder(app.router.routes, '/api'),
+        packageName: 'app_client',
+        baseUrl: 'http://127.0.0.1:8000',
+      ).files['lib/src/inputs.dart']!;
+      final ofClient = await run('''
+[
+  for (final text in jsonDecode(${_literal(jsonEncode(texts))}) as List)
+    validateAll(Input.rules, {for (final field in Input.rules.keys) field: text}),
+]''', declared: _checksIn(inputs));
+      expect(ofClient, ofServer);
     },
   );
 
@@ -215,6 +270,14 @@ void main() => print(jsonEncode($print));
 ]''');
     expect(ofClient, [for (final number in numbers) phpNumberString(number)]);
   });
+}
+
+/// The checks of the first input class of [inputs], as those of an `Input`.
+String _checksIn(String inputs) {
+  final checks = RegExp(
+    r'static const Map<String, FieldChecks> rules = \{\n[^]*?\n  \};',
+  ).firstMatch(inputs)![0]!;
+  return 'abstract final class Input {\n  $checks\n}';
 }
 
 String _literal(String text) =>

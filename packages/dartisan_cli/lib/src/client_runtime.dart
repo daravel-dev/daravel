@@ -1013,8 +1013,8 @@ final class FieldChecks {
     if (sometimes && !present) {
       return const <String>[];
     }
-    // Only the white space that PHP trims: a no-break space is a text.
-    final emptyString = value is String && !value.contains(RegExp(r'[^ \t\n\r\v]'));
+    // As the server's TrimStringsMiddleware, which runs before its rules.
+    final emptyString = value is String && value.trim().isEmpty;
     final numeric =
         checks.any((check) => check.kind == 'numeric' || check.kind == 'integer');
     final failures = <String>[];
