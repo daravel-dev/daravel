@@ -357,6 +357,21 @@ void main() {
     expect(rolledBack.code, 1);
     expect(rolledBack.message, contains('answered 503'));
     expect(manager.generation, 1);
+
+    // Told before a child is asked to stop, while all of them still run.
+    final serving = children.where((child) => !child.exited).toList();
+    expect(serving, hasLength(2));
+    serving.first.onKill = () => expect(
+      File(p.join(base.path, 'storage', 'framework', 'server-$port.json'))
+          .readAsStringSync(),
+      contains('"stopping"'),
+    );
+    final stopping = manager.stop();
+    final late = await ask();
+    expect(late.code, 2);
+    expect(late.message, contains('is stopping'));
+    await stopping;
+    expect(serving.first.signals, isNotEmpty);
   });
 
   test('a child whose readiness answer never ends is not ready, within the '
@@ -1291,6 +1306,9 @@ final class _FakeChild implements Process {
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
 
+  /// Called when it gets a signal.
+  void Function()? onKill;
+
   @override
   final int pid;
 
@@ -1327,6 +1345,7 @@ final class _FakeChild implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
+    onKill?.call();
     if (stubborn && signal != ProcessSignal.sigkill) {
       return true;
     }

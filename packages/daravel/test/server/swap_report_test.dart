@@ -122,8 +122,122 @@ void main() {
     }
   });
 
+  test('2 when the server is told to stop during the swap', () async {
+    final report = await launcher();
+    final answer = await ask(
+      launcher: () => report
+        ..swapping()
+        ..stopping()
+        ..ended(swapped: false, message: 'Swap rolled back: stopping.'),
+    );
+    expect(answer.code, 2);
+    expect(answer.message, contains('is stopping'));
+  });
+
+  /// Something in the place of the file the launcher writes first, so that
+  /// it cannot write any.
+  void fillDisk() =>
+      Directory(framework('server-8000.json.tmp/full'))
+          .createSync(recursive: true);
+
+  test('the file of a launcher that was killed goes when the next one cannot '
+      'write its own, and the port is free again', () async {
+    fillDisk();
+    File(framework('server-8000.json'))
+        .writeAsStringSync(jsonEncode({'pid': 4242, 'id': 'dead'}));
+    final log = <String>[];
+    final report = await SwapReport.open(
+      base.path,
+      port: 8000,
+      limit: Duration.zero,
+      logger: Logger(minimumLevel: .warning, handlers: [_Lines(log)]),
+    );
+    expect(report, isNull);
+    expect(log.single, contains('cannot learn how a swap'));
+    expect(File(framework('server-8000.json')).existsSync(), isFalse);
+    expect((await ask()).code, 2);
+    expect(signalled, isEmpty);
+    // Nothing holds the lock any more.
+    Directory(framework('server-8000.json.tmp')).deleteSync(recursive: true);
+    await launcher();
+  });
+
+  test(
+    'what cannot be written later leaves no file that says otherwise',
+    () async {
+      final report = await launcher();
+      fillDisk();
+      report.swapping();
+      expect(File(framework('server-8000.json')).existsSync(), isFalse);
+      expect((await ask()).code, 2);
+      Directory(framework('server-8000.json.tmp')).deleteSync(recursive: true);
+      report.ended(swapped: true, message: 'serves');
+      expect((await ask(timeout: const Duration(milliseconds: 1))).code, 2);
+      expect(signalled, [pid]);
+    },
+  );
+
+  test('the file written first is a new one: a link in its place is not '
+      'followed', () async {
+    final report = await launcher();
+    final victim = File(p.join(base.path, 'victim'))..writeAsStringSync('mine');
+    final name = framework('server-8000.json.tmp');
+    if (Platform.isWindows) {
+      // One that needs no privilege, and is written through as well.
+      final made = await Process.run('cmd', [
+        '/c', 'mklink', '/H', name, victim.path, //
+      ]);
+      expect(made.exitCode, 0, reason: '${made.stderr}');
+    } else {
+      Link(name).createSync(victim.path);
+    }
+    report.swapping();
+    expect(victim.readAsStringSync(), 'mine');
+    expect((await ask()).message, contains('already running'));
+  });
+
   group('nothing is signalled, and it ends with', () {
     tearDown(() => expect(signalled, isEmpty));
+
+    test('2 while the server stops, whatever ends meanwhile', () async {
+      final report = await launcher()
+        ..swapping()
+        ..stopping()
+        ..ended(swapped: false, message: 'Swap rolled back: stopping.');
+      final answer = await ask();
+      expect(answer.code, 2);
+      expect(answer.message, contains('is stopping'));
+      await report.close();
+    });
+
+    test('2 when the holder of the lock did not write the file', () async {
+      await launcher();
+      final file = File(framework('server-8000.json'));
+      file.writeAsStringSync(
+        jsonEncode({
+          ...jsonDecode(file.readAsStringSync()) as Map<String, Object?>,
+          'pid': 4242,
+          'id': '4242-of-another',
+        }),
+      );
+      expect((await ask()).code, 2);
+    });
+
+    for (final wrong in [1, 0, -1, -4242]) {
+      test('2 when the file names pid $wrong', () async {
+        await launcher();
+        final file = File(framework('server-8000.json'));
+        file.writeAsStringSync(
+          jsonEncode({
+            ...jsonDecode(file.readAsStringSync()) as Map<String, Object?>,
+            'pid': wrong,
+          }),
+        );
+        final answer = await ask();
+        expect(answer.code, 2);
+        expect(answer.message, contains('pid $wrong'));
+      });
+    }
 
     test('2 where no server ever ran', () async {
       final answer = await ask();
@@ -250,7 +364,7 @@ void main() {
       'runs without a report', () async {
     await launcher();
     final log = <String>[];
-    final logger = Logger(handlers: [_Lines(log)]);
+    final logger = Logger(minimumLevel: .warning, handlers: [_Lines(log)]);
     Future<SwapReport?> open(String path) =>
         SwapReport.open(path, port: 8000, limit: Duration.zero, logger: logger);
     expect(await open(base.path), isNull);

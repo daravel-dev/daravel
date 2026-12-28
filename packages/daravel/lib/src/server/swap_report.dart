@@ -15,14 +15,15 @@ import 'release_directory.dart';
 /// Not exported.
 ///
 /// The launcher holds the lock of `server-<port>.lock` beside it while it
-/// runs. The system gives a lock up when its holder dies, so a file that was
-/// left behind is known for one, and nobody signals the process that has its
-/// pid now. The lock file stays: deleted, it could be locked twice.
+/// runs, and writes its id there. The system gives a lock up when its holder
+/// dies, so a file that was left behind is known for one, also when the next
+/// launcher has the lock, and nobody signals the process that has its pid
+/// now. The lock file stays: deleted, it could be locked twice.
 final class SwapReport {
   SwapReport._(this._file, this._lock, this._logger, this._limit);
 
   /// The report of the launcher on [port] of the application at [basePath],
-  /// whose swap takes [limit] at most. Null, with a line in the log, where
+  /// whose swap takes [limit] at most. Null, with a warning in the log, where
   /// none can be kept: the server runs and swaps without it.
   static Future<SwapReport?> open(
     String basePath, {
@@ -39,14 +40,19 @@ final class SwapReport {
       // Without links: `current` leads to another release later.
       final directory = p.join(storage.resolveSymbolicLinksSync(), 'framework');
       final name = p.join(directory, 'server-$port');
-      lock = await FileMutex.open(File('$name.lock'));
+      final held = File('$name.lock');
+      lock = await FileMutex.open(held, slot: _lockedByte);
       if (!await lock.lockAlone(const Duration(seconds: 2))) {
-        throw FileSystemException('Another server holds it', '$name.lock');
+        throw FileSystemException('Another server holds it', held.path);
       }
-      return SwapReport._(File('$name.json'), lock, logger, limit).._write();
+      final report = SwapReport._(File('$name.json'), lock, logger, limit);
+      _remove(report._file.path);
+      held.writeAsStringSync(report._id);
+      report._put();
+      return report;
     } on FileSystemException catch (error) {
       await lock?.close();
-      logger.info(
+      logger.warning(
         '`serve:swap` cannot learn how a swap of this server ends: '
         '${error.message} (${error.path}).',
       );
@@ -58,6 +64,10 @@ final class SwapReport {
   final FileMutex _lock;
   final Logger _logger;
   final Duration _limit;
+
+  /// The lock is on a byte far behind the id: Windows lets nobody read one
+  /// that is locked.
+  static const int _lockedByte = 1 << 20;
 
   /// This launcher among others that had the port, or its pid.
   final String _id =
@@ -85,9 +95,18 @@ final class SwapReport {
     _write();
   }
 
+  /// The server stops, and answers no `SIGHUP` any more. Nothing that ends
+  /// meanwhile changes that.
+  void stopping() {
+    _state = 'stopping';
+    _write();
+  }
+
   /// The swap is over.
   void ended({required bool swapped, required String message}) {
-    _state = 'serving';
+    if (_state != 'stopping') {
+      _state = 'serving';
+    }
     _swaps++;
     _last = (swapped: swapped, message: message);
     _write();
@@ -107,35 +126,57 @@ final class SwapReport {
     await _lock.close();
   }
 
-  /// Written whole beside it and renamed: a reader finds all or nothing.
   void _write() {
     if (_closed) {
       return;
     }
     try {
-      File('${_file.path}.tmp')
-        ..writeAsStringSync(
-          jsonEncode({
-            'pid': pid,
-            'host': Platform.localHostname,
-            'id': _id,
-            'state': _state,
-            'hangup_swaps': _hangupSwaps,
-            'limit_ms': _limit.inMilliseconds,
-            'swaps': _swaps,
-            if (_last case (:final swapped, :final message)) ...{
-              'swapped': swapped,
-              'message': message,
-            },
-          }),
-        )
-        ..renameSync(_file.path);
+      _put();
     } on FileSystemException catch (error) {
       _logger.warning(
         '`serve:swap` does not learn that the server is $_state: $error',
       );
+      try {
+        // It says what was: a swap under way for ever, for one.
+        _remove(_file.path);
+      } on FileSystemException {
+        // Nor can that be told.
+      }
     }
   }
+
+  /// Written whole beside it and renamed: a reader finds all or nothing. The
+  /// file beside it is always a new one, never what a link there leads to.
+  void _put() {
+    final beside = '${_file.path}.tmp';
+    _remove(beside);
+    File(beside)
+      ..createSync(exclusive: true)
+      ..writeAsStringSync(
+        jsonEncode({
+          'pid': pid,
+          'host': Platform.localHostname,
+          'id': _id,
+          'state': _state,
+          'hangup_swaps': _hangupSwaps,
+          'limit_ms': _limit.inMilliseconds,
+          'swaps': _swaps,
+          if (_last case (:final swapped, :final message)) ...{
+            'swapped': swapped,
+            'message': message,
+          },
+        }),
+      )
+      ..renameSync(_file.path);
+  }
+
+  /// Deletes the file at [path], or the link itself, if there is one.
+  static void _remove(String path) =>
+      switch (FileSystemEntity.typeSync(path, followLinks: false)) {
+        .notFound => null,
+        .link => Link(path).deleteSync(),
+        _ => File(path).deleteSync(),
+      };
 }
 
 /// How `serve:swap` ends: its exit code, and the line it prints.
@@ -163,6 +204,15 @@ final class _Reported {
   final int port;
   final Map<String, Object?> _values;
 
+  /// Whether the holder of [lock] wrote it, and not one before it.
+  bool isOf(File lock) {
+    try {
+      return lock.readAsStringSync() == id;
+    } on FileSystemException {
+      return false; // Not to be read.
+    }
+  }
+
   int get pid => _values['pid']! as int;
   String get id => _values['id']! as String;
   Object? get host => _values['host'];
@@ -188,7 +238,7 @@ Future<bool> _isHeld(File lock) async {
   if (!lock.existsSync()) {
     return false;
   }
-  final mutex = await FileMutex.open(lock);
+  final mutex = await FileMutex.open(lock, slot: SwapReport._lockedByte);
   try {
     return !await mutex.lockShared(Duration.zero);
   } finally {
@@ -204,8 +254,8 @@ final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 ///
 /// - 0: the new release serves, and the one before has stopped;
 /// - 1: the one before serves on: rolled back or refused, the line says why;
-/// - 2: no such server runs here, it ended meanwhile, or [timeout] is over
-///   (by default what the launcher gives a swap, and 10 seconds);
+/// - 2: no such server runs here, it stops or ended meanwhile, or [timeout]
+///   is over (by default what the launcher gives a swap, and 10 seconds);
 /// - 64: several run and [port] names none.
 ///
 /// [signal] sends the launcher its `SIGHUP`, or returns why it cannot.
@@ -230,10 +280,10 @@ Future<SwapAnswer> requestSwap(
           continue;
         }
         final at = int.parse(match[1]!);
-        if ((port ?? at) == at &&
-            await _isHeld(File(p.setExtension(file.path, '.lock')))) {
+        final lock = File(p.setExtension(file.path, '.lock'));
+        if ((port ?? at) == at && await _isHeld(lock)) {
           final reported = _Reported.read(file, at);
-          if (reported != null) {
+          if (reported != null && reported.isOf(lock)) {
             running.add(reported);
           }
         }
@@ -279,6 +329,24 @@ Future<SwapAnswer> requestSwap(
           'here (${Platform.localHostname}): run this there.',
     );
   }
+  if (before.pid <= 1) {
+    // The first process, or whole groups of them: `kill` of -1 is everybody.
+    return (
+      code: 2,
+      message:
+          'The server on port ${before.port} names itself as pid '
+          '${before.pid}, which is not signalled.',
+    );
+  }
+  final SwapAnswer stopping = (
+    code: 2,
+    message:
+        'The server on port ${before.port} is stopping: no release serves '
+        'once it has. Start it again instead.',
+  );
+  if (before.state == 'stopping') {
+    return stopping;
+  }
   if (before.state == 'starting') {
     return refused('the server is still starting');
   }
@@ -301,6 +369,9 @@ Future<SwapAnswer> requestSwap(
     // Asked first: a launcher writes the outcome before it gives the lock up.
     final held = await _isHeld(lock);
     final now = _Reported.read(file, before.port);
+    if (now != null && now.id == before.id && now.state == 'stopping') {
+      return stopping;
+    }
     if (now != null && now.id == before.id && now.swaps > before.swaps) {
       return (code: now.swapped ? 0 : 1, message: now.message);
     }

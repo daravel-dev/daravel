@@ -318,6 +318,10 @@ final class ProcessSupervisor {
   final CrashWindow _crashes;
   final List<StreamSubscription<ProcessSignal>> _signals = [];
 
+  /// Swaps at a `SIGHUP`, until every child has stopped: one that comes
+  /// during the stop is refused, and does not end this process.
+  StreamSubscription<ProcessSignal>? _hangup;
+
   /// The restarts that wait for their delay.
   final Set<Timer> _restarts = <Timer>{};
   final Completer<void> _done = Completer<void>();
@@ -906,6 +910,8 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
+    // Before a signal is heard no more: `serve:swap` sends none from here.
+    report?.stopping();
     _memory.stop();
     // A timer left would keep the program running after [done].
     for (final timer in _restarts) {
@@ -945,6 +951,7 @@ final class ProcessSupervisor {
         }
       },
     );
+    await _hangup?.cancel();
   }
 
   void _installSignalHandlers() {
@@ -960,22 +967,19 @@ final class ProcessSupervisor {
         terminal = false;
       }
       _hangupSwaps = !terminal;
-      _signals
-        ..add(
-          _watchSignal(ProcessSignal.sigterm)
-              .listen((_) => _onSignal('SIGTERM')),
-        )
-        ..add(
-          _watchSignal(ProcessSignal.sighup).listen((_) {
-            if (!_hangupSwaps) {
-              // The terminal hung up: a foreground run ends, as before.
-              _onSignal('SIGHUP');
-              return;
-            }
-            logger.info('Received SIGHUP, swapping to a new generation...');
-            swap().ignore();
-          }),
-        );
+      _signals.add(
+        _watchSignal(ProcessSignal.sigterm).listen((_) => _onSignal('SIGTERM')),
+      );
+      final hangup = _watchSignal(ProcessSignal.sighup);
+      if (terminal) {
+        // It hung up: a foreground run ends, as before.
+        _signals.add(hangup.listen((_) => _onSignal('SIGHUP')));
+      } else {
+        _hangup = hangup.listen((_) {
+          logger.info('Received SIGHUP, swapping to a new generation...');
+          swap().ignore();
+        });
+      }
     }
   }
 
