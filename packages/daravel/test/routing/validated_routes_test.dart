@@ -128,6 +128,9 @@ void main() {
       );
       expect(route.formRequest, same(form));
       expect(route.validates(form), same(route), reason: 'the same one');
+      // Another object of the same class has the same input.
+      final again = _saveNote();
+      expect(route.validates(again).formRequest, same(again));
     }
     // Of a route that reads request.validated() the last one counts.
     final plain = router.post('/tags', (request) => null).validates(form);
@@ -137,5 +140,7 @@ void main() {
     );
   });
 }
+
+SaveNoteRequest _saveNote() => SaveNoteRequest();
 
 typedef HttpResponseLike = ({int status, String body});

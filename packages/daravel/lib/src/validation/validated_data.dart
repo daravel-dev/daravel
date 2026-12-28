@@ -64,7 +64,8 @@ extension type const ValidatedData(Map<String, Object?> _data)
 
   /// The list at [path]; throws when missing. Its items are read as [T] as
   /// [field] reads a value: `list<int>('ids')` of `ids[]=1&ids[]=2` is
-  /// `[1, 2]`, and one that [T] cannot hold is a [StateError] that names it.
+  /// `[1, 2]`, and one that [T] cannot hold is a [StateError] that names it,
+  /// also where [T] is nullable.
   ///
   /// `validated()` keeps each level as it was sent: a JSON object stays a
   /// map even when its keys are numbers. Under an `array` rule (which takes
@@ -91,7 +92,7 @@ extension type const ValidatedData(Map<String, Object?> _data)
     final items = <T>[];
     for (final raw in values) {
       final item = raw == null ? null : _convert(kind, raw);
-      if (item is! T) {
+      if (item is! T || (item == null && raw != null)) {
         throw StateError(
           'Validated attribute [$path.${items.length}] is read as $T but '
           '${raw == null ? 'is null' : 'holds ${_described(raw)}'}; add the '
@@ -138,17 +139,18 @@ extension type const ValidatedData(Map<String, Object?> _data)
 
   /// The value of [field] as its declared type [T], converted as the typed
   /// accessors do (`int` from `'42'`, `bool` from `'1'`, `DateTime` from a
-  /// date string, ...). Null only when [T] is nullable and the value is
-  /// missing or null.
+  /// date string, ...). Null only when [T] is nullable, and the value is
+  /// missing, null, or one that [T] cannot hold.
   ///
   /// Where a value of any type is asked for, as in a map literal, Dart takes
   /// `Object?` for [T] and the value comes as it was sent. Name the type
   /// there: `{'age': data.field<int>(age)}`.
   ///
-  /// A value the rules let through but [T] cannot hold (a `Field<int>`
-  /// whose rules do not include `integer`) is a [StateError] naming the
-  /// field, the declared type and the value, so the mismatch between the
-  /// field's type and its rules shows in development, not as a cast error.
+  /// Where [T] is not nullable, a value the rules let through but it cannot
+  /// hold (a `Field<int>` whose rules do not include `integer`) is a
+  /// [StateError] naming the field, the declared type and the value, so the
+  /// mismatch between the field's type and its rules shows in development,
+  /// not as a cast error.
   T field<T>(Field<T> field) {
     final raw = get(field);
     final nullable = null is T;

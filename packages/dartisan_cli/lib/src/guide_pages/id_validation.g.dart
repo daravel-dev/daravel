@@ -17,11 +17,11 @@ final data = await request.validate({
 data.string('email'); // akses bertipe, hanya ke input yang sudah divalidasi
 ```
 
-`string`, `integer`, `number`, `decimal`, `boolean`, dan `dateTime` mengonversi
-apa yang dikirim, seperti cast PHP: `'42'` dari sebuah form menjadi `42`, dan
-`data.list<int>('ids')` melakukannya untuk setiap item. Nilai yang tidak punya
-bentuk itu menjadi `StateError`, jadi rule-nya harus menjaminnya (`integer`,
-`ids.*`).
+`integer`, `number`, `decimal`, `boolean`, dan `dateTime` mengonversi apa yang
+dikirim: `'42'` dari sebuah form menjadi `42`, dan `data.list<int>('ids')`
+melakukannya untuk setiap item. Nilai yang tidak punya bentuk itu menjadi
+`StateError`, jadi rule-nya harus menjaminnya (`integer`, `ids.*`). `string`
+adalah teks dari nilai apa pun, `'10'` untuk sebuah angka.
 
 Dengan rangkaian, compiler mengecek nama rule dan argumennya:
 

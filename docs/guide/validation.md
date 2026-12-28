@@ -13,10 +13,10 @@ final data = await request.validate({
 data.string('email'); // typed access to validated input only
 ```
 
-`string`, `integer`, `number`, `decimal`, `boolean` and `dateTime` convert what
-was sent, as PHP's casts do: the `'42'` of a form is `42`, and
-`data.list<int>('ids')` does so for each item. A value that has no such form is
-a `StateError`, so the rules have to guarantee it (`integer`, `ids.*`).
+`integer`, `number`, `decimal`, `boolean` and `dateTime` convert what was sent:
+the `'42'` of a form is `42`, and `data.list<int>('ids')` does so for each item.
+A value that has no such form is a `StateError`, so the rules have to guarantee
+it (`integer`, `ids.*`). `string` is the text of any value, `'10'` for a number.
 
 With chains the compiler checks the rule names and their arguments:
 

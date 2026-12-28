@@ -95,6 +95,20 @@ void main() {
         ),
       ),
     );
+    // Null is a value of `int?`; an item that is no number is not.
+    const some = ValidatedData({
+      'v': ['1', null, 'secret'],
+    });
+    expect(
+      () => some.list<int?>('v'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          allOf(contains('[v.2]'), contains('String of length 6')),
+        ),
+      ),
+    );
     expect(
       () => const ValidatedData({
         'v': [1, null],

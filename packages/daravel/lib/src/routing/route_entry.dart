@@ -527,10 +527,10 @@ final class RouteEntry {
   /// route (`dartisan openapi:generate`, generated clients).
   ///
   /// Of two form requests the last one counts. A route of
-  /// `Router.postValidated` and its relatives refuses another than its own:
-  /// its handler takes the input of that one.
+  /// `Router.postValidated` and its relatives refuses one of another class
+  /// than its own: its handler takes the input of that one.
   RouteEntry validates(FormRequest request) {
-    if (_isTyped && !identical(request, _formRequest)) {
+    if (_isTyped && request.runtimeType != _formRequest.runtimeType) {
       throw StateError(
         'The handler of route [${methods.join('|')} $path] takes the input '
         'of ${_formRequest.runtimeType}, so ${request.runtimeType} cannot '
