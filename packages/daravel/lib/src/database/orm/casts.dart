@@ -1130,6 +1130,50 @@ final class EncryptedCast extends Cast {
     return json ? Cast.json.get(text) : text;
   }
 
+  /// [raw] with [value] at [path] of the JSON it holds, encrypted again, as
+  /// Laravel's `fillJsonAttribute`: `->` and `.` part the keys, and what is
+  /// no map or list on the way is replaced. Null when the whole value is
+  /// text or a number, which has no keys.
+  @internal
+  Object? setPath(Object? raw, String path, Object? value) {
+    final held = raw == null
+        ? null
+        : Cast.json.get(_encrypter.decryptStringSync('$raw'));
+    if (held is! Map && held is! List && held != null) {
+      return null;
+    }
+    final keys = path.replaceAll('->', '.').split('.');
+    return _encrypter.encryptStringSync(
+      jsonEncode(_withValue(held, keys, value)),
+    );
+  }
+
+  /// [held] with [value] at [keys]. A list stays one while its keys go on
+  /// from 0, as PHP encodes an array.
+  static Object? _withValue(Object? held, List<String> keys, Object? value) {
+    if (keys.isEmpty) {
+      return value;
+    }
+    final [key, ...rest] = keys;
+    if (held is Map) {
+      return {...held, key: _withValue(held[key], rest, value)};
+    }
+    final list = held is List ? held : const <Object?>[];
+    final index = int.tryParse(key);
+    if (index != null && '$index' == key && index >= 0) {
+      if (index < list.length) {
+        return [...list]..[index] = _withValue(list[index], rest, value);
+      }
+      if (index == list.length) {
+        return [...list, _withValue(null, rest, value)];
+      }
+    }
+    return {
+      for (final (i, item) in list.indexed) '$i': item,
+      key: _withValue(null, rest, value),
+    };
+  }
+
   @override
   Object? set(Object? value) => switch (json ? Cast.json.set(value) : value) {
     null => null,

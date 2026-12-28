@@ -209,6 +209,17 @@ hidden: ['national_id', 'medical'],
   dibaca. Nilai yang tidak bisa didekripsi (kunci lain, kolom yang dulu berisi
   teks biasa) melempar `DecryptException` di situ, bukan saat barisnya dimuat;
   atributnya tetap bisa diisi nilai baru.
+- `Cast.encrypted` menerima `String` atau `int`, dan mengembalikan `String`.
+  `double` atau `bool` adalah `ArgumentError`: Laravel menyimpan teksnya, dan
+  `false` kembali sebagai teks kosong. `Cast.encryptedJson` menjaga tipenya.
+- Path JSON diisi di dalam nilai yang dipegang model, lalu seluruhnya
+  dienkripsi lagi, seperti di Laravel: `user['medical->blood'] = 'O'`, dan
+  begitu pula di `fill`, `update`, serta `extra` dari `increment`. Bila
+  kolomnya berisi teks atau angka, itu `ArgumentError`, dan pada model yang
+  dibaca tanpa kolomnya, `MissingAttributeException`.
+- `increment` dan `decrement` atas kolomnya adalah `ArgumentError`, pada model
+  maupun query-nya: database tidak bisa menambah angka yang terenkripsi. Isi
+  atributnya, lalu simpan.
 - `toJson` juga mendekripsi, begitu pula perubahan yang dicatat activity log:
   masukkan atributnya ke `hidden`, dan jangan ikutkan di log.
 - Tidak ada `where` yang menemukan nilainya: teks yang sama dienkripsi menjadi
@@ -216,8 +227,9 @@ hidden: ['national_id', 'medical'],
   nilainya di kolom sebelahnya. Unique index pada kolom itu juga tidak
   berguna.
 - Cast adalah milik model. Yang tidak melewatinya tidak dienkripsi:
-  `ModelQuery.update(values)`, serta `insert`, `update`, dan `upsert` dari
-  `DB.table`, menulis teks biasa yang diberikan, seperti di Laravel; beri
+  `ModelQuery.update(values)`, kolom `extra` dari `ModelQuery.increment` dan
+  `decrement`, serta `insert`, `update`, dan `upsert` dari `DB.table`, menulis
+  teks biasa yang diberikan, seperti di Laravel; beri
   `Cast.encrypted.set(value)`. `pluck` mengembalikan teks terenkripsi,
   sedangkan di Laravel didekripsi: `Cast.encrypted.get(value)` membacanya.
 - Log query berisi teks terenkripsi dari model yang disimpan, dan teks biasa

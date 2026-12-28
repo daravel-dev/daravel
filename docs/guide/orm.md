@@ -199,14 +199,26 @@ hidden: ['national_id', 'medical'],
   attribute. A value that cannot be decrypted (another key, a column that held
   plain text before) throws a `DecryptException` there, not when the row is
   loaded; the attribute can still be set to a new value.
+- `Cast.encrypted` takes a `String` or an `int`, and gives a `String` back. A
+  `double` or a `bool` is an `ArgumentError`: Laravel stores its text, and
+  `false` comes back as an empty one. `Cast.encryptedJson` keeps the type.
+- A JSON path is set in the value the model holds, which is encrypted again
+  whole, as in Laravel: `user['medical->blood'] = 'O'`, and the same in
+  `fill`, `update` and `increment`'s `extra`. Where the column holds a text or
+  a number that is an `ArgumentError`, and on a model that was read without
+  the column a `MissingAttributeException`.
+- `increment` and `decrement` of the column are an `ArgumentError`, on a model
+  and on its query: the database cannot add to an encrypted number. Set the
+  attribute and save.
 - `toJson` decrypts too, and so do the changes an activity log records: keep
   the attribute in `hidden`, and out of the log.
 - No `where` finds a value: the same text is encrypted to another one each
   time. To look a row up, store a keyed hash of the value beside it. A unique
   index on the column does not help either.
 - The casts are the model's. What goes past it is not encrypted:
-  `ModelQuery.update(values)`, and `insert`, `update` and `upsert` of
-  `DB.table`, write the plain text they are given, as in Laravel; give them
+  `ModelQuery.update(values)`, the `extra` columns of `ModelQuery.increment`
+  and `decrement`, and `insert`, `update` and `upsert` of `DB.table`, write
+  the plain text they are given, as in Laravel; give them
   `Cast.encrypted.set(value)`. `pluck` returns the encrypted text, where
   Laravel's decrypts it: `Cast.encrypted.get(value)` reads it.
 - A log of queries holds the encrypted text of a model that was saved, and the

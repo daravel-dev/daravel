@@ -49,6 +49,34 @@ final class Patient extends Model {
   static ModelQuery<Patient> query() => definition.query();
 }
 
+/// A [Patient] of every column, by any name, with a number to raise.
+final class Vault extends Model {
+  static int updates = 0;
+
+  static final ModelDefinition<Vault> definition = ModelDefinition<Vault>(
+    table: 'patients',
+    factory: Vault.new,
+    timestamps: false,
+    guarded: [],
+    fillable: ['visits', 'card', 'prefs', 'prefs->pin', 'patients.prefs->pin'],
+    casts: {'card': Cast.encrypted, 'prefs': Cast.encryptedJson},
+    observers: [const _CountsUpdates()],
+  );
+
+  @override
+  ModelDefinition<Vault> get modelDefinition => definition;
+}
+
+final class _CountsUpdates extends ModelObserver<Vault> {
+  const _CountsUpdates();
+
+  @override
+  Future<bool?> updating(Vault model) async {
+    Vault.updates++;
+    return null;
+  }
+}
+
 void main() {
   late Application app;
   late Directory base;
@@ -71,6 +99,7 @@ void main() {
         t.string('name').nullable();
         t.text('card').nullable();
         t.text('prefs').nullable();
+        t.integer('visits').nullable();
       });
     });
   }
@@ -168,6 +197,217 @@ void main() {
       });
     },
   );
+
+  group('a JSON path into an encrypted column', () {
+    // What the row holds is one encrypted text, and no other text.
+    Future<Object?> stored(Object? id, String column) async {
+      final raw = (await row(id))[column]! as String;
+      expect(raw, isNot(contains('TOPSECRET')));
+      return jsonDecode(await Crypt.decryptString(raw));
+    }
+
+    test('is set in a null column, and in what the column holds', () async {
+      await boot();
+      await app.run(() async {
+        final patient = await Patient.query().create({'name': 'A'});
+        patient['prefs->pin'] = 'TOPSECRET';
+        expect(patient['prefs'], {'pin': 'TOPSECRET'});
+        expect(patient.attributes.keys, isNot(contains('prefs->pin')));
+        expect(patient.isDirty('prefs'), isTrue);
+        await patient.save();
+        expect(await stored(patient.key, 'prefs'), {'pin': 'TOPSECRET'});
+
+        final read = await Patient.query().findOrFail(patient.key!);
+        read['prefs->a->b.c'] = 1;
+        read['prefs->pin'] = 'TOPSECRET 2';
+        await read.save();
+        expect(await stored(read.key, 'prefs'), {
+          'pin': 'TOPSECRET 2',
+          'a': {
+            'b': {'c': 1},
+          },
+        });
+        expect((await read.fresh())!['prefs'], read['prefs']);
+      });
+    });
+
+    test('each way that sets an attribute sets it so', () async {
+      await boot();
+      await app.run(() async {
+        final ways =
+            <String, Future<void> Function(Vault, Map<String, Object?>)>{
+              'fill': (v, values) async => v.fill(values),
+              'forceFill': (v, values) async => v.forceFill(values),
+              'update': (v, values) => v.update(values),
+              'increment': (v, values) => v.increment('visits', 1, values),
+              'decrement': (v, values) => v.decrement('visits', 1, values),
+              'setAttr': (v, values) async => values.forEach(v.setAttr),
+            };
+        for (final MapEntry(key: name, value: way) in ways.entries) {
+          for (final path in ['prefs->pin', 'patients.prefs->pin']) {
+            final vault = await Vault.definition.query().create({
+              'prefs': {'city': 'Ubud'},
+            });
+            await way(vault, {path: 'TOPSECRET'});
+            await vault.save();
+            expect(await stored(vault.key, 'prefs'), {
+              'city': 'Ubud',
+              'pin': 'TOPSECRET',
+            }, reason: '$name $path');
+          }
+        }
+        final made = await Vault.definition.query().create({
+          'prefs->pin': 'TOPSECRET',
+        });
+        expect(await stored(made.key, 'prefs'), {'pin': 'TOPSECRET'});
+      });
+    });
+
+    test('lists are kept as PHP keeps an array', () async {
+      await boot();
+      await app.run(() async {
+        final patient = Patient()
+          ..forceFill({
+            'prefs': {
+              'tags': ['a', 'b'],
+              'n': 5,
+              'none': <Object?>[],
+            },
+          });
+        patient['prefs->tags->1'] = 'c';
+        patient['prefs->tags->2'] = 'd';
+        patient['prefs->n->x'] = true;
+        patient['prefs->none->x'] = 1;
+        expect(patient['prefs'], {
+          'tags': ['a', 'c', 'd'],
+          'n': {'x': true},
+          'none': {'x': 1},
+        });
+        patient['prefs->tags->9'] = 'z';
+        expect((patient['prefs']! as Map)['tags'], {
+          '0': 'a',
+          '1': 'c',
+          '2': 'd',
+          '9': 'z',
+        });
+      });
+    });
+
+    test('a Cast.encrypted column takes one where its text is JSON', () async {
+      await boot();
+      await app.run(() async {
+        final patient = await Patient.query().create({'name': 'A'});
+        patient['card->pin'] = 'TOPSECRET';
+        await patient.save();
+        patient['card->n'] = 2;
+        await patient.save();
+        expect(await stored(patient.key, 'card'), {'pin': 'TOPSECRET', 'n': 2});
+      });
+    });
+
+    test('over a value that is no map or list it is refused', () async {
+      await boot();
+      await app.run(() async {
+        for (final (column, value) in [('card', 'TOPSECRET'), ('prefs', 7)]) {
+          final patient = Patient()..setAttr(column, value);
+          final before = Map.of(patient.attributes);
+          expect(
+            () => patient['$column->pin'] = 'x',
+            throwsA(
+              isA<ArgumentError>().having(
+                (e) => '$e',
+                'text',
+                allOf(contains('$column->pin'), isNot(contains('TOPSECRET'))),
+              ),
+            ),
+          );
+          expect(patient.attributes, before);
+        }
+      });
+    });
+
+    test('of a column that was not read, or not decrypted, it writes '
+        'nothing', () async {
+      await boot();
+      await app.run(() async {
+        final made = await Patient.query().create({
+          'name': 'A',
+          'prefs': {'city': 'Ubud'},
+        });
+        final part = (await Patient.query().select([
+          'id',
+          'name',
+        ]).firstOrFail());
+        expect(
+          () => part['prefs->pin'] = 'x',
+          throwsA(isA<MissingAttributeException>()),
+        );
+        await DB.table('patients').where('id', made.key).update({'prefs': '?'});
+        final broken = await Patient.query().findOrFail(made.key!);
+        expect(
+          () => broken['prefs->pin'] = 'x',
+          throwsA(isA<DecryptException>()),
+        );
+        expect(broken.isDirty(), isFalse);
+      });
+    });
+  });
+
+  test('extra of a model that does not exist is encrypted too', () async {
+    await boot();
+    await app.run(() async {
+      final made = await Vault.definition.query().create({'visits': 1});
+      final byKey = Vault()..setAttr('id', made.key);
+      await byKey.increment('visits', 2, {'card': 'TOPSECRET'});
+      final held = await row(made.key);
+      expect(held['visits'], 3);
+      expect(await Crypt.decryptString(held['card']! as String), 'TOPSECRET');
+      expect(byKey['card'], 'TOPSECRET');
+      await expectLater(
+        () => byKey.increment('visits', 1, {'prefs->pin': 'TOPSECRET'}),
+        throwsArgumentError,
+      );
+      expect((await row(made.key))['visits'], 3);
+    });
+  });
+
+  test('increment and decrement of an encrypted column are refused', () async {
+    await boot();
+    await app.run(() async {
+      final vault = await Vault.definition.query().create({'card': 5});
+      final before = await row(vault.key);
+      Vault.updates = 0;
+      final queries = <QueryExecuted>[];
+      DB.listen(queries.add);
+      final byKey = Vault()..setAttr('id', vault.key);
+      for (final column in ['card', 'patients.card', 'card->n', ' card ']) {
+        for (final (name, call) in <(String, Future<int> Function())>[
+          ('increment()', () => vault.increment(column)),
+          ('decrement()', () => vault.decrement(column)),
+          ('increment()', () => byKey.increment(column)),
+          ('decrement()', () => byKey.decrement(column)),
+          ('increment()', () => Vault.definition.query().increment(column)),
+          ('decrement()', () => Vault.definition.query().decrement(column)),
+        ]) {
+          await expectLater(
+            call,
+            throwsA(
+              isA<ArgumentError>().having(
+                (e) => '$e',
+                'text',
+                allOf(contains(name), contains('encrypted column [card]')),
+              ),
+            ),
+            reason: '$name $column',
+          );
+        }
+      }
+      expect(Vault.updates, 0);
+      expect(queries, isEmpty);
+      expect(await row(vault.key), before);
+      expect(vault['card'], '5');
+    });
+  });
 
   test('a value that is not to be decrypted fails when it is read', () async {
     await boot();

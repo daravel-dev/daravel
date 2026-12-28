@@ -18,6 +18,7 @@ import '../run_at_once.dart';
 import '../schema/schema_builder.dart';
 import 'casts.dart';
 import 'column_names.dart';
+import 'encrypted_columns.dart';
 import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
@@ -1955,7 +1956,9 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// does; a table without that column is written without it. The
   /// definition's [ModelDefinition.bulkWriteGuards] see the values first.
   /// A generated column ([ModelDefinition.generated]) is an [ArgumentError],
-  /// before the guards run and anything is sent.
+  /// before the guards run and anything is sent; so is an encrypted one
+  /// ([Cast.encrypted]) as [column]. [extra] is written as given, past the
+  /// casts, as [update]'s values.
   Future<int> increment(
     Object column, [
     num amount = 1,
@@ -1979,6 +1982,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     final name = QueryBuilder.columnName(column, 'column');
     refuseGeneratedColumns(definition, [name], method, 'column');
     refuseGeneratedColumns(definition, extra.keys, method, 'extra');
+    refuseEncryptedSum(definition, name, method);
     final ModelDefinition(:connection, :table, :updatedAt) = definition;
     final stamps =
         definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);

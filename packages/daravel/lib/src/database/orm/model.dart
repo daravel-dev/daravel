@@ -24,6 +24,7 @@ import '../result_buffer.dart';
 import 'casts.dart';
 import 'decimal_text.dart';
 import 'discarded_attributes.dart';
+import 'encrypted_columns.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -714,6 +715,12 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Attribute write with mutators and casts applied.
+  ///
+  /// A JSON path into an encrypted column (`prefs->pin`) is set in the
+  /// value the model holds, which is encrypted again whole, as in Laravel.
+  /// Over a text or a number that is an [ArgumentError], and on a model read
+  /// without the column a [MissingAttributeException]: the rest of the
+  /// value would be lost.
   void setAttr(String key, Object? value) {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
@@ -730,7 +737,32 @@ abstract base class Model extends _ModelHooks {
       _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
-    _writableAttributes[key] = stored;
+    final encrypted = modelDefinition.encryptedColumn(key);
+    if (encrypted == null || encrypted == key) {
+      _writableAttributes[key] = stored;
+    } else if (key.indexOf('->') case final arrow when arrow >= 0) {
+      _setInEncrypted(encrypted, key, key.substring(arrow + 2), stored);
+    } else {
+      setAttr(encrypted, stored);
+    }
+  }
+
+  /// Sets [value] at [path] of what the encrypted [column] holds; [key] is
+  /// the name the caller gave.
+  void _setInEncrypted(String column, String key, String path, Object? value) {
+    if (_wasRead && !_attributes.containsKey(column)) {
+      throw MissingAttributeException(column, table);
+    }
+    final cast = modelDefinition.casts[column]! as EncryptedCast;
+    final stored = cast.setPath(_attributes[column], path, value);
+    if (stored == null) {
+      // Without the value: it is a secret.
+      throw ArgumentError(
+        '[$key] of [$table]: the encrypted column [$column] holds no map or '
+        'list to set a path in.',
+      );
+    }
+    _writableAttributes[column] = stored;
   }
 
   /// The attribute [key], cast: `user['email']`.
@@ -1693,7 +1725,7 @@ abstract base class Model extends _ModelHooks {
   ///
   /// A generated column ([ModelDefinition.generated]) as [column] or in
   /// [extra] is an [ArgumentError], before the model or the database is
-  /// changed.
+  /// changed; so is an encrypted one ([Cast.encrypted]) as [column].
   Future<int> increment(
     String column, [
     num amount = 1,
@@ -1701,6 +1733,7 @@ abstract base class Model extends _ModelHooks {
   ]) async {
     refuseGeneratedColumns(modelDefinition, [column], 'increment()', 'column');
     refuseGeneratedColumns(modelDefinition, extra.keys, 'increment()', 'extra');
+    refuseEncryptedSum(modelDefinition, column, 'increment() or decrement()');
     if (!exists) {
       if (this.key == null) {
         // No row to write: Laravel's query would raise every row of the
@@ -1787,7 +1820,11 @@ abstract base class Model extends _ModelHooks {
       wasRecentlyCreated = recentlyCreated;
     }
 
-    final written = {column, ...given.keys};
+    // A path into an encrypted column is held, and written, as the column.
+    final names = {
+      for (final name in given.keys) definition.encryptedColumn(name) ?? name,
+    };
+    final written = {column, ...names};
     // The model's sum is the row's only when both started from one value
     // and no observer set another.
     final wasUnsaved = _unsure.contains(column) || _isUnsaved(column);
@@ -1814,9 +1851,7 @@ abstract base class Model extends _ModelHooks {
       // What [extra] writes: the model's values before observers run, read
       // once, so neither an observer nor a change to the caller's map
       // moves them.
-      final extraValues = {
-        for (final name in given.keys) name: _attributes[name],
-      };
+      final extraValues = {for (final name in names) name: _attributes[name]};
       final sum = _attributes[column];
       if (_unheard) {
         await null;
@@ -2039,13 +2074,30 @@ abstract base class Model extends _ModelHooks {
     // As given: what the caller's map holds once the write is awaited may
     // differ from what was written.
     final given = Map<String, Object?>.of(extra);
+    // Encrypted, as the model takes them. The row's value of a path is not
+    // known, and writing the path alone would lose it.
+    final sent = <String, Object?>{};
+    for (final MapEntry(key: name, :value) in given.entries) {
+      final encrypted = modelDefinition.encryptedColumn(name);
+      if (encrypted != null && name.contains('->')) {
+        throw ArgumentError.value(
+          name,
+          'extra',
+          'increment() of a model that does not exist with a path into the '
+              'encrypted column [$encrypted]',
+        );
+      }
+      sent[name] = encrypted == null
+          ? value
+          : modelDefinition.casts[encrypted]!.set(value);
+    }
     // Read before the write: a value that is not a number writes nothing.
     final next = _incremented(column, amount) ?? amount;
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
       {
-        ...given,
+        ...sent,
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt: switch ((
             modelDefinition.casts[modelDefinition.updatedAt],

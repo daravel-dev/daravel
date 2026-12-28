@@ -450,20 +450,42 @@ final class ModelDefinition<T extends Model> {
   /// (`others.full_name`) names another column, as in `Model.increment`'s
   /// check of the primary key.
   bool isGenerated(String key) {
-    if (generated.isEmpty) {
-      return false;
+    return _named(generated, key) != null;
+  }
+
+  /// The column cast with [Cast.encrypted] or [Cast.encryptedJson] that
+  /// [key] names, by the rules of [isGenerated], or null.
+  @internal
+  String? encryptedColumn(String key) =>
+      casts[key] is EncryptedCast ? key : _named(_encrypted, key);
+
+  late final List<String> _encrypted = [
+    for (final MapEntry(:key, :value) in casts.entries)
+      if (value is EncryptedCast) key,
+  ];
+
+  /// The one of [columns] that [key] names, as [isGenerated] describes.
+  String? _named(List<String> columns, String key) {
+    if (columns.isEmpty) {
+      return null;
     }
-    bool listed(String name) {
+    String? listed(String name) {
       final lower = name.toLowerCase();
-      return generated.any((column) => column.toLowerCase() == lower);
+      for (final column in columns) {
+        if (column.toLowerCase() == lower) {
+          return column;
+        }
+      }
+      return null;
     }
 
     if (_plainIdentifier.hasMatch(key)) {
       return listed(key);
     }
     final parts = columnNameParts(key);
-    if (!listed(parts.last)) {
-      return false;
+    final column = listed(parts.last);
+    if (column == null) {
+      return null;
     }
     final names = [
       for (final part in table.split('.')) part.trim().toLowerCase(),
@@ -475,10 +497,10 @@ final class ModelDefinition<T extends Model> {
     // `app.people` and `people` with the table `app.people`.
     for (var i = 1; i <= prefix.length && i <= names.length; i++) {
       if (prefix[prefix.length - i] != names[names.length - i]) {
-        return false;
+        return null;
       }
     }
-    return true;
+    return column;
   }
 
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
