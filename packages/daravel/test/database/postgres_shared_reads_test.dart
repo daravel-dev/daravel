@@ -1362,14 +1362,15 @@ void main() {
     test('is left alone when the reads elsewhere end no sooner: then the '
         'server is slow, and a cancel gives it more to do', () async {
       const pool = 6;
-      // An answer that this process hears of late looks like a slow read: such
-      // a run says nothing. The slowest takes 80 ms, and twice the fastest is
-      // 120.
+      // An answer that this process hears of late looks like a slow read, and
+      // makes the one behind it look like a quick one. The slowest takes 95 ms
+      // and twice the quickest is 180, so that takes 28 ms: a run with so long
+      // a pause says nothing.
       for (var attempt = 1; ; attempt++) {
         final server = _Server();
         final driver = await open(server, pool: pool);
         server
-          ..takes = ((session) => Duration(milliseconds: 60 + 4 * session))
+          ..takes = ((session) => Duration(milliseconds: 90 + session))
           ..hold();
         final heldUp = _HeldUp();
         final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
@@ -1378,7 +1379,7 @@ void main() {
         final got = await all(reads);
         final longest = heldUp.stop();
         expect(got, [for (var i = 0; i < pool * 8; i++) i]);
-        if (longest > const Duration(milliseconds: 30) && attempt < 20) {
+        if (longest > const Duration(milliseconds: 25) && attempt < 20) {
           continue;
         }
         expect(server.cancels, 0, reason: 'held up for $longest at most');
