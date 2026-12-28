@@ -2225,7 +2225,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:ed288bc22b4a -->
+<!-- sha256:76f89ba972f9 -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -2244,6 +2244,11 @@ ssh deploy@vps "cd $RELEASE && ln -s /srv/api/shared/.env .env \
 Aplikasi membaca `.env` dari direktori kerjanya, jadi setiap rilis menautkan
 `.env` dan `storage/` bersama. Rollback berarti mengarahkan `current` ke
 rilis sebelumnya lalu me-restart.
+
+Restart ini meninggalkan jeda satu detik atau lebih, selama rilis baru boot, dan
+selama itu proxy menjawab `502`. [Deploy tanpa jeda](#deploy-tanpa-jeda)
+menggantikannya, juga untuk server satu proses
+([di belakang nginx](#satu-server-di-belakang-nginx)).
 
 Kalau database-nya juga berjalan di server ini, hubungi lewat
 [Unix socket](database.md#database-di-mesin-yang-sama)-nya: beban CPU-nya lebih
@@ -2386,7 +2391,7 @@ memindahkan aplikasi Laravel endpoint demi endpoint di belakang Caddy yang
 sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ### Deploy tanpa jeda
-<!-- sha256:b298cd4571a2 -->
+<!-- sha256:510d567e51e0 -->
 
 `systemctl restart` menghentikan server lama, baru kemudian menjalankan yang
 baru. Di antaranya tidak ada yang listen di port itu, dan proxy menjawab `502`:
@@ -2400,7 +2405,7 @@ Ubah baris ini di `api.service`:
 
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/srv/api/current/bin/server serve:swap
 ```
 
 Setiap proses punya pool dan store cache `process` sendiri, jadi `CACHE_STORE`,
@@ -2430,12 +2435,129 @@ terakhir deploy cukup me-reload server:
 sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 ```
 
-`reload` langsung kembali; log mencatat kapan swap selesai, atau
-`Swap rolled back` beserta alasannya, dan dalam hal itu rilis lama tetap
-melayani. Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
+`reload` kembali setelah swap selesai, dan gagal bila swap itu di-rollback: log
+menyebut alasannya, dan rilis lama tetap melayani
+([Menunggu hasilnya](#menunggu-hasilnya)). Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
 tidak menghilangkan satu pun dari 60.000 request, di `dart:io` maupun di engine
 native. Cara yang sama dengan Caddy ada di
 [Berganti ke rilis baru](#berganti-ke-rilis-baru); yang itu tidak diukur.
+
+#### Satu server di belakang nginx
+<!-- sha256:7166382ee3d5 -->
+
+Satu proses dengan isolate-isolatenya tidak perlu proses kedua supaya bisa
+di-swap, dan tidak perlu store bersama: `SERVER_SWAP=true`
+([Satu proses yang bisa swap](#satu-proses-yang-bisa-swap)) menjalankan rilis
+berikutnya di sampingnya, di `APP_PORT + 1`. Ubah baris ini di `api.service`:
+
+```ini
+[Service]
+WorkingDirectory=/srv/api/current
+ExecStart=/srv/api/current/bin/server
+ExecReload=/srv/api/current/bin/server serve:swap
+Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+```
+
+`systemctl reload` menjalankan `ExecReload` sebagai user unit itu, menunggunya,
+dan gagal bila perintah itu gagal. systemd memberinya waktu `TimeoutStartSec`
+(bawaannya 90 detik): jaga nilainya di atas jumlah `SERVER_READY_TIMEOUT` dan
+`SHUTDOWN_TIMEOUT` ditambah 12 detik.
+
+nginx mencantumkan kedua port. `max_fails=0` mencegah nginx menyisihkan port yang
+menganggur selama sepuluh detik, padahal saat itu rilis berikutnya mungkin sudah
+satu-satunya yang ada di sana:
+
+```nginx
+upstream api {
+    server 127.0.0.1:8000 max_fails=0;
+    server 127.0.0.1:8001 max_fails=0;
+    keepalive 64;
+}
+
+server {
+    server_name api.example.com;
+    # listen, ssl_certificate, ...
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Koneksi ke port yang menganggur langsung ditolak, dan nginx mencoba port yang
+satunya, juga untuk `POST`, karena belum ada yang terkirim. Setiap kali itu
+terjadi nginx menulis satu baris di error log-nya
+(`connect() failed (111: Connection refused)`).
+
+Kedua perubahan itu memerlukan satu kali restart: `sudo systemctl daemon-reload
+&& sudo systemctl restart api`, lalu `sudo nginx -t && sudo systemctl reload
+nginx`. Setelah itu script berikut di server men-deploy rilis yang dibawa
+`rsync`, disebut dengan nama direktorinya:
+
+```bash
+#!/usr/bin/env bash
+# /srv/api/deploy.sh 20261229101500
+set -euo pipefail
+cd "/srv/api/releases/$1"
+before=$(readlink -f /srv/api/current)
+
+ln -sfn /srv/api/shared/.env .env
+ln -sfn /srv/api/shared/storage storage
+./bin/dartisan migrate
+
+ln -sfn "$PWD" /srv/api/current
+if ! sudo systemctl reload api; then
+  # Rilis sebelumnya tetap melayani: restart juga harus menemukannya.
+  ln -sfn "$before" /srv/api/current
+  sudo journalctl -u api -n 30 --no-pager
+  exit 1
+fi
+sudo systemctl restart api-queue api-schedule
+```
+
+`./bin/dartisan` ada di bundle yang di-build dengan `--with-cli`; tanpa itu,
+jalankan migrasi dengan cara Anda sekarang, sebelum `current` dipindahkan.
+Hilangkan baris terakhir bila queue dan scheduler tertanam di server.
+
+**Jalan kembali** adalah script yang sama dengan nama rilis sebelumnya: server
+di-swap ke rilis itu, dan tidak ada yang di-build. Migrasi tidak dibatalkan.
+
+Yang tidak bisa dilakukan dengan swap:
+
+- **Migrasi yang tidak bisa diterima rilis sebelumnya.** Rilis itu melayani
+  selama `migrate` berjalan, sampai yang baru siap, dan seterusnya setelah
+  rollback. Tambahkan kolom di satu rilis, dan hapus yang tidak dibaca lagi di
+  rilis berikutnya.
+- **`APP_PORT`, `APP_ISOLATES`, dan pengaturan lain yang menentukan tempat dan
+  ukuran server** ([di atas](#berganti-ke-rilis-baru)), serta perubahan apa pun
+  di file unit: semuanya memerlukan `daemon-reload` dan restart. Begitu juga
+  versi baru dari supervisor: yang berjalan tetap supervisor dari rilis saat
+  unit itu dijalankan, sampai restart berikutnya.
+- **`.env`** di sini adalah satu file untuk semua rilis. Proses baru membacanya
+  seperti isinya saat itu, begitu juga rilis sebelumnya saat ia kembali atau
+  saat salah satu prosesnya dijalankan ulang: pertahankan sebuah nilai sampai
+  tidak ada rilis yang membutuhkannya.
+- **Database SQLite di direktori rilis.** Rilis berikutnya punya direktori lain
+  dan akan mulai dengan file lain. Simpan di `storage/`, atau sebut dengan path
+  absolut.
+- **Yang hidup di dalam proses**: WebSocket yang terbuka ditutup lalu tersambung
+  lagi, dan store cache `process` mulai dari kosong.
+- **Aplikasi kedua di port berikutnya.** Aplikasi ini memakai `APP_PORT` dan
+  `APP_PORT + 1`: beri aplikasi yang lain 8010, misalnya.
+
+nginx tanpa health check aktif tidak menanyai `/up/ready`. Rilis yang gagal start
+tidak mendapat request, tetapi rilis yang listen dan tidak kunjung siap
+(misalnya database-nya tidak terjangkau) mendapat sekitar separuhnya sampai
+di-rollback, setelah `SERVER_READY_TIMEOUT`. HAProxy dan Caddy, yang
+memeriksanya, tidak mengiriminya satu pun. Swap di belakang nginx tidak diukur.
+
+#### Dua proses di satu port
+<!-- sha256:86a0d677edca -->
 
 Dengan `HTTP_NATIVE_BACKEND=core` di Linux, proses baru milik user yang sama bisa
 listen di port itu selagi yang lama masih melayani: jalankan yang baru, tunggu

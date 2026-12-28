@@ -2065,6 +2065,11 @@ The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
 
+This restart leaves a gap of a second or more in which the proxy answers `502`,
+as long as the new release takes to boot. [Deploying without a
+gap](#deploying-without-a-gap) replaces it, also for a server of one process
+([behind nginx](#one-server-behind-nginx)).
+
 When the database runs on this server too, connect to it over its
 [Unix socket](database.md#a-database-on-the-same-machine): that takes less of
 the processor than TCP. With `PrivateTmp=true`, as in the unit below, a socket in
@@ -2213,7 +2218,7 @@ Change these lines in `api.service`:
 
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/srv/api/current/bin/server serve:swap
 ```
 
 Each process has its own pools and its own `process` cache store, so
@@ -2243,11 +2248,123 @@ line of the deploy reloads the server:
 sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 ```
 
-`reload` returns at once; the log says when the swap is done, or
-`Swap rolled back` and why, and then the old release serves on. With this
+`reload` returns when the swap is over, and fails when it was rolled back: the
+log says why, and the old release serves on
+([Waiting for the outcome](#waiting-for-the-outcome)). With this
 HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
 `dart:io` and on the native engine. The same with Caddy is under
 [Swapping to a new release](#swapping-to-a-new-release); it was not measured.
+
+#### One server behind nginx
+
+One process with its isolates needs no second one to be swapped, and no shared
+store: `SERVER_SWAP=true`
+([One process that can swap](#one-process-that-can-swap)) starts the next
+release beside it, on `APP_PORT + 1`. Change these lines of `api.service`:
+
+```ini
+[Service]
+WorkingDirectory=/srv/api/current
+ExecStart=/srv/api/current/bin/server
+ExecReload=/srv/api/current/bin/server serve:swap
+Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+```
+
+`systemctl reload` runs `ExecReload` as the user of the unit, waits for it and
+fails when it does. systemd gives it `TimeoutStartSec` (90 seconds by default):
+keep that above `SERVER_READY_TIMEOUT` and `SHUTDOWN_TIMEOUT` together, and 12
+seconds more.
+
+nginx lists both ports. `max_fails=0` keeps it from setting the idle one aside
+for ten seconds, in which the next release may already be the only one there:
+
+```nginx
+upstream api {
+    server 127.0.0.1:8000 max_fails=0;
+    server 127.0.0.1:8001 max_fails=0;
+    keepalive 64;
+}
+
+server {
+    server_name api.example.com;
+    # listen, ssl_certificate, ...
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+A connection to the idle port is refused at once, and nginx tries the other one,
+also for a `POST`, since nothing was sent yet. It writes a line to its error log
+each time (`connect() failed (111: Connection refused)`).
+
+Both changes take one restart: `sudo systemctl daemon-reload && sudo systemctl
+restart api`, then `sudo nginx -t && sudo systemctl reload nginx`. From then on
+this script on the server deploys the release that `rsync` brought, named by its
+directory:
+
+```bash
+#!/usr/bin/env bash
+# /srv/api/deploy.sh 20261229101500
+set -euo pipefail
+cd "/srv/api/releases/$1"
+before=$(readlink -f /srv/api/current)
+
+ln -sfn /srv/api/shared/.env .env
+ln -sfn /srv/api/shared/storage storage
+./bin/dartisan migrate
+
+ln -sfn "$PWD" /srv/api/current
+if ! sudo systemctl reload api; then
+  # The release before serves on: a restart must find it too.
+  ln -sfn "$before" /srv/api/current
+  sudo journalctl -u api -n 30 --no-pager
+  exit 1
+fi
+sudo systemctl restart api-queue api-schedule
+```
+
+`./bin/dartisan` is in a bundle built `--with-cli`; without it, migrate as you do
+now, before `current` moves. Leave out the last line where the queue and the
+scheduler are embedded in the server.
+
+**The way back** is the same script with the name of the release before: it
+swaps to that one, and nothing is built. Migrations are not undone.
+
+What does not go with a swap:
+
+- **A migration the release before cannot live with.** It serves while
+  `migrate` runs, until the new one is ready, and on after a rollback. Add
+  columns in one release and drop what nobody reads any more in a later one.
+- **`APP_PORT`, `APP_ISOLATES` and the other settings that place and size the
+  server** ([above](#swapping-to-a-new-release)), and any change of the unit
+  file: they take `daemon-reload` and a restart. So does a new version of the
+  supervisor: it stays the one of the release the unit was started with, until
+  the next restart.
+- **`.env`** is one file for all releases here. The new processes read it as it
+  is then, and so does the release before when it comes back or when one of its
+  processes is started again: keep a value until no release needs it.
+- **A SQLite database in the directory of the release.** The next release has
+  another directory and would start with another file. Keep it in `storage/`, or
+  name it by an absolute path.
+- **What lives in the process**: open WebSockets are closed and connect again,
+  and a `process` cache store starts empty.
+- **A second application on the next port.** This one takes `APP_PORT` and
+  `APP_PORT + 1`: give the other one 8010, say.
+
+nginx without active health checks does not ask `/up/ready`. A release that does
+not start gets no request, but one that listens and does not get ready (its
+database is not reachable, say) takes about half of them until it is rolled
+back, after `SERVER_READY_TIMEOUT`. HAProxy and Caddy, which check it, send it
+none. The swap behind nginx was not measured.
+
+#### Two processes on one port
 
 With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
 listen on the port while the old one still serves: start it, wait until it
