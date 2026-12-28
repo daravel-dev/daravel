@@ -24,6 +24,8 @@ void main() {
     expect(data.field(const Field<double>('flag')), 1.0);
     expect(data.field(const Field<num>('flag')), 1);
     expect(data.field(const Field<bool>('flag')), isTrue);
+    expect(data.field(const Field<String>('flag')), '1');
+    expect(data.field(const Field<String?>('flag')), '1');
     expect(data.get('flag'), isTrue, reason: 'as it was sent');
   });
 
@@ -36,6 +38,7 @@ void main() {
     expect(data.string('flag'), '');
     expect(data.maybeString('flag'), '');
     expect(data.field(const Field<int>('flag')), 0);
+    expect(data.field(const Field<String>('flag')), '');
   });
 
   test(
@@ -45,9 +48,66 @@ void main() {
       expect(data.integer('flag'), 1);
       expect(data.string('flag'), '1');
       expect(data.maybeString('flag'), '1');
+      expect(data.field(const Field<String>('flag')), '1');
       expect(data.boolean('flag'), isTrue);
     },
   );
+
+  test('the items of a list read as a field of their type does', () async {
+    final data =
+        await post({
+          'v': [true, 2, '1', 2.0],
+          'none': [null, '3'],
+          'maps': [
+            {'id': 1},
+          ],
+        }).validate({
+          'v': 'array',
+          'v.*': 'in:1,2',
+          'none': 'array',
+          'none.*': 'nullable|integer',
+          'maps': 'array',
+          'maps.*.id': 'integer',
+        });
+    expect(data.list<int>('v'), [1, 2, 1, 2]);
+    expect(data.list<String>('v'), ['1', '2', '1', '2']);
+    expect(data.list<num>('v'), [1, 2, 1, 2]);
+    expect(data.list<Object?>('v'), [true, 2, '1', 2.0], reason: 'as sent');
+    expect(data.list<int?>('none'), [null, 3]);
+    expect(data.list<Map<String, Object?>>('maps').single['id'], 1);
+    expect(data.list<ValidatedData>('maps').single.integer('id'), 1);
+  });
+
+  test('an item that has no such value says which one and what it is', () {
+    expect(
+      () => const ValidatedData({
+        'v': [1, 'secret'],
+      }).list<int>('v'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          allOf(
+            contains('[v.1]'),
+            contains('String of length 6'),
+            isNot(contains('secret')),
+          ),
+        ),
+      ),
+    );
+    expect(
+      () => const ValidatedData({
+        'v': [1, null],
+      }).list<int>('v'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('[v.1]'),
+        ),
+      ),
+    );
+  });
 
   test('the text of any other number keeps its digits', () async {
     for (final number in [2, -7, 1.5, 0.1, 123456789012345.67, 1e300]) {

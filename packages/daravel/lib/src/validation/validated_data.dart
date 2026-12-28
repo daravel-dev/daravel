@@ -62,7 +62,9 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// The value at [path] as a [DateTime], or null.
   DateTime? maybeDateTime(String path) => parseDate(get(path));
 
-  /// The list at [path], its items cast to [T]; throws when missing.
+  /// The list at [path]; throws when missing. Its items are read as [T] as
+  /// [field] reads a value: `list<int>('ids')` of `ids[]=1&ids[]=2` is
+  /// `[1, 2]`, and one that [T] cannot hold is a [StateError] that names it.
   ///
   /// `validated()` keeps each level as it was sent: a JSON object stays a
   /// map even when its keys are numbers. Under an `array` rule (which takes
@@ -73,15 +75,32 @@ extension type const ValidatedData(Map<String, Object?> _data)
   List<T> list<T>(String path) {
     final value = get(path);
     if (value is List<Object?>) {
-      return value.cast<T>();
+      return _items<T>(path, value);
     }
     if (value is Map<Object?, Object?>) {
       var index = 0;
       if (value.keys.every((key) => key == '${index++}')) {
-        return value.values.toList().cast<T>();
+        return _items<T>(path, value.values);
       }
     }
     throw StateError('Validated attribute [$path] is not a list.');
+  }
+
+  static List<T> _items<T>(String path, Iterable<Object?> values) {
+    final kind = _base<T>();
+    final items = <T>[];
+    for (final raw in values) {
+      final item = raw == null ? null : _convert(kind, raw);
+      if (item is! T) {
+        throw StateError(
+          'Validated attribute [$path.${items.length}] is read as $T but '
+          '${raw == null ? 'is null' : 'holds ${_described(raw)}'}; add the '
+          'rule that guarantees $T, or read the list as another type.',
+        );
+      }
+      items.add(item);
+    }
+    return items;
   }
 
   /// The map at [path]; throws when missing.
@@ -122,6 +141,10 @@ extension type const ValidatedData(Map<String, Object?> _data)
   /// date string, ...). Null only when [T] is nullable and the value is
   /// missing or null.
   ///
+  /// Where a value of any type is asked for, as in a map literal, Dart takes
+  /// `Object?` for [T] and the value comes as it was sent. Name the type
+  /// there: `{'age': data.field<int>(age)}`.
+  ///
   /// A value the rules let through but [T] cannot hold (a `Field<int>`
   /// whose rules do not include `integer`) is a [StateError] naming the
   /// field, the declared type and the value, so the mismatch between the
@@ -138,34 +161,40 @@ extension type const ValidatedData(Map<String, Object?> _data)
         'declare it Field<$T?> or make it required.',
       );
     }
-    final Object? converted = switch (_base<T>()) {
-      _Kind.string => raw is String ? raw : null,
-      _Kind.integer => _asInt(raw),
-      _Kind.float => _asNum(raw)?.toDouble(),
-      _Kind.number => _asNum(raw),
-      _Kind.boolean => BooleanRule.asBool(raw),
-      _Kind.dateTime => parseDate(raw),
-      _Kind.data => switch (raw) {
-        Map<String, Object?>() => ValidatedData(raw),
-        Map<Object?, Object?>() => ValidatedData(
-          raw.map((k, v) => MapEntry('$k', v)),
-        ),
-        _ => null,
-      },
-      _Kind.other => raw,
-    };
+    final converted = _convert(_base<T>(), raw);
     if (converted is T) {
       return converted;
     }
-    // Never the value itself: it is user input (a password or a token on a
-    // misdeclared field) and this error reaches the log. Its runtime type,
-    // and a string's length, are enough to see the mismatch.
     throw StateError(
-      'Validated attribute [$field] is declared Field<$T> but holds a '
-      '${raw.runtimeType}${raw is String ? ' of length ${raw.length}' : ''}; '
-      'add the rule that guarantees $T, or change the field type.',
+      'Validated attribute [$field] is declared Field<$T> but holds '
+      '${_described(raw)}; add the rule that guarantees $T, or change the '
+      'field type.',
     );
   }
+
+  static Object? _convert(_Kind kind, Object raw) => switch (kind) {
+    _Kind.string => phpTextOfInput(raw),
+    _Kind.integer => _asInt(raw),
+    _Kind.float => _asNum(raw)?.toDouble(),
+    _Kind.number => _asNum(raw),
+    _Kind.boolean => BooleanRule.asBool(raw),
+    _Kind.dateTime => parseDate(raw),
+    _Kind.data => switch (raw) {
+      Map<String, Object?>() => ValidatedData(raw),
+      Map<Object?, Object?>() => ValidatedData(
+        raw.map((k, v) => MapEntry('$k', v)),
+      ),
+      _ => null,
+    },
+    _Kind.other => raw,
+  };
+
+  // Never the value itself: it is user input (a password or a token on a
+  // misdeclared field) and the error reaches the log. Its runtime type, and a
+  // string's length, are enough to see the mismatch.
+  static String _described(Object raw) =>
+      'a ${raw.runtimeType}'
+      '${raw is String ? ' of length ${raw.length}' : ''}';
 
   static _Kind _base<T>() {
     bool isType<B>() => T == B || _typeOf<T>() == _typeOf<B?>();
