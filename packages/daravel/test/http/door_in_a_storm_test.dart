@@ -205,9 +205,14 @@ void main() {
             for (final answer in await Future.wait(answers))
               if (answer.status != noAnswer || stood < 1000) answer,
           ];
-          if (stood > 500 && round < 6) {
+          if (stood > 500) {
             // A machine that held the worker up for so long also gives it less
             // of the time in between, which nothing here can measure.
+            if (round == 6) {
+              return markTestSkipped(
+                'this machine held the worker up each time',
+              );
+            }
             await engine.stop();
             continue;
           }
