@@ -275,7 +275,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
-<!-- sha256:c1a3a3bd24fb -->
+<!-- sha256:0a07c4e2cc11 -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -322,8 +322,10 @@ tersendiri.
 Setiap isolate memegang satu koneksi per server, dan perintah yang dikirim
 tanpa saling menunggu berbagi round trip-nya (pipelining). Perintah
 blocking dan subscription mendapat koneksi sendiri; subscription akan
-subscribe ulang setelah koneksinya terputus. Perintah blocking yang dikirim
-lewat `command` (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`,
+subscribe ulang setelah koneksinya terputus, dan sekitar satu menit setelah
+servernya hilang tanpa kabar
+([Saat server database mati](database.md#saat-server-database-mati)). Perintah
+blocking yang dikirim lewat `command` (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`,
 `XREAD`/`XREADGROUP` dengan `BLOCK`, `WAIT`) menunggu selama perintah itu
 memblok ditambah `REDIS_COMMAND_TIMEOUT`, dan tanpa batas bila perintahnya
 memblok tanpa batas (`0`):

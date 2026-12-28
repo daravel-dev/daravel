@@ -31,7 +31,6 @@ Future<RawSocket> openPgSocket(
   opened(raw);
   if (!endpoint.isUnixSocket) {
     _noDelay(raw);
-    _keepAlive(raw);
   }
   return sslMode == pg.SslMode.disable
       ? raw
@@ -224,25 +223,5 @@ void _noDelay(RawSocket socket) {
   } on OSError {
     // macOS says so of a connection that was reset. What the server sent
     // before, and the reset, are heard by whoever reads.
-  }
-}
-
-/// Turns TCP keep-alive on, with the timings of the operating system, so that
-/// a connection whose server vanished ends some day.
-void _keepAlive(RawSocket socket) {
-  final option = switch (Platform.operatingSystem) {
-    'linux' || 'android' => 9,
-    'macos' || 'ios' || 'windows' => 8,
-    _ => null,
-  };
-  if (option == null) {
-    return;
-  }
-  try {
-    socket.setRawOption(
-      RawSocketOption.fromInt(RawSocketOption.levelSocket, option, 1),
-    );
-  } on Object {
-    // Not supported here: the connection works without it.
   }
 }

@@ -2807,7 +2807,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:a786151af6f6 -->
+<!-- sha256:31e0ee0ccabe -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2830,6 +2830,19 @@ yang sama setelah `DB_CONNECT_TIMEOUT`, bukan kabar bahwa pool penuh (dengan
 `DB_PGSQL_CLIENT=package` masih begitu). Windows butuh sekitar dua detik untuk
 menolak koneksi ke port yang tidak didengarkan siapa pun, jadi di sana gangguan
 baru terlihat lebih lambat daripada di Linux.
+
+Host yang kehilangan listrik atau jaringan tidak menutup koneksi apa pun, dan
+firewall bisa melupakan koneksi yang diam. Karena itu sistem operasi mengawasi
+koneksinya (TCP keep-alive): setelah 30 detik tanpa sepatah kata ia meminta tanda
+hidup dari sisi sana, tiga kali, berjarak sepuluh detik, dan apa yang dikirim
+tetapi tidak diterima dalam satu menit ia hentikan (Windows lebih cepat). Sekitar
+satu menit setelah server hilang, semua yang menunggu di koneksi itu
+mengetahuinya, juga penulisan di MySQL yang tidak dibatasi timeout apa pun. Yang
+menjawab adalah sistem operasi di sana, bukan servernya, jadi statement yang lama
+tidak terpotong. Koneksi Redis diawasi dengan cara yang sama. Yang tidak: koneksi
+dari `DB_PGSQL_CLIENT=package` dan dari `LISTEN`, serta semua koneksi tanpa TLS
+bila native core milik Daravel yang melayani (`DARAVEL_ENGINE=native`). Semuanya
+memakai waktu bawaan sistem, dua jam di Linux.
 
 Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
 `{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis

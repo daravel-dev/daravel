@@ -6386,6 +6386,8 @@ member ClientSockets.connect(1) required int
 member ClientSockets.connect(client:) required String
 member ClientSockets.connect(secure:) optional bool = false
 member ClientSockets.connect(timeout:) optional Duration?
+member ClientSockets.keepAlive static method -> void
+member ClientSockets.keepAlive(0) required RawSocket
 member ClientSockets.openerFor static method -> Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.openerFor(0) required Object
 member ClientSockets.openerFor(client:) required String

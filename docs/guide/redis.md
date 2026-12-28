@@ -295,7 +295,10 @@ period. A `funnel` in a cluster needs a hash tag in its name
 Each isolate keeps one connection per server, and commands sent without
 awaiting each other share its round trips (pipelining). Blocking commands
 and subscriptions get connections of their own; a subscription subscribes
-again after the connection drops. A blocking command sent with `command`
+again after the connection drops, and about a minute after its server has
+vanished without a word
+([When the server is gone](database.md#when-the-server-is-gone)). A blocking
+command sent with `command`
 (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD`/`XREADGROUP` with `BLOCK`,
 `WAIT`) waits as long as it blocks plus `REDIS_COMMAND_TIMEOUT`, and
 without limit when it blocks without limit (`0`):

@@ -2628,6 +2628,19 @@ the same after `DB_CONNECT_TIMEOUT`, not that the pool is full (with
 refuse a connection to a port where nothing listens, so an outage shows later
 there than on Linux.
 
+A host that loses its power or its network closes no connection, and a firewall
+may forget one that is idle. So the operating system watches them (TCP
+keep-alive): after 30 seconds without a word it asks the other side for a sign
+of life, three times, ten seconds apart, and what was sent and not received
+within a minute it gives up (Windows sooner). About a minute after the server
+has gone, everything that waits on the connection hears it, also a write on
+MySQL that no timeout bounds. It is the system over there that answers, not the
+server, so a long statement is not cut. Redis' connections are watched in the
+same way. Not so: the connections of `DB_PGSQL_CLIENT=package` and of `LISTEN`,
+and all those without TLS where Daravel's own native core serves
+(`DARAVEL_ENGINE=native`). They have the timings of the system, two hours on
+Linux.
+
 A request that does not catch it is answered `503` with `Retry-After` and
 `{"message": "Service Unavailable"}`, as for a full pool or a Redis that is
 down, and the log gets one line a second for each connection, with the number of
