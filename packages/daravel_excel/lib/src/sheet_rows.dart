@@ -54,6 +54,10 @@ final class SheetRows {
   bool _inInlineText = false;
   bool _hasValue = false;
 
+  /// How many `<rPh>` are open: how an inline text is spoken, which is not
+  /// part of it.
+  int _spoken = 0;
+
   /// The rows that end in [chunk]. To be iterated to its end before the next
   /// one is added.
   Iterable<SheetRow> add(List<int> chunk) sync* {
@@ -152,6 +156,7 @@ final class SheetRows {
         _value = StringBuffer();
         _inline = StringBuffer();
         _hasValue = false;
+        _spoken = 0;
         _inCell = !event.isSelfClosing;
         if (event.isSelfClosing) {
           _column++;
@@ -159,8 +164,10 @@ final class SheetRows {
       case 'v':
         _inValue = !event.isSelfClosing;
         _hasValue = true;
+      case 'rPh' when !event.isSelfClosing:
+        _spoken++;
       case 't':
-        _inInlineText = !event.isSelfClosing;
+        _inInlineText = !event.isSelfClosing && _spoken == 0;
     }
   }
 
@@ -168,6 +175,8 @@ final class SheetRows {
     switch (local) {
       case 'v':
         _inValue = false;
+      case 'rPh' when _spoken > 0:
+        _spoken--;
       case 't':
         _inInlineText = false;
       // Once for each `<c>`: a text is not copied again for a lone `</c>`.

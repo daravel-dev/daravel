@@ -359,8 +359,9 @@ String? attributeOf(XmlStartElementEvent event, String name) {
 /// extension, which may have the same local names: Excel 2013 and later write
 /// an `<x15:workbookPr>` after the `<workbookPr>`.
 ///
-/// Those of the format have the namespace of the root, which is another one in
-/// a strict workbook. All that is in an element of another namespace (such as
+/// Those of the format have a namespace of it, or that of the root, or none:
+/// what a program wrote without a thought for namespaces is still read. All
+/// that is in an element of another namespace (such as
 /// `<mc:AlternateContent>`) or in an `<extLst>` is of an extension.
 ///
 /// Held are a number and a few prefixes, however the part goes on.
@@ -371,10 +372,20 @@ final class OwnElements {
   /// Where the part lies in the workbook.
   final String path;
 
-  /// The namespace of the root, empty when it has none.
-  String? _namespace;
+  /// Those of a workbook, of a strict one, and of the relationships.
+  static const Set<String> _format = {
+    'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+    'http://purl.oclc.org/ooxml/spreadsheetml/main',
+    'http://schemas.openxmlformats.org/package/2006/relationships',
+  };
 
-  /// The prefixes that name it.
+  /// The namespace of the root, empty when it has none. Null before it.
+  String? _root;
+
+  bool _isOwn(String namespace) =>
+      namespace.isEmpty || namespace == _root || _format.contains(namespace);
+
+  /// The prefixes of the format's elements.
   final Set<String> _prefixes = {};
 
   /// How many elements are open from that of an extension on, and its name.
@@ -391,10 +402,12 @@ final class OwnElements {
       final name = event.name;
       final colon = name.indexOf(':');
       final prefix = colon < 0 ? '' : name.substring(0, colon);
-      if (_namespace == null) {
-        _namespace =
-            attributeOf(event, colon < 0 ? 'xmlns' : 'xmlns:$prefix') ?? '';
+      if (_root == null) {
+        _root = attributeOf(event, colon < 0 ? 'xmlns' : 'xmlns:$prefix') ?? '';
         _prefixes.add(prefix);
+        if (_isOwn(attributeOf(event, 'xmlns') ?? '')) {
+          _prefixes.add('');
+        }
       }
       var own = _prefixes.contains(prefix);
       for (final attribute in event.attributes) {
@@ -405,13 +418,13 @@ final class OwnElements {
           'xmlns' => '',
           final other => localName(other),
         };
-        final same = attribute.value == _namespace;
+        final isOwn = _isOwn(attribute.value);
         if (declared == prefix) {
-          own = same;
+          own = isOwn;
         }
-        if (same && _prefixes.add(declared) && _prefixes.length > 64) {
+        if (isOwn && _prefixes.add(declared) && _prefixes.length > 64) {
           throw ZipFormatException(
-            '$path has more than 64 prefixes for one namespace.',
+            '$path has more than 64 prefixes for its own elements.',
           );
         }
       }

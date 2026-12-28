@@ -106,9 +106,10 @@ final class DateSystem {
 ///
 /// Within an import, both ways use the date system of the workbook that is
 /// imported, unless `date1904` says which; elsewhere, also in a job that the
-/// import dispatches, the 1900 system. An export writes the 1900 system, also
-/// within an import: pass `date1904: false` for a serial that is made in an
-/// import and exported as a number.
+/// import dispatches or in another `Container.runScoped` that it opens, the
+/// 1900 system. An export writes the 1900 system, also within an import: pass
+/// `date1904: false` for a serial that is made in an import and exported as a
+/// number.
 abstract final class ExcelDate {
   static final DateTime _epoch = DateTime.utc(1899, 12, 30);
 

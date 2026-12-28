@@ -32,13 +32,20 @@ Future<XlsxReader> _open({
   String shared = '',
   String rels = '',
   String namespace = _main,
+  String? sheetPart,
 }) {
   final zip = ZipStreamWriter.buffered();
   void part(String name, String root, String text) => zip.entry(name)
     ..addString('<$root xmlns="$namespace" $_extensions>$text</$root>')
     ..close();
   part('xl/workbook.xml', 'workbook', workbook);
-  part('xl/sheet1.xml', 'worksheet', sheet);
+  if (sheetPart == null) {
+    part('xl/sheet1.xml', 'worksheet', sheet);
+  } else {
+    zip.entry('xl/sheet1.xml')
+      ..addString(sheetPart)
+      ..close();
+  }
   part('xl/sheet2.xml', 'worksheet', '<sheetData/>');
   part('xl/sharedStrings.xml', 'sst', shared);
   zip.entry('xl/_rels/workbook.xml.rels')
@@ -131,6 +138,16 @@ void main() {
     });
   });
 
+  test('a part with prefix after prefix for its elements is refused', () async {
+    String sheet(int prefixes) => [
+      for (var i = 0; i < prefixes; i++) '<a xmlns:p$i="$_main"/>',
+      '<sheetData><row r="1"/></sheetData>',
+    ].join();
+    // And the default one.
+    expect(await _rows(sheet(63)), {1: isEmpty});
+    await expectLater(_rows(sheet(64)), throwsA(isA<ZipFormatException>()));
+  });
+
   test('a sheet of an extension is not one of the workbook', () async {
     final reader = await _open(
       workbook:
@@ -149,6 +166,76 @@ void main() {
     );
     addTearDown(reader.close);
     expect(await reader.rows(reader.sheets.first).toList(), hasLength(1));
+  });
+
+  group('what a program wrote without a thought for namespaces is read', () {
+    const row = '<row r="1"><c r="A1"><v>1</v></c></row>';
+    const own = 'xmlns="$_main"';
+
+    for (final (what, sheet) in [
+      (
+        'rows',
+        '<worksheet $own><sheetData xmlns="">$row</sheetData></worksheet>',
+      ),
+      (
+        'a row',
+        '<worksheet $own><sheetData>'
+            '<row xmlns="" r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>',
+      ),
+      (
+        'a cell',
+        '<worksheet $own><sheetData>'
+            '<row r="1"><c xmlns="" r="A1"><v>1</v></c></row></sheetData></worksheet>',
+      ),
+      (
+        'all but the root, which has a prefix',
+        '<x:worksheet xmlns:x="$_main"><sheetData>$row</sheetData></x:worksheet>',
+      ),
+      ('the root', '<worksheet><sheetData $own>$row</sheetData></worksheet>'),
+      (
+        'nothing: a sheet of macros has a root of its own',
+        '<xm:macrosheet $own xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">'
+            '<sheetData>$row</sheetData></xm:macrosheet>',
+      ),
+    ]) {
+      test('$what in a sheet', () async {
+        final reader = await _open(sheetPart: sheet);
+        addTearDown(reader.close);
+        final rows = await reader.rows(reader.sheets.first).toList();
+        expect(
+          [for (final row in rows) row.cells],
+          [
+            [1],
+          ],
+        );
+      });
+    }
+
+    test('sheets, relationships and shared strings', () async {
+      final reader = await _open(
+        workbook:
+            '<sheets xmlns=""><sheet name="S" sheetId="1" r:id="r9"/></sheets>',
+        rels: '<Relationship xmlns="" Id="r9" Type="t/worksheet" Target="sheet1.xml"/>',
+        sheet: '<sheetData><row><c t="s"><v>0</v></c></row></sheetData>',
+        shared: '<si xmlns=""><t>a</t></si>',
+      );
+      addTearDown(reader.close);
+      expect([for (final sheet in reader.sheets) sheet.name], ['S']);
+      expect((await reader.rows(reader.sheets.first).single).cells, ['a']);
+    });
+
+    test('but not what has a namespace, also as the default one', () async {
+      final reader = await _open(
+        sheetPart:
+            '<x:worksheet xmlns:x="$_main" xmlns="other">'
+            '<sheetData><row r="9"/></sheetData>'
+            '<x:sheetData><row r="8"/><x:row r="1"/></x:sheetData>'
+            '</x:worksheet>',
+      );
+      addTearDown(reader.close);
+      final rows = await reader.rows(reader.sheets.first).toList();
+      expect([for (final row in rows) row.number], [1]);
+    });
   });
 
   test('a shared string has the texts of its own', () async {
@@ -197,6 +284,23 @@ void main() {
         {
           1: [1, 'b'],
           2: [2],
+        },
+      );
+    });
+
+    test('nor how an inline text is spoken', () async {
+      // As Excel writes a Japanese text with its furigana.
+      const spoken = '<rPh sb="0" eb="2"><t>トウキョウ</t></rPh>';
+      expect(
+        await _rows(
+          '<sheetData><row r="1">'
+          '<c t="inlineStr"><is><t>東京</t>$spoken<phoneticPr fontId="1"/></is></c>'
+          '<c t="inlineStr"><is><r><t>東</t></r><r><t>京</t></r>$spoken</is></c>'
+          '<c t="inlineStr"><is><rPh sb="0" eb="1"/><t>都</t></is></c>'
+          '</row></sheetData>',
+        ),
+        {
+          1: ['東京', '東京', '都'],
         },
       );
     });
