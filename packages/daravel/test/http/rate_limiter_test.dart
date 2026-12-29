@@ -40,6 +40,20 @@ void main() {
     expect(limiter.store.scope, StateScope.isolate);
   });
 
+  test('a key counts as one however it is spelled', () async {
+    const decay = Duration(minutes: 1);
+    for (final spelling in const [
+      'login:ana@x.io|::1',
+      'login:Ana@X.io|::1',
+      'login:Àna@x.io|::1',
+      'login:ana@x.io |::1',
+    ]) {
+      await limiter.attempt(spelling, 5, decay);
+    }
+    expect(await limiter.attempts('login:ana@x.io|::1', decay), 4);
+    expect(await limiter.attempts('login:anna@x.io|::1', decay), 0);
+  });
+
   test('named limiters resolve Limit, List<Limit> or null', () async {
     limiter
       ..define('one', (_) => Limit.perMinute(5).by('x'))

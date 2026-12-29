@@ -54,7 +54,7 @@ mutant Window window 'Min(t+2, a.endAt)' 't+2' 'Held|WindowCap'
 mutant Window lease 't < a.due' TRUE 'Held|LocalTTL|WindowCap'
 mutant Window generation 'a.gen = gen' TRUE 'OwnRefund|Book'
 mutant Clear generation 'a.gen = gen' 'a.endAt = reset' 'OwnRefund|Book'
-mutant Clear flight 'w[2].phase = "reply"' FALSE OwnClear
+mutant Clear flight 'w[2].phase \in {"held","reply"}' FALSE OwnClear
 
 # One deadline for a call, and nothing done after it.
 mutant Direct deadline 't < 1' 't <= 3' NothingLate
