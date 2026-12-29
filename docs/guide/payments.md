@@ -210,7 +210,9 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    currency, only the amount is compared.
 4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
-   `refunded`. A late `pending` after `paid` is ignored.
+   `refunded`. A late `pending` after `paid` is ignored. Only Midtrans tells of
+   a refund, of the whole amount: one made at Stripe or Xendit, or a part of
+   the amount, changes nothing here and dispatches no `PaymentRefunded`.
 5. **Matched to the payment on record.** An order can have two payments at
    Stripe or Xendit, for example when the answer to the first checkout was
    lost. When the other one is paid first, it takes the place of the one on

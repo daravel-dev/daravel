@@ -228,7 +228,10 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    hanya jumlahnya yang dibandingkan.
 4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
-   `refunded`. `pending` yang terlambat setelah `paid` diabaikan.
+   `refunded`. `pending` yang terlambat setelah `paid` diabaikan. Hanya Midtrans
+   yang memberitahukan refund, untuk seluruh jumlah: refund di Stripe atau Xendit,
+   atau refund sebagian, tidak mengubah apa pun di sini dan tidak mengirim
+   `PaymentRefunded`.
 5. **Dicocokkan dengan pembayaran di catatan.** Satu order bisa punya dua
    pembayaran di Stripe atau Xendit, misalnya karena jawaban checkout pertama
    hilang. Bila pembayaran yang lain dibayar lebih dulu, pembayaran itu
