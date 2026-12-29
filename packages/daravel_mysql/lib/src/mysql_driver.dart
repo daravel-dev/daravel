@@ -3344,6 +3344,27 @@ final class _MySqlExecutor
     caseSensitive: false,
   );
 
+  /// Whether [sql] is a `USE`, or a [script] that may hold one. In a
+  /// transaction its connection is then not lent again: a `ROLLBACK` does not
+  /// take it back, and the tables of the next user would be those of the same
+  /// name in the other database. Outside one it holds for what follows, as an
+  /// application with one connection has it.
+  static bool _usesDatabase(String sql, {required bool script}) {
+    if (!script) {
+      final start = _skipIgnored(sql, 0);
+      if (!_hasConditional(sql, 0, start)) {
+        return _word(sql, start).word == 'use';
+      }
+    }
+    return _use.hasMatch(sql);
+  }
+
+  /// `USE` as a word that is not part of an index hint.
+  static final RegExp _use = RegExp(
+    r'\buse\b(?!\s+(?:index|key)\b)',
+    caseSensitive: false,
+  );
+
   static final RegExp _setStatement = RegExp(
     r'^\s*SET\s+STATEMENT\s',
     caseSensitive: false,
@@ -3658,6 +3679,9 @@ final class _MySqlExecutor
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
     // Before it is sent: a cancel may come before its answer.
+    if (inTransaction && _usesDatabase(sql, script: !checked)) {
+      _connection.closeOnRelease = true;
+    }
     if (changes) {
       if (inTransaction && _setsChecks(sql, script: !checked)) {
         _connection.closeOnRelease = true;

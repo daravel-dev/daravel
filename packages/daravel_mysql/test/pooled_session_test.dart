@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:daravel/daravel.dart' show UnpreparedExecutor;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -127,6 +128,47 @@ void main() {
       }
       expect(await session(db), before);
       expect(warnings, isEmpty);
+    });
+
+    // --- the database
+
+    for (final (what, use) in [
+      ('a USE', 'USE information_schema'),
+      ('a USE behind a comment', '/* tenant */ use`information_schema`'),
+      ('a USE in a script', 'SELECT 1; USE information_schema; SELECT 2'),
+      ('a USE in a comment that is run', '/*! USE information_schema */'),
+    ]) {
+      for (final fails in [false, true]) {
+        test('is back in its own database after $what in a transaction that '
+            '${fails ? 'fails' : 'commits'}', () async {
+          final db = await connect();
+          final work = db.transaction((tx) async {
+            await UnpreparedExecutor.run(tx, use);
+            expect(
+              (await tx.select('SELECT DATABASE() AS d')).single['d'],
+              'information_schema',
+            );
+            if (fails) throw const FormatException();
+          });
+          await (fails ? expectLater(work, throwsFormatException) : work);
+          expect(await bodies(db), ['one']);
+        });
+      }
+    }
+
+    test('stays the same after a transaction that only names an index or has '
+        'the word in a value', () async {
+      final db = await connect();
+      final before = await session(db);
+      await db.transaction((tx) async {
+        await tx.select('SELECT * FROM ps_rows USE INDEX (PRIMARY)');
+        await UnpreparedExecutor.run(
+          tx,
+          'SELECT 1; SELECT * FROM ps_rows USE INDEX (PRIMARY)',
+        );
+        await tx.execute("INSERT INTO ps_rows VALUES (2, 'use it')");
+      });
+      expect(await session(db), before);
     });
 
     // --- autocommit off from the start

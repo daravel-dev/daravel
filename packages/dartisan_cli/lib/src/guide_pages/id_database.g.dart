@@ -117,8 +117,9 @@ menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
 mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
 ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
 dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
-biasa. Pengaturan yang diubah di dalam stored procedure atau lewat `PREPARE`
-dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
+biasa. `USE` ke database lain di dalam `DB.transaction` berakhir bersamanya
+dengan cara yang sama. Pengaturan yang diubah di dalam stored procedure atau
+lewat `PREPARE` dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
 
 ```dart
 await DB.transaction(() async {
@@ -127,8 +128,8 @@ await DB.transaction(() async {
 });
 ```
 
-Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
-luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
+Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` atau
+`USE` di luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
 kecuali `time_zone` (lihat [Zona waktu session](#zona-waktu-session)).
 
 ### Zona waktu session

@@ -11,6 +11,7 @@
 - MySQL and MariaDB: a `SET time_zone` of the application no longer reaches the next request that gets the connection. That one's `TIMESTAMP` values were stored off by the offset, and read back as if nothing were wrong.
 - MySQL and MariaDB, on connections opened with autocommit off (`init_commands`): what a query outside `DB.transaction` has written is saved when it reports success, and undone when it fails. It stayed in a transaction that the next request on that connection rolled back, or committed; and its reads went on showing the tables as they were at the first of them.
 - MySQL and MariaDB with `innodb_rollback_on_timeout`: when a `DB.transaction` catches a lock wait timeout (1205), at which such a server rolls back all of it, nothing more of it is sent, and it fails with that error. What it wrote after it was saved statement by statement, whatever became of the rest.
+- MySQL and MariaDB: a `USE` of another database inside `DB.transaction` ends with it. Its connection went back to the pool in that database, and the queries of the next request read and wrote the tables of the same name there.
 
 ### Upgrade notes
 
@@ -18,3 +19,4 @@
 - MySQL and MariaDB with autocommit off from `init_commands`: each call outside `DB.transaction` is committed when it succeeds. Code that wrote with several calls and then sent `COMMIT` or `ROLLBACK` itself, which held only as long as they all got the same connection, has to use `DB.transaction`. Such an application also sends one `COMMIT` more for each query outside `DB.transaction`.
 - MySQL and MariaDB with `innodb_rollback_on_timeout=ON`: a `DB.transaction` whose body catches error 1205 and goes on fails with that error now, where it committed what came after it. Use `attempts:` to run it again. With the default (`OFF`) nothing changes.
 - MySQL and MariaDB: `insertGetId` returns a `BigInt` for an id that does not fit an `int`, so a cast `as int` fails there instead of using a wrong id.
+- MySQL and MariaDB: the queries after a `DB.transaction` that sent a `USE` run in the database of the connection again. To go on in the other one, name it in the query (`other.table`) or configure a connection for it.

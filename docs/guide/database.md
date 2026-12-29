@@ -104,8 +104,10 @@ server checks (`foreign_key_checks`, `unique_checks`,
 `check_constraint_checks`, `sql_mode`) the driver does it: when a
 `DB.transaction` sets one, its connection is closed at the end, whether it
 commits, fails, times out or is cancelled, and the next query gets another
-one with the usual settings. A setting changed inside a stored procedure or
-by `PREPARE` and `EXECUTE` is not seen: put it back yourself.
+one with the usual settings. A `USE` of another database in a
+`DB.transaction` ends with it in the same way. A setting changed inside a
+stored procedure or by `PREPARE` and `EXECUTE` is not seen: put it back
+yourself.
 
 ```dart
 await DB.transaction(() async {
@@ -115,8 +117,8 @@ await DB.transaction(() async {
 ```
 
 The server does not check afterwards what was written meanwhile, and a
-`SET` outside `DB.transaction` stays on its connection as before, but for
-`time_zone` (see [Session time zone](#session-time-zone)).
+`SET` or a `USE` outside `DB.transaction` stays on its connection as before,
+but for `time_zone` (see [Session time zone](#session-time-zone)).
 
 ### Session time zone
 
