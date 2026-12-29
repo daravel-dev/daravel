@@ -4,6 +4,7 @@
 - A mailable that is sent more than once keeps the recipients of `Mail.to(...).cc(...).bcc(...)`, or of the notification, only until it is sent again. So `hasTo`, also in `assertSent` of `Mail.fake()`, sees those of the last time; `Mail.fake().messages` has each message with its own. What `addRecipients` was given stays, as before.
 - The `to`, `cc`, `bcc`, `replyTo` and `attachments` of a `MailMessage` cannot be changed any more, as its `headers` could not: `message.to.add(...)` throws. Give the constructor all of them.
 - The lock of an `onOneServer()` task is kept for 23 hours from the minute it is for, where it was an hour. A task that is due every minute has up to 1 380 of them in the lock store instead of 60.
+- A scheduled task whose `withoutOverlapping()` or `onOneServer()` lock gets no answer from the store within 30 seconds does not run in that minute: it is reported as one that could not start (`ScheduledTaskSkipped` with the reason `error`). It waited without end.
 
 ### Fixed
 
@@ -18,3 +19,4 @@
 - The daily log deleted newer files when it wrote a line of an earlier day (a clock set back, another process that is behind): with `LOG_DAILY_DAYS=1` all of them. It keeps the newest `LOG_DAILY_DAYS` files now, and the one it is writing.
 - An `onOneServer()` task ran twice when another server came to it more than an hour later, held up by a slow task before it: the lock of the first run had expired. It is kept until an hour before the same minute of the next day, which has the same lock. In Laravel it is an hour.
 - While a new `schedule:work` took over from an old one on the same machine, the old one ran again what the new one had begun: it read the notes of the tasks begun only in its first minute. It reads them each minute now, which is one read of the cache store for each task that is due, and a store that cannot be read is logged once, not each minute. Two schedulers that come to the same task in the same moment can still both run it; `onOneServer()` keeps it to one.
+- A cache store that never answered stopped the scheduler: the first task with a lock waited for ever, the tasks after it never ran, and each minute added one more run that waited. Now a lock has 30 seconds, its release five, and the signal of `schedule:interrupt` two; the error is logged and the other tasks go on. A lock that comes later is given back.

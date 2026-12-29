@@ -879,8 +879,9 @@ final class Scheduler {
   /// What [stop] gives running tasks to finish by default.
   static const Duration defaultDrain = Duration(seconds: 30);
 
-  /// How long a drain that gave up waits for the overlap locks of the
-  /// executions it abandoned to be released, all at once.
+  /// How long the release of a task's lock may take before the next task goes
+  /// on, and how long a drain that gave up waits for the overlap locks of the
+  /// executions it abandoned, all at once.
   static const Duration releaseTimeout = Duration(seconds: 5);
 
   /// The runs under way ([run], each minute's of [work]), as futures that
@@ -1259,9 +1260,11 @@ final class Scheduler {
     }
     try {
       // Zero only where there is still no count.
-      if (!await store.add(interruptKey, 0)) {
+      if (!await store.add(interruptKey, 0).timeout(_MinuteNotes._patience)) {
         try {
-          await store.getStrict<int>(interruptKey);
+          await store
+              .getStrict<int>(interruptKey)
+              .timeout(_MinuteNotes._patience);
         } on DamagedCacheEntryException {
           // The count is lost. The next interrupt counts from zero again;
           // a zero written here could hide one that has just been counted.
@@ -1287,7 +1290,7 @@ final class Scheduler {
       return null;
     }
     try {
-      return await store.get<int>(interruptKey);
+      return await store.get<int>(interruptKey).timeout(_MinuteNotes._patience);
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not read the schedule interrupt signal',
@@ -1305,7 +1308,7 @@ final class Scheduler {
       return;
     }
     try {
-      await lock.release();
+      await lock.release().timeout(releaseTimeout);
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not release a lock of [${task.name}]',
@@ -1400,7 +1403,7 @@ final class Scheduler {
           serverLockName(task, at),
           ttl: _serverLockTtl(at),
         );
-        final owned = servers?[task] != false && await server.acquire();
+        final owned = servers?[task] != false && await _acquire(server);
         servers?[task] = owned;
         if (!owned) {
           return (
@@ -1415,7 +1418,7 @@ final class Scheduler {
           overlapLockName(task),
           ttl: task._withoutOverlapping ?? const Duration(hours: 24),
         );
-        if (!await lock.acquire()) {
+        if (!await _acquire(lock)) {
           if (!_stop || claimed == null) {
             return (skipped: await _skipped(task, 'overlap'), execution: null);
           }
@@ -1438,7 +1441,7 @@ final class Scheduler {
     if (_past(deadline)) {
       // Its minute ended while its locks were awaited: the next minute's
       // run takes over.
-      await lock?.release();
+      await lock?.release().timeout(releaseTimeout);
       return (skipped: await _skipped(task, 'late'), execution: null);
     }
     starting?.call();
@@ -1446,6 +1449,29 @@ final class Scheduler {
     _running[execution] = lock;
     unawaited(execution.whenComplete(() => _running.remove(execution)));
     return (skipped: null, execution: execution);
+  }
+
+  /// How long the lock store has to answer whether a task has its lock. After
+  /// that the task is one that could not start.
+  static const Duration _lockTimeout = Duration(seconds: 30);
+
+  /// Acquires [lock], or fails after [_lockTimeout] instead of holding up the
+  /// tasks after this one, minute after minute. A lock that comes later is
+  /// given back.
+  static Future<bool> _acquire(Lock lock) {
+    final acquiring = lock.acquire();
+    return acquiring.timeout(
+      _lockTimeout,
+      onTimeout: () {
+        acquiring
+            .then<Object?>((owned) => owned ? lock.release() : null)
+            .ignore();
+        throw TimeoutException(
+          'The lock store did not answer for [${lock.name}]',
+          _lockTimeout,
+        );
+      },
+    );
   }
 
   /// Whether [deadline] has passed on the scheduler's clock.
@@ -1551,7 +1577,7 @@ final class Scheduler {
       }
     } finally {
       try {
-        await releaseLock?.release();
+        await releaseLock?.release().timeout(releaseTimeout);
       } on Object catch (releaseError, stackTrace) {
         logger?.error(
           'Could not release the overlap lock of [${task.name}]',
