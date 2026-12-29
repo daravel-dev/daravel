@@ -273,17 +273,30 @@ abstract final class LogViewer {
     );
   }
 
-  static Response _download(Request request) {
+  static Future<Response> _download(Request request) async {
     if (!_config.allowDownload) {
       return _json({'message': 'Downloads are disabled.'}, status: 403);
     }
     final file = _file(request);
     final name = p.basename(file.path);
-    // As long as it is now: what is written to it meanwhile would be more
-    // than the length that was announced, and break the download off.
-    final length = file.lengthSync();
+    // Opened before the answer begins: a file that is gone is a 404, and one
+    // that takes its place later is another file. As long as it is now: what
+    // is written to it meanwhile would be more than the length that was
+    // announced, and break the download off.
+    final handle = await file.open();
+    final int length;
+    var sends = false;
+    try {
+      length = await handle.length();
+      // Nobody reads the body of a HEAD.
+      sends = request.originalMethod != 'HEAD';
+    } finally {
+      if (!sends) {
+        await handle.close();
+      }
+    }
     return Response.stream(
-      file.openRead(0, length),
+      sends ? _read(handle, length) : const Stream.empty(),
       contentType: 'text/plain; charset=utf-8',
       contentLength: length,
       headers: {
@@ -292,6 +305,22 @@ abstract final class LogViewer {
         'x-content-type-options': 'nosniff',
       },
     );
+  }
+
+  /// The first [length] bytes of [handle], which is closed at the end.
+  static Stream<List<int>> _read(RandomAccessFile handle, int length) async* {
+    try {
+      for (var left = length; left > 0;) {
+        final chunk = await handle.read(math.min(left, 64 * 1024));
+        if (chunk.isEmpty) {
+          return;
+        }
+        left -= chunk.length;
+        yield chunk;
+      }
+    } finally {
+      await handle.close();
+    }
   }
 
   static Future<Response> _delete(Request request) async {

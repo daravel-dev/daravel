@@ -993,6 +993,34 @@ void main() {
       expect((response.body as StreamBody).contentLength, before.length);
     });
 
+    test('a download is the file that was there, also when another takes its '
+        'place before it is sent', () async {
+      app = await boot();
+      final before = '${jsonLine(1)}\n';
+      final file = File(p.join(logs, 'a.log'))..writeAsStringSync(before);
+      final response = await app.handle(
+        Request.fake(path: '/log-viewer/api/download?file=a.log'),
+      );
+      try {
+        file
+          ..renameSync(p.join(logs, 'a.log.1'))
+          ..writeAsStringSync('${jsonLine(2)}\n${jsonLine(3)}\n');
+      } on FileSystemException {
+        // Windows does not move a file that is open.
+      }
+      expect(await response.bodyText(), before);
+      // Its file is closed again, and after a HEAD, too.
+      final head = await app.handle(
+        Request.fake(
+          method: 'HEAD',
+          path: '/log-viewer/api/download?file=a.log',
+        ),
+      );
+      expect(head.status, 200);
+      expect(head.contentLengthOverride, file.lengthSync());
+      file.renameSync(p.join(logs, 'a.log.2'));
+    });
+
     test('the live tail goes on after the last event the browser '
         'had', () async {
       app = await boot();
