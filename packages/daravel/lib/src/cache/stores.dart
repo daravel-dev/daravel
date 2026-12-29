@@ -3086,6 +3086,25 @@ final class DatabaseStore
     await _again(() => db.table(table, connection: connection).delete());
   }
 
+  /// Adds to [query] that the row's owner is [owner], byte for byte: the
+  /// collation of the column (Laravel's own table on MySQL has one that knows
+  /// no case and no accents) would take another's lock for this one's.
+  QueryBuilder _ownedBy(QueryBuilder query, String owner) {
+    final column = db.grammarFor(connection).wrap('owner');
+    return query.whereRaw(
+      switch (db.dialectOf(connection)) {
+        .postgres => '$column COLLATE "C" = ?',
+        .sqlite => '$column COLLATE BINARY = ?',
+        // Not a `_bin` collation, which pads with spaces and is one of a
+        // character set, the column's.
+        .mysql || .mariadb =>
+          'CAST(CONVERT($column USING utf8mb4) AS BINARY) = '
+              'CAST(CONVERT(? USING utf8mb4) AS BINARY)',
+      },
+      [owner],
+    );
+  }
+
   /// The end is computed before the statement, which may wait for another
   /// connection or for one of the pool: a lock that ran out meanwhile is
   /// given back, and the answer is false, as that of
@@ -3116,7 +3135,7 @@ final class DatabaseStore
           .table(lockTable, connection: connection)
           .where('key', name)
           .where((QueryBuilder q) {
-            q.where('owner', owner).orWhere('expiration', '<=', _now);
+            _ownedBy(q, owner).orWhere('expiration', '<=', _now);
           })
           .update(<String, Object?>{
             'owner': owner,
@@ -3131,11 +3150,10 @@ final class DatabaseStore
     // the owner and the end the row already has, and changes none (#881).
     // The UPDATE matches any row of this owner, so one that is there now
     // already held the values it wrote: the lock is this owner's.
-    return db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .where('owner', owner)
-        .exists();
+    return _ownedBy(
+      db.table(lockTable, connection: connection).where('key', name),
+      owner,
+    ).exists();
   }
 
   /// One `UPDATE` of the row that [owner] holds and that has not
@@ -3149,11 +3167,10 @@ final class DatabaseStore
     final sent = ProcessClock.now;
     final now = _now;
     final expiration = _lockEnd(ttl);
-    QueryBuilder held() => db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .where('owner', owner)
-        .where('expiration', '>', now);
+    QueryBuilder held() => _ownedBy(
+      db.table(lockTable, connection: connection).where('key', name),
+      owner,
+    ).where('expiration', '>', now);
     final refreshed =
         await _again(
               () => held().update(<String, Object?>{'expiration': expiration}),
@@ -3166,11 +3183,10 @@ final class DatabaseStore
   @override
   Future<bool> releaseLock(String name, String owner) async =>
       await _again(
-        () => db
-            .table(lockTable, connection: connection)
-            .where('key', name)
-            .where('owner', owner)
-            .delete(),
+        () => _ownedBy(
+          db.table(lockTable, connection: connection).where('key', name),
+          owner,
+        ).delete(),
       ) >
       0;
 

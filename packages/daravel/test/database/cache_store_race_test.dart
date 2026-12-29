@@ -20,6 +20,12 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     first = open();
     second = open();
     final schema = await freshSchema(first, [cache, locks]);
+    if (first.dialectOf() == SqlDialect.postgres) {
+      await first.statement(
+        'CREATE COLLATION IF NOT EXISTS race37_any_case '
+        "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+      );
+    }
     await schema.create(cache, (table) {
       table.string('key').primary();
       table.mediumText('value');
@@ -27,7 +33,15 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     });
     await schema.create(locks, (table) {
       table.string('key').primary();
-      table.string('owner');
+      final owner = table.string('owner');
+      // Letters alike whatever their case, as MySQL's own collation has it.
+      switch (first.dialectOf()) {
+        case SqlDialect.sqlite:
+          owner.collation('NOCASE');
+        case SqlDialect.postgres:
+          owner.collation('race37_any_case');
+        case _:
+      }
       table.integer('expiration').index();
     });
     store = DatabaseStore(
@@ -107,6 +121,23 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     expect(taken, isTrue);
     expect(await store.lockOwner('export'), 'A');
   });
+
+  test(
+    'an owner is that very text, whatever the column takes for equal',
+    () async {
+      expect(await store.acquireLock('export', 'WorkerÄ', minute), isTrue);
+      for (final other in ['workerä', 'WORKERÄ', 'WorkerA', 'WorkerÄ ']) {
+        expect(await store.acquireLock('export', other, minute), isFalse);
+        expect(await store.refreshLock('export', other, minute), isFalse);
+        expect(await store.releaseLock('export', other), isFalse);
+      }
+      expect(await store.lockOwner('export'), 'WorkerÄ');
+      expect(await store.acquireLock('export', 'WorkerÄ', minute), isTrue);
+      expect(await store.refreshLock('export', 'WorkerÄ', minute), isTrue);
+      expect(await store.releaseLock('export', 'WorkerÄ'), isTrue);
+      expect(await store.lockOwner('export'), isNull);
+    },
+  );
 
   test('a refresh that waited longer than the lock lasts is none', () async {
     expect(await store.acquireLock('export', 'A', minute), isTrue);
