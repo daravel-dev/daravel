@@ -1417,8 +1417,10 @@ final class CacheRepository {
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit. While the store cannot be reached, the value is computed as
-  /// [remember] does then.
+  /// hit. What it computed is dropped when the key was forgotten or written
+  /// meanwhile, by a caller that came after `stale` for one: that is newer.
+  /// While the store cannot be reached, the value is computed as [remember]
+  /// does then.
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
@@ -1498,6 +1500,10 @@ final class CacheRepository {
         )
       : null;
 
+  /// When [flexible] stored [raw]; null when it is no entry of its.
+  static Object? _madeAt(Object? raw) =>
+      raw is Map<String, Object?> ? raw['c'] : null;
+
   void _scheduleRefresh<T>(
     String key,
     (Duration fresh, Duration stale) window,
@@ -1550,11 +1556,20 @@ final class CacheRepository {
     var failed = false;
     try {
       // Refreshed elsewhere between the caller's read and the lock.
-      final age = _flexibleAge<T>(await store.get(_key(key)));
+      final before = await store.get(_key(key));
+      final age = _flexibleAge<T>(before);
       if (age != null && age < fresh) {
         return;
       }
       final value = await compute();
+      final now = await store.get(_key(key));
+      final mayStore = now == null
+          // Not there: it has run out, or somebody has forgotten it.
+          ? before == null || (_flexibleAge<T>(before) ?? stale) >= stale
+          : before != null && _madeAt(now) == _madeAt(before);
+      if (!mayStore) {
+        return;
+      }
       await store.put(_key(key), <String, Object?>{
         'v': value,
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
