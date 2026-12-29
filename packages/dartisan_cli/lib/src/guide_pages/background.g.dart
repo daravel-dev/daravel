@@ -832,7 +832,8 @@ runner of its own receives the string as written.
 so a restart that takes long loses no minute (Laravel's `schedule:work`
 waits for the next full minute). Each task of the minute is noted as it
 begins, and a scheduler that starts on the same machine within that minute,
-after the old one or beside it, runs only the tasks that have not begun. A
+after the old one or beside it, runs only the tasks that have not begun; the
+old one, while it still works, leaves out what the new one has begun. A
 task that had begun is not run again, also when it was cut off, and the new
 scheduler does not wait for one that the old one still runs: a task that needs
 the result of an earlier one has to check for it. The notes are in the default
@@ -852,11 +853,14 @@ keeping the next runs away until the lock expires;
 `dartisan schedule:clear-cache` releases the overlap locks that a killed
 scheduler left behind. A task whose filter (`when`, `skip`) or lock throws
 is logged and skipped (`ScheduledTaskSkipped` with reason `error`), and the
-other tasks of the minute still run; an event listener that throws is
+other tasks of the minute still run; so is one whose lock store does not
+answer within 30 seconds. An event listener that throws is
 logged, and the task runs all the same. As in Laravel,
 `onOneServer` locks name the task's expression and name and the minute the
 run started, so a slow task before it cannot carry it into the next minute
-on one server; unnamed jobs of one class are told apart by their data, and
+on one server. The lock is kept for 23 hours from that minute (an hour in
+Laravel), so a server that comes to the task hours late does not run it again;
+unnamed jobs of one class are told apart by their data, and
 an unnamed closure needs `named(...)`.
 
 Cron expressions are read in `SCHEDULE_TIMEZONE` (Laravel's

@@ -916,7 +916,8 @@ berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
 (`schedule:work` di Laravel menunggu menit penuh berikutnya). Setiap task
 pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
 yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
-hanya menjalankan task yang belum dimulai. Task yang sudah dimulai tidak
+hanya menjalankan task yang belum dimulai; scheduler lama, selama masih
+bekerja, melewati task yang sudah dimulai scheduler baru. Task yang sudah dimulai tidak
 dijalankan lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak
 menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
 hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
@@ -937,11 +938,14 @@ prosesnya, alih-alih menghalangi run berikutnya sampai lock-nya kedaluwarsa;
 `dartisan schedule:clear-cache` melepas lock overlap yang tertinggal dari
 scheduler yang di-kill. Task yang filter-nya (`when`, `skip`) atau lock-nya
 melempar exception dicatat ke log dan dilewati (`ScheduledTaskSkipped`
-dengan alasan `error`), dan task lain di menit itu tetap berjalan; event
+dengan alasan `error`), dan task lain di menit itu tetap berjalan; begitu juga task yang
+store lock-nya tidak menjawab dalam 30 detik. Event
 listener yang melempar exception dicatat ke log, dan task-nya tetap
 berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
 nama task serta menit saat run dimulai, sehingga task lambat sebelumnya
-tidak bisa menggesernya ke menit berikutnya di satu server; job tanpa nama
+tidak bisa menggesernya ke menit berikutnya di satu server. Lock itu disimpan 23 jam sejak menit
+tersebut (di Laravel satu jam), jadi server yang baru sampai ke task itu
+berjam-jam kemudian tidak menjalankannya lagi; job tanpa nama
 dari class yang sama dibedakan lewat datanya, dan closure tanpa nama
 membutuhkan `named(...)`.
 
