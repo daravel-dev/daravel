@@ -5,11 +5,13 @@
 
 ### Changed
 
-- `daravel_pulse`: with `PULSE_STORAGE_DRIVER=database`, one load of the dashboard asks the database 5 queries instead of 12, whatever its range: the entries of every kind come in one statement (a `UNION ALL`, each part with its own limit of 5,000 and read from the index), where the same statement ran eight times, more than the threshold from which Pulse lists others.
+- `daravel_pulse`: with `PULSE_STORAGE_DRIVER=database`, an ordinary load of the dashboard asks the database 5 queries instead of 12, whatever its range: the entries of every kind come in one statement (a `UNION ALL`, each part with its own limit of 5,000), where the same statement ran eight times, more than the threshold from which Pulse lists others. What the isolate has recorded since its last write, and the removal of old rows once a minute, come on top, as before.
+- `daravel_pulse`: the dashboard no longer reads all of `failed_jobs`, with every payload, each time it loads: it goes down from the newest to the start of the period, counts at most 500 (the card says `500+` beyond that) and reads the payloads of the jobs it shows and of a few around the start of the period. A store of the application's own that is no `FailedJobPages` is read whole, as before.
 
 ### Upgrade notes
 
-- `daravel_pulse`: the *Exceptions* card also lists what jobs throw, once for each attempt, by class and place, as Laravel's worker reports it; before, it listed those of requests only, and a failed job was on the jobs card alone.
+- `daravel_pulse`: the *Exceptions* card also lists what jobs throw, once for each attempt, by class and place; before, it listed those of requests only, and a failed job was on the jobs card alone. They are there whatever their class, also a `ValidationException` or an `AuthorizationException`, which are answers to a client only in a request (Laravel's worker leaves out what its handler does not report).
+- `daravel_pulse`: `failed_jobs` in the API of the dashboard has a `more`, true when there are more failed jobs in the period than its `count`, which stops at 500.
 
 ### Fixed
 

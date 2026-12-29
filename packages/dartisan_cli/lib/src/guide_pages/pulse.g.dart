@@ -91,13 +91,14 @@ unchanged.
 - **Shadow parity drift.** Routes that answered differently from Laravel, with
   `withUpstream(shadowSampleRate:)`: the paths and kinds of the differences,
   never values.
-- **Exceptions.** Server errors, and what jobs throw (each attempt), grouped by
-  class and by the first frame in your code, with the latest message and stack
-  trace. 4xx responses (validation, not found, forbidden) are not exceptions
-  here.
+- **Exceptions.** Server errors, and whatever jobs throw (each attempt), grouped
+  by class and by the first frame in your code, with the latest message and
+  stack trace. The 4xx responses of requests (validation, not found, forbidden)
+  are not exceptions here.
 - **Queues and jobs.** The pending jobs of each queue in `PULSE_QUEUES`, the
   `failed_jobs` rows of the period (from every worker process, as they come
-  from the table), and the slow or failed jobs this server's isolates ran.
+  from the table; past 500 the card says `500+`), and the slow or failed jobs
+  this server's isolates ran.
 - **Workers.** Each isolate, the requests it answered, those in flight, and
   the process's memory.
 - **Reverb.** With Pusher clients connected ([Broadcasting](broadcasting.md#watching-the-server)),
@@ -138,7 +139,8 @@ Without a scope of your own (`app.run` alone is `command`), nothing is counted.
 
 A query counts for the innermost of these. A `sync` job or a named scope in a
 request that is past a threshold is listed by itself, and its queries do not
-count for the request; the queries of one below the thresholds do. Requests and
+count for the request; the queries of one below the thresholds do, when it ends
+before the request does. Requests and
 other work have ten places each on the card, so that a large batch does not
 hide a page.
 
@@ -279,8 +281,10 @@ isolate's write, then reads what is stored (five seconds at most outside
 a transaction on the storage's connection, as above, else it shows its
 own server), at most 5,000 entries of a card, those of the
 newest buckets: past them, the card leaves the oldest out. One query reads the
-entries of all cards, so a load of the page is five queries over any range (and
-those of the queue sizes and the failed jobs, when they are in the database). Rows older than
+entries of all cards, so an ordinary load of the page is five queries over any
+range. The sizes of the queues and the failed jobs come on top when they are in
+the database, and so do the writes of what this isolate has just recorded and,
+once a minute, the removal of old rows. Rows older than
 a day are removed outside the writes, a few hundred at a time, by one
 isolate of the cluster at a time, which stops when another took its lease
 over or the lease ran out. Each delete checks again, in the statement,

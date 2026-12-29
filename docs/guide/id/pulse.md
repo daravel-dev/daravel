@@ -71,7 +71,7 @@ tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
 utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
-<!-- sha256:bd35f0a1ea08 -->
+<!-- sha256:5c210a611d3e -->
 
 - **Request.** Jumlah, server error (5xx), request lambat, dan waktu
   rata-rata, dengan grafik sepanjang periode. Polling dashboard sendiri
@@ -83,10 +83,10 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 - **Shadow parity drift.** Route yang jawabannya berbeda dari Laravel, dengan
   `withUpstream(shadowSampleRate:)`: path dan jenis perbedaannya, tidak pernah
   nilainya.
-- **Exception.** Server error, dan yang dilempar job (setiap percobaan),
+- **Exception.** Server error, dan apa pun yang dilempar job (setiap percobaan),
   dikelompokkan per class dan per frame pertama di kode Anda, dengan pesan dan
-  stack trace terakhir. Response 4xx (validasi, not found, forbidden) tidak
-  dihitung sebagai exception di sini.
+  stack trace terakhir. Response 4xx sebuah request (validasi, not found,
+  forbidden) tidak dihitung sebagai exception di sini.
 - **N+1 dan query storm.** Request, job, task terjadwal, atau scope yang Anda
   beri nama ([di bawah](#n1-di-job-task-dan-command)) yang menjalankan satu
   statement sebanyak `PULSE_N_PLUS_ONE_THRESHOLD` kali, atau total
@@ -99,8 +99,8 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   dan SQLite tidak punya pool.
 - **Queue dan job.** Job yang menunggu di setiap queue pada `PULSE_QUEUES`,
   baris `failed_jobs` dalam periode itu (dari semua proses worker, karena
-  diambil dari tabel), dan job lambat atau gagal yang dijalankan isolate
-  server ini.
+  diambil dari tabel; di atas 500 kartunya menulis `500+`), dan job lambat atau
+  gagal yang dijalankan isolate server ini.
 - **Worker.** Setiap isolate, request yang sudah dijawabnya, request yang
   sedang berjalan, dan memori proses.
 - **Reverb.** Saat ada client Pusher yang tersambung ([Broadcasting](broadcasting.md#memantau-server)),
@@ -109,7 +109,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
 ### N+1 di job, task, dan command
-<!-- sha256:41b49e6b989f -->
+<!-- sha256:bef5428898e8 -->
 
 Kartu ini menampilkan request sebagai `GET /orders`, dan pekerjaan lain dengan
 jenis dan namanya:
@@ -143,7 +143,8 @@ tidak ada yang dihitung.
 
 Sebuah query dihitung untuk yang paling dalam. Job `sync` atau scope bernama di
 dalam request yang melewati ambang ditampilkan tersendiri, dan query-nya tidak
-dihitung untuk request itu; query dari yang di bawah ambang tetap dihitung.
+dihitung untuk request itu; query dari yang di bawah ambang tetap dihitung,
+bila ia selesai sebelum request itu.
 Request dan pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi
 batch besar tidak menutupi sebuah halaman.
 
@@ -201,7 +202,7 @@ dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
-<!-- sha256:ff0ecb276bab -->
+<!-- sha256:7beb6bba32eb -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap
@@ -298,9 +299,10 @@ Dashboard menunggu tulisan isolate-nya paling lama dua detik, lalu membaca
 apa yang tersimpan (paling lama lima detik di luar transaksi di koneksi
 storage, seperti di atas, bila tidak ia menampilkan server-nya sendiri), paling banyak 5.000 entri per kartu, yaitu entri
 bucket terbaru: lebih dari itu, kartu meninggalkan yang paling lama. Satu
-query membaca entri semua kartu, jadi sekali memuat halaman berarti lima query
-untuk rentang mana pun (ditambah query untuk ukuran queue dan job yang gagal,
-bila keduanya ada di database). Baris
+query membaca entri semua kartu, jadi memuat halaman biasanya berarti lima query
+untuk rentang mana pun. Ukuran queue dan job yang gagal menambahnya bila
+keduanya ada di database, begitu juga penulisan apa yang baru dicatat isolate
+ini dan, sekali semenit, penghapusan baris lama. Baris
 yang lebih tua dari sehari dihapus di luar tulisan, beberapa ratus
 sekaligus, oleh satu isolate di cluster dalam satu waktu, yang berhenti
 bila isolate lain mengambil alih lease-nya atau lease-nya habis. Setiap
