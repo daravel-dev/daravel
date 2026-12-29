@@ -1672,13 +1672,13 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
   int _outHeaderNeeded = 2;
   int _outRemaining = 0;
 
-  /// The payload length of the frame whose header was read last.
-  int _outPayload = 0;
+  /// The length of the last header that was read whole.
+  int _outHeaderLength = 0;
 
   /// The header of a frame, held until its payload comes: `dart:io` hands
   /// them on as two chunks, one right after the other, and two writes would
   /// be two packets (`TCP_NODELAY`). Only of a frame that is written at once
-  /// ([WebSocketGuard.joinedBytes]).
+  /// ([WebSocketGuard.joinedBytes]), and only a chunk that is nothing else.
   List<int>? _heldHeader;
 
   /// PONGs waiting for the end of the frame being written.
@@ -1730,21 +1730,28 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
     if (_destroyed || data.isEmpty) {
       return;
     }
+    final starts = _betweenFrames;
+    final awaited = _outRemaining;
     _track(data);
-    if (_heldHeader case final header?) {
-      _heldHeader = null;
+    final header = _heldHeader;
+    _heldHeader = null;
+    if (header != null && data.length == awaited) {
       final length = header.length + data.length;
       _write(
         Uint8List(length)
           ..setRange(0, header.length, header)
           ..setRange(header.length, length, data),
       );
-    } else if (_outRemaining > 0 &&
-        _outRemaining == _outPayload &&
-        data.length + _outPayload <= WebSocketGuard.joinedBytes) {
+    } else if (starts &&
+        data.length == _outHeaderLength &&
+        _outRemaining > 0 &&
+        data.length + _outRemaining <= WebSocketGuard.joinedBytes) {
       _heldHeader = data;
       return;
     } else {
+      if (header != null) {
+        _write(header);
+      }
       _write(data);
     }
     if (_betweenFrames && _pongs.isNotEmpty) {
@@ -1808,7 +1815,8 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
             length = length << 8 | _outHeader[i];
           }
         }
-        _outRemaining = _outPayload = length;
+        _outRemaining = length;
+        _outHeaderLength = _outHeaderRead;
         _outHeaderRead = 0;
         _outHeaderNeeded = 2;
       }

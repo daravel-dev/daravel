@@ -23,8 +23,12 @@ void main() {
   late CompressionOptions compression;
   late FutureOr<void> Function(WebSocket socket) serve;
 
+  /// Serves the request instead of the upgrade and [serve].
+  Future<void> Function(HttpRequest request)? raw;
+
   setUp(() async {
     sizes = [];
+    raw = null;
     compression = CompressionOptions.compressionOff;
     listener = await GracefulServerSocket.bind(
       InternetAddress.loopbackIPv4,
@@ -41,8 +45,12 @@ void main() {
           maxBufferedBytes: 1 << 20,
         ),
       );
+      final guarded = guard.wrap(request);
+      if (raw case final serveRaw?) {
+        return serveRaw(guarded);
+      }
       final socket = await WebSocketTransformer.upgrade(
-        guard.wrap(request),
+        guarded,
         compression: compression,
       );
       guard.attach(socket);
@@ -96,8 +104,40 @@ void main() {
       await socket.close();
     };
     expect(await heard(), ['d' * 4000, 'e' * 4000]);
-    // Two messages and the close frame.
-    expect(sizes, hasLength(3));
+    // Two messages, far shorter than their text, and the close frame.
+    expect(sizes, [lessThan(100), lessThan(100), 2]);
+  });
+
+  test('only a header alone waits for its payload, and only a payload alone '
+      'joins it', () async {
+    final chunks = [
+      // A whole message and the header of the next one, which may not hold
+      // the first back.
+      [0x81, 1, 0x41, 0x81, 1],
+      [0x42],
+      [0x82, 1],
+      // The payload and the whole of a long message, which is not copied.
+      [7, 0x82, 0x7e, 0x80, 0, ...Uint8List(0x8000)],
+      // An empty message and the header of the next one.
+      [0x81, 0, 0x81, 1],
+      [0x43],
+    ];
+    raw = (request) async {
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      chunks.forEach(socket.add);
+      await socket.close();
+    };
+    final client = await Socket.connect(listener.address, listener.port);
+    addTearDown(client.destroy);
+    client.write('GET / HTTP/1.1\r\nhost: daravel.test\r\n\r\n');
+    expect(
+      await client
+          .expand((bytes) => bytes)
+          .toList()
+          .timeout(const Duration(seconds: 20)),
+      chunks.expand((chunk) => chunk),
+    );
+    expect(sizes, [for (final chunk in chunks) chunk.length]);
   });
 
   test('messages around the longest one that is joined arrive whole', () async {
