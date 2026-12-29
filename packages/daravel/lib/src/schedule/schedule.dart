@@ -89,8 +89,9 @@ final class ScheduledTask {
   CronExpression _cron = CronExpression.parse('* * * * *');
   Duration _offset = Duration.zero;
   tz.Location? _location;
-  final List<FutureOr<bool> Function()> _filters = [];
-  final List<FutureOr<bool> Function()> _rejects = [];
+  // Each is given the time the run is for.
+  final List<FutureOr<bool> Function(DateTime at)> _filters = [];
+  final List<FutureOr<bool> Function(DateTime at)> _rejects = [];
   final List<FutureOr<void> Function()> _before = [];
   final List<FutureOr<void> Function()> _after = [];
   final List<FutureOr<void> Function()> _onSuccess = [];
@@ -434,19 +435,20 @@ final class ScheduledTask {
 
   /// Runs only when [filter] returns true.
   ScheduledTask when(FutureOr<bool> Function() filter) =>
-      this.._filters.add(filter);
+      this.._filters.add((_) => filter());
 
   /// Skips the run when [filter] returns true.
   ScheduledTask skip(FutureOr<bool> Function() filter) =>
-      this.._rejects.add(filter);
+      this.._rejects.add((_) => filter());
 
-  /// Runs only between [start] and [end] (`HH:mm`, inclusive).
+  /// Runs only between [start] and [end] (`HH:mm`, inclusive), by the time
+  /// the run is for, also when a slow task before it held it up.
   ScheduledTask between(String start, String end) =>
-      when(() => _inWindow(start, end, _wall(Clock.now())));
+      this.._filters.add((at) => _inWindow(start, end, _wall(at)));
 
   /// Skips the run between [start] and [end] (`'22:00'`, `'06:00'`).
   ScheduledTask unlessBetween(String start, String end) =>
-      skip(() => _inWindow(start, end, _wall(Clock.now())));
+      this.._rejects.add((at) => _inWindow(start, end, _wall(at)));
 
   /// Runs only in the environments [names].
   ScheduledTask environments(List<String> names) => this.._environments = names;
@@ -570,19 +572,21 @@ final class ScheduledTask {
     return best;
   }
 
-  /// Whether the task's environment and filters let it run now.
-  Future<bool> passesFilters(String environment) async {
+  /// Whether the task's environment and filters let the run for [at] (now by
+  /// default) go ahead.
+  Future<bool> passesFilters(String environment, {DateTime? at}) async {
+    final time = at ?? Clock.now();
     final envs = _environments;
     if (envs != null && !envs.contains(environment)) {
       return false;
     }
     for (final filter in _filters) {
-      if (!await filter()) {
+      if (!await filter(time)) {
         return false;
       }
     }
     for (final reject in _rejects) {
-      if (await reject()) {
+      if (await reject(time)) {
         return false;
       }
     }
@@ -1354,7 +1358,7 @@ final class Scheduler {
     DateTime? deadline,
     void Function()? starting,
   }) async {
-    if (!await task.passesFilters(environment)) {
+    if (!await task.passesFilters(environment, at: at)) {
       return (skipped: await _skipped(task, 'filter'), execution: null);
     }
     // Before any lock: a stopped scheduler claims no minute that another

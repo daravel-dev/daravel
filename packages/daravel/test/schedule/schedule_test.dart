@@ -373,6 +373,29 @@ void main() {
     });
   });
 
+  test('between and unlessBetween look at the time the run is for', () async {
+    // The clock of the process says something else: a scheduler with a clock
+    // of its own, or a task that comes late, after a slow one.
+    Clock.fake(DateTime.utc(2026, 12, 29, 18));
+    addTearDown(Clock.restore);
+    final ran = <String>[];
+    final schedule = Schedule(timezone: 'Asia/Jakarta');
+    void task(String name) => schedule.call(() => ran.add(name)).named(name);
+    task('inside');
+    schedule.tasks.last.between('08:00', '10:00');
+    task('outside');
+    schedule.tasks.last.unlessBetween('08:00', '10:00');
+
+    // 09:00 in Jakarta.
+    final at = DateTime.utc(2026, 12, 29, 2);
+    await Scheduler(schedule, environment: 'testing').run(at);
+    await Scheduler(schedule, environment: 'testing', clock: () => at).run();
+    expect(ran, ['inside', 'inside']);
+    // 01:00 there, by the clock.
+    await Scheduler(schedule, environment: 'testing').run();
+    expect(ran, ['inside', 'inside', 'outside']);
+  });
+
   test('withoutOverlapping skips while the lock is held; onOneServer needs cluster scope', () async {
     await app.run(() async {
       final schedule = App.make<Schedule>();

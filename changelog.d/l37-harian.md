@@ -5,6 +5,7 @@
 - The `to`, `cc`, `bcc`, `replyTo` and `attachments` of a `MailMessage` cannot be changed any more, as its `headers` could not: `message.to.add(...)` throws. Give the constructor all of them.
 - The lock of an `onOneServer()` task is kept for 23 hours from the minute it is for, where it was an hour. A task that is due every minute has up to 1 380 of them in the lock store instead of 60.
 - A scheduled task whose `withoutOverlapping()` or `onOneServer()` lock gets no answer from the store within 30 seconds does not run in that minute: it is reported as one that could not start (`ScheduledTaskSkipped` with the reason `error`). It waited without end.
+- `between()` and `unlessBetween()` of a scheduled task look at the time the run is for, not at the clock when the task has its turn. A task that is due inside its window runs, also when a slow task before it held it up until after the window.
 
 ### Fixed
 
@@ -20,3 +21,4 @@
 - An `onOneServer()` task ran twice when another server came to it more than an hour later, held up by a slow task before it: the lock of the first run had expired. It is kept until an hour before the same minute of the next day, which has the same lock. In Laravel it is an hour.
 - While a new `schedule:work` took over from an old one on the same machine, the old one ran again what the new one had begun: it read the notes of the tasks begun only in its first minute. It reads them each minute now, which is one read of the cache store for each task that is due, and a store that cannot be read is logged once, not each minute. Two schedulers that come to the same task in the same moment can still both run it; `onOneServer()` keeps it to one.
 - A cache store that never answered stopped the scheduler: the first task with a lock waited for ever, the tasks after it never ran, and each minute added one more run that waited. Now a lock has 30 seconds, its release five, and the signal of `schedule:interrupt` two; the error is logged and the other tasks go on. A lock that comes later is given back.
+- `between()` and `unlessBetween()` read the clock of the process, whatever time the scheduler was asked to run (`Scheduler.run(time)`, `clock:`), so a task that was due inside its window could be left out. They go by the time of the run now, as in Laravel, which fixes it when the tasks are defined.
