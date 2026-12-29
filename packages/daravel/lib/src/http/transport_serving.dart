@@ -481,9 +481,9 @@ extension _TransportServing on ServerEngine {
         ),
       ).then<void>(
         (_) => _count(exchange, end, isLast: close),
-        onError: (Object _) {
-          // Client gone.
-        },
+        // Client gone, or an answer that was not written whole: it ends its
+        // connection.
+        onError: (Object _) => exchange.abort(),
       ),
     );
   }

@@ -9,6 +9,7 @@
 - A callback of the handler limit (`onHandlerLimit`) that throws is logged. It ended a stop with the port still open.
 - The answer to an upload that was not read says `Connection: close` when it is streamed too. The connection was closed behind it without a word.
 - A `ServerTransport` is given no body in any answer to a `HEAD`. One held in memory came with its bytes, also when the server answered itself (`503`, `431`, `400`); both engines of `daravel_native` left them out by themselves.
+- An answer of the server itself (`503`, `431`, `400`) that a `ServerTransport` cannot write ends its connection (`ServerTransportExchange.abort`), as any other does.
 
 ### Upgrade notes
 

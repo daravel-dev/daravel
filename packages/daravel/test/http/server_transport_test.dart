@@ -405,6 +405,19 @@ void main() {
       }
     });
 
+    test('an answer of the engine itself that cannot be written ends the '
+        'connection', () async {
+      final (engine, fake) = await serve();
+      final exchange = _FakeExchange(
+        'GET',
+        '/ok',
+        headers: {'content-length': 'x'},
+      )..failWrite = true;
+      expect((await fake.send(exchange)).status, 400);
+      await pumpEventQueue();
+      expect(exchange.aborted, isTrue);
+    });
+
     test('a status without a body declares no length', () async {
       final (_, fake) = await serve();
       final response = await fake.send(_FakeExchange('GET', '/none'));
