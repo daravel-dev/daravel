@@ -99,6 +99,11 @@ void main() {
     store.reads = Completer<void>().future;
     await run();
     expect(ran, ['half', 'half']);
+    // One for the count the run starts from, and one before the second tick.
+    expect(waits.where((wait) => wait == const Duration(seconds: 2)), [
+      const Duration(seconds: 2),
+      const Duration(seconds: 2),
+    ]);
   });
 
   for (final stopped in [true, false]) {

@@ -1258,23 +1258,32 @@ final class Scheduler {
   /// written when none was there; null without a store or when it cannot
   /// be read. A store may answer a failure as a miss (the Redis store does
   /// while its connection is down): writing zero only where there is no
-  /// count tells the two apart, as that write fails too.
+  /// count tells the two apart, as that write fails too. All of it has the
+  /// time of one read.
   Future<int?> _baseline() async {
     final store = signalStore;
     if (store == null) {
       return null;
     }
-    final count = await _generation();
+    return _startCount(store).timeout(
+      _MinuteNotes._patience,
+      onTimeout: () {
+        logger?.error('No answer about the schedule interrupt signal');
+        return null;
+      },
+    );
+  }
+
+  Future<int?> _startCount(CacheRepository store) async {
+    final count = await _count(store.get<int>(interruptKey));
     if (count != null) {
       return count;
     }
     try {
       // Zero only where there is still no count.
-      if (!await store.add(interruptKey, 0).timeout(_MinuteNotes._patience)) {
+      if (!await store.add(interruptKey, 0)) {
         try {
-          await store
-              .getStrict<int>(interruptKey)
-              .timeout(_MinuteNotes._patience);
+          await store.getStrict<int>(interruptKey);
         } on DamagedCacheEntryException {
           // The count is lost. The next interrupt counts from zero again;
           // a zero written here could hide one that has just been counted.
@@ -1289,18 +1298,21 @@ final class Scheduler {
       );
       return null;
     }
-    return _generation();
+    return _count(store.get<int>(interruptKey));
   }
 
   /// How many interrupts [signalStore] counted; null without a store, for
   /// a miss, or when it fails, which is logged: delivery is best effort.
   Future<int?> _generation() async {
     final store = signalStore;
-    if (store == null) {
-      return null;
-    }
+    return store == null
+        ? null
+        : _count(store.get<int>(interruptKey).timeout(_MinuteNotes._patience));
+  }
+
+  Future<int?> _count(Future<int?> reading) async {
     try {
-      return await store.get<int>(interruptKey).timeout(_MinuteNotes._patience);
+      return await reading;
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not read the schedule interrupt signal',
