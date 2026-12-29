@@ -167,4 +167,44 @@ void main() {
       expect(received, isEmpty);
     });
   });
+
+  group('a handshake that is no handshake', () {
+    for (final (what, id) in <(String, Object?)>[
+      ('a number', 42),
+      ('none', null),
+      ('empty', ''),
+    ]) {
+      test('a socket_id that is $what: an error, and another try; never '
+          'connected without a socket id', () async {
+        server.greeting = (n) => established(n == 1 ? id : '$n.1');
+        final client = echo();
+        final ids = <String?>[];
+        final errors = <Map<String, Object?>>[];
+        client.onConnectionStateChange.listen((state) {
+          if (state == EchoConnectionState.connected) {
+            ids.add(client.socketId);
+          }
+        });
+        client.onError.listen(errors.add);
+        client
+          ..connect()
+          ..channel('news');
+        await until(() => client.channels['news']!.subscribed, 'subscribed');
+        expect(ids, ['2.1']);
+        expect(errors, [
+          {'type': 'HandshakeError', 'error': 'no socket_id'},
+        ]);
+      });
+    }
+
+    test('again and again: the tries grow apart', () async {
+      server.greeting = (_) => established(null);
+      final client = echo()..connect();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      // From 20 ms to 200 ms with jitter: at a steady 20 ms or less there
+      // would be some forty.
+      expect(server.connections.length, inInclusiveRange(4, 15));
+      expect(client.connectionState, isNot(EchoConnectionState.connected));
+    });
+  });
 }

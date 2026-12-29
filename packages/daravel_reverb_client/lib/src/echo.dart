@@ -161,7 +161,9 @@ final class Echo {
 
   /// `pusher:error` frames (`{code, message}`), failed authorizations
   /// (`{channel, status}`), errors of the WebSocket
-  /// (`{type: 'WebSocketError', error}`, as pusher-js emits them) and
+  /// (`{type: 'WebSocketError', error}`, as pusher-js emits them), a
+  /// `pusher:connection_established` without a socket id
+  /// (`{type: 'HandshakeError', error}`; the client tries again) and
   /// events of an encrypted channel that could not be opened
   /// (`{type: 'DecryptionError', channel, event}`; the event is dropped).
   Stream<Map<String, Object?>> get onError => _errors.stream;
@@ -517,7 +519,17 @@ final class Echo {
     switch (event) {
       case 'pusher:connection_established':
         final socketId = data['socket_id'];
-        _socketId = socketId is String ? socketId : null;
+        if (socketId is! String || socketId.isEmpty) {
+          // Connected without one, no channel could be subscribed.
+          final socket = _socket;
+          _error({'type': 'HandshakeError', 'error': 'no socket_id'});
+          // A listener may have closed it.
+          if (identical(_socket, socket)) {
+            _abandon();
+          }
+          return;
+        }
+        _socketId = socketId;
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
         _silent = 0;

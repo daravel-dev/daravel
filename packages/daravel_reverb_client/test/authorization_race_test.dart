@@ -175,21 +175,6 @@ void main() {
             errorsBefore: [],
             subscribes: [],
           ),
-          (
-            connection: 'connected, with no socket id',
-            arrange: () async {
-              await authorizing(old);
-              server.broadcast({
-                'event': 'pusher:connection_established',
-                'data': '{}',
-              });
-              await until(() => echo.socketId == null, 'no socket id');
-            },
-            pending: false,
-            subscribed: false,
-            errorsBefore: [],
-            subscribes: [],
-          ),
         ];
 
     for (final row in rows) {
