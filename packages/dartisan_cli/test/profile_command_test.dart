@@ -17,6 +17,7 @@ import '../../daravel/test/support/temp_directory.dart';
 const _app = r'''
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 
@@ -110,6 +111,19 @@ Application createApp() => Application.configure()
           File('hang.pid').writeAsStringSync('$pid');
           while (_asked++ > 0) {}
           return {'hangs': false};
+        });
+        router.get(
+          '/flaky',
+          (Request _) => _asked++ % 3 == 2 ? abort(500) : {'fine': true},
+        );
+        router.get('/isolate', (Request _) async {
+          return {'sum': await Isolate.run(() => burn(20000000))};
+        });
+        router.get('/many', (Request _) async {
+          for (var i = 0; i < 200; i++) {
+            await DB.select("select 'text ${_asked++} of a statement' as t");
+          }
+          return {'many': true};
         });
         router.post('/free', (Request _) => {'free': true});
       },
@@ -339,12 +353,14 @@ void main() {
   );
 
   test('only the command itself is answered, as the user it names; the '
-      'application sees nothing of that', () async {
-    final (:code, out: _, :err) = await profile([
+      'application sees nothing of that, and the look-up is not the '
+      "route's", () async {
+    final (:code, :out, :err) = await profile([
       'GET',
       '/api/me',
       '--as=0012',
       '--times=5',
+      '--json',
     ]);
     expect(code, 0, reason: err);
     final seen = jsonDecode(
@@ -353,6 +369,9 @@ void main() {
     expect(seen['stranger'], [403, false]);
     expect(seen['user'], '0012');
     expect(seen['headers'], isNot(contains(contains('profile'))));
+    final report = jsonDecode(out) as Map<String, Object?>;
+    expect(report['apart_ms'], greaterThan(25));
+    expect(report['outside_ms'], lessThan(25));
   });
 
   test('no proxy of the environment sees a request', () async {
@@ -370,6 +389,25 @@ void main() {
     ], proxy: proxy.port);
     expect(asked, 0);
     expect(code, 0, reason: err);
+  });
+
+  test('answers of another kind than the first are counted on top, and the '
+      'command fails', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/flaky',
+      '--times=30',
+    ]);
+    expect(code, 1, reason: err);
+    expect(
+      out.split('\n').first,
+      matches(
+        RegExp(
+          r'^\d+ of \d+ requests were not answered like the first \(200\)',
+        ),
+      ),
+    );
+    expect(out, contains('median of 20'));
   });
 
   test('an application that hangs is stopped', () async {
@@ -418,6 +456,33 @@ void main() {
     expect(none.code, 0, reason: none.err);
     expect(none.err, contains('runs 1 time now, and what it writes stays'));
     expect(none.out, contains('median of 1'));
+  });
+
+  test('what another isolate computes for the answer is not called its own, '
+      'and is said', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/isolate',
+      '--times=10',
+    ]);
+    expect(code, 0, reason: err);
+    expect(out, contains('cannot be attributed'));
+  });
+
+  test('the statements of the warm-up are not read on the time of the '
+      'answers', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/many',
+      '--times=20',
+      '--json',
+    ]);
+    expect(code, 0, reason: err);
+    final report = jsonDecode(out) as Map<String, Object?>;
+    final shares = report['cpu_shares']! as Map<String, Object?>;
+    // `dartisan_cli` reads them: that was two thirds of the CPU.
+    expect(shares['packages'] ?? 0, lessThan(.35));
+    expect(report['query_count'], 200);
   });
 
   group('refuses before anything starts', () {

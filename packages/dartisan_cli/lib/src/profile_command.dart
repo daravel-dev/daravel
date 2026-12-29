@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show Random;
+import 'dart:math';
 
 import 'package:daravel/daravel.dart' show redactUrl;
 import 'package:meta/meta.dart' show visibleForTesting;
@@ -143,7 +143,7 @@ final class ProfileCommand extends DaravelCommand {
             ? '${const JsonEncoder.withIndent('  ').convert(report.toJson())}\n'
             : report.render(width: console.width),
       );
-      return 0;
+      return report.data.others.isEmpty ? 0 : 1;
     } on _NotLocal catch (refused) {
       fail(
         '$method ${_shownPath(path)} writes, and this is '
@@ -250,60 +250,72 @@ final class ProfileCommand extends DaravelCommand {
       ..findProxy = ((_) => 'DIRECT')
       ..connectionTimeout = const Duration(seconds: 10);
     try {
-      Future<_Answer> ask() => request.send(client, server.port, secret);
-      Future<Map<String, Object?>> take({bool trace = false}) =>
-          server.call(profileTake, {'trace': '$trace'});
+      var asked = 0;
+      Future<_Answer> ask() =>
+          request.send(client, server.port, '$secret ${asked++}');
+      Future<Map<String, Object?>> take({bool discard = false}) =>
+          server.call(profileTake, {'discard': '$discard'});
 
-      final statuses = <int, int>{};
-      final latencies = <int>[];
-      var bytes = 0;
-      void keep(_Answer answer) {
-        latencies.add(answer.micros);
-        statuses[answer.status] = (statuses[answer.status] ?? 0) + 1;
-        bytes = answer.bytes;
-      }
-
-      // One request for where the queries come from: a stack for each of
-      // them would count as CPU of the others.
-      await take(trace: true);
+      // By its number, each answer that is measured.
+      final kept = <int, _Answer>{};
+      final others = <int, int>{};
       if (once) {
         await server.startSampling();
       }
-      final before = once ? await take(trace: true) : null;
       final first = await ask();
       _refuse(first.status, shown);
+      void look(_Answer answer, {required bool keep}) {
+        if (answer.status ~/ 100 != first.status ~/ 100) {
+          others[answer.status] = (others[answer.status] ?? 0) + 1;
+        } else if (keep) {
+          kept[asked - 1] = answer;
+        }
+      }
+
+      Map<String, Object?>? traced;
       if (once) {
-        keep(first);
-      }
-      final traced = once ? null : await take();
-      final watch = Stopwatch()..start();
-      for (
-        var i = 0;
-        i < warmUp && watch.elapsed < const Duration(seconds: 2);
-        i++
-      ) {
-        await ask();
-      }
-      if (!once) {
+        look(first, keep: true);
+      } else {
+        // One request for where the queries come from, then those until the
+        // VM has compiled what is hot.
+        traced = await take();
+        final watch = Stopwatch()..start();
+        for (
+          var i = 0;
+          i < warmUp && watch.elapsed < const Duration(seconds: 2);
+          i++
+        ) {
+          look(await ask(), keep: false);
+        }
+        await take(discard: true);
         await server.startSampling();
       }
-      final start = before ?? await take();
-      while (latencies.length < times) {
-        keep(await ask());
+      for (var i = once ? 1 : 0; i < times; i++) {
+        look(await ask(), keep: true);
       }
       final end = await take();
-      final stacks = await server.samples();
+      if (kept.isEmpty) {
+        throw _Refused(
+          '$shown answered ${first.status} once, and then only '
+          '${others.keys.map((status) => status == 0 ? 'nothing' : status).join(', ')}'
+          ': there is nothing to profile. `dartisan serve` shows the error.',
+        );
+      }
+      final samples = await server.samples();
       return ProfileReport(
         ProfileData(
           method: request.method,
           path: _shownPath(request.path),
-          latenciesUs: latencies,
-          statuses: statuses,
-          cpuUs: (end['cpu_us']! as int) - (start['cpu_us']! as int),
-          waitUs: end['wait_us']! as int,
-          bodyBytes: bytes,
-          queries: _queries(end, traced ?? end, times, server.root),
-          stacks: stacks,
+          answers: _answers(kept, end, traced ?? end, samples, server.root),
+          statuses: {
+            for (final status in {for (final a in kept.values) a.status})
+              status: kept.values.where((a) => a.status == status).length,
+          },
+          first: first.status,
+          others: others,
+          asked: asked,
+          bodyBytes: kept.values.last.bytes,
+          tickUs: samples.tickUs,
         ),
       );
     } finally {
@@ -337,21 +349,22 @@ final class ProfileCommand extends DaravelCommand {
     );
   }
 
-  /// The statements of one request: how often and how long from the
-  /// [measured] ones, where from out of the [traced] one.
-  static List<ProfiledQuery> _queries(
+  /// What was [measured] of each of the [kept] answers, where their queries
+  /// come from out of the [traced] one, and the samples of their time.
+  static List<ProfiledAnswer> _answers(
+    Map<int, _Answer> kept,
     Map<String, Object?> measured,
     Map<String, Object?> traced,
-    int times,
+    _Samples samples,
     String root,
   ) {
-    List<Map<String, Object?>> of(Map<String, Object?> taken) =>
-        (taken['queries']! as List<Object?>).cast<Map<String, Object?>>();
+    List<Map<String, Object?>> of(Map<String, Object?> taken, String key) =>
+        (taken[key]! as List<Object?>).cast<Map<String, Object?>>();
     final origins = <String, List<ProfileFrame>>{
-      for (final query in of(traced).reversed)
-        query['sql']! as String: [
+      for (final statement in of(traced, 'statements'))
+        statement['sql']! as String: [
           for (final frame
-              in (query['origin'] as List<Object?>? ?? const [])
+              in (statement['origin'] as List<Object?>? ?? const [])
                   .cast<Map<String, Object?>>())
             ProfileFrame(
               frame['name']! as String,
@@ -361,27 +374,41 @@ final class ProfileCommand extends DaravelCommand {
             ),
         ],
     };
-    // Statements that differ in a value written into them only are one.
-    final sums = <String, (int, int, int)>{};
-    for (final query in of(measured)) {
-      final sql = query['sql']! as String;
-      final (count, time, wait) = sums[sql] ?? (0, 0, 0);
-      sums[sql] = (
-        count + (query['count']! as int),
-        time + (query['time_us']! as int),
-        wait + (query['pool_wait_us']! as int),
-      );
-    }
+    final statements = [
+      for (final statement in of(measured, 'statements'))
+        statement['sql']! as String,
+    ];
+    final relations = {
+      for (final sql in statements)
+        sql: _relation(origins[sql] ?? const [], root),
+    };
     return [
-      for (final MapEntry(key: sql, value: (count, time, wait)) in sums.entries)
-        ProfiledQuery(
-          sql,
-          count: count / times,
-          timeMs: time / times / 1000,
-          poolWaitMs: wait / times / 1000,
-          origin: origins[sql] ?? const [],
-          relation: _relation(origins[sql] ?? const [], root),
-        ),
+      for (final answer in of(measured, 'answers'))
+        if (kept[answer['number']] case final got?)
+          ProfiledAnswer(
+            latencyUs: max(0, got.micros - (answer['apart_us']! as int)),
+            apartUs: answer['apart_us']! as int,
+            waitUs: answer['wait_us']! as int,
+            cpuUs: answer['cpu_us']! as int,
+            stacks: samples.between(
+              answer['from']! as int,
+              answer['to']! as int,
+            ),
+            queries: [
+              for (final [statement, count, time, wait]
+                  in (answer['queries']! as List<Object?>)
+                      .cast<List<Object?>>()
+                      .map((query) => query.cast<int>()))
+                ProfiledQuery(
+                  statements[statement],
+                  count: count.toDouble(),
+                  timeMs: time / 1000,
+                  poolWaitMs: wait / 1000,
+                  origin: origins[statements[statement]] ?? const [],
+                  relation: relations[statements[statement]],
+                ),
+            ],
+          ),
     ];
   }
 
@@ -633,33 +660,34 @@ final class _Server {
     }
   }
 
-  /// The stacks seen since [startSampling], equal ones of an isolate counted.
-  Future<List<ProfileStack>> samples() async {
-    final stacks = await _samplesOf(_isolate);
-    await _others((id) async => stacks.addAll(await _samplesOf(id)));
-    return stacks;
+  /// The stacks seen since [startSampling].
+  Future<_Samples> samples() async {
+    final samples = _Samples();
+    await _samplesOf(_isolate, samples);
+    await _others((id) => _samplesOf(id, samples));
+    return samples;
   }
 
-  Future<List<ProfileStack>> _samplesOf(String isolate) async {
+  Future<void> _samplesOf(String isolate, _Samples into) async {
     final taken = await _bounded(_service.getCpuSamples(isolate, 0, 1 << 52));
     final functions = [
       for (final function in taken.functions ?? const <vm.ProfileFunction>[])
         _frameOf(function),
     ];
-    final counts = <String, (List<int>, int)>{};
-    for (final sample in taken.samples ?? const <vm.CpuSample>[]) {
-      final stack = sample.stack ?? const <int>[];
-      final key = stack.join(',');
-      counts[key] = (stack, (counts[key]?.$2 ?? 0) + 1);
-    }
-    return [
-      for (final (stack, count) in counts.values)
-        ProfileStack(
-          [for (final index in stack) functions[index]],
-          count,
-          elsewhere: isolate != _isolate,
+    into.add([
+      for (final sample in taken.samples ?? const <vm.CpuSample>[])
+        (
+          at: sample.timestamp ?? 0,
+          stack: ProfileStack(
+            [
+              for (final index in sample.stack ?? const <int>[])
+                functions[index],
+            ],
+            1,
+            elsewhere: isolate != _isolate,
+          ),
         ),
-    ];
+    ], period: taken.samplePeriod ?? 1000);
   }
 
   ProfileFrame _frameOf(vm.ProfileFunction function) {
@@ -714,5 +742,57 @@ final class _Server {
         return -1;
       },
     );
+  }
+}
+
+/// The samples of the CPU, on the clock of what was recorded.
+final class _Samples {
+  final List<({int at, ProfileStack stack})> _all = [];
+  final List<int> _gaps = [];
+  bool _sorted = true;
+
+  /// Adds those of one isolate, taken every [period] microseconds at best.
+  void add(
+    List<({int at, ProfileStack stack})> samples, {
+    required int period,
+  }) {
+    samples.sort((a, b) => a.at.compareTo(b.at));
+    for (var i = 1; i < samples.length; i++) {
+      _gaps.add(max(period, samples[i].at - samples[i - 1].at));
+    }
+    _all.addAll(samples);
+    _sorted = false;
+  }
+
+  /// How long one sample stands for: what lies between two of them, on
+  /// average, since a timer is late. Longer than the coarsest timer is a CPU
+  /// that was idle in between.
+  int get tickUs {
+    final gaps = _gaps.where((gap) => gap <= 16000);
+    return gaps.isEmpty
+        ? 1000
+        : gaps.fold(0, (sum, gap) => sum + gap) ~/ gaps.length;
+  }
+
+  int _firstFrom(int from) {
+    var low = 0;
+    var high = _all.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      _all[middle].at < from ? low = middle + 1 : high = middle;
+    }
+    return low;
+  }
+
+  /// Those from [from] to [to].
+  List<ProfileStack> between(int from, int to) {
+    if (!_sorted) {
+      _all.sort((a, b) => a.at.compareTo(b.at));
+      _sorted = true;
+    }
+    return [
+      for (var i = _firstFrom(from); i < _all.length && _all[i].at < to; i++)
+        _all[i].stack,
+    ];
   }
 }

@@ -92,19 +92,51 @@ final class ProfiledQuery {
   static final RegExp _loader = RegExp(r'(^|\.)load[A-Z]\w*$');
 }
 
+/// One answer, with what was seen of it.
+final class ProfiledAnswer {
+  /// An answer that took [latencyUs].
+  const ProfiledAnswer({
+    required this.latencyUs,
+    this.apartUs = 0,
+    this.waitUs = 0,
+    this.cpuUs = 0,
+    this.queries = const [],
+    this.stacks = const [],
+  });
+
+  /// How long it took, in microseconds, without [apartUs].
+  final int latencyUs;
+
+  /// What the command added to it: the look-up of the user of `--as`, the
+  /// transaction that is rolled back.
+  final int apartUs;
+
+  /// How long no code of it ran.
+  final int waitUs;
+
+  /// The CPU time of the process meanwhile, all its threads.
+  final int cpuUs;
+
+  /// Its statements.
+  final List<ProfiledQuery> queries;
+
+  /// Where the CPU was meanwhile.
+  final List<ProfileStack> stacks;
+}
+
 /// What `dartisan profile` measured.
 final class ProfileData {
-  /// The answers of [method] [path], and what the process did meanwhile.
+  /// The [answers] of [method] [path].
   const ProfileData({
     required this.method,
     required this.path,
-    required this.latenciesUs,
+    required this.answers,
     required this.statuses,
-    required this.cpuUs,
-    this.waitUs = 0,
+    this.first = 200,
+    this.others = const {},
+    this.asked = 0,
     this.bodyBytes = 0,
-    this.queries = const [],
-    this.stacks = const [],
+    this.tickUs = 1000,
   });
 
   /// The HTTP method.
@@ -113,27 +145,27 @@ final class ProfileData {
   /// The path, without a secret of its query.
   final String path;
 
-  /// How long each answer took, in microseconds.
-  final List<int> latenciesUs;
+  /// Each answer that was measured.
+  final List<ProfiledAnswer> answers;
 
-  /// Status → count.
+  /// Their statuses → count.
   final Map<int, int> statuses;
 
-  /// The CPU time of the process over all the answers, in microseconds.
-  final int cpuUs;
+  /// The status of the very first answer.
+  final int first;
 
-  /// How long the answers waited, no code of theirs running, in
-  /// microseconds.
-  final int waitUs;
+  /// The statuses of another kind than [first] → count, 0 for no answer:
+  /// they are not among [answers].
+  final Map<int, int> others;
+
+  /// How many requests there were, with those before the measured ones.
+  final int asked;
 
   /// The size of one answer's body.
   final int bodyBytes;
 
-  /// The statements of one request.
-  final List<ProfiledQuery> queries;
-
-  /// Where the CPU was.
-  final List<ProfileStack> stacks;
+  /// How long one sample of the CPU stands for, in microseconds.
+  final int tickUs;
 }
 
 /// Whose code the CPU ran.
@@ -195,59 +227,106 @@ final class ProfileReport {
   /// How many statements and functions the screen shows.
   static const int shown = 8;
 
-  late final List<int> _sorted = [...data.latenciesUs]..sort();
+  late final List<ProfiledAnswer> _sorted = [...data.answers]
+    ..sort((a, b) => a.latencyUs.compareTo(b.latencyUs));
 
   /// The median answer.
   double get medianMs {
     final n = _sorted.length;
-    return n == 0 ? 0 : (_sorted[(n - 1) ~/ 2] + _sorted[n ~/ 2]) / 2000;
+    return n == 0
+        ? 0
+        : (_sorted[(n - 1) ~/ 2].latencyUs + _sorted[n ~/ 2].latencyUs) / 2000;
   }
 
   /// The slowest answer.
-  double get slowestMs => _sorted.isEmpty ? 0 : _sorted.last / 1000;
+  double get slowestMs => _sorted.isEmpty ? 0 : _sorted.last.latencyUs / 1000;
 
-  /// [us] of all the answers, as a part of [medianMs].
-  double _part(num us) {
-    final total = _sorted.fold(0, (sum, us) => sum + us);
-    return total == 0 ? 0 : medianMs * (us / total).clamp(0, 1);
-  }
-
-  /// How much of [medianMs] the answer waited for something else than this
-  /// process: what another isolate computes for it (a password's hash) is
-  /// CPU.
-  late final double waitingMs = () {
-    final elsewhere = data.stacks
-        .where((stack) => stack.elsewhere)
-        .fold(0, (sum, stack) => sum + stack.samples);
-    final computed = samples == 0
-        ? 0.0
-        : _part(data.cpuUs) * elsewhere / samples;
-    return math.max(0.0, _part(data.waitUs) - computed);
+  /// The answers around the median, the middle half: what is said of the
+  /// median is measured on these, and not on one that was exceptional.
+  late final List<ProfiledAnswer> _middle = () {
+    final n = _sorted.length;
+    final aside = n < 3 ? 0 : (n + 3) ~/ 4;
+    return _sorted.sublist(aside, n - aside);
   }();
 
-  /// How much of [medianMs] was CPU of the process: not more than waiting
-  /// leaves, since the compiler and the garbage collector of the VM work
-  /// meanwhile.
-  late final double cpuMs = math.min(_part(data.cpuUs), medianMs - waitingMs);
+  /// [us] of an answer around the median, in milliseconds: as a part of
+  /// [medianMs], which those are a little beside.
+  double _mean(num Function(ProfiledAnswer answer) us) {
+    final total = _middle.fold(0, (sum, answer) => sum + answer.latencyUs);
+    return total == 0
+        ? 0
+        : medianMs * _middle.fold<num>(0, (sum, a) => sum + us(a)) / total;
+  }
+
+  /// What the command itself added to an answer, which is in no other
+  /// number.
+  late final double apartMs = _middle.isEmpty
+      ? 0
+      : _middle.fold(0, (sum, a) => sum + a.apartUs) / _middle.length / 1000;
+
+  late final double _processMs = _mean((answer) => answer.cpuUs);
+  late final double _idleMs = math.min(
+    medianMs,
+    _mean((answer) => answer.waitUs),
+  );
+
+  /// How much of the time that no code of the answer ran another isolate
+  /// hashed a password for it, by the samples: an estimate. Not more than
+  /// the CPU that the process used beside the answer's own time.
+  late final double hashedMs = math.min(
+    _mean(
+      (answer) =>
+          data.tickUs *
+          answer.stacks
+              .where((stack) => stack.elsewhere && _hashes(stack))
+              .fold(0, (sum, stack) => sum + stack.samples),
+    ),
+    math.min(_idleMs, math.max(0, _processMs - (medianMs - _idleMs))),
+  );
+
+  /// How much of [medianMs] the answer waited for something else than its
+  /// own code or the hash of a password.
+  double get waitingMs => _idleMs - hashedMs;
+
+  /// How much of [medianMs] was CPU: not more than waiting leaves.
+  double get cpuMs => math.min(_processMs, medianMs - waitingMs);
+
+  /// The CPU of the process while the answer waited: of the VM's compiler
+  /// and garbage collector, or of another isolate, for it or for something
+  /// else. Nothing that was measured says which.
+  double get unattributedMs => _processMs - cpuMs;
 
   /// The rest: the way to the application and back, and a machine that is
   /// busy with something else.
   double get outsideMs => medianMs - waitingMs - cpuMs;
 
-  /// The statements, the most expensive first, their times as a part of
-  /// [medianMs] too: they are measured over all the answers.
+  /// The statements of an answer around the median, the most expensive
+  /// first.
   late final List<ProfiledQuery> queries = () {
-    final total = _sorted.fold(0, (sum, us) => sum + us);
-    final scale = total == 0 ? 1.0 : medianMs * 1000 * _sorted.length / total;
+    final runs = <String, List<ProfiledQuery>>{};
+    for (final answer in _middle) {
+      for (final query in answer.queries) {
+        (runs[query.sql] ??= []).add(query);
+      }
+    }
+    double sum(
+      List<ProfiledQuery> queries,
+      double Function(ProfiledQuery query) of,
+    ) => queries.fold(0, (sum, query) => sum + of(query));
+    final perAnswer = _mean((_) => 1000);
     return [
-      for (final query in data.queries)
+      for (final MapEntry(key: sql, value: all) in runs.entries)
         ProfiledQuery(
-          query.sql,
-          count: query.count,
-          timeMs: query.timeMs * scale,
-          poolWaitMs: query.poolWaitMs * scale,
-          origin: query.origin,
-          relation: query.relation,
+          sql,
+          count: sum(all, (query) => query.count) / _middle.length,
+          timeMs:
+              sum(all, (query) => query.timeMs) * perAnswer / _middle.length,
+          poolWaitMs:
+              sum(all, (query) => query.poolWaitMs) *
+              perAnswer /
+              _middle.length,
+          origin: all.first.origin,
+          relation: all.first.relation,
         ),
     ]..sort((a, b) => b.timeMs.compareTo(a.timeMs));
   }();
@@ -258,13 +337,22 @@ final class ProfileReport {
   /// What they take.
   double get queryMs => queries.fold(0, (sum, q) => sum + q.timeMs);
 
-  /// The samples of the CPU.
-  late final int samples = data.stacks.fold(0, (sum, s) => sum + s.samples);
+  /// The samples of the answers around the median: their own, and those of
+  /// a password hashed for them. What else another isolate does belongs to
+  /// [unattributedMs].
+  late final List<ProfileStack> _stacks = [
+    for (final answer in _middle)
+      for (final stack in answer.stacks)
+        if (!stack.elsewhere || _hashes(stack)) stack,
+  ];
+
+  /// How many samples of the CPU there are.
+  late final int samples = _stacks.fold(0, (sum, s) => sum + s.samples);
 
   /// The share of the CPU of each owner that has one.
   late final Map<ProfileOwner, double> shares = () {
     final counts = <ProfileOwner, int>{};
-    for (final stack in data.stacks) {
+    for (final stack in _stacks) {
       final owner = _ownerOf(stack.frames);
       counts[owner] = (counts[owner] ?? 0) + stack.samples;
     }
@@ -280,7 +368,7 @@ final class ProfileReport {
   late final List<({ProfileFrame frame, double share, double own})> functions =
       () {
         final counts = <String, (ProfileFrame, int, int)>{};
-        for (final stack in data.stacks) {
+        for (final stack in _stacks) {
           var own = const {
             ProfileOwner.application,
             ProfileOwner.packages,
@@ -311,7 +399,6 @@ final class ProfileReport {
     ..._queryFindings(),
     ..._cpuFindings(),
     ..._waitFindings(),
-    ..._errorFindings(),
   ]..sort((a, b) => b.ms.compareTo(a.ms));
 
   Iterable<ProfileFinding> _queryFindings() sync* {
@@ -381,9 +468,7 @@ final class ProfileReport {
       }
     }
     final hashing =
-        data.stacks
-            .where((s) => s.frames.any((f) => _hashing.hasMatch(f.library)))
-            .fold(0, (sum, s) => sum + s.samples) /
+        _stacks.where(_hashes).fold(0, (sum, s) => sum + s.samples) /
         (samples == 0 ? 1 : samples);
     if (hashing >= .25 && hashing * cpuMs >= medianMs / 10) {
       yield ProfileFinding(
@@ -411,27 +496,14 @@ final class ProfileReport {
         other,
         'waiting, and not for the database',
         'The answer waits ${_ms(other)} for something that is not the '
-            'database: an HTTP call, a timer, a lock or a file (or, on a busy '
-            'machine, its own work in another isolate).',
+            'database: an HTTP call, a timer, a lock, a file or work in '
+            'another isolate.',
       );
     }
   }
 
-  Iterable<ProfileFinding> _errorFindings() sync* {
-    final errors = data.statuses.entries
-        .where((e) => e.key < 200 || e.key >= 400)
-        .fold(0, (sum, e) => sum + e.value);
-    if (errors > 0) {
-      yield ProfileFinding(
-        0,
-        'errors',
-        '$errors of ${_sorted.length} answers '
-            '${errors == 1 ? 'was an error, and is' : 'were errors, and are'} '
-            'in these numbers: `dartisan serve` shows '
-            '${errors == 1 ? 'it' : 'them'}.',
-      );
-    }
-  }
+  static bool _hashes(ProfileStack stack) =>
+      stack.frames.any((frame) => _hashing.hasMatch(frame.library));
 
   /// The one sentence that answers "where does it go?".
   String get headline {
@@ -461,7 +533,13 @@ final class ProfileReport {
 
   /// The screen, [width] columns wide.
   String render({int width = 100}) {
-    final out = StringBuffer()
+    final out = StringBuffer();
+    if (_unlikeTheFirst case final sentence?) {
+      out
+        ..writeln(sentence)
+        ..writeln();
+    }
+    out
       ..writeln(headline)
       ..writeln()
       ..writeln(
@@ -472,7 +550,11 @@ final class ProfileReport {
         '  CPU ${_ms(cpuMs)}, waiting ${_ms(waitingMs)}'
         '${outsideMs < medianMs / 20 ? '' : ', outside the application '
                   '${_ms(outsideMs)}'}',
-      )
+      );
+    for (final note in _notes()) {
+      out.writeln('  $note');
+    }
+    out
       ..writeln()
       ..writeln('What stands out');
     if (findings.isEmpty) {
@@ -503,7 +585,10 @@ final class ProfileReport {
 
     out
       ..writeln()
-      ..writeln('CPU by function of your code, with what it calls');
+      ..writeln(
+        'CPU by function of your code, with what it calls (estimated from '
+        'samples)',
+      );
     // One in a hundred is next to nothing, and may be chance.
     final seen = [
       for (final function in functions)
@@ -524,7 +609,7 @@ final class ProfileReport {
 
     out
       ..writeln()
-      ..writeln('CPU by owner');
+      ..writeln('CPU by owner (estimated from samples)');
     final owners = shares.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     for (final MapEntry(:key, :value) in owners) {
@@ -539,6 +624,33 @@ final class ProfileReport {
     return '$out';
   }
 
+  /// The answers of another kind than the first, in one line.
+  String? get _unlikeTheFirst {
+    final count = data.others.values.fold(0, (sum, count) => sum + count);
+    return count == 0
+        ? null
+        : '$count of ${data.asked} requests were not answered like the first '
+              '(${data.first}): ${_counted(data.others)}. They are not in the '
+              'numbers below; `dartisan serve` shows an error.';
+  }
+
+  /// What is not in the numbers, and which of them are not exact.
+  Iterable<String> _notes() sync* {
+    if (apartMs * 9 > medianMs) {
+      yield 'Not counted: ${_ms(apartMs)} an answer that this command adds (the '
+          'user of --as, the transaction it rolls back).';
+    }
+    if (hashedMs > 0) {
+      yield 'The CPU has ${_ms(hashedMs)} of a password hashed in another '
+          'isolate, estimated from the samples.';
+    }
+    if (unattributedMs >= medianMs / 10) {
+      yield '${_ms(unattributedMs)} more CPU cannot be attributed: another '
+          'isolate, or the compiler or garbage collector of the VM, while the '
+          'answer waited.';
+    }
+  }
+
   void _more(StringBuffer out, int length) {
     if (length > shown) {
       out.writeln('  and ${length - shown} more (--json has them all)');
@@ -550,10 +662,12 @@ final class ProfileReport {
 
   String _statuses() => data.statuses.length == 1
       ? '${data.statuses.keys.single}'
-      : [
-          for (final MapEntry(:key, :value) in data.statuses.entries)
-            '${key == 0 ? 'nothing' : key} x $value',
-        ].join(', ');
+      : _counted(data.statuses);
+
+  static String _counted(Map<int, int> statuses) => [
+    for (final MapEntry(:key, :value) in statuses.entries)
+      '${key == 0 ? 'nothing' : key} x $value',
+  ].join(', ');
 
   /// The report for a program.
   Map<String, Object?> toJson() => {
@@ -564,12 +678,19 @@ final class ProfileReport {
     'statuses': {
       for (final MapEntry(:key, :value) in data.statuses.entries) '$key': value,
     },
+    if (data.others.isNotEmpty)
+      'other_statuses': {
+        for (final MapEntry(:key, :value) in data.others.entries) '$key': value,
+      },
     'body_bytes': data.bodyBytes,
     'median_ms': _round(medianMs),
     'slowest_ms': _round(slowestMs),
     'cpu_ms': _round(cpuMs),
     'waiting_ms': _round(waitingMs),
     'outside_ms': _round(outsideMs),
+    'apart_ms': _round(apartMs),
+    'hashed_ms': _round(hashedMs),
+    'unattributed_ms': _round(unattributedMs),
     'query_count': _round(queryCount),
     'query_ms': _round(queryMs),
     'findings': [for (final finding in findings) finding.sentence],

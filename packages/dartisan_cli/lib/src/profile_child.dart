@@ -26,15 +26,15 @@ const String profileRefused = 'daravel-profile-refused:';
 /// `APP_ENV=local` and `testing`.
 const String profileOnlyLocal = '--only-local';
 
-/// The header with the secret of this run. No other request is answered, and
-/// the application does not see it.
+/// The header with the secret of this run and the number of the request. No
+/// other request is answered, and the application does not see it.
 const String profileHeader = 'x-daravel-profile';
 
 /// Gets the process ready for a route: `method`, `path`, `as` and `secret`.
 const String profilePrepare = 'ext.daravel.profile.prepare';
 
-/// What was recorded since the last call; `trace` for where the queries that
-/// follow come from.
+/// What was recorded since the last call, or with `discard` nothing: it is
+/// forgotten. Where the queries come from is in the first answer.
 const String profileTake = 'ext.daravel.profile.take';
 
 /// Where the program of the profiled process is written, under the project's
@@ -102,7 +102,7 @@ Future<void> serveProfiled(
   registerExtension(
     profileTake,
     (_, parameters) =>
-        _answer(() => recorder.take(trace: parameters['trace'] == 'true')),
+        _answer(() => recorder.take(discard: parameters['discard'] == 'true')),
   );
   await app.serve(
     options: ServeOptions.fromEnv(
@@ -168,9 +168,8 @@ final class _Recorder implements Middleware {
   final Application app;
   final DatabaseManager? _database;
   final Object _recorded = Object();
-  final Map<String, _Statement> _statements = {};
-  Duration _waited = Duration.zero;
-  bool _trace = false;
+  final List<_Answered> _answered = [];
+  bool _trace = true;
   bool _rollBack = false;
   String? _secret;
   String? _path;
@@ -231,17 +230,21 @@ final class _Recorder implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) async {
     // Any program of this machine can ask here, and would be the user.
-    final given = request.headers.first(profileHeader);
+    final given = request.headers.first(profileHeader)?.split(' ');
     request.headers.remove(profileHeader);
     final secret = _secret;
     if (secret == null ||
         given == null ||
-        !constantTimeEquals(given, secret) ||
+        given.length != 2 ||
+        !constantTimeEquals(given.first, secret) ||
         request.path != _path) {
       return Response.json({
         'message': 'Only `dartisan profile` is answered here.',
       }, status: 403);
     }
+    _close();
+    final whole = Stopwatch()..start();
+    final answered = _Answered(int.parse(given.last));
     await app.container.make<RateLimiter>().store.flush();
     if (_login case final login?) {
       // Read anew for each request, as a session or a token does: a model
@@ -252,13 +255,24 @@ final class _Recorder implements Middleware {
         auth.useForRequest(login.guard);
       }
     }
-    Future<Response> answer() => _timed(() => next(request));
-    return _rollBack ? _database!.rollbackAfter(answer) : answer();
+    Future<Response> answer() => _timed(answered, () => next(request));
+    try {
+      return await (_rollBack ? _database!.rollbackAfter(answer) : answer());
+    } finally {
+      answered.apart = whole.elapsed - answered.took;
+    }
   }
 
-  /// Runs [answer] and adds to [_waited] how long no code of it ran. Each of
+  /// Runs [answer] and says in [answered] how long no code of it ran. Each of
   /// its steps comes through the zone, a step within a step too.
-  Future<Response> _timed(Future<Response> Function() answer) async {
+  Future<Response> _timed(
+    _Answered answered,
+    Future<Response> Function() answer,
+  ) async {
+    _answered.add(answered);
+    answered
+      ..from = Timeline.now
+      ..cpu = -_cpuMicros();
     final whole = Stopwatch()..start();
     final running = Stopwatch();
     T step<T>(T Function() run) {
@@ -276,7 +290,7 @@ final class _Recorder implements Middleware {
     try {
       return await runZoned(
         answer,
-        zoneValues: {_recorded: true},
+        zoneValues: {_recorded: answered},
         zoneSpecification: ZoneSpecification(
           run: <R>(self, parent, zone, f) => step(() => parent.run(zone, f)),
           runUnary: <R, T>(self, parent, zone, f, argument) =>
@@ -286,58 +300,128 @@ final class _Recorder implements Middleware {
         ),
       );
     } finally {
-      _waited += whole.elapsed - running.elapsed;
+      answered
+        ..took = whole.elapsed
+        ..waited = whole.elapsed - running.elapsed;
+      // A stack for each query of the others would count as CPU of theirs.
+      _trace = false;
+    }
+  }
+
+  /// The last answer ends where the next begins, or its reader asks: the
+  /// server has it to write after its middleware.
+  void _close() {
+    if (_answered.lastOrNull case final last? when last.to == null) {
+      last
+        ..cpu += _cpuMicros()
+        ..to = Timeline.now;
     }
   }
 
   void _record(QueryExecuted query) {
-    if (Zone.current[_recorded] != true) {
-      return;
-    }
-    final statement = _statements[query.sql] ??= _Statement(
-      query.connectionName,
-    );
-    statement
-      ..count += 1
-      ..time += query.time
-      ..poolWait += query.poolWait;
-    if (_trace) {
-      statement.origin ??= StackTrace.current;
+    if (Zone.current[_recorded] case final _Answered answered) {
+      final statement =
+          answered.statements[(query.connectionName, query.sql)] ??=
+              _Statement();
+      statement
+        ..count += 1
+        ..time += query.time
+        ..poolWait += query.poolWait;
+      if (_trace) {
+        statement.origin ??= StackTrace.current;
+      }
     }
   }
 
-  Map<String, Object?> take({required bool trace}) {
-    final cpu = _cpuMicros();
-    final statements = Map.of(_statements);
-    _statements.clear();
-    final waited = _waited;
-    _waited = Duration.zero;
-    _trace = trace;
-    return {
-      'cpu_us': cpu,
-      'wait_us': waited.inMicroseconds,
-      'queries': [
-        for (final MapEntry(key: sql, value: statement) in statements.entries)
-          {
-            'sql': statementText(
-              sql,
-              dialect: _database!.dialectOf(statement.connection),
-            ),
-            'count': statement.count,
-            'time_us': statement.time.inMicroseconds,
-            'pool_wait_us': statement.poolWait.inMicroseconds,
+  /// What was recorded since the last call, or nothing with [discard].
+  Future<Map<String, Object?>> take({required bool discard}) async {
+    _close();
+    final answered = List.of(_answered);
+    _answered.clear();
+    if (discard) {
+      return const {};
+    }
+    final dialects = <String, SqlDialect>{};
+    final texts = <(String, String), int>{};
+    final statements = <Map<String, Object?>>[];
+    final numbers = <String, int>{};
+    for (final answer in answered) {
+      for (final MapEntry(key: query, value: statement)
+          in answer.statements.entries) {
+        if (texts.containsKey(query)) {
+          continue;
+        }
+        final (name, sql) = query;
+        final text = statementText(
+          sql,
+          dialect: dialects[name] ??= (await _database!.connection(name))
+              .dialect,
+        );
+        // Statements that differ in a value written into them only are one.
+        texts[query] = numbers[text] ??= () {
+          statements.add({
+            'sql': text,
             if (statement.origin case final origin?)
               'origin': _projectFrames(origin),
+          });
+          return statements.length - 1;
+        }();
+      }
+    }
+    return {
+      'statements': statements,
+      'answers': [
+        for (final answer in answered)
+          {
+            'number': answer.number,
+            'from': answer.from,
+            'to': answer.to,
+            'apart_us': answer.apart.inMicroseconds,
+            'wait_us': answer.waited.inMicroseconds,
+            'cpu_us': answer.cpu,
+            'queries': [
+              for (final MapEntry(key: query, value: statement)
+                  in answer.statements.entries)
+                [
+                  texts[query],
+                  statement.count,
+                  statement.time.inMicroseconds,
+                  statement.poolWait.inMicroseconds,
+                ],
+            ],
           },
       ],
     };
   }
 }
 
-final class _Statement {
-  _Statement(this.connection);
+/// What was seen of one request.
+final class _Answered {
+  _Answered(this.number);
 
-  final String connection;
+  /// The number that the command gave it.
+  final int number;
+
+  /// From where to where it is this one that the process works on, on the
+  /// clock of the samples.
+  int from = 0;
+  int? to;
+
+  /// The CPU of the process meanwhile, in microseconds.
+  int cpu = 0;
+
+  /// How long the route took, and how much of it no code of it ran.
+  Duration took = Duration.zero;
+  Duration waited = Duration.zero;
+
+  /// What the recorder itself took: the user, the transaction.
+  Duration apart = Duration.zero;
+
+  /// By connection and text.
+  final Map<(String, String), _Statement> statements = {};
+}
+
+final class _Statement {
   int count = 0;
   Duration time = Duration.zero;
   Duration poolWait = Duration.zero;
@@ -433,8 +517,21 @@ int Function() _windowsCpu() {
           Pointer<Uint64>,
         )
       >('GetProcessTimes');
-  return () {
-    read(process, times, times + 1, times + 2, times + 3);
-    return (times[2] + times[3]) ~/ 10;
-  };
+  final readCycles = kernel
+      .lookupFunction<
+        Int32 Function(IntPtr, Pointer<Uint64>),
+        int Function(int, Pointer<Uint64>)
+      >('QueryProcessCycleTime');
+  int cycles() {
+    readCycles(process, times);
+    return times[0];
+  }
+
+  // The times go by the ticks of the clock, 16 ms each: too coarse for one
+  // answer. The cycles are exact, and starting took enough of both to know
+  // how many a microsecond has.
+  read(process, times, times + 1, times + 2, times + 3);
+  final micros = (times[2] + times[3]) / 10;
+  final each = cycles() / (micros < 1 ? 1 : micros);
+  return () => cycles() ~/ each;
 }

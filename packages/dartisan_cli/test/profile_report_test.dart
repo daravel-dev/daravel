@@ -68,22 +68,44 @@ const _loop = ProfileFrame(
 
 ProfileData _data({
   List<int>? latencies,
-  Map<int, int> statuses = const {200: 4},
   int cpuUs = 40000,
   int waitUs = 0,
   List<ProfiledQuery> queries = const [],
   List<ProfileStack> stacks = const [],
   int bodyBytes = 2048,
+  int tickUs = 1000,
+}) {
+  final took = latencies ?? [10000, 10000, 10000, 10000];
+  return _of(
+    [
+      for (final latency in took)
+        ProfiledAnswer(
+          latencyUs: latency,
+          cpuUs: cpuUs ~/ took.length,
+          waitUs: waitUs ~/ took.length,
+          queries: queries,
+          stacks: stacks,
+        ),
+    ],
+    bodyBytes: bodyBytes,
+    tickUs: tickUs,
+  );
+}
+
+ProfileData _of(
+  List<ProfiledAnswer> answers, {
+  Map<int, int> others = const {},
+  int bodyBytes = 2048,
+  int tickUs = 1000,
 }) => ProfileData(
   method: 'GET',
   path: '/orders',
-  latenciesUs: latencies ?? [10000, 10000, 10000, 10000],
-  statuses: statuses,
-  cpuUs: cpuUs,
-  waitUs: waitUs,
+  answers: answers,
+  statuses: {200: answers.length},
+  others: others,
+  asked: 40,
   bodyBytes: bodyBytes,
-  queries: queries,
-  stacks: stacks,
+  tickUs: tickUs,
 );
 
 String _first(ProfileReport report) => report.render().split('\n').first;
@@ -92,16 +114,21 @@ void main() {
   group('the time of an answer', () {
     test('is the median, with the slowest beside it, and split into CPU and '
         'waiting; the rest is outside the application', () {
+      const answer = ProfiledAnswer(
+        latencyUs: 10000,
+        cpuUs: 2500,
+        waitUs: 5000,
+      );
       final report = ProfileReport(
-        _data(
-          latencies: [10000, 30000, 10000, 10000],
-          cpuUs: 15000,
-          waitUs: 30000,
-        ),
+        _of(const [
+          answer,
+          ProfiledAnswer(latencyUs: 30000, cpuUs: 9000, waitUs: 1000),
+          answer,
+          answer,
+        ]),
       );
       expect(report.medianMs, 10);
       expect(report.slowestMs, 30);
-      // Of 60 ms of answers 15 ms were CPU and 30 ms waiting.
       expect(report.cpuMs, 2.5);
       expect(report.waitingMs, 5);
       expect(report.outsideMs, 2.5);
@@ -115,53 +142,102 @@ void main() {
     });
 
     test('never waits less than nothing: other threads of the process can '
-        'use more CPU than the answer took', () {
+        'use more CPU than the answer took, and it says how much', () {
       final report = ProfileReport(_data(cpuUs: 90000));
       expect(report.cpuMs, 10);
       expect(report.waitingMs, 0);
       expect(report.outsideMs, 0);
+      expect(report.unattributedMs, 12.5);
+      expect(
+        report.render(),
+        contains('  12.5 ms more CPU cannot be attributed: another isolate, '),
+      );
     });
 
-    test(
-      'what another isolate of the process computes is CPU, not waiting',
-      () {
-        final report = ProfileReport(
-          _data(
-            cpuUs: 39000,
-            waitUs: 38000,
-            stacks: const [
-              ProfileStack([_bcrypt], 9, elsewhere: true),
-              ProfileStack([_kernel], 1),
-            ],
-          ),
-        );
-        // 9.5 ms of waiting, 8.775 of which the other isolate computed.
-        expect(report.waitingMs, closeTo(.725, .001));
-        expect(report.cpuMs, closeTo(9.275, .001));
-        expect(
-          _first(report),
-          'GET /orders takes 10.0 ms: 8.3 ms of it is hashing a password.',
-        );
-        expect(
-          report.findings.single.sentence,
-          contains('slow on purpose (BCRYPT_ROUNDS)'),
-        );
-      },
-    );
-
-    test('the compiler and the collector of the VM work while an answer '
-        'waits for its database, which is waiting all the same', () {
+    test('a password hashed in another isolate is CPU, not waiting, and said '
+        'to be an estimate', () {
       final report = ProfileReport(
         _data(
-          cpuUs: 40000,
-          waitUs: 12000,
+          cpuUs: 39000,
+          waitUs: 38000,
           stacks: const [
+            ProfileStack([_bcrypt], 9, elsewhere: true),
             ProfileStack([_kernel], 1),
           ],
         ),
       );
-      expect(report.waitingMs, 3);
-      expect(report.cpuMs, 7);
+      // 9 samples of a millisecond each in 9.5 ms of waiting.
+      expect(report.hashedMs, 9);
+      expect(report.waitingMs, .5);
+      expect(report.cpuMs, 9.5);
+      expect(_first(report), endsWith('of it is hashing a password.'));
+      expect(
+        report.findings.single.sentence,
+        contains('slow on purpose (BCRYPT_ROUNDS)'),
+      );
+      expect(
+        report.render(),
+        contains(
+          'The CPU has 9.0 ms of a password hashed in another isolate, '
+          'estimated from the samples.',
+        ),
+      );
+    });
+
+    test('a hash takes no more of the waiting than its samples say: the '
+        'rest is the database, whatever CPU the VM uses meanwhile', () {
+      final report = ProfileReport(
+        _data(
+          latencies: const [95000],
+          cpuUs: 75000,
+          waitUs: 90000,
+          stacks: const [
+            ProfileStack([_bcrypt], 10, elsewhere: true),
+            ProfileStack([_kernel], 5),
+          ],
+        ),
+      );
+      expect(report.waitingMs, 80);
+      expect(report.cpuMs, 15);
+      expect(report.unattributedMs, 60);
+    });
+
+    test('what any other isolate computes is not known to be for the '
+        'answer, or gone with it: the report says how much', () {
+      // Isolate.run: it ended, and its samples with it.
+      final gone = ProfileReport(_data(cpuUs: 40000, waitUs: 36000));
+      expect(gone.waitingMs, 9);
+      expect(gone.cpuMs, 1);
+      expect(gone.render(), contains('9.0 ms more CPU cannot be attributed'));
+      // One of its own, beside an answer that waits for its database.
+      final other = ProfileReport(
+        _data(
+          cpuUs: 40000,
+          waitUs: 32000,
+          stacks: const [
+            ProfileStack([_burn], 80, elsewhere: true),
+            ProfileStack([_kernel], 20),
+          ],
+        ),
+      );
+      expect(other.waitingMs, 8);
+      expect(other.cpuMs, 2);
+      expect(other.unattributedMs, 8);
+      expect(other.functions, isEmpty);
+      expect(other.shares, {ProfileOwner.framework: 1});
+    });
+
+    test('what the command adds is no part of it, and is shown when it is '
+        'more than a tenth of the whole', () {
+      ProfileReport report(int apart) => ProfileReport(
+        _of([ProfiledAnswer(latencyUs: 9000, apartUs: apart, cpuUs: 9000)]),
+      );
+      expect(report(3000).medianMs, 9);
+      expect(
+        report(3000).render(),
+        contains('  Not counted: 3.0 ms an answer that this command adds'),
+      );
+      expect(report(900).render(), isNot(contains('Not counted')));
     });
 
     test('a machine that is busy with something else is not a route that '
@@ -176,16 +252,20 @@ void main() {
       expect(report.render(), contains('outside the application 4.9 ms'));
     });
 
-    test('says which statuses were answered', () {
-      final text = ProfileReport(_data(statuses: {200: 3, 500: 1})).render();
-      expect(text, contains('200 x 3, 500 x 1'));
-      expect(
-        text,
-        contains(
-          '- 1 of 4 answers was an error, and is in these numbers: '
-          '`dartisan serve` shows it.',
-        ),
+    test('answers of another kind than the first are on top, and not in the '
+        'numbers', () {
+      const answer = ProfiledAnswer(latencyUs: 10000, cpuUs: 10000);
+      final report = ProfileReport(
+        _of(const [answer, answer], others: {500: 3, 0: 1}),
       );
+      expect(
+        _first(report),
+        '4 of 40 requests were not answered like the first (200): 500 x 3, '
+        'nothing x 1. They are not in the numbers below; `dartisan serve` '
+        'shows an error.',
+      );
+      expect(report.render(), contains('answered 200, 2.0 KB'));
+      expect(report.toJson()['other_statuses'], {'500': 3, '0': 1});
     });
   });
 
@@ -329,20 +409,41 @@ void main() {
       expect(called.findings, hasLength(1));
     });
 
-    test(
-      'one answer that was slow does not make them more than the median',
-      () {
-        final report = ProfileReport(
-          _data(
-            latencies: [10000, 10000, 10000, 130000],
-            queries: [author(relation: 'author')],
+    test('one answer that was slow does not explain the median', () {
+      const answer = ProfiledAnswer(latencyUs: 10000, cpuUs: 10000);
+      final report = ProfileReport(
+        _of(const [
+          answer,
+          ProfiledAnswer(
+            latencyUs: 970000,
+            cpuUs: 10000,
+            waitUs: 960000,
+            queries: [ProfiledQuery('select 1', count: 1, timeMs: 960)],
+            stacks: [
+              ProfileStack([_burn], 900),
+            ],
           ),
-        );
-        // 6 ms of 40 ms on average: 1.5 ms of the median.
-        expect(report.queryMs, 1.5);
-        expect(report.findings.single.ms, 1.5);
-      },
-    );
+          answer,
+          answer,
+        ]),
+      );
+      expect(_first(report), 'GET /orders takes 10.0 ms, all of it CPU.');
+      expect(report.queries, isEmpty);
+      expect(report.functions, isEmpty);
+      expect(report.slowestMs, 970);
+    });
+
+    test('a query that some of them run counts as often as they do', () {
+      const query = ProfiledQuery('select 1', count: 1, timeMs: 2);
+      final report = ProfileReport(
+        _of(const [
+          ProfiledAnswer(latencyUs: 10000, queries: [query]),
+          ProfiledAnswer(latencyUs: 10000),
+        ]),
+      );
+      expect(report.queries.single.count, .5);
+      expect(report.queries.single.timeMs, 1);
+    });
 
     test('without a relation, the remedy is one query for all', () {
       final report = ProfileReport(_data(queries: [author()]));
@@ -404,7 +505,9 @@ void main() {
     );
     expect(
       report.findings.single.sentence,
-      contains('an HTTP call, a timer, a lock or a file'),
+      contains(
+        'an HTTP call, a timer, a lock, a file or work in another isolate',
+      ),
     );
   });
 
