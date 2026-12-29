@@ -299,10 +299,12 @@ final class Role extends Model {
   /// Replaces this role's permissions with [permissions].
   Future<void> syncPermissions(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
-    await CancellationToken.unbroken(() async {
-      await DB.table('role_has_permissions').where('role_id', id).delete();
-      await _give(resolved);
-    });
+    await CancellationToken.unbroken(
+      () => DB.transaction(() async {
+        await DB.table('role_has_permissions').where('role_id', id).delete();
+        await _give(resolved);
+      }),
+    );
   }
 
   /// Whether the role has [permission]; false for a name that no permission

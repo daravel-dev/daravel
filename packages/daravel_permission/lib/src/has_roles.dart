@@ -168,20 +168,22 @@ base mixin HasRoles on Model {
               .get())
         row['id'],
     ];
-    await CancellationToken.unbroken(() async {
-      if (current.isNotEmpty) {
-        await _inTeam(
-          DB
-              .table('model_has_roles')
-              .whereIn('model_type', _types)
-              .where('model_id', _id)
-              .whereIn('role_id', current),
-          'model_has_roles',
-          team,
-        ).delete();
-      }
-      await _assign(resolved, team, type);
-    });
+    await CancellationToken.unbroken(
+      () => DB.transaction(() async {
+        if (current.isNotEmpty) {
+          await _inTeam(
+            DB
+                .table('model_has_roles')
+                .whereIn('model_type', _types)
+                .where('model_id', _id)
+                .whereIn('role_id', current),
+            'model_has_roles',
+            team,
+          ).delete();
+        }
+        await _assign(resolved, team, type);
+      }),
+    );
   }
 
   /// What a check looks for in [roles]: a [Role] or an id by its id, a name
@@ -338,20 +340,22 @@ base mixin HasRoles on Model {
       ).get())
         row['id'],
     ];
-    await CancellationToken.unbroken(() async {
-      if (current.isNotEmpty) {
-        await _inTeam(
-          DB
-              .table('model_has_permissions')
-              .whereIn('model_type', _types)
-              .where('model_id', _id)
-              .whereIn('permission_id', current),
-          'model_has_permissions',
-          team,
-        ).delete();
-      }
-      await _give(resolved, team, type);
-    });
+    await CancellationToken.unbroken(
+      () => DB.transaction(() async {
+        if (current.isNotEmpty) {
+          await _inTeam(
+            DB
+                .table('model_has_permissions')
+                .whereIn('model_type', _types)
+                .where('model_id', _id)
+                .whereIn('permission_id', current),
+            'model_has_permissions',
+            team,
+          ).delete();
+        }
+        await _give(resolved, team, type);
+      }),
+    );
   }
 
   /// Whether this model has [permission], directly or through a role (with

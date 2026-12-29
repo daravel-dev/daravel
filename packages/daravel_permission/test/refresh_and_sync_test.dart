@@ -93,4 +93,23 @@ void main() {
       });
     },
   );
+
+  // Traits/HasRoles.php and HasPermissions.php: syncRoles() and
+  // syncPermissions() run in a transaction.
+  test('a sync that fails takes nothing away', () async {
+    await app.run(() async {
+      final admin = await Role.findByName('admin');
+      final editor = await Role.findByName('editor');
+      final gone = await Permission.create('posts.pin');
+      // Deleted by another request once they were looked up.
+      await DB.table('roles').where('id', editor.id).delete();
+      await DB.table('permissions').where('id', gone.id).delete();
+      await expectLater(ana.syncRoles([editor]), throwsA(anything));
+      expect(await ana.getRoleNames(), ['admin']);
+      await expectLater(ana.syncPermissions([gone]), throwsA(anything));
+      expect(await ana.hasDirectPermission('posts.edit'), isTrue);
+      await expectLater(admin.syncPermissions([gone]), throwsA(anything));
+      expect(await admin.permissionNames(), ['posts.delete']);
+    });
+  });
 }
