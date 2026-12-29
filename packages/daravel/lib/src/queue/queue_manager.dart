@@ -891,6 +891,9 @@ final class JobProcessor {
       }
     }
     await driver.release(queued, delay);
+    if (driver is SyncQueue && queued.payload.uniqueKey != null) {
+      await _releaseUnique(queued.payload); // It never runs again.
+    }
     await _giveBackIfGone(driver, queued);
     return .released;
   }

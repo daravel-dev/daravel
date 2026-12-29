@@ -7,3 +7,4 @@
 
 - A job on the `sync` queue with a retry window (`retryUntil`) that threw was lost: nothing can try it again there, but it was "released", without a record in `failed_jobs` and without `failed()`, its unique lock was kept for up to a year, and `queue:retry` onto `sync` deleted the record of a job that had failed again. It fails now at its first exception, as in Laravel's `SyncQueue::handleException`.
 - A middleware that caught a `TimeoutException` around `next()` turned a job that ran out of time into a job that was done: it was removed from the queue with `JobProcessed`, while its handler still ran, and neither `failOnTimeout` nor the restart of the worker took effect.
+- A unique job on the `sync` queue that was released (`ctx.release()`, or by `WithoutOverlapping` or a rate limit) kept its unique lock, for up to a year, though it never runs again. The lock is given back.

@@ -90,6 +90,16 @@ void main() {
     });
   });
 
+  test('a job that is released does not run again: its lock is free', () async {
+    await app.run(() async {
+      _during = (ctx) async => ctx.release(const Duration(minutes: 1));
+      await Queue.push(const _Window());
+      _during = null;
+      expect(await Queue.push(const _Window()), isNotNull);
+      expect(_log, ['ran', 'ran']);
+    });
+  });
+
   test('so does one that runs out of time', () async {
     await app.run(() async {
       _during = (_) => Completer<void>().future;
