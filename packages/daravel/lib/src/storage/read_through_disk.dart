@@ -17,7 +17,10 @@ import 'write_options.dart';
 /// are asked, and the copy is given up. The disks have no write that asks
 /// first, so a file written after the answer of [primary] is still lost, for as
 /// long as it takes to put the copy there (with [get] and [getBytes] to write
-/// it), and one deleted after that of [fallback] comes back.
+/// it), and one deleted after that of [fallback] comes back. Nothing asks
+/// whether the file on [fallback] is still the one that was read: while files
+/// move, nobody but this disk may write there, or the copy of an older version
+/// hides the newer one.
 final class ReadThroughDisk implements WriteOptionsDisk {
   /// Reads from [primary], then from [fallback]; [promote] copies a file
   /// found only in the fallback into the primary.
@@ -81,19 +84,17 @@ final class ReadThroughDisk implements WriteOptionsDisk {
       ? throw const _Outdated()
       : await primary.put(path, bytes);
 
-  /// Writes to [primary]; answers whether that worked. Any failure counts: a
-  /// local disk throws `FileSystemException`, S3 its own.
-  Future<bool> _promote(Future<void> Function() write) async {
+  /// Writes to [primary], as well as that goes. Any failure counts: a local
+  /// disk throws `FileSystemException`, S3 its own.
+  Future<void> _promote(Future<void> Function() write) async {
     try {
       await write();
-      return true;
     } on _Outdated {
-      return false;
+      // The caller goes on with what it has read.
     } on Exception {
       if (throwOnPromotionFailure) {
         rethrow;
       }
-      return false;
     }
   }
 
@@ -130,7 +131,8 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   Future<String> get(String path) async {
     if (await primary.exists(path)) {
       return primary.get(path);
-    } // First, and by the fallback: what is no text to it does not go up.
+    }
+    // First, and by the fallback: what is no text to it does not go up.
     final text = await fallback.get(path);
     if (promote) {
       // Its bytes go up, not the text: without a byte order mark, say, it
@@ -156,12 +158,21 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   Stream<List<int>> readStream(String path) async* {
     if (await primary.exists(path)) {
       yield* primary.readStream(path);
-    } else if (promote &&
-        await _promote(() => primary.putStream(path, _rising(path)))) {
-      yield* primary.readStream(path);
-    } else {
-      yield* (await _readerFor(path)).readStream(path);
+      return;
     }
+    // Also when the copy fails: the primary may not answer at all now.
+    var reader = fallback;
+    if (promote) {
+      await _promote(() async {
+        try {
+          await primary.putStream(path, _rising(path));
+          reader = primary;
+        } on _Outdated {
+          reader = await _readerFor(path);
+        }
+      });
+    }
+    yield* reader.readStream(path);
   }
 
   @override

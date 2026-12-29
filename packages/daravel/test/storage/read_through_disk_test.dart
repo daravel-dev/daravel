@@ -23,6 +23,22 @@ final class _ReadOnly implements Disk {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A disk that answers once, that it has no such file, and then goes down.
+final class _Down implements Disk {
+  int asked = 0;
+
+  @override
+  Future<bool> exists(String path) async =>
+      asked++ > 0 ? throw const SocketException('down') : false;
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) async =>
+      throw const SocketException('down');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// A disk whose texts are not in UTF-8.
 final class _Latin1 implements Disk {
   _Latin1(this._disk);
@@ -125,6 +141,24 @@ void main() {
     expect(utf8.decode(await broken.getBytes('old.txt')), 'from the old disk');
     final bytes = await broken.readStream('old.txt').expand((c) => c).toList();
     expect(utf8.decode(bytes), 'from the old disk');
+  });
+
+  test('a primary that goes down does not fail the stream either', () async {
+    final down = _Down();
+    for (final promote in [true, false]) {
+      down.asked = 0;
+      final disk = ReadThroughDisk(
+        primary: down,
+        fallback: fallback,
+        promote: promote,
+      );
+      final bytes = await disk.readStream('old.txt').expand((c) => c).toList();
+      expect(
+        utf8.decode(bytes),
+        'from the old disk',
+        reason: 'promote: $promote',
+      );
+    }
   });
 
   test('unless it should', () {
