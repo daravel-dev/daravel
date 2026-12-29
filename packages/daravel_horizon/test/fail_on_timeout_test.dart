@@ -113,6 +113,40 @@ final class Blocks extends Job {
 /// A value of the job's data the master must never see.
 const String secretNote = 'job-data-marker-4f1c';
 
+/// [inner] as a queue that cannot extend a reservation.
+final class _HoldsNothing
+    implements ReservingQueueDriver, AttemptReclaimableQueueDriver {
+  _HoldsNothing(this.inner);
+
+  final QueueDriver inner;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => (inner as AttemptReclaimableQueueDriver).reclaimReservation(
+    queue,
+    jobId,
+    attempts: attempts,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Application fotApp() => _fotApp('90s');
 
 /// Workers whose queue gives a reserved job to another after 4 s.
@@ -255,6 +289,7 @@ void main() {
     Duration killGrace = const Duration(seconds: 1),
     Application? driverApp,
     ApplicationFactory factory = fotApp,
+    QueueDriver Function(QueueDriver)? as,
   }) {
     final queues = (driverApp ?? app).container.make<QueueManager>();
     return HorizonMaster(
@@ -277,7 +312,8 @@ void main() {
       driver: (connection) {
         asked.add(DateTime.now());
         stall?.call();
-        return queues.connection(connection);
+        final driver = queues.connection(connection);
+        return as?.call(driver) ?? driver;
       },
       logger: Logger(
         minimumLevel: LogLevel.debug,
@@ -521,8 +557,33 @@ void main() {
     expect(logged(), ['start:ask:1', 'failed:ask:TimeoutExceededException']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('a decision that comes after the end of the reservation marks '
-      'nothing and promises nothing: the job may run again', () async {
+  test('the reservation of a job killed for its timeout is held while the '
+      'master decides: it fails, however near its end the kill was', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('slow', failsOnTimeout: true), queue: 'a'),
+    );
+    // The kill comes a second before the reservation ends.
+    beforeDeciding = () =>
+        Future<void>.delayed(const Duration(milliseconds: 1500));
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => logged().length > 1, 'the job taken again');
+    expect(logged(), ['start:slow:1', 'failed:slow:TimeoutExceededException']);
+    expect(timedOut().single['fate'], 'will fail on next reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a decision that comes after the end of a reservation the queue '
+      'cannot hold marks nothing and promises nothing: the job may run '
+      'again', () async {
     final short = shortRetryApp();
     await short.boot();
     addTearDown(short.shutdown);
@@ -536,6 +597,7 @@ void main() {
       killGrace: const Duration(seconds: 10),
       driverApp: short,
       factory: shortRetryApp,
+      as: _HoldsNothing.new,
     );
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
     await m.start();

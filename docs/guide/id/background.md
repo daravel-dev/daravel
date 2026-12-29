@@ -332,7 +332,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:5bdbbc107b1c -->
+<!-- sha256:27a7b7230459 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -505,9 +505,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
     isolate-nya bisa memblok isolate master dengan cara yang sama. Berbeda
     dengan Laravel, kegagalan itu dicatat saat reservasi berikutnya, bukan
     pada detik timeout; di antara keduanya job tampak tersedia.
-  - Job yang dibunuh sedekat itu dengan `QUEUE_RETRY_AFTER` justru dibiarkan
-    sampai `QUEUE_RETRY_AFTER`, sehingga master tidak pernah melepas reservasi
-    yang mungkin sudah dipegang worker lain. Dalam hal itu tidak ada tanda:
+  - Bersamaan dengan kill itu master meminta queue menahan reservasi job
+    selama `QUEUE_RETRY_AFTER` sekali lagi: selama itulah waktunya untuk
+    memutuskan dan menandai job, sedekat apa pun kill itu dengan akhir
+    reservasinya. Queue database dan Redis bisa melakukannya
+    (`ExtendingQueueDriver`). Dengan driver lain, atau bila signal store tidak
+    menjawab dalam waktu itu, job dibiarkan sampai `QUEUE_RETRY_AFTER`,
+    sehingga master tidak pernah melepas reservasi yang mungkin sudah
+    dipegang worker lain. Dalam hal itu tidak ada tanda:
     job yang percobaannya sudah habis gagal pada pop berikutnya dengan
     `MaxAttemptsExceededException` ("may have previously timed out"), dan job
     `failOnTimeout` yang percobaannya masih tersisa berjalan lagi. Hal yang

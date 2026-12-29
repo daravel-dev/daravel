@@ -77,6 +77,10 @@ final class HorizonWorker {
   /// ([HorizonMaster._markIfFails]), begun just before the kill.
   Future<bool>? _marking;
 
+  /// Until when the reservation of that job is held for the decision
+  /// ([HorizonMaster._hold]), if it could be.
+  DateTime? _heldUntil;
+
   /// Its uuid, once marked, and whether the mark was there before its
   /// reservation ended, so before another worker could take it.
   String? _marked;
@@ -1317,7 +1321,8 @@ final class HorizonMaster {
   /// Within [_reclaimMargin] of the end of the job's reservation
   /// ([_reservationExpiry]) the driver may have given it to another worker
   /// already, whose reservation a reclaim by id would release (a third
-  /// worker could then run it beside the second). Then the job is left to
+  /// worker could then run it beside the second). Then, unless the
+  /// reservation was held for the decision ([_hold]), the job is left to
   /// `retry_after`, and [HorizonWorker._leftToRetryAfter] is set, whatever
   /// the driver.
   ///
@@ -1372,8 +1377,10 @@ final class HorizonMaster {
   /// Whether [w]'s job is within [_reclaimMargin] of the end of its
   /// reservation ([_reservationExpiry]) or past it: the driver may have
   /// given it to another worker, so the master no longer acts on it.
-  bool _pastReclaimWindow(HorizonWorker w) {
-    final expiry = _reservationExpiry(w);
+  bool _pastReclaimWindow(HorizonWorker w) =>
+      _pastWindow(_reservationExpiry(w));
+
+  bool _pastWindow(DateTime? expiry) {
     if (expiry == null) {
       return false;
     }
@@ -1452,8 +1459,11 @@ final class HorizonMaster {
       final limit = _jobLimit(w);
       // Judged before the mark is waited for: the reclaim margin (a
       // heartbeat, at least a second) covers the moment that takes.
-      final past = _pastReclaimWindow(w);
+      var past = _pastReclaimWindow(w);
       final marked = await w._marking!;
+      if (w._heldUntil case final held?) {
+        past = _pastWindow(held);
+      }
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
       // One that came too late may still be read in time, or not.
@@ -1550,8 +1560,12 @@ final class HorizonMaster {
     }
     final attempt = job.attempt ?? 1;
     // Now: [w] may report another job while this one is decided.
-    final expiry = _reservationExpiry(w);
-    bool ended() => expiry != null && !DateTime.now().isBefore(expiry);
+    var expiry = _reservationExpiry(w);
+    bool ended() {
+      final end = expiry;
+      return end != null && !DateTime.now().isBefore(end);
+    }
+
     // The job's retry settings, as the worker reported them: the rule reads
     // nothing else of a payload, and the master never sees the job's data.
     final settings = JobPayload(
@@ -1568,9 +1582,13 @@ final class HorizonMaster {
       retryUntil: job.jobRetryUntil,
     );
     try {
-      if (!await decide(settings, attempt, tries: w.plan.tries) ||
-          _stopped ||
-          ended()) {
+      final deciding = decide(settings, attempt, tries: w.plan.tries);
+      final holding = _hold(w, job, settings);
+      final fails = await deciding;
+      if (await holding case final held?) {
+        w._heldUntil = expiry = held;
+      }
+      if (!fails || _stopped || ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
@@ -1595,6 +1613,45 @@ final class HorizonMaster {
         'it is made available again.',
       );
       return false;
+    }
+  }
+
+  /// Asks the queue to keep [job], which [w] is killed for, as long again as
+  /// a pop does: the kill may come right before its reservation ends, and
+  /// the decision then has that long. Returns until when; null when the
+  /// queue cannot ([ExtendingQueueDriver]), does not answer, or no longer
+  /// has it as this reservation: the end known before stands then.
+  Future<DateTime?> _hold(
+    HorizonWorker w,
+    Heartbeat job,
+    JobPayload settings,
+  ) async {
+    final (id, queue, attempt) = (job.jobId, job.queue, job.attempt);
+    try {
+      final target = driver(w.plan.connection);
+      if (target is! ExtendingQueueDriver ||
+          id == null ||
+          queue == null ||
+          attempt == null) {
+        return null;
+      }
+      return await _answer(
+        target.extend(
+          QueuedJob(
+            id: _key(id),
+            queue: queue,
+            payload: settings,
+            attempts: attempt,
+            raw: '',
+            reservation: job.jobReservation,
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      if (!_stopped) {
+        logger.warning('Could not hold job $id of ${w.name}: $e');
+      }
+      return null;
     }
   }
 

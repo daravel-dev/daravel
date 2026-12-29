@@ -453,10 +453,14 @@ keep the isolate busy with microtasks, so a timer around that loop (a
     block the master's the same way. Unlike Laravel, the failure is
     therefore recorded at that next reservation, not at the moment of the
     timeout; in between the job looks available.
-  - A job killed that close to `QUEUE_RETRY_AFTER` is left to it instead, so
-    the master never releases a reservation another worker may hold
-    already. Nothing is marked then: a job with no tries left fails on its
-    next pop with `MaxAttemptsExceededException` ("may have previously
+  - With the kill the master asks the queue to hold the job's reservation
+    for another `QUEUE_RETRY_AFTER`: it has that long to decide and to mark
+    the job, however near its end the kill was. The database and Redis
+    queues can do that (`ExtendingQueueDriver`). With another driver, or
+    when the signal store does not answer in that time, the job is left to
+    `QUEUE_RETRY_AFTER`, so the master never releases a reservation another
+    worker may hold already. Nothing is marked then: a job with no tries
+    left fails on its next pop with `MaxAttemptsExceededException` ("may have previously
     timed out"), and a `failOnTimeout` job with tries left runs again. The
     same holds when the queue has no signal store (`QUEUE_SIGNAL_STORE`).
   - The killed attempt itself dispatches no `JobExceptionOccurred`.
