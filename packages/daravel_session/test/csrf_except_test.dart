@@ -39,6 +39,9 @@ void main() {
     // fullUrlIs() has the query in it.
     ('/webhooks/pay?id=7', 'http://localhost/webhooks/*'),
     ('/webhooks/pay?id=7', 'webhooks/pay'),
+    ('/webhooks/pay', '*://localhost/webhooks/*'),
+    ('/webhooks/pay', 'http*://localhost/webhooks/*'),
+    ('/proxy/https://shop.test/x', '*/https://shop.test/x'),
   ]) {
     test('$pattern exempts $path', () async {
       expect(await post(path, pattern), 200);
@@ -55,6 +58,12 @@ void main() {
     ('/account?next=webhook', '*webhook'),
     ('/account?next=/webhook', '*/webhook'),
     ('/account', '*localhost/account'),
+    // Of the URL only when it begins with a scheme.
+    ('/account?next=/proxy/https://shop.test/x', '*/proxy/https://shop.test/x'),
+    ('/account?next=https://shop.test/x', '/https://shop.test/x'),
+    // And its scheme is the one of the request.
+    ('/account?next=https://shop.test/x', '*://shop.test/x'),
+    ('/account?next=http://shop.test/x', 'http*://shop.test/x'),
   ]) {
     test('$pattern does not exempt $path', () async {
       expect(await post(path, pattern), 419);

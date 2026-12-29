@@ -538,9 +538,10 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
   static bool _isReading(Request request) =>
       const {'HEAD', 'GET', 'OPTIONS'}.contains(request.method);
 
-  /// Laravel's `ExcludesPaths`, but for one thing: a pattern without a scheme
-  /// is of the path only. Laravel looks for it in the whole URL as well, where
-  /// `*webhook` exempts `/account?next=webhook`.
+  /// Laravel's `ExcludesPaths`, but for one thing: a pattern that does not
+  /// begin with a scheme is of the path only, and a `*` in a scheme is one of
+  /// that. Laravel looks for each in the whole URL as well, where `*webhook`
+  /// exempts `/account?next=webhook`.
   bool _isExcepted(Request request) {
     final path = _trimmed(request.path);
     for (final pattern in except) {
@@ -548,16 +549,27 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
       if (clean == path) {
         return true;
       }
+      final scheme = _scheme.stringMatch(pattern) ?? '';
       final matches = RegExp(
-        '^${clean.split('*').map(RegExp.escape).join('.*')}\$',
+        '^${_expression(scheme, '[^/]*')}'
+        '${_expression(clean.substring(scheme.length), '.*')}\$',
         dotAll: true,
       ).hasMatch;
-      if (matches(clean.contains('://') ? request.fullUrl : path)) {
+      if (matches(scheme.isEmpty ? path : request.fullUrl)) {
         return true;
       }
     }
     return false;
   }
+
+  /// `https://`, `http*://` or `*://`.
+  static final RegExp _scheme = RegExp(
+    r'^(?:\*|[a-z][a-z0-9+.-]*\*?)://',
+    caseSensitive: false,
+  );
+
+  static String _expression(String pattern, String any) =>
+      pattern.split('*').map(RegExp.escape).join(any);
 
   static String _trimmed(String path) =>
       path.replaceAll(RegExp(r'^/+|/+$'), '');
