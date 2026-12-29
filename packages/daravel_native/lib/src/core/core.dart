@@ -538,11 +538,11 @@ final class NativeCore implements Finalizable {
     final events = _sockets.remove(id);
     if (events == null) return;
     _answered(events);
-    _keepAlive();
     _id(7, id);
     // Not with the next turn: the isolate may end before (`Isolate.exit`),
     // and the goodbye of a driver and the close must be out by then.
     _say();
+    _keepAlive();
   }
 
   /// Ends what this side sends.
@@ -564,11 +564,19 @@ final class NativeCore implements Finalizable {
   void deafenSocket(int id) => _number(8, id, 2);
 
   /// As with `dart:io`, an open socket or a server keeps the isolate alive.
+  /// So does one that was closed while the core still has something of it to
+  /// send, which `write` has said is taken: `dart:io` leaves that with the
+  /// system. The core gives up on it by itself.
   void _keepAlive() {
-    _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+    final isUsed = _listening || _sockets.isNotEmpty;
+    _isLeaving = !isUsed && _closing > 0;
+    _port.keepIsolateAlive = isUsed || _isLeaving;
     // Not from within a turn, whose batch is being read.
     if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
   }
+
+  /// Whether only closed sockets keep the isolate alive. They end in a turn.
+  bool _isLeaving = false;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -850,6 +858,7 @@ final class NativeCore implements Finalizable {
         _rest = 0;
       }
     }
+    if (_isLeaving) _keepAlive();
     _dispatch(n);
   }
 

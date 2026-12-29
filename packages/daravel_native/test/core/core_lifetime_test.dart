@@ -31,6 +31,26 @@ Future<void> _leave(int port) async {
   Isolate.exit();
 }
 
+/// Writes until neither the system nor the socket takes more, closes, and has
+/// nothing more to do. Tells how much was taken.
+Future<void> _writeAndClose((int, SendPort) at) async {
+  final (port, told) = at;
+  final socket = await CoreSocket.connect(
+    NativeCore.instance!,
+    '127.0.0.1',
+    port,
+  );
+  var taken = 0;
+  for (;;) {
+    final n = socket.write(Uint8List(1 << 18));
+    if (n == 0) break;
+    taken += n;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  await socket.close();
+  told.send(taken);
+}
+
 /// Serves, holds a connection, and ends without a word when told to.
 Future<void> _vanish((int, SendPort) at) async {
   final (port, told) = at;
@@ -153,6 +173,23 @@ void main() {
     await Isolate.spawn(_leave, database.port);
     expect(await connections.moveNext(), isTrue);
     expect(await utf8.decodeStream(connections.current).timeout(_soon), 'bye');
+  });
+
+  test('what a socket took before it closed arrives, though its isolate has '
+      'nothing more to do, which ends then', () async {
+    final told = ReceivePort();
+    final ended = ReceivePort();
+    await Isolate.spawn(_writeAndClose, (
+      database.port,
+      told.sendPort,
+    ), onExit: ended.sendPort);
+    expect(await connections.moveNext(), isTrue);
+    final taken = await told.first as int;
+    // Time to end in, for an isolate that nothing holds.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final got = connections.current.fold<int>(0, (n, b) => n + b.length);
+    expect(await got.timeout(_soon * 5), taken);
+    await ended.first.timeout(_soon);
   });
 
   test(
