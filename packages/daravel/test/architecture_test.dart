@@ -540,9 +540,10 @@ const Map<String, (int, String)> _knownLongLived = {
         'listened to only to be cancelled at once, in the request',
   ),
   'http/server_engine.dart': (
-    7,
-    'the engine at start (lag sampler, sockets, signals), and per '
-        'connection',
+    8,
+    'the engine at start (lag sampler, sockets, signals), per connection, '
+        'and per SSE response whose client was cut off as slow, until its '
+        'last write ends',
   ),
   'http/transport_handshake.dart': (
     1,

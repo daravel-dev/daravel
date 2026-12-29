@@ -1721,7 +1721,8 @@ isolate for itself. What it does otherwise, on purpose:
   answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
   (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
-  for ever, with the answer in memory.
+  for ever, with the answer in memory, but for a client of `Response.sse`
+  that was [cut off for being slow](responses.md).
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the

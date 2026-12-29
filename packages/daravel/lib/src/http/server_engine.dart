@@ -34,6 +34,7 @@ import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'serve_clock.dart';
+import 'sse_body.dart';
 import 'stop_census.dart';
 import 'server_transport.dart';
 import 'transport_handshake.dart';
@@ -3170,6 +3171,61 @@ final class ServerEngine {
     }, status: 500);
   }
 
+  /// Writes [response] to [httpRequest]; a streamed body counts as
+  /// [_streams] tells meanwhile.
+  ///
+  /// A client that was cut off for being slow ([SseBody]) has
+  /// [BufferedWebSocket.slowClientGrace] from the last byte it took, then its
+  /// connection ends: `dart:io` would wait for it for as long as it keeps
+  /// that open. Where the system does not tell which bytes arrived
+  /// ([RequestFramingSocket.reached]) it has
+  /// [BufferedWebSocket.closeGraceCap] from the last chunk: what the system
+  /// has taken and not sent yet may be megabytes.
+  Future<void> _write(
+    Response response,
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+  ) async {
+    Timer? giveUp;
+    final body = response.body;
+    if (body is StreamBody) {
+      if (body.stream case final SseBody events) {
+        // Closed with its connection.
+        // ignore: close_sinks
+        final socket = connection ?? RequestFramingSocket.of(httpRequest);
+        (int, int?) taken() => (events.taken, socket?.reached?.bytes);
+        void wait() {
+          final before = taken();
+          final grace = before.$2 == null
+              ? BufferedWebSocket.closeGraceCap
+              : BufferedWebSocket.slowClientGrace;
+          giveUp = Timer(grace, () {
+            if (taken() == before) {
+              httpRequest.response.deadline = Duration.zero;
+            } else {
+              wait();
+            }
+          });
+        }
+
+        events.onCutOff = wait;
+      }
+      response = _streams(response, body);
+    }
+    try {
+      await response.writeTo(
+        httpRequest.response,
+        sinkZone: _zone,
+        head: httpRequest.method == 'HEAD',
+      );
+    } finally {
+      giveUp?.cancel();
+      if (body is StreamBody) {
+        _streamed();
+      }
+    }
+  }
+
   /// The answer in place of [response], whose header [name] cannot be sent:
   /// the error page, and the error reported, as if the handler had thrown.
   /// The kernel does so for what a route answers, behind the global
@@ -3492,21 +3548,7 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    final body = response.body;
-                    if (body is StreamBody) {
-                      response = _streams(response, body);
-                    }
-                    try {
-                      await response.writeTo(
-                        raw!.response,
-                        sinkZone: _zone,
-                        head: raw!.method == 'HEAD',
-                      );
-                    } finally {
-                      if (body is StreamBody) {
-                        _streamed();
-                      }
-                    }
+                    await _write(response, raw!, connection);
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
                     if (refused) {

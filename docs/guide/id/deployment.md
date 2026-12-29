@@ -1788,7 +1788,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:dc660cb36523 -->
+<!-- sha256:9827cc5d9cf3 -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1863,7 +1863,8 @@ menghitung sendiri. Yang sengaja berbeda:
   koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
-  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.
+  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori, kecuali untuk
+  client `Response.sse` yang [diputus karena lambat](responses.md).
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,

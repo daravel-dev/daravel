@@ -462,14 +462,19 @@ written against either backend works with both. On top of that:
   and once more than `maxBufferedBytes` (1 MiB) wait for the client and do
   not become less for a quarter of a second, the stream ends with
   `retry: 1000` instead of its end event and the source is cancelled, so
-  `EventSource` reconnects a second later. One event larger than that still
-  reaches a client that reads, and so do several sent at once; the stream
-  goes on when each write ends within that quarter of a second, so send
-  large data in several events. Past four times `maxBufferedBytes` the
-  stream ends without waiting: count with that much memory for a client
-  that is behind. Pass
-  `maxBufferedBytes: null` to pause the source while the client is behind
-  instead, for a generator that honours pause.
+  `EventSource` reconnects a second later. What waited is dropped: the
+  client gets the rest of the event it was taking, then `retry: 1000`. Where
+  no event may be missed, give each an `id` and resume from `last-event-id`.
+  A client that then takes nothing for another second loses its connection
+  (30 seconds on systems other than Linux, which do not tell what arrived;
+  on the native engine, `HTTP_NATIVE_SEND_TIMEOUT`). One event larger than
+  the limit still reaches a client that reads, and so do several sent at
+  once; the stream goes on when each write ends within that quarter of a
+  second, so send large data in several events. Past four times
+  `maxBufferedBytes` the stream ends without waiting: count with that much
+  memory for a client that is behind. Pass `maxBufferedBytes: null` to pause
+  the source while the client is behind instead, for a generator that
+  honours pause.
 
 `router.ws` upgrades a connection to a WebSocket after the route's
 middleware has passed. `auth`, `throttle` and route parameters work as on

@@ -449,7 +449,7 @@ kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
 lambat dari aplikasi, selama jawabannya muat di buffer proxy.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:32258b8e6568 -->
+<!-- sha256:a9acd8e5e07a -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -487,7 +487,13 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
   berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
   alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
-  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu
+  tersambung ulang sedetik kemudian. Yang masih menunggu dibuang: client
+  menerima sisa event yang sedang diambilnya, lalu `retry: 1000`. Kalau tidak
+  boleh ada event yang terlewat, beri setiap event sebuah `id` dan lanjutkan
+  dari `last-event-id`. Client yang setelah itu tidak mengambil apa pun selama
+  sedetik lagi kehilangan koneksinya (30 detik di sistem selain Linux, yang
+  tidak memberi tahu apa yang sudah sampai; di engine native,
+  `HTTP_NATIVE_SEND_TIMEOUT`). Satu event yang lebih besar dari batas itu
   tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
   sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
   seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat

@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -11,6 +12,7 @@ import '../foundation/container.dart';
 import '../foundation/drain.dart';
 import 'request.dart';
 import 'response.dart';
+import 'sse_body.dart';
 import 'transport_handshake.dart';
 
 /// One server-sent event (Laravel's `StreamedEvent`): [event] defaults to
@@ -874,8 +876,9 @@ final class SlowClients {
 /// at once) is no slow client: a write may end late, on a slow network and
 /// always on Windows, and until then the response takes nothing, so what
 /// waits becomes less by a whole event at a time. Past four
-/// times the limit the stream ends at once, which bounds the memory. A
-/// paused source would queue its events there instead, unbounded and
+/// times the limit the stream ends at once, which bounds the memory. What
+/// waits for a client that is cut off is dropped: it gets the rest of the
+/// event it is taking, then the `retry:` line. A paused source would queue its events there instead, unbounded and
 /// unseen. With [maxBufferedBytes] null the source is paused while the
 /// client is behind (a generator that honours pause, with nothing queued
 /// behind it).
@@ -886,11 +889,22 @@ Stream<List<int>> sseStream(
   int? maxBufferedBytes = Response.defaultSseMaxBufferedBytes,
 }) {
   late final StreamController<List<int>> controller;
+  late final SseBody body;
   StreamSubscription<Object?>? subscription;
   Timer? timer;
   var closed = false;
-  // Bytes handed to the controller that the response has not taken yet.
+  // The chunks the response has not taken yet, and between them the errors of
+  // the source (an [AsyncError]). They wait here and not in the controller,
+  // which would keep them for a client that is cut off.
+  final waiting = ListQueue<Object>();
+  // The bytes of them.
   var queued = 0;
+  // What is left of a large chunk that the response is taking.
+  Uint8List? rest;
+  // Whether [handOn] is on its way, and whether the stream ends once nothing
+  // waits.
+  var handingOn = false;
+  var ending = false;
   // While more than the limit waits: the next look at whether the client
   // catches up, the most that waited since the last one, and how many in a
   // row found no less.
@@ -912,21 +926,69 @@ Stream<List<int>> sseStream(
     stopDraining = null;
   }
 
+  // Hands on what waits, for as long as the response takes it.
+  void handOn() {
+    handingOn = false;
+    while (!controller.isPaused) {
+      if (rest case final large?) {
+        // In pieces, which tell how far a client is that takes it slowly.
+        final isLast = large.length <= _ssePiece;
+        rest = isLast ? null : Uint8List.sublistView(large, _ssePiece);
+        body.taken++;
+        controller.add(
+          isLast ? large : Uint8List.sublistView(large, 0, _ssePiece),
+        );
+      } else if (waiting.isEmpty) {
+        break;
+      } else {
+        switch (waiting.removeFirst()) {
+          case AsyncError(:final error, :final stackTrace):
+            controller.addError(error, stackTrace);
+          case final List<int> bytes:
+            // The response took it: no longer waiting.
+            queued -= bytes.length;
+            if (bytes is Uint8List && bytes.length > _ssePiece) {
+              rest = bytes;
+            } else {
+              body.taken++;
+              controller.add(bytes);
+            }
+        }
+      }
+    }
+    if (ending && waiting.isEmpty && rest == null) {
+      unawaited(controller.close());
+    }
+  }
+
+  // In a microtask of its own, one for all that comes until then.
+  void handOnSoon() {
+    if (!handingOn && !controller.isPaused) {
+      handingOn = true;
+      scheduleMicrotask(handOn);
+    }
+  }
+
   void writeBytes(List<int> bytes) {
     queued += bytes.length;
-    controller.add(bytes);
+    waiting.add(bytes);
+    handOnSoon();
   }
 
   void write(String frame) => writeBytes(utf8.encode(frame));
 
   void slowClient() {
     stopListening();
-    // After what is queued: EventSource comes back in a second.
+    // It would take what is queued late or never. EventSource comes back in a
+    // second.
+    waiting.clear();
+    queued = 0;
     write('retry: ${_slowClientRetry.inMilliseconds}\n\n');
     final source = subscription;
     subscription = null;
     unawaited(source?.cancel());
-    unawaited(controller.close());
+    ending = true;
+    body.onCutOff?.call();
     try {
       Container.current.tryMake<SlowClients>()?.record(SlowClients.sse);
     } on StateError {
@@ -1005,7 +1067,8 @@ Stream<List<int>> sseStream(
     }
     stopListening();
     await subscription?.cancel();
-    await controller.close();
+    ending = true;
+    handOnSoon();
   }
 
   void beat() {
@@ -1034,6 +1097,7 @@ Stream<List<int>> sseStream(
   }
 
   controller = StreamController<List<int>>(
+    sync: true, // It is given nothing but by [handOn], in a microtask.
     onListen: () {
       // dart:io sends the headers with the first bytes: an empty comment
       // opens the stream at once (EventSource fires `open`).
@@ -1043,8 +1107,10 @@ Stream<List<int>> sseStream(
           send(item is SseEvent ? item : SseEvent(item));
           beat();
         },
-        onError: (Object error, StackTrace stackTrace) =>
-            controller.addError(error, stackTrace),
+        onError: (Object error, StackTrace stackTrace) {
+          waiting.add(AsyncError(error, stackTrace));
+          handOnSoon();
+        },
         onDone: finish,
       );
       beat();
@@ -1060,27 +1126,29 @@ Stream<List<int>> sseStream(
       });
     },
     onPause: maxBufferedBytes == null ? () => subscription?.pause() : null,
-    onResume: maxBufferedBytes == null
-        ? () {
-            subscription?.resume();
-            if (missedBeat) {
-              send(const SseEvent.comment('keep-alive'));
-              beat();
-            }
-          }
-        : null,
+    onResume: () {
+      handOnSoon();
+      if (maxBufferedBytes == null) {
+        subscription?.resume();
+        if (missedBeat) {
+          send(const SseEvent.comment('keep-alive'));
+          beat();
+        }
+      }
+    },
     onCancel: () async {
       // The client disconnected.
       stopListening();
+      waiting.clear();
+      rest = null;
       await subscription?.cancel();
     },
   );
-  return controller.stream.map((chunk) {
-    // The response took it: no longer waiting.
-    queued -= chunk.length;
-    return chunk;
-  });
+  return body = SseBody(controller.stream);
 }
+
+/// The most of a chunk that the response is given at once.
+const int _ssePiece = 64 << 10;
 
 /// Between two looks at a client that is more than the limit behind.
 const Duration _slowClientLook = Duration(milliseconds: 50);
