@@ -87,6 +87,21 @@ void main() {
     });
   });
 
+  test('and one that was not due yet when it read past it', () async {
+    await app.run(() async {
+      final driver = Queue.connection() as DatabaseQueue;
+      Clock.freeze();
+      await laravel(8000);
+      await Queue.push(const _Known(), delay: const Duration(seconds: 1));
+      await laravel(2672);
+      while (await driver.pop('default') == null &&
+          driver.hasUnseen('default')) {}
+      Clock.travel(const Duration(seconds: 1));
+      await work(const WorkerOptions(stopWhenEmpty: true));
+      expect(_ran, 1);
+    });
+  });
+
   test('so does one that sleeps for longer than retry_after', () async {
     await app.run(() async {
       await laravel(5336);

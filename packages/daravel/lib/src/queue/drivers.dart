@@ -966,8 +966,8 @@ final class DatabaseQueue
   /// Selects per [pop] while looking past foreign rows.
   static const int _maxPolls = 8;
 
-  /// The queues whose last [pop] ended after [_maxPolls], with rows left that
-  /// it had not looked at.
+  /// The queues whose last [pop] ended after [_maxPolls], below its cursor or
+  /// behind it, with rows left that it had not looked at.
   final Set<String> _unseen = {};
 
   /// Whether the last [pop] of [queue] found nothing among the foreign rows it
@@ -1231,10 +1231,9 @@ final class DatabaseQueue
     if (cursor != null) {
       // Below the cursor: only what became available since it was set,
       // a page at a time, so foreign rows in that window hide nothing.
-      Object after = 0;
-      for (var page = 0; page < _maxPolls; page++) {
+      for (var page = 1; ; page++) {
         final rows = await _available(queue, now, stale)
-            .where('id', '>', after)
+            .where('id', '>', cursor.below)
             .where('id', '<=', cursor.through)
             .where((QueryBuilder q) {
               q
@@ -1249,9 +1248,14 @@ final class DatabaseQueue
           return job;
         }
         if (rows.length < _maxPollBatch) {
+          cursor.below = 0;
           break;
         }
-        after = rows.last['id']!;
+        cursor.below = rows.last['id']!;
+        if (page == _maxPolls) {
+          _unseen.add(queue);
+          break;
+        }
       }
     }
     var batch = _pollBatch;
@@ -2456,6 +2460,10 @@ final class _Cursor {
 
   /// The id through which the rows read were foreign.
   Object through = 0;
+
+  /// Where the look at what became available below [through] goes on: the last
+  /// one ended among foreign rows. From the start when 0.
+  Object below = 0;
 }
 
 /// [id] as a row id of `failed_jobs`: an `int`, or a string an `int`
