@@ -38,6 +38,9 @@ final class CoreSocketEvents {
 
   bool _isOpen = false;
 
+  /// A connection that left HTTP: what it is sent asks for no reply.
+  bool _isUpgraded = false;
+
   /// Something was written that nothing has come back for yet.
   bool _waits = false;
 }
@@ -458,8 +461,13 @@ final class NativeCore implements Finalizable {
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
 
-  /// Sockets with something written and no answer yet.
+  /// Sockets of clients, such as database drivers, with something written and
+  /// no answer yet. Not those that left HTTP: a WebSocket is sent what nobody
+  /// answers, and would count until its client says something of its own.
   int _waiting = 0;
+
+  /// How much of what is to go over are writes to sockets that left HTTP.
+  int _pushed = 0;
 
   int connectSocket(
     InternetAddress address,
@@ -501,7 +509,9 @@ final class NativeCore implements Finalizable {
       ..setUint32(at + 24, length, Endian.little)
       ..setUint32(at + 28, 0, Endian.little);
     _end(at);
-    _sockets[id] = events.._isOpen = true;
+    _sockets[id] = events
+      .._isOpen = true
+      .._isUpgraded = true;
     _keepAlive();
     return id;
   }
@@ -515,7 +525,9 @@ final class NativeCore implements Finalizable {
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, count, Endian.little)
       ..setUint32(at + 20, 0, Endian.little);
-    if (!events._waits) {
+    if (events._isUpgraded) {
+      _pushed += _length - at;
+    } else if (!events._waits) {
       events._waits = true;
       _waiting++;
     }
@@ -707,7 +719,7 @@ final class NativeCore implements Finalizable {
       log('The native core failed 4 times in a minute: the process ends.');
       exit(70);
     }
-    _waiting = 0;
+    _waiting = _pushed = 0;
     _length = 0;
     _generation++;
     _cutSockets();
@@ -787,6 +799,7 @@ final class NativeCore implements Finalizable {
 
   int _cross(int capacity, int budget) {
     final said = _length;
+    _pushed = 0;
     _length = 0;
     final n = dnTurn(_core, _outPointer, said, _in.pointer, capacity, budget);
     if (_out.length > _outKept) _useOut(DnBuffer(_outSize));
@@ -804,17 +817,23 @@ final class NativeCore implements Finalizable {
   int _rest = 0;
   int _resting = 0;
 
+  /// Turns that waited.
+  @visibleForTesting
+  int waits = 0;
+
   void _turn() {
     if (_closed) return;
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
-    // most as long.
+    // most as long, so a turn that only pushes to sockets that left HTTP does
+    // not wait: there may be thousands a second, and nothing comes of them.
     var budget = 0;
-    if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
+    if (_length > _pushed && _waiting > 0 && openRequests <= _waiting) {
       if (_resting > 0) {
         _resting--;
       } else {
         budget = _budgetUs;
+        waits++;
       }
     }
     final n = _cross(_in.bytes.length, budget);
