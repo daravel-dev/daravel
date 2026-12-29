@@ -585,36 +585,39 @@ final class SqliteDriver
     }
     _ensureWanted();
     final db = _database;
-    // Nothing ran: no id, not the one of the statement before.
-    return _runOne(db, sql, bindings) ? db.lastInsertRowId : null;
+    // Nothing ran, or no row was written (`INSERT OR IGNORE`): no id, not the
+    // one of the insert before, which SQLite still tells.
+    return _runOne(db, sql, bindings) && db.updatedRows > 0
+        ? db.lastInsertRowId
+        : null;
   }
 
   /// Runs [sql] with `sqlite3_exec`, several statements included
   /// (`DB.unprepared`, as `PDO::exec` does).
-  @override
-  Future<void> unprepared(String sql) async {
-    if (_mustWait) {
   ///
   /// One that fails leaves no transaction open that it has begun itself: the
   /// connection is that of every request, and what they write next would be
   /// part of it, for nobody to commit.
+  @override
+  Future<void> unprepared(String sql) async {
+    if (_mustWait) {
       await _waitTurn();
     }
     _ensureWanted();
     _checkNoNul(sql);
     final db = _database;
+    // In a DB.transaction its end does it, whatever the body has begun.
+    final isAlone = _activeDone == null && db.autocommit;
     try {
       db.execute(sql);
     } on SqliteException catch (error) {
-    // In a DB.transaction its end does it, whatever the body has begun.
-    final isAlone = _activeDone == null && db.autocommit;
       _noteFailed(sql, error, isScript: true);
-      rethrow;
-    }
-    _noteRan(sql, isScript: true);
       if (isAlone) {
         _rollbackQuietly();
       }
+      rethrow;
+    }
+    _noteRan(sql, isScript: true);
   }
 
   /// Runs [sql] as one prepared statement. `Database.execute` without
