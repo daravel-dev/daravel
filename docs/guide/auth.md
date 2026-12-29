@@ -71,6 +71,12 @@ expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 schedule, where `olderThan` is the command's `--hours`. Without it, every expired
 token is deleted.
 
+`tokenable_id` is a column of whole numbers, as in Sanctum's migration. Where
+the keys of your users are texts (UUIDs, ULIDs, `0007`), make it a text in a
+migration first: `table.string('tokenable_id', length: 36).change()`. Until
+then `Auth.issueToken` throws an `ArgumentError` for a key that the column
+would take for another one.
+
 Each guard keeps the token it authenticated the request with, and answers
 only from a token it authenticated itself.
 `Auth.tokenGuard('api').currentAccessToken()`, `tokenCan` and `revokeCurrent`
@@ -128,6 +134,19 @@ whose name contains `password`, which is Laravel's rule, and except the one
 named by its `passwordKey`, which Daravel leaves out in addition: a
 `passwordKey` is never a lookup column.
 
+A database may find a text by others than the one it holds: the usual collations
+of MySQL and MariaDB look past letter case, accents and blanks at the end. The
+provider finds the account by such a spelling, and
+[a rate limit counts them all as one](routing.md#rate-limiting). A staff number
+in a column of numbers is found with the zeros that are printed on the card
+(`000123`), and a date or a time in the forms that begin with its year, as
+`DateTime.toIso8601String` writes them too. By any other text that the database
+takes for the stored one there is no account, such as a UUID without its
+hyphens: bring it into the form that is stored before you ask. A provider of
+your own that asks such a database can do the same:
+`RateLimiter.storeKey(asked) == RateLimiter.storeKey(stored)` says whether two
+texts count as one.
+
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
@@ -145,7 +164,9 @@ is read as the RFCs spell it and no other way: base64url without padding, the
 is set, an `aud` that is a text or a list of texts. The guard
 writes `exp`, `iat`, `sub` and `jti` into its own tokens, and `nbf` and
 `iss` when they are required; the boot warns about a required claim it
-does not write. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
+does not write. A token of another issuer that carries no `jti` can be revoked
+too: its id is then `sha256:` and 43 characters, made from what is signed, and
+a `JwtDenylist` of your own is given that. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
 the leeway): the denylist lives in the default cache store, so with
 `CACHE_STORE=database` (or Redis) every machine refuses the token. When
 the cache store is `process` or one that each isolate keeps (`memory`, or one

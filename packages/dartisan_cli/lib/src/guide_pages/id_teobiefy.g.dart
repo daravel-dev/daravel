@@ -59,7 +59,7 @@ void apiRoutes(Router router) {
 `jwt` adalah middleware autentikasi milik aplikasi sendiri.
 
 ```dotenv
-LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use
+LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use, four times that at most
 LIBSODIUM_PAYLOAD_V2_ENABLED=false    # true: seal the zstd bytes, enc_v: 2
 LIBSODIUM_LEGACY_KEY_ENABLED=false    # the old static key; keep it false
 LIBSODIUM_LEGACY_KEY=
@@ -69,7 +69,8 @@ TEOBIEFY_ZSTD=compressed              # stored: zstd frames of stored blocks, as
 
 `LIBSODIUM_STRICT_PAYLOAD=true` membuang key polos yang dikirim di samping
 `data_enc` (aplikasi Laravel menggabungkannya, payload yang menang) dan
-menjawab `406` untuk body polos dari client yang memegang sesi. Aktifkan
+menjawab `406` untuk body polos dari client yang memegang sesi: objek yang
+punya field, daftar yang ada isinya, teks, atau angka. Aktifkan
 setelah semua client mengenkripsi semuanya; saat mati, perilakunya sama
 dengan Laravel.
 
@@ -81,8 +82,10 @@ melayani keduanya.
 `Teobiefy.handshake` memvalidasi `client_public_key` (base64 dari 32 byte,
 selain itu `422`), menurunkan kuncinya, lalu menyimpannya di cache dengan
 session id 64-hex acak selama `LIBSODIUM_SESSION_TTL` detik setelah setiap
-pemakaian. Jawabannya berupa envelope obiefy/api-response, sama seperti
-Laravel:
+pemakaian, dan paling lama empat kali itu seluruhnya: dua jam menurut nilai
+bawaan. Client yang masih bekerja lalu mendapat `409` untuk sesi yang
+kedaluwarsa dan melakukan handshake lagi. Jawabannya berupa envelope
+obiefy/api-response, sama seperti Laravel:
 
 ```json
 {
@@ -100,12 +103,20 @@ limit.
 
 Sesi disimpan di store cache default, atau di store `process` bila store
 default menyimpan salinan per isolate: dengan beberapa worker, handshake
-yang dijawab satu worker harus berlaku juga di worker lain. Pemeriksaan
-replay menyimpan satu entri kecil per request terenkripsi di sana selama
-TTL sesi, jadi ukurlah store untuk sesi ditambah request selama satu TTL:
-store in-memory menampung 10.000 entri dan membuang yang paling lama tidak
-dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
-itu request; Redis tidak punya batas seperti itu.
+yang dijawab satu worker harus berlaku juga di worker lain. Store in-memory
+menampung 10.000 entri dan membuang yang paling lama tidak dipakai di luar
+itu, yaitu sesi yang menganggur lebih lama dari sebanyak itu request; Redis
+tidak punya batas seperti itu.
+
+Pemeriksaan replay menyimpan satu entri kecil per request terenkripsi selama
+sesinya bisa hidup, jadi selama empat kali TTL. Di store `database`, `file`,
+atau `redis`, sediakan tempat untuk request selama waktu itu. Dengan cache di
+memori, entri ini punya store tersendiri di coordinator, yang ditanya semua
+worker dan yang isinya tidak bisa digusur oleh apa pun yang di-cache aplikasi.
+Store itu menampung 100.000. Bila penuh, yang tertua dibuang, dan **body-nya
+akan diterima lagi** selama sesinya hidup; server mencatat peringatan saat itu
+pertama kali terjadi. Untuk request terenkripsi lebih dari itu dalam dua jam,
+pakai `CACHE_STORE=redis` atau `database`.
 
 ## Middleware
 
@@ -122,7 +133,14 @@ aplikasi Laravel.
   kecuali `encryptResponse` membiarkannya terbuka
   ([di bawah](#jawaban-yang-terbuka)). Key lain (`status`, `message`,
   `data_count`) tetap terbuka. Response tanpa `data`, dan apa pun yang
-  bukan JSON, diteruskan apa adanya.
+  bukan JSON, diteruskan apa adanya. Yang disebut JSON adalah response yang
+  `content-type`-nya mengatakan begitu, dengan huruf besar atau kecil. JSON
+  yang sudah dikompresi handler, atau diteruskan dari server lain dalam `gzip`
+  atau `deflate`, dibuka dulu; dengan `content-encoding` lain, atau dalam
+  character set selain UTF-8, isinya tidak bisa dienkripsi dan jawabannya
+  `500`: lakukan kompresi di luar middleware ini. Begitu juga potongan sebuah
+  file JSON, yang diminta client dengan `Range`. Beberapa teks JSON dalam satu
+  body (`application/x-ndjson`) di sini bukan JSON dan diteruskan terbuka.
 - Tanpa sesi dan tanpa legacy key, jawabannya `409` dengan
   `type: SESSION_KEY_REQUIRED`, tidak pernah data polos; client melakukan
   handshake ulang lalu mengulang request. Body polos dari client seperti
@@ -490,7 +508,9 @@ key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
 tanpa `keys:`.
 
 Pola dicocokkan dengan nama atau path route, seperti `route_profiles` di
-`config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` pada route
+`config/teobiefy.php`, dan dengan path sebagaimana router membacanya, yaitu
+sudah di-decode dan tanpa garis miring di akhir.
+`'teobiefy.profile:encrypted,plain'` pada route
 menetapkan profil response dan request, seperti attribute `ResponseProfile`
 dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
 `compressed_encrypted`, `signed`, dan `compressed_signed`.

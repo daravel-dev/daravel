@@ -90,6 +90,30 @@ Spatie melempar exception. `givePermissionTo` juga menerima id
 (`RoleAlreadyExists`), dan role dari guard lain tidak bisa diberikan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
 
+### Key berupa teks
+
+`CreatePermissionTables` membuat `model_id` sebagai bilangan bulat, sama seperti
+migration Spatie. Key milik model yang memakai UUID, ULID, atau teks lain tidak
+punya tempat di sana: database bisa menyimpan angka di awal teksnya saja, dan
+itu key milik model lain. Model seperti itu tidak punya role dan permission, log
+menyebutnya sekali untuk setiap tabel, dan memberinya role adalah
+`ArgumentError`. Jadikan kolomnya teks di kedua tabel sebelum memakai `HasRoles`
+di model itu:
+
+```dart
+for (final table in ['model_has_roles', 'model_has_permissions']) {
+  await schema.table(
+    table,
+    (t) => t.string('model_id', length: 36).change(),
+  );
+}
+```
+
+Model yang key-nya angka tetap jalan di sampingnya, dengan baris yang sudah ada.
+Baris yang didapat model berkey teks saat kolomnya masih angka tercatat pada key
+yang bukan miliknya: hapus baris itu (`model_type` menyebut modelnya) dan
+berikan lagi role dan permission-nya.
+
 ## Guard
 
 Role dan permission dimiliki oleh sebuah guard (`guard_name`). Nilainya
@@ -469,7 +493,7 @@ role, lalu Laravel membacanya (`hasRole`, `can`), pada tabel tanpa teams.
 Tabel teams memakai bentuk dan aturan Spatie (role diberikan di satu team,
 role global dengan team null), sehingga aplikasi Laravel dengan
 `'teams' => true` bisa berbagi tabel itu; script tersebut belum menjalankan
-varian itu. Key model UUID belum didukung.
+varian itu, juga belum model dengan [key berupa teks](#key-berupa-teks).
 
 ## Padanan Laravel
 
