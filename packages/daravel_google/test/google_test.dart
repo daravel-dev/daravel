@@ -780,6 +780,13 @@ void main() {
         'siswa@sekolah.sch.id',
       ]);
       expect(event.attendees!.first.displayName, 'Tamu');
+      // Sent back as who they are, and never as nobody.
+      expect(CalendarEvent(attendees: event.attendees).toJson('UTC'), {
+        'attendees': [
+          {'id': '1099', 'displayName': 'Tamu', 'responseStatus': 'accepted'},
+          {'email': 'siswa@sekolah.sch.id'},
+        ],
+      });
     });
 
     test('patch sends only what changes', () async {
