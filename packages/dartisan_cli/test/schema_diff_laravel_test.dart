@@ -73,7 +73,11 @@ final class ShopTables extends Migration {
       t.binary('photo').nullable();
       t.dateTime('sold_at', precision: 3).nullable();
       t.string('note').defaultTo('');
-      t.decimal('gross', precision: 10).storedAs('price * 2');
+      final gross = t.decimal('gross', precision: 10).storedAs('price * 2');
+      if (dialect == SqlDialect.mariadb) {
+        // It takes no NOT NULL there.
+        gross.nullable();
+      }
       t.timestamps();
       t.softDeletes();
       t.index(['status', 'sold_at']);
@@ -347,11 +351,24 @@ void main() {
       late DatabaseManager scratch;
       late bool mariadb;
 
-      setUpAll(() async {
-        final config = sqlite
+      // For each test: some of them change that database.
+      setUp(() async {
+        var config = sqlite
             ? const ConnectionConfig(driver: 'sqlite', database: 'unused')
             : ConnectionConfig.fromUrl(url!);
-        final server = manager(config);
+        var server = manager(config);
+        final version = sqlite
+            ? 'SQLite'
+            : (await server.select('SELECT VERSION() AS v')).single['v'];
+        mariadb = '$version'.toLowerCase().contains('mariadb');
+        if (mariadb) {
+          // Laravel's connection of that name, with its own types (`uuid`).
+          await server.closeAll();
+          config = ConnectionConfig.fromUrl(
+            url!.replaceFirst('mysql:', 'mariadb:'),
+          );
+          server = manager(config);
+        }
         final (made, dropLive) = await temporaryDatabase(server, config);
         liveConfig = made;
         final (scratchConfig, dropScratch) = await temporaryDatabase(
@@ -367,10 +384,6 @@ void main() {
           await dropScratch();
           await server.closeAll();
         });
-        final version = sqlite
-            ? 'SQLite'
-            : (await live.select('SELECT VERSION() AS v')).single['v'];
-        mariadb = '$version'.toLowerCase().contains('mariadb');
         for (final sql
             in sqlite
                 ? laravelSqlite
@@ -399,26 +412,28 @@ void main() {
           ],
           tables: tables,
         ).run())
+          // MariaDB still writes a display width: `int(11)`.
           '${d.table}${d.column == null ? '' : '.${d.column}'} '
-              '${d.kind.label}: ${d.expected} -> ${d.actual}',
+                  '${d.kind.label}: ${d.expected} -> ${d.actual}'
+              .replaceAllMapped(RegExp(r'(int)\(\d+\)'), (m) => m[1]!),
       };
 
       // Laravel's `cache` has bigInteger('expiration') since 12.x; `json` of
       // PostgreSQL is not the `jsonb` that a migration makes here.
       final postgres = variable == 'DARAVEL_TEST_PG';
-      final known = {
+      Set<String> known() => {
         if (!sqlite)
           for (final table in ['cache', 'cache_locks'])
             '$table.expiration type: ${postgres ? 'integer' : 'int'} -> bigint',
         if (postgres) 'products.meta type: jsonb -> json',
         // Laravel's `modifyNullable` leaves a generated column nullable but
-        // on PostgreSQL.
-        if (!postgres) 'products.gross nullable: no -> yes',
+        // on PostgreSQL; MariaDB has no other here either.
+        if (!postgres && !mariadb) 'products.gross nullable: no -> yes',
       };
 
       test("a Laravel 12 application's tables: what is said is what "
           'differs', () async {
-        expect(await differences(), known);
+        expect(await differences(), known());
       });
 
       test('each change of that database is said, and nothing else', () async {
@@ -559,11 +574,7 @@ void main() {
             (
               'alter table products add index products_note (note(10), '
                   'views desc)',
-              {
-                mariadb
-                    ? '$extra  -> INDEX (note(10), views DESC)'
-                    : '$extra  -> INDEX (note(10), views DESC)',
-              },
+              {'$extra  -> INDEX (note(10), views DESC)'},
             ),
             (
               'alter table products add fulltext index products_text (note)',
