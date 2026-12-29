@@ -29,5 +29,5 @@ packages/daravel/lib/src/database/database_manager.dart
   a8379f6dbd8a DatabaseManager.connection: SqlQueue.Resolved
   2ef9c02558c1 DatabaseManager.transaction: SqlQueue.Finish SqlQueue.Crash
 packages/daravel/lib/src/cache/stores.dart
-  5f91e5f57579 DatabaseStore.acquireLock: SqlQueue.TakeOver
+  95f714c2227b DatabaseStore.acquireLock: SqlQueue.TakeOver
   a02204e4da73 DatabaseStore.releaseLock: SqlQueue.Finish
