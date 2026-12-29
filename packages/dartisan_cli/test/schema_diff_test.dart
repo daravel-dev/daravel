@@ -883,6 +883,84 @@ void main() {
     );
   });
 
+  group('copySqlite', () {
+    late Directory dir;
+    late raw.Database source;
+    late raw.Database target;
+    late raw.Database other;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('dartisan_copy_sqlite');
+      source = raw.sqlite3.open(p.join(dir.path, 'source.sqlite'))
+        ..execute('CREATE TABLE t (x BLOB)')
+        ..execute('INSERT INTO t VALUES (zeroblob(20000))');
+      target = raw.sqlite3.open(p.join(dir.path, 'target.sqlite'));
+      other = raw.sqlite3.open(p.join(dir.path, 'target.sqlite'));
+    });
+    tearDown(() async {
+      for (final database in [source, target, other]) {
+        database.close();
+      }
+      await deleteTempDirectory(dir);
+    });
+
+    Future<void> copy({
+      Duration standstill = const Duration(milliseconds: 600),
+      int pages = 25600,
+      bool Function()? stopped,
+    }) =>
+        copySqlite(
+          source,
+          target,
+          standstill: standstill,
+          pages: pages,
+          stopped: stopped,
+        ).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => fail('the copy goes on'),
+        );
+    int rows() =>
+        target.select('SELECT count(*) AS n FROM t').single['n'] as int;
+
+    test('ends when a lock lets it copy nothing for the time given, and '
+        'leaves both databases usable', () async {
+      other.execute('BEGIN EXCLUSIVE');
+      await expectLater(copy(), throwsA(isA<TimeoutException>()));
+      other.execute('ROLLBACK');
+      // The backup is finished: its target is free, and can be copied to.
+      await copy();
+      expect(rows(), 1);
+    });
+
+    test('goes on when the lock is gone in time', () async {
+      other.execute('BEGIN EXCLUSIVE');
+      Timer(const Duration(milliseconds: 300), () => other.execute('ROLLBACK'));
+      await copy(standstill: const Duration(seconds: 3));
+      expect(rows(), 1);
+    });
+
+    test('may take longer than that while it copies', () async {
+      // A step waits 250 ms for the next one: over a second in all.
+      await copy(standstill: const Duration(milliseconds: 400), pages: 1);
+      expect(rows(), 1);
+    });
+
+    test('ends when asked to', () async {
+      var steps = 0;
+      await expectLater(
+        copy(pages: 1, stopped: () => ++steps == 2),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'stopped by a signal',
+          ),
+        ),
+      );
+      expect(steps, 2);
+    });
+  });
+
   group('schema:diff', () {
     late Directory root;
 
@@ -1587,6 +1665,37 @@ void main() {
         scratchTablesAtShutdown,
         containsAll(['diff_users', 'diff_posts']),
         reason: 'shut down while the tables were still there',
+      );
+    });
+
+    test('a signal while the database compared is being copied ends the copy, '
+        'and no temporary database is made', () async {
+      await onApp(createLiveUsers);
+      final exited = Completer<int>();
+      final (code, _, err) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            onSignal(ProcessSignal.sigint);
+            return () async {};
+          },
+          exitProcess: (code) {
+            if (!exited.isCompleted) {
+              exited.complete(code);
+            }
+          },
+          createTemporary: (_, _) => fail('went on to the scratch database'),
+        ),
+      );
+      expect(code, 2);
+      expect(err, contains('stopped by a signal'));
+      expect(await exited.future.timeout(const Duration(seconds: 10)), 130);
+      expect(
+        [for (final entity in root.listSync()) p.basename(entity.path)]
+            .where((name) => name.startsWith('daravel_schema_diff')),
+        isEmpty,
+        reason: 'the snapshot is removed',
       );
     });
 

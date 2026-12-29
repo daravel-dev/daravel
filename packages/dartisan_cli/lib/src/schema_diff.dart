@@ -6,7 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySQLServerException;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
-import 'package:sqlite3/sqlite3.dart' show OpenMode, sqlite3;
+import 'package:sqlite3/sqlite3.dart' show Database, OpenMode, sqlite3;
 
 import '../dartisan_cli.dart';
 
@@ -929,7 +929,11 @@ final class SchemaDiffCommand extends DaravelCommand {
           );
           read = ConnectionConfig(
             driver: to.driver,
-            database: await _snapshot(to.database, dir),
+            database: await _snapshot(
+              to.database,
+              dir,
+              () => signalled != null,
+            ),
             options: to.options,
           );
         } on Object catch (error) {
@@ -1188,7 +1192,11 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// SQLite's own locks, which needs none of the collations or functions
   /// of the application (`VACUUM INTO` would rebuild the schema with
   /// them).
-  static Future<String> _snapshot(String path, Directory dir) async {
+  static Future<String> _snapshot(
+    String path,
+    Directory dir,
+    bool Function() stopped,
+  ) async {
     final copy = p.join(dir.path, 'target.sqlite');
     // By the file a link leads to: SQLite looks for the -wal next to the
     // path it opens, and on Windows it does not follow the link itself.
@@ -1204,7 +1212,7 @@ final class SchemaDiffCommand extends DaravelCommand {
       source.select('SELECT count(*) FROM sqlite_master');
       final target = sqlite3.open(copy);
       try {
-        await source.backup(target, nPage: -1).drain<void>();
+        await copySqlite(source, target, stopped: stopped);
       } finally {
         target.close();
       }
@@ -1249,6 +1257,37 @@ final class SchemaDiffCommand extends DaravelCommand {
     ConnectionConfig config,
   )
   createTemporary;
+}
+
+/// Copies [source] into [target], both open, with SQLite's online backup.
+///
+/// The backup tries a step that a lock refused again without end, and does
+/// one step in one go. So it takes [pages] at a time (100 MB of the default
+/// 4 KB ones), and between two steps ends when [stopped] says so (a
+/// [StateError]) or when nothing was copied for [standstill] (a
+/// [TimeoutException]). Either finishes the backup, so that both databases
+/// can be closed.
+@visibleForTesting
+Future<void> copySqlite(
+  Database source,
+  Database target, {
+  Duration standstill = const Duration(seconds: 5),
+  int pages = 25600,
+  bool Function()? stopped,
+}) async {
+  final still = Stopwatch()..start();
+  double? before;
+  await for (final copied in source.backup(target, nPage: pages)) {
+    if (stopped?.call() ?? false) {
+      throw StateError('stopped by a signal');
+    }
+    if (copied != before) {
+      before = copied;
+      still.reset();
+    } else if (still.elapsed >= standstill) {
+      throw TimeoutException('a lock let nothing be copied', standstill);
+    }
+  }
 }
 
 Future<void> Function() _watchSignals(

@@ -737,7 +737,11 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   directory. A database that stays locked by a writer for more than 5
   seconds, or that a read-only connection cannot read (a journal left by
   a crashed process), exits 2, as does a snapshot that fails (a full
-  disk). A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
+  disk). The copy takes 25,600 pages at a time (100 MB of SQLite's usual
+  ones): Ctrl-C ends it between two steps, and so does a lock that lets
+  nothing be copied for 5 seconds (since 1.37.0). While it goes on it may
+  take as long as it needs, and unless the database is in WAL mode its
+  writers wait for it. A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
   command, so what its providers do at boot (a query on the default
   connection) has happened before the command starts; the promise covers
   what `schema:diff` does.

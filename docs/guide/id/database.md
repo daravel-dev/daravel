@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:30d5b270750b -->
+<!-- sha256:37f18b9c650a -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -786,7 +786,12 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   keluar dengan kode 2 dan menyebut direktorinya. Database yang dikunci
   penulis lebih dari 5 detik, atau yang tidak bisa dibaca koneksi
   read-only (journal yang ditinggalkan proses yang crash), keluar dengan
-  kode 2, begitu juga snapshot yang gagal (disk penuh). File yang tidak
+  kode 2, begitu juga snapshot yang gagal (disk penuh). Salinan dibuat
+  25.600 page sekaligus (100 MB untuk ukuran page SQLite yang biasa):
+  Ctrl-C menghentikannya di antara dua langkah, begitu juga lock yang
+  membuat tidak ada yang tersalin selama 5 detik (sejak 1.37.0). Selama
+  masih berjalan, salinan boleh memakan waktu seperlunya, dan penulis
+  database menunggunya kecuali database dalam mode WAL. File yang tidak
   ada ditolak (kode 2), bukan dibuat. Aplikasi di-boot
   lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
   dilakukan provider-nya saat boot (query di koneksi default) sudah
