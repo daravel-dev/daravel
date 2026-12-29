@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
@@ -162,6 +163,7 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     this.trimBatch = 100,
     this.trimEvery = const Duration(seconds: 1),
     this.maxSnapshots = HorizonService.maxSnapshots,
+    this.snapshotLag = const Duration(seconds: 10),
     this.appMetrics,
     this.logger,
   });
@@ -199,6 +201,13 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
 
   /// The snapshots kept per job name and per queue.
   final int maxSnapshots;
+
+  /// How far a snapshot stays behind the newest jobs: those that ended
+  /// within it are counted by the next one. The rows get their ids before
+  /// their transaction commits, so a row just before the newest one may not
+  /// be there yet, and would never be counted once that one is. Longer than
+  /// a write of records takes.
+  final Duration snapshotLag;
 
   /// Where dropped records are counted.
   final AppMetrics? appMetrics;
@@ -688,25 +697,58 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   ];
 
   @override
-  Future<void> snapshot() =>
-      _outside(() => database.transaction(_snapshot, connection: connection));
+  Future<void> snapshot() => _outside(() async {
+    // Committed before the transaction that takes it, so that of another
+    // snapshot sees it. Two at once may each make one: they are taken, and
+    // written, together.
+    if (!await _table('horizon_snapshots').where('kind', _cursor).exists()) {
+      await _table('horizon_snapshots')
+          .insert({'kind': _cursor, 'key': '', 'taken_at': _now, 'count': 0});
+    }
+    await database.transaction(_snapshot, connection: connection);
+  });
 
   /// The `kind` of the row of `horizon_snapshots` whose `key` is the id of
-  /// the last row of `horizon_job_counts` that a snapshot has counted. By
-  /// their ids, not by the time the jobs ended: a worker writes a job a
-  /// moment after its end, or much later while the next one blocks it.
+  /// the last row of `horizon_job_counts` that a snapshot has counted (empty
+  /// before the first one). By their ids, not by the time the jobs ended: a
+  /// worker writes a job a moment after its end, or much later while the
+  /// next one blocks it.
   static const String _cursor = 'cursor';
 
   Future<void> _snapshot() async {
     final now = _now;
-    final counted = int.tryParse(
-      '${await _table('horizon_snapshots').where('kind', _cursor).max('key')}',
-    );
-    final newest =
-        _number(await _table('horizon_job_counts').max('id'))?.toInt() ?? 0;
+    QueryBuilder cursor() => _table('horizon_snapshots').where('kind', _cursor);
+    // First of all, and a write: it holds the row until the end, so another
+    // snapshot waits here and then reads what this one has counted.
+    await cursor().update({'taken_at': now});
+    final counted = [
+      for (final row in await cursor().select(['key']).get())
+        ?int.tryParse('${row['key']}'),
+    ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
+    // Up to the last row before those of the last moments ([snapshotLag]).
+    // One of a worker whose clock is ahead is not taken for such a row.
+    final lag = snapshotLag.inMilliseconds;
+    final fresh = _number(
+      await _table('horizon_job_counts')
+          .where('id', '>', counted ?? 0)
+          .where('at', '>', now - lag)
+          .where('at', '<=', now + lag)
+          .min('id'),
+    )?.toInt();
+    final settled = _table('horizon_job_counts');
+    if (fresh != null) {
+      settled.where('id', '<', fresh);
+    }
+    // Never back, unless the table was emptied and its ids begin anew.
+    final newest = switch (_number(await settled.max('id'))?.toInt()) {
+      final id? => max(id, counted ?? 0),
+      null => fresh == null ? 0 : counted ?? 0,
+    };
     // The first snapshot of this store, or of a release that kept no cursor:
     // by time, once.
-    final last = await _table('horizon_snapshots').max('taken_at');
+    final last = await _table('horizon_snapshots')
+        .where('kind', '!=', _cursor)
+        .max('taken_at');
     final since = last == null
         ? now - retention.inMilliseconds
         : _number(last)!.toInt();
@@ -770,10 +812,7 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
 
     await add('job', 'name');
     await add('queue', 'queue');
-    await _table('horizon_snapshots').where('kind', _cursor).delete();
-    await _table(
-      'horizon_snapshots',
-    ).insert({'kind': _cursor, 'key': '$newest', 'taken_at': now, 'count': 0});
+    await cursor().update({'key': '$newest'});
   }
 
   @override

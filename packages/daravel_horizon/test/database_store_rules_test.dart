@@ -246,6 +246,42 @@ void main() {
     expect(await rows('horizon_jobs'), 11, reason: 'the first and the last');
   });
 
+  test('a snapshot leaves the newest rows to the next one: a worker may not '
+      'have committed yet what comes before them', () async {
+    final master = DatabaseHorizonStore(db);
+    final start = DateTime.utc(2026, 12, 29, 12);
+    Future<void> commit(int id, int second) => app.run(
+      () => DB.table('horizon_job_counts').insert({
+        'id': id,
+        'uuid': 'job-$id',
+        'status': 'completed',
+        'name': 'SendInvoice',
+        'queue': 'default',
+        'at': start.millisecondsSinceEpoch + second * 1000,
+      }),
+    );
+    Future<List<Object?>> snapshotAt(int second) async {
+      Clock.travelTo(start.add(Duration(seconds: second)));
+      await master.snapshot();
+      final queues = (await master.metrics())['queues']! as Map;
+      return [
+        for (final point in queues['default'] as List? ?? const <Object?>[])
+          (point as Map)['count'],
+      ];
+    }
+
+    await commit(1, 0);
+    expect(await snapshotAt(300), [1]);
+    // Two workers write at once, and the one with the lower id commits last.
+    await commit(3, 599);
+    expect(await snapshotAt(600), [1, 0]);
+    await commit(2, 599);
+    // One whose clock is ahead holds nothing up.
+    await commit(4, 5000);
+    expect(await snapshotAt(900), [1, 0, 3]);
+    expect(await snapshotAt(1200), [1, 0, 3, 0]);
+  });
+
   test('a snapshot counts a job that a worker wrote after the one before it, '
       'whenever the job ended', () async {
     final workers = DatabaseHorizonStore(
@@ -257,6 +293,7 @@ void main() {
     Clock.travelTo(start);
     await workers.record(job('seed'));
     await workers.flush();
+    Clock.travelTo(start.add(const Duration(seconds: 20)));
     await master.snapshot();
     // It ends just before the next snapshot, and is written just after it.
     Clock.travelTo(start.add(const Duration(seconds: 299)));

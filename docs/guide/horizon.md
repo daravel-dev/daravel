@@ -413,8 +413,9 @@ trims them all; on a SQLite file it suits development. Every key of the
 `redis` store but the set of monitored tags expires by itself.
 
 A metric snapshot holds, per job name and per queue, the jobs that finished
-since the previous snapshot and their average run time. The running Horizon
-takes one when `horizon:snapshot` asks for it:
+since the previous snapshot and their average run time. With
+`HORIZON_STORE=database` a job of the last ten seconds is counted by the next
+snapshot. The running Horizon takes one when `horizon:snapshot` asks for it:
 
 ```dart
 // routes/console.dart

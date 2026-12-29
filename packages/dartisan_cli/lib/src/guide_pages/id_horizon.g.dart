@@ -437,8 +437,10 @@ cocok untuk development. Setiap key store `redis` kecuali set tag yang
 dipantau kedaluwarsa dengan sendirinya.
 
 Snapshot metrik berisi, per nama job dan per queue, job yang selesai sejak
-snapshot sebelumnya dan rata-rata waktu jalannya. Horizon yang sedang
-berjalan mengambil satu snapshot saat `horizon:snapshot` memintanya:
+snapshot sebelumnya dan rata-rata waktu jalannya. Dengan
+`HORIZON_STORE=database`, job dari sepuluh detik terakhir dihitung oleh
+snapshot berikutnya. Horizon yang sedang berjalan mengambil satu snapshot saat
+`horizon:snapshot` memintanya:
 
 ```dart
 // routes/console.dart

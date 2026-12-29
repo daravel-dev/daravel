@@ -64,6 +64,7 @@ void main() {
         });
         final store = DatabaseHorizonStore(
           app.container.make<DatabaseManager>(),
+          snapshotLag: Duration.zero,
         );
         return (
           store: store as HorizonStore,
@@ -145,6 +146,80 @@ void main() {
           .value({'store': 'database', 'reason': 'error'});
       expect(dropped(first) + dropped(second), 0);
     }, skip: name.contains('SQLite') ? 'one connection: no race' : null);
+
+    // The schedulers of two machines may ask at once. Rounds with and
+    // without a cursor from before.
+    test(
+      '$name: two snapshots at once count each job once',
+      () async {
+        final settings = env();
+        Application open() =>
+            Application.configure(basePath: Directory.systemTemp.path)
+                .withEnv({'APP_ENV': 'testing', ...settings})
+                .withLogLevel(LogLevel.critical)
+                .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+                .create();
+        final apps = [open(), open()];
+        for (final app in apps) {
+          await app.boot();
+        }
+        addTearDown(() async {
+          await apps.first.run(
+            () async =>
+                const CreateHorizonTables().down(await Schema.builder()),
+          );
+          for (final app in apps) {
+            await app.shutdown();
+          }
+        });
+        final stores = [
+          for (final app in apps)
+            DatabaseHorizonStore(
+              app.container.make<DatabaseManager>(),
+              flushEvery: const Duration(hours: 1),
+              snapshotLag: Duration.zero,
+            ),
+        ];
+        final counted = <int>[];
+        for (var round = 0; round < 6; round++) {
+          await apps.first.run(() async {
+            final schema = await Schema.builder();
+            await const CreateHorizonTables().down(schema);
+            await const CreateHorizonTables().up(schema);
+          });
+          if (round.isOdd) {
+            await stores.first.snapshot();
+          }
+          for (var i = 0; i < 10; i++) {
+            await stores.first.record(
+              RecordedJob(
+                uuid: '$round-$i',
+                name: 'SendInvoice',
+                queue: 'default',
+                status: 'completed',
+                at: DateTime.now().millisecondsSinceEpoch - 1000,
+              ),
+            );
+          }
+          await stores.first.flush();
+          await Future.wait([for (final store in stores) store.snapshot()]);
+          final queues =
+              (await stores.last.metrics())['queues']! as Map<String, Object?>;
+          counted.add(
+            [
+              for (final point in queues['default']! as List<Object?>)
+                (point! as Map)['count'] as int,
+            ].fold(0, (a, b) => a + b),
+          );
+        }
+        expect(counted, List.filled(6, 10));
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+      skip: name.contains('SQLite')
+          ? 'one isolate: the connection that waits for the lock blocks '
+                'the one that has it'
+          : null,
+    );
 
     // The trim is two statements per table (ids with LIMIT, then a delete
     // by id): DELETE … LIMIT is not portable, so each dialect runs it.

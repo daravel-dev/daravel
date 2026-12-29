@@ -404,7 +404,7 @@ dua heartbeat sebelum dianggap hilang, bila itu lebih lama dari empat
 heartbeat (7 detik dengan nilai default).
 
 ## Store
-<!-- sha256:42ced1fd23ac -->
+<!-- sha256:1b7d1126b6af -->
 
 `HORIZON_STORE` menentukan tempat Horizon menyimpan yang ditampilkan
 dashboard: job yang selesai (nama, queue, tag, waktu jalan, worker, baris
@@ -447,8 +447,10 @@ cocok untuk development. Setiap key store `redis` kecuali set tag yang
 dipantau kedaluwarsa dengan sendirinya.
 
 Snapshot metrik berisi, per nama job dan per queue, job yang selesai sejak
-snapshot sebelumnya dan rata-rata waktu jalannya. Horizon yang sedang
-berjalan mengambil satu snapshot saat `horizon:snapshot` memintanya:
+snapshot sebelumnya dan rata-rata waktu jalannya. Dengan
+`HORIZON_STORE=database`, job dari sepuluh detik terakhir dihitung oleh
+snapshot berikutnya. Horizon yang sedang berjalan mengambil satu snapshot saat
+`horizon:snapshot` memintanya:
 
 ```dart
 // routes/console.dart
