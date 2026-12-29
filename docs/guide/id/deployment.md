@@ -1469,7 +1469,7 @@ versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
 kecuali mungkin `open`.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:cd10300e05ab -->
+<!-- sha256:167398ac1455 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1584,7 +1584,7 @@ itu, server tetap mati. Sampai server hidup lagi, setiap koneksi ditolak:
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Hanya untuk `relic`. Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. `core` hanya membaca lebih dulu apa yang tiba bersama head-nya, dan mengalirkan sisa body-nya. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus: dengan `relic` untuk seluruh proses, dengan `core` untuk tiap isolate dari `APP_ISOLATES`. `0` berarti tanpa batas. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | tidak diisi | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. Bila tidak diisi, yang berlaku `HTTP_SEND_TIMEOUT` (60 detik), seperti pada `dart:io`. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | tidak diisi | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. Bila tidak diisi, yang berlaku `HTTP_SEND_TIMEOUT` (300 detik), seperti pada `dart:io`. |
 
 Tidak dilayani dengan `relic`:
 
@@ -1797,7 +1797,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:afac80f348ad -->
+<!-- sha256:8bfc801e025a -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1871,7 +1871,7 @@ menghitung sendiri. Yang sengaja berbeda:
   akal, handler punya waktu selama itu sekali lagi untuk menjawab sebelum
   koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
-  `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT` (60
+  `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT` (300
   detik), diputus; yang membaca pelan tidak. `dart:io` berlaku sama setelah
   `HTTP_SEND_TIMEOUT` di Linux, menurut byte yang sudah sampai, dan tetap
   menunggu klien seperti itu di sistem lain, yang tidak memberi tahu berapa.
@@ -1963,7 +1963,7 @@ bawaan nginx, Caddy, HAProxy), dan tidak ada klien yang menjangkau engine
 ini secara langsung.
 
 ### Di belakang load balancer
-<!-- sha256:4465278eb968 -->
+<!-- sha256:f8a4f541ef60 -->
 
 Load balancer atau proxy terhubung ke aplikasi atas namanya sendiri, jadi
 alamat, skema, dan host request adalah miliknya, kecuali aplikasi
@@ -2074,7 +2074,7 @@ bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
 berhenti membaca menahan buffer proxy, bukan salah satu slot in-flight
 aplikasi. Tanpa proxy seperti itu, klien yang berhenti membaca menahan
 respons dan slotnya sampai [`HTTP_SEND_TIMEOUT`](configuration.md)
-memutusnya (60 detik; dengan `dart:io` hanya di Linux).
+memutusnya (300 detik; dengan `dart:io` hanya di Linux).
 [Server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
 juga punya batasnya sendiri.
 

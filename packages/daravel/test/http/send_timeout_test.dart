@@ -378,8 +378,10 @@ void main() {
   test('the setting is read from the environment', () {
     Duration read(Map<String, String> env) =>
         ServeOptions.fromEnv(Env.fromMap(env)).sendTimeout;
-    expect(read(const {}), const Duration(seconds: 60));
-    expect(const ServeOptions().sendTimeout, const Duration(seconds: 60));
+    // More than the 2 MiB take that a Windows client confirms at once, at
+    // 8 KiB/s: 256 s.
+    expect(read(const {}), const Duration(seconds: 300));
+    expect(const ServeOptions().sendTimeout, const Duration(seconds: 300));
     expect(
       read(const {'HTTP_SEND_TIMEOUT': '90'}),
       const Duration(seconds: 90),

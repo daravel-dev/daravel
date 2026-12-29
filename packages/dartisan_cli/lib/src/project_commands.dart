@@ -2308,7 +2308,7 @@ final class DoctorCommand extends DaravelCommand {
           '$name=0 in production',
           'A client that takes nothing of its answer keeps it in memory, and '
               'its request in flight, for as long as it likes. Leave it unset '
-              '(60s), unless a proxy in front ends such a client.',
+              '(300s), unless a proxy in front ends such a client.',
         ),
       );
     }

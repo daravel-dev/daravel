@@ -1461,7 +1461,7 @@ one, the server stays down. Until it is back, every connection is refused:
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once: with `relic` in the whole process, with `core` in each isolate of `APP_ISOLATES`. `0` sets no cap. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | not set | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. Not set, `HTTP_SEND_TIMEOUT` counts (60 seconds), as on `dart:io`. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | not set | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. Not set, `HTTP_SEND_TIMEOUT` counts (300 seconds), as on `dart:io`. |
 
 Not served with `relic`:
 
@@ -1728,7 +1728,7 @@ isolate for itself. What it does otherwise, on purpose:
   or after a chunk that makes no sense, a handler has once more as long to
   answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`,
-  or without that for `HTTP_SEND_TIMEOUT` (60 seconds), is disconnected; one
+  or without that for `HTTP_SEND_TIMEOUT` (300 seconds), is disconnected; one
   that reads slowly is not. `dart:io` does the same after `HTTP_SEND_TIMEOUT`
   on Linux, by the bytes that arrived, and waits for such a client elsewhere,
   where the system does not tell. It closes the connection of a client of
@@ -1917,7 +1917,7 @@ Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the
 proxy's buffer, not one of the application's in-flight slots. Without such a
 proxy, a client that stops reading holds its response and its slot until
-[`HTTP_SEND_TIMEOUT`](configuration.md) disconnects it (60 seconds; with
+[`HTTP_SEND_TIMEOUT`](configuration.md) disconnects it (300 seconds; with
 `dart:io` on Linux alone).
 [Server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
 have limits of their own besides.

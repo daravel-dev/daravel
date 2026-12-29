@@ -228,7 +228,7 @@ final class ServeOptions {
     this.idleTimeout = const Duration(seconds: 60),
     this.shutdownTimeout = const Duration(seconds: 30),
     this.requestTimeout = const Duration(seconds: 30),
-    this.sendTimeout = const Duration(seconds: 60),
+    this.sendTimeout = const Duration(seconds: 300),
     this.handleSignals = true,
     this.readyTimeout = const Duration(seconds: 30),
     this.embedQueue = false,
@@ -339,7 +339,7 @@ final class ServeOptions {
       ),
       sendTimeout: env.duration(
         'HTTP_SEND_TIMEOUT',
-        const Duration(seconds: 60),
+        const Duration(seconds: 300),
       ),
       embedQueue: embedQueue ?? env.boolean('SERVER_EMBED_QUEUE'),
       embedScheduler: embedScheduler ?? env.boolean('SERVER_EMBED_SCHEDULER'),
@@ -578,13 +578,14 @@ final class ServeOptions {
 
   /// How long a client may take nothing of its answer while some of that
   /// waits for it, before its connection is ended (`HTTP_SEND_TIMEOUT`,
-  /// 60 s; zero for no limit). It counts from the last byte the client took:
+  /// 300 s; zero for no limit). It counts from the last byte the client took:
   /// one that reads slowly is not cut, however long the whole takes, nor is
   /// a stream that has nothing to send, nor an upgraded WebSocket, which has
   /// limits of its own.
   ///
   /// The system of a client that reads slowly makes room in steps, and
-  /// takes nothing between two of them: a limit of a few seconds cuts such
+  /// takes nothing between two of them: that of Windows confirms 2 MiB at a
+  /// time, which at 16 KiB/s takes it two minutes. A shorter limit cuts such
   /// clients. On `dart:io` it holds on Linux alone, which tells how many bytes
   /// arrived; elsewhere no client is disconnected for this.
   final Duration sendTimeout;

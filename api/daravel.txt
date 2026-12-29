@@ -2457,7 +2457,7 @@ ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServeOptions.new(reportForcedStop:) optional bool = false
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
-ctor ServeOptions.new(sendTimeout:) optional Duration = const Duration(seconds: 60)
+ctor ServeOptions.new(sendTimeout:) optional Duration = const Duration(seconds: 300)
 ctor ServeOptions.new(shared:) optional bool = true
 ctor ServeOptions.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServerEngine.new generative

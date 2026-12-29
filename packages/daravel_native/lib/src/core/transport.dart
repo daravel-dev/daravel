@@ -61,7 +61,7 @@ final class CoreTransport implements daravel.ServerTransport {
 
   /// That of `ServeOptions.sendTimeout`, which counts without a
   /// [sendTimeout] here.
-  static const Duration defaultSendTimeout = Duration(seconds: 60);
+  static const Duration defaultSendTimeout = Duration(seconds: 300);
 
   final int inlineBody;
   final int maxConnections;
