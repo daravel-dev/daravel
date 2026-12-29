@@ -547,7 +547,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah
-<!-- sha256:77f37c4c05d2 -->
+<!-- sha256:0ae0949a83eb -->
 
 | Perintah | Fungsi |
 | :-- | :-- |
@@ -557,7 +557,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |
 | `horizon:pause-supervisor <name>`, `horizon:continue-supervisor <name>` | Hal yang sama untuk satu supervisor |
-| `horizon:terminate [--wait]` | Worker menyelesaikan job-nya dan Horizon berhenti; `--wait` menunggu sampai inactive, paling lama 10 menit |
+| `horizon:terminate [--wait]` | Worker menyelesaikan job-nya dan Horizon berhenti; `--wait` menunggu sampai inactive, paling lama 10 menit. Perintah ini gagal bila sampai saat itu Horizon tidak menyatakan sudah berhenti, juga bila Horizon tidak lagi menulis statusnya: apakah worker-nya sudah selesai tidak diketahui |
 | `horizon:clear [--queue=default] [--connection=] [--force]` | Menghapus setiap job sebuah queue; di production hanya dengan `--force` |
 | `horizon:forget <id>`, `horizon:forget --all` | Menghapus satu job gagal, menurut id atau uuid, atau semuanya |
 | `horizon:snapshot` | Meminta Horizon yang berjalan mengambil snapshot metrik |

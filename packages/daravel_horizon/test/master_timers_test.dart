@@ -481,6 +481,72 @@ void main() {
     await stopping;
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  HorizonMaster idle(
+    CacheStore signals,
+    CoordinatorChannel channel, [
+    void Function()? onTerminate,
+  ]) => HorizonMaster(
+    timersApp,
+    const HorizonConfig(
+      plans: [
+        SupervisorPlan(
+          name: SupervisorName('s'),
+          queues: [QueueName('a')],
+          minProcesses: 0,
+          maxProcesses: 1,
+        ),
+      ],
+      heartbeat: Duration(seconds: 1),
+    ),
+    driver: (_) => _HeldDriver(),
+    logger: Logger(minimumLevel: LogLevel.critical),
+    store: channel,
+    signals: CacheRepository(signals),
+    onTerminate: onTerminate,
+  );
+
+  test('a write of the status that is never answered is given up before the '
+      'status is that of a master that is gone', () async {
+    final signals = _HeldStore();
+    final store = CacheRepository(signals);
+    final master = idle(signals, _CountingChannel());
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    signals.holdWrites = Completer<void>();
+    final writes = signals.writes;
+    await until(() => signals.writes > writes, 'a write');
+    signals.holdWrites = null;
+    final hung = DateTime.now();
+    var state = await HorizonSignals.status(store, 'horizon');
+    final before = state['at'];
+    while (state['at'] == before && state['state'] == 'running') {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      state = await HorizonSignals.status(store, 'horizon');
+    }
+    expect(state['state'], 'running');
+    expect(
+      DateTime.now().difference(hung),
+      lessThan(const Duration(seconds: 12)),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a stop writes its last status also when the write before it is never '
+      'answered', () async {
+    final signals = _HeldStore();
+    final master = idle(signals, _CountingChannel());
+    await master.start();
+    signals.holdWrites = Completer<void>();
+    final writes = signals.writes;
+    await until(() => signals.writes > writes, 'a write');
+    signals.holdWrites = null;
+    await master.stop(timeout: const Duration(seconds: 5));
+    final state = await HorizonSignals.status(
+      CacheRepository(signals),
+      'horizon',
+    );
+    expect(state['state'], 'inactive');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('the status of a master that is gone lists no workers', () async {
     final store = CacheRepository(MemoryStore());
     Future<Map<String, Object?>> aged(int ms, String state) async {
@@ -906,30 +972,6 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
   }
-
-  HorizonMaster idle(
-    CacheStore signals,
-    CoordinatorChannel channel, [
-    void Function()? onTerminate,
-  ]) => HorizonMaster(
-    timersApp,
-    const HorizonConfig(
-      plans: [
-        SupervisorPlan(
-          name: SupervisorName('s'),
-          queues: [QueueName('a')],
-          minProcesses: 0,
-          maxProcesses: 1,
-        ),
-      ],
-      heartbeat: Duration(seconds: 1),
-    ),
-    driver: (_) => _HeldDriver(),
-    logger: Logger(minimumLevel: LogLevel.critical),
-    store: channel,
-    signals: CacheRepository(signals),
-    onTerminate: onTerminate,
-  );
 
   test('a master that cannot read the signals at its start does not obey the '
       'command that stopped the one before it', () async {

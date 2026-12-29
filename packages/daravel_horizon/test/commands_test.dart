@@ -279,6 +279,69 @@ void main() {
     },
   );
 
+  group('horizon:terminate --wait', () {
+    late CacheRepository signals;
+    setUp(() {
+      signals = app.container.make<QueueManager>().signalStore!;
+      HorizonTerminateCommand.waitLimit = const Duration(seconds: 5);
+    });
+    tearDown(() {
+      HorizonTerminateCommand.waitLimit = const Duration(minutes: 10);
+    });
+
+    Future<void> status(Duration age, {bool ended = false}) =>
+        HorizonSignals.publishStatus(signals, 'horizon', {
+          'state': ended ? 'inactive' : 'running',
+          'at': DateTime.now().subtract(age).millisecondsSinceEpoch,
+          'supervisors': {
+            'supervisor-1': [
+              if (!ended) {'name': 'w1', 'busy': true},
+            ],
+          },
+        });
+
+    Future<(int?, String, String)> terminate() async {
+      final (out, err) = (_Out(), _Out());
+      final code = await IOOverrides.runZoned(
+        () => dartisan(['horizon:terminate', '--wait']),
+        stdout: () => out,
+        stderr: () => err,
+      );
+      return (code, '${out.text}', '${err.text}');
+    }
+
+    test('a status that runs out meanwhile is no proof that the workers are '
+        'gone: it waits on, and says so', () async {
+      await status(const Duration(seconds: 13));
+      final (code, out, err) = await terminate();
+      expect(code, 1);
+      expect(out, isNot(contains('inactive')));
+      expect('has not written its status'.allMatches(err), hasLength(1));
+      expect(err, contains('not known'));
+    });
+
+    test('a status that comes back after it ran out ends the wait', () async {
+      await status(const Duration(seconds: 13));
+      final ending = Timer(
+        const Duration(milliseconds: 3500),
+        () => unawaited(status(Duration.zero, ended: true)),
+      );
+      addTearDown(ending.cancel);
+      final watch = Stopwatch()..start();
+      final (code, out, _) = await terminate();
+      expect(watch.elapsed, greaterThan(const Duration(seconds: 3)));
+      expect(code, 0);
+      expect(out, contains('Horizon is inactive.'));
+    });
+
+    test('a Horizon that was gone before is not waited for', () async {
+      await status(const Duration(seconds: 16));
+      final (code, out, _) = await terminate();
+      expect(code, 0);
+      expect(out, contains('had not written its status'));
+    });
+  });
+
   test(
     'horizon:clear empties a queue; horizon:forget deletes failed jobs',
     () async {

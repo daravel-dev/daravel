@@ -335,21 +335,22 @@ final class HorizonMaster {
   /// Ends every deadline of [_answer] still running, for [stop].
   final Set<void Function()> _deadlines = {};
 
-  /// What [asked] answers, given up after [answerTimeout], or when [stop] is
-  /// done: unlike that of `Future.timeout`, the timer goes then, which would
-  /// keep the process from ending.
-  Future<T> _answer<T>(Future<T> asked) {
+  /// What [asked] answers, given up after [limit] ([answerTimeout] unless
+  /// given), or when [stop] is done: unlike that of `Future.timeout`, the
+  /// timer goes then, which would keep the process from ending.
+  Future<T> _answer<T>(Future<T> asked, {Duration? limit}) {
+    final after = limit ?? answerTimeout;
     final answer = Completer<T>();
     void giveUp() {
       if (!answer.isCompleted) {
         answer.completeError(
-          TimeoutException('No answer', answerTimeout),
+          TimeoutException('No answer', after),
           StackTrace.current,
         );
       }
     }
 
-    final timer = Timer(answerTimeout, giveUp);
+    final timer = Timer(after, giveUp);
     void end() {
       timer.cancel();
       giveUp();
@@ -616,8 +617,8 @@ final class HorizonMaster {
   /// Writes the status once more, after the one under way, for
   /// [_leastSettling] each at most.
   Future<void> _publishLast() async {
+    await _publishing?.timeout(_leastSettling, onTimeout: () {});
     try {
-      await (_publishing ?? Future<void>.value()).timeout(_leastSettling);
       await _publishStatus().timeout(_leastSettling);
     } on TimeoutException {
       logger.warning(
@@ -626,9 +627,15 @@ final class HorizonMaster {
     }
   }
 
+  /// Given up after [HorizonSignals.statusEvery]: the next write comes at
+  /// once then, before the status before this one counts as that of a master
+  /// that is gone.
   Future<void> _publishStatus() async {
     try {
-      await _answer(HorizonSignals.publishStatus(signals, name, status()));
+      await _answer(
+        HorizonSignals.publishStatus(signals, name, status()),
+        limit: HorizonSignals.statusEvery,
+      );
     } on Object catch (e) {
       logger.warning('Could not publish the Horizon status: $e');
     }

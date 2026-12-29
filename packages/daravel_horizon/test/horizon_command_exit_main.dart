@@ -11,6 +11,43 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_horizon/commands.dart';
 import 'package:daravel_horizon/daravel_horizon.dart';
 
+/// Whether the store of the signals stops answering while Horizon runs.
+bool get hangs => Platform.environment['HORIZON_TEST_HANGS'] == '1';
+
+/// A store of this process that answers one status, and none of the writes
+/// of the status after it.
+final class HangingStore implements CacheStore {
+  static final MemoryStore _kept = MemoryStore();
+  static int _statuses = 0;
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  Future<Object?> get(String key) => _kept.get(key);
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _kept.put(key, value, ttl: ttl);
+
+  @override
+  Future<void> forever(String key, Object? value) =>
+      key == HorizonSignals.statusKey('horizon') && ++_statuses > 1
+      ? Completer<void>().future
+      : _kept.forever(key, value);
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _kept.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _kept.releaseLock(name, owner);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// The application (top-level, as `withHorizon(createApp:)` needs); its
 /// directory comes from `HORIZON_TEST_DIR`.
 Application exitApp() {
@@ -22,11 +59,12 @@ Application exitApp() {
         'DB_DATABASE': '$dir${Platform.pathSeparator}db.sqlite',
         'QUEUE_CONNECTION': 'database',
         'CACHE_STORE': 'file',
-        'QUEUE_SIGNAL_STORE': 'database',
+        'QUEUE_SIGNAL_STORE': hangs ? 'hanging' : 'database',
         'HORIZON_HEARTBEAT_MS': '100',
         'HORIZON_KILL_GRACE': '1',
       })
       .withLogLevel(LogLevel.error)
+      .withCacheStore('hanging', (_) => HangingStore())
       .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
       .withHorizon(
         createApp: exitApp,
@@ -95,7 +133,8 @@ Future<void> main() async {
   const limit = Duration(seconds: 60);
   final int? code;
   try {
-    await dartisan(['horizon:terminate', '--wait']).timeout(limit);
+    // Not waited for when nothing tells the end.
+    await dartisan(['horizon:terminate', if (!hangs) '--wait']).timeout(limit);
     code = await running.timeout(limit);
   } on TimeoutException {
     stderr.writeln('horizon did not stop within ${limit.inSeconds} s');
@@ -103,6 +142,7 @@ Future<void> main() async {
   }
   stdout.writeln('horizon returned $code');
   await stdout.flush();
-  await Isolate.spawn(watchdog, 10);
+  // Less than a write of the status is waited for.
+  await Isolate.spawn(watchdog, hangs ? 2 : 10);
   exitCode = code ?? 0;
 }

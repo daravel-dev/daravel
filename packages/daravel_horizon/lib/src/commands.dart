@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 import 'events.dart';
@@ -471,6 +472,10 @@ final class HorizonTerminateCommand extends _SignalCommand {
     );
   }
 
+  /// How long `--wait` waits; replaceable for tests.
+  @visibleForTesting
+  static Duration waitLimit = const Duration(minutes: 10);
+
   @override
   String get name => 'horizon:terminate';
 
@@ -488,23 +493,48 @@ final class HorizonTerminateCommand extends _SignalCommand {
     if (!(argResults!['wait'] as bool)) {
       return 0;
     }
-    final deadline = DateTime.now().add(const Duration(minutes: 10));
+    final deadline = DateTime.now().add(waitLimit);
+    var alive = false;
+    var silent = false;
     while (DateTime.now().isBefore(deadline)) {
       final state = await HorizonSignals.status(store, _name(app));
-      final supervisors = (state['supervisors'] as Map<String, Object?>?) ?? {};
-      final left = supervisors.values.fold<int>(
-        0,
-        (sum, workers) => sum + (workers! as List<Object?>).length,
-      );
-      if (state['state'] == 'inactive' && left == 0) {
+      final expired = state['expired'] == true;
+      if (expired && !alive) {
+        stdout.writeln(
+          'Horizon is inactive: it had not written its status for '
+          '${_age.inSeconds} seconds before this command.',
+        );
+        return 0;
+      }
+      alive = true;
+      if (!expired &&
+          state['state'] == 'inactive' &&
+          HorizonSignals.workersIn(state) == 0) {
         stdout.writeln('Horizon is inactive.');
         return 0;
       }
+      if (expired && !silent) {
+        // No proof that it ended: its store may not answer it.
+        stderr.writeln(
+          'Horizon has not written its status for ${_age.inSeconds} seconds: '
+          'it was killed, or cannot reach its store. Waiting for it still.',
+        );
+      }
+      silent = expired;
       await Future<void>.delayed(const Duration(seconds: 1));
     }
-    stderr.writeln('Horizon did not stop within 10 minutes.');
+    final limit = '${waitLimit.inMinutes} minutes';
+    stderr.writeln(
+      silent
+          ? 'Horizon did not say within $limit that it stopped: whether its '
+                'workers have ended is not known.'
+          : 'Horizon did not stop within $limit.',
+    );
     return 1;
   }
+
+  /// How old a status is that has run out ([HorizonSignals.status]).
+  static Duration get _age => HorizonSignals.statusEvery * 3;
 }
 
 /// `horizon:clear [--queue=default] [--connection=]`: deletes every job of

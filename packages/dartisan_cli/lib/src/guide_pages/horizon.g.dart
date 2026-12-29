@@ -520,7 +520,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance, and whether it is `running`, `paused` or `inactive` |
 | `horizon:pause`, `horizon:continue` | Every worker stops taking jobs; takes them again |
 | `horizon:pause-supervisor <name>`, `horizon:continue-supervisor <name>` | The same for one supervisor |
-| `horizon:terminate [--wait]` | The workers finish their jobs and Horizon stops; `--wait` waits until it is inactive, for 10 minutes at most |
+| `horizon:terminate [--wait]` | The workers finish their jobs and Horizon stops; `--wait` waits until it is inactive, for 10 minutes at most. It fails when Horizon does not say by then that it stopped, also when it wrote no status any more: whether its workers have ended is not known then |
 | `horizon:clear [--queue=default] [--connection=] [--force]` | Deletes every job of a queue; in production only with `--force` |
 | `horizon:forget <id>`, `horizon:forget --all` | Deletes one failed job, by id or uuid, or all of them |
 | `horizon:snapshot` | Asks the running Horizon to take a metric snapshot |
