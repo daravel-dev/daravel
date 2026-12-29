@@ -1,0 +1,99 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel_s3/daravel_s3.dart';
+import 'package:test/test.dart';
+
+/// Servers that only resemble S3, and what stands between them and the
+/// application: a call that did not do what it was asked for says so.
+void main() {
+  /// What the server got, as `GET /b?list-type=2`.
+  late List<String> asked;
+
+  /// A disk on a server that gives each request to [answer].
+  Future<S3Disk> disk(
+    FutureOr<void> Function(HttpRequest request, String body) answer, {
+    int retries = 0,
+  }) async {
+    asked = [];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      asked.add('${request.method} ${request.uri}');
+      final body = await latin1.decodeStream(request);
+      await answer(request, body);
+      await request.response.close();
+    });
+    final client = S3Client(
+      signer: const SigV4Signer(
+        accessKey: 'AKID',
+        secretKey: 'secret',
+        region: 'us-east-1',
+      ),
+      bucket: 'b',
+      endpoint: 'http://127.0.0.1:${server.port}',
+      pathStyle: true,
+      retries: retries,
+      retryDelay: Duration.zero,
+      timeout: const Duration(seconds: 15),
+    );
+    addTearDown(client.close);
+    return S3Disk('s3', client, partSize: 4);
+  }
+
+  String page(List<String> keys, {String more = ''}) =>
+      '<ListBucketResult>'
+      '${[for (final key in keys) '<Contents><Key>$key</Key></Contents>'].join()}'
+      '$more</ListBucketResult>';
+
+  Matcher s3Error([String? words]) => throwsA(
+    isA<S3Exception>().having(
+      (e) => e.message,
+      'message',
+      words == null ? isNotEmpty : contains(words),
+    ),
+  );
+
+  group('a listing', () {
+    test('that goes on without saying where is an error, not the first '
+        'thousand', () async {
+      // The answer of the first version of the call (`NextMarker`).
+      final s3 = await disk(
+        (request, _) => request.response.write(
+          page([
+            'a',
+            'b',
+          ], more: '<IsTruncated>true</IsTruncated><NextMarker>b</NextMarker>'),
+        ),
+      );
+      await expectLater(s3.allFiles(), s3Error('NextContinuationToken'));
+    });
+
+    test('that names the same place again ends', () async {
+      final s3 = await disk(
+        (request, _) => request.response.write(
+          page(
+            ['a', 'b'],
+            more:
+                '<IsTruncated>true</IsTruncated>'
+                '<NextContinuationToken>t</NextContinuationToken>',
+          ),
+        ),
+      );
+      await expectLater(
+        s3.allFiles().timeout(const Duration(seconds: 5)),
+        s3Error('NextContinuationToken'),
+      );
+      expect(asked, hasLength(2));
+    });
+
+    test('that is a page of something else is not an empty one', () async {
+      final s3 = await disk(
+        (request, _) => request.response.write('<html>Please log in</html>'),
+      );
+      await expectLater(s3.files(), s3Error());
+      await expectLater(s3.deleteDirectory('old'), s3Error());
+    });
+  });
+}

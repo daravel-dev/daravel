@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- `daravel_s3`: a listing (`files`, `allFiles`, `directories`, `deleteDirectory`) that the server cuts at 1,000 names without saying where it goes on, as one does that only knows the first version of the call, is an `S3Exception`; it passed for the whole. So is an answer that is no listing (the page of a proxy), which passed for an empty directory, and a server that names the same place again no longer keeps the caller in a loop for ever.
 - `daravel_session`: the name of the session cookie is `Str::slug(APP_NAME, '_')` as Laravel makes it, so that the two applications share the visitor's session: `Joe's Shop` gives `joes_shop_session`, where it gave `joe_s_shop_session`, and `Café` gives `cafe_session`, where it gave `caf_session`.
 - `daravel_session`: a `*` anywhere in a pattern of `withSession(csrfExcept: ...)` stands for any text (`shops/*/webhook`), a slash at its end does not count, and a pattern can be a whole URL (`https://shop.test/webhooks/*`), as in Laravel. Only a `*` at the end worked; the others left the webhook with a `419`.
 - `daravel_session`: a session in the table or in a file whose bytes are no UTF-8 starts empty, as any other that cannot be read. PHP stores one when `substr()` cut a character in half, and every request of that visitor was a `500` until their session ended.

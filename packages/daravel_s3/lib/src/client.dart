@@ -467,12 +467,14 @@ final class S3Client {
   }
 
   /// Every key under [prefix] (and, with a [delimiter], the common
-  /// prefixes directly below it), following continuation tokens.
+  /// prefixes directly below it), following continuation tokens. An answer
+  /// that is no listing, or that goes on without saying where, is an
+  /// [S3Exception]: never a listing that lacks something.
   Future<S3Listing> listObjects(String prefix, {String? delimiter}) async {
     final keys = <String>[];
     final prefixes = <String>[];
     String? token;
-    do {
+    while (true) {
       final result = await send(
         'GET',
         '',
@@ -484,6 +486,12 @@ final class S3Client {
         },
       );
       final xml = _text(result.body);
+      if (!xml.contains('<ListBucketResult')) {
+        throw S3Exception(
+          'S3 listing of $bucket: the answer is no listing.',
+          status: result.response.statusCode,
+        );
+      }
       for (final block in xmlBlocks(xml, 'Contents')) {
         if (xmlValue(block, 'Key') case final String key) {
           keys.add(key);
@@ -494,10 +502,20 @@ final class S3Client {
           prefixes.add(common);
         }
       }
-      token = xmlValue(xml, 'IsTruncated') == 'true'
-          ? xmlValue(xml, 'NextContinuationToken')
-          : null;
-    } while (token != null);
+      if (xmlValue(xml, 'IsTruncated') != 'true') {
+        break;
+      }
+      final next = xmlValue(xml, 'NextContinuationToken');
+      if (next == null || next == token) {
+        // What is there would pass for all there is.
+        throw S3Exception(
+          'S3 listing of $bucket: it goes on, without a new '
+          'NextContinuationToken (is the server one of ListObjectsV2?).',
+          status: result.response.statusCode,
+        );
+      }
+      token = next;
+    }
     return (keys: keys, prefixes: prefixes);
   }
 
