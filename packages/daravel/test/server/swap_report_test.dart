@@ -159,6 +159,12 @@ void main() {
         two,
         'served before too, and asks by its dartisan',
       ),
+      (
+        two,
+        '/srv/app/releases/2/bin/dartisan',
+        '/srv/app/releases/2/bin/dartisan',
+        'is served by its dartisan, before too',
+      ),
       (one, one, two, 'is the one before'),
       (null, one, one, 'is not known (dartisan serve:swap)'),
     ]) {

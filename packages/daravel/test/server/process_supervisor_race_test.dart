@@ -102,9 +102,14 @@ void main() {
       (13, false, 13, 'that cut requests off, and was asked to say so'),
       (-9, false, 0, 'that something killed'),
       (-9, true, 13, 'that something killed, as the system out of memory'),
-      (-15, true, 13, 'that a second SIGTERM ended'),
-      // How this program itself stops a child there.
-      if (Platform.isWindows) (-1, true, 0, 'that Windows ended for the stop'),
+      // How the stop itself ends a child at once: always on Windows, and
+      // elsewhere one that has not begun to hear signals, nor to serve.
+      (
+        Platform.isWindows ? -1 : -15,
+        true,
+        0,
+        'that the signal of the stop ended at once',
+      ),
     ]) {
       test('a child $what in the stop: exit code $expected with '
           'reportForcedStop: $report', () async {

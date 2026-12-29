@@ -264,11 +264,15 @@ final class _Reported {
 }
 
 /// Whether [asks] belongs to the release that the program [runs]: it is that
-/// one, or the `dartisan` beside it. Two releases may lie in one directory.
+/// one, or one of the two is the `dartisan` beside the other. Two releases
+/// may lie in one directory.
 bool _isOfRelease(String asks, String runs) =>
     asks == runs ||
-    (p.basenameWithoutExtension(asks) == 'dartisan' &&
-        p.dirname(asks) == p.dirname(runs));
+    (p.dirname(asks) == p.dirname(runs) &&
+        [
+          asks,
+          runs,
+        ].any((one) => p.basenameWithoutExtension(one) == 'dartisan'));
 
 /// Whether a launcher holds [lock]. Beside others that ask: one that took it
 /// for itself would look like a launcher to them.
