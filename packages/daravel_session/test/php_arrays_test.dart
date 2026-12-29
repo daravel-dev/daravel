@@ -1,6 +1,8 @@
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
+
 /// A PHP array is a list or a map here, whichever its keys make it: the
 /// session reads and changes both as Laravel's `Arr` does.
 void main() {
@@ -111,6 +113,102 @@ void main() {
         'address': {'city': 'Denpasar'},
       });
     });
+
+    // Each way in which the application gets a map or a list of the session.
+    for (final (name, read) in <(String, Object? Function(Session))>[
+      ('get', (session) => session.get<Object>('user.address')),
+      (
+        'get of what is around it',
+        (session) => (session.get<Map<String, Object?>>('user')!)['address'],
+      ),
+      (
+        'all',
+        (session) => (session.all['user']! as Map<String, Object?>)['address'],
+      ),
+      (
+        'old',
+        (session) {
+          session.put('_old_input', <String, Object?>{});
+          for (final MapEntry(:key, :value) in const {
+            'city': 'Ubud',
+            'tags': ['a', 'b'],
+          }.entries) {
+            session.put('_old_input.address.$key', value);
+          }
+          return session.old<Object>('address');
+        },
+      ),
+    ]) {
+      test('what $name gave does not change with a later put, forget or '
+          'push', () async {
+        final session = await after((_) {});
+        session
+          ..put('user.address.city', 'Ubud')
+          ..put('user.address.tags', ['a'])
+          ..put('user.address.tags.1', 'b');
+        final given = read(session);
+        final at = name == 'old' ? '_old_input.address' : 'user.address';
+        session
+          ..put('$at.city', 'Kuta')
+          ..put('$at.zip', '80571')
+          ..put('$at.tags.0', 'x')
+          ..forget('$at.tags.1')
+          ..push('$at.tags', 'y')
+          ..put('$at.tags.0', 'z')
+          ..forget('$at.city');
+        expect(given, {
+          'city': 'Ubud',
+          'tags': ['a', 'b'],
+        });
+        expect(session.get<Object>(at), {
+          'zip': '80571',
+          'tags': ['z', 'y'],
+        });
+      });
+    }
+
+    // A cart that is filled item by item: each put copied all that was there.
+    for (final (name, run) in <(String, void Function(Session, int))>[
+      (
+        'puts into a map',
+        (session, n) {
+          for (var i = 0; i < n; i++) {
+            session.put('cart.p$i', i);
+          }
+        },
+      ),
+      (
+        'puts into the maps of a list, with reads of what is in them',
+        (session, n) {
+          for (var i = 0; i < n; i++) {
+            session.put('cart.$i.qty', i);
+            session.get<int>('cart.$i.qty');
+          }
+        },
+      ),
+      (
+        'puts and forgets',
+        (session, n) {
+          for (var i = 0; i < n; i++) {
+            session.put('cart.p$i', i);
+          }
+          for (var i = 0; i < n; i++) {
+            session.forget('cart.p$i');
+          }
+        },
+      ),
+    ]) {
+      test('many $name are linear work', () async {
+        await expectLinear(
+          8000,
+          (n) => () {
+            final session = Session(name: 's', handler: handler);
+            run(session..put('cart', const <Object?>[]), n);
+            return session;
+          },
+        );
+      });
+    }
 
     test('a list that takes no change is left as it is', () async {
       final session = await after((_) {});

@@ -168,6 +168,7 @@ final class Session implements SessionStore {
   Map<String, Object?> get all {
     _check();
     _touched = true;
+    _own = null;
     return Map.unmodifiable(_attributes);
   }
 
@@ -582,7 +583,7 @@ final class Session implements SessionStore {
   /// Appends [value] to the list under [key]; a PHP array with a gap in its
   /// numbers, which is a map here, gets it under the next one.
   void push(String key, Object? value) {
-    put(key, switch (get<Object>(key)) {
+    put(key, switch (_lookup(key).$2) {
       final List<Object?> list => [...list, value],
       // A PHP array with a gap in its numbers, or with names.
       final Map<Object?, Object?> map => <String, Object?>{
@@ -847,9 +848,15 @@ final class Session implements SessionStore {
     final value = _lookup(key).$2;
     if (!_isPlain(value)) {
       _touched = true;
+      _own = null;
     }
     return value;
   }
+
+  /// The maps and lists in the session that nobody else holds: copies that
+  /// [_container] made. None once the application has been given a map or a
+  /// list, which may be one of them or have one in it.
+  Set<Object?>? _own;
 
   static bool _isPlain(Object? value) => switch (value) {
     null || String() || num() || bool() => true,
@@ -921,23 +928,36 @@ final class Session implements SessionStore {
     _assign(parts, value);
   }
 
-  void _assign(List<String> parts, Object? value) {
+  /// The map or list that the last of [parts] is in, made when it is missing,
+  /// for a change. It and those around it are copies: the application may hold
+  /// what is there, or it takes no change. One that is [_own] stays, or many
+  /// changes in a row would copy all of it each time.
+  Object _container(List<String> parts) {
     Object node = _attributes;
     for (var i = 0; i < parts.length - 1; i++) {
       final (_, child) = _entry(node, parts[i]);
-      // A copy: the application may hold what is there, or it takes no change.
+      final isOwn = _own?.contains(child) ?? false;
       final Object next = switch (child) {
-        final Map<Object?, Object?> map => _named(map),
+        final Map<Object?, Object?> map => isOwn ? map : _named(map),
         // A map once its keys are no longer 0, 1, 2, ...
         final List<Object?> list => switch (_place(parts[i + 1])) {
-          final at? when at <= list.length => List<Object?>.of(list),
+          final at? when at <= list.length =>
+            isOwn ? list : List<Object?>.of(list),
           _ => _numbered(list),
         },
         _ => <String, Object?>{},
       };
-      _store(node, parts[i], next);
+      if (!identical(next, child)) {
+        _store(node, parts[i], next);
+        (_own ??= Set.identity()).add(next);
+      }
       node = next;
     }
+    return node;
+  }
+
+  void _assign(List<String> parts, Object? value) {
+    final node = _container(parts);
     final (found, held) = _entry(node, parts.last);
     if (!found || !_isSame(held, value)) {
       _store(node, parts.last, value);
@@ -957,24 +977,23 @@ final class Session implements SessionStore {
   void _remove(String key) {
     _writing("forget('$key')");
     final parts = key.split('.');
-    final parent = parts.sublist(0, parts.length - 1);
-    final (_, node) = _walk(_attributes, parent);
-    if (!_entry(node, parts.last).$1) {
+    if (!_walk(_attributes, parts).$1) {
       return;
     }
+    final node = _container(parts);
     if (node is List<Object?>) {
       final at = _place(parts.last)!;
-      // As in PHP, the items after it keep their numbers.
-      _assign(
-        parent,
-        at == node.length - 1
-            ? node.sublist(0, at)
-            : _numbered(node, except: at),
-      );
-    } else if (parent.isEmpty) {
-      _attributes.remove(parts.last);
+      if (at == node.length - 1) {
+        node.removeLast();
+      } else {
+        // As in PHP, the items after it keep their numbers.
+        _assign(
+          parts.sublist(0, parts.length - 1),
+          _numbered(node, except: at),
+        );
+      }
     } else if (node is Map<Object?, Object?>) {
-      _assign(parent, _named(node)..remove(parts.last));
+      node.remove(parts.last);
     }
     _touched = true;
   }
