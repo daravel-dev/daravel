@@ -376,6 +376,21 @@ void main() {
     expect(await manager.swap(), isA<Swapped>());
   });
 
+  test('a new child whose readiness leads elsewhere is not ready', () async {
+    final manager = await started(readyTimeout: const Duration(seconds: 1));
+    redirected.addAll([port + 2, port + 3]);
+    expect(
+      await manager.swap(),
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        contains('answered 302'),
+      ),
+    );
+    expect(manager.generation, 0);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',

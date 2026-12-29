@@ -1221,6 +1221,8 @@ final class ProcessSupervisor {
           .get(options.host, port, path)
           .timeout(const Duration(seconds: 2));
       final token = _token;
+      // Its own answer counts, not that of the place it leads to.
+      request.followRedirects = false;
       request.headers.set(_tokenHeader, token);
       // The headers tell: the body, which may never end, is not read.
       final response = await request.close().timeout(
@@ -1290,6 +1292,8 @@ final class ProcessSupervisor {
             final request = await client
                 .get(options.host, port, path)
                 .timeout(_atMost(const Duration(seconds: 2), left()));
+            // A page behind a redirect is there when nothing is ready.
+            request.followRedirects = false;
             request.headers.set(_tokenHeader, token);
             final response = await request.close().timeout(
               _atMost(const Duration(seconds: 5), left()),

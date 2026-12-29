@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - `APP_PROCESSES` and `SERVER_SWAP`: a `SIGHUP` (or `serve:swap`) before every process of a server that starts listens is refused with a warning. It was taken, and could end with both generations stopped. A deploy that starts the server and swaps it at once has to wait until it serves.
+- A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
 
 ### Fixed
 
