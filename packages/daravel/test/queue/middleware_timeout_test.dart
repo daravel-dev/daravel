@@ -23,6 +23,9 @@ final class _Guarded extends Job {
   Duration get timeout => const Duration(milliseconds: 300);
 
   @override
+  bool get deleteWhenMissingModels => true;
+
+  @override
   List<JobMiddleware> get middleware => [?_middleware];
 
   @override
@@ -288,6 +291,20 @@ void main() {
     await app.run(() async {
       await swallow(2, (ctx) => ctx.release());
       expect((await DB.table('jobs').first())!['reserved_at'], isNull);
+    });
+  });
+
+  test('what a middleware throws instead does not change it', () async {
+    await app.run(() async {
+      Never missing(JobContext _) => throw ModelNotFoundException('Order', [1]);
+      expect(await swallow(2, missing), isEmpty);
+      expect(await failed(), isEmpty);
+      expect((await DB.table('jobs').first())!['reserved_at'], isNull);
+      await DB.table('jobs').delete();
+
+      expect(await swallow(1, missing), isEmpty);
+      expect((await failed()).single.exception, contains('has timed out'));
+      expect(await Queue.size('default'), 0);
     });
   });
 
