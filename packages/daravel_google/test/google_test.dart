@@ -802,23 +802,57 @@ void main() {
     });
 
     test('patch moves a whole day to a time, and back', () async {
-      // Google merges `start` with the one it has, and refuses an event with
-      // both a date and a dateTime.
-      await calendar.patch(
+      // As Google does: what is sent is merged into what the event has, a null
+      // takes a field away, and a date beside a dateTime is refused.
+      final event = <String, Object?>{
+        'id': 'evt1',
+        'start': {'date': '2026-10-28'},
+        'end': {'date': '2026-10-29'},
+      };
+      final http = HttpClientFactory()
+        ..fake({
+          '*': (ClientRequest request) {
+            final sent = request.data();
+            for (final field in ['start', 'end']) {
+              final time = {
+                ...event[field]! as Map<String, Object?>,
+                ...sent[field]! as Map<String, Object?>,
+              }..removeWhere((_, value) => value == null);
+              if (time.containsKey('date') == time.containsKey('dateTime')) {
+                return Http.response({
+                  'error': {'code': 400, 'message': 'Invalid $field time.'},
+                }, 400);
+              }
+              event[field] = time;
+            }
+            return Http.response(event);
+          },
+        });
+      final merging = GoogleCalendar(
+        const GoogleCredentials.token('tok'),
+        timeZone: 'Asia/Makassar',
+        http: http,
+      );
+
+      final timed = await merging.patch(
         'evt1',
         CalendarEvent(
           start: EventTime(DateTime(2026, 10, 28, 7, 30)),
+          end: EventTime(DateTime(2026, 10, 28, 9)),
+        ),
+      );
+      expect(timed.start!.allDay, isFalse);
+      expect(timed.end!.allDay, isFalse);
+
+      final whole = await merging.patch(
+        'evt1',
+        CalendarEvent(
+          start: EventTime.date(DateTime(2026, 10, 28)),
           end: EventTime.date(DateTime(2026, 10, 29)),
         ),
       );
-      expect(fake.recorded.single.data(), {
-        'start': {
-          'date': null,
-          'dateTime': '2026-10-28T07:30:00',
-          'timeZone': 'Asia/Makassar',
-        },
-        'end': {'dateTime': null, 'date': '2026-10-29'},
-      });
+      expect(whole.start!.allDay, isTrue);
+      expect(whole.end!.allDay, isTrue);
     });
 
     test('lists every page in order of start', () async {
