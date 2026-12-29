@@ -126,7 +126,64 @@ void _tests({String? databaseUrl}) {
     final response = await app.handle(Request.fake(path: '/pulse/api/stats'));
     final page = jsonDecode(await response.bodyText()) as Map<String, Object?>;
     expect(page['left_out'], {'slow_queries': 10});
+    // The page falls back on this isolate when it cannot read the storage.
+    final stored = await app.run(
+      () => App.make<PulseStorage>().reports(
+        from: Clock.now().subtract(const Duration(hours: 1)),
+      ),
+    );
+    final snapshot = PulseSnapshot.build(
+      stored,
+      window: const Duration(hours: 1),
+      now: Clock.now(),
+    );
+    expect(snapshot['left_out'], {'slow_queries': 10});
   });
+
+  test('nor does the count of what one card left out take from '
+      'another', () async {
+    Clock.fake(DateTime.utc(2026, 12, 29, 12, 5));
+    addTearDown(Clock.restore);
+    final recorder = PulseRecorder(worker: 'w0');
+    for (var i = 0; i < recorder.maxGroups + 10; i++) {
+      recorder.recordJob('job-$i', 'default', const Duration(seconds: 2));
+    }
+    await app.run(() async {
+      final storage = App.make<PulseStorage>();
+      await storage.store(recorder.takeChanges());
+      Clock.travel(const Duration(minutes: 10));
+      for (var i = 0; i < recorder.maxGroups + 1; i++) {
+        recorder.recordQuery('select $i', 'pgsql', const Duration(seconds: 2));
+      }
+      await storage.store(recorder.takeChanges());
+      // The same from many other isolates.
+      final row = (await DB
+          .table('daravel_pulse_entries')
+          .where('kind', 'like', 'left_out%')
+          .orderBy('id', 'desc')
+          .first())!;
+      const cap = DatabasePulseStorage.maxEntriesPerKind;
+      for (var i = 0; i < cap; i += 500) {
+        await DB.table('daravel_pulse_entries').insert([
+          for (var n = i; n < i + 500; n++)
+            {
+              'instance': 'web-$n#1',
+              'bucket_at': row['bucket_at'],
+              'kind': row['kind'],
+              'data': row['data'],
+            },
+        ]);
+      }
+      final snapshot = PulseSnapshot.build(
+        await storage.reports(
+          from: Clock.now().subtract(const Duration(hours: 1)),
+        ),
+        window: const Duration(hours: 1),
+        now: Clock.now(),
+      );
+      expect(snapshot['left_out'], {'jobs': 10, 'slow_queries': cap});
+    });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a card with more entries than are read takes none from '
       'another', () async {

@@ -188,6 +188,8 @@ void main() {
             slow: true,
           );
       }
+      // One that has its place keeps it, also when all are taken.
+      two.recordQuery('select 0', 'pgsql', Duration(seconds: 1));
       Clock.travel(const Duration(minutes: 10));
       for (final method in ['GET', 'JOB']) {
         for (var i = 0; i < two.maxGroups + 1; i++) {
@@ -201,13 +203,16 @@ void main() {
           );
         }
       }
-      // One that has its place does not lose it.
-      two.recordQuery('select 0', 'pgsql', Duration(seconds: 1));
       expect(snapshot()['left_out'], {
         'slow_requests': 1950,
         'slow_queries': 2000,
         'query_storms': 2,
       });
+      expect(
+        (snapshot()['slow_queries']! as List<Object?>).first,
+        allOf(containsPair('sql', 'select 0'), containsPair('count', 3)),
+        reason: 'once in one isolate, twice in the other',
+      );
       expect(
         jsonEncode(one.report()).length,
         lessThan(100000),

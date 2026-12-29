@@ -400,7 +400,7 @@ final class DatabasePulseStorage implements PulseStorage {
     // The newest [maxEntriesPerKind] of each card, by bucket (a catch-up
     // writes old buckets after new ones): every server's groups of a day
     // could be millions.
-    // One statement for all the cards; each part reads the index by itself.
+    // One statement for all the cards, each part with a limit of its own.
     QueryBuilder newest(String kind) => _table('daravel_pulse_entries')
         .select(['instance', 'bucket_at', 'kind', 'data'])
         .where('kind', kind)

@@ -62,12 +62,20 @@ final class PulseRecorder {
     'work_storms',
     'pool_waits',
     'parity_drifts',
-    _leftOut,
+    'left_out:requests',
+    'left_out:queries',
+    'left_out:exceptions',
+    'left_out:jobs',
+    'left_out:storms',
+    'left_out:work_storms',
+    'left_out:pool_waits',
+    'left_out:parity_drifts',
   ];
 
-  /// The kind that counts, by kind, what came after the [maxGroups] different
-  /// ones of its ten minutes.
-  static const String _leftOut = 'left_out';
+  /// How the kind begins that counts, for the kind named after it, what came
+  /// after the [maxGroups] different ones of its ten minutes: a kind for each,
+  /// so that in a [PulseStorage] none takes the places of another.
+  static const String _leftOut = 'left_out:';
 
   /// What [recordStorm] is given in place of a request's method for the work
   /// that is none. These are a kind of their own (`work_storms`), and so have
@@ -380,8 +388,12 @@ final class PulseRecorder {
     final digest = sha256.convert(utf8.encode(key)).toString();
     var group = groups[digest];
     if (group == null) {
-      if (groups.length >= maxGroups && kind != _leftOut) {
-        _group(_leftOut, kind, now, duration, {'of': kind});
+      if (groups.length >= maxGroups) {
+        // Straight to its one group: this runs most when there is too much.
+        _buckets[start]!
+            .putIfAbsent('$_leftOut$kind', () => {})
+            .putIfAbsent(kind, () => _Group(kind))
+            .add(ms, duration, const {});
         return null;
       }
       group = groups[digest] = _Group(digest);
@@ -588,15 +600,22 @@ abstract final class PulseSnapshot {
           ..._top(groups[kind]!.values, kind, limit),
       ]..sort((a, b) => (b['max_ms']! as num).compareTo(a['max_ms']! as num)),
       // How often something was too much for the places of its ten minutes.
-      'left_out': _leftOut(groups['left_out']!.values),
+      'left_out': _leftOut(groups),
     };
   }
 
-  static Map<String, int> _leftOut(Iterable<Map<String, Object?>> groups) {
+  static Map<String, int> _leftOut(
+    Map<String, Map<String, Map<String, Object?>>> groups,
+  ) {
     final counts = <String, int>{};
-    for (final group in groups) {
-      final name = _output[group['of']] ?? 'query_storms';
-      counts[name] = (counts[name] ?? 0) + (group['count']! as int);
+    for (final MapEntry(key: kind, :value) in groups.entries) {
+      if (!kind.startsWith(PulseRecorder._leftOut)) {
+        continue;
+      }
+      for (final MapEntry(key: of, value: group) in value.entries) {
+        final name = _output[of] ?? 'query_storms';
+        counts[name] = (counts[name] ?? 0) + (group['count']! as int);
+      }
     }
     return counts;
   }
