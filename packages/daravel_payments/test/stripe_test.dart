@@ -141,4 +141,22 @@ void main() {
       expect(await notify(completed()), (409, '{"status":"unknownOrder"}'));
     },
   );
+
+  test('paid_at is when it was paid, not when the notification came', () async {
+    await app.run(
+      () => Payment.checkout(
+        const PaymentRequest(
+          orderId: 'ORDER-1',
+          amount: 19.99,
+          currency: 'USD',
+        ),
+      ),
+    );
+    // Stripe sent it again until the application was back, two days later.
+    final paid = DateTime.utc(2026, 12, 30, 23, 50);
+    Clock.fake(paid.add(const Duration(days: 2)));
+    addTearDown(Clock.restore);
+    await notify(completed(created: paid.millisecondsSinceEpoch ~/ 1000));
+    expect((await record())!.paidAt, paid);
+  });
 }

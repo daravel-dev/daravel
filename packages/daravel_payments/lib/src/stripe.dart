@@ -161,7 +161,17 @@ final class StripeGateway implements PaymentGateway {
       'checkout.session.expired' => PaymentStatus.expired,
       _ => null,
     };
-    return requireAmountWhenPaid(_session(object, status, '${event['id']}'));
+    final created = event['created'];
+    return requireAmountWhenPaid(
+      _session(
+        object,
+        status,
+        '${event['id']}',
+        occurredAt: created is int
+            ? DateTime.fromMillisecondsSinceEpoch(created * 1000, isUtc: true)
+            : null,
+      ),
+    );
   }
 
   /// Throws [InvalidPaymentSignatureException] unless [header] holds a
@@ -202,8 +212,9 @@ final class StripeGateway implements PaymentGateway {
   PaymentEvent _session(
     Map<String, Object?> session,
     PaymentStatus? status,
-    String eventId,
-  ) {
+    String eventId, {
+    DateTime? occurredAt,
+  }) {
     final currency = (session['currency'] as String?)?.toUpperCase();
     final total = session['amount_total'] as int?;
     final metadata = session['metadata'] as Map<String, Object?>?;
@@ -223,6 +234,7 @@ final class StripeGateway implements PaymentGateway {
               as String?,
       reference: session['id'] as String?,
       checkoutReference: session['id'] as String?,
+      occurredAt: occurredAt,
       raw: session,
     );
   }
