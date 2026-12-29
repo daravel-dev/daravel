@@ -37,6 +37,9 @@ final class HorizonWorker {
   /// The queues it was last assigned, comma separated.
   String queues = '';
 
+  /// The queues it was started with.
+  String _startedOn = '';
+
   /// The last heartbeat (wall clock), or the spawn time before one.
   DateTime lastSeen = DateTime.now();
 
@@ -766,7 +769,8 @@ final class HorizonMaster {
     final planName = plan.name.value;
     final n = _next[planName] = (_next[planName] ?? 0) + 1;
     final worker = HorizonWorker._('horizon-$planName-$n', plan)
-      ..queues = queues;
+      ..queues = queues
+      .._startedOn = queues;
     _pools[planName]!.add(worker);
     // Spawned paused, so its exit is reported on the report port, after
     // its Exited if it sent one (one port keeps the order): an exit
@@ -837,12 +841,17 @@ final class HorizonMaster {
         // A worker's first message: where it takes commands.
         final w = _worker(name);
         w?._port = port;
-        if (w != null && _isPaused(w)) {
-          port.send(const Pause());
-        }
-        if (w != null && w.stopping) {
-          // Told before it could hear it.
-          port.send(const Stop());
+        if (w != null) {
+          // What it was told before it could hear it.
+          if (w.queues != w._startedOn) {
+            port.send(Assign(w.queues));
+          }
+          if (_isPaused(w)) {
+            port.send(const Pause());
+          }
+          if (w.stopping) {
+            port.send(const Stop());
+          }
         }
       case ['gone', final String name]:
         final w = _worker(name);

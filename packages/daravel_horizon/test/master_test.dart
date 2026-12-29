@@ -1131,6 +1131,40 @@ void main() {
   );
 
   test(
+    'queues given to a worker that is still starting reach it: it polls '
+    'only its own',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final m = master(
+        SupervisorPlan(
+          name: const SupervisorName('s'),
+          queues: const [QueueName('a'), QueueName('b')],
+          balance: BalanceStrategy.simple,
+          maxProcesses: 2,
+          sleep: const Duration(milliseconds: 50),
+        ),
+        // Answers at once: the first worker, started on both queues, is
+        // given `a` before its isolate has said a word.
+        wrap: _InstantDriver.new,
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      expect([for (final w in m.workers('s')) w.queues], ['a', 'b']);
+      await until(() => m.workers('s').every((w) => w.ready), 'the workers');
+      await app.run(() async {
+        await Queue.push(const Hang('one', ms: 1500), queue: 'b');
+        await Queue.push(const Hang('two', ms: 1500), queue: 'b');
+      });
+      await until(() => m.workers('s').any((w) => w.busy), 'the first job');
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(
+        [for (final w in m.workers('s')) (w.queues, w.last?.queue)],
+        [('a', null), ('b', 'b')],
+      );
+    },
+  );
+
+  test(
     'an extension the master never hears of: the job is killed by its first '
     'reservation and runs again only after the extended one ends',
     timeout: const Timeout(Duration(minutes: 2)),
@@ -1716,6 +1750,17 @@ final class _WatchingDriver
 
   @override
   Future<int> clear(String queue) => inner.clear(queue);
+}
+
+/// The database queue as the master sees it, whose sizes need no query.
+final class _InstantDriver extends _WatchingDriver {
+  _InstantDriver(super.inner);
+
+  @override
+  Future<int> size(String queue) async => 0;
+
+  @override
+  Future<Duration?> oldestWait(String queue) async => null;
 }
 
 /// The database queue as the master sees it, with the reclaim that checks

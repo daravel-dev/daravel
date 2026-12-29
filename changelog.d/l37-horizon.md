@@ -22,3 +22,4 @@
 - Horizon, `HORIZON_STORE=database`: a write that hangs no longer collects memory. The records that wait for it were bounded, but every finished job left one more listener on that write.
 - Horizon, `HORIZON_STORE=database`: `horizon:prune` and the trimming of old rows no longer delete a job that was recorded again while they ran, such as an old failure whose retry has just completed.
 - Horizon, `HORIZON_STORE=database`: the metric snapshots count every job. One that a worker wrote just after a snapshot, although it had ended just before it (records are written every 250 ms, later while a job blocks the worker), was in neither that snapshot nor the next.
+- Horizon: a worker that was given its queues while it was still starting polls those. It never heard it and went on polling every queue of its supervisor: in a `simple` supervisor the first worker could take the jobs of all queues, and the queue meant for it had no worker of its own.
