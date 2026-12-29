@@ -2807,6 +2807,34 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a role is replicated without the generated column that MySQL before '
+      '8.0.13 shows among its attributes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      if (schema.grammar.dialect == SqlDialect.postgres) {
+        return; // It has the partial index in every version.
+      }
+      if (!await schema.hasColumn('roles', 'global_role')) {
+        await DB.statement(
+          'ALTER TABLE roles ADD COLUMN global_role TINYINT AS '
+          '(CASE WHEN team_id IS NULL THEN 1 END) VIRTUAL',
+        );
+      } else {
+        await DB.statement(
+          'ALTER TABLE roles MODIFY COLUMN global_role TINYINT AS '
+          '(CASE WHEN team_id IS NULL THEN 1 END) VIRTUAL',
+        );
+      }
+      final admin = await Role.create('admin');
+      final read = (await Role.query().find(admin.id))!;
+      expect(read.attributes, containsPair('global_role', 1));
+      final copy = read.replicate()..setAttr('name', 'editor');
+      await copy.save();
+      expect((await Role.findByName('editor')).id, isNot(admin.id));
+    });
+  });
+
   test('tables that a stopped run left half made are not taken for made: '
       'MySQL commits each CREATE TABLE', () async {
     final app = await migrated();

@@ -12,6 +12,8 @@ final class Role extends Model {
     factory: Role.new,
     fillable: ['name', 'guard_name'],
     morphClass: r'Spatie\Permission\Models\Role',
+    // MySQL before 8.0.13 keeps the index of the global role names on it.
+    generated: ['global_role'],
   );
 
   @override
