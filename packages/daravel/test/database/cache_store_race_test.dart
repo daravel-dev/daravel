@@ -158,6 +158,9 @@ void cacheStoreRaceTests(DatabaseOpener open) {
       () async =>
           expect(await store.replace('big', 'x' * 100000, ttl: minute), isTrue),
     );
+    if (first.dialectOf().isMySqlFamily) {
+      expect(reads.last, endsWith('FOR UPDATE'));
+    }
     expect(reads, isNotEmpty);
     expect(reads, everyElement(matches('^SELECT .expiration. FROM ')));
   });

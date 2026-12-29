@@ -41,12 +41,15 @@ Future<List<String>> _forgetAll(String path, DateTime start) async {
 
 /// The lock files below [directory] that this process has open, one as often as
 /// it is. On Linux.
-List<String> _openLocks(Directory directory) => [
-  for (final entry in Directory('/proc/self/fd').listSync(followLinks: false))
-    if (_target(entry.path) case final path?
-        when path.startsWith('${directory.path}/') && path.endsWith('.lock'))
-      path,
-];
+List<String> _openLocks(Directory directory) {
+  final below = '${directory.resolveSymbolicLinksSync()}/';
+  return [
+    for (final entry in Directory('/proc/self/fd').listSync(followLinks: false))
+      if (_target(entry.path) case final path?
+          when path.startsWith(below) && path.endsWith('.lock'))
+        path,
+  ];
+}
 
 String? _target(String link) {
   try {
