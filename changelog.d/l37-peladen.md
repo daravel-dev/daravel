@@ -17,3 +17,4 @@
 - A swap ends when the start of a new process hangs: after `SERVER_READY_TIMEOUT`, or at once when another new process exits. It never ended, and every later swap was refused. `SERVER_READY_TIMEOUT` counts from the start of the first new process.
 - A swap that had to kill a process of the release before is over once that process has ended.
 - A worker or process that does not end when it is killed (it stands in a native call, or waits for a disk) no longer holds up every later rolling restart or restart for memory: its end is waited for two more seconds.
+- `Broadcast.pipe` that cannot listen to one of its channels leaves those before it. They stayed registered, and their messages piled up in memory.

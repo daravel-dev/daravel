@@ -249,9 +249,18 @@ final class Broadcaster {
     List<String> channels, {
     FutureOr<void> Function(Object? message)? onMessage,
   }) async {
-    final subscriptions = [
-      for (final channel in channels) await subscribe(channel),
-    ];
+    final subscriptions = <BroadcastSubscription>[];
+    try {
+      for (final channel in channels) {
+        subscriptions.add(await subscribe(channel));
+      }
+    } on Object {
+      // Nobody would listen to those before it, whose messages pile up.
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      rethrow;
+    }
     for (final subscription in subscriptions) {
       subscription.messages.listen((message) {
         // A message can arrive between the close and the unsubscribe below.
