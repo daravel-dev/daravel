@@ -71,6 +71,8 @@ import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
 import '../../daravel/test/database/raw_values_test.dart' show rawValueTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
+import '../../daravel/test/database/rollback_after_ended_test.dart'
+    show rollbackAfterEndedTests;
 import '../../daravel/test/database/schema_texts_test.dart'
     show schemaTextTests;
 import '../../daravel/test/database/schema_types_test.dart'
@@ -146,6 +148,7 @@ void main() {
   group('transaction timeout', () => transactionTimeoutTests(open));
   group('transaction cancel (#845)', () => transactionCancelTests(open));
   group('transaction level (#532)', () => transactionLevelTests(open));
+  group('rollbackAfter, ended by SQL', () => rollbackAfterEndedTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache store races', () => cacheStoreRaceTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));

@@ -1147,12 +1147,7 @@ final class DatabaseManager {
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
         final isOwn = !_isOfAnother(connectionName, error);
-        final hasEnded =
-            (attemptScope?.traffic.hasEnded ?? false) ||
-            switch (attemptScope?.connection) {
-              final OpenTransaction open => open.hasEnded,
-              _ => false,
-            };
+        final hasEnded = attemptScope?.hasEnded ?? false;
         final again =
             attempt < attempts &&
             isOwn &&
@@ -2267,6 +2262,10 @@ final class DatabaseManager {
   /// would without the wrapper. [inTransaction] and [transactionLevel]
   /// count this transaction; [inApplicationTransaction] and
   /// [applicationTransactionLevel] do not.
+  ///
+  /// A [body] that ends the transaction itself (a script with a `COMMIT`, on
+  /// MySQL and MariaDB also a `CREATE TABLE`) and returns gets a [StateError]:
+  /// what it wrote may be saved, and nothing here takes that back.
   Future<T> rollbackAfter<T>(
     Future<T> Function() body, {
     String? connection,
@@ -2287,6 +2286,21 @@ final class DatabaseManager {
         return runZoned<Future<void>>(
           () async {
             result = await body();
+            if (tx case final SeenEnds driver) {
+              await driver.settleEnds();
+              scope.traffic.see(driver.ends);
+            }
+            // After a ROLLBACK of its own nothing is left to take back.
+            if (scope.hasEnded && scope.traffic._end != BodyEnd.rolledBack) {
+              throw StateError(
+                'What ran in DB.rollbackAfter (a test of refreshDatabase) '
+                'ended its transaction itself, with '
+                '${scope.traffic._reason ?? 'a statement of its own'}, so '
+                'what it wrote may be saved and is not rolled back. Look what '
+                'is left in the database. Run such a test outside that '
+                'transaction, on a database of its own.',
+              );
+            }
             throw const _RollbackSignal();
           },
           zoneValues: <Object?, Object?>{
@@ -2939,6 +2953,14 @@ final class _TransactionScope implements GivenUpLevel {
 
   /// The queries of the whole transaction.
   late final _Traffic traffic = _parent?.traffic ?? _Traffic(around);
+
+  /// Whether its body has ended the transaction with SQL of its own.
+  bool get hasEnded =>
+      traffic.hasEnded ||
+      switch (connection) {
+        final OpenTransaction open => open.hasEnded,
+        _ => false,
+      };
 
   /// Whether nothing of it is saved before its own `COMMIT`, as far as its
   /// driver knows, and nothing within it on another connection either.

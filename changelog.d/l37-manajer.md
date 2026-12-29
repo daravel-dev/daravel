@@ -2,6 +2,7 @@
 
 - What a listener of `DB.listen` or `DB.whenQueryingForLongerThan` throws comes out of the query as it is, as in Laravel, where it was wrapped in a `QueryException`. A listener that throws on purpose, to stop a page with too many queries, say, is caught by the type it throws, and no longer with `on QueryException`.
 - `DB.transaction(timeout:)`: a body that ends after its time is up is rolled back with a `TransactionTimeoutException` also when it had kept the isolate busy, so that no timer could run (a long loop, a slow statement of SQLite). It committed until now. Where a transaction of such work was given a timeout that is too short, it fails after the upgrade.
+- `DB.rollbackAfter`, and so each test of `refreshDatabase`: a body that ends the transaction with SQL of its own (`COMMIT`, also in a script, and on MySQL and MariaDB a `CREATE`, `ALTER`, `DROP` or `TRUNCATE`) gets a `StateError` that names the statement. It ended well until now and left its rows, for the next tests to find. Run such a test outside that transaction, on a database of its own.
 
 ### Fixed
 
@@ -12,3 +13,4 @@
 - What a query listener throws is no longer taken for a failure of the query, which has run by then. A write on another connection within a `DB.transaction` was not counted as saved, so that an outage afterwards was answered with `503`, try again. The listeners behind the one that throws hear of the query too.
 - `DB.transaction(timeout:)`: the work of a body that took longer than its timeout is not committed any more when the body never let the timer run.
 - SQLite: `DB.transaction` waits for the transactions before it on the connection no longer than its `timeout:`, and ends when its request or job is cancelled or runs out of time. Behind a transaction whose body never ended it waited for ever, with every later one behind it, and what waited could be neither timed out nor cancelled.
+- `DB.rollbackAfter` and `refreshDatabase` say so when a test has committed what they were to roll back, instead of leaving its rows in the database without a word.
