@@ -469,12 +469,13 @@ final class S3Client {
         'x-amz-copy-source': '/$bucket/${awsUriEncode(from, keepSlash: true)}',
       },
     );
-    // A move deletes the source next.
-    _ensureWhole(
-      _text(result.body, allowMalformed: true),
-      'CopyObjectResult',
-      'copy $from → $to',
-    );
+    // A move deletes the source next, so the answer has to name the copy.
+    final what = 'copy $from → $to';
+    final xml = _text(result.body, allowMalformed: true);
+    _ensureWhole(xml, 'CopyObjectResult', what);
+    if (xmlValue(xml, 'ETag')?.trim().isEmpty ?? true) {
+      throw S3Exception('S3 $what: the answer has no ETag.', status: 200);
+    }
   }
 
   /// Deletes one object (S3 answers 204 whether it existed or not).

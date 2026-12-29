@@ -187,6 +187,7 @@ void main() {
       ('nothing', ''),
       ('the page of a proxy', '<html>Please log in</html>'),
       ('a result that is cut off', '<CopyObjectResult><ETag>&quot;a'),
+      ('a result that names no copy', '<CopyObjectResult></CopyObjectResult>'),
       ('an error that is cut off', '<?xml version="1.0"?><s3:Error'),
     ]) {
       test('or $name for a copy: a move keeps the file', () async {

@@ -400,7 +400,11 @@ final class FakeS3 {
             : object.type,
       );
       acls[key] = request.headers.value('x-amz-acl');
-      return _xml(response, '<CopyObjectResult></CopyObjectResult>');
+      return _xml(
+        response,
+        '<CopyObjectResult><ETag>&quot;${md5.convert(object.bytes)}&quot;'
+        '</ETag></CopyObjectResult>',
+      );
     }
     final length = request.headers.value('content-length');
     if (length == null) {
