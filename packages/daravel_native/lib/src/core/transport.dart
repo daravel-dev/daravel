@@ -172,8 +172,13 @@ final class CoreTransport implements daravel.ServerTransport {
   }
 
   static void _warn(String message) {
-    final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
-    logger == null ? stderr.writeln(message) : logger.warning(message);
+    try {
+      final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
+      logger == null ? stderr.writeln(message) : logger.warning(message);
+    } on Object catch (error) {
+      // The server listens by now, and nobody else could close it.
+      stderr.writeln('$message (It is said here, for the log failed: $error)');
+    }
   }
 
   @override

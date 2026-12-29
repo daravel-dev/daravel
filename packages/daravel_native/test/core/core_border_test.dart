@@ -838,6 +838,38 @@ void main() {
     expect(await say(server.port, getAndClose), endsWith('here'));
   });
 
+  test(
+    'a server that has to warn of another process on its port, and cannot '
+    'log, serves',
+    () async {
+      final other = await Process.start(Platform.resolvedExecutable, [
+        'test/fixtures/shared_port_server.dart',
+      ]);
+      addTearDown(() => other.kill(ProcessSignal.sigkill));
+      final port = int.parse(
+        await other.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first,
+      );
+      final container = Container()
+        ..singleton<Logger>((_) => throw StateError('no log'));
+      await container.runScoped('test', (_) async {
+        final server = await CoreTransport().bind(
+          ServeOptions(host: '127.0.0.1', port: port, shared: true),
+          (exchange) => exchange.respond(_whole('here')),
+        );
+        addTearDown(server.forceClose);
+        expect(core.isBeside, isTrue);
+        other.kill(ProcessSignal.sigkill);
+        await other.exitCode;
+        expect(await say(port, getAndClose), endsWith('here'));
+      });
+    },
+    testOn: 'linux',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   group('requests that came with the one that ends it all are not served', () {
     /// [clients] requests in one batch.
     Future<void> together(int port, int clients) async {
