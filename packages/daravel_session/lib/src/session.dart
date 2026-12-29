@@ -597,17 +597,15 @@ final class Session implements SessionStore {
   static int _next(Map<Object?, Object?> map) =>
       map.keys.fold(0, (next, key) => max(next, (_place('$key') ?? -1) + 1));
 
-  /// Adds [amount] to the integer at [key], which may be text of digits, and
-  /// returns it.
+  /// Adds [amount] to the integer at [key], which may be text that is a
+  /// number, as PHP adds to it, and returns it.
   int increment(String key, [int amount = 1]) {
-    final value =
-        switch (get<Object>(key)) {
-          final num number => number.toInt(),
-          // As PHP adds to it: a form gives its numbers as text.
-          final String text => int.tryParse(text, radix: 10) ?? 0,
-          _ => 0,
-        } +
-        amount;
+    final held = switch (get<Object>(key)) {
+      final String text =>
+        int.tryParse(text, radix: 10) ?? double.tryParse(text),
+      final other => other,
+    };
+    final value = (held is num && held.isFinite ? held.toInt() : 0) + amount;
     put(key, value);
     return value;
   }

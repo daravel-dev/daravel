@@ -628,6 +628,19 @@ void main() {
       expect(session.get<int>('qty'), 6);
       session.put('qty', '5');
       expect(session.decrement('qty', 2), 3);
+      // The other ways in which PHP takes a text for a whole number.
+      for (final (text, next) in const [
+        ('5e1', 51),
+        ('5.0', 6),
+        (' 5 ', 6),
+        ('+5', 6),
+        ('-5', -4),
+        ('1e999', 1),
+        ('five', 1),
+      ]) {
+        session.put('qty', text);
+        expect(session.increment('qty'), next, reason: "'$text'");
+      }
     });
 
     test('an invalid cookie id is replaced', () {

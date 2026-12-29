@@ -162,6 +162,20 @@ void main() {
       }
     });
 
+    test('push looks at every number, whatever their order', () async {
+      final session = await stored(
+        'a:2:{s:6:"_token";s:1:"t";s:4:"cart";a:3:{i:1000000000;s:1:"b";'
+        'i:999999999;s:1:"a";s:4:"note";s:1:"n";}}',
+      );
+      session.push('cart', 'c');
+      expect(session.all['cart'], {
+        '1000000000': 'b',
+        '999999999': 'a',
+        'note': 'n',
+        '1000000001': 'c',
+      });
+    });
+
     test('flash data in it is shown once and then forgotten', () async {
       final session = await stored(
         'a:4:{s:6:"_token";s:1:"t";s:6:"status";s:5:"Saved";s:4:"note";'
