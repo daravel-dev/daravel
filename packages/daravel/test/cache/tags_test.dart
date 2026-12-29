@@ -46,6 +46,27 @@ void main() {
         expect(await cache.get<int>('plain'), 1);
       });
 
+      test('two at once that use a tag for the first time share it', () async {
+        final other = CacheRepository(cache.store, prefix: 'app_');
+        final added = await Future.wait([
+          for (final repository in [cache, other])
+            repository.tags(['orders', 'new']).add('42', 'x'),
+        ]);
+        expect(added.where((first) => first), hasLength(1));
+        await Future.wait([
+          for (var i = 0; i < 20; i++) cache.tags(['hits']).increment('n'),
+        ]);
+        expect(await cache.tags(['hits']).get<int>('n'), 20);
+      });
+
+      test('an id that is none is replaced', () async {
+        for (final wrong in ['', 7]) {
+          await cache.put('tag:odd:key', wrong);
+          await cache.tags(['odd']).put('k', 'v');
+          expect(await cache.tags(['odd']).get<String>('k'), 'v');
+        }
+      });
+
       test('remember, increment, many and locks', () async {
         final tagged = cache.tags(['counts']);
         expect(await tagged.remember('n', null, () => 5), 5);
