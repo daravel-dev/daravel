@@ -1475,22 +1475,43 @@ final class FileStore
     Stopwatch turn,
   ) async {
     final file = File(_mutexPath(hash));
-    final mutex = await FileMutex.open(file);
-    try {
-      if (!turn.isRunning || turn.elapsed > _turn || !await mutex.tryLock()) {
-        if (!await mutex.lock(_lockTimeout)) {
-          throw FileSystemException(
-            'The lock file was held for ${_lockTimeout.inSeconds} seconds',
-            file.path,
-          );
+    while (true) {
+      final mutex = await _openMutex(file);
+      try {
+        if (!turn.isRunning || turn.elapsed > _turn || !await mutex.tryLock()) {
+          if (!await mutex.lock(_lockTimeout)) {
+            throw FileSystemException(
+              'The lock file was held for ${_lockTimeout.inSeconds} seconds',
+              file.path,
+            );
+          }
+          turn
+            ..reset()
+            ..start();
         }
-        turn
-          ..reset()
-          ..start();
+        if (mutex.isRemoved) {
+          continue; // [pruneExpired] was between the two: the next is new.
+        }
+        return await body();
+      } finally {
+        await mutex.close();
       }
-      return await body();
-    } finally {
-      await mutex.close();
+    }
+  }
+
+  /// Opens the mutex in [file]; again, as in [_delete], while Windows refuses
+  /// it because [pruneExpired] is deleting that file.
+  static Future<FileMutex> _openMutex(File file) async {
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        return await FileMutex.open(file);
+      } on FileSystemException catch (error) {
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
     }
   }
 
@@ -1696,7 +1717,7 @@ final class FileStore
   ///
   /// All keys share one lock file, in which each has bytes of its own
   /// ([FileMutex.slotOf]: the start of its sha1): the file that the mutex of a
-  /// key ([_exclusive]) needs stays for ever, and a session is a key. Who
+  /// key ([_exclusive]) needs stays until a prune, and a session is a key. Who
   /// needs both takes the mutex first. The system gives a turn up when its
   /// process ends; what was being written then is a temporary file that
   /// [pruneExpired] takes.
@@ -2028,10 +2049,8 @@ final class FileStore
   /// Deletes the expired entries (a damaged one too when its file still
   /// tells that it ended), the expired (or abandoned) lock files and
   /// the temporary files of writes that died more than an hour ago; returns
-  /// how many files it deleted. An entry is deleted under its key's mutex
-  /// when that key has one, so an `increment` running at the same time is
-  /// not lost. The mutex files stay: deleting one that another process has
-  /// open would let two processes hold the same key.
+  /// how many files it deleted. The mutex files of an hour ago that nobody
+  /// uses at that moment go as well, and are not counted.
   @override
   Future<int> pruneExpired() async {
     final dir = Directory(directory);
@@ -2048,6 +2067,7 @@ final class FileStore
     for (final sub in top.whereType<Directory>()) {
       final name = p.basename(sub.path);
       if (name == _mutexName) {
+        await _pruneMutexes(sub);
         continue;
       }
       final locks = name == _locksName;
@@ -2082,6 +2102,24 @@ final class FileStore
       }
     }
     return pruned;
+  }
+
+  /// Deletes the mutex files in [directory] that were made more than an hour
+  /// ago and that nobody uses at this moment: one for each key that was ever
+  /// added, counted or locked. A key in use has a new one with its next call.
+  /// The hour is for a [forget], which looks for one made beside it.
+  static Future<void> _pruneMutexes(Directory directory) async {
+    try {
+      await for (final file in directory.list(followLinks: false)) {
+        if (file is File &&
+            p.basename(file.path) != _turnsName &&
+            await _olderThan(file, const Duration(hours: 1))) {
+          await FileMutex.remove(file);
+        }
+      }
+    } on FileSystemException {
+      // The next prune goes on.
+    }
   }
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of

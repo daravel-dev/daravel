@@ -62,6 +62,30 @@ abstract base class FileMutex {
     }
   }
 
+  /// Deletes [file], the mutex of one key and empty, unless somebody has it or
+  /// waits for it; whether it did. Who had opened it before, and locks it
+  /// afterwards, holds a mutex that nobody else will see: [isRemoved] tells.
+  static Future<bool> remove(File file) async {
+    if (Platform.isWindows) {
+      try {
+        await file.delete();
+        return true;
+      } on FileSystemException {
+        return false; // Somebody has it open, or it is gone.
+      }
+    }
+    final mutex = OpenFileMutex.open(file.path);
+    try {
+      return await mutex?._remove() ?? false;
+    } finally {
+      await mutex?.close();
+    }
+  }
+
+  /// Whether [remove] has deleted the file since it was opened here. For who
+  /// has the mutex: nobody deletes the file then.
+  bool get isRemoved;
+
   static const int _attempts = 5;
 
   /// How many keys have bytes of their own. Two keys that share theirs wait
@@ -179,6 +203,10 @@ final class HandleMutex extends FileMutex {
 
   final RandomAccessFile _handle;
 
+  /// Never: Windows does not delete a file that is open.
+  @override
+  bool get isRemoved => false;
+
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
     try {
@@ -222,6 +250,8 @@ typedef _OpenNative = Int Function(Pointer<Utf8>, Int, VarArgs<(Int,)>);
 typedef _FcntlNative = Int Function(Int, Int, VarArgs<(Pointer<Uint8>,)>);
 typedef _FlockNative = Int Function(Int, Int);
 typedef _CloseNative = Int Function(Int);
+typedef _SeekNative = Long Function(Int, Long, Int);
+typedef _WriteNative = Long Function(Int, Pointer<Uint8>, Size);
 typedef _ErrnoNative = Pointer<Int> Function();
 
 /// Linux and macOS, by a lock that belongs to the open file (`F_OFD_SETLK`).
@@ -254,6 +284,31 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
 
   final int _descriptor;
   final String _path;
+
+  /// A removed file has a byte in it: see [_remove].
+  @override
+  bool get isRemoved => _seek(_descriptor, 0, _seekEnd) > 0;
+
+  Future<bool> _remove() async {
+    if (!await _tryLock(_queueByte) || !await _tryLock(_mutexByte)) {
+      return false;
+    }
+    if (isRemoved) {
+      return false; // By another, and the path is a new file's.
+    }
+    final mark = calloc<Uint8>();
+    try {
+      // In this order, with nothing between them: a file that is marked and
+      // still there would be nobody's for ever.
+      File(_path).deleteSync();
+      _write(_descriptor, mark, 1);
+      return true;
+    } on FileSystemException {
+      return false;
+    } finally {
+      calloc.free(mark);
+    }
+  }
 
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
@@ -368,6 +423,7 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
   static final int _readWriteCloseOnExec = 2 | (_darwin ? 0x1000000 : 0x80000);
   static const int _flockExclusiveNow = 2 | 4;
   static const int _flockUnlock = 8;
+  static const int _seekEnd = 2;
 
   /// What a system that does not know the command answers: `EINVAL`. macOS
   /// hands it to the file system, which says `ENOTTY` or `ENOTSUP`.
@@ -414,6 +470,12 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
       .lookupFunction<_FlockNative, int Function(int, int)>(
         'flock',
         isLeaf: true,
+      );
+  static final _seek = _libc
+      .lookupFunction<_SeekNative, int Function(int, int, int)>('lseek');
+  static final _write = _libc
+      .lookupFunction<_WriteNative, int Function(int, Pointer<Uint8>, int)>(
+        'write',
       );
   static final _close = _libc.lookupFunction<_CloseNative, int Function(int)>(
     'close',
