@@ -511,6 +511,25 @@ void contract(
     expect(heard.said, ['write', 'readClosed', 'closed', 'done']);
   });
 
+  test('both sides ended by the client, its reading first, while it does not '
+      'read: the end is told when it does', () async {
+    final (socket, peer) = await pair();
+    final heard = Heard(socket);
+    await heard.says('write');
+    socket.readEventsEnabled = false;
+    peer.add([1, 2, 3]);
+    await settle();
+    socket
+      ..shutdown(SocketDirection.receive)
+      ..shutdown(SocketDirection.send);
+    await settle();
+    expect(heard.said, ['write']);
+    socket.readEventsEnabled = true;
+    await heard.says('done');
+    expect(heard.once, ['write', 'read', 'readClosed', 'closed', 'done']);
+    expect(heard.bytes.takeBytes(), [1, 2, 3]);
+  });
+
   test('closed by the client: nothing more is heard', () async {
     final (socket, peer) = await pair();
     final heard = Heard(socket);

@@ -51,6 +51,19 @@ Future<void> _writeAndClose((int, SendPort) at) async {
   told.send(taken);
 }
 
+/// Ends both sides of a socket whose read events nobody wants.
+Future<void> _endBoth((int, List<SocketDirection>) of) async {
+  final (port, directions) = of;
+  final socket = await CoreSocket.connect(
+    NativeCore.instance!,
+    '127.0.0.1',
+    port,
+  );
+  socket.listen((_) {});
+  socket.readEventsEnabled = false;
+  directions.forEach(socket.shutdown);
+}
+
 /// Serves, holds a connection, and ends without a word when told to.
 Future<void> _vanish((int, SendPort) at) async {
   final (port, told) = at;
@@ -191,6 +204,23 @@ void main() {
     expect(await got.timeout(_soon * 5), taken);
     await ended.first.timeout(_soon);
   });
+
+  for (final (name, directions) in [
+    ('receive, then send', [SocketDirection.receive, SocketDirection.send]),
+    ('send, then receive', [SocketDirection.send, SocketDirection.receive]),
+  ]) {
+    test('a socket that ended both sides, $name, holds no isolate, whether or '
+        'not somebody reads', () async {
+      final ended = ReceivePort();
+      await Isolate.spawn(_endBoth, (
+        database.port,
+        directions,
+      ), onExit: ended.sendPort);
+      // The peer keeps its side open.
+      expect(await connections.moveNext(), isTrue);
+      await ended.first.timeout(_soon);
+    });
+  }
 
   test(
     'an isolate that just ends closes its connections and its server',

@@ -562,6 +562,11 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     } else if (direction == SocketDirection.send) {
       if (_toldReadClosed) {
         unawaited(close());
+      } else if (_isDeaf && !_isGone) {
+        // Nothing comes or goes any more: the core lets go of it. The
+        // listener hears of the end when it reads, as with `dart:io`.
+        _isGone = true;
+        _core.closeSocket(_id);
       } else if (!_isWriteClosed) {
         _core.shutdownSocket(_id);
       }
