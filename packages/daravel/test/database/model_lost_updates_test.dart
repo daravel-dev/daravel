@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -66,6 +67,33 @@ final class DocObserver extends ModelObserver<Doc> {
   FutureOr<bool?> deleting(Doc model) => _run('deleting', model);
   @override
   FutureOr<bool?> deleted(Doc model) => _run('deleted', model);
+}
+
+/// Owners to touch that an application worked out, and could not.
+final class Owners extends ListBase<String> {
+  static bool fails = false;
+
+  @override
+  int get length => fails ? throw StateError('touches') : 0;
+  @override
+  set length(int length) => throw UnsupportedError('length');
+  @override
+  String operator [](int index) => throw RangeError.index(index, this);
+  @override
+  void operator []=(int index, String value) => throw UnsupportedError('[]=');
+}
+
+/// A model that nobody hears of.
+final class Unheard extends Model {
+  static final ModelDefinition<Unheard> definition = ModelDefinition<Unheard>(
+    table: _table,
+    factory: Unheard.new,
+    guarded: [],
+    touches: Owners(),
+  );
+
+  @override
+  ModelDefinition<Unheard> get modelDefinition => definition;
 }
 
 /// A default of a type no copy has, and casts that read it by that type.
@@ -778,6 +806,26 @@ void modelLostUpdateTests(DatabaseOpener open) {
     writes.clear();
     await doc.save();
     expect(writes, isEmpty);
+  });
+
+  test('a save that nobody hears of and whose owners to touch throw is '
+      'written again after the rollback', () async {
+    final doc = await Unheard.definition.query(db: db).create({'title': 'a'});
+    addTearDown(() => Owners.fails = false);
+    await expectLater(
+      db.transaction(() async {
+        doc.setAttr('title', 'b');
+        Owners.fails = true;
+        await doc.save();
+      }),
+      throwsStateError,
+    );
+    Owners.fails = false;
+    Future<Object?> title() async =>
+        (await db.table(_table).where('id', doc.key).first())!['title'];
+    expect(await title(), 'a');
+    await doc.save();
+    expect(await title(), 'b');
   });
 
   group('a save that changed the key, and whose observer threw,', () {

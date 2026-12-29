@@ -1412,15 +1412,15 @@ abstract base class Model extends _ModelHooks {
     _settle(written.keys);
     _dropUnwrittenGenerated();
     _writing++;
-    if (_unheard && modelDefinition.touches.isEmpty) {
-      try {
+    try {
+      if (_unheard && modelDefinition.touches.isEmpty) {
         final saved = _syncSaved();
         _endWrite();
         return saved;
-      } on Object {
-        _writeThrew(written, before);
-        rethrow;
       }
+    } on Object {
+      _writeThrew(written, before);
+      rethrow;
     }
     return _tellWritten(written, before, event);
   }
