@@ -90,6 +90,20 @@ base mixin HasRoles on Model {
         : query;
   }
 
+  /// The ids of the rows of [table] (`roles`, `permissions`) of this guard.
+  QueryBuilder _ofGuard(String table) =>
+      DB.table(table).where('guard_name', guardName).select(['id']);
+
+  /// Deletes the rows of [held] there are now, not those a read before the
+  /// sync's transaction found: another sync may have ended since. No delete
+  /// without a row: on MySQL it would lock the gap that the insert of
+  /// another model's first sync needs.
+  static Future<void> _takeAll(QueryBuilder held) async {
+    if (await held.exists()) {
+      await held.delete();
+    }
+  }
+
   // ---------------------------------------------------------------------
   // Roles.
 
@@ -155,32 +169,20 @@ base mixin HasRoles on Model {
     final team = _changeTeam();
     final resolved = await _roles(roles, team);
     final type = _newType;
-    // The delete below keeps to the team's rows.
-    final current = [
-      for (final row
-          in await DB
-              .table('model_has_roles')
-              .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-              .whereIn('model_has_roles.model_type', _types)
-              .where('model_has_roles.model_id', _id)
-              .where('roles.guard_name', guardName)
-              .select(['roles.id'])
-              .get())
-        row['id'],
-    ];
     await CancellationToken.unbroken(
       () => DB.transaction(() async {
-        if (current.isNotEmpty) {
-          await _inTeam(
+        // Of this guard only.
+        await _takeAll(
+          _inTeam(
             DB
                 .table('model_has_roles')
                 .whereIn('model_type', _types)
                 .where('model_id', _id)
-                .whereIn('role_id', current),
+                .whereIn('role_id', _ofGuard('roles')),
             'model_has_roles',
             team,
-          ).delete();
-        }
+          ),
+        );
         await _assign(resolved, team, type);
       }),
     );
@@ -320,39 +322,20 @@ base mixin HasRoles on Model {
     final team = _changeTeam();
     final resolved = await Permission.resolve(permissions, guardName);
     final type = _newType;
-    // Of this guard only: a direct permission of another guard stays.
-    final current = [
-      for (final row in await _inTeam(
-        DB
-            .table('model_has_permissions')
-            .join(
-              'permissions',
-              'permissions.id',
-              '=',
-              'model_has_permissions.permission_id',
-            )
-            .whereIn('model_has_permissions.model_type', _types)
-            .where('model_has_permissions.model_id', _id)
-            .where('permissions.guard_name', guardName)
-            .select(['permissions.id']),
-        'model_has_permissions',
-        team,
-      ).get())
-        row['id'],
-    ];
     await CancellationToken.unbroken(
       () => DB.transaction(() async {
-        if (current.isNotEmpty) {
-          await _inTeam(
+        // Of this guard only: a direct permission of another guard stays.
+        await _takeAll(
+          _inTeam(
             DB
                 .table('model_has_permissions')
                 .whereIn('model_type', _types)
                 .where('model_id', _id)
-                .whereIn('permission_id', current),
+                .whereIn('permission_id', _ofGuard('permissions')),
             'model_has_permissions',
             team,
-          ).delete();
-        }
+          ),
+        );
         await _give(resolved, team, type);
       }),
     );

@@ -94,6 +94,20 @@ void main() {
     },
   );
 
+  // detachRoles() takes away what is there, not what was there before.
+  test('syncs at the same moment leave what one of them asked for', () async {
+    await app.run(() async {
+      await Future.wait([
+        for (final (role, permission) in [
+          ('editor', 'posts.delete'),
+          ('admin', 'posts.edit'),
+        ]) ...[ana.syncRoles(role), ana.syncPermissions(permission)],
+      ]);
+      expect(await DB.table('model_has_roles').count(), 1);
+      expect(await DB.table('model_has_permissions').count(), 1);
+    });
+  });
+
   // Traits/HasRoles.php and HasPermissions.php: syncRoles() and
   // syncPermissions() run in a transaction.
   test('a sync that fails takes nothing away', () async {
