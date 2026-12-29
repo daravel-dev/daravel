@@ -946,6 +946,23 @@ void contract(
       await socket.close();
     });
 
+    test('a listener that reads a part later is told of the rest', () async {
+      final (socket, peer) = await rawPair();
+      socket.writeEventsEnabled = false;
+      final got = <int>[];
+      final ended = Completer<void>();
+      socket.listen((event) {
+        if (event == RawSocketEvent.readClosed) ended.complete();
+        if (event != RawSocketEvent.read) return;
+        scheduleMicrotask(() => got.addAll(socket.read(2) ?? const []));
+      });
+      peer.write([1, 2, 3, 4, 5]);
+      await settle();
+      expect(got, [1, 2, 3, 4, 5]);
+      peer.shutdown(SocketDirection.send);
+      await ended.future.timeout(const Duration(seconds: 10));
+    });
+
     test('a listener that reads later hears of the end', () async {
       final (socket, peer) = await rawPair();
       socket.writeEventsEnabled = false;
