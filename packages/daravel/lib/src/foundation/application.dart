@@ -112,6 +112,7 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'native_memory.dart';
 import 'processors.dart';
 import 'serve_guard.dart';
 import 'server_sizing.dart';
@@ -3275,6 +3276,7 @@ final class Application {
       await probe.shutdown();
       return 0;
     }
+    probe.giveBackMemory();
     // APP_ISOLATES=auto chose several isolates, and the booted application
     // shows a store or queue of one isolate the environment did not (one
     // of withCacheStore or a provider): one isolate, without a second boot
@@ -4008,6 +4010,17 @@ final class Application {
       stopQueries();
       stopTransactions();
     };
+  }
+
+  /// Has the memory of large buffers given back to the system once they are
+  /// free ([NativeMemory.giveBack]), unless `MEMORY_GIVE_BACK=false`: for a
+  /// process that runs for long. [serveWith] calls it, and so do the
+  /// commands `queue:work`, `schedule:work` and `horizon`.
+  @internal
+  void giveBackMemory() {
+    if (env.boolean('MEMORY_GIVE_BACK', true)) {
+      NativeMemory.giveBack();
+    }
   }
 
   /// Throws a [ConfigException] when this booted application runs with

@@ -1465,7 +1465,7 @@ it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 In a container with a small memory limit, start the server on this engine with
 `MALLOC_ARENA_MAX=1` in the environment of the process (not in `.env`: glibc
 reads it at the start). The threads of the native library then share one arena
-of glibc instead of each keeping freed memory in its own. At a moderate load of
+of glibc, not the four or more that Daravel asks for. At a moderate load of
 505 requests/s the server was measured to be as fast as without it; at full
 load, where the threads would wait for one another, it has not been measured.
 
@@ -2123,7 +2123,6 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2149,15 +2148,20 @@ opens a file or a connection fails with `Too many open files`. The queue
 and scheduler units below hold few files and keep the default; an embedded
 queue or scheduler runs in the server's process and shares its limit.
 
-With the three `MALLOC_` settings glibc gives back the memory of a large upload
-or download. By default it keeps such buffers after they are freed, for each
-thread of its own, so the process stays about as large as its files made it, on
-either engine. That is no leak, but a memory limit (`MemoryMax`, a container's)
-is nearer. With logins, open streams and files of 20 to 60 MB three servers held
-500 to 650 MB after two hours, and one with these settings about 100 after one,
-for the same processor time a request. glibc reads them when the process starts,
-so they belong in the unit, or in `environment:` of a container, not in `.env`.
-musl (Alpine) ignores them.
+The server, `queue:work`, `schedule:work` and `horizon` have glibc give back the
+memory of a large upload or download once it is free (since 1.36.0). By itself
+glibc keeps such buffers, for each thread of its own, so the process stays about
+as large as its files made it, on either engine. That is no leak, but a memory
+limit (`MemoryMax`, a container's) is nearer. After six clients had each sent
+and fetched eight files of 30 MB, a server of two isolates held 400 to 450 MB,
+and 90 to 190 MB with this, for the same processor time (three runs each).
+`MEMORY_GIVE_BACK=false` leaves glibc as it is. So does each of
+`MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and
+`GLIBC_TUNABLES` for what it sets: glibc reads them when the process starts, so
+they belong in the unit, or in `environment:` of a container, not in `.env`. On
+1.35.0 and before, `MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=131072
+MALLOC_TRIM_THRESHOLD_=131072` there does the same. musl (Alpine) has no such
+settings.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:

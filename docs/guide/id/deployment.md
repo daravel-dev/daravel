@@ -1440,7 +1440,7 @@ versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
 kecuali mungkin `open`.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:43e49ac46cde -->
+<!-- sha256:b9c463e16062 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1585,8 +1585,8 @@ bertahan di sana.
 
 Di container dengan batas memori kecil, jalankan server di engine ini dengan
 `MALLOC_ARENA_MAX=1` di environment prosesnya (bukan di `.env`: glibc membacanya
-saat start). Thread library native lalu berbagi satu arena glibc, bukan
-masing-masing menyimpan memori yang sudah dibebaskan di arena sendiri. Pada beban
+saat start). Thread library native lalu berbagi satu arena glibc, bukan empat
+atau lebih yang diminta Daravel. Pada beban
 sedang, 505 request/s, server terukur sama cepatnya dengan tanpa pengaturan itu;
 pada beban penuh, saat thread akan saling menunggu, belum diukur.
 
@@ -2230,7 +2230,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:76f89ba972f9 -->
+<!-- sha256:c8d3ba10faf0 -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -2300,7 +2300,6 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2328,16 +2327,21 @@ apa pun lainnya yang membuka file atau koneksi gagal dengan
 file dan memakai bawaannya; queue atau scheduler yang di-embed berjalan di
 proses server dan berbagi batasnya.
 
-Dengan tiga setelan `MALLOC_` itu, glibc mengembalikan memori bekas upload atau
-download yang besar. Bawaannya, buffer seperti itu tetap disimpan setelah
-dilepas, per thread, sehingga proses tetap kira-kira sebesar saat melayani file
-itu, di engine mana pun. Ini bukan kebocoran, tetapi batas memori (`MemoryMax`,
-atau batas container) jadi lebih dekat. Dengan login, stream yang terbuka, dan
-file 20 sampai 60 MB, tiga server memegang 500 sampai 650 MB setelah dua jam,
-sedangkan satu server dengan setelan ini sekitar 100 MB setelah satu jam, dengan
-waktu prosesor per request yang sama. glibc membacanya saat proses dimulai, jadi
-tempatnya di unit, atau di `environment:` sebuah container, bukan di `.env`.
-musl (Alpine) mengabaikannya.
+Server, `queue:work`, `schedule:work`, dan `horizon` meminta glibc mengembalikan
+memori bekas upload atau download yang besar begitu dilepas (sejak 1.36.0). Bila
+dibiarkan, glibc menyimpan buffer seperti itu, per thread, sehingga proses tetap
+kira-kira sebesar saat melayani file itu, di engine mana pun. Ini bukan
+kebocoran, tetapi batas memori (`MemoryMax`, atau batas container) jadi lebih
+dekat. Setelah enam client masing-masing mengirim dan mengambil delapan file 30
+MB, server dengan dua isolate memegang 400 sampai 450 MB, dan 90 sampai 190 MB
+dengan ini, dengan waktu prosesor yang sama (masing-masing tiga kali uji).
+`MEMORY_GIVE_BACK=false` membiarkan glibc seperti bawaannya. Begitu juga setiap
+`MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, dan
+`GLIBC_TUNABLES` untuk apa yang diaturnya: glibc membacanya saat proses dimulai,
+jadi tempatnya di unit, atau di `environment:` sebuah container, bukan di
+`.env`. Di 1.35.0 dan sebelumnya, `MALLOC_ARENA_MAX=4
+MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072` di sana melakukan
+hal yang sama. musl (Alpine) tidak punya setelan ini.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:
