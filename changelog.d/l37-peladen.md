@@ -1,3 +1,7 @@
+### Changed
+
+- `RollingRestart`: a round no longer drains the only worker that serves. While another one is being started again after a crash, it waits up to the ready timeout for that one to serve, and ends there, the last worker serving on, when it does not.
+
 ### Upgrade notes
 
 - `APP_PROCESSES` and `SERVER_SWAP`: a `SIGHUP` (or `serve:swap`) before every process of a server that starts listens is refused with a warning. It was taken, and could end with both generations stopped. A deploy that starts the server and swaps it at once has to wait until it serves.

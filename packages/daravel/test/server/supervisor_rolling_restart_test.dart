@@ -28,13 +28,17 @@ Application rollingApp() {
       .withLogLevel(LogLevel.critical)
       .withRouting(
         apiPrefix: '',
-        api: (router) => router.get(
-          '/boot',
-          (_) => {
-            'boot': bootId,
-            'supervised': App.make<Application>().supervised,
-          },
-        ),
+        api: (router) => router
+          ..get(
+            '/boot',
+            (_) => {
+              'boot': bootId,
+              'supervised': App.make<Application>().supervised,
+            },
+          )
+          ..get('/crash', (_) => Isolate.exit())
+          // In a native call, which nothing interrupts.
+          ..get('/hang', (_) => sleep(const Duration(seconds: 14))),
       )
       .create();
 }
@@ -218,6 +222,58 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  group('with a worker that has just crashed,', () {
+    late Supervisor supervisor;
+    late List<int> drained;
+
+    setUp(() async {
+      supervisor = await supervised(2);
+      drained = <int>[];
+      supervisor.debugBeforeDrain = drained.add;
+      addTearDown(() {
+        if (File(failMarker).existsSync()) {
+          File(failMarker).deleteSync();
+        }
+      });
+    });
+
+    Future<void> crash() async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:$port/crash'),
+      );
+      request.close().ignore();
+      final watch = Stopwatch()..start();
+      while (supervisor.ports.length > 1) {
+        expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    test('a round leaves the only one that serves alone', () async {
+      File(failMarker).writeAsStringSync('');
+      await crash();
+      final result = await supervisor.rollingRestart(
+        readyTimeout: const Duration(seconds: 2),
+      );
+      expect(drained, isEmpty);
+      expect(result.completed, isFalse);
+      expect((await boot(fresh: true))['boot'], isNotNull);
+      File(failMarker).deleteSync();
+    });
+
+    test('a round waits until that one serves again', () async {
+      await crash();
+      var least = 2;
+      supervisor.debugBeforeDrain = (index) {
+        drained.add(index);
+        least = min(least, supervisor.ports.length);
+      };
+      await supervisor.rollingRestart();
+      expect(drained, isNotEmpty);
+      expect(least, 2, reason: 'workers that listened before each drain');
+    });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test("a round waits for a replacement as long as the server's ready "
       'timeout, unless told otherwise', () async {

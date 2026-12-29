@@ -1128,6 +1128,11 @@ final class Supervisor {
   /// [WorkerRestartStatus.skipped]. While stopping, every worker is
   /// skipped.
   ///
+  /// The only worker that serves is not drained, unless there is just one: the
+  /// round waits up to [readyTimeout] for another to serve, and ends there
+  /// when none does. A worker that does not end when it is killed (it stands
+  /// in a native call) ends the round too ([WorkerRestartStatus.failed]).
+  ///
   /// One round at a time: called during a round, it runs one more round
   /// after it (however many calls came meanwhile, with the longest
   /// [readyTimeout] of theirs), whose result the later calls get.
@@ -1182,6 +1187,31 @@ final class Supervisor {
   @visibleForTesting
   int get debugEnding => _ending.length;
 
+  /// Waits up to [timeout] until a worker other than [worker] serves; also
+  /// true when [worker] itself is gone meanwhile, or a stop has begun.
+  Future<bool> _othersServe(_Worker worker, Duration timeout) async {
+    if (_workers.length == 1) {
+      return true;
+    }
+    final watch = Stopwatch()..start();
+    while (!_workers.any(
+      (other) =>
+          other != worker &&
+          other.isServing &&
+          !other.killed &&
+          !other.restarting,
+    )) {
+      if (_stopping || worker.isolate == null) {
+        return true;
+      }
+      if (watch.elapsed >= timeout) {
+        return false;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return true;
+  }
+
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();
     final outcomes = <WorkerRestartOutcome>[];
@@ -1197,13 +1227,22 @@ final class Supervisor {
             watch.elapsed - started,
             killed: killed,
           );
-      final isolate = worker.isolate;
-      if (stopped ||
+      bool hasNoTurn() =>
+          stopped ||
           _stopping ||
-          isolate == null ||
+          worker.isolate == null ||
           // Failed to start, and closes what it had opened.
           worker.releasing != null ||
-          _ready.containsKey(worker.index)) {
+          _ready.containsKey(worker.index);
+      if (!hasNoTurn() && !await _othersServe(worker, readyTimeout)) {
+        logger.error(
+          'Rolling restart stopped: worker ${worker.index} is the only one '
+          'that serves; it keeps serving.',
+        );
+        stopped = true;
+      }
+      final isolate = worker.isolate;
+      if (isolate == null || hasNoTurn()) {
         outcomes.add(outcome(WorkerRestartStatus.skipped));
         continue;
       }
@@ -1600,8 +1639,8 @@ enum WorkerRestartStatus {
   /// Its replacement failed to start: the round stopped here.
   failed,
 
-  /// Not restarted: respawning already, after a stopped round, or while
-  /// the supervisor stops.
+  /// Not restarted: respawning already, the only one that serves, after a
+  /// stopped round, or while the supervisor stops.
   skipped,
 }
 
