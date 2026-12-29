@@ -273,8 +273,11 @@ final class SigV4Signer {
   }
 
   /// `host[:port]`, as an HTTP client sends it (no default port).
-  static String _host(Uri uri) =>
-      uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  /// As `dart:io` sends it: an IPv6 address in brackets.
+  static String _host(Uri uri) {
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    return uri.hasPort ? '$host:${uri.port}' : host;
+  }
 
   static String _trim(String value) =>
       value.trim().replaceAll(RegExp(' +'), ' ');

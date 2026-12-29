@@ -41,4 +41,14 @@ void main() {
       ),
     );
   });
+
+  test('an IPv6 address is signed as it is sent', () {
+    final headers = signer.sign(
+      method: 'GET',
+      uri: client('http://[::1]:9000').uri('a'),
+      now: DateTime.utc(2026),
+    );
+    // dart:io sends `Host: [::1]:9000`.
+    expect(headers['host'], '[::1]:9000');
+  });
 }
