@@ -612,11 +612,14 @@ final class HorizonMaster {
 
   /// Tells [onEvent] `LongWaitDetected` for each queue of [connection]
   /// whose oldest job waits past its threshold, at most once per queue
-  /// every [longWaitEvery] (wall clock). Called by [balance].
+  /// every [longWaitEvery] (wall clock); never for a queue whose threshold
+  /// is 0, as in Laravel. Called by [balance].
   void detectLongWaits(String connection, List<QueueLoad> loads) {
     for (final load in loads) {
       final wait = load.oldestWait;
-      if (wait == null || wait <= load.targetWait) {
+      if (wait == null ||
+          wait <= load.targetWait ||
+          load.targetWait == Duration.zero) {
         continue;
       }
       final key = '$connection:${load.queue.value}';

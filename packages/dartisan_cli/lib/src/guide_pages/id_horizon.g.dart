@@ -151,7 +151,8 @@ ditambahkan. `waits:` memberi queue target waktu tunggunya.
 ```
 
 Key pada `waits` berbentuk `connection:queue`, dan queue tanpa entri punya
-target waktu tunggu 60 detik. Map yang dipakai tanpa `waits:` hanya
+target waktu tunggu 60 detik. `Duration.zero` berarti tanpa target: tidak
+ada `LongWaitDetected` untuk queue itu, seperti di Laravel. Map yang dipakai tanpa `waits:` hanya
 menyebut `database:default`, dan key yang tidak dikerjakan supervisor mana
 pun menjadi peringatan konfigurasi: berikan `waits:` bila koneksi queue
 bukan `database` atau tidak ada supervisor yang mengerjakan `default`.
@@ -276,7 +277,8 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   ulang.
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
-  mengambil job lagi.
+  mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
+  selama dijeda.
 
 ### Di bawah orchestrator
 

@@ -87,4 +87,29 @@ void main() {
     expect(event.wait, greaterThanOrEqualTo(const Duration(minutes: 2)));
     expect(event.threshold, const Duration(seconds: 60));
   });
+
+  test('LongWaitDetected: a queue whose target wait is 0 is not watched, as '
+      'in Laravel', () {
+    final heard = <Object?>[];
+    HorizonMaster(
+      waitApp,
+      const HorizonConfig(),
+      driver: (_) => throw StateError('not asked'),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      onEvent: (event, data) => heard.add((event, data['queue'])),
+    ).detectLongWaits('redis', const [
+      QueueLoad(
+        queue: QueueName('batch'),
+        size: 1,
+        oldestWait: Duration(hours: 1),
+        targetWait: Duration.zero,
+      ),
+      QueueLoad(
+        queue: QueueName('default'),
+        size: 1,
+        oldestWait: Duration(hours: 1),
+      ),
+    ]);
+    expect(heard, [('LongWaitDetected', 'default')]);
+  });
 }

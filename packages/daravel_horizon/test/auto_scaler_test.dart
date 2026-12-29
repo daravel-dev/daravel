@@ -85,6 +85,33 @@ void main() {
     expect(idle.total, 0);
   });
 
+  test('a queue without a target wait (0) is calm while nothing waits: its '
+      'pool shrinks again', () {
+    ScalingDecision next(ScalingState state, {Duration? wait}) => decide(
+      ScalingInput(
+        plan: plan(queues: const [low]),
+        queues: [
+          QueueLoad(
+            queue: low,
+            size: wait == null ? 0 : 1,
+            oldestWait: wait,
+            targetWait: Duration.zero,
+          ),
+        ],
+      ),
+      state,
+    );
+    var d = next(const ScalingState(workers: 4));
+    d = next(d.state);
+    expect((d.total, d.reason), (3, 'scale-down'));
+    // Something waits: not calm.
+    d = next(
+      const ScalingState(workers: 4, calm: 5),
+      wait: const Duration(milliseconds: 1),
+    );
+    expect((d.total, d.reason), (4, 'wait-calm'));
+  });
+
   group('auto (time)', () {
     test("Little's law: backlog over the target plus arrivals", () {
       // high: 120 jobs × 1 s / 60 s = 2, plus 3 jobs/s × 1 s = 3 → 5.

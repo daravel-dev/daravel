@@ -143,7 +143,8 @@ name is added. `waits:` gives queues their target wait.
 ```
 
 The keys of `waits` are `connection:queue`, and a queue without an entry
-has a target wait of 60 seconds. The map used without `waits:` names
+has a target wait of 60 seconds. `Duration.zero` means no target: no
+`LongWaitDetected` for that queue, as in Laravel. The map used without `waits:` names
 `database:default` only, and a key that no supervisor works is a
 configuration warning: pass `waits:` when the queue connection is not
 `database` or no supervisor works `default`.
@@ -260,7 +261,8 @@ database connections: count the `maxProcesses` of every supervisor into the
   `horizon:terminate` stops the supervisors and leaves the server running;
   they start again when the server is started again.
 - **`horizon:pause`** makes every worker stop taking jobs while the running
-  ones finish; `horizon:continue` lets them take jobs again.
+  ones finish; `horizon:continue` lets them take jobs again. An `auto`
+  supervisor keeps its number of workers while it is paused.
 
 ### Under an orchestrator
 

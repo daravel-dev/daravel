@@ -92,7 +92,7 @@ setiap aplikasi; perintahnya berada di library tersendiri
 `default`.
 
 ## Supervisor
-<!-- sha256:8594cfa89a54 -->
+<!-- sha256:928bbaf9bc56 -->
 
 Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 
@@ -152,7 +152,8 @@ ditambahkan. `waits:` memberi queue target waktu tunggunya.
 ```
 
 Key pada `waits` berbentuk `connection:queue`, dan queue tanpa entri punya
-target waktu tunggu 60 detik. Map yang dipakai tanpa `waits:` hanya
+target waktu tunggu 60 detik. `Duration.zero` berarti tanpa target: tidak
+ada `LongWaitDetected` untuk queue itu, seperti di Laravel. Map yang dipakai tanpa `waits:` hanya
 menyebut `database:default`, dan key yang tidak dikerjakan supervisor mana
 pun menjadi peringatan konfigurasi: berikan `waits:` bila koneksi queue
 bukan `database` atau tidak ada supervisor yang mengerjakan `default`.
@@ -254,7 +255,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 [anggaran koneksi](operations.md#koneksi-database).
 
 ### Berhenti
-<!-- sha256:6ba64fd1fb85 -->
+<!-- sha256:870b5639ff76 -->
 
 - **`dartisan horizon`** menghentikan supervisor-nya saat menerima
   `SIGINT`, `SIGTERM` (tidak dipantau di Windows), atau
@@ -282,7 +283,8 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   ulang.
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
-  mengambil job lagi.
+  mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
+  selama dijeda.
 
 ### Di bawah orchestrator
 <!-- sha256:9f34508491fa -->

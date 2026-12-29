@@ -187,7 +187,10 @@ ScalingDecision decide(ScalingInput input, ScalingState previous) {
     final least = load.size > 0 ? 1 : 0;
     need[name] = n < least ? least : n;
     final waited = load.oldestWait ?? Duration.zero;
-    if (waited * 2 >= load.targetWait) {
+    // Without a target (0) any wait is too long, and none is calm.
+    if (load.targetWait > Duration.zero
+        ? waited * 2 >= load.targetWait
+        : waited > Duration.zero) {
       calmNow = false;
     }
   }
