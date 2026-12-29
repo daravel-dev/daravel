@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'message.dart';
 import 'theme.dart';
 
@@ -115,16 +117,25 @@ abstract class Mailable {
   final List<MailAddress> _cc = [];
   final List<MailAddress> _bcc = [];
 
-  /// Recipients added by `Mail.to(...)` (and [Envelope.to]).
-  List<MailAddress> get to => List.unmodifiable([...envelope().to, ..._to]);
+  /// The recipients of the last delivery only: those of `Mail.to(...)`, or
+  /// the route of a notification.
+  ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
+  _delivery = const (to: [], cc: [], bcc: []);
+
+  /// The recipients: [Envelope.to], those added, and those of `Mail.to(...)`
+  /// the last time it was sent.
+  List<MailAddress> get to =>
+      List.unmodifiable([...envelope().to, ..._to, ..._delivery.to]);
 
   /// Every carbon copy recipient, the envelope's and those added.
-  List<MailAddress> get cc => List.unmodifiable([...envelope().cc, ..._cc]);
+  List<MailAddress> get cc =>
+      List.unmodifiable([...envelope().cc, ..._cc, ..._delivery.cc]);
 
   /// Every blind carbon copy recipient, the envelope's and those added.
-  List<MailAddress> get bcc => List.unmodifiable([...envelope().bcc, ..._bcc]);
+  List<MailAddress> get bcc =>
+      List.unmodifiable([...envelope().bcc, ..._bcc, ..._delivery.bcc]);
 
-  /// Adds recipients; used by `Mail.to(...).cc(...).bcc(...)`.
+  /// Adds recipients, who get it each time it is sent.
   void addRecipients({
     List<MailAddress> to = const [],
     List<MailAddress> cc = const [],
@@ -134,6 +145,15 @@ abstract class Mailable {
     _cc.addAll(cc);
     _bcc.addAll(bcc);
   }
+
+  /// Addresses the next delivery, in place of the one before: a mailable that
+  /// is sent to one person and then to another goes to each of them alone.
+  @internal
+  void deliverTo({
+    List<MailAddress> to = const [],
+    List<MailAddress> cc = const [],
+    List<MailAddress> bcc = const [],
+  }) => _delivery = (to: [...to], cc: [...cc], bcc: [...bcc]);
 
   /// Whether [email] is among the recipients.
   bool hasTo(String email) => _has(to, email);

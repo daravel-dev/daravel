@@ -147,7 +147,7 @@ final class MailChannel implements NotificationChannel {
         'or a Mailable for the mail channel.',
       ),
     };
-    mailable.addRecipients(to: to);
+    mailable.deliverTo(to: to);
     return mailable;
   }
 }

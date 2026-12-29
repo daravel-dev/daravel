@@ -50,7 +50,7 @@ saat aplikasi berhenti. Pesannya berisi penerima dan bagian-bagiannya, dan
 `mime` adalah teks RFC 5322 yang sudah dirender.
 
 ## Mailable
-<!-- sha256:ede57650ed66 -->
+<!-- sha256:a72d59090654 -->
 
 <!-- dartisan make:mail OrderShipped -->
 ```dart
@@ -110,7 +110,10 @@ await Mail.to('Ops <ops@example.com>')
 
 Penerima bisa berupa alamat, string `Name <address>`, model dengan atribut
 `email` (dan `name`), atau list dari semua itu. Pengirimnya adalah `from` di
-envelope, atau `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
+envelope, atau `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`. Mailable yang dikirim ke
+satu penerima lalu ke penerima lain, misalnya dalam loop, sampai ke masing-masing
+saja; di Laravel penerimanya menumpuk, jadi mailable harus dibuat baru untuk tiap
+penerima.
 
 Pesannya berupa MIME standar: teks dan HTML sebagai
 `multipart/alternative`, HTML beserta file yang disematkannya sebagai

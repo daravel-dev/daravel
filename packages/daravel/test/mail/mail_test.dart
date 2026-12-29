@@ -288,6 +288,38 @@ void main() {
     });
   });
 
+  test(
+    'a mailable sent to one and then to another goes to each alone',
+    () async {
+      final transport = ArrayTransport();
+      final from = MailAddress('noreply@daravel.dev');
+      final mailer = Mailer(MailConfig(mailer: 'array', from: from), transport);
+      final mail = ReportMail()..addRecipients(to: [MailAddress('all@a.test')]);
+      await mailer
+          .to('ana@a.test')
+          .cc('cc@a.test')
+          .bcc('bcc@a.test')
+          .send(mail);
+      // Two at once too: each is addressed and rendered before it waits.
+      await [
+        mailer.to('budi@a.test').send(mail),
+        mailer.to('citra@a.test').send(mail),
+      ].wait;
+      expect(
+        [
+          for (final sent in transport.messages)
+            sent.message.recipients.map((a) => a.email).join(' '),
+        ],
+        [
+          // What the mailable itself was given stays.
+          'all@a.test ana@a.test cc@a.test bcc@a.test',
+          'all@a.test budi@a.test',
+          'all@a.test citra@a.test',
+        ],
+      );
+    },
+  );
+
   group('quoted-printable', () {
     test('round-trips text and keeps lines at most 76 characters', () {
       final text = '${'é' * 60} trailing \n= sign\n.dot line\n${'x' * 200}';

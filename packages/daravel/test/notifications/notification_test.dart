@@ -70,6 +70,22 @@ final class WelcomeNotification extends Notification {
   Mailable toMail(Object notifiable) => Welcome();
 }
 
+/// Holds its mailable, where the guide makes one in [toMail].
+final class SharedMail extends Notification {
+  const SharedMail(this.mail);
+  final Mailable mail;
+
+  @override
+  List<String> via(Object notifiable) => const ['mail'];
+
+  @override
+  Mailable toMail(Object notifiable) => mail;
+}
+
+final class QueuedSharedMail extends SharedMail with ShouldQueue {
+  const QueuedSharedMail(super.mail);
+}
+
 final class Ping extends Notification {
   const Ping();
   @override
@@ -306,6 +322,26 @@ void main() {
     await migration.down(schema);
     expect(await schema.hasTable('notifications'), isFalse);
     await migration.down(schema);
+  });
+
+  test('one mailable for every recipient goes to each of them alone', () async {
+    final mail = Mail.fake();
+    addTearDown(Mail.restore);
+    await Notifications.send([teo, ana], SharedMail(Welcome()));
+    await Notifications.route(
+      'mail',
+      'ops@shop.test',
+    ).notify(QueuedSharedMail(mail.sentMailables<Welcome>().first));
+
+    expect(
+      [
+        for (final sent in mail.messages)
+          sent.message.recipients.map((a) => a.email).join(','),
+        for (final queued in mail.queued)
+          queued.message.recipients.map((a) => a.email).join(','),
+      ],
+      ['teo@shop.test', 'ana@shop.test', 'ops@shop.test'],
+    );
   });
 
   test(

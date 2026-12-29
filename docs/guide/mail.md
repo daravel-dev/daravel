@@ -105,7 +105,9 @@ await Mail.to('Ops <ops@example.com>')
 
 Recipients are addresses, `Name <address>` strings, models with an `email`
 (and `name`) attribute, or lists of them. The sender is the envelope's
-`from`, or `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
+`from`, or `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`. A mailable that is sent to one
+recipient and then to another, in a loop, goes to each of them alone; in Laravel
+it collects them, and has to be made anew for each.
 
 Messages are standard MIME: text and HTML as `multipart/alternative`, the
 HTML and what it embeds as `multipart/related`,

@@ -227,7 +227,7 @@ final class PendingMail {
   }
 
   void _address(Mailable mailable) =>
-      mailable.addRecipients(to: _to, cc: _cc, bcc: _bcc);
+      mailable.deliverTo(to: _to, cc: _cc, bcc: _bcc);
 }
 
 /// What `Mail.fake()` recorded, with Laravel's assertions.
