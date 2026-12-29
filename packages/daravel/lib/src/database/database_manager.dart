@@ -1377,7 +1377,9 @@ final class DatabaseManager {
       done.completeError(error, StackTrace.current);
     });
     scope.giveUp = giveUp;
+    final watch = Stopwatch();
     if (timeout != null) {
+      watch.start();
       // A Timer, not Clock: a frozen test clock must not stop the guard.
       timer = Timer(
         timeout,
@@ -1390,7 +1392,14 @@ final class DatabaseManager {
     // Last: the body may end the one that called it, and so itself, before it
     // gives a future (a `Completer.sync`).
     work().then(
-      (value) => settle(() => done.complete(value)),
+      (value) {
+        if (timeout != null && watch.elapsed > timeout) {
+          // A body that was busy all the time let no timer run.
+          giveUp(TransactionTimeoutException(timeout));
+        } else {
+          settle(() => done.complete(value));
+        }
+      },
       onError: (Object error, StackTrace stack) {
         final givenUp = done.isCompleted;
         settle(() => done.completeError(error, stack));

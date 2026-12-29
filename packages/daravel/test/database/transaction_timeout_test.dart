@@ -287,4 +287,36 @@ void transactionTimeoutTests(DatabaseOpener open) {
     resume.complete();
     expect(await names(), isEmpty);
   });
+  test('a body that was busy past the timeout does not commit', () async {
+    // It never lets the timer run: a long loop, or SQLite at work.
+    void work() {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < timeout * 2) {}
+    }
+
+    await db.connection();
+    var committed = false;
+    await expectLater(
+      db.transaction(() async {
+        await db.afterCommit(() => committed = true);
+        await db.table('tt_items').insert({'name': 'late'});
+        work();
+      }, timeout: timeout),
+      throwsA(isA<TransactionTimeoutException>()),
+    );
+    expect(committed, isFalse);
+    expect(await names(), isEmpty);
+
+    await db.transaction(() async {
+      await db.table('tt_items').insert({'name': 'outer'});
+      await expectLater(
+        db.transaction(() async {
+          await db.table('tt_items').insert({'name': 'inner'});
+          work();
+        }, timeout: timeout),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+    });
+    expect(await names(), ['outer']);
+  });
 }
