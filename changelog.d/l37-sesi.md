@@ -5,6 +5,7 @@
 
 ### Fixed
 
+- `daravel_session`: a sweep of the expired sessions that fails (a deadlock, a lock that takes too long) is logged as a warning and no longer fails the request that won the lottery. Its route had run, but it got a `500` and its session was not saved: a login was lost, and a client that sent the order again on a `503` had it twice.
 - `daravel_session`: `session.previousUrl`, where `Response.back` and a failed validation go when the browser sends no `Referer`, holds the query of the page, as Laravel's: a form on `/search?q=shoes&page=2` led back to `/search`. A page that the browser only fetches ahead no longer counts when it says so with `Sec-Purpose` (Firefox, Chrome) or `X-Moz`, or in capitals.
 - `daravel_session`: `session.remember('visits', () => 1)` puts the value when the session holds null there, as Laravel does; it failed with a `TypeError`.
 - `daravel_session`: `session.old('user.name')` and `session.old('items.0.qty')` read the field of a nested form, as Laravel's `old()` does. They were always null, so such a field came back empty after a failed validation.

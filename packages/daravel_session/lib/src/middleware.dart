@@ -240,7 +240,8 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   /// Sweeps for a request that wins the lottery: a handler that
   /// [SweepsInRounds] detached ([SessionGarbageCollector]), any other in
-  /// the request, so its query stays in the request's transaction.
+  /// the request, so its query stays in the request's transaction. One that
+  /// fails does not fail the request.
   Future<void> _collectGarbage(
     SessionManager manager,
     SessionConfig config,
@@ -255,7 +256,16 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       // Never fails: a sweep's error goes to the application's logger.
       unawaited(manager.garbageCollector.trigger());
     } else {
-      await handler.gc(config.lifetime);
+      try {
+        await handler.gc(config.lifetime);
+      } on Exception catch (error) {
+        // The route has run, and its session is still to be saved. The next
+        // sweep takes the rows.
+        Log.logger.warning(
+          'Could not sweep the expired sessions',
+          <String, Object?>{'error': redactUrlInText('$error')},
+        );
+      }
     }
   }
 
