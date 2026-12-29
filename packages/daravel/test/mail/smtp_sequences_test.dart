@@ -46,6 +46,61 @@ void main() {
     expect(server.accepted.single, contains('To: ana@example.com\r\n'));
     expect(sent.message.to.single.email, 'ana@example.com');
   });
+
+  test('a reply with a refusal in one of its lines is no acceptance, nor is '
+      'one that is malformed', () async {
+    Future<Object?> answeredWith(String reply) async {
+      server.onMessage = (client) async => client.write(reply);
+      try {
+        await mailer().sendMessage(message());
+        return null;
+      } on SmtpException catch (error) {
+        return error.code ?? error.message;
+      }
+    }
+
+    expect(await answeredWith('550-Rejected\r\n250 OK\r\n'), 550);
+    expect(await answeredWith('250-OK\r\n550 Rejected\r\n'), 550);
+    for (final reply in ['250XOK', '+25 OK', '2500 OK', 'OK']) {
+      expect(await answeredWith('$reply\r\n'), 'Malformed reply: $reply');
+    }
+    // The text may be missing, on every line.
+    for (final reply in ['250\r\n', '250-\r\n250\r\n', '250-a\r\n250 b\r\n']) {
+      expect(await answeredWith(reply), isNull);
+    }
+  });
+
+  test(
+    'one that the server refuses too late, or never answers, is not',
+    () async {
+      server.onMessage = (client) async {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        client.write('554 5.7.1 looks like spam\r\n');
+      };
+      final hasty = mailer(timeout: const Duration(milliseconds: 400));
+      await expectLater(
+        hasty.sendMessage(message()),
+        throwsA(isA<SmtpException>().having((e) => e.code, 'code', 554)),
+      );
+
+      server.onMessage = (client) async {};
+      final watch = Stopwatch()..start();
+      await expectLater(
+        hasty.sendMessage(message()),
+        throwsA(
+          isA<SmtpException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              startsWith('No complete reply'),
+              contains('may have accepted'),
+            ),
+          ),
+        ),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    },
+  );
 }
 
 /// A small SMTP server without extensions.

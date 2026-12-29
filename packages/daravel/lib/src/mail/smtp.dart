@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'mail_config.dart';
 import 'message.dart';
@@ -185,11 +186,14 @@ final class _SmtpSession {
     waiting?.complete();
   }
 
+  static final RegExp _replyLine = RegExp(r'^\d{3}(?:[ -]|$)');
+
   /// The next complete reply: its code and its lines' text. All of it has
   /// to arrive within the timeout, not each part of it.
   Future<({int code, List<String> lines})> _reply() async {
     final started = Stopwatch()..start();
     final text = <String>[];
+    var code = 0;
     while (true) {
       while (_lines.isEmpty) {
         if (_error case final error?) {
@@ -211,10 +215,12 @@ final class _SmtpSession {
         );
       }
       final line = _lines.removeAt(0);
-      final code = int.tryParse(line.length >= 3 ? line.substring(0, 3) : '');
-      if (code == null) {
+      if (!_replyLine.hasMatch(line)) {
         throw SmtpException('Malformed reply: $line');
       }
+      // Every line has the code. Where they do not agree, "550-..." and then
+      // "250 ...", the refusal counts.
+      code = max(code, int.parse(line.substring(0, 3)));
       text.add(line.length > 4 ? line.substring(4) : '');
       // "250-..." continues, "250 ..." ends the reply.
       if (line.length < 4 || line[3] != '-') {
