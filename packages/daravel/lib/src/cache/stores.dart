@@ -2226,19 +2226,33 @@ final class FileStore
   /// or not a lock counts as held (by nobody) for [lockGrace] after its
   /// last change, since a process of an older version may be writing it,
   /// and as free afterwards.
+  ///
+  /// One that is there and cannot be read (no permission, no file descriptor
+  /// left, a share that is gone) is an error, never a free lock: its holder
+  /// may be at work. One that Windows refuses for the moment another process
+  /// replaces it is tried again, as [_delete] does.
   Future<({String owner, int expiresAt})?> _readLock(File file) async {
-    try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?> && decoded['o'] is String) {
-        return (
-          owner: decoded['o']! as String,
-          expiresAt: decoded['e'] as int? ?? 0,
-        );
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map<String, Object?> && decoded['o'] is String) {
+          return (
+            owner: decoded['o']! as String,
+            expiresAt: decoded['e'] as int? ?? 0,
+          );
+        }
+        break;
+      } on FormatException {
+        break; // Not a lock: below.
+      } on PathNotFoundException {
+        return null;
+      } on FileSystemException catch (error) {
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
       }
-    } on FormatException {
-      // An unreadable lock: below.
-    } on FileSystemException {
-      return null; // Missing.
+      await Future<void>.delayed(Duration(milliseconds: wait));
     }
     try {
       if (await _olderThan(file, lockGrace)) {
