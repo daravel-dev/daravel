@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:56776a7a9647 -->
+<!-- sha256:2bac66634ae8 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -152,8 +152,11 @@ selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
 Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
-selama 15 menit. Hasil refresh dibuang bila key itu sementara itu sudah
-ditulis atau dihapus.
+selama 15 menit. Refresh melihat key itu sekali lagi sebelum menyimpan, dan
+membuang hasilnya bila key itu sementara itu sudah ditulis atau dihapus.
+Refresh tetap menulis terakhir bila perubahan itu jatuh di antara pembacaan
+ini dan penulisannya, dan mengembalikan key yang sudah dihapus bila nilainya
+kedaluwarsa selama refresh menghitung.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya

@@ -293,7 +293,8 @@ final class Lock {
   }
 
   /// Waits up to [timeout] (polling every [interval], and a last time as
-  /// [timeout] ends) then runs [callback].
+  /// [timeout] ends) then runs [callback]. The last try begins late, and may
+  /// still take the lock, when the isolate is busy as [timeout] ends.
   /// A try the coordinator did not answer in time counts as not acquired
   /// (the store has released whatever it may have taken), so a stalled
   /// coordinator ends in [LockTimeoutException] like a held lock.
@@ -1428,8 +1429,11 @@ final class CacheRepository {
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit. What it computed is dropped when the key was forgotten or written
-  /// meanwhile, by a caller that came after `stale` for one: that is newer.
+  /// hit. What it computed is dropped when it finds the key forgotten or
+  /// written meanwhile, by a caller that came after `stale` for one: that is
+  /// newer. It looks before it stores, in two steps: it still writes last
+  /// over a change that falls between them, and stores a key that was
+  /// forgotten when the value ran out (`stale`) while it computed.
   /// While the store cannot be reached, the value is computed as [remember]
   /// does then.
   Future<T> flexible<T>(

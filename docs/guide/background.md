@@ -134,8 +134,10 @@ has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
 reaches the caller. A refresh that never ends keeps the next one from its key
-for 15 minutes. What a refresh computed is dropped when the key was written or
-forgotten meanwhile.
+for 15 minutes. A refresh looks at the key again before it stores, and drops
+what it computed when the key was written or forgotten meanwhile. It still
+writes last when that change falls between this look and its write, and it brings
+back a key that was forgotten when the value ran out while it computed.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
