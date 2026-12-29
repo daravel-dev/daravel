@@ -17,7 +17,7 @@ mutant() {
 }
 one() {
   local cfg=$1 tag=$2 rc=0 module=Shared work="$work/$1-$2-$5"
-  [[ $cfg = Kept ]] && module=Kept
+  [[ $cfg = Kept || $cfg = Limit ]] && module=$cfg
   local log="$work/log"
   mkdir -- "$work"
   # In the one line with the mark, and there once. (From the environment: awk
@@ -87,4 +87,12 @@ mutant Kept leak 'closes \o IdsOf(SubSeq(all, 1, out))' closes NoneLeft
 mutant Kept front ', closes)' ', <<>>)' NoneLeft
 mutant Kept alter 'closes \o IdsOf(cache)' closes NoneLeft
 mutant Kept anew 'Rest(text)' cache Once
+
+# The server's own limit. That a FLUSH STATUS hides a hit is known.
+mutant Limit all 's.b.now >= Near' FALSE LimitTold
+mutant Limit none 'Nothing(t.b.got[n].a)' FALSE LimitTold
+mutant Limit more 'Told(t.b)' 'Told(t.b) + 1' LimitTold
+mutant Limit more 'more > Told(t.b)' TRUE NotAgain
+mutant Limit flush FALSE TRUE LimitTold
+mutant Limit flush FALSE TRUE NeverMore
 while [[ -n $(jobs -p) ]]; do wait -n; done

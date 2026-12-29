@@ -44,7 +44,7 @@ trap 'rm -rf -- "$work"' EXIT
 name=$1
 property=${2:-}
 module=Shared
-[[ $name = Kept ]] && module=Kept
+[[ $name = Kept || $name = Limit ]] && module=$name
 [[ -f $name.cfg ]] || { echo "Unknown configuration $name" >&2; exit 2; }
 cp -- "$name.cfg" "$work/One.cfg"
 # mutants.sh gives a changed module.

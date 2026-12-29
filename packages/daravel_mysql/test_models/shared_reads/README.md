@@ -3,7 +3,8 @@
 TLA+ slices of `DB_MYSQL_SHARED_READS`: reads of several callers that go out in
 one write over one connection of the pool, the `KILL QUERY` for one that holds
 the others up, its second run, and the way of the connection back to the pool;
-and the prepared statements that a connection keeps. TLC tries every order of
+the prepared statements that a connection keeps; and what the server's own limit
+on a statement has hit. TLC tries every order of
 their steps within the bounds below.
 
 They are a drawing of the code, made by hand. What TLC says holds for the
@@ -32,7 +33,9 @@ way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (900s) and
 ## The slices
 
 `Shared.tla` has the callers, the connections and the KILL, `Kept.tla` the
-statements of one connection. W is a transaction or a write that wants a
+statements of one connection, `Limit.tla` its batches one after the other, on a
+MariaDB with a limit (`max_statement_time`) that stops a read without an error
+at times. W is a transaction or a write that wants a
 connection too. "Lost" is how many connections may end, the pool's, one that is
 being opened or that of a KILL; "odd" how often the server, or something in
 between, gives one answer too many or too few; "error" how many reads the server
@@ -48,16 +51,17 @@ hit.
 | `Two` | 3,483,375 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
 | `Live` | 165,598 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
 | `Kept` | 6,006,164 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
+| `Limit` | 24,274 | 3 batches of up to 2 reads on one session; the limit is 3 steps of time, and the driver asks from 2 on |
 
 `Three` takes longest: six and a half minutes with four workers, on a laptop that
 had other work. With "lost 1" as well it has 15,191,424 states, and holds, too,
-in twice the time.
+in twice the time. `Limit` holds with 3 reads in a batch too (868,291 states).
 
 TLC v1.7.4 can end with `Division by zero` when it has been through every state
 and has found nothing: it fails in its estimate of how likely two states had one
 fingerprint, for some of the functions of which it picks one at random. `Live`
 met that in four runs of six on one PC, before the last change of `Shared.tla`
-as well. It says nothing of the model: run it
+as well, and `Limit` with 3 reads in most. It says nothing of the model: run it
 again.
 
 ## What holds, within those bounds
@@ -99,6 +103,19 @@ server may say nothing any more:
   text is here the SQL with the types of its values, by which one is kept.)
 - `NoneLeft`: the server holds none that the client neither keeps nor is about to
   close.
+
+`Limit`:
+
+- `LimitTold`: nobody gets the answer to nothing of a read that the limit has cut
+  short, also when several answers are read at once, when nobody answers the
+  question how many it has hit, or when it hits that question.
+- `NotAgain`: as long as the driver knows the count, no read runs once more
+  because of it unless the limit has hit one of its batch without an error.
+- `NeverMore`: the driver never believes in more hits than there were.
+
+`LimitTold` holds as long as nobody sets the count back (`FLUSH STATUS`) between
+two batches: with that, as many hits as before look like none (mutant `flush`;
+the comment in `_LimitCheck._end` says so).
 
 `mutants.sh` breaks each of them at least once.
 
@@ -165,6 +182,12 @@ By line as of 1.35.0, those of later without; `stamps.txt` has them by name. *dr
 `Serve`, `Odd`, `KillRuns` and `StaleRuns` are the server's, `Gone` the
 application's.
 
+| Step of `Limit` | Code |
+| --- | --- |
+| `Send`, `Read` | connection `ReadBatch.send`, `_answered`, `_mayBeHit` |
+| `End`, `Settle` | connection `ReadBatch._end`, `_settle` |
+| `Counted`, `Lost` | connection `_LimitCheck._end`, `fail` |
+
 | Step of `Kept` | Code |
 | --- | --- |
 | `One` | connection 2355 `_getOrCreateAutoPreparedStmt`, 2385 `_knownStmt`, 3729 `_isOld` |
@@ -188,6 +211,9 @@ application's.
   nor is an OK that comes before that of the PING.
 - What comes behind the answer to the PING comes with it. An answer too many
   that comes after that, when the next statement is out, is taken for its answer.
+- In `Limit`: what the limit cuts short without an error has found nothing (no
+  rows, or a count of 0), or else is whole. It hits nothing that took less, the
+  error 1969 is one hit, and the two clocks differ by less than a tenth.
 - `DB_QUERY_TIMEOUT` is set. Without it nobody is told that a server says nothing
   any more, and neither `Heard` nor `ComesBack` holds.
 - What the client does between two events is one step, as Dart runs it to its end
@@ -204,10 +230,10 @@ application's.
   it is not the right one.
 - A read alone, or a transaction, is one statement here, and its own time limit
   one step: its KILL is that of every statement, and older than the shared reads.
-- Nothing about the server's own limit, which a MariaDB may apply without an
-  error too: only that a question goes out behind the last answer then, and that
-  nobody may answer it (`AskLate`), not what the count says that it asks for.
-  `shared_batch_test.dart` and `shared_reads_test.dart` have that.
+- In `Shared`, nothing about the server's own limit: only that a question goes
+  out behind the last answer then, and that nobody may answer it (`AskLate`).
+  What the count says is in `Limit`, without a KILL, callers who leave or a
+  statement alone, whose answer has a rule of its own (`_BufferedReply`).
 - Each caller has work of its own. That several belong to the same, and one look
   ends the waits of them all, is not in it, nor what an application does when its
   work is cancelled. `time_storm_test.dart` has both.

@@ -24,19 +24,21 @@ packages/daravel_mysql/lib/src/mysql_driver.dart
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   04fc43ddf4fa ReadBatch.add: Kept.Add
-  9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go
+  9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go Limit.Send
   0c0a012b758a ReadBatch.stop: Shared.GoesOut Shared.KillLost
   f76789c1852c ReadBatch._tellLate: Shared.Late
   80c49f38eabd ReadBatch._tooLate: Shared.Grace
   c16d5204628a ReadBatch.packet: Shared.Read
-  990416ba6f42 ReadBatch._answered: Shared.Read
-  777ebbed5e7a ReadBatch._end: Shared.Read Shared.Ended
-  b41967ea0a95 ReadBatch._settle: Shared.Ended
+  990416ba6f42 ReadBatch._answered: Shared.Read Limit.Read
+  777ebbed5e7a ReadBatch._end: Shared.Read Shared.Ended Limit.End
+  b41967ea0a95 ReadBatch._settle: Shared.Ended Limit.Settle
   a76470eeeffb ReadBatch._finish: Shared.Ended
   93734c01208e _LimitCheck.packet: Shared.Read
-  b4a0ac942cb5 _LimitCheck._end: Shared.Read Shared.AskLate
-  8a64c2baf872 _LimitCheck.fail: Shared.AskLate Shared.Lost
+  b4a0ac942cb5 _LimitCheck._end: Shared.Read Shared.AskLate Limit.Counted
+  8a64c2baf872 _LimitCheck.fail: Shared.AskLate Shared.Lost Limit.Lost
   3080bdd325b1 ReadBatch.fail: Shared.Fail
+  73993ee0d69c MySQLConnection._mayBeHit: Limit.Read Limit.Counted
+  7519ba91b122 MySQLConnection._saysNothing: Limit.Nothing
   b0723f80e82b MySQLConnection.isFree: Shared.HandOn Shared.Use
   c0a69cfd05cf MySQLConnection.readTogether: Kept.Begin
   4415183d2362 MySQLConnection._await: Shared.Alone Shared.Together
