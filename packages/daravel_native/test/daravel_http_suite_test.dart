@@ -130,6 +130,7 @@ import '../../daravel/test/http/shadow_parity_test.dart' as http_shadow_parity;
 import '../../daravel/test/http/slow_body_socket_test.dart'
     as http_slow_body_socket;
 import '../../daravel/test/http/static_files_test.dart' as http_static_files;
+import '../../daravel/test/http/stop_ends_all_test.dart' as http_stop_ends_all;
 import '../../daravel/test/http/stream_json_socket_test.dart'
     as http_stream_json_socket;
 import '../../daravel/test/http/streamed_body_scope_test.dart'
@@ -384,6 +385,7 @@ void main() {
   group('http/shadow_parity_test.dart', http_shadow_parity.main);
   group('http/slow_body_socket_test.dart', http_slow_body_socket.main);
   group('http/static_files_test.dart', http_static_files.main);
+  group('http/stop_ends_all_test.dart', http_stop_ends_all.main);
   group('http/stream_json_socket_test.dart', http_stream_json_socket.main);
   group('http/streamed_body_scope_test.dart', http_streamed_body_scope.main);
   group('http/throttle_key_bound_test.dart', http_throttle_key_bound.main);
