@@ -1236,7 +1236,9 @@ final class AddPermissionTeamFields extends Migration {
       'AddPermissionTeamFields: the rollback changes no table. Roles and '
       'permissions are given in ${teams.length} teams (${[for (final MapEntry(:key, :value) in given.entries) '$value in $key'].join(', ')}): '
       'with PERMISSION_TEAMS off each of them holds everywhere, and $joined '
-      'of them, given to the same model in more than one team, are one. '
+      'of them, given in more than one team to a model under one stored '
+      'model_type, are one (a model stored under two, its morph alias and '
+      'its class, is not counted as one). '
       'Take away what should not hold before you turn teams off.',
     );
   }
