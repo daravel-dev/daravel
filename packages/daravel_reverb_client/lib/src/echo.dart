@@ -585,6 +585,9 @@ final class Echo {
           return;
         }
         _socketId = socketId;
+        if (auth case final ClosableEchoAuth closable) {
+          closable.open(socketId);
+        }
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
         _silent = 0;
@@ -740,16 +743,16 @@ base class EchoChannel {
   Future<Map<String, Object?>> _authorization() async =>
       const <String, Object?>{};
 
-  /// Whether the connection an authorization was for ([socketId]) is no
+  /// Whether the connection an authorization was for ([socket]) is no
   /// longer the current one, so that what the authorization ends with, an
   /// error too, counts for nothing and is not reported. A newer connection
   /// subscribes for itself, and [_pending] is its; with none (closed, lost,
   /// or one without a socket id) nothing is on its way, and a channel left
   /// meanwhile is dropped here: a newer connection drops such channels
   /// when it is established, and without one nothing else would.
-  bool _outdated(String socketId) {
+  bool _outdated(WebSocketChannel? socket) {
     final current = _echo.socketId;
-    if (current == socketId) {
+    if (current != null && identical(_echo._socket, socket)) {
       return false;
     }
     if (current == null) {
@@ -768,13 +771,14 @@ base class EchoChannel {
     if (socketId == null || _pending || _subscribed) {
       return;
     }
+    final socket = _echo._socket;
     _pending = true;
     final Map<String, Object?> authorization;
     try {
       authorization = await _authorization();
     } on Object catch (error) {
       // Its connection is gone: a failure there is not one of the channel.
-      if (_outdated(socketId)) {
+      if (_outdated(socket)) {
         return;
       }
       _pending = false;
@@ -791,7 +795,7 @@ base class EchoChannel {
       }
       return;
     }
-    if (_outdated(socketId)) {
+    if (_outdated(socket)) {
       return;
     }
     if (!_echo._channels.containsKey(name)) {

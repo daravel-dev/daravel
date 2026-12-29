@@ -11,6 +11,10 @@ abstract interface class ClosableEchoAuth {
   /// is that of the connection that is gone (null when it never had one):
   /// what still runs for it is ended.
   void close(String? socketId);
+
+  /// A connection has the id [socketId]: it is there, also when an earlier
+  /// one that is gone had the same.
+  void open(String socketId);
 }
 
 /// [answer] as the authorization of [channel], or [EchoAuthException] with

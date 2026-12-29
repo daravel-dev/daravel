@@ -405,6 +405,50 @@ void main() {
       }
     });
   });
+
+  group('a server that gives every connection the same socket id', () {
+    setUp(() {
+      server.greeting = (_) => {
+        'event': 'pusher:connection_established',
+        'data': {'socket_id': '1.1', 'activity_timeout': 30},
+      };
+    });
+
+    test('the channels of the next connection are authorized', () async {
+      final errors = <Map<String, Object?>>[];
+      final client = echo(auth: EchoAuth.endpoint(server.authEndpoint))
+        ..onError.listen(errors.add);
+      final channel = client.private('orders.7');
+      client.connect();
+      await until(() => channel.subscribed, 'subscribed');
+      await client.disconnect();
+      client.connect();
+      await until(() => channel.subscribed || errors.isNotEmpty, 'an end');
+      expect(errors, isEmpty);
+      expect(server.authRequests, hasLength(2));
+      expect(subscribes('private-orders.7'), 2);
+    });
+
+    test('an authorization of the one before counts for nothing', () async {
+      final asked = <Completer<Map<String, Object?>>>[];
+      final client = echo(
+        auth: EchoAuth.custom((_, _) {
+          asked.add(Completer());
+          return asked.last.future;
+        }),
+      )..connect();
+      final channel = client.private('orders.7');
+      await until(() => asked.length == 1, 'asked');
+      await server.drop();
+      await until(() => asked.length == 2, 'asked again');
+      asked[0].complete({'auth': 'key:old'});
+      await settle();
+      expect(subscribes('private-orders.7'), 0);
+      asked[1].complete({'auth': 'key:new'});
+      await until(() => channel.subscribed, 'subscribed');
+      expect(subscribes('private-orders.7'), 1);
+    });
+  });
 }
 
 /// Always the largest number: the jitter adds all it can.

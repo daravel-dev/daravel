@@ -107,6 +107,9 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
   final Map<http.Client, String> _second = {};
 
   @override
+  void open(String socketId) => _gone.remove(socketId);
+
+  @override
   void close(String? socketId) {
     if (socketId != null) {
       _gone
