@@ -92,4 +92,60 @@ void main() {
       expect(numbers, [1, 2]);
     });
   });
+
+  group('a list that Laravel left with a gap', () {
+    // unset($list[0]) in PHP, or array_unique() over a flash key kept twice
+    // (Store::mergeNewFlashes): the keys are not 0, 1, 2, ... any more.
+    const id = 'SessionWrittenByLaravelOfFortyCharacters';
+
+    Future<Session> stored(String payload) async {
+      await handler.write(id, payload);
+      return open(id);
+    }
+
+    test('push adds to it, behind the highest number', () async {
+      final session = await stored(
+        'a:2:{s:6:"_token";s:1:"t";s:4:"cart";a:2:{i:1;s:1:"b";i:4;s:1:"e";}}',
+      );
+      session.push('cart', 'f');
+      expect(session.all['cart'], {'1': 'b', '4': 'e', '5': 'f'});
+    });
+
+    test('flash data in it is shown once and then forgotten', () async {
+      final session = await stored(
+        'a:4:{s:6:"_token";s:1:"t";s:6:"status";s:5:"Saved";s:4:"note";'
+        's:2:"Hi";s:6:"_flash";a:2:{s:3:"old";a:0:{}s:3:"new";'
+        'a:2:{i:0;s:6:"status";i:2;s:4:"note";}}}',
+      );
+      expect(session.get<String>('status'), 'Saved');
+      await session.save();
+
+      final next = await open(id);
+      expect(next.get<String>('note'), 'Hi', reason: 'the page after it');
+      await next.save();
+
+      final last = await open(id);
+      expect(last.has('status'), isFalse);
+      expect(last.has('note'), isFalse);
+    });
+
+    test('flash data in it can be kept, beside what this request '
+        'flashes', () async {
+      final session = await stored(
+        'a:4:{s:6:"_token";s:1:"t";s:6:"status";s:5:"Saved";s:4:"note";'
+        's:2:"Hi";s:6:"_flash";a:2:{s:3:"new";a:0:{}s:3:"old";'
+        'a:2:{i:0;s:6:"status";i:2;s:4:"note";}}}',
+      );
+      session
+        ..flash('more', 1)
+        ..reflash();
+      await session.save();
+      final next = await open(id);
+      expect(next.get<String>('status'), 'Saved');
+      expect(next.get<String>('note'), 'Hi');
+      expect(next.get<int>('more'), 1);
+      await next.save();
+      expect((await open(id)).has('note'), isFalse);
+    });
+  });
 }

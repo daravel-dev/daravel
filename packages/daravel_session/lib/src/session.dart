@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
@@ -578,11 +579,23 @@ final class Session implements SessionStore {
     return value;
   }
 
-  /// Appends [value] to the list under [key].
+  /// Appends [value] to the list under [key]; a PHP array with a gap in its
+  /// numbers, which is a map here, gets it under the next one.
   void push(String key, Object? value) {
-    final list = get<List<Object?>>(key) ?? <Object?>[];
-    put(key, [...list, value]);
+    put(key, switch (get<Object>(key)) {
+      final List<Object?> list => [...list, value],
+      // A PHP array with a gap in its numbers, or with names.
+      final Map<Object?, Object?> map => <String, Object?>{
+        for (final MapEntry(:key, :value) in map.entries) '$key': value,
+        '${_next(map)}': value,
+      },
+      _ => <Object?>[value],
+    });
   }
+
+  /// The number PHP gives an item that is added to [map].
+  static int _next(Map<Object?, Object?> map) =>
+      map.keys.fold(0, (next, key) => max(next, (_place('$key') ?? -1) + 1));
 
   /// Adds [amount] to the integer at [key] and returns it.
   int increment(String key, [int amount = 1]) {
@@ -653,7 +666,7 @@ final class Session implements SessionStore {
     for (final key in _stringList('_flash.old')) {
       forget(key);
     }
-    put('_flash.old', get<List<Object?>>('_flash.new') ?? <Object?>[]);
+    put('_flash.old', _stringList('_flash.new'));
     put('_flash.new', <Object?>[]);
   }
 
@@ -669,10 +682,15 @@ final class Session implements SessionStore {
     ]);
   }
 
-  List<String> _stringList(String key) => [
-    if (_lookup(key).$2 case final List<Object?> items)
-      for (final item in items) '$item',
-  ];
+  /// The names under [key]: a map when Laravel left a gap in its numbers
+  /// (`array_unique`, `array_diff`).
+  List<String> _stringList(String key) => switch (_lookup(key).$2) {
+    final List<Object?> items => [for (final item in items) '$item'],
+    final Map<Object?, Object?> items => [
+      for (final item in items.values) '$item',
+    ],
+    _ => [],
+  };
 
   // -- Token, id and previous URL --------------------------------------------
 
