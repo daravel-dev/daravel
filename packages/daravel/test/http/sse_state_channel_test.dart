@@ -1747,6 +1747,44 @@ void main() {
       await stalled.cancel();
     });
 
+    test('a throttle\'s timer that comes late does not send the change that '
+        'waits for the next one', () async {
+      Clock.fake(DateTime.utc(2026, 12, 29));
+      const period = Duration(seconds: 10);
+      // The callbacks of the timers, called by hand: as a zone may that
+      // hands them on later, also when the timer was cancelled meanwhile.
+      final due = <void Function()>[];
+      late final SseStateChannel channel;
+      final seen = <String>[];
+      runZoned(
+        () {
+          channel = SseStateChannel(throttle: {'a': period});
+          channel.subscribe().listen((event) => seen.add('${event.data}'));
+          channel
+            ..publish([const SseEvent('1', event: 'a')])
+            ..publish([const SseEvent('2', event: 'a')]);
+          Clock.travel(period);
+          // Its period is over: 3 goes out at once, and 4 waits for the next.
+          channel
+            ..publish([const SseEvent('3', event: 'a')])
+            ..publish([const SseEvent('4', event: 'a')]);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            due.add(callback);
+            return parent.createTimer(zone, const Duration(days: 1), () {});
+          },
+        ),
+      );
+      addTearDown(channel.close);
+      expect(seen, ['1', '3']);
+      expect(due, hasLength(2));
+      due.first();
+      expect(seen, ['1', '3'], reason: 'the timer of 2');
+      due.last();
+      expect(seen, ['1', '3', '4']);
+    });
+
     group('the event loop turns while a listener publishes on each event', () {
       const last = 5000;
 

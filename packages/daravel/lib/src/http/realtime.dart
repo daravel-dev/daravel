@@ -154,9 +154,11 @@ final class SseStateChannel {
   final Map<String, Object?> _sentKeys = <String, Object?>{};
   final Map<String, DateTime> _sentAt = <String, DateTime>{};
 
-  /// A throttled change, encoded when it was published, with its key.
-  final Map<String, (_EncodedSseEvent, Object?)> _waiting =
-      <String, (_EncodedSseEvent, Object?)>{};
+  /// A throttled change, encoded when it was published, with its key and
+  /// the mark of the timer that sends it: later changes of the name take
+  /// its place under the same mark until it is sent or void.
+  final Map<String, (_EncodedSseEvent, Object?, Object)> _waiting =
+      <String, (_EncodedSseEvent, Object?, Object)>{};
   final Map<String, Timer> _timers = <String, Timer>{};
   final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
 
@@ -404,10 +406,11 @@ final class SseStateChannel {
           elapsed = Duration.zero;
         }
         if (elapsed < period) {
-          _waiting[name] = (frame, key);
+          final mark = _waiting[name]?.$3 ?? Object();
+          _waiting[name] = (frame, key, mark);
           _timers[name] ??= Timer(
             period - elapsed,
-            () => _run(_Queued(() => _sendWaiting(name))),
+            () => _run(_Queued(() => _sendWaiting(name, mark))),
           );
           continue;
         }
@@ -578,11 +581,12 @@ final class SseStateChannel {
     }
   }
 
-  void _sendWaiting(String name) {
-    _timers.remove(name);
-    final waiting = _waiting.remove(name);
-    if (waiting != null && !_closed) {
-      final (frame, key) = waiting;
+  /// Sends the change of [name] that waits for the timer of [mark]. One
+  /// that waits under another mark has a timer of its own: this one came
+  /// late, after its change was sent or void.
+  void _sendWaiting(String name, Object mark) {
+    if (_waiting[name] case (final frame, final key, final own)
+        when identical(own, mark) && !_closed) {
       _fanOut([_record(name, frame, key)]);
     }
   }
@@ -597,7 +601,7 @@ final class SseStateChannel {
     }
     _timers.clear();
     _sentAt.clear();
-    for (final MapEntry(key: name, value: (frame, key))
+    for (final MapEntry(key: name, value: (frame, key, _))
         in _waiting.entries.toList()) {
       _record(name, frame, key);
     }
