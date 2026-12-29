@@ -209,7 +209,9 @@ final class SseStateChannel {
   /// period. Events have a name (`SseEvent.comment` is refused); a name
   /// given twice keeps the last. The whole batch is checked and encoded
   /// here, even when it goes out after the publish running: one that
-  /// throws, to this caller, changes nothing. A batch that waits and is
+  /// throws, to this caller, changes nothing. One with a change that has to
+  /// wait for its throttle throws where the zone cannot make a timer: sent
+  /// now, it would break the throttle. A batch that waits and is
   /// joined with others (see the class) is applied as one: a `changeKey`
   /// whose `==` throws then fails every change joined with it. The error of
   /// a batch that waited goes to the zone it was published in.
@@ -342,7 +344,7 @@ final class SseStateChannel {
         // Closing, the drain is not cut: no work is queued any more.
         if (done == _drainLimit && !_closing) {
           _scheduled = true;
-          Timer.run(() {
+          _nextTurn(() {
             _scheduled = false;
             if (!_running) {
               _drain();
@@ -381,10 +383,11 @@ final class SseStateChannel {
 
   void _apply(_Queued work) {
     final changes = work.changes;
-    // First what can throw (a key's ==, a frame encoded late), for every
-    // event: a batch that throws records none of them, so the snapshot
-    // never holds what subscribers were not sent. Its names are distinct,
-    // so no event here changes what another one is compared with.
+    // First what can throw (a key's ==, a frame encoded late, a timer that
+    // the zone does not make), for every event: a batch that throws records
+    // none of them, so the snapshot never holds what subscribers were not
+    // sent. Its names are distinct, so no event here changes what another
+    // one is compared with.
     final frames = <_EncodedSseEvent?>[];
     for (final change in changes) {
       // Each in the zone it was published in, which gets the error: a batch
@@ -396,6 +399,34 @@ final class SseStateChannel {
         ),
       );
     }
+    // The throttled changes that wait, with the mark of their timer.
+    final marks = <String, Object>{};
+    final made = <String, Timer>{};
+    try {
+      for (final (i, _Change(:name, :zone)) in changes.indexed) {
+        final left = frames[i] == null ? null : _throttled(name);
+        if (left == null) {
+          continue;
+        }
+        final mark = marks[name] = _waiting[name]?.$3 ?? Object();
+        // Closing, a change within its period is dropped: no timer for it.
+        if (!_closing && !_timers.containsKey(name)) {
+          work.zone = zone;
+          made[name] = zone.run(
+            () => Timer(
+              left,
+              () => _run(_Queued(() => _sendWaiting(name, mark))),
+            ),
+          );
+        }
+      }
+    } on Object {
+      for (final timer in made.values) {
+        timer.cancel();
+      }
+      rethrow;
+    }
+    _timers.addAll(made);
     final changed = <_EncodedSseEvent>[];
     for (final (i, change) in changes.indexed) {
       final _Change(:name, :key) = change;
@@ -406,28 +437,30 @@ final class SseStateChannel {
         _timers.remove(name)?.cancel();
         continue;
       }
-      final period = _throttle[name];
-      // Set only while someone subscribes: nothing is throttled otherwise.
-      final last = _sentAt[name];
-      if (period != null && last != null) {
-        var elapsed = Clock.now().difference(last);
-        if (elapsed.isNegative) {
-          // The clock went back: wait one period at most.
-          elapsed = Duration.zero;
-        }
-        if (elapsed < period) {
-          final mark = _waiting[name]?.$3 ?? Object();
-          _waiting[name] = (frame, key, mark);
-          _timers[name] ??= Timer(
-            period - elapsed,
-            () => _run(_Queued(() => _sendWaiting(name, mark))),
-          );
-          continue;
-        }
+      if (marks[name] case final mark?) {
+        _waiting[name] = (frame, key, mark);
+        continue;
       }
       changed.add(_record(name, frame, key));
     }
     _fanOut(changed);
+  }
+
+  /// How long a change of [name] has to wait for the end of its period, or
+  /// null when it goes out now.
+  Duration? _throttled(String name) {
+    final period = _throttle[name];
+    // Set only while someone subscribes: nothing is throttled otherwise.
+    final last = _sentAt[name];
+    if (period == null || last == null) {
+      return null;
+    }
+    var elapsed = Clock.now().difference(last);
+    if (elapsed.isNegative) {
+      // The clock went back: wait one period at most.
+      elapsed = Duration.zero;
+    }
+    return elapsed < period ? period - elapsed : null;
   }
 
   /// The events of this channel: the last frame of each name at once, then
@@ -484,7 +517,18 @@ final class SseStateChannel {
       return;
     }
     _inARow = 0;
-    Timer.run(handOn);
+    _nextTurn(handOn);
+  }
+
+  /// Runs [work] in a later event-loop turn. Others wait for it, whose
+  /// publish has returned: where the current zone cannot make a timer, the
+  /// root zone does, rather than that nothing is delivered any more.
+  static void _nextTurn(void Function() work) {
+    try {
+      Timer.run(work);
+    } on Object {
+      Zone.root.run(() => Timer.run(work));
+    }
   }
 
   /// Ends every subscriber's stream and stops the throttle; [publish]

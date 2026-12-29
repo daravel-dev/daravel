@@ -1840,6 +1840,120 @@ void main() {
       });
     });
 
+    group('in a zone that cannot make a timer', () {
+      T withoutTimers<T>(T Function() body) => runZoned(
+        body,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, _, _, _, _) => throw StateError('no timers'),
+        ),
+      );
+
+      test('a publish that needs one for its throttle fails as a whole, and '
+          'can be repeated', () async {
+        Clock.fake(DateTime.utc(2026, 12, 29));
+        final channel = SseStateChannel(
+          throttle: {'t': const Duration(seconds: 10)},
+        );
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        List<SseEvent> state(int n) => [
+          SseEvent('$n', event: 'a'),
+          SseEvent('$n', event: 't'),
+          SseEvent('$n', event: 'z'),
+        ];
+        channel.publish(state(1));
+        expect(
+          () => withoutTimers(() => channel.publish(state(2))),
+          throwsStateError,
+        );
+        expect(seen, ['a=1', 't=1', 'z=1']);
+        expect([for (final e in channel.snapshot) e.data], ['1', '1', '1']);
+        // Nothing of it was kept: the next one sends all that changed.
+        channel.publish(state(2));
+        expect(seen.skip(3), ['a=2', 'z=2']);
+      });
+
+      test('a timer made for a batch that then fails is cancelled', () async {
+        Clock.fake(DateTime.utc(2026, 12, 29));
+        const period = Duration(milliseconds: 20);
+        final channel = SseStateChannel(throttle: {'t': period, 'u': period});
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        List<SseEvent> state(int n) => [
+          SseEvent('$n', event: 't'),
+          SseEvent('$n', event: 'u'),
+        ];
+        channel.publish(state(1));
+        final made = <Timer>[];
+        runZoned(
+          () => expect(() => channel.publish(state(2)), throwsStateError),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (made.isNotEmpty) {
+                throw StateError('no second timer');
+              }
+              final timer = parent.createTimer(zone, duration, callback);
+              made.add(timer);
+              return timer;
+            },
+          ),
+        );
+        expect(made.single.isActive, isFalse);
+        expect(seen, ['t=1', 'u=1']);
+      });
+
+      test(
+        'a drain that is cut goes on, and the channel still delivers',
+        () async {
+          final channel = SseStateChannel();
+          addTearDown(channel.close);
+          var n = -1;
+          final others = <Object?>[];
+          channel.subscribe().listen((event) {
+            if (event.event != 'n') {
+              others.add(event.data);
+              return;
+            }
+            n = event.data! as int;
+            if (n < 2500) {
+              channel.publish([SseEvent(n + 1, event: 'n')]);
+            }
+          });
+          withoutTimers(() => channel.publish([const SseEvent(0, event: 'n')]));
+          for (var i = 0; i < 20; i++) {
+            await Future<void>.delayed(Duration.zero);
+          }
+          channel.publish([const SseEvent('x', event: 'other')]);
+          expect(n, 2500);
+          expect(others, ['x']);
+        },
+      );
+
+      test('what is held is handed on', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        Future<void> read() async {
+          await for (final event in channel.subscribe()) {
+            n = event.data! as int;
+            await null;
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+            if (n == 2500) {
+              return;
+            }
+          }
+        }
+
+        final reading = withoutTimers(read);
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(n, 2500);
+        await reading;
+      });
+    });
+
     group('the event loop turns while a listener publishes on each event', () {
       const last = 5000;
 
