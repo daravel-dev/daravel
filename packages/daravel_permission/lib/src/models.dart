@@ -12,8 +12,6 @@ final class Role extends Model {
     factory: Role.new,
     fillable: ['name', 'guard_name'],
     morphClass: r'Spatie\Permission\Models\Role',
-    // MySQL before 8.0.13 keeps the index of the global role names on it.
-    generated: ['global_role'],
   );
 
   @override
@@ -317,6 +315,15 @@ final class Role extends Model {
         ? PermissionRegistrar.implies(names, permission)
         : names.contains(permission);
   }
+
+  /// Without `global_role` while `PERMISSION_TEAMS` is on: MySQL before
+  /// 8.0.13 keeps the index of the global role names on a generated column
+  /// of that name, shows it among the attributes, and refuses it in an
+  /// insert. With teams off a column of that name is the application's.
+  @override
+  Model replicate({List<String> except = const []}) => super.replicate(
+    except: [if (_registrar()?.teams ?? false) 'global_role', ...except],
+  );
 
   @override
   Future<bool> save() => _saveAndForget(super.save);

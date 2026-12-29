@@ -339,6 +339,7 @@ final class CreatePermissionTables extends Migration {
           'again. Nothing was changed.',
         );
       }
+      await _refuseWithoutForeignKeys(schema);
       return;
     }
     final config = _config();
@@ -390,6 +391,41 @@ final class CreatePermissionTables extends Migration {
         'role_id',
       ], name: 'role_has_permissions_permission_id_role_id_primary');
     });
+  }
+
+  /// Throws on MySQL and MariaDB when a pivot lacks a foreign key. Laravel
+  /// adds those with an `ALTER TABLE` after each `CREATE TABLE`, so its
+  /// migration can stop there between with every table made. Without them
+  /// a role deleted by a query leaves its rows behind.
+  static Future<void> _refuseWithoutForeignKeys(SchemaBuilder schema) async {
+    if (!schema.grammar.dialect.isMySqlFamily) {
+      return;
+    }
+    final missing = <String>[];
+    for (final (table, columns) in [
+      ('model_has_permissions', ['permission_id']),
+      ('model_has_roles', ['role_id']),
+      ('role_has_permissions', ['permission_id', 'role_id']),
+    ]) {
+      final keyed = {
+        for (final key in await schema.getForeignKeys(table))
+          key.columns.join(',').toLowerCase(),
+      };
+      missing.addAll([
+        for (final column in columns)
+          if (!keyed.contains(column)) '$table.$column',
+      ]);
+    }
+    if (missing.isNotEmpty) {
+      throw StateError(
+        'The permission tables are there without a foreign key on '
+        "${missing.join(', ')}: a run of Laravel's migration that stopped "
+        'before its end, or tables kept without foreign keys. Add them (ON '
+        'DELETE CASCADE) and run it again, or, when the tables are meant to '
+        'be without, leave CreatePermissionTables out of the migrations. '
+        'Nothing was changed.',
+      );
+    }
   }
 
   /// `model_has_permissions` as Spatie makes it, in the teams shape with

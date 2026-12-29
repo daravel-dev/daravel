@@ -323,6 +323,8 @@ member Role.modelDefinition getter -> ModelDefinition<Role>
 member Role.name getter -> String
 member Role.permissionNames method -> Future<List<String>>
 member Role.query static method -> ModelQuery<Role>
+member Role.replicate method -> Model
+member Role.replicate(except:) optional List<String> = const []
 member Role.revokePermissionTo method -> Future<void>
 member Role.revokePermissionTo(0) required Object
 member Role.save method -> Future<bool>

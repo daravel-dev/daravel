@@ -2875,6 +2875,49 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test("a role is replicated with an application's own column global_role "
+      'while teams are off', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await DB.statement('ALTER TABLE roles ADD COLUMN global_role INTEGER');
+      final admin = await Role.create('admin');
+      await DB.table('roles').where('id', admin.id).update({'global_role': 5});
+      final read = (await Role.query().find(admin.id))!;
+      final copy = read.replicate()..setAttr('name', 'editor');
+      await copy.save();
+      final row = await DB.table('roles').where('name', 'editor').first();
+      expect(row, containsPair('global_role', 5));
+    });
+  });
+
+  test("tables without the foreign keys that a stopped run of Laravel's "
+      'migration did not come to are not taken for made', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await const CreatePermissionTables().up(await Schema.builder());
+      for (final (table, column) in [
+        ('model_has_roles', 'role_id'),
+        ('role_has_permissions', 'permission_id'),
+      ]) {
+        await DB.statement(
+          'ALTER TABLE $table DROP FOREIGN KEY ${table}_${column}_foreign',
+        );
+      }
+      await expectLater(
+        const CreatePermissionTables().up(await Schema.builder()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains(
+              'model_has_roles.role_id, role_has_permissions.permission_id',
+            ),
+          ),
+        ),
+      );
+    });
+  }, skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null);
+
   test('tables that a stopped run left half made are not taken for made: '
       'MySQL commits each CREATE TABLE', () async {
     final app = await migrated();
