@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/schema_keys.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as raw;
 import 'package:test/test.dart';
@@ -456,6 +457,44 @@ void main() {
       expect(shown('(-1)'), '(-1)');
     });
 
+    test("on PostgreSQL a literal is compared without the cast that the "
+        "server writes for Laravel's quoted default", () {
+      List<SchemaDifference> diff(String type, String? want, String? have) =>
+          diffSchemas(
+            {
+              't': [column('a', type: type, dflt: want)],
+            },
+            {
+              't': [column('a', type: type, dflt: have)],
+            },
+          );
+      for (final (type, one, other) in [
+        ('smallint', '0', "'0'::smallint"),
+        ('smallint', "'-1'::integer", "'-1'::smallint"),
+        ('smallint', '(-1)', "'-1'::smallint"),
+        ('bigint', '0', "'0'::bigint"),
+        ('numeric(10,2)', '0', "'0'::numeric"),
+        ('numeric(10,2)', '1.5', "'1.50'::numeric"),
+        ('double precision', '1.5', "'1.5'::double precision"),
+        ('text', "'x'::text", "'x'::character varying"),
+        ('character varying(9)', 'NULL::character varying', null),
+      ]) {
+        expect(diff(type, one, other), isEmpty, reason: '$one = $other');
+      }
+      for (final (type, one, other) in [
+        ('bigint', '0', "'10'::bigint"),
+        ('numeric(10,2)', '10', "'1'::numeric"),
+        ('double precision', "'1.5e+30'::real", "'1.5e+3'::real"),
+        ('numeric(30,20)', '0.10000000000000000001', '0.10000000000000000002'),
+        ('text', "'1.5'::text", "'1.50'::text"),
+        ('text', "'NULL'::text", 'NULL::text'),
+        ('text', "'x'::text", "'X'::text"),
+        ('boolean', 'true', 'false'),
+      ]) {
+        expect(diff(type, one, other), hasLength(1), reason: '$one, $other');
+      }
+    });
+
     test('the current time as SQL keywords matches in any case; literal '
         'strings keep theirs', () {
       List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
@@ -830,6 +869,37 @@ void main() {
       }
     });
 
+    test('keys, indexes and foreign keys are read by what they are, of any '
+        'name', () async {
+      for (final sql in [
+        'CREATE TABLE p (a INT, b INT, PRIMARY KEY (b, a))',
+        'CREATE TABLE "odd on (x)" (id INTEGER PRIMARY KEY, '
+            'a TEXT COLLATE nocase, "b c" TEXT UNIQUE, p_id INT REFERENCES p, '
+            'FOREIGN KEY (a, id) REFERENCES p (b, a) ON DELETE SET NULL '
+            'ON UPDATE CASCADE)',
+        'CREATE INDEX "i on (z)" ON "odd on (x)" (a, "b c" DESC)',
+        'CREATE INDEX "bin" ON "odd on (x)" (a COLLATE binary)',
+        'CREATE UNIQUE INDEX low ON "odd on (x)"(lower(a)) WHERE id > 1',
+      ]) {
+        await target.statement(sql);
+      }
+      final keys = await readKeys(target, ['p', 'odd on (x)']);
+      expect(keys['p'], ['PRIMARY KEY (b, a)']);
+      expect(
+        keys['odd on (x)'],
+        unorderedEquals([
+          'PRIMARY KEY (id)',
+          'UNIQUE (b c)',
+          'INDEX (a COLLATE NOCASE, b c DESC)',
+          'INDEX (a)',
+          'UNIQUE (lower(a)) WHERE id > 1',
+          'FOREIGN KEY (p_id) REFERENCES p',
+          'FOREIGN KEY (a, id) REFERENCES p (b, a) ON UPDATE CASCADE '
+              'ON DELETE SET NULL',
+        ]),
+      );
+    });
+
     test('a Laravel-built table, its types in lower case, matches', () async {
       await target.statement(
         'CREATE TABLE "diff_posts" ("id" integer primary key autoincrement '
@@ -1075,6 +1145,36 @@ void main() {
       final (matched, matchedOut, _) = await run(['schema:diff']);
       expect(matched, 0);
       expect(matchedOut, contains("matches the migrations' schema"));
+    });
+
+    test('a key that is gone is a difference; what is not looked at is named, '
+        'also where nothing differs, and in the help', () async {
+      final db = p.join(root.path, 'database.sqlite');
+      await onApp((db) => Migrator(db, migrations).run());
+      const left = 'Not compared: ';
+      var (code, out, _) = await run(['schema:diff']);
+      expect(code, 0);
+      expect(out, contains("The database matches the migrations' schema"));
+      expect(out, contains(left));
+      raw.sqlite3.open(db)
+        ..execute('CREATE UNIQUE INDEX by_title ON diff_posts (title)')
+        ..execute('CREATE VIEW titles AS SELECT title FROM diff_posts')
+        ..close();
+      (code, out, _) = await run(['schema:diff']);
+      expect(code, 1);
+      expect(out, contains('key not in migrations'));
+      expect(out, contains('UNIQUE (title)'));
+      expect(out, contains('1 difference(s).'));
+      final line = out.split('\n').singleWhere((l) => l.startsWith(left));
+      for (final what in ['views', 'triggers', 'collations', 'comments']) {
+        expect(line, contains(what));
+      }
+      expect(line, contains('checks'), reason: 'SQLite keeps them in its SQL');
+      final command = SchemaDiffCommand(createApp);
+      CommandRunner<int>('dartisan', 'test').addCommand(command);
+      final help = command.usage;
+      expect(help, contains(left));
+      expect(help, contains('triggers'));
     });
 
     test('a SQLite database compared is only read: its journal mode stays, '

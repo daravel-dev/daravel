@@ -1484,6 +1484,7 @@ member SchemaDiffCommand.exitProcess field final void Function(int)
 member SchemaDiffCommand.name getter -> String
 member SchemaDiffCommand.removeSnapshot field final void Function(Directory)
 member SchemaDiffCommand.run method -> Future<int>
+member SchemaDiffCommand.usageFooter getter -> String
 member SchemaDiffCommand.watchSignals field final Future<void> Function() Function(void Function(ProcessSignal))
 member SchemaDifference.== operator -> bool
 member SchemaDifference.==(0) required Object
@@ -1497,10 +1498,12 @@ member SchemaDifference.toString method -> String
 member SchemaDifferenceKind.autoIncrement value
 member SchemaDifferenceKind.defaultValue value
 member SchemaDifferenceKind.extraColumn value
+member SchemaDifferenceKind.extraKey value
 member SchemaDifferenceKind.extraTable value
 member SchemaDifferenceKind.generation value
 member SchemaDifferenceKind.label field final String
 member SchemaDifferenceKind.missingColumn value
+member SchemaDifferenceKind.missingKey value
 member SchemaDifferenceKind.missingTable value
 member SchemaDifferenceKind.nullable value
 member SchemaDifferenceKind.onUpdate value

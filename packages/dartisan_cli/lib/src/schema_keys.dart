@@ -1,0 +1,238 @@
+import 'package:daravel/daravel.dart';
+
+import 'schema_diff.dart';
+
+/// The keys, indexes and checks of each of [tables] in [db], each as one
+/// line of SQL without its name: `PRIMARY KEY (id)`, `UNIQUE (email)`,
+/// `INDEX (queue)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
+/// CASCADE`, `CHECK (...)`.
+///
+/// Two databases on the same kind of server write the same one alike, so
+/// the lines are compared as they are. The checks of SQLite, which has them
+/// in the text of the `CREATE TABLE` only, are left out.
+Future<Map<String, List<String>>> readKeys(
+  DatabaseManager db,
+  Iterable<String> tables,
+) async {
+  final schema = SchemaBuilder(await db.executor());
+  final keys = {for (final table in tables) table: <String>[]};
+  final dialect = schema.grammar.dialect;
+  if (dialect == SqlDialect.postgres) {
+    await _postgresKeys(db, keys);
+    return keys;
+  }
+  await (dialect.isMySqlFamily ? _mySqlKeys(db, keys) : _sqliteKeys(db, keys));
+  final own = dialect.isMySqlFamily
+      ? (await db.select('SELECT DATABASE() AS name')).single['name']
+      : 'main';
+  for (final MapEntry(key: table, value: lines) in keys.entries) {
+    for (final key in await schema.getForeignKeys(table)) {
+      final to = key.foreignSchema == own
+          ? key.foreignTable
+          : '${key.foreignSchema}.${key.foreignTable}';
+      // What the server does without the clause, under its two names.
+      String clause(String event, String? action) => switch (action) {
+        null || 'no action' => '',
+        'restrict' when dialect.isMySqlFamily => '',
+        _ => ' ON $event ${action.toUpperCase()}',
+      };
+      lines.add(
+        'FOREIGN KEY (${key.columns.join(', ')}) REFERENCES $to'
+        // SQLite: none named means its primary key.
+        '${key.foreignColumns.isEmpty ? '' : ' (${key.foreignColumns.join(', ')})'}'
+        '${clause('UPDATE', key.onUpdate)}${clause('DELETE', key.onDelete)}',
+      );
+    }
+  }
+  return keys;
+}
+
+/// What differs between the keys, indexes and checks of [expected] and
+/// [actual] ([readKeys]) in the tables that both have. One that is there
+/// twice counts once: it holds and finds the same.
+List<SchemaDifference> diffKeys(
+  Map<String, List<String>> expected,
+  Map<String, List<String>> actual,
+) => [
+  for (final MapEntry(key: table, value: wanted) in expected.entries)
+    if (actual[table] case final had?) ...[
+      for (final key in {...wanted}.difference({...had}))
+        SchemaDifference(
+          table,
+          null,
+          SchemaDifferenceKind.missingKey,
+          expected: key,
+        ),
+      for (final key in {...had}.difference({...wanted}))
+        SchemaDifference(
+          table,
+          null,
+          SchemaDifferenceKind.extraKey,
+          actual: key,
+        ),
+    ],
+];
+
+/// As the server writes them itself: `pg_get_indexdef` and
+/// `pg_get_constraintdef`, with expressions, predicates and all.
+Future<void> _postgresKeys(
+  DatabaseManager db,
+  Map<String, List<String>> keys,
+) async {
+  final rows = await db.select(
+    'SELECT c.relname AS tbl, '
+    "CASE WHEN i.indisprimary THEN 'PRIMARY KEY ' "
+    "WHEN i.indisunique THEN 'UNIQUE ' ELSE 'INDEX ' END "
+    // Twice: one expression would leave `btree` in, taking as little there
+    // as before USING.
+    '|| regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '
+    "'^.*? USING ', ''), '^btree ', '') "
+    '|| CASE WHEN EXISTS (SELECT 1 FROM pg_constraint k '
+    'WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid '
+    "AND k.condeferrable) THEN ' DEFERRABLE' ELSE '' END "
+    "|| CASE WHEN i.indisvalid THEN '' ELSE ' (invalid)' END AS line "
+    'FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid '
+    'JOIN pg_namespace n ON n.oid = c.relnamespace '
+    'WHERE n.nspname = current_schema() '
+    'UNION ALL '
+    'SELECT c.relname, pg_get_constraintdef(k.oid) '
+    'FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid '
+    'JOIN pg_namespace n ON n.oid = c.relnamespace '
+    "WHERE n.nspname = current_schema() AND k.contype IN ('f', 'c', 'x') "
+    'ORDER BY 1, 2',
+  );
+  for (final row in rows) {
+    keys['${row['tbl']}']?.add('${row['line']}');
+  }
+}
+
+Future<void> _mySqlKeys(
+  DatabaseManager db,
+  Map<String, List<String>> keys,
+) async {
+  // Every column: `expression` is MySQL's from 8.0.13 only, `is_visible` its
+  // own and `ignored` MariaDB's. MySQL names them in upper case.
+  Future<List<Map<String, Object?>>> read(String sql) async => [
+    for (final row in await db.select(sql))
+      {
+        for (final MapEntry(:key, :value) in row.entries)
+          key.toLowerCase(): value,
+      },
+  ];
+  final indexes = <(String, String), List<Map<String, Object?>>>{};
+  for (final row in await read(
+    'SELECT * FROM information_schema.statistics '
+    'WHERE table_schema = DATABASE() '
+    'ORDER BY table_name, index_name, seq_in_index',
+  )) {
+    indexes
+        .putIfAbsent(('${row['table_name']}', '${row['index_name']}'), () => [])
+        .add(row);
+  }
+  for (final MapEntry(key: (table, name), value: parts) in indexes.entries) {
+    final first = parts.first;
+    final kind = name == 'PRIMARY'
+        ? 'PRIMARY KEY'
+        : '${first['non_unique']}' == '0'
+        ? 'UNIQUE'
+        : 'INDEX';
+    final columns = [
+      for (final part in parts)
+        '${part['column_name'] ?? '(${part['expression']})'}'
+            '${part['sub_part'] == null ? '' : '(${part['sub_part']})'}'
+            '${part['collation'] == 'D' ? ' DESC' : ''}',
+    ];
+    final type = first['index_type'] == 'BTREE'
+        ? ''
+        : '${first['index_type']} ';
+    final unused = first['is_visible'] == 'NO' || first['ignored'] == 'YES';
+    keys[table]?.add(
+      '$kind $type(${columns.join(', ')})${unused ? ' (not used)' : ''}',
+    );
+  }
+  // MySQL before 8.0.16 has no such table, and no check either.
+  if ((await db.select(
+    'SELECT table_name AS name FROM information_schema.tables '
+    "WHERE table_schema = 'information_schema' "
+    "AND table_name = 'CHECK_CONSTRAINTS'",
+  )).isEmpty) {
+    return;
+  }
+  // MariaDB names a check within its table, MySQL within the database.
+  final checks = await read(
+    'SELECT * FROM information_schema.check_constraints '
+    'WHERE constraint_schema = DATABASE()',
+  );
+  for (final row in await read(
+    'SELECT * FROM information_schema.table_constraints '
+    "WHERE table_schema = DATABASE() AND constraint_type = 'CHECK' "
+    'ORDER BY table_name, constraint_name',
+  )) {
+    for (final check in checks) {
+      if (check['constraint_name'] == row['constraint_name'] &&
+          (check['table_name'] ?? row['table_name']) == row['table_name']) {
+        keys['${row['table_name']}']?.add(
+          'CHECK (${check['check_clause']})'
+          '${row['enforced'] == 'NO' ? ' (not enforced)' : ''}',
+        );
+      }
+    }
+  }
+}
+
+Future<void> _sqliteKeys(
+  DatabaseManager db,
+  Map<String, List<String>> keys,
+) async {
+  for (final MapEntry(key: table, value: lines) in keys.entries) {
+    final primary = [
+      for (final row in await db.select(
+        'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+        [table],
+      ))
+        '${row['name']}',
+    ];
+    if (primary.isNotEmpty) {
+      lines.add('PRIMARY KEY (${primary.join(', ')})');
+    }
+    for (final index in await db.select(
+      'SELECT l.name, l."unique" AS uniq, m.sql '
+      'FROM pragma_index_list(?) l '
+      "LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name "
+      "WHERE l.origin <> 'pk' ORDER BY l.name",
+      [table],
+    )) {
+      final columns = await db.select(
+        'SELECT name, "desc" AS descending, upper(coll) AS coll '
+        'FROM pragma_index_xinfo(?) '
+        'WHERE "key" = 1 ORDER BY seqno',
+        ['${index['name']}'],
+      );
+      final kind = index['uniq'] == 1 ? 'UNIQUE' : 'INDEX';
+      final sql = '${index['sql'] ?? ''}';
+      // An expression has no name there, and a predicate no row at all:
+      // both are in the text of the CREATE INDEX only.
+      final text = _afterOn.firstMatch(sql)?[1];
+      final plain =
+          columns.every((c) => c['name'] != null) &&
+          (text == null || !_where.hasMatch(text));
+      lines.add(
+        plain
+            ? '$kind (${[for (final c in columns) '${c['name']}'
+                    '${c['coll'] == 'BINARY' ? '' : ' COLLATE ${c['coll']}'}'
+                    '${c['descending'] == 1 ? ' DESC' : ''}'].join(', ')})'
+            : '$kind ${text ?? sql}',
+      );
+    }
+  }
+}
+
+/// The columns and the predicate of a CREATE INDEX: from the first
+/// parenthesis after the table's name, quoted or not.
+final RegExp _afterOn = RegExp(
+  r'''^.*?\sON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*(\(.*)$''',
+  caseSensitive: false,
+  dotAll: true,
+);
+
+final RegExp _where = RegExp(r'\)\s*WHERE\b', caseSensitive: false);

@@ -732,10 +732,29 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
   dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
-  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database).
+  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database);
+- per tabel, sejak 1.37.0, primary key, unique key, index, foreign key, dan
+  check yang hanya ada di satu sisi, menurut isinya dan bukan namanya:
+  `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
+  CASCADE`. Yang berbeda di kedua sisi muncul di dua baris. Kondisi partial
+  index dan ekspresi functional index ikut dihitung, begitu juga panjang
+  prefix di MySQL dan MariaDB. `enum` di PostgreSQL adalah sebuah check,
+  seperti di Laravel.
 
-Character set dan collation kolom atau tabel tidak dibandingkan: periksa
-sendiri (`SHOW CREATE TABLE` di MySQL dan MariaDB).
+Yang tidak dibandingkan, dan disebut di output serta help-nya: nama key dan
+index, character set dan collation, comment, view, trigger, function, type
+dan domain yang dibuat dengan `CREATE`, sequence
+([di bawah](#sequence-postgresql-saat-cutover)), hak akses, dan penyimpanan
+tabel (engine, partisi); di SQLite, check. Periksa sendiri (`SHOW CREATE
+TABLE` di MySQL dan MariaDB, `pg_dump --schema-only` di PostgreSQL).
+Terutama trigger: database yang dipakai bersama Laravel dan Daravel tetap
+memilikinya, sedangkan yang dibangun migrasi tidak punya.
+
+Beberapa perbedaan memang wajar pada database buatan Laravel 12: `json()`-nya
+adalah `json` di PostgreSQL, sedangkan migrasi di sini membuat `jsonb`; tabel
+`cache` yang lebih baru memakai `bigint` untuk `expiration`, sedangkan migrasi
+framework membuat `integer`; dan kolom generated dibiarkan nullable di SQLite,
+MySQL, dan MariaDB.
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -859,10 +878,12 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   flag itu untuk pemeriksaan CI terhadap server yang mirip production.
 - **`--tables`** membatasi perbandingan, diulang untuk setiap tabel. Ledger
   `migrations` tidak pernah dibandingkan.
-- **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil**:
-  tabel yang dibangun Laravel menulis `varchar`, tabel yang sama dari
-  Daravel `VARCHAR`. Begitu juga keyword sebuah default
-  (`current_timestamp` dan `CURRENT_TIMESTAMP`); string berkutip tetap
+- **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil dan
+  panjang**: tabel yang dibangun Laravel menulis `varchar`, tabel yang sama
+  dari Daravel `VARCHAR(255)`, dan SQLite tidak menghiraukan panjangnya
+  (hanya `tinyint(1)`, sebuah boolean bagi `model:sync`, yang bukan
+  `tinyint`). Keyword sebuah default (`current_timestamp` dan
+  `CURRENT_TIMESTAMP`) juga cocok dalam huruf apa pun; string berkutip tetap
   dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
   ia ekspresi, bukan sebagai teks yang ditampilkan. SQLite melaporkan
   default persis seperti di `CREATE TABLE`, jadi literal dibandingkan
@@ -873,12 +894,11 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   tanpa kutip (MySQL), sehingga `none` berarti tanpa default dan `'none'`
   adalah string itu.
 
-Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
-PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa
-panjang: `varchar(100)` dan `varchar(255)` sama-sama terbaca `character
-varying`. Index dan foreign key tidak dibandingkan. Dengan
-`APP_ENV=production`, `mcp:serve` tidak membuka command ini (command ini
-membuat database); jalankan di terminal.
+Type dibandingkan seperti yang dilaporkan `Schema.getColumns`, tetapi di
+PostgreSQL (sejak 1.37.0) seperti yang ditulis `format_type`, dengan
+panjangnya: `character varying(100)` bukan `character varying(255)`, dan
+`text[]` bukan `integer[]`. Dengan `APP_ENV=production`, `mcp:serve` tidak
+membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
 
@@ -944,26 +964,6 @@ database.
   bilangan bulat, teks, atau UUID di database lain. `--tables=users,posts`
   membatasi penyalinan.
 
-### Statement timeout di MySQL dan MariaDB
-
-`DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
-dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
-oleh timeout milik job atau request yang menjalankannya, atau oleh
-`SET statement_timeout` di dalam skrip. Di MySQL dan
-MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
-tanpa koneksi kedua ke server. Statement yang dihentikan timeout gagal
-dengan `StatementTimeoutException` (sebagai `previous` dari
-`QueryException`) dan tidak pernah diulang. Dalam mode `server` dengan
-timeout 1,5 detik atau lebih, termasuk default-nya, penantian lock baris
-berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
-
-| `statement_timeout_mode` | Cara | Catatan |
-| :-- | :-- | :-- |
-| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL hanya membatasi `SELECT`; backstop 5 detik kemudian menutup koneksi yang belum juga menjawab, lalu pool membuka koneksi baru |
-| `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
-
-MariaDB (diukur pada 11.8) menghentikan sebagian statement tanpa error:
-statement yang saat itu masih direncanakannya dijawab seolah-olah tidak ada yang
 ### Sequence PostgreSQL saat cutover
 
 Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
@@ -1017,6 +1017,26 @@ siapa pemiliknya. Periksa itu sebelum cutover:
 SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
 ```
 
+### Statement timeout di MySQL dan MariaDB
+
+`DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
+dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
+oleh timeout milik job atau request yang menjalankannya, atau oleh
+`SET statement_timeout` di dalam skrip. Di MySQL dan
+MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
+tanpa koneksi kedua ke server. Statement yang dihentikan timeout gagal
+dengan `StatementTimeoutException` (sebagai `previous` dari
+`QueryException`) dan tidak pernah diulang. Dalam mode `server` dengan
+timeout 1,5 detik atau lebih, termasuk default-nya, penantian lock baris
+berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
+
+| `statement_timeout_mode` | Cara | Catatan |
+| :-- | :-- | :-- |
+| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL hanya membatasi `SELECT`; backstop 5 detik kemudian menutup koneksi yang belum juga menjawab, lalu pool membuka koneksi baru |
+| `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
+
+MariaDB (diukur pada 11.8) menghentikan sebagian statement tanpa error:
+statement yang saat itu masih direncanakannya dijawab seolah-olah tidak ada yang
 ditemukan, yaitu tanpa baris, dengan hitungan 0, atau `UPDATE` atas 0 baris.
 `CALL` atas prosedur yang berisi statement seperti itu menjawab bahwa semuanya
 beres. Itu terutama terjadi bila server sempat diam selama `DB_QUERY_TIMEOUT`:

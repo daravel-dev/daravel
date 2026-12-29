@@ -693,10 +693,29 @@ and column by column. It reports:
   keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
   a literal string is compared as the database stores it, so `'true'`
   and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
-  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database).
+  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database);
+- per table, since 1.37.0, primary keys, unique keys, indexes, foreign keys
+  and checks that only one side has, by what they are and not by their name:
+  `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
+  CASCADE`. One that is different on the two sides is on two lines. The
+  condition of a partial index and the expression of a functional one count,
+  and on MySQL and MariaDB the length of a prefix. An `enum` of PostgreSQL is
+  a check, as in Laravel.
 
-The character set and the collation of a column or a table are not compared:
-look at those yourself (`SHOW CREATE TABLE` on MySQL and MariaDB).
+What it does not compare, and says so in its output and its help: the names
+of keys and indexes, character sets and collations, comments, views,
+triggers, functions, types and domains made with `CREATE`, sequences
+([below](#postgresql-sequences-at-a-cutover)), rights, and the storage of a
+table (engine, partitions); on SQLite, checks. Look at those yourself
+(`SHOW CREATE TABLE` on MySQL and MariaDB, `pg_dump --schema-only` on
+PostgreSQL). Triggers above all: a database that Laravel and Daravel share
+keeps them, one that the migrations build has none.
+
+Some differences are expected with a database that Laravel 12 made: its
+`json()` is `json` on PostgreSQL, where a migration here makes `jsonb`; its
+newer `cache` tables have `expiration` as a `bigint`, where the migration of
+the framework makes an `integer`; and it leaves a generated column nullable
+on SQLite, MySQL and MariaDB.
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
@@ -814,10 +833,12 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   it for a CI check against a production-like server.
 - **`--tables`** limits the comparison, repeated per table. The
   `migrations` ledger is never compared.
-- **On SQLite, types compare without case**: a table Laravel built says
-  `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
-  of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
-  string keeps its case. A default is compared as its value and whether
+- **On SQLite, types compare without case and length**: a table Laravel
+  built says `varchar`, the same one built by Daravel `VARCHAR(255)`, and
+  SQLite takes no notice of the length (only `tinyint(1)`, a boolean to
+  `model:sync`, is not `tinyint`). The keywords of a default
+  (`current_timestamp` and `CURRENT_TIMESTAMP`) match in any case too; a
+  quoted string keeps its case. A default is compared as its value and whether
   it is an expression, not as the text shown. SQLite reports a default as
   the `CREATE TABLE` has it, so a literal is compared as the value that the
   column takes from it (since 1.37.0): `draft` and `'draft'`, `0x10` and
@@ -826,11 +847,11 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **A string is shown in quotes** where the database reports it without
   them (MySQL), so `none` is no default and `'none'` is that string.
 
-The type is compared as `Schema.getColumns` reports it. On PostgreSQL
-that is `information_schema`'s `data_type`, without a length:
-`varchar(100)` and `varchar(255)` both read `character varying`. Indexes
-and foreign keys are not compared. With `APP_ENV=production`, `mcp:serve`
-does not open the command (it creates a database); run it in a terminal.
+The type is compared as `Schema.getColumns` reports it, but on PostgreSQL
+(since 1.37.0) as `format_type` writes it, with its length:
+`character varying(100)` is not `character varying(255)`, nor `text[]`
+`integer[]`. With `APP_ENV=production`, `mcp:serve` does not open the
+command (it creates a database); run it in a terminal.
 
 ### Copying data between databases
 
@@ -894,27 +915,6 @@ databases.
   that SQLite lets be `NULL`, or that is not a whole number, a text or a UUID
   on another database. `--tables=users,posts` limits the copy.
 
-### Statement timeouts on MySQL and MariaDB
-
-`DB_QUERY_TIMEOUT` (30 s) bounds each statement, except a script run with
-`DB.unprepared` on PostgreSQL: only the timeout of the job or request that
-runs it, or a `SET statement_timeout` in the script, ends that one. On
-MySQL and MariaDB the server enforces it: each pooled connection sets it
-once, with no second connection to the server. A statement the timeout
-stops fails with `StatementTimeoutException` (as the `previous` of the
-`QueryException`)
-and is never retried. In `server` mode with a timeout of 1.5 s or more,
-the default among them, a wait for a row lock ends before that, with
-error 1205, which is retried (see below).
-
-| `statement_timeout_mode` | How | Notes |
-| :-- | :-- | :-- |
-| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
-| `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
-
-MariaDB (measured on 11.8) stops some statements without an error: one that it
-still plans at that moment is answered as if it had found nothing, with no rows,
-a count of 0, or an `UPDATE` of 0 rows. The `CALL` of a procedure with such a
 ### PostgreSQL sequences at a cutover
 
 A `serial` or identity column takes its numbers from a sequence, a thing of
@@ -967,6 +967,27 @@ it is. Look at that before the cutover:
 SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
 ```
 
+### Statement timeouts on MySQL and MariaDB
+
+`DB_QUERY_TIMEOUT` (30 s) bounds each statement, except a script run with
+`DB.unprepared` on PostgreSQL: only the timeout of the job or request that
+runs it, or a `SET statement_timeout` in the script, ends that one. On
+MySQL and MariaDB the server enforces it: each pooled connection sets it
+once, with no second connection to the server. A statement the timeout
+stops fails with `StatementTimeoutException` (as the `previous` of the
+`QueryException`)
+and is never retried. In `server` mode with a timeout of 1.5 s or more,
+the default among them, a wait for a row lock ends before that, with
+error 1205, which is retried (see below).
+
+| `statement_timeout_mode` | How | Notes |
+| :-- | :-- | :-- |
+| `server` (default) | MySQL 5.7.8+ `max_execution_time`, MariaDB 10.1+ `max_statement_time` | MySQL bounds only `SELECT`; a backstop 5 s later closes a connection that still has not answered, and the pool opens another |
+| `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
+
+MariaDB (measured on 11.8) stops some statements without an error: one that it
+still plans at that moment is answered as if it had found nothing, with no rows,
+a count of 0, or an `UPDATE` of 0 rows. The `CALL` of a procedure with such a
 statement says that all is well. It happens mostly when the server has stood
 still for `DB_QUERY_TIMEOUT`: a virtual machine that was paused, a disk that did
 not answer. So in `server` mode Daravel asks MariaDB how many statements it has

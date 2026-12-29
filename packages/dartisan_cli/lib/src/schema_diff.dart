@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' show Database, OpenMode, sqlite3;
 
 import '../dartisan_cli.dart';
+import 'schema_keys.dart';
 
 /// What differs between the schema the migrations build and a database.
 enum SchemaDifferenceKind {
@@ -42,7 +43,14 @@ enum SchemaDifferenceKind {
   /// The server sets one when an update changes its row (`ON UPDATE
   /// CURRENT_TIMESTAMP`, MySQL and MariaDB) and the other not, or with
   /// another precision.
-  onUpdate('on update');
+  onUpdate('on update'),
+
+  /// A key, an index or a check that the migrations create is not in the
+  /// database, or is another one there.
+  missingKey('key missing'),
+
+  /// A key, an index or a check of the database that no migration creates.
+  extraKey('key not in migrations');
 
   const SchemaDifferenceKind(this.label);
 
@@ -66,7 +74,7 @@ final class SchemaDifference {
   /// The table.
   final String table;
 
-  /// The column, or null for a missing or extra table.
+  /// The column, or null for a table, a key, an index or a check.
   final String? column;
 
   /// What differs.
@@ -115,24 +123,43 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
   if (schema.grammar.dialect == SqlDialect.postgres) {
     // information_schema.columns lists only the columns the role was
     // granted: a column it cannot see would never differ. pg_attribute
-    // lists them all to every role.
+    // lists them all to every role, and with the whole type, as Laravel's
+    // `PostgresGrammar::compileColumns` reads it: `data_type` has no length
+    // (`character varying`), and only `ARRAY` for any array.
     for (final MapEntry(key: table, value: seen) in columns.entries) {
       // By its name in the schema information_schema read, any name.
       final rows = await db.select(
-        'SELECT count(*) AS n FROM pg_attribute a '
+        'SELECT a.attname AS name, '
+        // Without the quotes that quote_all_identifiers gives a type.
+        "replace(format_type(a.atttypid, a.atttypmod), '\"', '') AS type "
+        'FROM pg_attribute a '
         'JOIN pg_class c ON c.oid = a.attrelid '
         'JOIN pg_namespace n ON n.oid = c.relnamespace '
         'WHERE n.nspname = current_schema() AND c.relname = ? '
         'AND a.attnum > 0 AND NOT a.attisdropped',
         [table],
       );
-      final all = int.parse('${rows.single['n']}');
-      if (all != seen.length) {
+      if (rows.length != seen.length) {
         throw StateError(
-          'the role sees ${seen.length} of the $all columns of $table: '
-          'grant it SELECT on the whole table to compare it',
+          'the role sees ${seen.length} of the ${rows.length} columns of '
+          '$table: grant it SELECT on the whole table to compare it',
         );
       }
+      final types = {for (final row in rows) row['name']: '${row['type']}'};
+      columns[table] = [
+        for (final column in seen)
+          ColumnInfo(
+            name: column.name,
+            type: types[column.name] ?? column.type,
+            nullable: column.nullable,
+            defaultValue: column.defaultValue,
+            defaultIsExpression: column.defaultIsExpression,
+            autoIncrement: column.autoIncrement,
+            primary: column.primary,
+            generation: column.generation,
+            onUpdate: column.onUpdate,
+          ),
+      ];
     }
   }
   return columns;
@@ -147,8 +174,11 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 ///
 /// With [ignoreTypeCase] (SQLite, whose types are the text of the `CREATE
 /// TABLE`: `varchar` from Laravel, `VARCHAR` from Daravel) types that
-/// differ only in case are the same, and a default, the text of the
-/// `CREATE TABLE` too, is compared as the value the column takes from it:
+/// differ only in case are the same, and so are those that differ in a
+/// length (`varchar` from Laravel, `VARCHAR(255)` from Daravel), which
+/// SQLite reads over; only `tinyint(1)`, a boolean to `model:sync`, is not
+/// `tinyint`. A default, the text of the `CREATE TABLE` too, is compared as
+/// the value the column takes from it:
 /// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
 /// `'0'` is 0. With [exactLiteralDefaults] (MySQL
 /// and MariaDB, which write a literal default back as the server stores
@@ -186,7 +216,7 @@ List<SchemaDifference> diffSchemas(
       for (final (kind, describe, compare) in _compared) {
         final (want, have) = (describe(column), describe(other));
         final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
-            ? want.toLowerCase() == have.toLowerCase()
+            ? _sqliteType(want) == _sqliteType(have)
             : kind == SchemaDifferenceKind.defaultValue && ignoreTypeCase
             ? _sqliteDefault(column) == _sqliteDefault(other)
             : kind == SchemaDifferenceKind.defaultValue &&
@@ -258,13 +288,7 @@ _compared = [
     },
     // The value and its kind, not their text: no default is not the
     // literal `none`.
-    (c) => (
-      switch (c.defaultValue) {
-        null => null,
-        final value => _normalizeDefault(value),
-      },
-      c.defaultIsExpression,
-    ),
+    _postgresDefault,
   ),
   (
     SchemaDifferenceKind.generation,
@@ -288,6 +312,14 @@ final RegExp _plainLiteral = RegExp(
   r"""^(?:['"(]|[xXbB]'|[+-]?\.?\d|(?:null|true|false)(?:::|$))""",
   caseSensitive: false,
 );
+
+/// [type] as SQLite takes it: in any case, a length without a meaning.
+String _sqliteType(String type) {
+  final lower = type.toLowerCase();
+  return lower.startsWith('tinyint')
+      ? lower
+      : lower.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
+}
 
 /// The value that [column], of SQLite, takes from its default, null for
 /// none as for `NULL`: the literal, however it is spelled, turned into what
@@ -323,6 +355,41 @@ Object? _sqliteDefault(ColumnInfo column) {
       ? num.tryParse(value) ?? value
       : value;
 }
+
+/// The value of the default of [column], of PostgreSQL, null for none as for
+/// `NULL`: a literal without its cast, since the server writes Laravel's
+/// `default '0'` of a `smallint` as `'0'::smallint` and `DEFAULT 0` as `0`.
+/// The type of the column is compared by itself; a cast with a length can
+/// cut the value, and stays. An expression is a record of its text.
+Object? _postgresDefault(ColumnInfo column) {
+  final text = (column.defaultValue ?? 'NULL').trim();
+  if (column.defaultIsExpression) {
+    return (_normalizeDefault(text),);
+  }
+  final cast = _castLiteral.firstMatch(text);
+  final bare = cast?[1] ?? text;
+  if (bare.toUpperCase() == 'NULL') {
+    return null;
+  }
+  final value = bare.startsWith("'")
+      ? bare.substring(1, bare.length - 1).replaceAll("''", "'")
+      : _normalizeDefault(bare).replaceAll(RegExp(r'[()\s]'), '');
+  // Not as a `num`: a numeric has more digits than that keeps.
+  return _numberType.hasMatch(column.type) && _fraction.hasMatch(value)
+      ? value.replaceFirst(RegExp(r'\.?0*$'), '')
+      : value;
+}
+
+final RegExp _castLiteral = RegExp(
+  r"^('(?:[^']|'')*'|null)(?:::[^('():]+)+$",
+  caseSensitive: false,
+);
+
+final RegExp _fraction = RegExp(r'^[+-]?\d*\.\d*$');
+
+final RegExp _numberType = RegExp(
+  r'^(?:smallint|integer|bigint|numeric|real|double)\b',
+);
 
 final RegExp _decimal = RegExp(
   r'^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$',
@@ -551,12 +618,17 @@ final class SchemaDiff {
                 return migrate();
               }));
       }
-      return diffSchemas(
-        await readSchema(scratch, tables: this.tables),
-        await readSchema(target, tables: this.tables),
-        ignoreTypeCase: dialect == SqlDialect.sqlite,
-        exactLiteralDefaults: dialect.isMySqlFamily,
-      );
+      final (expected, expectedKeys) = await _read(scratch, dialect);
+      final (actual, actualKeys) = await _read(target, dialect);
+      return [
+        ...diffSchemas(
+          expected,
+          actual,
+          ignoreTypeCase: dialect == SqlDialect.sqlite,
+          exactLiteralDefaults: dialect.isMySqlFamily,
+        ),
+        ...diffKeys(expectedKeys, actualKeys),
+      ];
     } finally {
       // What failed here is reported: the error of the migrations, or the
       // comparison, stays the one thrown.
@@ -569,6 +641,29 @@ final class SchemaDiff {
         );
       }
     }
+  }
+}
+
+extension on SchemaDiff {
+  Future<(Map<String, List<ColumnInfo>>, Map<String, List<String>>)> _read(
+    DatabaseManager db,
+    SqlDialect dialect,
+  ) async {
+    Future<(Map<String, List<ColumnInfo>>, Map<String, List<String>>)>
+    read() async {
+      final columns = await readSchema(db, tables: tables);
+      return (columns, await readKeys(db, columns.keys));
+    }
+
+    if (dialect != SqlDialect.postgres) {
+      return read();
+    }
+    // A database or a role can have the setting on, which puts each name in
+    // the server's text (a default, a key) in quotes on that side only.
+    return db.transaction(() async {
+      await db.statement('SET LOCAL quote_all_identifiers = off');
+      return read();
+    });
   }
 }
 
@@ -777,6 +872,17 @@ final class SchemaDiffCommand extends DaravelCommand {
   String get description =>
       "Compare the migrations' schema with a database (exit 1 on a "
       'difference, 2 when it could not run).';
+
+  @override
+  String get usageFooter =>
+      '\n$_notCompared On SQLite, checks are not compared either.';
+
+  /// What [run] does not look at, so that a match is not taken for more.
+  static const String _notCompared =
+      'Not compared: the names of keys and indexes, collations and character '
+      'sets, comments, views, triggers, functions, types and domains made '
+      'with CREATE, sequences, rights, and the storage of a table (engine, '
+      'partitions).';
 
   /// Exit 2 also when the application cannot be made or booted (a
   /// provider that throws): CI reads 1 as a difference.
@@ -1081,6 +1187,9 @@ final class SchemaDiffCommand extends DaravelCommand {
           ..writeln('${differences.length} difference(s).');
         code = 1;
       }
+      stdout.writeln(
+        '$_notCompared${to.driver == 'sqlite' ? ' On SQLite, checks are not compared either.' : ''}',
+      );
     } on StateError catch (error) {
       stderr.writeln('$name: ${error.message}');
     } on Object catch (error) {
