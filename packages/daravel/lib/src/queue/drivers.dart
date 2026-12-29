@@ -671,6 +671,11 @@ final class MemoryQueue
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
   final DateTime Function() _clock;
+
+  /// [DatabaseQueue.onCleared], of this queue.
+  @internal
+  Future<void> Function(JobPayload payload)? onCleared;
+
   final List<_MemoryEntry> _entries = <_MemoryEntry>[];
   int _nextId = 0;
 
@@ -778,9 +783,14 @@ final class MemoryQueue
 
   @override
   Future<int> clear(String queue) async {
-    final before = _entries.length;
+    final cleared = _entries.where((e) => e.queue == queue).toList();
     _entries.removeWhere((e) => e.queue == queue);
-    return before - _entries.length;
+    for (final _MemoryEntry(:payload, :reserved) in cleared) {
+      if (!reserved && payload.uniqueOwner != null) {
+        await onCleared?.call(payload);
+      }
+    }
+    return cleared.length;
   }
 
   @override
@@ -902,6 +912,12 @@ final class DatabaseQueue
   /// job taken by another worker ([delete], [release]), and of a row that
   /// cannot be claimed ([pop]).
   final Logger? logger;
+
+  /// Told of each job with a unique lock that [clear] took away while it
+  /// waited, to give the lock back: nobody else would, and dispatches of that
+  /// id were skipped until it ended. Set by the queue manager.
+  @internal
+  Future<void> Function(JobPayload payload)? onCleared;
 
   /// The database holding the jobs.
   final DatabaseManager db;
@@ -1547,8 +1563,63 @@ final class DatabaseQueue
         : Duration(seconds: now - (oldest as num).toInt());
   }
 
+  /// Deletes every row of [queue], as Laravel's; those that wait and have a
+  /// unique lock first, a page at a time ([onCleared]). The lock of a job that
+  /// a worker has is given back by that worker, when it is done.
   @override
-  Future<int> clear(String queue) => _query().where('queue', queue).delete();
+  Future<int> clear(String queue) async {
+    var cleared = 0;
+    final last = onCleared == null
+        ? null
+        : await _query().where('queue', queue).max('id');
+    for (Object? after; last != null;) {
+      final stale = _now - retryAfter.inSeconds;
+      QueryBuilder waiting() => _query()
+          .where('queue', queue)
+          .where(
+            (QueryBuilder q) =>
+                q.whereNull('reserved_at').orWhere('reserved_at', '<=', stale),
+          );
+      final page = waiting()
+          .select(['id', 'payload'])
+          .where('id', '<=', last)
+          .where('payload', 'like', '%"uniqueOwner":"%');
+      if (after != null) {
+        page.where('id', '>', after);
+      }
+      final rows = await page.orderBy('id').limit(_maxPollBatch).get();
+      if (rows.isNotEmpty) {
+        final ids = [for (final row in rows) row['id']];
+        cleared += await waiting().whereIn('id', ids).delete();
+        // A worker took them in between.
+        final left = {...await _query().whereIn('id', ids).pluck('id') as List};
+        await db.afterCommitOn(connection, () async {
+          for (final row in rows) {
+            if (!left.contains(row['id'])) {
+              await _giveBackLock(row['payload']! as String);
+            }
+          }
+        });
+      }
+      if (rows.length < _maxPollBatch) {
+        break;
+      }
+      after = rows.last['id'];
+    }
+    return cleared + await _query().where('queue', queue).delete();
+  }
+
+  Future<void> _giveBackLock(String raw) async {
+    final JobPayload payload;
+    try {
+      payload = JobPayload.decode(raw);
+    } on Object {
+      return; // Another release's, or Laravel's.
+    }
+    if (payload.uniqueKey != null && payload.uniqueOwner != null) {
+      await onCleared?.call(payload);
+    }
+  }
 
   /// Unreserved rows whose `available_at` has come, by `available_at` and
   /// then `id`. Rows pushed by Laravel are listed as well.

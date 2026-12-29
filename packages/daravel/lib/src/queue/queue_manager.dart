@@ -2012,6 +2012,10 @@ final class QueueManager {
     if (driver is SyncQueue) {
       driver.processor = (payload, queue) =>
           _processSync(driver, payload, queue);
+    } else if (driver is DatabaseQueue) {
+      driver.onCleared = processor._releaseUnique;
+    } else if (driver is MemoryQueue) {
+      driver.onCleared = processor._releaseUnique;
     }
     return _connections[resolved] = driver;
   }
