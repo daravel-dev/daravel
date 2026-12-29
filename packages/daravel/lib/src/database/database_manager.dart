@@ -2952,7 +2952,7 @@ final class _TransactionScope implements GivenUpLevel {
   }
 
   /// The queries of the whole transaction.
-  late final _Traffic traffic = _parent?.traffic ?? _Traffic(around);
+  late final _Traffic traffic = _parent?.traffic ?? _Traffic(this);
 
   /// Whether its body has ended the transaction with SQL of its own.
   bool get hasEnded =>
@@ -3079,6 +3079,31 @@ final class _TransactionScope implements GivenUpLevel {
   _Outcome? outcome;
   Zone? endedIn;
 
+  /// How many of [commits] and of [rollbacks] belong to work that the body has
+  /// saved with a `COMMIT` as SQL: a `ROLLBACK` behind that does not take it
+  /// back.
+  int _savedCommits = 0;
+  int _savedRollbacks = 0;
+
+  /// The [rollbacks] of work that it has rolled back with a `ROLLBACK` as SQL,
+  /// also when what it did after that is saved.
+  final _undone = <FutureOr<void> Function()>[];
+
+  /// The body has ended the transaction with SQL, and with it the work whose
+  /// callbacks were registered since the end before.
+  void workEnded({required bool isSaved}) {
+    if (outcome != null) {
+      return;
+    }
+    if (!isSaved) {
+      commits.length = _savedCommits;
+      _undone.addAll(rollbacks.skip(_savedRollbacks));
+      rollbacks.length = _savedRollbacks;
+    }
+    _savedCommits = commits.length;
+    _savedRollbacks = rollbacks.length;
+  }
+
   /// Whether it counts as rolled back, but its COMMIT had no answer.
   bool isUnknown = false;
 
@@ -3140,6 +3165,9 @@ final class _TransactionScope implements GivenUpLevel {
       await run();
     }
     _handedOver.clear();
+    if (_undone.isNotEmpty) {
+      await owner._runRollbackCallbacks(_undone, isUnknown: false);
+    }
     if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
       await owner._runRollbackCallbacks(rollbacks, isUnknown: isUnknown);
     }
@@ -3611,10 +3639,13 @@ final class _TransactionScope implements GivenUpLevel {
 /// The queries of a transaction and its savepoints, and what counts as one
 /// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
-  _Traffic(this.around);
+  _Traffic(this._transaction);
+
+  /// The level of the transaction itself.
+  final _TransactionScope _transaction;
 
   /// The level on another connection the transaction runs in, if any.
-  final _TransactionScope? around;
+  _TransactionScope? get around => _transaction.around;
 
   /// What a rollback of the transaction does not take back.
   final SavedApart apart = SavedApart();
@@ -3688,6 +3719,10 @@ final class _Traffic {
     }
     _end = ends.last;
     _reason = ends.reason;
+    final first = ends.takeFirst();
+    if (first != BodyEnd.none) {
+      _transaction.workEnded(isSaved: first == BodyEnd.saved);
+    }
   }
 
   /// The savepoints that roll back, until their callbacks have run.

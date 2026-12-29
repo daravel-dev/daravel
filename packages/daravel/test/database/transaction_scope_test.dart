@@ -171,7 +171,9 @@ void main() {
               : await ran;
         });
         saved ? await done : await expectLater(done, saying('ROLLBACK'));
-        expect(heard, [saved ? 'commit' : 'rollback']);
+        // They are those of the first row.
+        final isThere = saved && rows.contains('a');
+        expect(heard, [isThere ? 'commit' : 'rollback']);
         expect(await names(), rows);
       });
     }

@@ -605,7 +605,9 @@ void unknownOutcomeTests(
             ? await done
             : await expectLater(done, throwsA(isNot(isA<TestFailure>())));
         expect(runs, 1);
-        expect(heard, [saved ? 'commit' : 'rollback']);
+        // They are those of the desk.
+        final isThere = saved && rows.contains('desk');
+        expect(heard, [isThere ? 'commit' : 'rollback']);
         expect([
           for (final item in ['charge', 'desk'])
             if (await count(item, atLeast: rows.contains(item) ? 1 : 0) == 1)

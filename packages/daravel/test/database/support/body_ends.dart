@@ -49,3 +49,41 @@ Future<String> bodyEnd(
   ];
   return '$end $rows ${heard.join(', ')}';
 }
+
+/// Which callbacks ran of a body that ends its transaction with each of
+/// [scripts] in turn, and at last by returning: before each, and behind the
+/// last, it writes a row and registers one of each kind. The first are named
+/// 1, those behind the first script 2, and so on.
+Future<List<String>> callbacksOfEnds(
+  DatabaseManager db,
+  String table,
+  List<String> scripts,
+) async {
+  await db.table(table).delete();
+  final heard = <String>[];
+  await db.transaction(() async {
+    for (var n = 1; n <= scripts.length; n++) {
+      // Of a savepoint, which hands them on, and of the body itself.
+      await db.transaction(
+        () => db.afterCommit(() => heard.add('$n committed')),
+      );
+      db.afterRollback(() => heard.add('$n undone'));
+      await db.table(table).insert({'n': n});
+      await db.unprepared(scripts[n - 1]);
+    }
+  });
+  return heard;
+}
+
+/// What [callbacksOfEnds] gives on every server.
+const Map<String, List<String>> endsOfCallbacks = {
+  'ROLLBACK; BEGIN; COMMIT': ['1 undone'],
+  'ROLLBACK; BEGIN|COMMIT': ['1 undone', '2 committed'],
+  'COMMIT; BEGIN|COMMIT': ['1 committed', '2 committed'],
+  'COMMIT; ROLLBACK; BEGIN; COMMIT': ['1 committed'],
+  'COMMIT; BEGIN|ROLLBACK; BEGIN|COMMIT': [
+    '2 undone',
+    '1 committed',
+    '3 committed',
+  ],
+};

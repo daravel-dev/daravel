@@ -20,6 +20,8 @@ void main() {
   }
   const lost = 'ended [] undone';
   const saved = 'done [1] committed';
+  // The callbacks are those of the row that a ROLLBACK took.
+  const savedLater = 'done [1] undone';
   final table = 'body_ends_$pid';
   late DatabaseManager db;
   late bool isMariaDb;
@@ -77,8 +79,21 @@ void main() {
     ], lost);
     await check([
       ['COMMIT; COMMIT'],
-      ['ROLLBACK; COMMIT; BEGIN; INSERT INTO {t} VALUES (1); COMMIT'],
     ], saved);
+    await check([
+      ['ROLLBACK; COMMIT; BEGIN; INSERT INTO {t} VALUES (1); COMMIT'],
+    ], savedLater);
+  });
+
+  test('a callback follows the end of the work before it', () async {
+    for (final MapEntry(key: scripts, value: heard)
+        in endsOfCallbacks.entries) {
+      expect(
+        await callbacksOfEnds(db, table, scripts.split('|')),
+        heard,
+        reason: scripts,
+      );
+    }
   });
 
   test('END is no COMMIT on MariaDB', () async {
