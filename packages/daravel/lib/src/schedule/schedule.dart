@@ -1659,7 +1659,7 @@ final class Scheduler {
   /// [signalStore] as it begins; a scheduler started on the same machine
   /// within the minute, after this one or beside it, leaves out those that
   /// are noted and runs the others, without waiting for one that still runs
-  /// in the other scheduler. When in doubt it runs a task again
+  /// in the other scheduler; and so does this one with what that one began. When in doubt it runs a task again
   /// rather than losing it: without a store the new one can read (one in the
   /// process's memory, one that is down, a machine with another host name),
   /// and for tasks that cannot be told apart (closures without a name).
@@ -1689,6 +1689,17 @@ final class Scheduler {
       }
     }
 
+    var saidUnread = false;
+    void unread(Object error) {
+      if (!saidUnread) {
+        saidUnread = true;
+        logger?.warning(
+          'Could not read which tasks of this minute have begun; they all '
+          'run: $error',
+        );
+      }
+    }
+
     String? lastMinute;
     final forgetContext = Context.keep();
     while (!_stop) {
@@ -1707,10 +1718,8 @@ final class Scheduler {
                 schedule.tasks,
                 now,
                 minute,
-                logger,
                 onUnnoted: unnoted,
-                // Only the first minute can have been begun by another.
-                read: lastMinute == null,
+                onUnread: unread,
               );
         lastMinute = minute;
         unawaited(
@@ -1874,7 +1883,8 @@ final class Scheduler {
 }
 
 /// Which tasks of one minute have begun on this machine, kept in a cache
-/// store for a scheduler that starts within the minute ([Scheduler.work]).
+/// store for another scheduler that works in the same minute ([Scheduler.work]):
+/// one that starts within it, and the one it replaces.
 ///
 /// Every doubt is answered with "not begun": a task that runs twice is
 /// better than one that does not run.
@@ -1883,11 +1893,10 @@ final class _MinuteNotes {
     this._store,
     Iterable<ScheduledTask> tasks,
     DateTime at,
-    this._minute,
-    this._logger, {
+    this._minute, {
     required this._onUnnoted,
-    required bool read,
-  }) : _reads = read {
+    required this._onUnread,
+  }) {
     final shared = <String>{};
     for (final task in tasks) {
       if (task.isRepeatable || !task.isDue(at)) {
@@ -1917,14 +1926,13 @@ final class _MinuteNotes {
 
   final CacheRepository _store;
   final String _minute;
-  final Logger? _logger;
   final void Function(Object error) _onUnnoted;
+  final void Function(Object error) _onUnread;
   final Map<ScheduledTask, String> _names = {};
   final List<Future<void>> _writes = [];
 
-  /// Whether another scheduler may have begun tasks of this minute; false
-  /// once the store failed.
-  bool _reads;
+  /// Whether the store is asked: until it fails once.
+  bool _reads = true;
 
   String _key(String name) =>
       'daravel:schedule:begun:${Platform.localHostname}:$name';
@@ -1938,10 +1946,7 @@ final class _MinuteNotes {
       return await _store.get<Object>(_key(name)).timeout(_patience) == _minute;
     } on Object catch (error) {
       _reads = false;
-      _logger?.warning(
-        'Could not read which tasks of this minute have begun; they all '
-        'run: $error',
-      );
+      _onUnread(error);
       return false;
     }
   }

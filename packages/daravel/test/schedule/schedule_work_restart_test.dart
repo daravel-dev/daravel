@@ -122,6 +122,54 @@ void main() {
     expect(ran, ['a', 'b']);
   });
 
+  test('nor does the old one, in a later minute of its own, run what the new '
+      'one has begun', () async {
+    var slow = Future<void>.value();
+    minutely('a', () => slow);
+    minutely('b');
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await until(2);
+    // The next minute: the old one is held up on its first task.
+    final held = Completer<void>();
+    slow = held.future;
+    now = DateTime.utc(2027, 1, 4, 7, 31);
+    await until(3);
+    final next = scheduler();
+    final nextWorks = next.work(tick: const Duration(milliseconds: 5));
+    await until(4);
+    held.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    next.stop();
+    await [oldWorks, nextWorks].wait.timeout(const Duration(seconds: 5));
+    expect(ran, ['a', 'b', 'a', 'b']);
+  });
+
+  test('a store that cannot be read is said once, not each minute', () async {
+    minutely('a');
+    final log = MemoryHandler();
+    final worker = Scheduler(
+      schedule,
+      environment: 'testing',
+      signalStore: CacheRepository(_DownStore()),
+      logger: Logger(handlers: [log]),
+      clock: () => now,
+    );
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    for (var minutes = 1; minutes <= 3; minutes++) {
+      await until(minutes);
+      now = now.add(const Duration(minutes: 1));
+    }
+    await until(4);
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(
+      log.matching(LogLevel.warning, 'Could not read which'),
+      hasLength(1),
+    );
+  });
+
   test('a drain that runs out, and a scheduler that is killed, lose no task '
       'they had not begun', () async {
     final hangs = Completer<void>();
