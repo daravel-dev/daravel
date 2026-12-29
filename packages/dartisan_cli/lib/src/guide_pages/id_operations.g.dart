@@ -751,7 +751,9 @@ yang membutuhkannya.
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
-setiap worker digabungkan.
+setiap worker digabungkan, termasuk angka embedded worker (queue worker,
+scheduler, `withEmbeddedWorker`); sejak 1.37.0 juga saat server hanya punya
+satu isolate.
 
 | Metrik | Perhatikan |
 | :-- | :-- |
@@ -794,9 +796,14 @@ series, bukan satu per nilai di setiap worker dan di coordinator. Label
 `method` pada metrik HTTP bernilai `GET`, `HEAD`, `POST`, `PUT`, `PATCH`,
 `DELETE`, `OPTIONS` atau `other`, karena client dapat mengirim token apa
 pun sebagai method. Di bawah supervisor, setiap worker mengirim angkanya
-saat angka itu berubah (dan setiap 15 detik apa pun yang terjadi), dan
-series dari setiap worker dijumlahkan: beri gauge yang bukan total sebuah
-label `worker`.
+saat angka itu berubah (dan setiap 15 detik apa pun yang terjadi), begitu
+pula embedded worker di samping server mana pun, dan series dari semuanya
+dijumlahkan: beri gauge milik Anda yang bukan total sebuah label `worker`.
+Tanpa label itu, gauge yang diisi 100 oleh setiap isolate menampilkan 300
+dengan satu isolate dan dua embedded worker, sama seperti dengan tiga
+worker. Histogram perlu bucket yang sama di setiap isolate: jika berbeda,
+yang ditampilkan adalah bucket milik salah satunya, dan bucket yang tidak ada di
+sebuah isolate bisa menghitung terlalu sedikit.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` membaca
 angka-angka ini dari server yang sedang berjalan dan memberi saran:

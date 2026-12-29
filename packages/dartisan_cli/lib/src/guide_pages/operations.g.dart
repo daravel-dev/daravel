@@ -703,7 +703,9 @@ pass `request.traceContext` on by hand where it is needed.
 
 Enable `/metrics` (`METRICS_ENABLED=true`, with `METRICS_TOKEN` in
 production) and scrape it with Prometheus. Under a supervisor the numbers
-of every worker are merged.
+of every worker are merged, and those of embedded workers (the queue
+worker, the scheduler, `withEmbeddedWorker`) with them; since 1.37.0 also
+when the server has one isolate.
 
 | Metric | Watch for |
 | :-- | :-- |
@@ -745,9 +747,13 @@ user id) costs one series instead of one per value on every worker and on
 the coordinator. The `method` label of the HTTP metrics is `GET`, `HEAD`,
 `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` or `other`, since a client can
 send any token as a method. Under a supervisor each worker publishes its
-numbers when they changed (and every 15 s regardless), and the series of
-every worker are summed: give a gauge that is not a total a `worker`
-label.
+numbers when they changed (and every 15 s regardless), as an embedded worker
+does beside any server, and the series of all of them are summed: give a
+gauge of your own that is not a total a `worker` label. Without one, a gauge
+that every isolate sets to 100 shows 300 with one isolate and two embedded
+workers, as it does with three workers. A histogram needs the same buckets
+in every isolate: where they differ, those of one of them are shown, and
+one that an isolate does not have may count too few.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` reads
 these from a running server and says what to do: back the rate limiter
