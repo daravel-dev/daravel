@@ -67,6 +67,15 @@ void main() {
         }
       });
 
+      test('and by one alone, however many find it', () async {
+        await cache.put('tag:odd:key', '');
+        final added = await Future.wait([
+          for (var i = 0; i < 5; i++) cache.tags(['odd']).add('k', i),
+        ]);
+        expect(added.where((won) => won), hasLength(1));
+        expect(await cache.tags(['odd']).get<int>('k'), added.indexOf(true));
+      });
+
       test('remember, increment, many and locks', () async {
         final tagged = cache.tags(['counts']);
         expect(await tagged.remember('n', null, () => 5), 5);

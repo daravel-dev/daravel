@@ -76,7 +76,14 @@ final class TagSetCacheStore
       }
       id = await _strict(store, key);
     }
-    return id is String && id.isNotEmpty ? id : _resetTag(name);
+    if (id is String && id.isNotEmpty) {
+      return id;
+    }
+    // It is none, and of several that find it so one alone gives a new one.
+    return Lock(store, key).block(const Duration(seconds: 5), () async {
+      final id = await _strict(store, key);
+      return id is String && id.isNotEmpty ? id : _resetTag(name);
+    }, interval: const Duration(milliseconds: 10));
   }
 
   static String _newId() => [
