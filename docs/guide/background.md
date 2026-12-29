@@ -700,6 +700,12 @@ tasks boot the application:
 - A closure sends all it captures, and closures in an async function capture its
   whole scope. A `Request` or a socket in scope fails with an `ArgumentError`, so
   build tasks in a small function, or use static ones.
+- An isolate that you start and end yourself (`Isolate.spawn`, `Isolate.kill`)
+  must not be in the middle of a `Directory.list()` then: on Linux and macOS, Dart
+  before 3.15 can crash the whole process. `listDirectory(directory)` gives the
+  same stream without that danger, and `listSync()` is safe too. In the isolates
+  that Daravel starts (the workers of the server, of the queues, of Horizon and
+  of this pool), `Directory.list()` is safe as it is.
 
 `Concurrency.defer` runs tasks on the workers after the response is sent, and logs
 failures. For deferred work that needs facades, use `Request.defer`.

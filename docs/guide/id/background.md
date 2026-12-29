@@ -738,7 +738,7 @@ tabel yang besar tidak terkunci selama seluruh proses. Dari kode:
 `App.make<QueueManager>().processor.failedJobs.prune(const Duration(hours: 24))`.
 
 ## Concurrency
-<!-- sha256:d2d408151fb5 -->
+<!-- sha256:977a4f5d606d -->
 
 `Concurrency.run` menjalankan beberapa task sekaligus di pool worker isolate yang
 sudah hangat, lalu mengembalikan hasilnya sesuai urutan. Ini adalah facade
@@ -776,6 +776,12 @@ mem-boot aplikasi untuk setiap task:
 - Closure mengirim semua yang ditangkapnya, dan closure di dalam fungsi async
   menangkap seluruh scope-nya. `Request` atau socket di scope itu gagal dengan
   `ArgumentError`, jadi buat task di fungsi kecil, atau pakai fungsi static.
+- Isolate yang Anda mulai dan akhiri sendiri (`Isolate.spawn`, `Isolate.kill`)
+  tidak boleh sedang menjalankan `Directory.list()` saat diakhiri: di Linux dan
+  macOS, Dart sebelum 3.15 bisa membuat seluruh proses crash.
+  `listDirectory(directory)` memberi stream yang sama tanpa bahaya itu, dan
+  `listSync()` juga aman. Di isolate yang dimulai Daravel (worker server, antrean,
+  Horizon, dan pool ini), `Directory.list()` sudah aman apa adanya.
 
 `Concurrency.defer` menjalankan task di worker setelah response terkirim, dan
 mencatat kegagalannya ke log. Untuk pekerjaan tertunda yang butuh facade, pakai
