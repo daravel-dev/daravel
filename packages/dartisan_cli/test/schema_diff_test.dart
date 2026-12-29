@@ -433,8 +433,8 @@ void main() {
       );
     });
 
-    test('on MySQL, which reports a string without its quotes, one is '
-        'shown with them where it reads like something else', () {
+    test('a string that comes without its quotes, a bare word of SQLite, is '
+        'shown with them', () {
       String shown(String? dflt) => diffSchemas(
         {
           't': [column('a', dflt: dflt)],
@@ -442,7 +442,6 @@ void main() {
         {
           't': [column('a', dflt: '7')],
         },
-        exactLiteralDefaults: true,
       ).single.expected;
       expect(shown(null), 'none');
       expect(shown('none'), "'none'");
@@ -2346,6 +2345,46 @@ void main() {
       );
       expect(differences.map((d) => d.kind), [
         SchemaDifferenceKind.defaultValue,
+      ]);
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  test(
+    'MySQL/MariaDB: a string default is shown in quotes, whatever it reads '
+    'like, and a number without',
+    () async {
+      final db = manager(await emptyMySqlDatabase('schema_diff_shown_$pid'));
+      addTearDown(db.closeAll);
+      final strings = ['null', 'true', 'FALSE', '123abc', '(draft)', '0', ''];
+      await db.statement(
+        'CREATE TABLE had (${[for (final (i, value) in strings.indexed) "s$i varchar(20) DEFAULT '$value'"].join(', ')}, '
+        "e enum('1', '2') DEFAULT '1', d date DEFAULT '2020-01-01', "
+        "n int DEFAULT 5, f decimal(5,2) DEFAULT '1.5', b bit(1) DEFAULT b'1')",
+      );
+      final had = (await readSchema(db))['had']!;
+      final shown = [
+        for (final d in diffSchemas(
+          {'t': had},
+          {
+            't': [
+              for (final c in had)
+                ColumnInfo(name: c.name, type: c.type, nullable: c.nullable),
+            ],
+          },
+          exactLiteralDefaults: true,
+        ))
+          if (d.kind == SchemaDifferenceKind.defaultValue) d.expected,
+      ];
+      expect(shown, [
+        for (final value in strings) "'$value'",
+        "'1'",
+        "'2020-01-01'",
+        '5',
+        '1.50',
+        "b'1'",
       ]);
     },
     skip: mysqlUrl == null || mysqlUrl.isEmpty

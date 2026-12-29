@@ -106,12 +106,14 @@ final class SchemaDifference {
 
 /// The columns of each table of [db], by table name: every table but the
 /// `migrations` ledger (and SQLite's own, which `Schema.getTables` leaves
-/// out), or only [tables].
+/// out), or only [tables]. A string default is in quotes, on MySQL too,
+/// which reports it without them.
 Future<Map<String, List<ColumnInfo>>> readSchema(
   DatabaseManager db, {
   Set<String>? tables,
 }) async {
-  final schema = SchemaBuilder(await db.executor());
+  final executor = await db.executor();
+  final schema = SchemaBuilder(executor);
   final names = [
     for (final table in await schema.getTables())
       if (table != Migrator.table && (tables == null || tables.contains(table)))
@@ -120,6 +122,32 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
   final columns = {
     for (final table in names) table: await schema.getColumns(table),
   };
+  ColumnInfo changed(ColumnInfo column, {String? type, String? defaultValue}) =>
+      ColumnInfo(
+        name: column.name,
+        type: type ?? column.type,
+        nullable: column.nullable,
+        defaultValue: defaultValue ?? column.defaultValue,
+        defaultIsExpression: column.defaultIsExpression,
+        autoIncrement: column.autoIncrement,
+        primary: column.primary,
+        generation: column.generation,
+        onUpdate: column.onUpdate,
+      );
+  if (await _server(schema.grammar.dialect, executor) == 'mysql') {
+    // `null`, `0` and `(x)` are strings there when the column has them.
+    for (final MapEntry(key: table, value: seen) in columns.entries) {
+      columns[table] = [
+        for (final column in seen)
+          if (column.defaultValue case final value?
+              when !column.defaultIsExpression &&
+                  _mySqlString.hasMatch(column.type))
+            changed(column, defaultValue: "'${value.replaceAll("'", "''")}'")
+          else
+            column,
+      ];
+    }
+  }
   if (schema.grammar.dialect == SqlDialect.postgres) {
     // information_schema.columns lists only the columns the role was
     // granted: a column it cannot see would never differ. pg_attribute
@@ -147,23 +175,15 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
       }
       final types = {for (final row in rows) row['name']: '${row['type']}'};
       columns[table] = [
-        for (final column in seen)
-          ColumnInfo(
-            name: column.name,
-            type: types[column.name] ?? column.type,
-            nullable: column.nullable,
-            defaultValue: column.defaultValue,
-            defaultIsExpression: column.defaultIsExpression,
-            autoIncrement: column.autoIncrement,
-            primary: column.primary,
-            generation: column.generation,
-            onUpdate: column.onUpdate,
-          ),
+        for (final column in seen) changed(column, type: types[column.name]),
       ];
     }
   }
   return columns;
 }
+
+/// The types of MySQL whose literal default is written in quotes.
+final RegExp _mySqlString = RegExp(r'^(?:char|varchar|enum|set|date|time)');
 
 /// What differs between [expected] (the tables the migrations build) and
 /// [actual] (a database's), table by table and column by column.
@@ -182,7 +202,7 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 /// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
 /// `'0'` is 0. With [exactLiteralDefaults] (MySQL
 /// and MariaDB, which write a literal default back as the server stores
-/// it, MySQL without its quotes) a default that is no expression is
+/// it) a default that is no expression is
 /// compared as it is: `'true'` and `'TRUE'` are two strings there.
 List<SchemaDifference> diffSchemas(
   Map<String, List<ColumnInfo>> expected,
@@ -282,8 +302,8 @@ _compared = [
       null => 'none',
       final value when c.defaultIsExpression => '$value (expression)',
       final value when _plainLiteral.hasMatch(value) => value,
-      // A string that comes without its quotes (MySQL, or a bare word of
-      // SQLite) is not taken for one of the above.
+      // A bare word of SQLite, which is a string there, is not taken for
+      // one of the above.
       final value => "'${value.replaceAll("'", "''")}'",
     },
     // The value and its kind, not their text: no default is not the
