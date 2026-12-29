@@ -129,7 +129,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (segments == null) {
       return null;
     }
-    final Object id = int.tryParse(segments[0]) ?? segments[0];
+    final id = _userId(segments[0]);
     final user = await provider!.retrieveByToken(id, segments[1]);
     final password = user?.authPassword;
     // Laravel 11 and older let a user without a password in.
@@ -138,6 +138,18 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     }
     return password != null && _fits(password, segments[2]) ? user : null;
   }
+
+  /// The id [text] of a remember cookie as the users have it: digits are a
+  /// number, unless the key of the model is text.
+  Object _userId(String text) => switch (provider) {
+    ModelUserProvider<T>(
+      definition: ModelDefinition(
+        keyType: KeyType.string || KeyType.uuid || KeyType.ulid,
+      ),
+    ) =>
+      text,
+    _ => int.tryParse(text) ?? text,
+  };
 
   /// Whether [stored], from a session or a remember cookie, is of the password
   /// hash [password]: its HMAC, or the hash itself, which Laravel wrote before
