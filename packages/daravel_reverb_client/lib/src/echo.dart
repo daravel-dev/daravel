@@ -112,7 +112,8 @@ final class Echo {
   /// The longest reconnect delay.
   final Duration reconnectMax;
 
-  /// How long a `pusher:ping` waits for its `pusher:pong`.
+  /// How long a `pusher:ping` waits for its `pusher:pong`, or for any other
+  /// message.
   final Duration pongTimeout;
 
   /// How long a connection may take to open, until the server's
@@ -492,8 +493,13 @@ final class Echo {
     _connectTimer = null;
   }
 
+  /// The connection said something, a pong or anything else: it is there,
+  /// and the next ping waits for the next silence (pusher-js
+  /// resetActivityCheck).
   void _resetActivity() {
     _activityTimer?.cancel();
+    _pongTimer?.cancel();
+    _pongTimer = null;
     _activityTimer = Timer(_activity, () {
       _send({'event': 'pusher:ping', 'data': <String, Object?>{}});
       _pongTimer?.cancel();
@@ -559,8 +565,7 @@ final class Echo {
       case 'pusher:ping':
         _send({'event': 'pusher:pong', 'data': <String, Object?>{}});
       case 'pusher:pong':
-        _pongTimer?.cancel();
-        _pongTimer = null;
+        break;
       case 'pusher:error':
         final socket = _socket;
         final refused = _socketId == null;

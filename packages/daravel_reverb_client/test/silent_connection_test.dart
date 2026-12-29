@@ -29,7 +29,7 @@ void main() {
   Echo echo({
     String? host,
     EchoAuth? auth,
-    Duration connect = const Duration(milliseconds: 200),
+    Duration connect = const Duration(seconds: 1),
     Duration activity = const Duration(seconds: 120),
     Duration pong = const Duration(seconds: 30),
   }) {
@@ -127,7 +127,7 @@ void main() {
     test('a connection that was greeted in time is not touched', () async {
       final client = echo()..connect();
       await until(() => client.socketId != null, 'connected');
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
       expect(client.connectionState, EchoConnectionState.connected);
       expect(server.connections, hasLength(1));
     });
@@ -137,7 +137,7 @@ void main() {
       final client = echo()..connect();
       await until(() => server.connections.isNotEmpty, 'open');
       await client.disconnect();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
       expect(client.connectionState, EchoConnectionState.disconnected);
       expect(server.connections, hasLength(1));
     });
@@ -246,4 +246,36 @@ void main() {
       await until(() => server.connections.length > 2, 'a third try');
     });
   });
+
+  test(
+    'a pong that does not come is no loss while other messages do',
+    () async {
+      // The server is busy, or its rate limit counts the ping, too.
+      server.intercept = (frame, _) => frame['event'] == 'pusher:ping';
+      final client = echo(
+        activity: const Duration(milliseconds: 150),
+        pong: const Duration(seconds: 1),
+      )..connect();
+      var heard = 0;
+      int subscribes() =>
+          server.received.where((f) => f['event'] == 'pusher:subscribe').length;
+      client.channel('news').listen('.tick', (_) => heard++);
+      await until(() => client.channels['news']!.subscribed, 'subscribed');
+      for (var i = 0; i < 10; i++) {
+        await until(
+          () =>
+              server.received.where((f) => f['event'] == 'pusher:ping').length >
+              i,
+          'ping ${i + 1}',
+        );
+        server.event('news', 'tick', {'n': i});
+      }
+      expect(heard, greaterThan(8));
+      expect(client.connectionState, EchoConnectionState.connected);
+      expect(server.connections, hasLength(1));
+      // Silence is one.
+      await until(() => subscribes() == 2, 'subscribed on another connection');
+      await until(() => client.channels['news']!.subscribed, 'confirmed');
+    },
+  );
 }
