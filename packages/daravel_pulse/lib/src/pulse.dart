@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'failed_jobs.dart';
 import 'recorder.dart';
 import 'storage.dart';
 import 'ui.dart';
@@ -582,26 +583,8 @@ abstract final class Pulse {
   ) => _guarded(
     container,
     () => container.make<QueueManager>().processor.failedJobs,
-    (store) async {
-      final from = now.subtract(window);
-      final failed = [
-        for (final job in await store.all())
-          if (job.failedAt.isAfter(from)) job,
-      ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
-      return {
-        'count': failed.length,
-        'recent': [
-          for (final job in failed.take(5))
-            {
-              'job': _jobName(job.payload),
-              'queue': job.queue,
-              'failed_at': job.failedAt.millisecondsSinceEpoch,
-              'exception': job.exception.split('\n').first,
-            },
-        ],
-      };
-    },
-    (_) => {'count': null, 'recent': const <Object?>[]},
+    (store) => FailedJobsCard.read(store, from: now.subtract(window)),
+    (_) => {'count': null, 'more': false, 'recent': const <Object?>[]},
   );
 
   /// The transactions this read could join. A connection name belongs to
@@ -674,18 +657,6 @@ abstract final class Pulse {
       }
       return fallback(error);
     }
-  }
-
-  static String _jobName(String payload) {
-    try {
-      final decoded = jsonDecode(payload);
-      if (decoded is Map<String, Object?>) {
-        return '${decoded['displayName'] ?? decoded['job'] ?? '?'}';
-      }
-    } on FormatException {
-      // Not JSON: fall through.
-    }
-    return '?';
   }
 }
 
@@ -868,7 +839,9 @@ final class QueryTally {
 /// A query counts for the innermost unit. One that ends below the thresholds
 /// gives its queries to the unit around it, so that a request that runs a
 /// `sync` job with one lookup for each of its rows is listed, as it was before
-/// jobs were; one that is listed keeps them. So a query is listed once.
+/// jobs were; one that is listed keeps them. So a query is listed once. A unit
+/// that ends after the one around it (a scope that a request started and did
+/// not wait for) gives it nothing: that one is listed, or not, by then.
 ///
 /// The tallies are shared by the applications of the isolate, and a unit is
 /// listed by the one whose scope it is: a scheduled command boots an
