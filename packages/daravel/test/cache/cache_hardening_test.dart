@@ -299,6 +299,7 @@ void main() {
       final files = Directory(dir)
           .listSync(recursive: true)
           .whereType<File>()
+          .where((file) => file.path.endsWith('.json'))
           .length;
       expect(files, 2);
     });

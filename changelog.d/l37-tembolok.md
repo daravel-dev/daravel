@@ -9,6 +9,8 @@
 - `Cache.flexible`: a background refresh that was overtaken no longer writes over what overtook it. When its loader took so long that the value ran out, another caller computed a newer one and the refresh then stored its older one, for the whole `stale` time; a key that was forgotten or written by hand meanwhile got the old value back as well. The refresh drops what it computed then. It reads the key once more before it stores.
 - A shutdown of the pool behind `Concurrency.run` and `Hash` (a restart in place, a test) ends the tasks that wait for a worker to start as it ends those in the queue, at once and with a `StateError`, and the next task starts a worker of its own. A start that stood still kept its task waiting for as long as it did, for ever without a `timeout`, and its place in the pool too: with `maxWorkers` of 1 every later task waited behind it.
 - `Concurrency.maxWorkers` lowered while there are more workers: the surplus ends, an idle one at the next task and a busy one with its own. All of them stayed before, so as many tasks as before went on running at once.
+- The `file` store: a value that is stored at the moment its expired one before it is deleted, by a read or a prune, stays. The delete took the new file for the old one before, and the value was gone though `put` had returned.
+- The `file` store: a `touch`, `increment`, `decrement` or rate limit hit that has read a value no longer writes it back after a `forget` of the same key has deleted it, so a session that was ended, or a limit that was cleared, does not return.
 
 ### Upgrade notes
 

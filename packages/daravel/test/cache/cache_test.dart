@@ -126,11 +126,8 @@ void main() {
       expect(await store.lockOwner('job'), 'w1');
       expect(await store.releaseLock('job', 'w2'), isFalse);
       expect(await store.releaseLock('job', 'w1'), isTrue);
-      expect(
-        await store.acquireLock('job', 'w2', const Duration(milliseconds: 1)),
-        isTrue,
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 5));
+      // Of no time: one of a millisecond is over before it is written.
+      expect(await store.acquireLock('job', 'w2', Duration.zero), isTrue);
       // Expired locks can be taken over.
       expect(await store.acquireLock('job', 'w3', held), isTrue);
       expect(await store.lockOwner('job'), 'w3');

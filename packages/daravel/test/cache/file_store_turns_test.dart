@@ -274,7 +274,7 @@ void main() {
     });
   });
 
-  test('a forget in a read-only directory answers all the same', () async {
+  test('a forget in a read-only directory says that it could not', () async {
     await store.put('k', 1);
     Process.runSync('chmod', ['-R', 'a-w', dir.path]);
     addTearDown(() => Process.runSync('chmod', ['-R', 'u+w', dir.path]));
@@ -286,7 +286,17 @@ void main() {
       // As it should.
     }
     FileStore.debugDeleteFile = delete;
-    expect(await store.forget('k'), isFalse);
+    // Of the entry, not of the lock file, without which it goes on.
+    await expectLater(
+      store.forget('k'),
+      throwsA(
+        isA<PathAccessException>().having(
+          (error) => error.path,
+          'path',
+          endsWith('.json'),
+        ),
+      ),
+    );
     expect(await store.get('k'), 1);
   }, testOn: '!windows');
 
