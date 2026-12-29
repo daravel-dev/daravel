@@ -29,11 +29,6 @@ void main() {
   );
 }
 
-/// Why the cancelled cases do not run: no acquisition path reads the token.
-const String _notYet =
-    '#157: a request that queues for a connection does not see its '
-    'CancellationToken (for a query, the check is in #845)';
-
 /// B's error: the cancellation, or a query's [QueryException] around it.
 final Matcher _cancelled = predicate<Object?>(
   (error) => switch (error) {
@@ -272,7 +267,7 @@ void poolQueueTests(LedgerOpener open) {
         expect((loanB.lent, loanB.returned), (0, 0), reason: '$loanB');
         ledger.loans.remove(loanB);
         expectOneLoanEach(['A', 'C', 'D', 'E']);
-      }, skip: _notYet);
+      });
     });
   }
 }

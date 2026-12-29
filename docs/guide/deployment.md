@@ -1111,7 +1111,9 @@ database is still served, and so are the health checks. The refusal comes
 from the handler (`PoolExhaustedException`, as after
 `DB_CONNECT_TIMEOUT`, only sooner), so it is an error in
 `http_requests_total` and not one in `http_requests_shed_total`. The requests
-that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
+that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s),
+or with `HTTP_CANCEL_ON_TIMEOUT=enforce` until their own timeout, at which they
+leave the line for the pool to those who are still waited for.
 It ends when connections come back fast enough for the line there is, and
 at once when nobody waits any more.
 

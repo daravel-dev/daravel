@@ -1,0 +1,339 @@
+// Work that is cancelled while it waits for a connection leaves the queue of
+// the pool: both PostgreSQL clients, against a server that only lets in.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:test/test.dart';
+
+import 'support/fake_postgres.dart';
+
+typedef _MakePool = PgPool Function(PgSettings settings);
+
+final Map<String, _MakePool> _clients = {
+  'daravel': PgWirePool.new,
+  'package': (settings) => PackagePool(settings, (date, _) => '$date'),
+};
+
+PgSettings _settings(FakePostgres server, int connections) => PgSettings(
+  endpoint: pg.Endpoint(
+    host: '127.0.0.1',
+    port: server.port,
+    database: 'd',
+    username: 'u',
+  ),
+  sslMode: pg.SslMode.disable,
+  securityContext: null,
+  connectTimeout: const Duration(seconds: 5),
+  queryTimeout: const Duration(seconds: 5),
+  applicationName: 'test',
+  maxConnections: connections,
+  onOpen: (_) async {},
+);
+
+/// Lets everything run that needs no timer and no socket.
+Future<void> _turns([int count = 5]) async {
+  for (var i = 0; i < count; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+/// How [work] ended.
+Future<Object?> _end(Future<Object?> work) =>
+    work.then<Object?>((value) => value, onError: (Object error) => error);
+
+void main() {
+  for (final MapEntry(key: client, value: make) in _clients.entries) {
+    group('DB_PGSQL_CLIENT=$client:', () {
+      /// Waited for before a connection is let in.
+      late Future<void> Function() door;
+      late FakePostgres server;
+
+      Future<PgPool> open(int connections) async {
+        door = () async {};
+        server = await FakePostgres.start(
+          onBatch: (session, last) async {
+            if (last == '') {
+              await door();
+            }
+            session.send(last == '' ? Reply.trusted : Reply.ready());
+          },
+        );
+        addTearDown(server.stop);
+        final pool = make(_settings(server, connections));
+        addTearDown(() => pool.close(force: true));
+        return pool;
+      }
+
+      /// Takes every connection of [pool]; the function gives them back.
+      Future<void Function()> takeAll(PgPool pool, int connections) async {
+        final leave = Completer<void>();
+        final taken = [for (var i = 0; i < connections; i++) Completer<void>()];
+        for (final one in taken) {
+          pool.withConnection((_) {
+            one.complete();
+            return leave.future;
+          }).ignore();
+        }
+        await Future.wait([for (final one in taken) one.future]);
+        void letGo() {
+          if (!leave.isCompleted) {
+            leave.complete();
+          }
+        }
+
+        addTearDown(letGo); // Else a test that fails waits for it at the end.
+        return letGo;
+      }
+
+      test(
+        'a wait ends with its token, and the next one has its turn',
+        () async {
+          final pool = await open(1);
+          final leave = await takeAll(pool, 1);
+          final served = <String>[];
+          Future<Object?> ask(String name) => _end(
+            pool.withConnection((_) async {
+              served.add(name);
+              return name;
+            }),
+          );
+          final token = CancellationToken();
+          final b = token.run(() => ask('B'));
+          final c = ask('C');
+          await _turns();
+          token.cancel('the caller is gone');
+          expect(
+            await b.timeout(
+              const Duration(seconds: 1),
+              onTimeout: () => 'still in the queue',
+            ),
+            isA<OperationCancelledException>().having(
+              (error) => error.reason,
+              'reason',
+              'the caller is gone',
+            ),
+          );
+          expect(served, isEmpty);
+          leave();
+          expect(await c, 'C');
+          expect(await ask('D'), 'D');
+          expect(served, ['C', 'D']);
+          expect(token.listenerCount, 0);
+        },
+      );
+
+      test('those that have left take no turn before the next one', () async {
+        /// How many microtasks the next one waits for behind [others].
+        Future<int> steps(int others) async {
+          final pool = await open(1);
+          (await takeAll(pool, 1))();
+          await _turns();
+          final leave = await takeAll(pool, 1);
+          final token = CancellationToken();
+          final gone = [
+            for (var i = 0; i < others; i++)
+              token.run(() => _end(pool.withConnection((_) async => i))),
+          ];
+          var isServed = false;
+          final next = pool.withConnection((_) async => isServed = true);
+          await _turns();
+          token.cancel();
+          await Future.wait(gone);
+          leave();
+          var count = 0;
+          while (!isServed && count < 100000) {
+            await Future<void>.microtask(() {});
+            count++;
+          }
+          await next;
+          return count;
+        }
+
+        expect(await steps(200), await steps(0));
+      });
+
+      test('a token cancelled before is refused without a wait', () async {
+        final pool = await open(1);
+        final leave = await takeAll(pool, 1);
+        final token = CancellationToken()..cancel('late');
+        expect(
+          await token
+              .run(() => _end(pool.withConnection((_) async => 'served')))
+              .timeout(const Duration(seconds: 1), onTimeout: () => 'waits'),
+          isA<OperationCancelledException>(),
+        );
+        leave();
+      });
+
+      test('a token that is not cancelled forgets the wait', () async {
+        final pool = await open(1);
+        final leave = await takeAll(pool, 1);
+        final token = CancellationToken();
+        final waits = token.run(
+          () => _end(pool.withConnection((_) async => 'served')),
+        );
+        await _turns();
+        leave();
+        expect(await waits, 'served');
+        expect(token.listenerCount, 0);
+      });
+
+      test(
+        'the connection that was being opened for it goes to the next',
+        () async {
+          final pool = await open(1);
+          final knock = Completer<void>();
+          final letIn = Completer<void>();
+          door = () {
+            knock.complete();
+            return letIn.future;
+          };
+          final token = CancellationToken();
+          final first = token.run(
+            () => _end(pool.withConnection((_) async => 'first')),
+          );
+          final second = _end(pool.withConnection((_) async => 'second'));
+          await knock.future;
+          token.cancel();
+          expect(
+            await first.timeout(
+              const Duration(seconds: 1),
+              onTimeout: () => 'waits until it is open',
+            ),
+            isA<OperationCancelledException>(),
+          );
+          letIn.complete();
+          expect(await second, 'second');
+          expect(server.sessions, 1);
+        },
+      );
+
+      test('the connection that was being opened for it stays in the pool, '
+          'when nobody else waits', () async {
+        final pool = await open(1);
+        final knock = Completer<void>();
+        final letIn = Completer<void>();
+        door = () {
+          knock.complete();
+          return letIn.future;
+        };
+        final token = CancellationToken();
+        final first = token.run(
+          () => _end(pool.withConnection((_) async => 'first')),
+        );
+        await knock.future;
+        token.cancel();
+        expect(await first, isA<OperationCancelledException>());
+        letIn.complete();
+        await _turns(20);
+        expect(await pool.withConnection((_) async => 'second'), 'second');
+        expect(server.sessions, 1);
+      });
+
+      // The end of the token and the hand-over meet in every way: before it,
+      // in the same turn of the event loop at any depth, after it.
+      for (final connections in [1, 3]) {
+        test(
+          '$connections connection(s), random timings: each loan comes back, '
+          'nobody waits for ever, and the order stays',
+          () async {
+            final pool = await open(connections);
+            (await takeAll(pool, connections))();
+            await _turns();
+            for (var seed = 0; seed < 150; seed++) {
+              await _randomRound(pool, connections, Random(seed), 'seed $seed');
+            }
+            // None was lost, and none is there twice.
+            final leave = await takeAll(
+              pool,
+              connections,
+            ).timeout(const Duration(seconds: 2));
+            var extra = false;
+            final next = pool.withConnection((_) async => extra = true);
+            await _turns();
+            expect(extra, isFalse, reason: 'one connection too many');
+            leave();
+            await next;
+            expect(server.sessions, connections);
+          },
+        );
+      }
+    });
+  }
+}
+
+Future<void> _randomRound(
+  PgPool pool,
+  int connections,
+  Random random,
+  String reason,
+) async {
+  final inUse = <Object>{};
+  final served = <int>[];
+  final cancelled = <int>{};
+  final waiting = <int, CancellationToken>{};
+  final work = <Future<Object?>>[];
+
+  void cancelOne() {
+    if (waiting.isEmpty) {
+      return;
+    }
+    // Mostly the first, whose turn is next.
+    final keys = waiting.keys.toList();
+    final id = random.nextInt(3) > 0
+        ? keys.first
+        : keys[random.nextInt(keys.length)];
+    cancelled.add(id);
+    waiting.remove(id)!.cancel(id);
+  }
+
+  void afterMicrotasks(int count, void Function() run) => count == 0
+      ? run()
+      : scheduleMicrotask(() => afterMicrotasks(count - 1, run));
+
+  for (var id = 0; id < 14; id++) {
+    final token = random.nextInt(4) == 0 ? null : CancellationToken();
+    if (token != null) {
+      waiting[id] = token;
+    }
+    Future<Object?> ask() => pool.withConnection((connection) async {
+      expect(cancelled, isNot(contains(id)), reason: '$reason: lent to $id');
+      waiting.remove(id);
+      served.add(id);
+      expect(inUse.add(connection.identity), isTrue, reason: reason);
+      expect(inUse.length, lessThanOrEqualTo(connections), reason: reason);
+      if (random.nextBool()) {
+        await Future<void>.delayed(Duration(milliseconds: random.nextInt(2)));
+      }
+      inUse.remove(connection.identity);
+      // Around the moment at which it goes to the next one.
+      for (var i = random.nextInt(3); i > 0; i--) {
+        afterMicrotasks(random.nextInt(16), cancelOne);
+      }
+      if (random.nextInt(6) == 0) {
+        throw StateError('of the body');
+      }
+      return id;
+    });
+    work.add(_end(token == null ? ask() : token.run(ask)));
+  }
+  final ends = await Future.wait(work).timeout(
+    const Duration(seconds: 3),
+    onTimeout: () => fail('$reason: somebody waits for ever'),
+  );
+  for (final (id, end) in ends.indexed) {
+    expect(
+      end,
+      cancelled.contains(id)
+          ? isA<OperationCancelledException>()
+          : anyOf(id, isStateError),
+      reason: '$reason: $id',
+    );
+  }
+  expect(served, [...served]..sort(), reason: '$reason: the order');
+  expect(served.length + cancelled.length, ends.length, reason: reason);
+}

@@ -1199,7 +1199,7 @@ di sana, dan semua ini berakhir bersama antreannya, begitu tidak ada lagi yang
 mengantre.
 
 ### Pool yang tidak memberi koneksi sama sekali
-<!-- sha256:dc558a7c1cb6 -->
+<!-- sha256:e78daf70e3ab -->
 
 Database yang membeku, atau begitu lambat sampai semua koneksi pool
 terpakai, tidak memberi waktu tunggu yang bisa diukur: tidak ada yang mendapat
@@ -1212,7 +1212,9 @@ yang tidak membutuhkan database tetap dilayani, begitu pula health check.
 Penolakan itu datang dari handler (`PoolExhaustedException`, seperti setelah
 `DB_CONNECT_TIMEOUT`, hanya lebih cepat), sehingga tercatat sebagai error di
 `http_requests_total` dan tidak di `http_requests_shed_total`. Request yang
-sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
+sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s),
+atau dengan `HTTP_CANCEL_ON_TIMEOUT=enforce` sampai timeout-nya sendiri; saat
+itu mereka keluar dari antrean pool, untuk yang jawabannya masih ditunggu.
 Itu berakhir ketika koneksi kembali cukup cepat untuk antrean yang ada, dan
 seketika bila tidak ada lagi yang menunggu.
 

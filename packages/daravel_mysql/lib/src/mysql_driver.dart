@@ -2454,6 +2454,9 @@ final class MySqlDriver
   /// pool can open none; the connection the pool hands it later goes straight
   /// back.
   ///
+  /// So does one whose [CancellationToken] is cancelled meanwhile, with its
+  /// [OperationCancelledException].
+  ///
   /// Null when [shared] was sent meanwhile, on the connection of another read
   /// ([_goTogether]).
   Future<my.LentConnection?> _whenFree(
@@ -2492,6 +2495,17 @@ final class MySqlDriver
     if (_waitTimer == null) {
       _watchWaits();
     }
+    wait.cancelled = token?.onCancel(() {
+      if (wait.isOver) {
+        return;
+      }
+      _endWait(wait);
+      ended?.call(connected: false);
+      result.completeError(
+        OperationCancelledException(token.reason),
+        StackTrace.empty,
+      );
+    });
     void connected() {
       final waited = _endWait(wait);
       told(waited);
@@ -2554,7 +2568,7 @@ final class MySqlDriver
   Timer? _waitTimer;
 
   Duration _endWait(_PoolWait wait) {
-    wait.isOver = true;
+    wait.end();
     while (_waits.isNotEmpty && _waits.first.isOver) {
       _waits.removeFirst();
     }
@@ -2577,7 +2591,7 @@ final class MySqlDriver
           );
           return;
         }
-        wait.isOver = true;
+        wait.end();
         wait.giveUp(wait.watch.elapsed);
       }
       _waits.removeFirst();
@@ -2826,6 +2840,14 @@ final class _PoolWait {
 
   /// Whether it has a connection, an error, or has given up.
   bool isOver = false;
+
+  /// Ends it when its work is cancelled.
+  CancellationListener? cancelled;
+
+  void end() {
+    isOver = true;
+    cancelled?.remove();
+  }
 }
 
 /// The text of a read, for `DB_MYSQL_SHARED_READS`.

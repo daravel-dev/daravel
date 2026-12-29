@@ -3399,7 +3399,7 @@ crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
-<!-- sha256:d864e11e82c4 -->
+<!-- sha256:97c9c215a774 -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -3437,7 +3437,10 @@ otomatis mengulang `503` bisa mengulang apa yang sudah dikerjakan request itu
 sebelum query yang tidak mendapat koneksi, sama seperti setelah `5xx` lain:
 kumpulkan penulisan seperti itu dalam satu transaksi, yang mengambil
 koneksinya lebih dulu. Di job atau command, ini tetap error seperti yang
-lain.
+lain. Pekerjaan yang dibatalkan selagi menunggu (request yang melewati
+timeout-nya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`, job yang melewati
+timeout-nya sendiri) langsung keluar dari antrean dengan
+`OperationCancelledException`, dan yang berikutnya maju.
 
 Untuk anggaran waktu, bukan query lambat satu per satu,
 `whenQueryingForLongerThan` dari Laravel menjumlahkan query setiap request,

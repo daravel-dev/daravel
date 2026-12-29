@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -291,16 +292,124 @@ final class PackagePool implements PgPool {
   final PgDateText _dateText;
   final StatementCache<PackageColumns> _columns = StatementCache();
 
+  /// Those that wait for a connection. Each has a place in the queue of
+  /// [_pool] too, which no one can leave. So whoever is first here gets what
+  /// the next place there is given: when work that was cancelled has left, the
+  /// others move up, and the last places come when nobody waits.
+  final ListQueue<_PackageWaiter> _waiters = ListQueue<_PackageWaiter>();
+
+  /// The places taken in [_pool], in use or waiting, and the connections it
+  /// was seen to have: with fewer places taken than that, one is free.
+  int _places = 0;
+  final Set<Object> _seen = HashSet<Object>.identity();
+
   @override
   Future<T> withConnection<T>(
     Future<T> Function(PgConnection connection) body,
-  ) => _pool.withConnection(
-    (connection) =>
-        body(PackageConnection(connection, _dateText, columns: _columns)),
-  );
+  ) async {
+    final token = CancellationToken.current?..throwIfCancelled();
+    if (_waiters.isEmpty && _places < _seen.length) {
+      _places++;
+      try {
+        return await _pool.withConnection((connection) {
+          token?.throwIfCancelled(); // The pool takes a few turns also then.
+          return body(_connectionOf(connection));
+        });
+      } finally {
+        _places--;
+      }
+    }
+    final waiter = _PackageWaiter();
+    _waiters.add(waiter);
+    final listener = token?.onCancel(() {
+      if (_waiters.remove(waiter)) {
+        // Not while the token calls its listeners.
+        scheduleMicrotask(
+          () => waiter.turn.completeError(
+            OperationCancelledException(token.reason),
+            StackTrace.empty,
+          ),
+        );
+      }
+    });
+    unawaited(_takePlace(waiter));
+    final _PackageLoan loan;
+    try {
+      loan = await waiter.turn.future;
+    } finally {
+      listener?.remove();
+    }
+    try {
+      final result = await body(_connectionOf(loan.connection));
+      loan.over.complete();
+      await loan.isBack.future;
+      return result;
+    } catch (error, stack) {
+      if (!loan.over.isCompleted) {
+        // [_pool] judges by it whether the connection is still good.
+        loan.over.completeError(error, stack);
+        await loan.isBack.future;
+      }
+      rethrow;
+    }
+  }
+
+  PackageConnection _connectionOf(pg.Connection connection) =>
+      PackageConnection(connection, _dateText, columns: _columns);
+
+  /// Queues in [_pool] for [own], and lends what comes to the first that waits
+  /// by then. An error of the pool is for [own], if it still waits.
+  Future<void> _takePlace(_PackageWaiter own) async {
+    _places++;
+    _PackageLoan? loan;
+    try {
+      await _pool.withConnection<void>((connection) async {
+        if (_seen.add(connection)) {
+          connection.closed
+              .whenComplete(() => _seen.remove(connection))
+              .ignore();
+        }
+        if (_waiters.isNotEmpty) {
+          final lent = loan = _PackageLoan(connection);
+          _waiters.removeFirst().turn.complete(lent);
+          await lent.over.future;
+        }
+      });
+      loan?.isBack.complete();
+    } catch (error, stack) {
+      if (loan case final lent?) {
+        lent.isBack.completeError(error, stack);
+      } else if (_waiters.remove(own)) {
+        own.turn.completeError(error, stack);
+      }
+    } finally {
+      _places--;
+    }
+  }
 
   @override
   Future<void> close({bool force = false}) => _pool.close(force: force);
+}
+
+/// One that waits for a connection of a [PackagePool].
+final class _PackageWaiter {
+  /// Nothing comes between the hand-over and whoever waits for it.
+  final Completer<_PackageLoan> turn = Completer<_PackageLoan>.sync();
+}
+
+/// The use of a connection of a [PackagePool].
+final class _PackageLoan {
+  _PackageLoan(this.connection) {
+    isBack.future.ignore();
+  }
+
+  final pg.Connection connection;
+
+  /// Completes when the borrower is through, with its error if it failed.
+  final Completer<void> over = Completer<void>();
+
+  /// Completes when the pool has the connection back, or has closed it.
+  final Completer<void> isBack = Completer<void>();
 }
 
 /// `PostgresDriver.dateText`.

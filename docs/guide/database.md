@@ -3186,7 +3186,9 @@ and the log gets one line a second at most, which counts the others
 by itself may repeat what the request did before the query that found no
 connection, as it may after any `5xx`: keep such writes in one transaction,
 which gets its connection first. In a job or a command it is an error like
-any other.
+any other. Work that is cancelled while it waits (a request past its timeout
+with `HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its own) leaves the queue at
+once with an `OperationCancelledException`, and the next one moves up.
 
 For a time budget rather than single slow queries, Laravel's
 `whenQueryingForLongerThan` adds up the queries of each request, job or
