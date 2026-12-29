@@ -3,6 +3,7 @@
 - A job of the `sync` queue with a `retryUntil` that throws, or runs out of time, now fails at once, as in Laravel: `failed_jobs`, `failed()`, `JobFailed`, and `JobExceptionOccurred` with `willRetry: false`. An application that dispatches such jobs on `sync` sees failures it did not hear of before.
 - A job that ran out of time stays one when its middleware catches the `TimeoutExceededException`: it fails or is tried again, and the worker ends for a fresh one, where it counted as done. A middleware that wants to drop such a job calls `ctx.delete()`; a `ctx.release(delay)` there no longer counts, the job's `backoff` does.
 - A listener of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` or `JobFailed`, and `failed()` of a job, are waited for as long as the job's `timeout`, and for a minute at least; then the worker logs an error and goes on without them, where it waited for ever. Work of a listener that takes longer (a large upload in `failed()`) belongs in a job of its own.
+- A job pushed onto the `database` queue with a delay (or a `debounceFor`) that has part of a second is available at the next whole second after it, where the part was cut off: up to two seconds later than before, never too early. Delays of whole seconds stay as they are, and as in Laravel.
 
 ### Fixed
 
@@ -19,3 +20,4 @@
 - A worker of the `database` queue that stops when the queue is empty (`--stop-when-empty`, `--once`) left while a job waited behind 5336 or more jobs of a Laravel application on the same queue, and so did every worker after it; one whose `--sleep` is as long as `QUEUE_RETRY_AFTER` never got to that job either. A look that ends among such jobs is followed by the next one at once, from where it ended.
 - A listener registered with `once: true` ran for every one of several events dispatched while an earlier listener was still at work. It hears one of them.
 - An idle worker of the `database` queue on PostgreSQL waited longer than `--sleep`, as long as the server took to answer, when the connection for `LISTEN` could not be opened quickly; and one that was stopped meanwhile left that connection open behind it. The wait ends in time now, and a connection that comes too late is not used.
+- A delay with part of a second was cut short on the `database` queue: a job pushed for 1.9 seconds later could run after 0.1, and one for 0.9 seconds later at once. It never runs before its delay has passed now, as was so already for a released job.

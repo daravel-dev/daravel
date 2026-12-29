@@ -1036,6 +1036,18 @@ final class DatabaseQueue
 
   int get _now => _clock().millisecondsSinceEpoch ~/ 1000;
 
+  /// The `available_at` of a job that waits for [delay] from now.
+  ///
+  /// It counts whole seconds. A [delay] with part of a second (the rest of a
+  /// rate limit window) ends at the next whole one, never before it: a job
+  /// taken again before its window ends loses a try each time.
+  int _availableAt(Duration delay) =>
+      delay == Duration(seconds: delay.inSeconds)
+      ? _now + delay.inSeconds
+      : (_clock().add(delay).microsecondsSinceEpoch /
+                Duration.microsecondsPerSecond)
+            .ceil();
+
   QueryBuilder _query() => db.table(table, connection: connection);
 
   @override
@@ -1052,7 +1064,7 @@ final class DatabaseQueue
         'payload': payload.encode(),
         'attempts': 0,
         'reserved_at': null,
-        'available_at': now + (delay?.inSeconds ?? 0),
+        'available_at': _availableAt(delay ?? Duration.zero),
         'created_at': now,
       });
       // Wakes idle workers on every machine (PostgreSQL; sent at commit when
@@ -1488,21 +1500,12 @@ final class DatabaseQueue
   /// reservation ([_owned]); otherwise it does nothing and warns once.
   /// Stricter than Laravel, whose `deleteAndRelease` checks only that the
   /// row exists.
-  ///
-  /// `available_at` counts whole seconds. A [delay] with part of a second
-  /// (the rest of a rate limit window) ends at the next whole one, never
-  /// before it: a job taken again before its window ends loses a try each
-  /// time.
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _whileReserved(() async {
         final updated = await _owned(job).update(<String, Object?>{
           'reserved_at': null,
-          'available_at': delay == Duration(seconds: delay.inSeconds)
-              ? _now + delay.inSeconds
-              : (_clock().add(delay).microsecondsSinceEpoch /
-                        Duration.microsecondsPerSecond)
-                    .ceil(),
+          'available_at': _availableAt(delay),
         });
         if (updated == 0) {
           _notOwner(job, 'release');
