@@ -109,6 +109,7 @@ member NativeCore.detach(1) required Uint8List
 member NativeCore.detach(2) required CoreSocketEvents
 member NativeCore.end method -> void
 member NativeCore.forServer static method -> NativeCore?
+member NativeCore.handOver method -> void
 member NativeCore.http field var CoreHttpEvents?
 member NativeCore.instance static getter -> NativeCore?
 member NativeCore.isBeside getter -> bool
@@ -144,6 +145,8 @@ member NativeCore.pauseSocket(paused:) required bool
 member NativeCore.shutdownSocket method -> void
 member NativeCore.shutdownSocket(0) required int
 member NativeCore.stop method -> void
+member NativeCore.tell method -> void
+member NativeCore.tell(0) required String
 member NativeCore.tellSocket method -> void
 member NativeCore.tellSocket(0) required int
 member NativeCore.took method -> void
