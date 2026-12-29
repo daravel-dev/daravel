@@ -29,4 +29,20 @@ void main() {
     // Fewer than this, and the fields are declared where this does not look.
     expect(fields, inInclusiveRange(20, _words));
   });
+
+  test('a statement sent to PostgreSQL is made in place', () {
+    const path = 'lib/src/database/postgres/pg_connection.dart';
+    final own = _fieldsOf(path, '_Call');
+    expect(own, greaterThan(20));
+    for (final kind in [
+      '_RowsCall',
+      '_CellsCall',
+      '_ValueCall',
+      '_CountCall',
+    ]) {
+      // One word is the type argument.
+      final words = 1 + own + _fieldsOf(path, kind);
+      expect(words, lessThanOrEqualTo(_words), reason: kind);
+    }
+  });
 }
