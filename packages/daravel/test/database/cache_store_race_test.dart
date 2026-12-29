@@ -153,8 +153,13 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     );
     expect(await store.add('big', 'y', ttl: minute), isFalse);
     expect(await store.touch('big', minute), isTrue);
+    // One that changes nothing: MySQL then tells no row, and it is looked for.
+    await first.transaction(
+      () async =>
+          expect(await store.replace('big', 'x' * 100000, ttl: minute), isTrue),
+    );
     expect(reads, isNotEmpty);
-    expect(reads, everyElement(isNot(contains('*'))));
+    expect(reads, everyElement(matches('^SELECT .expiration. FROM ')));
   });
 
   test('a limit that changes counts from the hits there were', () async {

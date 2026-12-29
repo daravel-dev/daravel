@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/foundation/file_mutex.dart';
@@ -38,15 +39,22 @@ Future<List<String>> _forgetAll(String path, DateTime start) async {
   ];
 }
 
-/// How often this process has a file called [name] open. On Linux.
-int _open(String name) =>
-    Directory('/proc/self/fd').listSync(followLinks: false).where((entry) {
-      try {
-        return Link(entry.path).targetSync().endsWith(name);
-      } on FileSystemException {
-        return false; // Closed meanwhile.
-      }
-    }).length;
+/// The lock files below [directory] that this process has open, one as often as
+/// it is. On Linux.
+List<String> _openLocks(Directory directory) => [
+  for (final entry in Directory('/proc/self/fd').listSync(followLinks: false))
+    if (_target(entry.path) case final path?
+        when path.startsWith('${directory.path}/') && path.endsWith('.lock'))
+      path,
+];
+
+String? _target(String link) {
+  try {
+    return Link(link).targetSync();
+  } on FileSystemException {
+    return null; // Closed meanwhile.
+  }
+}
 
 /// One forget alone answers true, on a system that would tell several so.
 void main() {
@@ -168,7 +176,7 @@ void main() {
     expect(turns, isEmpty);
     // They wait in the queue, not at the lock file.
     if (Platform.isLinux) {
-      expect(_open('turns.lock'), 1);
+      expect(_openLocks(dir), hasLength(1));
     }
     end.complete();
     await Future.wait([first, third, fourth]);
@@ -307,10 +315,10 @@ void main() {
     var most = 0;
     var mutexes = 0;
     final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
-      final now = _open('forget.lock');
-      most = now > most ? now : most;
-      final others = _open('.lock') - now;
-      mutexes = others > mutexes ? others : mutexes;
+      final open = _openLocks(dir);
+      final turns = open.where((path) => path.endsWith('forget.lock')).length;
+      most = max(most, turns);
+      mutexes = max(mutexes, open.length - turns);
     });
     addTearDown(watch.cancel);
     final done = await Future.wait([
