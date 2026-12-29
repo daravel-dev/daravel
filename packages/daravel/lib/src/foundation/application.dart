@@ -3729,7 +3729,7 @@ final class Application {
         ownsCoordinator: false,
         onStopping: onServerStopping,
         terminateSession: sessionEnder?.terminate,
-      );
+      )..endingsBeside = embedded?.endings;
       unawaited(
         started.done.then((_) {
           if (started.stoppedBySignal ||

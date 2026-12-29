@@ -16,7 +16,13 @@ import '../logging/logger.dart';
 final class SessionEndings {
   /// Ends them with [terminateSession] (`Supervisor.terminateSession`), or
   /// names them in a warning without it.
-  SessionEndings(this.logger, this.terminateSession);
+  ///
+  /// With those of another group of isolates [beside] it, on the same
+  /// databases, a connection has one queue, and what one learns of it (a
+  /// pooler in between, no answer) holds for both.
+  SessionEndings(this.logger, this.terminateSession, {SessionEndings? beside})
+    : _reassigned = beside?._reassigned ?? <String>{},
+      _endings = beside?._endings ?? <String, Future<void>>{};
 
   /// Says what was ended, and what was not.
   final Logger logger;
@@ -205,7 +211,7 @@ final class SessionEndings {
   /// The connection names on which a session changed hands
   /// ([SessionReassignedException]): a pooler is in between, and no
   /// session of theirs is ended from then on. So is a name whose ending never answered ([_settleCap]).
-  final Set<String> _reassigned = <String>{};
+  final Set<String> _reassigned;
 
   /// Ends nothing more on [connection], with one warning, [message],
   /// whenever that is learned (also after the wait for the ending that
@@ -217,7 +223,7 @@ final class SessionEndings {
   }
 
   /// The last session ending queued on each connection name ([_onConnection]).
-  final Map<String, Future<void>> _endings = <String, Future<void>>{};
+  final Map<String, Future<void>> _endings;
 
   /// Runs [body] after the endings already queued on [connection], from
   /// any worker: one session of a database is ended at a time.

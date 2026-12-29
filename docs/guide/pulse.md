@@ -235,7 +235,11 @@ connection) keeps the five seconds. A queue driver of the application
 connection, unless it implements `NonDatabaseQueueDriver`. Pulse resolves
 the driver once per size read. If the factory throws, the size is unknown.
 For database storage, queues and failed jobs, Pulse checks the transaction
-on the implementation's own `DatabaseManager` and connection.
+on the implementation's own `DatabaseManager` and connection. A storage, queue
+or failed-job store of the application counts as one that may use any open
+transaction, whatever its `DatabaseManager`. So a read of it inside a
+transaction has no deadline, and one that waits for that transaction to commit
+waits forever.
 
 If the read ends the transaction (a MySQL deadlock, or a lock wait timeout
 with `innodb_rollback_on_timeout`), Pulse throws

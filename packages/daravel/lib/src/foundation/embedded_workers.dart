@@ -105,23 +105,30 @@ final class EmbeddedWorkers {
   /// Ends a server session of a database connection, as
   /// [Supervisor.terminateSession]: those that an isolate leaves open when it
   /// is killed by [stop], when it dies, or when it ends without having closed
-  /// them. Without it they are left, with a warning. [stop] waits for the
-  /// endings, also past its timeout: up to 5 seconds a session, and 10 more
-  /// for a database that does not answer.
+  /// them. Without it they are left, with a warning. Known are those of the
+  /// application's own [DatabaseManager], as of the last report (one a
+  /// second, and none while the application is released).
+  ///
+  /// [stop] waits for the endings, also past its timeout: up to 5 seconds a
+  /// session, one after another on a connection, and up to 20 in all for one
+  /// that does not answer, which leaves the others of its connection.
   final Future<bool> Function(
     String connection,
     String id,
     bool Function() proceed,
   )?
   terminateSession;
-  late final SessionEndings _endings = SessionEndings(logger, terminateSession);
+
+  /// What ends them, for the supervisor of the same server to share.
+  @internal
+  late final SessionEndings endings = SessionEndings(logger, terminateSession);
 
   /// Ends what [embedded] last reported open, once.
   void _endSessions(String name, _EmbeddedIsolate? embedded, String why) {
     final open = embedded?.open;
     embedded?.open = null;
     if (open != null) {
-      _endings.endLater(
+      endings.endLater(
         'the embedded $name isolate',
         why,
         sessions: open.sessions,
@@ -335,10 +342,15 @@ final class EmbeddedWorkers {
         outcome = _EmbeddedOutcome.values.byName(message);
       } else if (message == null) {
         control.close();
+        final ended = _running.remove(name);
         _endSessions(
           name,
-          _running.remove(name),
-          outcome == _EmbeddedOutcome.crashed ? 'crashed' : 'ended',
+          ended,
+          ended?.killed ?? false
+              ? 'killed at the stop'
+              : outcome == _EmbeddedOutcome.crashed
+              ? 'crashed'
+              : 'ended',
         );
         _gates.remove(name);
         done.complete();
@@ -442,6 +454,10 @@ final class EmbeddedWorkers {
 
   Future<void>? _stopped;
 
+  /// How long the end of a killed isolate is waited for: only one that stands
+  /// in a native call takes longer.
+  static const Duration _killAllowance = Duration(seconds: 2);
+
   /// Whether the stop cut work off because its time was over: an isolate was
   /// killed, or the scheduler gave its tasks up.
   @internal
@@ -491,23 +507,31 @@ final class EmbeddedWorkers {
           }),
     ]).timeout(
       left(),
-      onTimeout: () {
+      onTimeout: () async {
         _late = true;
         _wasForced = _wasForced || _running.isNotEmpty;
-        for (final MapEntry(key: name, value: embedded) in _running.entries) {
+        final killed = Map.of(_running);
+        for (final MapEntry(key: name, value: embedded) in killed.entries) {
           logger.warning(
             'Embedded $name isolate did not stop in time; killing it.',
           );
-          embedded.isolate.kill(priority: Isolate.immediate);
-          // An application that goes on after stop() (a test, a host
-          // embedding the server) would otherwise keep its sessions (#207).
+          embedded
+            ..killed = true
+            ..isolate.kill(priority: Isolate.immediate);
+        }
+        // An application that goes on after stop() (a test, a host embedding
+        // the server) would otherwise keep their sessions (#207). Their exits
+        // end them: a last report may still be on its way.
+        await Future.wait([for (final one in killed.values) one.done])
+            .timeout(_killAllowance, onTimeout: () => const <void>[]);
+        for (final MapEntry(key: name, value: embedded) in killed.entries) {
           _endSessions(name, embedded, 'killed at the stop');
         }
         return const <void>[];
       },
     );
     _late = true;
-    await _endings.finish();
+    await endings.finish();
   }
 }
 
@@ -525,6 +549,9 @@ final class _EmbeddedIsolate {
 
   /// What it last said that it has open.
   _EmbeddedSessions? open;
+
+  /// Whether the stop killed it.
+  bool killed = false;
 
   final Isolate isolate;
   final Future<SendPort> inbox;

@@ -215,8 +215,37 @@ final class ErrorReport {
   static const int _lineLimit = 400;
   static const int _valueLimit = 2000;
 
-  /// Packages whose frames are not the application's.
+  /// Packages whose frames are not the application's: ours, by name, since an
+  /// application may be called `daravel_shop`, and those that run a test.
   static const Set<String> _infrastructure = {
+    'daravel',
+    'daravel_activitylog',
+    'daravel_excel',
+    'daravel_google',
+    'daravel_horizon',
+    'daravel_lints',
+    'daravel_lints_plugin',
+    'daravel_livekit',
+    'daravel_log_viewer',
+    'daravel_mcp',
+    'daravel_medialibrary',
+    'daravel_mysql',
+    'daravel_native',
+    'daravel_payments',
+    'daravel_permission',
+    'daravel_postgres',
+    'daravel_pulse',
+    'daravel_redis',
+    'daravel_reverb',
+    'daravel_reverb_client',
+    'daravel_s3',
+    'daravel_scout',
+    'daravel_session',
+    'daravel_sqlite',
+    'daravel_teobiefy',
+    'daravel_teorion',
+    'daravel_test',
+    'dartisan_cli',
     'async',
     'stack_trace',
     'stream_channel',
@@ -337,10 +366,7 @@ final class ErrorReport {
 
   static bool _isApplication(Frame frame) {
     final package = frame.package;
-    return !frame.isCore &&
-        !(package != null &&
-            (package.startsWith('daravel') ||
-                _infrastructure.contains(package)));
+    return !frame.isCore && !_infrastructure.contains(package);
   }
 
   /// What a terminal shows above the stack trace of [error]: the first frame
@@ -534,37 +560,42 @@ final class ErrorReport {
         command: 'dartisan migrate',
       ),
     ],
-    DaravelException(:final message) ||
-    StateError(:final message) when _missingKey.hasMatch(message) => const [
-      Solution(
-        'Generate an application key',
-        description:
-            'Encryption, sessions, signed URLs and tokens need APP_KEY, '
-            'which is not set. The command writes one to .env; then start '
-            'the server again.',
-        command: 'dartisan key:generate',
-      ),
-    ],
+    DaravelException(:final message) || StateError(:final message)
+        when _missingKey.any(message.startsWith) =>
+      const [
+        Solution(
+          'Generate an application key',
+          description:
+              'Encryption, sessions, signed URLs and tokens need APP_KEY, '
+              'which is not set. The command writes one to .env; then start '
+              'the server again.',
+          command: 'dartisan key:generate',
+        ),
+      ],
     // The boot refuses such an APP_KEY itself.
     DaravelException(:final message)
-        when message.startsWith('APP_KEY must be') =>
+        when message.startsWith('APP_KEY must be a base64') =>
       const [
         Solution(
           'Correct the application keys',
           description:
-              'APP_KEY, and each of APP_PREVIOUS_KEYS (separated by commas), '
-              'is `base64:` followed by 32 bytes in base64. The boot checks '
-              'APP_KEY, so look at APP_PREVIOUS_KEYS in .env first: correct '
-              'the entry, or remove it when nothing is encrypted with it.',
+              'APP_KEY is `base64:` followed by 32 bytes in base64, and so is '
+              'each of APP_PREVIOUS_KEYS (separated by commas), which may '
+              'leave `base64:` out. The boot checks APP_KEY, so look at '
+              'APP_PREVIOUS_KEYS in .env first: correct the entry that is '
+              'not, or remove it when nothing is encrypted with it.',
         ),
       ],
     _ => const <Solution>[],
   };
 
-  /// Of the messages that ask for a key: `Crypt`, signed URLs, JWT guards.
-  static final RegExp _missingKey = RegExp(
-    r'\bAPP_KEY is not set|require APP_KEY|\(or APP_KEY\)',
-  );
+  /// How our messages that ask for a key begin: `Crypt`, signed URLs, JWT
+  /// guards.
+  static const List<String> _missingKey = [
+    'APP_KEY is not set; ',
+    'Signed URLs require APP_KEY (',
+    'JWT guards need JWT_SECRET (or APP_KEY)',
+  ];
 
   static final RegExp _missingTablePattern = RegExp(
     r'''no such table: ([\w.]+)|relation "([^"]+)" does not exist|Table '([^']+)' doesn't exist''',

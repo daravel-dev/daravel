@@ -3135,7 +3135,15 @@ The embedded workers (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
 `withEmbeddedWorker`) report their sessions too, since 1.37.0: the server ends
 those of one that it kills at the stop, that crashes, or that ends without
 having closed them, also with one HTTP isolate. An `EmbeddedWorkers` you build
-yourself takes the same `terminateSession`; its `stop()` waits for the endings.
+yourself takes the same `terminateSession`; its `stop()` waits for the endings,
+past its timeout for up to 20 seconds when the database does not answer. What
+such a worker opens while its application is released at the end is known only
+once that release is over.
+
+All of this is about the connections of the application's own `DatabaseManager`,
+the one behind `DB`. A worker that makes another one (`DatabaseManager(config)`,
+`db.forConnection(...)`) reports nothing of it: its sessions stay until the
+process exits.
 
 `DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
 Set it when a pooler stands between the application and the database and

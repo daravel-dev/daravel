@@ -104,6 +104,19 @@ void main() {
     expect((entry['context']! as Map).keys, ['request_id']);
   });
 
+  test('another entry with the same trace has none of it', () async {
+    await (await client()).get('/boom');
+    final other = StringBuffer();
+    Logger(
+      handlers: [ConsoleHandler(out: other, err: other)],
+    ).error(
+      'Something else',
+      error: 'another error',
+      stackTrace: records.records.single.stackTrace,
+    );
+    expect('$other', contains('  error: another error\n#0'));
+  });
+
   test('no source is read without APP_DEBUG, nor when no terminal shows '
       'it', () async {
     await (await client(debug: false)).get('/boom');

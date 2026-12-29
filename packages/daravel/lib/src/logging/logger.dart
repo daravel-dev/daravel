@@ -373,10 +373,8 @@ final class ConsoleHandler implements LogHandler {
   /// Whether each line starts with the channel.
   final bool showChannel;
 
-  /// Lines to print above a stack trace, by that trace. Asked for only when
-  /// a console prints it: the other handlers write the entry as it is.
-  @internal
-  static final Expando<List<String> Function()> notes = Expando();
+  /// The lines above the stack trace of one entry ([Logger.errorWithNotes]).
+  static final Expando<List<String> Function()> _notes = Expando();
 
   @override
   void handle(LogRecord record) {
@@ -400,7 +398,7 @@ final class ConsoleHandler implements LogHandler {
         ..write(_escapeControls(_loggableString(record.error)));
     }
     if (record.stackTrace case final trace?) {
-      for (final note in notes[trace]?.call() ?? const <String>[]) {
+      for (final note in _notes[record]?.call() ?? const <String>[]) {
         buffer
           ..write('\n  ')
           ..write(_escapeControls(note));
@@ -1244,6 +1242,18 @@ final class Logger {
     context: context,
   );
 
+  /// As [error], with lines that a console prints above the stack trace. They
+  /// are asked for only when it prints this entry, and belong to no other; the
+  /// other handlers write the entry without them.
+  @internal
+  void errorWithNotes(
+    String message, {
+    Object? error,
+    StackTrace? stackTrace,
+    Map<String, Object?>? context,
+    List<String> Function()? notes,
+  }) => _write(LogLevel.error, message, error, stackTrace, context, notes);
+
   /// Logs [message] at critical level, with the error and stack trace.
   void critical(
     String message, {
@@ -1272,7 +1282,16 @@ final class Logger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, Object?>? context,
-  }) {
+  }) => _write(level, message, error, stackTrace, context);
+
+  void _write(
+    LogLevel level,
+    String message,
+    Object? error,
+    StackTrace? stackTrace,
+    Map<String, Object?>? context, [
+    List<String> Function()? notes,
+  ]) {
     if (!writes(level)) {
       return;
     }
@@ -1291,6 +1310,9 @@ final class Logger {
       error: error,
       stackTrace: stackTrace,
     );
+    if (notes != null) {
+      ConsoleHandler._notes[record] = notes;
+    }
     for (final handler in _handlers) {
       try {
         handler.handle(record);

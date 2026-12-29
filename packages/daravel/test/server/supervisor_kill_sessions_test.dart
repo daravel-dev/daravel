@@ -30,6 +30,9 @@ final class _HeldDriver implements SessionTerminatingDriver {
   /// What [terminateSession] was asked, in the isolate it ran in.
   static final List<String> terminated = [];
 
+  /// Whether a pooler is in between: no session is the one it was.
+  static bool reassigned = false;
+
   @override
   final String name;
 
@@ -82,6 +85,9 @@ final class _HeldDriver implements SessionTerminatingDriver {
   @override
   Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     terminated.add('$name $id');
+    if (reassigned) {
+      throw const SessionReassignedException('another client');
+    }
     return true;
   }
 
@@ -275,6 +281,13 @@ Application embeddingApp() => _base()
       await app.container.make<DatabaseManager>().connection();
       await control.stopping;
       return 0;
+    })
+    // Opens the connection only once it is told to stop, and holds it.
+    .withEmbeddedWorker('late', (app, control) async {
+      await control.stopping;
+      await app.container.make<DatabaseManager>().connection();
+      _HeldDriver.current!.hold();
+      return Completer<int>().future;
     })
     // Ends at once, and its connection fails to close.
     .withEmbeddedWorker('stuck', (app, _) async {
@@ -517,6 +530,29 @@ void main() {
     expect(_HeldDriver.terminated, [startsWith('held session-')]);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  test('a pooler that a killed HTTP worker showed is known to the embedded '
+      'workers: no session of the connection is ended any more', () async {
+    hooked = null;
+    _HeldDriver.terminated.clear();
+    _HeldDriver.reassigned = true;
+    addTearDown(() => _HeldDriver.reassigned = false);
+    final served = Application.serveWith(
+      embeddingApp,
+      host: '127.0.0.1',
+      port: port,
+      isolates: 2,
+      embedWorkers: ['holder'],
+    );
+    await until(() => hooked != null, 'the supervisor');
+    request('/hold');
+    await reported();
+    await hooked!.rollingRestart();
+    await until(() => _HeldDriver.terminated.isNotEmpty, 'the first ending');
+    await hooked!.stop();
+    expect(await served, 0);
+    expect(_HeldDriver.terminated, hasLength(1));
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
   /// The embedded worker [name] of [embeddingApp], started.
   Future<EmbeddedWorkers> embed(String name, {bool terminates = true}) async {
     final embedded = EmbeddedWorkers(
@@ -546,6 +582,21 @@ void main() {
     await until(() => ended.length > 1, 'the sessions of two runs ended');
     expect(ended, everyElement(startsWith('held session-')));
     expect(ended.toSet(), hasLength(ended.length), reason: 'each once');
+  });
+
+  test('a report that is on its way when an embedded worker is killed counts, '
+      'before stop() returns', () async {
+    final embedded = await embed('late');
+    await reported();
+    final stopped = embedded.stop(timeout: const Duration(milliseconds: 300));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // Out of the timer's callback: that of the timeout is set only after it.
+    final hop = ReceivePort()..sendPort.send(null);
+    await hop.first;
+    // This isolate hears of the report only after the timeout has passed.
+    sleep(Supervisor.sessionReportInterval + const Duration(milliseconds: 700));
+    await stopped;
+    expect(ended, [startsWith('held session-')]);
   });
 
   test('an embedded worker that closed its connections at the stop has none '

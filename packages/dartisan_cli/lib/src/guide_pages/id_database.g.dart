@@ -3340,7 +3340,14 @@ Embedded worker (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
 sesi milik worker yang dibunuhnya saat berhenti, yang crash, atau yang berakhir
 tanpa menutupnya, juga dengan satu isolate HTTP. `EmbeddedWorkers` yang Anda
 buat sendiri menerima `terminateSession` yang sama; `stop()`-nya menunggu
-pengakhiran itu selesai.
+pengakhiran itu selesai, melewati batas waktunya sampai 20 detik bila
+database tidak menjawab. Koneksi yang dibuka worker seperti itu saat
+aplikasinya dilepas di akhir baru diketahui setelah pelepasan itu selesai.
+
+Semua ini berlaku untuk koneksi `DatabaseManager` milik aplikasi sendiri, yang
+ada di balik `DB`. Worker yang membuat manager lain (`DatabaseManager(config)`,
+`db.forConnection(...)`) tidak melaporkan apa pun tentangnya: sesinya tetap
+terbuka sampai proses berakhir.
 
 `DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
 Atur ini bila ada pooler di antara aplikasi dan database yang bisa

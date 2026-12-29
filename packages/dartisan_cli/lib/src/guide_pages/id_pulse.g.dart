@@ -252,7 +252,11 @@ ia mengimplementasikan `NonDatabaseQueueDriver`. Pulse me-resolve driver
 sekali setiap kali membaca ukuran antrean. Jika factory melempar exception,
 ukuran antrean tidak diketahui. Untuk storage database, antrean database,
 dan job gagal yang tersimpan di database, Pulse memeriksa transaksi pada
-`DatabaseManager` dan koneksi milik masing-masing implementasi.
+`DatabaseManager` dan koneksi milik masing-masing implementasi. Storage,
+antrean, atau penyimpan job gagal milik aplikasi dianggap mungkin memakai
+transaksi mana pun yang terbuka, apa pun `DatabaseManager`-nya. Jadi bacaannya
+di dalam transaksi tidak punya batas waktu, dan bacaan yang menunggu commit
+transaksi itu menunggu selamanya.
 
 Jika bacaan mengakhiri transaksi (deadlock di MySQL atau lock wait timeout
 dengan `innodb_rollback_on_timeout`), Pulse melempar

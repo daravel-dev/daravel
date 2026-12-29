@@ -91,14 +91,18 @@ void main() {
     }
   });
 
-  /// Whether row 1 is locked by another session: a `NOWAIT` lock fails.
+  /// Whether row 1 is locked by another session: a `NOWAIT` lock is refused
+  /// (55P03). Any other failure is one of the test.
   Future<bool> locked() async {
     try {
       await db.transaction(() async {
         await (await db.executor()).select('$_lock NOWAIT');
       });
       return false;
-    } on Object {
+    } on QueryException catch (error) {
+      if (!'$error'.contains('55P03')) {
+        rethrow;
+      }
       return true;
     }
   }
@@ -115,7 +119,7 @@ void main() {
 
   test(
     'an embedded worker killed at the stop while it holds a row lock in a '
-    'transaction leaves no session holding it, once stop() has returned',
+    'transaction leaves no session holding it',
     () async {
       final embedded = EmbeddedWorkers(
         _embeddedApp,

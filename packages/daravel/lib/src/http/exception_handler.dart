@@ -367,11 +367,7 @@ final class ExceptionHandler {
     if (line == null) {
       return;
     }
-    if (debug && line.traced) {
-      ConsoleHandler.notes[stackTrace] = () =>
-          ErrorReport.terminalNotes(error, stackTrace, sourceLocator);
-    }
-    _logger?.error(
+    _logger?.errorWithNotes(
       'Unhandled exception while handling ${request.methodText} '
       '${request.path}',
       error: error,
@@ -380,6 +376,9 @@ final class ExceptionHandler {
         'request_id': request.id,
         if (line.suppressed > 0) 'suppressed': line.suppressed,
       },
+      notes: debug
+          ? () => ErrorReport.terminalNotes(error, stackTrace, sourceLocator)
+          : null,
     );
   }
 

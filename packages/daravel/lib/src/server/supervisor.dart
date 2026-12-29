@@ -481,7 +481,15 @@ final class Supervisor {
   /// Ends the sessions of the workers that were killed or died: [done] waits
   /// for it, so that what ends them (serveWith's database manager) is not
   /// closed under it, nor opened again after its close.
-  late final SessionEndings _endings = SessionEndings(logger, terminateSession);
+  late final SessionEndings _endings = SessionEndings(
+    logger,
+    terminateSession,
+    beside: endingsBeside,
+  );
+
+  /// Those of the embedded workers of the same server; set before [start].
+  @internal
+  SessionEndings? endingsBeside;
 
   /// Completes when every worker has stopped, and the database sessions of
   /// those that were killed or died have been ended.
