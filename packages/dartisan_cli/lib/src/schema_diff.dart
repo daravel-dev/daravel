@@ -147,7 +147,10 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 ///
 /// With [ignoreTypeCase] (SQLite, whose types are the text of the `CREATE
 /// TABLE`: `varchar` from Laravel, `VARCHAR` from Daravel) types that
-/// differ only in case are the same. With [exactLiteralDefaults] (MySQL
+/// differ only in case are the same, and a default, the text of the
+/// `CREATE TABLE` too, is compared as the value the column takes from it:
+/// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
+/// `'0'` is 0. With [exactLiteralDefaults] (MySQL
 /// and MariaDB, which write a literal default back as the server stores
 /// it, MySQL without its quotes) a default that is no expression is
 /// compared as it is: `'true'` and `'TRUE'` are two strings there.
@@ -184,6 +187,8 @@ List<SchemaDifference> diffSchemas(
         final (want, have) = (describe(column), describe(other));
         final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
             ? want.toLowerCase() == have.toLowerCase()
+            : kind == SchemaDifferenceKind.defaultValue && ignoreTypeCase
+            ? _sqliteDefault(column) == _sqliteDefault(other)
             : kind == SchemaDifferenceKind.defaultValue &&
                   exactLiteralDefaults &&
                   !column.defaultIsExpression &&
@@ -246,7 +251,10 @@ _compared = [
     (c) => switch (c.defaultValue) {
       null => 'none',
       final value when c.defaultIsExpression => '$value (expression)',
-      final value => value,
+      final value when _plainLiteral.hasMatch(value) => value,
+      // A string that comes without its quotes (MySQL, or a bare word of
+      // SQLite) is not taken for one of the above.
+      final value => "'${value.replaceAll("'", "''")}'",
     },
     // The value and its kind, not their text: no default is not the
     // literal `none`.
@@ -274,25 +282,71 @@ _compared = [
   (SchemaDifferenceKind.onUpdate, (c) => c.onUpdate ?? 'none', null),
 ];
 
+/// A literal default that says itself what it is: in quotes, a number, a
+/// bit string, `NULL`, `TRUE` or `FALSE`, with PostgreSQL's cast or not.
+final RegExp _plainLiteral = RegExp(
+  r"""^(?:['"(]|[xXbB]'|[+-]?\.?\d|(?:null|true|false)(?:::|$))""",
+  caseSensitive: false,
+);
+
+/// The value that [column], of SQLite, takes from its default, null for
+/// none as for `NULL`: the literal, however it is spelled, turned into what
+/// a column of its type stores (SQLite's type affinity). An expression, or
+/// a blob, is a record of its text, which no value equals.
+Object? _sqliteDefault(ColumnInfo column) {
+  final text = (column.defaultValue ?? 'NULL').trim();
+  if (column.defaultIsExpression) {
+    return (_normalizeDefault(text),);
+  }
+  final value = switch (text.toUpperCase()) {
+    'NULL' => null,
+    'TRUE' => 1,
+    'FALSE' => 0,
+    final blob when blob.startsWith("X'") => (blob,),
+    _ when text.startsWith("'") || text.startsWith('"') =>
+      text.substring(1, text.length - 1).replaceAll(text[0] * 2, text[0]),
+    _ => num.tryParse(text) ?? text,
+  };
+  final type = column.type.toUpperCase();
+  if (!type.contains('INT')) {
+    if (type.contains('CHAR') ||
+        type.contains('CLOB') ||
+        type.contains('TEXT')) {
+      return value is num ? '$value' : value;
+    }
+    if (type.contains('BLOB') || type.isEmpty) {
+      // Kept as it is: 1 and 1.0 are two values there.
+      return value is num ? (value is int, value) : value;
+    }
+  }
+  return value is String && _decimal.hasMatch(value)
+      ? num.tryParse(value) ?? value
+      : value;
+}
+
+final RegExp _decimal = RegExp(
+  r'^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$',
+);
+
 /// [value], a default as a database reports it, with the SQL keywords
 /// that may come in any case (`current_timestamp`, `null`) in capitals,
-/// what is in single quotes left as it is: SQLite reports a default as it
+/// what is in quotes left as it is: SQLite reports a default as it
 /// was written.
 String _normalizeDefault(String value) {
   final out = StringBuffer();
   var at = 0;
   while (at < value.length) {
-    final quote = value.indexOf("'", at);
+    final quote = value.indexOf(_quote, at);
     final plain = value.substring(at, quote < 0 ? value.length : quote);
     out.write(plain.replaceAllMapped(_keyword, (m) => m[0]!.toUpperCase()));
     if (quote < 0) {
       break;
     }
-    // To the closing quote; '' inside is an escaped one.
+    // To the closing quote; two of them inside are an escaped one.
     var end = quote + 1;
     while (end < value.length) {
-      if (value[end] == "'") {
-        if (end + 1 < value.length && value[end + 1] == "'") {
+      if (value[end] == value[quote]) {
+        if (end + 1 < value.length && value[end + 1] == value[quote]) {
           end += 2;
           continue;
         }
@@ -305,6 +359,8 @@ String _normalizeDefault(String value) {
   }
   return '$out';
 }
+
+final RegExp _quote = RegExp('[\'"]');
 
 final RegExp _keyword = RegExp(
   r'\b(?:current_timestamp|current_date|current_time|localtimestamp|'

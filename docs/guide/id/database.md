@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:5b81d02a555f -->
+<!-- sha256:30d5b270750b -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -868,7 +868,14 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   Daravel `VARCHAR`. Begitu juga keyword sebuah default
   (`current_timestamp` dan `CURRENT_TIMESTAMP`); string berkutip tetap
   dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
-  ia ekspresi, bukan sebagai teks yang ditampilkan.
+  ia ekspresi, bukan sebagai teks yang ditampilkan. SQLite melaporkan
+  default persis seperti di `CREATE TABLE`, jadi literal dibandingkan
+  sebagai nilai yang diterima kolom darinya (sejak 1.37.0): `draft` dan
+  `'draft'`, `0x10` dan `16`, serta tanpa default dan `NULL` adalah sama,
+  begitu juga `'0'` dari Laravel dan `0` dari migrasi di kolom integer.
+- **String ditampilkan dalam tanda kutip** bila database melaporkannya
+  tanpa kutip (MySQL), sehingga `none` berarti tanpa default dan `'none'`
+  adalah string itu.
 
 Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
 PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa

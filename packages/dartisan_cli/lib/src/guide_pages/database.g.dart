@@ -814,7 +814,13 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
   of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
   string keeps its case. A default is compared as its value and whether
-  it is an expression, not as the text shown.
+  it is an expression, not as the text shown. SQLite reports a default as
+  the `CREATE TABLE` has it, so a literal is compared as the value that the
+  column takes from it (since 1.37.0): `draft` and `'draft'`, `0x10` and
+  `16`, no default and `NULL` are the same, and so are Laravel's `'0'` and
+  a migration's `0` in an integer column.
+- **A string is shown in quotes** where the database reports it without
+  them (MySQL), so `none` is no default and `'none'` is that string.
 
 The type is compared as `Schema.getColumns` reports it. On PostgreSQL
 that is `information_schema`'s `data_type`, without a length:

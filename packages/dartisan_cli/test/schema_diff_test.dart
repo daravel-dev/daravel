@@ -432,6 +432,30 @@ void main() {
       );
     });
 
+    test('on MySQL, which reports a string without its quotes, one is '
+        'shown with them where it reads like something else', () {
+      String shown(String? dflt) => diffSchemas(
+        {
+          't': [column('a', dflt: dflt)],
+        },
+        {
+          't': [column('a', dflt: '7')],
+        },
+        exactLiteralDefaults: true,
+      ).single.expected;
+      expect(shown(null), 'none');
+      expect(shown('none'), "'none'");
+      expect(shown(''), "''");
+      expect(shown('now() (expression)'), "'now() (expression)'");
+      expect(shown('draft'), "'draft'");
+      expect(shown('0'), '0');
+      expect(shown('-1.50'), '-1.50');
+      expect(shown("'quoted'"), "'quoted'");
+      expect(shown("b'1'"), "b'1'");
+      expect(shown('NULL::character varying'), 'NULL::character varying');
+      expect(shown('(-1)'), '(-1)');
+    });
+
     test('the current time as SQL keywords matches in any case; literal '
         'strings keep theirs', () {
       List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
@@ -730,6 +754,80 @@ void main() {
           ),
         ],
       );
+    });
+
+    /// What is shown of the defaults of [one] and [other], two column
+    /// definitions of SQLite, or nothing when they are one.
+    Future<String> defaults(String one, String other) async {
+      for (final (table, definition) in [('one', one), ('other', other)]) {
+        await target.statement('DROP TABLE IF EXISTS $table');
+        await target.statement('CREATE TABLE $table (v $definition)');
+      }
+      final read = await readSchema(target);
+      return [
+        for (final d in diffSchemas(
+          {'t': read['one']!},
+          {'t': read['other']!},
+          ignoreTypeCase: true,
+        ))
+          '${d.kind.label}: ${d.expected} -> ${d.actual}',
+      ].join('; ');
+    }
+
+    test('one default in two spellings is one default', () async {
+      for (final (one, other) in [
+        ("TEXT DEFAULT 'draft'", 'TEXT DEFAULT draft'),
+        ("TEXT DEFAULT 'draft'", 'TEXT DEFAULT "draft"'),
+        ("TEXT DEFAULT 'it''s \"x\"'", 'TEXT DEFAULT "it\'s ""x"""'),
+        ('INTEGER DEFAULT 16', 'INTEGER DEFAULT 0x10'),
+        ('INTEGER DEFAULT -16', 'INTEGER DEFAULT -0X10'),
+        // As Laravel's `Grammar::getDefaultValue` writes a number and a
+        // boolean, into a column that makes numbers of them.
+        ('INTEGER DEFAULT 0', "integer DEFAULT '0'"),
+        ('BOOLEAN DEFAULT 1', "BOOLEAN DEFAULT '1'"),
+        ('BOOLEAN DEFAULT TRUE', "BOOLEAN DEFAULT '1'"),
+        ('NUMERIC DEFAULT 1.5', "numeric DEFAULT '1.50'"),
+        // A text column makes a text of a number.
+        ('TEXT DEFAULT 5', "TEXT DEFAULT '5'"),
+        // A column without a default has the default NULL.
+        ('TEXT DEFAULT NULL', 'TEXT'),
+        ('TEXT DEFAULT NULL', 'TEXT DEFAULT null'),
+      ]) {
+        expect(await defaults(one, other), '', reason: '$one = $other');
+        expect(await defaults(other, one), '', reason: '$other = $one');
+      }
+    });
+
+    test('two defaults that look alike are two', () async {
+      for (final (one, other, shown) in [
+        ("TEXT DEFAULT 'null'", 'TEXT DEFAULT NULL', "'null' -> NULL"),
+        ('TEXT DEFAULT "null"', 'TEXT DEFAULT "NULL"', '"null" -> "NULL"'),
+        ('TEXT DEFAULT "null"', 'TEXT', '"null" -> none'),
+        // SQLite has no keyword LOCALTIME: two strings.
+        (
+          'TEXT DEFAULT localtime',
+          'TEXT DEFAULT LOCALTIME',
+          "'localtime' -> 'LOCALTIME'",
+        ),
+        // The bare word is the string none, and is shown as one.
+        ('TEXT DEFAULT none', 'TEXT', "'none' -> none"),
+        ('TEXT DEFAULT draft', 'TEXT DEFAULT Draft', "'draft' -> 'Draft'"),
+        // Text in a hexadecimal spelling stays text in every column.
+        ('INTEGER DEFAULT 16', "INTEGER DEFAULT '0x10'", "16 -> '0x10'"),
+        ('BLOB DEFAULT 5', "BLOB DEFAULT '5'", "5 -> '5'"),
+        ("TEXT DEFAULT ''", 'TEXT', "'' -> none"),
+        (
+          'TEXT DEFAULT CURRENT_TIMESTAMP',
+          "TEXT DEFAULT 'CURRENT_TIMESTAMP'",
+          "CURRENT_TIMESTAMP (expression) -> 'CURRENT_TIMESTAMP'",
+        ),
+      ]) {
+        expect(
+          await defaults(one, other),
+          'default: $shown',
+          reason: '$one, $other',
+        );
+      }
     });
 
     test('a Laravel-built table, its types in lower case, matches', () async {
