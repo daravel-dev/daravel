@@ -77,6 +77,11 @@ abstract interface class RenewingSessionHandler
 /// outside the test and, on MySQL, waits for the test's row locks.
 abstract interface class SweepsInRounds implements SessionHandler {}
 
+/// The text of a stored session. PHP keeps bytes, and one that cut a character
+/// in half stores them: the session is none that can be read then, and starts
+/// empty, rather than an error on every request of its visitor.
+String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+
 /// One file per session under `storage/framework/sessions`, named by the
 /// id and holding the `serialize()` payload: Laravel's `file` driver, so
 /// both frameworks on one machine can read each other's files.
@@ -135,7 +140,7 @@ final class FileSessionHandler
         final modified = await file.lastModified();
         return Clock.now().difference(modified) > lifetime
             ? null
-            : await file.readAsString();
+            : _text(await file.readAsBytes());
       });
     } on PathNotFoundException {
       return null;
@@ -280,7 +285,11 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     if (payload == null) {
       return null;
     }
-    return utf8.decode(base64.decode('$payload'));
+    try {
+      return _text(base64.decode('$payload'));
+    } on FormatException {
+      return '';
+    }
   }
 
   bool _said = false;
