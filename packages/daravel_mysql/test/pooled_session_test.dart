@@ -228,5 +228,33 @@ void main() {
         }
       });
     });
+
+    // --- large ids
+
+    test('gives the id of a row as it is, above 2^63 too', () async {
+      await other.execute(
+        'CREATE TABLE ps_ids (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, '
+        'n INT) AUTO_INCREMENT=9223372036854775806',
+      );
+      const sql = 'INSERT INTO ps_ids (n) VALUES (?)';
+      final ids = [
+        for (var i = 0; i < 4; i++) await other.insertGetId(sql, [i]),
+      ];
+      expect(ids, [
+        9223372036854775806,
+        9223372036854775807,
+        BigInt.parse('9223372036854775808'),
+        BigInt.parse('9223372036854775809'),
+      ]);
+      for (final (i, id) in ids.indexed) {
+        final rows = await other.select(
+          'SELECT id, n FROM ps_ids WHERE id = ?',
+          [id],
+        );
+        expect(rows, [
+          {'id': id, 'n': i},
+        ]);
+      }
+    });
   });
 }

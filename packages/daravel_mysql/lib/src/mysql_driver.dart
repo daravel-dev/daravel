@@ -4129,7 +4129,11 @@ final class _MySqlExecutor
   ]) async {
     _ensureOpen();
     final id = await _run(sql, bindings, (result) => result.lastInsertID);
-    return id == BigInt.zero ? null : id.toInt();
+    if (id == BigInt.zero) {
+      return null;
+    }
+    // Above 2^63 - 1, in a BIGINT UNSIGNED, as a read of the column gives it.
+    return id.isValidInt ? id.toInt() : id;
   }
 }
 
