@@ -348,7 +348,7 @@ final class RequestIdMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) {
     if (response.isOwn) {
-      response.headers.set('x-request-id', request.id);
+      response.headers.setChecked('x-request-id', request.id);
       return response;
     }
     return response.withHeader('x-request-id', request.id);

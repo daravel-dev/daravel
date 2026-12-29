@@ -168,6 +168,13 @@ final class Headers implements Loggable {
     _values[name] = <String>[value];
   }
 
+  /// [set] for a constant [name] in lower case: only [value] is checked.
+  @internal
+  void setChecked(String name, String value) {
+    assert(_isLowerToken(name));
+    _values[name] = <String>[_checkValue(name, value)];
+  }
+
   /// [has] for a [name] in lower case.
   @internal
   bool hasLower(String name) => _values.containsKey(name);

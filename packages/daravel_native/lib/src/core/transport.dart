@@ -619,7 +619,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     // that the application would keep, as while the server stops.
     var ownConnection = close;
     String? connection;
-    if (headers.valuesOf('connection') case final values?) {
+    if (headers.hasLower('connection')) {
+      final values = headers.valuesOf('connection')!;
       ownConnection = true;
       close = close || values.any(_saysClose);
       connection = _otherWords(values);
