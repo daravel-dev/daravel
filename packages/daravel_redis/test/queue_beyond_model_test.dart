@@ -164,6 +164,29 @@ void main() {
         },
       );
 
+      test(
+        'which costs a try: a job with one fails without having run',
+        () async {
+          await run((queue) async {
+            final (a, b) = await two(queue);
+            _first = () async => _log.add('ran');
+            await Queue.manager.processor.process(queue, a, tries: 1);
+            // On lists it waits for the next pop, a stream gave it to B.
+            final next = list ? (await queue.pop('default'))! : b;
+            expect((next.id, next.attempts), (a.id, 2));
+            expect(
+              await Queue.manager.processor.process(queue, next, tries: 1),
+              JobOutcome.failed,
+            );
+            expect(_log, ['hook', 'failed'], reason: 'it never ran');
+            expect(
+              (await records()).single.exception,
+              contains('MaxAttemptsExceededException'),
+            );
+          });
+        },
+      );
+
       test('a hand-back by the id alone takes the job from the worker that has '
           'it by now: it runs twice, and is there once', () async {
         await run((queue) async {
