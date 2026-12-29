@@ -82,6 +82,11 @@ final class WebSocketGuard {
   /// Its limits.
   final WebSocketGuardLimits limits;
 
+  /// A frame of up to this many bytes, header and payload, is written at
+  /// once; of a longer one the header goes first, and the payload is not
+  /// copied.
+  static const int joinedBytes = 16 << 10;
+
   /// Told the close code and reason of a violation.
   final void Function(int code, String reason)? onViolation;
 
@@ -1617,6 +1622,7 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
       _waiting.clear();
       _waitingBytes = 0;
       _pongs.clear();
+      _heldHeader = null;
     }
   }
 
@@ -1665,6 +1671,15 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
   int _outHeaderRead = 0;
   int _outHeaderNeeded = 2;
   int _outRemaining = 0;
+
+  /// The payload length of the frame whose header was read last.
+  int _outPayload = 0;
+
+  /// The header of a frame, held until its payload comes: `dart:io` hands
+  /// them on as two chunks, one right after the other, and two writes would
+  /// be two packets (`TCP_NODELAY`). Only of a frame that is written at once
+  /// ([WebSocketGuard.joinedBytes]).
+  List<int>? _heldHeader;
 
   /// PONGs waiting for the end of the frame being written.
   final List<Uint8List> _pongs = [];
@@ -1716,7 +1731,22 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
       return;
     }
     _track(data);
-    _write(data);
+    if (_heldHeader case final header?) {
+      _heldHeader = null;
+      final length = header.length + data.length;
+      _write(
+        Uint8List(length)
+          ..setRange(0, header.length, header)
+          ..setRange(header.length, length, data),
+      );
+    } else if (_outRemaining > 0 &&
+        _outRemaining == _outPayload &&
+        data.length + _outPayload <= WebSocketGuard.joinedBytes) {
+      _heldHeader = data;
+      return;
+    } else {
+      _write(data);
+    }
     if (_betweenFrames && _pongs.isNotEmpty) {
       for (final pong in _pongs) {
         _waitingBytes -= pong.length;
@@ -1778,7 +1808,7 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
             length = length << 8 | _outHeader[i];
           }
         }
-        _outRemaining = length;
+        _outRemaining = _outPayload = length;
         _outHeaderRead = 0;
         _outHeaderNeeded = 2;
       }
