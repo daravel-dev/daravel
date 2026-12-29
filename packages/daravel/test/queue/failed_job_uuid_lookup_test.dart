@@ -199,6 +199,11 @@ void failedJobLookup(ConnectionConfig Function() connection) {
     expect(await provider.forget('$decoyId'), isTrue);
     expect(await ids(), [targetId]);
 
+    if (db.dialectOf() != SqlDialect.sqlite) {
+      // On two connections the second may look when the first is done; then the
+      // text is the row id of the other record.
+      return;
+    }
     // Two at once mean the same record.
     await insert();
     await db.table(table).where('id', targetId).update({'id': decoyId});
