@@ -1090,16 +1090,17 @@ final class AddPermissionTeamFields extends Migration {
     };
     final had = await kinds(before);
     final has = await kinds(pivot);
-    for (final column in columns) {
-      final kind = had[column];
-      if (kind == null || kind == has[column]) {
-        continue;
-      }
-      final name = g.wrap(column);
-      await DB.statement(
-        'ALTER TABLE ${g.wrap(pivot)} '
-        '${g.dialect == .postgres ? 'ALTER COLUMN $name TYPE $kind USING NULL' : 'MODIFY $name $kind NOT NULL'}',
-      );
+    // In one statement: a long model_type may fit the primary key only
+    // beside the shorter keys it was made with.
+    final changes = [
+      for (final column in columns)
+        if (had[column] case final kind? when kind != has[column])
+          g.dialect == .postgres
+              ? 'ALTER COLUMN ${g.wrap(column)} TYPE $kind USING NULL'
+              : 'MODIFY ${g.wrap(column)} $kind NOT NULL',
+    ];
+    if (changes.isNotEmpty) {
+      await DB.statement('ALTER TABLE ${g.wrap(pivot)} ${changes.join(', ')}');
     }
   }
 

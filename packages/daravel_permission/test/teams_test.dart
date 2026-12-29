@@ -3001,12 +3001,32 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       '${(await Schema.builder()).grammar.dialect == SqlDialect.postgres ? postgres : mysql}',
     );
 
+    // What the server says of each column: its type and its collation.
+    Future<Map<Object?, List<Object?>>> kinds() async => {
+      for (final row in await DB.select(
+        postgres
+            ? 'SELECT a.attname AS name, a.attcollation::regcollation::text '
+                  'AS collation, format_type(a.atttypid, a.atttypmod) AS type '
+                  'FROM pg_attribute a WHERE a.attnum > 0 AND NOT a.attisdropped '
+                  "AND a.attrelid = 'model_has_roles'::regclass "
+                  "AND a.attname <> 'team_id'"
+            : 'SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, '
+                  'COLLATION_NAME AS collation FROM information_schema.COLUMNS '
+                  'WHERE TABLE_SCHEMA = DATABASE() '
+                  "AND TABLE_NAME = 'model_has_roles' "
+                  "AND COLUMN_NAME <> 'team_id'",
+      ))
+        row['name']: [row['type'], row['collation']],
+    };
+    late Map<Object?, List<Object?>> were;
+
     Future<Application> givenTo(
       List<(String, Object)> models,
       String mysql,
       String postgres,
     ) => upgradeAfter(beforeEnv: const {}, () async {
       await alter(mysql, postgres);
+      were = await kinds();
       await insertGlobal('admin');
       for (final (type, id) in models) {
         await DB.table('model_has_roles').insert({
@@ -3037,6 +3057,14 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         'ALTER COLUMN model_type TYPE VARCHAR(400)',
       ),
       (
+        'a length that fits the primary key only beside a short model key',
+        [('A' * 763, 1), ('${'A' * 762}B', 1)],
+        'MODIFY model_type VARCHAR(763) NOT NULL, '
+            'MODIFY model_id INT UNSIGNED NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(763), '
+            'ALTER COLUMN model_id TYPE INTEGER',
+      ),
+      (
         'the type of the model key',
         [
           ('User', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'),
@@ -3055,6 +3083,7 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
             expect(await held(), {
               for (final (type, id) in models) (type, '$id'),
             });
+            expect(await kinds(), were);
             expect(
               await DB.table('model_has_roles').where('team_id', 1).count(),
               2,
