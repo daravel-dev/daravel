@@ -1796,6 +1796,26 @@ fn a_socket_that_was_closed_has_an_end() {
     assert!(began.elapsed() >= Duration::from_secs(2));
 }
 
+/// One that left HTTP too, and with nothing to send: the time for the client's
+/// last word is a part of it.
+#[test]
+fn an_upgraded_connection_that_was_closed_has_the_same_end() {
+    let mut lab = Lab::new();
+    lab.core.closes_within(Duration::from_millis(100));
+    let mut c = lab.client();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    lab.say =
+        [record(13, &[id.to_le_bytes(), 9u64.to_le_bytes(), [0; 8]].concat()), record(7, &9u64.to_le_bytes())].concat();
+    lab.turn();
+    assert_eq!(lab.core.sockets(true), 1, "the client has the time for a last word");
+    let began = Instant::now();
+    while lab.core.sockets(true) > 0 {
+        assert!(began.elapsed() < Duration::from_secs(1), "it is still here");
+        pause(&mut lab, Duration::from_millis(20));
+    }
+}
+
 fn opened_of(lab: &mut Lab, l: &TcpListener) -> TcpStream {
     assert_eq!(lab.until(4).number, 0);
     let peer = l.accept().unwrap().0;

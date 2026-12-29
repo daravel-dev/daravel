@@ -418,7 +418,7 @@ impl Pipes {
             self.drop(k, cx);
         } else if !std::mem::replace(&mut p.parts, true) {
             let _ = p.sock.shutdown(Shutdown::Write);
-            p.deadline = cx.now + PARTING;
+            p.deadline = p.last.min(cx.now + PARTING);
         }
     }
 
