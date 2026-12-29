@@ -117,7 +117,7 @@ void main() {
       );
     });
 
-    test('before and after hooks give it, and none replaces it', () async {
+    test('before and after hooks give it, and no denial is replaced', () async {
       final before = newGate()
         ..before((_, _, _) => const AuthResponse.denyAsNotFound());
       await expectLater(before.authorize('any'), denial(404, 'Not Found'));
@@ -133,7 +133,7 @@ void main() {
             _ => const AuthResponse.deny('Not yours.'),
           };
         });
-      await after.authorize('open');
+      await expectLater(after.authorize('open'), denial(403, 'Not yours.'));
       await expectLater(after.authorize('nowhere'), denial(404, 'Not Found'));
       // A 404 of the policy stays one after a hook that gives `allowed`.
       await expectLater(

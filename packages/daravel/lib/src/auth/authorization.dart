@@ -26,9 +26,11 @@ typedef GateBeforeHook = FutureOr<Object?> Function(
   List<Object?> args,
 );
 
-/// `after` hook: sees every result. What it returns is the result only where
-/// nothing else gave one: the ability is not defined, or its callback, the
-/// policy and the `before` hooks returned null. It never replaces an answer.
+/// `after` hook: sees every result. It allows only where nothing else
+/// answered: the ability is not defined, or its callback, the policy and the
+/// `before` hooks returned null. A denial of its own counts there and where
+/// the action was allowed (Laravel ignores it there). It never replaces a
+/// denial.
 typedef GateAfterHook = FutureOr<Object?> Function(
   Authenticatable? user,
   String ability,
@@ -276,8 +278,9 @@ final class AuthorizationGate {
     ),
   );
 
-  /// Runs [hook] after every check. It decides only what nothing else did
-  /// (`Gate::after`; see [GateAfterHook]).
+  /// Runs [hook] after every check. It can refuse what was allowed, and
+  /// allows only what nothing else decided (`Gate::after`; see
+  /// [GateAfterHook]).
   void after(GateAfterHook hook) => _after.add(hook);
 
   /// Whether [ability] is defined.
@@ -376,8 +379,15 @@ final class AuthorizationGate {
           AuthResponse.from(result),
           args,
         );
-        // Laravel's `$result ??= $afterResult` (Gate.php, callAfterCallbacks).
-        result ??= after;
+        // Laravel's `$result ??= $afterResult` (Gate.php, callAfterCallbacks),
+        // and a denial over what was allowed: it counted before 1.36.0, and
+        // without it an upgrade would open what it closes.
+        if (result == null ||
+            after != null &&
+                AuthResponse.from(result).allowed &&
+                !AuthResponse.from(after).allowed) {
+          result = after;
+        }
       }
       return AuthResponse.from(result);
     } on AuthorizationException catch (e) {

@@ -644,7 +644,7 @@ pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
 implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
-<!-- sha256:aba66122b29f -->
+<!-- sha256:8b6c9c8de7ba -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
@@ -743,11 +743,11 @@ builder.withExceptions((exceptions) {
 <!-- /include -->
 
 Hook `gate.before` yang mengembalikan sesuatu memutuskan pemeriksaannya. Hook
-`gate.after` melihat setiap hasil, dan yang dikembalikannya hanya berlaku bila
-tidak ada yang menjawab, seperti di Laravel: ability-nya tidak didefinisikan,
-atau callback atau method policy-nya mengembalikan `null` atau tidak ditulis.
-Hook itu tidak bisa menarik kembali sebuah jawaban; lakukan itu di
-`gate.before`.
+`gate.after` melihat setiap hasil. Hook itu mengizinkan hanya bila tidak ada yang
+menjawab, seperti di Laravel: ability-nya tidak didefinisikan, atau callback atau
+method policy-nya mengembalikan `null` atau tidak ditulis. Hook itu juga bisa
+menolak yang tadinya diizinkan, yang diabaikan Laravel; sebuah penolakan tetap
+seperti adanya.
 
 ## Padanan Laravel
 <!-- sha256:5fe6dbabfffe -->

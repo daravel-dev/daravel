@@ -693,10 +693,10 @@ builder.withExceptions((exceptions) {
 <!-- /include -->
 
 A hook of `gate.before` that returns something decides the check. One of
-`gate.after` sees every result, and what it returns counts only where nothing
-else answered, as in Laravel: the ability is not defined, or its callback or
-policy method returned `null` or is not written. It cannot take an answer
-back; do that in `gate.before`.
+`gate.after` sees every result. It allows only where nothing else answered, as
+in Laravel: the ability is not defined, or its callback or policy method
+returned `null` or is not written. It can also refuse what was allowed, which
+Laravel ignores; a denial stays as it is.
 
 ## Laravel equivalents
 
