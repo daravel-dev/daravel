@@ -97,7 +97,7 @@ pun.
   mengenal nama parameter yang lazim; tambahkan nama yang Anda pakai:
 
   ```bash
-  git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
+  git grep -nE "\((q|query|sub|builder|join|t|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *(List<Object\?> )?[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
   ```
 - **Pindahkan hook `Gate.after` yang mengizinkan sesuatu ke `Gate.before`**
   (`git grep -nE "\.after\(" -- '*.dart'`). Hook yang mengembalikan `true`
@@ -157,7 +157,7 @@ pun.
   ([ORM](orm.md#uuid-dan-ulid)):
 
   ```bash
-  git grep -nE "keyType: .*\.ulid|HJKMNP"
+  git grep -nE "keyType: .*\.ulid|HJKMNP|\[(0-9A-Z|A-Z0-9)\]"
   ```
 - **Di observer `creating`, isi key Anda sendiri selalu, bukan hanya bila belum ada**
   (`git grep -nw "creating" -- '*.dart'`). Model baru dengan key `.uuid` atau `.ulid` sudah

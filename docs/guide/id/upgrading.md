@@ -81,7 +81,7 @@ pun.
   `switch`-nya tidak lagi bisa dikompilasi; `dart analyze` menyebutkannya.
 
 ### 1.36: yang gagal saat berjalan
-<!-- sha256:ad79f07c7799 -->
+<!-- sha256:25d193388bf7 -->
 
 - **Ambil nilainya sebelum query, bukan di dalam closure `async` yang membangun query
   itu.** Closure yang membangun query atau tabel dan menghasilkan `Future` menjadi
@@ -99,7 +99,7 @@ pun.
   mengenal nama parameter yang lazim; tambahkan nama yang Anda pakai:
 
   ```bash
-  git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
+  git grep -nE "\((q|query|sub|builder|join|t|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *(List<Object\?> )?[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
   ```
 - **Pindahkan hook `Gate.after` yang mengizinkan sesuatu ke `Gate.before`**
   (`git grep -nE "\.after\(" -- '*.dart'`). Hook yang mengembalikan `true`
@@ -147,7 +147,7 @@ pun.
   workbook seperti itu dibaca. Tangkap exception itu di tempat user mengunggah file.
 
 ### 1.36: yang memberi hasil lain, tanpa error
-<!-- sha256:a276c34ff568 -->
+<!-- sha256:219a839bfdb0 -->
 
 - **Urutkan tabel dengan key `.ulid` menurut `created_at` bila kedua ejaan ditulis ke
   sana.** Key baru, termasuk milik access token, ditulis dengan huruf kecil, seperti yang
@@ -160,7 +160,7 @@ pun.
   ([ORM](orm.md#uuid-dan-ulid)):
 
   ```bash
-  git grep -nE "keyType: .*\.ulid|HJKMNP"
+  git grep -nE "keyType: .*\.ulid|HJKMNP|\[(0-9A-Z|A-Z0-9)\]"
   ```
 - **Di observer `creating`, isi key Anda sendiri selalu, bukan hanya bila belum ada**
   (`git grep -nw "creating" -- '*.dart'`). Model baru dengan key `.uuid` atau `.ulid` sudah

@@ -90,7 +90,7 @@ when it runs through the place:
   knows the usual names of the parameter; add yours:
 
   ```bash
-  git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
+  git grep -nE "\((q|query|sub|builder|join|t|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *(List<Object\?> )?[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
   ```
 - **Move a `Gate.after` hook that allows something to `Gate.before`**
   (`git grep -nE "\.after\(" -- '*.dart'`). One that returns `true` no longer
@@ -147,7 +147,7 @@ when it runs through the place:
   compares with `Str.ulid()`, which stays in upper case ([ORM](orm.md#uuids-and-ulids)):
 
   ```bash
-  git grep -nE "keyType: .*\.ulid|HJKMNP"
+  git grep -nE "keyType: .*\.ulid|HJKMNP|\[(0-9A-Z|A-Z0-9)\]"
   ```
 - **Set a key of your own in a `creating` observer always, not only where there is
   none** (`git grep -nw "creating" -- '*.dart'`). A new model with a `.uuid` or `.ulid`
