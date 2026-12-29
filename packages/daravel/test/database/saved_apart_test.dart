@@ -148,4 +148,22 @@ void main() {
     });
     expect(await saves(() => app.container.make<Future<int>>()), isTrue);
   });
+
+  test('a write whose listener throws does', () async {
+    expect(
+      await saves(() async {
+        final remove = DB.listen((_) => throw const FormatException('metrics'));
+        try {
+          await expectLater(
+            notes().insert({'body': 'a'}),
+            throwsFormatException,
+          );
+        } finally {
+          remove();
+        }
+        return null;
+      }),
+      isTrue,
+    );
+  });
 }

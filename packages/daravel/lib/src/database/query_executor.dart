@@ -328,6 +328,8 @@ final class PoolWaitProbe {
 
 /// Wraps an executor to report every query to [listeners]. Only used while
 /// listeners are registered, so queries cost nothing extra otherwise.
+///
+/// What a listener throws is a [ListenerFailure].
 final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Reports the queries of [inner] on [connectionName] to [listeners].
   ListeningQueryExecutor(
@@ -372,8 +374,12 @@ final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
       poolWait: probe.waited,
       poolWaitMeasured: probe.measured,
     );
-    for (final listener in List.of(listeners)) {
-      listener(event);
+    try {
+      for (final listener in List.of(listeners)) {
+        listener(event);
+      }
+    } on Object catch (error, stack) {
+      Error.throwWithStackTrace(ListenerFailure(error), stack);
     }
     return result;
   }
@@ -976,6 +982,10 @@ final class QueryExceptionExecutor
       }
     }
     mark?.leave();
+    if (error is ListenerFailure) {
+      _onDone?.call(sql, dialect);
+      Error.throwWithStackTrace(error.error, stack);
+    }
     if (error is! Exception ||
         error is QueryException ||
         // Not the query's failure: the transaction it was part of timed out.
@@ -1061,6 +1071,17 @@ final class QueryExceptionExecutor
     const <Object?>[],
     () => SavepointExecutor.rollbackTo(inner, name),
   );
+}
+
+/// What a listener threw of a query that has run: no failure of the query. Its
+/// caller is told [error] itself.
+@internal
+final class ListenerFailure implements Exception {
+  /// Around what the listener threw.
+  ListenerFailure(this.error);
+
+  /// What it threw.
+  final Object error;
 }
 
 /// A transaction (or savepoint) still running when its `timeout` passed

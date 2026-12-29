@@ -485,15 +485,21 @@ final class DatabaseManager {
   }
 
   /// Reports [event] to listeners, captures and duration handlers. Runs in
-  /// the zone of the query.
+  /// the zone of the query. When some throw, the others hear of it too, and the
+  /// first error is thrown on.
   void _dispatch(QueryExecuted event) {
+    (Object, StackTrace)? failure;
+    void tell(void Function(QueryExecuted event) listener) {
+      try {
+        listener(event);
+      } on Object catch (error, stack) {
+        failure ??= (error, stack);
+      }
+    }
+
     final listeners = _queryListeners;
     if (listeners.isNotEmpty) {
-      _outsideHeldWork(() {
-        for (final listener in listeners) {
-          listener(event);
-        }
-      });
+      _outsideHeldWork(() => listeners.forEach(tell));
     }
     final captures = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     if (captures != null) {
@@ -506,9 +512,12 @@ final class DatabaseManager {
       final time = _queryTime()..total += event.time;
       for (final entry in handlers) {
         if (time.total > entry.threshold && time.fired.add(entry)) {
-          _outsideHeldWork(() => entry.handler(event));
+          _outsideHeldWork(() => tell(entry.handler));
         }
       }
+    }
+    if (failure case (final error, final stack)?) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
