@@ -117,12 +117,10 @@ final class _Listing {
       // Some file systems do not say what an entry is, and no folder says
       // where a link goes.
       if (type == _unknown) {
-        type = Link.fromRawPath(path).existsSync()
-            ? _link
-            : _typeAt(path) ?? _file;
+        type = _typeAt(path, followLinks: false) ?? _file;
       }
       if (type == _link && followLinks) {
-        type = _typeAt(path) ?? _link;
+        type = _typeAt(path, followLinks: true) ?? _link;
         if (type == _directory && recursive) {
           final link = _OpenDirectory.realPath(path);
           // On the way down for the second time: a loop, which ends here.
@@ -144,14 +142,30 @@ final class _Listing {
     }
   }
 
-  /// What is at [path] or where a link there goes; null when there is nothing:
-  /// gone meanwhile, or a link to nowhere. Not `typeSync`, which takes no name
-  /// that is no UTF-8, and finds no device.
-  static int? _typeAt(Uint8List path) {
+  /// What is at [path], with [followLinks] where a link there goes; null when
+  /// there is nothing: gone meanwhile, or a link to nowhere. One look, so that
+  /// what somebody puts in its place meanwhile is seen as the one or the other.
+  static int? _typeAt(Uint8List path, {required bool followLinks}) {
     try {
-      return File.fromRawPath(path).existsSync()
+      final name = utf8.decode(path);
+      switch (FileSystemEntity.typeSync(name, followLinks: followLinks)) {
+        case FileSystemEntityType.directory:
+          return _directory;
+        case FileSystemEntityType.link:
+          return _link;
+        case FileSystemEntityType.notFound:
+          // Also what it says of a device.
+          return File.fromRawPath(path).existsSync() ? _file : null;
+        default:
+          return _file;
+      }
+    } on FormatException {
+      // `typeSync` takes no such name. The link last: what became one since is
+      // not gone into.
+      final type = File.fromRawPath(path).existsSync()
           ? _file
           : (Directory.fromRawPath(path).existsSync() ? _directory : null);
+      return !followLinks && Link.fromRawPath(path).existsSync() ? _link : type;
     } on FileSystemException {
       return null; // No permission to look.
     }
