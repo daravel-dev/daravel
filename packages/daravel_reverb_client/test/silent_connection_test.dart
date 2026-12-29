@@ -207,4 +207,43 @@ void main() {
       expect(client.connectionState, isNot(EchoConnectionState.connected));
     });
   });
+
+  group('refused before the connection is established, as Laravel Reverb does '
+      '(pusher:error, then a close without a code)', () {
+    // Reverb's Server::open: error(), then terminate(), which sends no code.
+    void refuse(int code) {
+      server.greeting = (n) {
+        scheduleMicrotask(() => server.sockets.last.close());
+        return {
+          'event': 'pusher:error',
+          'data': '{"code":$code,"message":"No"}',
+        };
+      };
+    }
+
+    test('a code from 4000 to 4099 is for good', () async {
+      refuse(4009);
+      final client = echo();
+      final errors = <Map<String, Object?>>[];
+      client.onError.listen(errors.add);
+      client.connect();
+      await until(() => errors.isNotEmpty, 'the error');
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(client.connectionState, EchoConnectionState.disconnected);
+      expect(server.connections, hasLength(1));
+      expect(errors, [
+        {'code': 4009, 'message': 'No'},
+      ]);
+      // connect() is still a new try.
+      server.greeting = null;
+      client.connect();
+      await until(() => client.socketId != null, 'connected');
+    });
+
+    test('another code is tried again', () async {
+      refuse(4100);
+      echo().connect();
+      await until(() => server.connections.length > 2, 'a third try');
+    });
+  });
 }

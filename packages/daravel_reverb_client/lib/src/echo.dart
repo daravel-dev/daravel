@@ -410,10 +410,10 @@ final class Echo {
 
   /// Closes a connection that is of no use, for [_lost] with [code] to
   /// follow; what it still sends reaches nobody.
-  void _abandon([int? code]) {
+  void _abandon([int? code, int closeWith = 1000]) {
     final socket = _socket;
     unawaited(_subscription?.cancel());
-    unawaited(socket?.sink.close(code ?? 1000));
+    unawaited(socket?.sink.close(closeWith));
     _lost(code);
   }
 
@@ -490,7 +490,7 @@ final class Echo {
       _pongTimer?.cancel();
       _pongTimer = Timer(pongTimeout, () {
         // No pong: the connection is gone without a close.
-        _abandon(4201);
+        _abandon(4201, 4201);
       });
     });
   }
@@ -549,7 +549,17 @@ final class Echo {
         _pongTimer?.cancel();
         _pongTimer = null;
       case 'pusher:error':
+        final socket = _socket;
+        final refused = _socketId == null;
         _error(data);
+        // Before the connection is established it is the answer to it, and
+        // its code says what to do next (pusher-js processHandshake):
+        // Laravel Reverb closes such a connection without a code. A
+        // listener may have closed it.
+        if (refused && socket != null && identical(_socket, socket)) {
+          final code = data['code'];
+          _abandon(code is int ? code : null);
+        }
       default:
         if (channelName is String && event is String) {
           _channels[channelName]?._receive(event, decoded['data']);
