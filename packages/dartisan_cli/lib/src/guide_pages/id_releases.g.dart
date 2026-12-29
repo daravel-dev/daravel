@@ -13,6 +13,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.36.0` | Daravel 1.36.0. Server satu proses berpindah ke rilis baru tanpa menolak request dan memberi tahu skrip deploy hasilnya, kolom terenkripsi seperti di Laravel, policy yang dapat menjawab 404, query model sebagai subquery, character set dan collation di migration, dan memori unggahan besar dikembalikan ke sistem |
 | `1.35.0` | Daravel 1.35.0. Path, kolom, aturan validasi, dan jawaban makin sama dengan Laravel, database atau Redis yang hilang diketahui sesudah sekitar satu menit, db:transfer menyalin setiap nilai sampai digit terakhir, channel presence di beberapa server memperbaiki daftar anggota yang salah, dan MCP 2026-07-28 |
 | `1.34.1` | Daravel 1.34.1. Nama yang panjang, potongan body yang sangat kecil, dan kunci yang bertabrakan tidak lagi membuat request lambat di luar proporsi ukurannya, decodeUntrustedJson untuk JSON yang di-decode aplikasi sendiri, aturan distinct dan in_array tetap cepat di samping aturan exclude, callback channel yang menjawab dengan Set atau Iterable kosong tidak menerima siapa pun, dan catatan tentang role milik user yang sudah dihapus menyebutkan apa yang ditemukan query-nya dan apa yang tidak |
 | `1.34.0` | Daravel 1.34.0. DB.transaction yang dibatalkan oleh SQL-nya sendiri tidak lagi dianggap berhasil, setiap kali berhenti server menulis nasib setiap koneksi, penulisan biasa di PostgreSQL menyimpan rencananya, dan dart:io menerima koneksi baru sampai sekitar dua kali lebih cepat |
