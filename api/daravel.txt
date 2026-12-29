@@ -15316,6 +15316,7 @@ member ScheduledTask.onSuccess(0) required FutureOr<void> Function()
 member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
+member ScheduledTask.passesFilters(at:) optional DateTime?
 member ScheduledTask.quarterly method -> ScheduledTask
 member ScheduledTask.quarterlyOn method -> ScheduledTask
 member ScheduledTask.quarterlyOn(0) optional int = 1

@@ -1,11 +1,12 @@
 ### Upgrade notes
 
-- `migrate:rollback` and `migrate:reset` leave the `notifications` table when it has rows, and say so with the statement that drops it. They dropped it with everything in it. `migrate:refresh` therefore keeps the notifications too; `migrate:fresh` drops every table, as before.
+- `migrate:rollback` and `migrate:reset` leave the `notifications` table when it has rows, and say so with the statement that drops it. They dropped it with everything in it. `migrate:fresh` drops every table, as before.
 - A mailable that is sent more than once keeps the recipients of `Mail.to(...).cc(...).bcc(...)`, or of the notification, only until it is sent again. So `hasTo`, also in `assertSent` of `Mail.fake()`, sees those of the last time; `Mail.fake().messages` has each message with its own. What `addRecipients` was given stays, as before.
 - The `to`, `cc`, `bcc`, `replyTo` and `attachments` of a `MailMessage` cannot be changed any more, as its `headers` could not: `message.to.add(...)` throws. Give the constructor all of them.
 - The lock of an `onOneServer()` task is kept for 23 hours from the minute it is for, where it was an hour. A task that is due every minute has up to 1 380 of them in the lock store instead of 60.
 - A scheduled task whose `withoutOverlapping()` or `onOneServer()` lock gets no answer from the store within 30 seconds does not run in that minute: it is reported as one that could not start (`ScheduledTaskSkipped` with the reason `error`). It waited without end.
 - `between()` and `unlessBetween()` of a scheduled task look at the time the run is for, not at the clock when the task has its turn. A task that is due inside its window runs, also when a slow task before it held it up until after the window.
+- `ScheduledTask.passesFilters` has an optional `at:`, the time the run is for; without it, it is now.
 
 ### Fixed
 
