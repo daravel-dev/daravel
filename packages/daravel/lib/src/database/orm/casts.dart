@@ -259,9 +259,29 @@ abstract final class _LastSecond {
 
 String _formatDateTime(DateTime value) {
   final utc = value.toUtc();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)} '
-      '${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}';
+  final year = utc.year;
+  final out = Uint8List(19);
+  void two(int at, int n) {
+    out[at] = 0x30 + n ~/ 10;
+    out[at + 1] = 0x30 + n % 10;
+  }
+
+  two(11, utc.hour);
+  out[13] = 0x3A; // :
+  two(14, utc.minute);
+  out[16] = 0x3A;
+  two(17, utc.second);
+  if (year < 0 || year > 9999) {
+    return '${formatDate(utc)} ${String.fromCharCodes(out, 11)}';
+  }
+  two(0, year ~/ 100);
+  two(2, year % 100);
+  out[4] = 0x2D; // -
+  two(5, utc.month);
+  out[7] = 0x2D;
+  two(8, utc.day);
+  out[10] = 0x20;
+  return String.fromCharCodes(out);
 }
 
 /// `yyyy-MM-dd`.
