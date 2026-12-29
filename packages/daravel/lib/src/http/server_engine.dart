@@ -2561,7 +2561,6 @@ final class ServerEngine {
           );
       guard.attach(socket);
       _guards[socket] = guard;
-      RequestFramingSocket.of(httpRequest)?.upgraded();
       return (socket: socket, answered: null, end: ConnectionEnd.upgraded);
     } catch (error) {
       logger.warning(

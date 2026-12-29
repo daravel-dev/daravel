@@ -1398,6 +1398,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// blame, so an answer it calls written is looked at here.
   void endedAs(ConnectionEnd end, {bool isLast = false}) {
     _isOwed = false;
+    if (end == .upgraded) {
+      _isUpgraded = true;
+    }
     final connections = _connections;
     if (_isFinal || connections == null) {
       return;
@@ -1692,11 +1695,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   static int get givenUp => _givenUp;
   static int _givenUp = 0;
 
-  /// Whether the connection is a WebSocket now, which has limits of its own.
+  /// Whether the connection is a WebSocket now ([endedAs]), which has limits of
+  /// its own: [_sendTimeout] does not count for it.
   bool _isUpgraded = false;
-
-  /// It is a WebSocket from now on: [_sendTimeout] does not count for it.
-  void upgraded() => _isUpgraded = true;
 
   /// What [addStream] writes, until that is done.
   _SentStream? _sent;
