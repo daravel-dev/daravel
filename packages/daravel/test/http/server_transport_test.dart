@@ -1030,6 +1030,19 @@ void main() {
       expect(engine.transportHeld, isTrue);
     });
 
+    test('a second start while the transport binds is refused', () async {
+      final binding = Completer<void>();
+      final fake = _FakeTransport('fake-twice')..binding = binding.future;
+      final starting = serve(engine: 'fake-twice', transport: fake);
+      await fake.asked.future;
+      final second = expectLater(fake.engine!.start(), throwsStateError);
+      await pumpEventQueue();
+      binding.complete();
+      await second;
+      await starting;
+      expect(fake.bindings, 1);
+    });
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(

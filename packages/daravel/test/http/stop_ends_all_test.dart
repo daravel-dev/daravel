@@ -74,6 +74,31 @@ void main() {
     }
   }
 
+  group('a second start', () {
+    test('while the first binds is refused, and a stop leaves no port '
+        'open', () async {
+      final engine = await make();
+      // A port of its own for each, if both bind.
+      final first = engine.start();
+      final second = engine.start();
+      await expectLater(second, throwsStateError);
+      await first;
+      final port = engine.port!;
+      expect(await isServed(port), isTrue);
+      await engine.stop();
+      expect(await isServed(port), isFalse);
+    });
+
+    test('may come after one that could not bind', () async {
+      final taken = await ServerSocket.bind('127.0.0.1', 0);
+      final engine = await make(port: taken.port);
+      await expectLater(engine.start(), throwsA(isA<SocketException>()));
+      await taken.close();
+      await engine.start();
+      expect(await isServed(engine.port!), isTrue);
+    });
+  });
+
   test('a listener of the handler limit that throws keeps no stop from '
       'closing the port', () async {
     var calls = 0;

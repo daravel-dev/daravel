@@ -2409,10 +2409,22 @@ final class ServerEngine {
     }
   }
 
+  /// Whether a [start] has not ended yet.
+  bool _isStarting = false;
+
   Future<void> _start() async {
-    if (_server != null || _listener != null) {
+    if (_isStarting || _server != null || _listener != null) {
       throw StateError('ServerEngine is already running.');
     }
+    _isStarting = true;
+    try {
+      await _bind();
+    } finally {
+      _isStarting = false;
+    }
+  }
+
+  Future<void> _bind() async {
     if (app.selectHttpEngine(options.engine)
         case (final name, final transport)?) {
       if (await _startTransport(name, transport)) {
