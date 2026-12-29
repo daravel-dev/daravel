@@ -15,3 +15,4 @@
 - `daravel_payments`: `dartisan payment:check` ended with an `Invalid argument(s)` for a Stripe order whose checkout was given up after a day without an answer; it says `unchanged`.
 - `daravel_livekit`: an event whose handler failed was lost. LiveKit sends one again that it got a 5xx for, and `Livekit.webhook` refused it as already received (401), so a `room_finished` that met a database that was down for a moment never came through. The id is forgotten when the request is answered with an error.
 - `daravel_google`: guests read from an event and sent back (`patch` with `[...event.attendees!, newGuest]`) lost their answers: `EventAttendee.toJson` left the `responseStatus` out, and Google set everybody back to `needsAction`.
+- `daravel_google`: one guest without an `email` in Google's answer, which gives it "if available", ended the whole `GoogleCalendar.list` (and `get`) with a null check error. Such a guest has an empty `email`.

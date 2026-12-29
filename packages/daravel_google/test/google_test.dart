@@ -739,6 +739,22 @@ void main() {
       );
     });
 
+    test('a guest whose email Google does not say does not end the list', () {
+      // events#attendees[].email: "The attendee's email address, if available."
+      final event = CalendarEvent.fromJson({
+        'id': 'evt1',
+        'attendees': [
+          {'id': '1099', 'displayName': 'Tamu', 'responseStatus': 'accepted'},
+          {'email': 'siswa@sekolah.sch.id'},
+        ],
+      });
+      expect(event.attendees!.map((guest) => guest.email), [
+        '',
+        'siswa@sekolah.sch.id',
+      ]);
+      expect(event.attendees!.first.displayName, 'Tamu');
+    });
+
     test('patch sends only what changes', () async {
       await calendar.patch(
         'evt1',

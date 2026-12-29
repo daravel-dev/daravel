@@ -92,13 +92,13 @@ final class EventAttendee {
 
   /// An attendee from the API's JSON.
   factory EventAttendee.fromJson(Map<String, Object?> json) => EventAttendee(
-    json['email']! as String,
+    json['email'] as String? ?? '',
     displayName: json['displayName'] as String?,
     optional: json['optional'] == true,
     responseStatus: json['responseStatus'] as String?,
   );
 
-  /// The guest's email.
+  /// The guest's email; empty for one read from Google that has none there.
   final String email;
 
   /// The guest's name.
