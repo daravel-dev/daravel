@@ -5,6 +5,7 @@
 - A lock of the `database` store with an owner of your own (`Cache.lock(name, owner: 'WorkerA')`) is that owner's alone where the collation of the `owner` column knows no case or no accents, as the one of Laravel's table on MySQL and MariaDB: `workera` took it, refreshed it and released it before. The owners a lock makes up for itself were never alike.
 - `Cache.tags([...])` on the `memory` and the `process` store: callers that use a tag for the first time at the same moment (after a start, or after the tag was evicted) share its id. Each made one of its own before, so two `add`s of one key were both told `true`, counts were split, and all but the last lost what they had stored.
 - The `file` store says so when the system does not let it delete a file (a folder that became read-only, a disk that fails): releasing a lock, `forget` and `dartisan up` with maintenance mode in the cache throw the `FileSystemException`. They answered as if it were done: `release` was `true` for a lock nobody could take, `up` said the application was live while it stayed down, and a logout left the session.
+- A `Lock.block` tries a last time as its timeout ends and gives up then. It slept a whole `interval` past it before, and took the lock and ran its callback when it was free by that time: with a timeout of 20 ms and an interval of 200 ms, up to 180 ms late.
 
 ### Upgrade notes
 

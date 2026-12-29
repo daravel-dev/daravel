@@ -278,7 +278,8 @@ final class Lock {
     return true;
   }
 
-  /// Waits up to [timeout] (polling every [interval]) then runs [callback].
+  /// Waits up to [timeout] (polling every [interval], and a last time as
+  /// [timeout] ends) then runs [callback].
   /// A try the coordinator did not answer in time counts as not acquired
   /// (the store has released whatever it may have taken), so a stalled
   /// coordinator ends in [LockTimeoutException] like a held lock.
@@ -325,10 +326,11 @@ final class Lock {
         }
         return;
       }
-      if (waited.elapsed >= timeout) {
+      final left = timeout - waited.elapsed;
+      if (left <= Duration.zero) {
         throw LockTimeoutException(name, timeout);
       }
-      await _pause(interval, token);
+      await _pause(left < interval ? left : interval, token);
     }
   }
 
