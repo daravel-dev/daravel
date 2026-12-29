@@ -733,6 +733,23 @@ void main() {
       expect(ed25519DerivationsOf(key), 1);
     });
 
+    test('a JWT_PRIVATE_KEY of another pair than JWT_PUBLIC_KEY issues no '
+        'token', () async {
+      final app = await boot(seed2);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          inRequest(app, () => Auth.issueJwt(const _User(7))),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('JWT_PUBLIC_KEY'), contains('JWT_PRIVATE_KEY')),
+            ),
+          ),
+        );
+      }
+    });
+
     test('a JWT_PRIVATE_KEY that is not 32 bytes: every request that '
         'issues a token gets the error, two at once too', () async {
       final app = await boot(seed.sublist(0, 31));

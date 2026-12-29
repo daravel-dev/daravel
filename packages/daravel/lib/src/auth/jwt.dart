@@ -579,6 +579,26 @@ final class JwtCodec {
     return '$input.${_encode(signature)}';
   }
 
+  /// Throws a [ConfigException] when the key that signs is an Ed25519 key
+  /// whose public key does not verify [token], the first it signed: nobody
+  /// could use one. ES256 keys are compared where they are made.
+  Future<void> _checkPair(String token) async {
+    final key = keys.first;
+    final end = token.lastIndexOf('.');
+    if (!await _verify(
+      key,
+      utf8.encode(token.substring(0, end)),
+      _segment(token.substring(end + 1)),
+    )) {
+      throw const ConfigException(
+        'The Ed25519 public key (JWT_PUBLIC_KEY) is not that of the private '
+        'seed (JWT_PRIVATE_KEY): no token signed with it would verify. '
+        'Generate both with `dartisan jwt:keygen`.',
+      );
+    }
+    _pairs[key] = true;
+  }
+
   /// Verifies signature and time claims; throws [JwtException] otherwise,
   /// and nothing else for any token. The segments must be base64url without
   /// padding (RFC 7515 §2). A token with a `crit` header, whatever
@@ -778,6 +798,13 @@ final class JwtCodec {
     }
   }
 
+  /// Whether [_checkPair] has yet to be asked about the key that signs.
+  bool get _isPairOpen =>
+      keys.first is Ed25519JwtKey && _pairs[keys.first] == null;
+
+  /// The Ed25519 keys whose first signature their own public key verified.
+  static final Expando<bool> _pairs = Expando<bool>('Ed25519 key that fits');
+
   static final _LastHeader _headers = _LastHeader();
 
   static Map<String, Object?> _json(String segment) {
@@ -969,16 +996,19 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
   /// with [subjectClass] also `nbf`, `prv` and `iss` (tymon's claims).
   /// `nbf` and `iss` are written too when the codec requires them
   /// ([JwtCodec.requiredClaims]), so the guard's own tokens verify.
+  ///
+  /// A [ConfigException] when the codec signs with an Ed25519 key of two
+  /// halves that do not belong together, which the first token shows.
   Future<String> issue(
     Authenticatable user, {
     Duration? ttl,
     Map<String, Object?> claims = const <String, Object?>{},
-  }) {
+  }) async {
     final now = _clock();
     final expires = now.add(ttl ?? this.ttl);
     final iat = now.millisecondsSinceEpoch ~/ 1000;
     final required = codec.requiredClaims;
-    return codec.sign(<String, Object?>{
+    final token = await codec.sign(<String, Object?>{
       if ((locksSubject || required.contains('iss')) && codec.issuer == null)
         'iss': issuerClaim ?? '',
       'sub': user.authIdentifier.toString(),
@@ -989,6 +1019,10 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
       if (locksSubject) 'prv': subjectHash,
       ...claims,
     });
+    if (codec._isPairOpen) {
+      await codec._checkPair(token);
+    }
+    return token;
   }
 
   /// Claims of the token this guard authenticated the current request
