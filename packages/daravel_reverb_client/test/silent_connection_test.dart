@@ -141,5 +141,30 @@ void main() {
       expect(client.connectionState, EchoConnectionState.disconnected);
       expect(server.connections, hasLength(1));
     });
+
+    test('disconnect() ends although the upgrade is never answered, and a late '
+        'answer is closed', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final asked = Completer<HttpRequest>();
+      server.listen(asked.complete);
+      final client = echo(
+        host: 'ws://127.0.0.1:${server.port}',
+        connect: const Duration(seconds: 15),
+      )..connect();
+      final request = await asked.future;
+      await client.disconnect().timeout(const Duration(seconds: 2));
+      expect(client.connectionState, EchoConnectionState.disconnected);
+
+      final late = await WebSocketTransformer.upgrade(request);
+      addTearDown(late.close);
+      final received = <Object?>[];
+      await late
+          .listen(received.add)
+          .asFuture<void>()
+          .timeout(const Duration(seconds: 2));
+      expect(late.closeCode, 1000);
+      expect(received, isEmpty);
+    });
   });
 }

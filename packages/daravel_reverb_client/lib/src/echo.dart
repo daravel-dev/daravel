@@ -132,6 +132,9 @@ final class Echo {
       StreamController<Map<String, Object?>>.broadcast(sync: true);
 
   WebSocketChannel? _socket;
+
+  /// Whether [_socket] is open (its upgrade was answered).
+  bool _opened = false;
   StreamSubscription<Object?>? _subscription;
   EchoConnectionState _state = EchoConnectionState.initialized;
   String? _socketId;
@@ -177,13 +180,15 @@ final class Echo {
   /// Closes the connection for good; channels are kept, for [connect].
   ///
   /// The client is [EchoConnectionState.disconnected] at once, and the
-  /// future ends when the WebSocket is closed: a [connect] in between opens
+  /// future ends when the WebSocket is closed (at once when it was not open
+  /// yet): a [connect] in between opens
   /// a connection that this call leaves alone.
   Future<void> disconnect() async {
     _closing = true;
     _reconnectTimer?.cancel();
     _stopTimers();
     final socket = _socket;
+    final opened = _opened;
     _socket = null;
     final subscription = _subscription;
     _subscription = null;
@@ -192,7 +197,13 @@ final class Echo {
     _release(socketId);
     _setState(EchoConnectionState.disconnected);
     await subscription?.cancel();
-    await socket?.sink.close(1000);
+    final closed = socket?.sink.close(1000);
+    if (opened) {
+      await closed;
+    } else {
+      // Not open yet, and maybe never: closed if it opens after all.
+      closed?.ignore();
+    }
   }
 
   /// A public channel ([name] as it is: `orders`, `cache-prices`).
@@ -363,6 +374,7 @@ final class Echo {
       return;
     }
     _socket = socket;
+    _opened = false;
     _connectTimer = Timer(connectTimeout * min(1 << _silent, 4), () {
       _silent = min(_silent + 1, 2);
       _abandon();
@@ -387,7 +399,11 @@ final class Echo {
       },
       cancelOnError: false,
     );
-    socket.ready.catchError((Object _) {});
+    socket.ready.then((_) {
+      if (identical(_socket, socket)) {
+        _opened = true;
+      }
+    }, onError: (Object _) {});
   }
 
   /// Closes a connection that is of no use, for [_lost] with [code] to

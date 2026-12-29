@@ -9,3 +9,4 @@
 ### Fixed
 
 - `daravel_reverb_client`: a connection that opened and then stayed silent, or whose upgrade was never answered, left the client `connecting` for ever, and `connect()` did nothing. It is closed after `connectTimeout`, and the client tries again.
+- `daravel_reverb_client`: `await echo.disconnect()` did not end while the upgrade of the WebSocket had no answer. It ends at once then, and an answer that comes later is closed.
