@@ -162,6 +162,29 @@ void main() {
       }
     });
 
+    test('push behind the largest number there is refuses, as PHP '
+        'does', () async {
+      final session = await stored(
+        'a:2:{s:6:"_token";s:1:"t";s:4:"cart";'
+        'a:1:{i:9223372036854775806;s:1:"a";}}',
+      );
+      session.push('cart', 'b');
+      expect(
+        () => session.push('cart', 'c'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('next element is already occupied'),
+          ),
+        ),
+      );
+      expect(session.all['cart'], {
+        '9223372036854775806': 'a',
+        '9223372036854775807': 'b',
+      });
+    });
+
     test('push looks at every number, whatever their order', () async {
       final session = await stored(
         'a:2:{s:6:"_token";s:1:"t";s:4:"cart";a:3:{i:1000000000;s:1:"b";'

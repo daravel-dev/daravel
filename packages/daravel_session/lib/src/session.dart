@@ -593,9 +593,18 @@ final class Session implements SessionStore {
     });
   }
 
-  /// The number PHP gives an item that is added to [map].
-  static int _next(Map<Object?, Object?> map) =>
-      map.keys.fold(0, (next, key) => max(next, (_place('$key') ?? -1) + 1));
+  /// The number PHP gives an item that is added to [map]; an error, as there,
+  /// when the largest there is is taken.
+  static int _next(Map<Object?, Object?> map) {
+    final last = map.keys.fold(-1, (n, key) => max(n, _place('$key') ?? -1));
+    if (last == 0x7fffffffffffffff) {
+      throw StateError(
+        'Cannot add an element to the array: the next element is already '
+        'occupied.',
+      );
+    }
+    return last + 1;
+  }
 
   /// Adds [amount] to the integer at [key], which may be text that is a
   /// number, as PHP adds to it, and returns it.
