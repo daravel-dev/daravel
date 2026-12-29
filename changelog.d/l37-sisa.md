@@ -5,3 +5,7 @@
 ### Changed
 
 - The boot names the command for an `APP_KEY` that cannot be used: `dartisan key:generate --force`, since `key:generate` alone keeps the key that is there.
+
+### Fixed
+
+- `daravel_pulse`: a dashboard read of a storage, queue or failed-job wrapper of the application is a savepoint in the open transactions of every `DatabaseManager`, also of one that only the wrapper knows (`db.forConnection(…)`), where it saw those of the container's manager only: a failed read left its writes in such a transaction, and one that ended it (a MySQL deadlock) was answered as a failure of the dashboard alone, so the callbacks of `afterCommit` ran (#990).

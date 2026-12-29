@@ -120,6 +120,63 @@ void main() {
       expect(await db.table('seen', connection: name).count(), 0, reason: name);
     }
   });
+
+  test('nor in the transaction of a manager of its own, which only the wrapper '
+      'knows', () async {
+    // The connections of the storage have the names of the application's.
+    final own = DatabaseManager(db.config);
+    addTearDown(own.closeAll);
+    for (final name in ['main', 'other']) {
+      await own.statement('CREATE TABLE seen (id INTEGER)', const [], name);
+    }
+    final container = Container()
+      ..instance(db)
+      ..instance(PulseRecorder(worker: 'test'))
+      ..instance<PulseStorage>(_Writing(own));
+    await own.transaction(() async {
+      await own.table('seen').insert({'id': 7});
+      await own.transaction(() async {
+        await Pulse.reports(container);
+      }, connection: 'other');
+    });
+    expect(await own.table('seen').pluck('id'), [7]);
+    expect(await own.table('seen', connection: 'other').count(), 0);
+  });
+
+  test('a read of an application wrapper that ends the transaction of such a '
+      'manager is no failure of the dashboard alone', () async {
+    final own = DatabaseManager(db.config);
+    addTearDown(own.closeAll);
+    final container = Container()
+      ..instance(db)
+      ..instance(PulseRecorder(worker: 'test'))
+      ..instance<PulseStorage>(_Ending(own));
+    var committed = false;
+    await expectLater(
+      own.transaction(() async {
+        await own.afterCommit(() => committed = true);
+        await Pulse.reports(container);
+      }),
+      throwsA(isA<PulseTransactionEndedException>()),
+    );
+    expect(committed, isFalse);
+  });
+}
+
+/// A storage of the application whose read ends the transaction it is in, as
+/// a server does on a deadlock.
+final class _Ending implements PulseStorage {
+  _Ending(this.db);
+  final DatabaseManager db;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async => true;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async {
+    await db.statement('ROLLBACK');
+    throw StateError('the read failed');
+  }
 }
 
 /// A storage of the application, on two connections, whose reads fail.

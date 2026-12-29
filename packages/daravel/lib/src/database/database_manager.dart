@@ -755,6 +755,23 @@ final class DatabaseManager {
   bool holdsTransactionOn([String? connection]) =>
       transactionLevel(connection: connection) > 0;
 
+  /// The transactions whose body is open in the current zone, the innermost
+  /// first: the manager and the connection of each, whatever the manager. For
+  /// code that must guard a transaction it was not told of; one that knows
+  /// its manager asks [inTransactionOn].
+  @internal
+  static List<(DatabaseManager, String)> get openTransactions {
+    final open = <(DatabaseManager, String)>{};
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (scope.owner.inTransactionOn(scope.connectionName)) {
+        open.add((scope.owner, scope.connectionName));
+      }
+      scope = scope.around;
+    }
+    return List.of(open);
+  }
+
   /// The innermost level of the current zone on the connection [name] (the
   /// default one when `null`) of this manager, also from inside a transaction
   /// on another connection: as in Laravel, a connection knows its own
