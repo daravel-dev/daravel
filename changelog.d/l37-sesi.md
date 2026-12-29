@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- `daravel_s3`: `AWS_ENDPOINT`, `AWS_DEFAULT_REGION`, `AWS_URL`, `AWS_SESSION_TOKEN` and `AWS_VISIBILITY` that are there with nothing in them (`AWS_ENDPOINT=` in `.env`, `${AWS_SESSION_TOKEN:-}` in a compose file) count as not set. A blank endpoint was a `FormatException` at the first call, and a blank token was signed and sent.
 - `daravel_s3`: `putStream` of a large file whose last call was carried out, but whose answer was lost, is done. The call was sent again, the server knew no such upload any more, and the caller was told that the upload had failed, with the file in the bucket.
 - `daravel_s3`: a call that the server answers with `429` or `408` is sent again after a wait, as one with `503` is: Google Cloud Storage and Cloudflare R2 say "slower" that way, and an upload in a busy moment was an error at once.
 - `daravel_s3`: a redirect is an error, as for a `PUT` before. `get` and `readStream` followed one and gave the page it led to, such as the login page of a proxy or the `https` address without a valid signature, as the content of the file, and `exists` was true for every name.

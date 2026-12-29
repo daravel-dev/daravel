@@ -21,17 +21,24 @@ final class S3Config implements ConfigSection {
   });
 
   /// The settings in `AWS_*`, as Laravel names them.
-  factory S3Config.fromEnv(Env env) => S3Config(
-    accessKey: env.string('AWS_ACCESS_KEY_ID', ''),
-    secretKey: env.string('AWS_SECRET_ACCESS_KEY', ''),
-    region: env.string('AWS_DEFAULT_REGION', 'us-east-1'),
-    bucket: env.string('AWS_BUCKET', ''),
-    url: env.maybeString('AWS_URL'),
-    endpoint: env.maybeString('AWS_ENDPOINT'),
-    usePathStyleEndpoint: env.boolean('AWS_USE_PATH_STYLE_ENDPOINT'),
-    sessionToken: env.maybeString('AWS_SESSION_TOKEN'),
-    visibility: env.string('AWS_VISIBILITY', 'private'),
-  );
+  factory S3Config.fromEnv(Env env) {
+    // `AWS_ENDPOINT=` is there and says nothing.
+    String? given(String key) => switch (env.maybeString(key)?.trim()) {
+      null || '' => null,
+      final value => value,
+    };
+    return S3Config(
+      accessKey: env.string('AWS_ACCESS_KEY_ID', ''),
+      secretKey: env.string('AWS_SECRET_ACCESS_KEY', ''),
+      region: given('AWS_DEFAULT_REGION') ?? 'us-east-1',
+      bucket: env.string('AWS_BUCKET', ''),
+      url: given('AWS_URL'),
+      endpoint: given('AWS_ENDPOINT'),
+      usePathStyleEndpoint: env.boolean('AWS_USE_PATH_STYLE_ENDPOINT'),
+      sessionToken: given('AWS_SESSION_TOKEN'),
+      visibility: given('AWS_VISIBILITY') ?? 'private',
+    );
+  }
 
   /// `AWS_ACCESS_KEY_ID`.
   final String accessKey;
