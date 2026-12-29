@@ -473,10 +473,50 @@ final class S3Client {
     final what = 'copy $from → $to';
     final xml = _text(result.body, allowMalformed: true);
     _ensureWhole(xml, 'CopyObjectResult', what);
-    if (xmlValue(xml, 'ETag')?.trim().isEmpty ?? true) {
+    if (xml.contains(RegExp(r'<Error[\s/>]'))) {
+      throw _failed(what, xml);
+    }
+    if (!_namesCopy(xml)) {
       throw S3Exception('S3 $what: the answer has no ETag.', status: 200);
     }
   }
+
+  /// Whether [xml] is one `<CopyObjectResult>`, each element closed in its
+  /// turn, with an `<ETag>` as its own child that says something.
+  static bool _namesCopy(String xml) {
+    final open = <String>[];
+    var isNamed = false;
+    var from = 0;
+    for (final tag in _tag.allMatches(xml)) {
+      final name = tag.group(2);
+      if (name == null) {
+        // A comment or CDATA, whatever is written in it.
+        continue;
+      }
+      if (tag.group(1) == '/') {
+        if (open.isEmpty || open.removeLast() != name) {
+          return false;
+        }
+        if (name == 'ETag' && open.length == 1) {
+          final text = xml.substring(from, tag.start);
+          isNamed |=
+              !text.contains('<') &&
+              xmlUnescape(text).replaceAll('"', '').trim().isNotEmpty;
+        }
+      } else if (!tag.group(0)!.endsWith('/>')) {
+        open.add(name);
+        from = tag.end;
+      }
+    }
+    return isNamed && open.isEmpty;
+  }
+
+  /// A comment, CDATA (one without an end goes on to that of the answer), or
+  /// a tag.
+  static final RegExp _tag = RegExp(
+    r'<!--.*?(?:-->|$)|<!\[CDATA\[.*?(?:\]\]>|$)|<(/?)([\w.-]+)(?:[\s/][^<>]*)?>',
+    dotAll: true,
+  );
 
   /// Deletes one object (S3 answers 204 whether it existed or not).
   Future<void> deleteObject(String key) =>

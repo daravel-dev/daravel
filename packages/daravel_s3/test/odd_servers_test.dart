@@ -188,6 +188,36 @@ void main() {
       ('the page of a proxy', '<html>Please log in</html>'),
       ('a result that is cut off', '<CopyObjectResult><ETag>&quot;a'),
       ('a result that names no copy', '<CopyObjectResult></CopyObjectResult>'),
+      (
+        'a result with an error in it',
+        '<CopyObjectResult><ETag>"x"</ETag>'
+            '<Error><Code>InternalError</Code></Error></CopyObjectResult>',
+      ),
+      (
+        'an ETag in a comment before the result',
+        '<!--<ETag>x</ETag>--><CopyObjectResult/>',
+      ),
+      (
+        'an ETag in a comment in the result',
+        '<CopyObjectResult><!--<ETag>x</ETag>--></CopyObjectResult>',
+      ),
+      (
+        'an ETag of something else',
+        '<CopyObjectResult><Source><ETag>"x"</ETag></Source>'
+            '</CopyObjectResult>',
+      ),
+      (
+        'an empty ETag',
+        '<CopyObjectResult><ETag>&quot;&quot;</ETag></CopyObjectResult>',
+      ),
+      (
+        'an ETag with a comment in it',
+        '<CopyObjectResult><ETag><!--x--></ETag></CopyObjectResult>',
+      ),
+      (
+        'elements that do not close',
+        '<CopyObjectResult><Source><ETag>"x"</ETag></CopyObjectResult>',
+      ),
       ('an error that is cut off', '<?xml version="1.0"?><s3:Error'),
     ]) {
       test('or $name for a copy: a move keeps the file', () async {
@@ -204,6 +234,7 @@ void main() {
           request.response.write(
             '<?xml version="1.0" encoding="UTF-8"?>\n   \n'
             '<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/">'
+            '<LastModified>2026-12-30T00:00:00Z</LastModified><Owner/>'
             '<ETag>&quot;a&quot;</ETag></CopyObjectResult>\n',
           );
         }
