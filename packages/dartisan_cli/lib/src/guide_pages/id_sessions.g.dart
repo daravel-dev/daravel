@@ -421,15 +421,15 @@ Webhook dan endpoint lain yang dipanggil tanpa session melewati pemeriksaan
 lewat `withSession(csrfExcept: ['webhooks/*'])`, atau pada route itu sendiri
 lewat `.withoutMiddleware(['csrf'])`; sekumpulan endpoint seperti itu juga
 bisa ditaruh di `api:` atau `then:`, di luar route web. Tanda `*` di dalam
-pola berarti teks apa saja (`'shops/*/webhook'`), dan pola dengan skema
-adalah pola untuk URL utuh (`'https://shop.test/webhooks/*'`).
+pola berarti teks apa saja (`'shops/*/webhook'`), dan pola yang diawali
+skema (`https://`, juga `http*://` dan `*://`) adalah pola untuk URL utuh
+(`'https://shop.test/webhooks/*'`).
 
 URL utuh memuat query-nya, seperti di Laravel, dan query bisa ditulis siapa
 saja: `'https://shop.test/*/webhook'` juga meloloskan `POST` ke
 `/account?next=/webhook` tanpa token. Letakkan `*` pada pola seperti itu di
-ujungnya, di belakang path. Pola tanpa skema hanya dicocokkan dengan path;
-Laravel mencarinya juga di URL utuh, sehingga di sana `'*webhook'` berakibat
-sama.
+ujungnya, di belakang path. Pola lain hanya dicocokkan dengan path; Laravel
+mencarinya juga di URL utuh, sehingga di sana `'*webhook'` berakibat sama.
 
 ```html
 <form method="post" action="/profile">

@@ -397,15 +397,16 @@ other endpoints called without a session skip the check with
 `withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
 `.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
 or `then:`, outside the web routes. A `*` in a pattern stands for
-any text (`'shops/*/webhook'`), and a pattern with a scheme is one of the
-whole URL (`'https://shop.test/webhooks/*'`).
+any text (`'shops/*/webhook'`), and a pattern that begins with a scheme
+(`https://`, also `http*://` and `*://`) is one of the whole URL
+(`'https://shop.test/webhooks/*'`).
 
 A whole URL has its query in it, as in Laravel, and anybody can write that:
 `'https://shop.test/*/webhook'` also lets a `POST` to
 `/account?next=/webhook` through without a token. Let the `*` of such a
-pattern stand at its end, behind the path. A pattern without a scheme is
-matched with the path only; Laravel looks for it in the whole URL too, so
-there `'*webhook'` has the same effect.
+pattern stand at its end, behind the path. Any other pattern is matched
+with the path only; Laravel looks for it in the whole URL too, so there
+`'*webhook'` has the same effect.
 
 ```html
 <form method="post" action="/profile">
