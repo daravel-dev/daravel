@@ -82,27 +82,27 @@ Future<void> _postgresKeys(
   final rows = await db.select(
     'SELECT c.relname AS tbl, '
     "CASE WHEN i.indisprimary THEN 'PRIMARY KEY ' "
-    "WHEN i.indisunique THEN 'UNIQUE ' ELSE 'INDEX ' END "
-    // Twice: one expression would leave `btree` in, taking as little there
-    // as before USING.
-    '|| regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '
-    "'^.*? USING ', ''), '^btree ', '') "
-    '|| CASE WHEN EXISTS (SELECT 1 FROM pg_constraint k '
-    'WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid '
-    "AND k.condeferrable) THEN ' DEFERRABLE' ELSE '' END "
-    "|| CASE WHEN i.indisvalid THEN '' ELSE ' (invalid)' END AS line "
+    "WHEN i.indisunique THEN 'UNIQUE ' ELSE 'INDEX ' END AS kind, "
+    'pg_get_indexdef(i.indexrelid) AS def, '
+    "CASE WHEN k.condeferrable THEN ' DEFERRABLE' ELSE '' END "
+    "|| CASE WHEN k.condeferred THEN ' INITIALLY DEFERRED' ELSE '' END "
+    "|| CASE WHEN i.indisvalid THEN '' ELSE ' (invalid)' END AS more "
     'FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid '
     'JOIN pg_namespace n ON n.oid = c.relnamespace '
+    // Its own constraint: a foreign key has the index it refers to there.
+    'LEFT JOIN pg_constraint k ON k.conindid = i.indexrelid '
+    "AND k.contype IN ('p', 'u', 'x') "
     'WHERE n.nspname = current_schema() '
     'UNION ALL '
-    'SELECT c.relname, pg_get_constraintdef(k.oid) '
+    "SELECT c.relname, '', pg_get_constraintdef(k.oid), '' "
     'FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid '
     'JOIN pg_namespace n ON n.oid = c.relnamespace '
     "WHERE n.nspname = current_schema() AND k.contype IN ('f', 'c', 'x') "
-    'ORDER BY 1, 2',
+    'ORDER BY 1, 2, 3',
   );
   for (final row in rows) {
-    keys['${row['tbl']}']?.add('${row['line']}');
+    final def = '${row['def']}'.replaceFirst(_indexHead, '');
+    keys['${row['tbl']}']?.add('${row['kind']}$def${row['more']}');
   }
 }
 
@@ -196,7 +196,7 @@ Future<void> _sqliteKeys(
       lines.add('PRIMARY KEY (${primary.join(', ')})');
     }
     for (final index in await db.select(
-      'SELECT l.name, l."unique" AS uniq, m.sql '
+      'SELECT l.name, l."unique" AS uniq, l.partial, m.sql '
       'FROM pragma_index_list(?) l '
       "LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name "
       "WHERE l.origin <> 'pk' ORDER BY l.name",
@@ -209,30 +209,30 @@ Future<void> _sqliteKeys(
         ['${index['name']}'],
       );
       final kind = index['uniq'] == 1 ? 'UNIQUE' : 'INDEX';
-      final sql = '${index['sql'] ?? ''}';
       // An expression has no name there, and a predicate no row at all:
       // both are in the text of the CREATE INDEX only.
-      final text = _afterOn.firstMatch(sql)?[1];
       final plain =
-          columns.every((c) => c['name'] != null) &&
-          (text == null || !_where.hasMatch(text));
+          index['partial'] == 0 && columns.every((c) => c['name'] != null);
       lines.add(
         plain
             ? '$kind (${[for (final c in columns) '${c['name']}'
                     '${c['coll'] == 'BINARY' ? '' : ' COLLATE ${c['coll']}'}'
                     '${c['descending'] == 1 ? ' DESC' : ''}'].join(', ')})'
-            : '$kind ${text ?? sql}',
+            : '$kind ${'${index['sql']}'.replaceFirst(_indexHead, '')}',
       );
     }
   }
 }
 
-/// The columns and the predicate of a CREATE INDEX: from the first
-/// parenthesis after the table's name, quoted or not.
-final RegExp _afterOn = RegExp(
-  r'''^.*?\sON\s+(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^\s(]+)\s*(\(.*)$''',
-  caseSensitive: false,
-  dotAll: true,
-);
+/// A name in SQL: quoted (four ways on SQLite) or plain.
+const String _name =
+    r'''(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|'(?:[^']|'')*'|\[[^\]]*\]|[^\s."'`(\[]+)''';
 
-final RegExp _where = RegExp(r'\)\s*WHERE\b', caseSensitive: false);
+/// What a CREATE INDEX, as SQLite keeps it or PostgreSQL writes it, says
+/// before its columns: the index, the table and `USING btree`, the usual
+/// method. Another method stays.
+final RegExp _indexHead = RegExp(
+  '^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+$_name\\s*ON\\s*(?:ONLY\\s+)?'
+  '(?:$_name\\.)?$_name\\s*(?:USING\\s+(?:btree\\s+)?)?',
+  caseSensitive: false,
+);

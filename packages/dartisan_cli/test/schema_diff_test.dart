@@ -900,6 +900,37 @@ void main() {
       );
     });
 
+    test('an index is read past its name and the one of its table, whatever '
+        'they are', () async {
+      for (final table in ['t', '"t on u(v)"', "'t ''2'", '[t (3)]', '`t"4`']) {
+        for (final sql in [
+          'CREATE TABLE $table (x TEXT, y INT)',
+          'CREATE INDEX "a on b(c)" ON $table (lower(x))',
+          'CREATE INDEX "a on b(c) where d" ON $table (x)',
+          'CREATE INDEX "a "" on b(c)"ON $table(y) WHERE y > 1',
+          "create index 'e on f(g)' on $table (upper(x))",
+          'CREATE UNIQUE INDEX IF NOT EXISTS [h on i(j)]\nON $table\n(abs(y))',
+          'CREATE INDEX `k on l(m)` ON $table (-y)',
+          'CREATE INDEX salon ON $table (x || y)',
+          'CREATE INDEX /* on z(z) */ n ON $table (y) WHERE y > 2',
+        ]) {
+          await target.statement(sql);
+        }
+        final schema = await readSchema(target);
+        expect((await readKeys(target, schema.keys)).values.single, [
+          'INDEX (y) WHERE y > 1',
+          'INDEX (lower(x))',
+          'INDEX (x)',
+          'INDEX (upper(x))',
+          'UNIQUE (abs(y))',
+          'INDEX (-y)',
+          'INDEX (y) WHERE y > 2',
+          'INDEX (x || y)',
+        ], reason: table);
+        await target.statement('DROP TABLE $table');
+      }
+    });
+
     test('a Laravel-built table, its types in lower case, matches', () async {
       await target.statement(
         'CREATE TABLE "diff_posts" ("id" integer primary key autoincrement '
@@ -2097,6 +2128,60 @@ void main() {
         ),
       ),
     );
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
+  test('PostgreSQL: an index is read past its name and the one of its table, '
+      'whatever they are, and says when it is checked', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final server = manager(config);
+    addTearDown(server.closeAll);
+    final (own, drop) = await testDatabase(server, config);
+    final db = manager(own);
+    try {
+      const table = '"t "" USING b (c)"';
+      await db.transaction(() async {
+        for (final sql in [
+          'CREATE SCHEMA "s ON x.y USING btree (z"',
+          'SET LOCAL search_path TO "s ON x.y USING btree (z"',
+          'CREATE TABLE $table (id int PRIMARY KEY, a int, b int UNIQUE '
+              'DEFERRABLE, c int UNIQUE DEFERRABLE INITIALLY DEFERRED, '
+              'parent int REFERENCES $table DEFERRABLE INITIALLY DEFERRED, '
+              "n numeric(10,2) DEFAULT '.50', z numeric(10,2) DEFAULT '.00', "
+              "f float8 DEFAULT '.50')",
+          'CREATE INDEX "a USING b" ON $table (a)',
+          'CREATE INDEX "a "" ON x USING btree (b" ON $table USING hash (a)',
+          'CREATE INDEX plain ON $table (a) WHERE a > 1',
+        ]) {
+          await db.statement(sql);
+        }
+        final schema = await readSchema(db);
+        expect(
+          (await readKeys(db, schema.keys)).values.single,
+          unorderedEquals([
+            'PRIMARY KEY (id)',
+            'UNIQUE (b) DEFERRABLE',
+            'UNIQUE (c) DEFERRABLE INITIALLY DEFERRED',
+            'INDEX (a)',
+            'INDEX hash (a)',
+            'INDEX (a) WHERE (a > 1)',
+            'FOREIGN KEY (parent) REFERENCES $table(id) DEFERRABLE '
+                'INITIALLY DEFERRED',
+          ]),
+        );
+        // The server writes a number itself, with a digit before the point.
+        expect(
+          [
+            for (final column in schema.values.single)
+              if (column.defaultValue != null)
+                column.defaultValue!.split('::').first,
+          ],
+          ['0.50', '0.00', "'0.5'"],
+        );
+      });
+    } finally {
+      await db.closeAll();
+      await drop();
+    }
   }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
   test('PostgreSQL: the temporary database is dropped while a session of '
