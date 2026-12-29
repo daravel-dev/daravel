@@ -387,8 +387,9 @@ final class AuthState {
 }
 
 /// Base for guards that resolve the user from the current [Request]:
-/// caches per scope, so every call within one request hits the database at
-/// most once.
+/// caches per scope, so the calls within one request that come after the
+/// first answer ask the database nothing. Calls that are made at once, before
+/// there is an answer, each resolve the user.
 abstract base class RequestGuard<T extends Authenticatable>
     implements Guard<T> {
   /// A guard [name] reading the user from the request.
