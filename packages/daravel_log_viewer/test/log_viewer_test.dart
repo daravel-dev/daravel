@@ -358,6 +358,60 @@ void main() {
       expect(got.single.raw, endsWith('#0 /app/a.php(10): main'));
     });
 
+    test('tail: a line that stays half written holds its entry back for a few '
+        'looks, not for ever', () async {
+      const interval = Duration(milliseconds: 200);
+      final file = write(
+        'half.log',
+        '[2026-10-28 08:00:00] local.ERROR: boom\n#0 /app/a.php',
+      );
+      final got = <LogEntry>[];
+      final subscription = ReverseLogReader(file.path)
+          .tail(from: 0, interval: interval)
+          .listen(got.add);
+      // Looks with nothing new, at 200 and 400 ms.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, isEmpty, reason: 'its trace is being written');
+      file.writeAsStringSync('(10): main\n#1 /app/b', mode: FileMode.append);
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (got.isEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await subscription.cancel();
+      expect(got.single.raw, endsWith('boom\n#0 /app/a.php(10): main'));
+    });
+
+    test('tail: a file that is replaced between two looks at it is read from '
+        'its start', () async {
+      final file = write('rotated.log', '${jsonLine(1)}\nhalf a li');
+      final got = <String>[];
+      final rotating = _Rotating(
+        file,
+        '${jsonLine(2)}\n${jsonLine(3)}\n${jsonLine(4)}\n',
+      );
+      final subscription = IOOverrides.runZoned(
+        () =>
+            ReverseLogReader(file.path)
+                .tail(from: 0, interval: const Duration(milliseconds: 10))
+                .listen((entry) => got.add(entry.message)),
+        createFile: (_) => rotating,
+      );
+      Future<void> until(int entries) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (got.length < entries && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+
+      await until(1);
+      rotating.armed = true;
+      file.writeAsStringSync('ne\n', mode: FileMode.append);
+      await until(4);
+      await subscription.cancel();
+      expect(rotating.armed, isFalse);
+      expect(got, ['message 1', 'message 2', 'message 3', 'message 4']);
+    });
+
     test('tail: a line longer than one read is cut, and the next one '
         'follows', () async {
       final long = 'z' * (9 * 1024 * 1024);
@@ -408,12 +462,17 @@ void main() {
 
     test('tail: a file that is gone, empty before, is waited for', () async {
       final file = write('gone.log', '')..deleteSync();
+      final looking = _Rotating(file, '');
       final entries = StreamIterator(
         ReverseLogReader(file.path)
             .tail(from: 0, interval: const Duration(milliseconds: 10)),
       );
-      final next = entries.moveNext();
+      final next = IOOverrides.runZoned(
+        entries.moveNext,
+        createFile: (_) => looking,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(looking.opened, inInclusiveRange(1, 20), reason: 'with a pause');
       file.writeAsStringSync('${jsonLine(1)}\n');
       expect(await next, isTrue);
       expect(entries.current.message, 'message 1');
@@ -1124,6 +1183,34 @@ void main() {
 final class _Allow implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) => next(request);
+}
+
+/// [file], which is gone as it is opened while [armed], with [next] in its
+/// place right after.
+final class _Rotating implements File {
+  _Rotating(this.file, this.next);
+
+  final File file;
+  final String next;
+  bool armed = false;
+  int opened = 0;
+
+  @override
+  Future<int> length() => file.length();
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    opened++;
+    if (!armed) {
+      return file.open(mode: mode);
+    }
+    armed = false;
+    file.writeAsStringSync(next);
+    throw PathNotFoundException(file.path, const OSError('No such file', 2));
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// Writes the log file at [path] and deletes it, over and over, until there

@@ -404,6 +404,9 @@ final class ReverseLogReader {
     return controller.stream;
   }
 
+  /// How many checks an entry waits for the rest of a line after it.
+  static const int _mostIdle = 5;
+
   /// [tail] as a generator, which sees that its reader is gone only when it
   /// has an entry to hand on: in a file that nobody writes to, never. So it
   /// asks [cancelled] with every check.
@@ -423,6 +426,10 @@ final class ReverseLogReader {
     var entryLines = <String>[];
     var entryBytes = 0;
     var entryEnd = 0;
+    // The checks in a row that found nothing new.
+    var idle = 0;
+    // The file went away as it was opened.
+    var gone = false;
 
     LogEntry? flush() {
       final offset = entryOffset;
@@ -442,7 +449,8 @@ final class ReverseLogReader {
 
     while (!cancelled()) {
       final file = File(path);
-      final length = await _length(file);
+      final length = gone ? 0 : await _length(file);
+      gone = false;
       if (length < (position ?? from)) {
         final done = flush();
         if (done != null) {
@@ -456,23 +464,25 @@ final class ReverseLogReader {
       if (position == null || length > position) {
         final handle = await _open(file);
         if (handle == null) {
-          // Gone since: what is there next is read from its start.
+          // Gone since: as if it had been empty at this look. What is there
+          // next is another file.
+          gone = true;
           position ??= 0;
-        } else {
-          try {
-            if (position == null) {
-              position = math.max(0, from);
-              final lineStart = await _lineStart(handle, position);
-              skipping = lineStart == null;
-              position = lineOffset = lineStart ?? position;
-            }
-            await handle.setPosition(position);
-            block = await handle.read(
-              math.min(length - position, 8 * 1024 * 1024),
-            );
-          } finally {
-            await handle.close();
+          continue;
+        }
+        try {
+          if (position == null) {
+            position = math.max(0, from);
+            final lineStart = await _lineStart(handle, position);
+            skipping = lineStart == null;
+            position = lineOffset = lineStart ?? position;
           }
+          await handle.setPosition(position);
+          block = await handle.read(
+            math.min(length - position, 8 * 1024 * 1024),
+          );
+        } finally {
+          await handle.close();
         }
       }
       var at = 0;
@@ -512,9 +522,10 @@ final class ReverseLogReader {
         lineOffset = lineEnd;
       }
       position += block.length;
-      if (block.isEmpty) {
-        // Nothing new, not even a part of a line that may belong to it: the
-        // entry being gathered is complete.
+      idle = block.isEmpty ? idle + 1 : 0;
+      if (idle > (line.isEmpty ? 0 : _mostIdle)) {
+        // Nothing new, and no part of a line that may belong to it (or one
+        // that nobody goes on with): the entry being gathered is complete.
         final done = flush();
         if (done != null) {
           yield done;
