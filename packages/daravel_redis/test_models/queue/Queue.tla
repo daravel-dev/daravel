@@ -29,7 +29,7 @@ attempts == IF q = "gone" THEN -1 ELSE pops - base
 \* "orphan", its writer died before it removed the job; "doubt", its writer
 \* never learned what became of the job.
 Idle == [pc |-> "idle", n |-> 0, a |-> 0, r |-> 0, old |-> 0]
-Empty == [n |-> 0, a |-> 0, r |-> 0]
+Empty == [n |-> 0, a |-> 0, r |-> 0, h |-> FALSE]
 Init ==
     /\ q = "ready" /\ pops = 0 /\ base = 0 /\ res = 0
     /\ worker = [i \in Workers |-> Idle] /\ report = Empty
@@ -78,10 +78,12 @@ Deadline ==
     /\ Quiet /\ UNCHANGED <<pops, base, res, worker, tries, report, table, retry, history>>
 
 \* A replacement process can use the same worker slot. A supervisor may
-\* have one outstanding attempt report (HorizonMaster._reclaim).
+\* have one outstanding attempt report (HorizonMaster._reclaim); h: it has held
+\* that reservation (Hold).
 Crash(i) ==
     /\ ~At(i,"idle") /\ Go(i,"idle")
-    /\ report' \in {report, [n |-> worker[i].n, a |-> worker[i].a, r |-> worker[i].r]}
+    /\ report' \in {report, [n |-> worker[i].n, a |-> worker[i].a, r |-> worker[i].r,
+                             h |-> FALSE]}
     /\ mark' = IF row = worker[i].n /\ mark = "" THEN "orphan" ELSE mark
     /\ Quiet /\ UNCHANGED <<redis, tries, row, retry, history>>
 
@@ -91,6 +93,16 @@ Reclaim ==
     /\ IF held /\ attempts = report.a /\ Mine(report) \* reclaim fence
        THEN /\ q' = "ready" /\ Check(report,IF report.r = 0 THEN "old" ELSE "reclaim")
        ELSE /\ UNCHANGED q /\ Quiet
+    /\ UNCHANGED <<pops, base, res, worker, tries, table, retry, history>>
+
+\* HorizonMaster._hold: once for a worker it kills for a timeout, before it
+\* decides whether the job fails. The script is that of Extend. (Before the
+\* kill, or on a reservation that has not run out, it is a stutter.)
+Hold ==
+    /\ report # Empty /\ ~report.h /\ q = "expired"
+    /\ attempts = report.a /\ Mine(report) \* hold fence
+    /\ q' = "held" /\ report' = [report EXCEPT !.h = TRUE]
+    /\ Check(report,IF report.r = 0 THEN "old" ELSE "reclaim")
     /\ UNCHANGED <<pops, base, res, worker, tries, table, retry, history>>
 
 \* RedisQueue.extend (script _touch). Failed calls and fresh-to-fresh are
@@ -299,7 +311,7 @@ Work(i) == Release(i) \/ Owns(i) \/ Log(i) \/ FindEarlier(i) \/ Replace(i)
 Poll == \E i \in Workers : PopReply(i)
 Command == RetryForget \/ RetryPush \/ Commit
 Next ==
-    \/ Deadline \/ Reclaim \/ RetryFind \/ Command \/ EarlyAbort \/ LostPushReplyOrCrash
+    \/ Deadline \/ Reclaim \/ Hold \/ RetryFind \/ Command \/ EarlyAbort \/ LostPushReplyOrCrash
     \/ \E i \in Workers : PopReply(i) \/ LostPopReply(i) \/ Work(i) \/ Extend(i) \/ Crash(i)
                          \/ LostDelete(i) \/ LostState(i)
 Spec == Init /\ [][Next]_vars

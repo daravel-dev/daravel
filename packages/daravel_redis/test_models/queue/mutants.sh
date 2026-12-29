@@ -45,6 +45,7 @@ mutant Control touch 'Same(i)' TRUE Guarded
 mutant Control release 'Same(i)' TRUE Guarded
 mutant Control delete 'Same(i)' TRUE Guarded
 mutant Control reclaim 'attempts = report.a /\ Mine(report)' TRUE Guarded
+mutant Control hold 'attempts = report.a /\ Mine(report)' TRUE Guarded
 mutant Control push 'q = "gone"' TRUE Guarded
 
 # The identity of a reservation, in the scripts and in the master's report;

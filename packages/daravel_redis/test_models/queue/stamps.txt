@@ -27,10 +27,12 @@ packages/daravel_redis/lib/src/queue.dart
 
 packages/daravel_horizon/lib/src/master.dart
   95fe0d8043ba HorizonMaster._reclaim: Queue.Reclaim Queue.Crash
-  2ee5fb522bac HorizonMaster._pastReclaimWindow: Queue.Reclaim
+  cdb303263ebb HorizonMaster._pastReclaimWindow: Queue.Reclaim
   21e9758c5838 HorizonMaster._kill: Queue.Crash Queue.Reclaim
   2edf9dc9a922 HorizonMaster._afterCrash: Queue.Crash Queue.Reclaim
-  9f419df73fce HorizonMaster._afterTimeout: Queue.Crash Queue.Reclaim
+  a1b458d3e746 HorizonMaster._afterTimeout: Queue.Crash Queue.Reclaim
+  e1b9f18cac5e HorizonMaster._hold: Queue.Hold
+  2847d736dd75 HorizonMaster._markIfFails: Queue.Hold
   9a92d06f28b6 HorizonMaster._afterStopKill: Queue.Crash Queue.Reclaim
 
 packages/daravel/lib/src/queue/failure_record.dart
