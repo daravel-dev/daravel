@@ -337,6 +337,7 @@ void main() {
         'next day is nobody\'s yet', () async {
       await app.run(() async {
         var now = at;
+        final log = MemoryHandler();
         // Two servers with the same tasks; the first one is held up on one.
         Scheduler server({Future<void>? held}) {
           final schedule = Schedule();
@@ -350,6 +351,7 @@ void main() {
             schedule,
             environment: 'testing',
             lockStore: Cache.store('database'),
+            logger: Logger(handlers: [log]),
             clock: () => now,
           );
         }
@@ -374,10 +376,25 @@ void main() {
           later(const Duration(days: 1) - late);
         }
 
+        // One that comes when that lock has expired, and the next day's would
+        // be in its way, leaves both alone.
+        ran.clear();
+        var gate = Completer<void>();
+        var slow = server(held: gate.future).run(now);
+        expect((await server().run(now)).last.ran, isTrue);
+        later(const Duration(hours: 23, minutes: 30));
+        gate.complete();
+        expect((await slow).last.skipped, 'late');
+        expect(log.matching(LogLevel.warning, '[charge]'), hasLength(1));
+        later(const Duration(minutes: 30));
+        expect((await server().run(now)).last.ran, isTrue);
+        expect(ran, ['charge', 'charge']);
+        later(const Duration(days: 1));
+
         // One that comes first, but late, holds the minute no longer.
         ran.clear();
-        final gate = Completer<void>();
-        final slow = server(held: gate.future).run(now);
+        gate = Completer<void>();
+        slow = server(held: gate.future).run(now);
         later(const Duration(hours: 9));
         gate.complete();
         expect((await slow).last.ran, isTrue);

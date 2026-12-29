@@ -952,6 +952,7 @@ final class Scheduler {
   /// one that is noted already is left out.
   Future<List<TaskRunResult>> _run(DateTime? now, {_MinuteNotes? notes}) async {
     final at = (now ?? _clock()).toUtc();
+    final since = _countsFrom(at);
     final repeating = [
       for (final task in schedule.tasks)
         if (task.isRepeatable && task.isDue(at)) task,
@@ -970,7 +971,12 @@ final class Scheduler {
       }
       TaskRunResult result;
       try {
-        result = await _runTask(task, at, starting: () => notes?.begin(task));
+        result = await _runTask(
+          task,
+          at,
+          since: since,
+          starting: () => notes?.begin(task),
+        );
       } on Object catch (error, stackTrace) {
         result = await _couldNotStart(task, error, stackTrace);
       }
@@ -1332,9 +1338,10 @@ final class Scheduler {
   Future<TaskRunResult> _runTask(
     ScheduledTask task,
     DateTime at, {
+    DateTime? since,
     void Function()? starting,
   }) async {
-    final begun = await _begin(task, at, starting: starting);
+    final begun = await _begin(task, at, since: since, starting: starting);
     final execution = begun.execution;
     if (execution == null) {
       return begun.skipped!;
@@ -1349,13 +1356,15 @@ final class Scheduler {
   /// ticks of one minute, whether this server took the `onOneServer` lock.
   /// A sub-minute tick passes its minute's end as [deadline]: one whose
   /// filters or locks answer after it does not start (`late`), as one whose
-  /// scheduler was stopped meanwhile does not (`stopping`). [starting] is
+  /// scheduler was stopped meanwhile does not (`stopping`). [since] is what
+  /// the `onOneServer` lock counts from ([_countsFrom] of [at]). [starting] is
   /// called right before the execution starts.
   Future<({TaskRunResult? skipped, Future<TaskRunResult>? execution})> _begin(
     ScheduledTask task,
     DateTime at, {
     Map<ScheduledTask, bool>? servers,
     DateTime? deadline,
+    DateTime? since,
     void Function()? starting,
   }) async {
     if (!await task.passesFilters(environment, at: at)) {
@@ -1403,10 +1412,21 @@ final class Scheduler {
       // schedules do not block each other) and is released when the run
       // ends.
       if (task.singleServer && servers?[task] != true) {
-        final server = store.lock(
-          serverLockName(task, at),
-          ttl: _serverLockTtl(at),
-        );
+        final left = (since ?? _countsFrom(at))
+            .add(_serverLockTime)
+            .difference(_clock());
+        if (left < const Duration(seconds: 1)) {
+          // The lock another server may have had is gone, and one taken now
+          // would be in the way of the next day's run.
+          logger?.warning(
+            'Scheduled task [${task.name}] came more than '
+            '${_serverLockTime.inHours} hours after its minute, held up by '
+            'the tasks before it, and does not run: another server may have '
+            'run it.',
+          );
+          return (skipped: await _skipped(task, 'late'), execution: null);
+        }
+        final server = store.lock(serverLockName(task, at), ttl: left);
         final owned = servers?[task] != false && await _acquire(server);
         servers?[task] = owned;
         if (!owned) {
@@ -1508,15 +1528,18 @@ final class Scheduler {
     return 'schedule:$digest:${two(t.hour)}${two(t.minute)}';
   }
 
-  /// How long that lock is kept: for as long as another server may still come
-  /// to the task in its own run of [at], held up by a slow one before it (an
-  /// hour in Laravel, after which it runs again). Not into the same minute of
-  /// the next day, which has the same name.
-  Duration _serverLockTtl(DateTime at) {
-    const least = Duration(hours: 1);
-    const most = Duration(hours: 23);
-    final left = at.add(most).difference(_clock());
-    return left < least || left > most ? least : left;
+  /// How long after the minute of a run that lock ends, however late it is
+  /// taken: another server may come to the task hours later, held up by a slow
+  /// one before it (Laravel keeps it an hour, and runs the task again). Not in
+  /// the same minute of the next day, which has the same name; a run that is
+  /// later than this claims nothing.
+  static const Duration _serverLockTime = Duration(hours: 23);
+
+  /// When the run for [at] began, by the clock its lateness is measured with:
+  /// [at], but now for one asked for the time of another day (`run(time)`).
+  DateTime _countsFrom(DateTime at) {
+    final now = _clock();
+    return now.difference(at).abs() < _serverLockTime ? at : now;
   }
 
   /// Dispatches a scheduler event; a listener that throws is logged and
