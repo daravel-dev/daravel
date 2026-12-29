@@ -249,6 +249,17 @@ application's.
 - Each caller has work of its own. That several belong to the same, and one look
   ends the waits of them all, is not in it, nor what an application does when its
   work is cancelled. `time_storm_test.dart` has both.
+- An answer carries the number of its read, so that `OwnRows` can say whose it
+  is. The driver has no such number: what it cannot see on the wire is under
+  "What it takes for granted". Answers that change places are not drawn.
+- A value that cannot be written: `ReadBatch.add` throws then, for its own caller,
+  while the batch is put together (`shared_batch_test.dart`).
+- A read that finds no company goes out as any other statement (`Alone`). That
+  `ReadBatch.send` would take a batch of one is not drawn: the driver has none.
+- `Nothing` in `Limit` is one kind of answer. In the code (`_saysNothing`) it is no
+  row, or one row whose values are all NULL, 0, an empty text or a text that is
+  a zero. A read that was cut short and gives something else, as `COUNT(*) + 1`
+  would, is not noticed when the count of hits is not known.
 - Nothing about the order in which those run that have to run once more: the one
   that took long is the last of them.
 - Nothing about the `SELECT 1` after an error and after a long rest, how old a
