@@ -60,6 +60,7 @@ void main() {
     }
 
     expect(await answeredWith('550-Rejected\r\n250 OK\r\n'), 550);
+    expect(await answeredWith('550-Rejected\r\n554 Spam\r\n'), 554);
     expect(await answeredWith('250-OK\r\n550 Rejected\r\n'), 550);
     for (final reply in ['250XOK', '+25 OK', '2500 OK', 'OK']) {
       expect(await answeredWith('$reply\r\n'), 'Malformed reply: $reply');
@@ -68,6 +69,22 @@ void main() {
     for (final reply in ['250\r\n', '250-\r\n250\r\n', '250-a\r\n250 b\r\n']) {
       expect(await answeredWith(reply), isNull);
     }
+  });
+  test('codes of different kinds in one reply are no go-ahead', () async {
+    server.toData = '354-Preparing\r\n250 OK\r\n';
+    await expectLater(
+      mailer().sendMessage(message()),
+      throwsA(
+        isA<SmtpException>()
+            .having(
+              (e) => e.message,
+              'message',
+              'Malformed reply: 354-Preparing 250 OK',
+            )
+            .having((e) => e.code, 'code', isNull),
+      ),
+    );
+    expect(server.accepted, isEmpty);
   });
 
   test(
@@ -125,6 +142,9 @@ final class _Server {
   Future<void> Function(Socket client) onMessage = (client) async =>
       client.write('250 2.0.0 queued\r\n');
 
+  /// Answers DATA.
+  String toData = '354 go on\r\n';
+
   final List<String> commands = [];
   final List<String> recipients = [];
 
@@ -164,7 +184,7 @@ final class _Server {
           data = StringBuffer();
         }
         client.write(switch (verb) {
-          'DATA' => '354 go on\r\n',
+          'DATA' => toData,
           'QUIT' => '221 bye\r\n',
           _ => '250 ok\r\n',
         });

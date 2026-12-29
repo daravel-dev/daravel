@@ -204,8 +204,7 @@ final class _SmtpSession {
     bool ofMessage = false,
   }) async {
     final started = Stopwatch()..start();
-    final text = <String>[];
-    var code = 0;
+    final lines = <String>[];
     while (true) {
       while (_lines.isEmpty) {
         if (_error case final error?) {
@@ -237,14 +236,28 @@ final class _SmtpSession {
       if (!_replyLine.hasMatch(line)) {
         throw SmtpException('Malformed reply: $line');
       }
-      // Every line has the code. Where they do not agree, "550-..." and then
-      // "250 ...", the refusal counts.
-      code = max(code, int.parse(line.substring(0, 3)));
-      text.add(line.length > 4 ? line.substring(4) : '');
+      lines.add(line);
       // "250-..." continues, "250 ..." ends the reply.
       if (line.length < 4 || line[3] != '-') {
         _received = 0;
-        return (code: code, lines: text);
+        final codes = [
+          for (final line in lines) int.parse(line.substring(0, 3)),
+        ];
+        if (codes.any((code) => code ~/ 100 != codes.last ~/ 100)) {
+          // "550-..." and then "250 ...": no answer to go by. A refusal in it
+          // still gives the error its code.
+          final highest = codes.reduce(max);
+          throw SmtpException(
+            'Malformed reply: ${lines.join(' ')}',
+            highest < 400 ? null : highest,
+          );
+        }
+        return (
+          code: codes.last,
+          lines: [
+            for (final line in lines) line.length > 4 ? line.substring(4) : '',
+          ],
+        );
       }
     }
   }
