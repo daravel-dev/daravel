@@ -141,6 +141,17 @@ void main() {
     expect(toMinorUnits(500, 'JPY'), 500);
   });
 
+  test('a currency without decimals is rounded from the amount that the '
+      "order's column holds", () {
+    // DECIMAL(15,2) makes 10000.50 of it, and the notification is compared
+    // with that.
+    expect(toMinorUnits(10000.499, 'VND'), toMinorUnits(10000.5, 'VND'));
+    expect(toMinorUnits(10000.499, 'VND'), 10001);
+    expect(toMinorUnits(10000.49, 'VND'), 10000);
+    expect(toMinorUnits(-10000.499, 'JPY'), -10001);
+    expect(toMinorUnits(10000, 'JPY'), 10000);
+  });
+
   test('minor units round like the decimal amount stored for the order', () {
     expect(toMinorUnits(1.005, 'USD'), 101);
     expect(toMinorUnits(-0.145, 'usd'), -15);

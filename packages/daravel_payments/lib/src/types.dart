@@ -331,10 +331,13 @@ const Set<String> _threeDecimalCurrencies = {'BHD', 'JOD', 'KWD', 'OMR', 'TND'};
 /// two.
 int toMinorUnits(num amount, String currency) {
   final code = currency.toUpperCase();
-  if (zeroDecimalCurrencies.contains(code)) {
-    return amount.round();
-  }
   final hundredths = _hundredths(amount);
+  if (zeroDecimalCurrencies.contains(code)) {
+    // The column's two decimals first, then none: what is sent and what is
+    // read back from the order are the same.
+    final units = (hundredths.abs() + 50) ~/ 100;
+    return hundredths.isNegative ? -units : units;
+  }
   return _threeDecimalCurrencies.contains(code) ? hundredths * 10 : hundredths;
 }
 
