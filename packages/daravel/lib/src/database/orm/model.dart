@@ -1403,17 +1403,33 @@ abstract base class Model extends _ModelHooks {
     return _afterWrite(values, ModelEvent.created);
   }
 
-  /// The rest of a save that wrote [written]: [event], then [_finishSave].
-  Future<bool> _afterWrite(
-    Map<String, Object?> written,
-    ModelEvent event,
-  ) async {
+  /// The rest of a save that wrote [written]: [event], then [_finishSave]; at
+  /// once when nobody hears of it.
+  FutureOr<bool> _afterWrite(Map<String, Object?> written, ModelEvent event) {
     // Not null in a save inside an observer of another.
     final before = _written;
     _written = _row.isEmpty ? written : {..._row, ...written};
     _settle(written.keys);
     _dropUnwrittenGenerated();
     _writing++;
+    if (_unheard && modelDefinition.touches.isEmpty) {
+      try {
+        final saved = _syncSaved();
+        _endWrite();
+        return saved;
+      } on Object {
+        _writeThrew(written, before);
+        rethrow;
+      }
+    }
+    return _tellWritten(written, before, event);
+  }
+
+  Future<bool> _tellWritten(
+    Map<String, Object?> written,
+    Map<String, Object?>? before,
+    ModelEvent event,
+  ) async {
     try {
       if (!_unheard) {
         await _fire(event);
@@ -1424,11 +1440,15 @@ abstract base class Model extends _ModelHooks {
       _endWrite();
       return saved;
     } on Object {
-      _written = before;
-      _unsure = {..._unsure, ...written.keys};
-      _endWrite(threw: true);
+      _writeThrew(written, before);
       rethrow;
     }
+  }
+
+  void _writeThrew(Map<String, Object?> written, Map<String, Object?>? before) {
+    _written = before;
+    _unsure = {..._unsure, ...written.keys};
+    _endWrite(threw: true);
   }
 
   /// Laravel's `finishSave()`: `saved`, then the owners touched when the
