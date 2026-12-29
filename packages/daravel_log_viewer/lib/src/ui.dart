@@ -151,7 +151,7 @@ function select(name) {
 }
 
 async function reload() {
-  state.next = null;
+  state.next = state.size = null;
   byId('list').replaceChildren();
   await page();
   if (byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
@@ -159,14 +159,16 @@ async function reload() {
 
 async function page() {
   status('Loading…');
+  const before = state.next;
   try {
-    const data = await api('/api/entries?' + qs({file: state.file, before: state.next, levels: [...state.levels].join(','), search: state.search}));
+    const data = await api('/api/entries?' + qs({file: state.file, before, levels: [...state.levels].join(','), search: state.search}));
     const list = byId('list');
     list.querySelector('.more')?.remove();
     for (const entry of data.entries) list.append(render(entry, false));
     if (!list.querySelector('.entry')) list.append(el('p', 'empty', 'No entries match.'));
     state.next = data.next;
-    state.size = data.size;
+    // Live goes on from here; older pages are not news.
+    if (before == null) state.size = data.size;
     if (data.next != null) {
       const more = el('button', 'btn more', 'Older entries');
       more.addEventListener('click', page);
@@ -180,8 +182,9 @@ function setLive(on) {
   byId('live').setAttribute('aria-pressed', String(on));
   state.source?.close(); state.source = null;
   if (!on || !state.file) return;
-  const source = new EventSource(base + '/api/tail?' + qs({file: state.file, levels: [...state.levels].join(','), search: state.search}));
+  const source = new EventSource(base + '/api/tail?' + qs({file: state.file, from: state.size, levels: [...state.levels].join(','), search: state.search}));
   source.addEventListener('entry', (e) => {
+    state.size = Number(e.lastEventId) || state.size;
     const list = byId('list');
     list.querySelector('.empty')?.remove();
     list.prepend(render(JSON.parse(e.data), true));

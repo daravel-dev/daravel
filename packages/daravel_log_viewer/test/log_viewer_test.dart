@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
@@ -920,6 +921,95 @@ void main() {
       expect(data, contains('message 2'));
     });
 
+    test('a download of a file that is written to is what it was when it '
+        'began', () async {
+      app = await boot();
+      final before = '${jsonLine(1)}\n';
+      final file = File(p.join(logs, 'a.log'))..writeAsStringSync(before);
+      final response = await app.handle(
+        Request.fake(path: '/log-viewer/api/download?file=a.log'),
+      );
+      file.writeAsStringSync('${jsonLine(2)}\n', mode: FileMode.append);
+      expect(await response.bodyText(), before);
+      expect((response.body as StreamBody).contentLength, before.length);
+    });
+
+    test('the live tail goes on after the last event the browser '
+        'had', () async {
+      app = await boot();
+      final first = '${jsonLine(1)}\n';
+      File(p.join(logs, 'a.log'))
+          .writeAsStringSync('$first${jsonLine(2)}\n${jsonLine(3)}\n');
+      Future<String> firstEvent(Map<String, String> headers) async {
+        final response = await app.handle(
+          Request.fake(
+            path: '/log-viewer/api/tail?file=a.log&from=0',
+            headers: headers,
+          ),
+        );
+        return (response.body as StreamBody).stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .firstWhere((line) => line.startsWith('data: '))
+            .timeout(const Duration(seconds: 5));
+      }
+
+      expect(await firstEvent({}), contains('message 1'));
+      // An EventSource opens the same URL again, with this header.
+      expect(
+        await firstEvent({'Last-Event-ID': '${first.length}'}),
+        contains('message 2'),
+      );
+    });
+
+    test(
+      'files that vanish while they are listed or read are no error',
+      () async {
+        app = await boot(env: {'LOG_LEVEL': 'critical'});
+        File(p.join(logs, 'stays.log')).writeAsStringSync('${jsonLine(1)}\n');
+        final ended = ReceivePort();
+        await Isolate.spawn(
+          _churn,
+          p.join(logs, 'churn.log'),
+          onExit: ended.sendPort,
+        );
+        addTearDown(() async {
+          File(p.join(logs, 'churn.log.stop')).createSync();
+          await ended.first;
+        });
+        final answers = <int>{};
+        final watch = Stopwatch()..start();
+        while (watch.elapsed < const Duration(seconds: 2)) {
+          final (listed, _, body) = await get('/log-viewer/api/files');
+          expect(listed, 200, reason: body);
+          expect(body, contains('stays.log'));
+          for (final route in ['entries', 'tail', 'download']) {
+            answers.add(
+              (await app.handle(
+                Request.fake(path: '/log-viewer/api/$route?file=churn.log'),
+              )).status,
+            );
+          }
+        }
+        expect(answers.difference({200, 404}), isEmpty);
+      },
+      // Windows refuses a file while another opens or deletes it (32, 5): that
+      // is a 500, and not what is meant here.
+      testOn: '!windows',
+    );
+
+    test('the page: Live goes on where its first page ended', () async {
+      app = await boot();
+      final (_, _, page) = await get('/log-viewer');
+      // Older pages leave it, and each event moves it on.
+      expect(page, contains('if (before == null) state.size = data.size;'));
+      expect(page, contains('from: state.size, levels:'));
+      expect(
+        page,
+        contains('state.size = Number(e.lastEventId) || state.size;'),
+      );
+    });
+
     test('downloads, deletes, the live tail', () async {
       app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
       final file = File(p.join(logs, 'daravel-2026-10-28.log'))
@@ -1034,4 +1124,21 @@ void main() {
 final class _Allow implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) => next(request);
+}
+
+/// Writes the log file at [path] and deletes it, over and over, until there
+/// is a file beside it that ends in `.stop`: killed, it could leave the log
+/// open.
+void _churn(String path) {
+  final file = File(path);
+  final stop = File('$path.stop');
+  while (!stop.existsSync()) {
+    try {
+      file
+        ..writeAsStringSync('${jsonLine(2)}\n')
+        ..deleteSync();
+    } on FileSystemException {
+      // Open in the other isolate (Windows).
+    }
+  }
 }

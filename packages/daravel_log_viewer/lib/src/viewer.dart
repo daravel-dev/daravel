@@ -140,6 +140,12 @@ abstract final class LogViewer {
       return await handler();
     } on LogFileRefused {
       throw NotFoundHttpException();
+    } on FileSystemException catch (error) {
+      // Rotated or deleted since it was found: as if it had not been there.
+      if (error is PathNotFoundException || error.osError?.errorCode == 2) {
+        throw NotFoundHttpException();
+      }
+      rethrow;
     }
   }
 
@@ -175,11 +181,14 @@ abstract final class LogViewer {
     return _json({
       'files': [
         for (final file in PathGuard(directory).files())
-          {
-            'name': p.basename(file.path),
-            'size': file.lengthSync(),
-            'modified': file.lastModifiedSync().toUtc().toIso8601String(),
-          },
+          // One look, which never throws: it may be gone by now.
+          if (file.statSync() case final stat
+              when stat.type != FileSystemEntityType.notFound)
+            {
+              'name': p.basename(file.path),
+              'size': stat.size,
+              'modified': stat.modified.toUtc().toIso8601String(),
+            },
       ],
       'allow_download': config.allowDownload,
       'allow_delete': config.allowDelete,
@@ -214,15 +223,17 @@ abstract final class LogViewer {
         if (level.trim().isNotEmpty) level.trim().toLowerCase(),
     };
     final search = request.query['search'];
+    // The first page ends here, and the live tail goes on from here.
+    final size = file.lengthSync();
     final page = await ReverseLogReader(file.path).page(
-      before: int.tryParse(request.query['before'] ?? ''),
+      before: int.tryParse(request.query['before'] ?? '') ?? size,
       limit: perPage,
       filter: LogFilter(levels: levels, search: search, masker: masker),
       maxScanBytes: config.maxScanBytes,
     );
     return _json({
       'file': p.basename(file.path),
-      'size': file.lengthSync(),
+      'size': size,
       'entries': [for (final entry in page.entries) masker.entry(entry)],
       'next': page.next,
       'scanned_bytes': page.scannedBytes,
@@ -232,7 +243,12 @@ abstract final class LogViewer {
   static Response _tail(Request request) {
     final file = _file(request);
     final masker = Masker(_config.maskKeys);
-    final from = int.tryParse(request.query['from'] ?? '') ?? file.lengthSync();
+    // An EventSource that lost its connection asks for the same URL, and says
+    // with this header what it had last.
+    final from =
+        int.tryParse(request.header('last-event-id') ?? '') ??
+        int.tryParse(request.query['from'] ?? '') ??
+        file.lengthSync();
     final levels = {
       for (final level in (request.query['levels'] ?? '').split(','))
         if (level.trim().isNotEmpty) level.trim().toLowerCase(),
@@ -263,10 +279,13 @@ abstract final class LogViewer {
     }
     final file = _file(request);
     final name = p.basename(file.path);
+    // As long as it is now: what is written to it meanwhile would be more
+    // than the length that was announced, and break the download off.
+    final length = file.lengthSync();
     return Response.stream(
-      file.openRead(),
+      file.openRead(0, length),
       contentType: 'text/plain; charset=utf-8',
-      contentLength: file.lengthSync(),
+      contentLength: length,
       headers: {
         'content-disposition': 'attachment; filename="$name"',
         'cache-control': 'no-store',
