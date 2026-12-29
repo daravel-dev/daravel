@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
@@ -807,11 +808,11 @@ final class Container {
   /// What [body] fails with goes to [onFailure], outside the scope and once
   /// that has ended; everything else to [onUncaughtError].
   ///
-  /// [zoneValues] is a map of this call's own, which it adds to: every request
-  /// comes this way.
+  /// Every request comes this way: no map is made for its zone but the one the
+  /// zone makes.
   @internal
   void startScopedWith(
-    Map<Object?, Object?> zoneValues,
+    Map<Object?, Object?>? zoneValues,
     String scopeName,
     FutureOr<void> Function(Scope scope) body, {
     required void Function(Object error, StackTrace stackTrace) onUncaughtError,
@@ -854,9 +855,7 @@ final class Container {
         });
       },
       onUncaughtError,
-      zoneValues: zoneValues
-        ..[_containerKey] = this
-        ..[_scopeKey] = scope,
+      zoneValues: _ScopeValues(this, scope, zoneValues),
     );
   }
 
@@ -1130,4 +1129,35 @@ final class Scope {
       throw StateError('Scope "$name" is already disposed.');
     }
   }
+}
+
+/// The values of the zone of a scope, for [Zone.fork], which goes through them
+/// once and keeps a map of its own.
+final class _ScopeValues extends UnmodifiableMapBase<Object?, Object?> {
+  _ScopeValues(this._container, this._scope, this._more);
+
+  final Container _container;
+  final Scope _scope;
+  final Map<Object?, Object?>? _more;
+
+  @override
+  void forEach(void Function(Object? key, Object? value) action) {
+    _more?.forEach(action);
+    action(Container._containerKey, _container);
+    action(Container._scopeKey, _scope);
+  }
+
+  @override
+  Iterable<Object?> get keys => [
+    ...?_more?.keys,
+    Container._containerKey,
+    Container._scopeKey,
+  ];
+
+  @override
+  Object? operator [](Object? key) => switch (key) {
+    Container._containerKey => _container,
+    Container._scopeKey => _scope,
+    _ => _more?[key],
+  };
 }

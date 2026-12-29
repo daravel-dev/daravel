@@ -267,7 +267,7 @@ extension _TransportServing on ServerEngine {
     final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
     final serving = _Serving(this, exchange, request, arrived, gate, slot);
     app.container.startScopedWith(
-      {ConnectionWaitsSlot.key: ?slot},
+      slot == null ? null : {ConnectionWaitsSlot.key: slot},
       'request',
       serving.run,
       onUncaughtError: serving.uncaught,
