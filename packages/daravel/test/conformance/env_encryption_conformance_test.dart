@@ -57,6 +57,23 @@ void main() {
     expect(await encrypter.decrypt(readable), pem);
   });
 
+  test(
+    '--readable: a quote behind the end of a value opens no other',
+    () async {
+      for (final env in [
+        'A="x" # "\nB="first\nsecond"\n',
+        'A="x\ny" # "\nB="first\nsecond"\n',
+        // The backslash before the last quote is itself escaped.
+        'A="C:\\\\"\nB="first\nsecond"\n',
+        'A="say \\"hi"\nB="first\nsecond"\n',
+      ]) {
+        final readable = await encrypter.encrypt(env, readable: true);
+        expect(await encrypter.decrypt(readable), env);
+        expect(Env.parse(await encrypter.decrypt(readable)), Env.parse(env));
+      }
+    },
+  );
+
   test('a raw 32-character key works as in Laravel', () async {
     final raw = EnvironmentEncrypter('0123456789abcdef0123456789abcdef');
     expect(await raw.decrypt(await raw.encrypt('A=1\n')), 'A=1\n');

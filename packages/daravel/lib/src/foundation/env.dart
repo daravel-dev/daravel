@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'exceptions.dart';
@@ -178,12 +179,12 @@ final class Env {
           : rawValue.trimLeft();
       final startLine = lineNumber + 1;
       // A double-quoted value may span lines, as in phpdotenv (PEM keys).
-      if (rawValue.startsWith('"') && !_closesQuote(rawValue, 1)) {
+      if (rawValue.startsWith('"') && !closesQuote(rawValue, 1)) {
         while (lineNumber + 1 < lines.length) {
           lineNumber++;
           final next = lines[lineNumber];
           rawValue = '$rawValue\n$next';
-          if (_closesQuote(next, 0)) {
+          if (closesQuote(next, 0)) {
             break;
           }
         }
@@ -195,7 +196,8 @@ final class Env {
   }
 
   /// Whether [text] has an unescaped `"` at or after [from].
-  static bool _closesQuote(String text, int from) {
+  @internal
+  static bool closesQuote(String text, int from) {
     for (var i = from; i < text.length; i++) {
       if (text[i] == r'\') {
         i++;
