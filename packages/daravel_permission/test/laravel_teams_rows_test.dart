@@ -301,10 +301,18 @@ void main() {
       await ben.revokePermissionTo('tickets.reply');
       expect(await table('model_has_permissions'), isEmpty);
       // The deleting event of HasRoles and HasPermissions turns teams off
-      // while it detaches: every team's rows go.
+      // while it detaches: every team's rows go, and no other model's.
+      await DB.table('model_has_permissions').insert([
+        _given('permission_id', 1, 1, 1),
+        _given('permission_id', 2, 1, 2),
+        _given('permission_id', 2, 2, 2),
+      ]);
       await ana.delete();
       expect(await table('model_has_roles'), {
         _given('role_id', 1, 2, 2).toString(),
+      });
+      expect(await table('model_has_permissions'), {
+        _given('permission_id', 2, 2, 2).toString(),
       });
     });
   });
