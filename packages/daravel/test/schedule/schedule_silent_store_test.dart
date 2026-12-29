@@ -10,35 +10,41 @@ void main() {
   late _Silent store;
   late List<String> ran;
   late Schedule schedule;
+  late List<Duration> waits;
 
   setUp(() {
     store = _Silent();
     ran = [];
+    waits = [];
     schedule = Schedule();
   });
   tearDown(Clock.restore);
 
   /// Runs the minute, with every wait of a second or more a hundred times
   /// shorter.
-  Future<List<TaskRunResult>> run() {
+  Future<List<TaskRunResult>> run({void Function(Scheduler)? beside}) {
     Clock.fake(at);
     final locks = CacheRepository(store);
+    final scheduler = Scheduler(
+      schedule,
+      environment: 'testing',
+      lockStore: locks,
+      signalStore: locks,
+    );
     return runZoned(
-      () => Scheduler(
-        schedule,
-        environment: 'testing',
-        lockStore: locks,
-        signalStore: locks,
-      ).run().timeout(const Duration(minutes: 5)),
+      () {
+        final results = scheduler.run().timeout(const Duration(minutes: 5));
+        beside?.call(scheduler);
+        return results;
+      },
       zoneSpecification: ZoneSpecification(
-        createTimer: (self, parent, zone, duration, callback) =>
-            parent.createTimer(
-              zone,
-              duration < const Duration(seconds: 1)
-                  ? duration
-                  : duration ~/ 100,
-              callback,
-            ),
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration < const Duration(seconds: 1)) {
+            return parent.createTimer(zone, duration, callback);
+          }
+          waits.add(duration);
+          return parent.createTimer(zone, duration ~/ 100, callback);
+        },
       ),
     );
   }
@@ -93,6 +99,41 @@ void main() {
     store.reads = Completer<void>().future;
     await run();
     expect(ran, ['half', 'half']);
+  });
+
+  for (final stopped in [true, false]) {
+    test('a task whose overlap lock is not answered gives its minute back, '
+        '${stopped ? 'when stopped' : 'when not stopped'}', () async {
+      task('both');
+      schedule.tasks.last.onOneServer();
+      store.acquiring['both'] = Completer<void>().future;
+      final results = await run(
+        beside: (scheduler) {
+          if (stopped) {
+            Timer(const Duration(milliseconds: 50), scheduler.stop);
+          }
+        },
+      );
+      expect(ran, isEmpty);
+      expect(results.single.error, isA<TimeoutException>());
+      expect(store.owners, isEmpty, reason: 'another server may run it');
+    });
+  }
+
+  test('but not between two ticks of that minute', () async {
+    task('both');
+    schedule.tasks.last
+      ..everyThirtySeconds()
+      ..onOneServer();
+    store.acquiring['both'] = Completer<void>().future;
+    await run(
+      beside: (_) => Timer(
+        const Duration(milliseconds: 50),
+        () => store.acquiring.clear(),
+      ),
+    );
+    expect(ran, ['both'], reason: 'the second tick');
+    expect(store.owners, hasLength(1), reason: 'the minute');
   });
 }
 

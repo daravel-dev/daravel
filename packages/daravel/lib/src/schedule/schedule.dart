@@ -1442,7 +1442,19 @@ final class Scheduler {
           overlapLockName(task),
           ttl: task._withoutOverlapping ?? const Duration(hours: 24),
         );
-        if (!await _acquire(lock)) {
+        final bool free;
+        try {
+          free = await _acquire(lock);
+        } on Object {
+          // Nothing ran: the minute is for another server, unless the next
+          // tick tries again here.
+          if (_stop || servers == null) {
+            servers?[task] = false;
+            await _releaseLogged(task, claimed);
+          }
+          rethrow;
+        }
+        if (!free) {
           if (!_stop || claimed == null) {
             return (skipped: await _skipped(task, 'overlap'), execution: null);
           }
