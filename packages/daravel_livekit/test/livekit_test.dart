@@ -656,6 +656,9 @@ void twirpRetryTests() {
 void webhookReplayTests() {
   var failing = false;
   Future<void>? waiting;
+
+  /// Completed, once, when a handler has its event: its delivery holds it.
+  Completer<void>? entered;
   late String payload;
   late Map<String, String> signed;
 
@@ -665,6 +668,7 @@ void webhookReplayTests() {
     Map<String, String> env = const {},
   ]) async {
     waiting = null;
+    entered = null;
     Clock.fake(DateTime.utc(2026, 10, 27, 7, 30));
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -680,6 +684,9 @@ void webhookReplayTests() {
           apiPrefix: '',
           api: (router) => router.post('/hook', (request) async {
             final event = await Livekit.webhook(request);
+            final inside = entered;
+            entered = null;
+            inside?.complete();
             await waiting;
             if (failing) {
               throw StateError('The database is down.');
@@ -791,9 +798,9 @@ void webhookReplayTests() {
     final (app, deliver) = await receiving();
     final late = Completer<void>();
     waiting = late.future;
-    failing = true;
+    var inside = entered = Completer<void>();
     final first = deliver();
-    await pumpEventQueue();
+    await inside.future;
     // Its entry is gone (evicted, or its time ran out), and the event comes
     // again and is taken.
     await app.run(() async {
@@ -803,13 +810,19 @@ void webhookReplayTests() {
         await store.flushLocks();
       }
     });
-    waiting = null;
-    failing = false;
-    expect((await deliver()).status, 200);
+    final held = Completer<void>();
+    waiting = held.future;
+    inside = entered = Completer<void>();
+    final second = deliver();
+    await inside.future;
     failing = true;
     late.complete();
     expect((await first).status, 500);
     failing = false;
+    waiting = null;
+    expect((await deliver()).status, 503, reason: 'the second still holds it');
+    held.complete();
+    expect((await second).status, 200);
     expect((await deliver()).status, 401, reason: 'taken by the second');
   });
 
@@ -834,8 +847,9 @@ void webhookReplayTests() {
     final gone = Completer<void>();
     waiting = gone.future;
     failing = true;
+    final inside = entered = Completer<void>();
     final first = deliver();
-    await pumpEventQueue();
+    await inside.future;
     // The handler fails since the database is away, and so does giving the
     // event back.
     await rename('cache', 'cache_away');
@@ -859,8 +873,9 @@ void webhookReplayTests() {
     final (_, deliver) = await receiving();
     final done = Completer<void>();
     waiting = done.future;
+    final inside = entered = Completer<void>();
     final first = deliver();
-    await pumpEventQueue();
+    await inside.future;
     // LiveKit waits 10 seconds for an answer, and sends it again then.
     expect((await deliver()).status, 503);
     done.complete();
