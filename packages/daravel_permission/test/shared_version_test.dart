@@ -436,6 +436,24 @@ void main() {
         expect(await admin(b), 403);
       });
 
+      test('that renames a role with save() is seen by the other server once '
+          'it is committed ($store store)', () async {
+        final (a, b) = await servers();
+        await a.run(
+          () => DB.transaction(() async {
+            final role = await Role.findByName('admin');
+            role.setAttr('name', 'owner');
+            await role.save();
+            await nextRead();
+            // Reads the old name again after the save, and caches it.
+            expect(await admin(b), 200, reason: 'not committed yet');
+          }),
+        );
+        await nextRead();
+        expect(await admin(b), 403);
+        expect(await admin(a), 403);
+      });
+
       test('that is rolled back changes nothing: not in the memory of its '
           'own server either ($store store)', () async {
         final (a, b) = await servers();
