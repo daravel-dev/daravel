@@ -168,7 +168,8 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
         if (error is! BroadcastAppRefused) {
           Error.throwWithStackTrace(error, stack);
         }
-        if (forgotten == _forgotten) {
+        final keeps = forgotten == _forgotten;
+        if (keeps) {
           _keep(cacheKey, (
             app: null,
             refused: error,
@@ -176,8 +177,8 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
           ), now);
         }
         onRefused?.call(
-          'Reverb application refused for ${ttl.inSeconds} s: '
-          '${error.message}',
+          'Reverb application refused${keeps ? ' for ${ttl.inSeconds} s' : ''}'
+          ': ${error.message}',
         );
         throw error;
       },

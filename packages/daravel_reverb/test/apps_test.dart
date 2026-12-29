@@ -164,6 +164,16 @@ void main() {
         } on BroadcastAppRefused catch (_) {}
         expect(provider.cached, 0, reason: key);
       }
+      // It is told, but not that it lasts.
+      final told = <String>[];
+      final telling = DatabaseAppProvider(
+        app.container.make<DatabaseManager>(),
+        onRefused: told.add,
+      );
+      final refused = Future.sync(() => telling.byKey('key-bad'));
+      telling.forget();
+      await expectLater(refused, throwsA(isA<BroadcastAppRefused>()));
+      expect(told.single, startsWith('Reverb application refused: '));
       // One that began after it is, also when an older one ends later.
       final older = Future.sync(() => provider.byKey('key-b'));
       provider.forget();
