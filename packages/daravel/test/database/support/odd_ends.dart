@@ -762,6 +762,9 @@ final class _Model {
   /// Whether the client cannot know which end was the last.
   var isInDoubt = false;
 
+  /// Whether the first row went with a rollback that the client cannot see.
+  var isFirstLostUnseen = false;
+
   /// Whether the call has to fail although all may be saved: on SQLite after an
   /// error that left nothing open, and once Daravel's client for PostgreSQL has
   /// refused a text.
@@ -887,18 +890,12 @@ final class _Model {
       case _Act.seemsToRollBack:
         isInDoubt = isInDoubt || server == _Server.postgresPackage && !isOpen;
       case _Act.hiddenRollback:
-        if (isOpen) {
-          _rollBack();
-        }
+        _rollBackUnseen();
       case _Act.hiddenRollbackAndBegin:
-        if (isOpen) {
-          _rollBack();
-        }
+        _rollBackUnseen();
         isOpen = true;
       case _Act.failsAndRollsBack:
-        if (isOpen) {
-          _rollBack();
-        }
+        _rollBackUnseen();
         return false;
       case _Act.endsWithin:
         return !isOpen && isAlone;
@@ -945,6 +942,13 @@ final class _Model {
     last = _End.lost;
     isInDoubt = false;
     _close(isSaved: false);
+  }
+
+  void _rollBackUnseen() {
+    if (isOpen) {
+      isFirstLostUnseen = isFirstLostUnseen || _written.contains(1);
+      _rollBack();
+    }
   }
 
   void _close({required bool isSaved}) {
@@ -1074,13 +1078,16 @@ final class _Body {
     final there = [
       for (final row in await db.table(table).orderBy('n').get()) row['n'],
     ];
+    // They were registered with the first row, and follow it.
+    final callback = isDone && there.contains(1) ? 'committed' : 'undone';
     final faults = [
       if (expected != null && expected != isDone)
         'ended with "$end", and not ${expected ? 'done' : 'with an error'}',
       if ('$there' != '${[0, ...model.saved..sort()]}')
         'left $there, and not ${[0, ...model.saved]}',
-      if ('$heard' != '[${isDone ? 'committed' : 'undone'}]')
-        'called $heard after "$end"',
+      if ('$heard' != '[$callback]' &&
+          !(isDone && model.isFirstLostUnseen && '$heard' == '[committed]'))
+        'called $heard after "$end", and not $callback',
       if (runs != 1) 'ran $runs times',
       ...caught.where((error) => error.startsWith('REFUSED')),
     ];
