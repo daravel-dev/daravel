@@ -1091,6 +1091,34 @@ void main() {
       // Older pages leave it, and each event moves it on.
       expect(page, contains('if (before == null) state.size = data.size;'));
       expect(page, contains('from: state.size, levels:'));
+      // Read only, not run: an answer for an earlier choice (file, filter)
+      // is thrown away, an error too, and the tail of that choice is closed
+      // before the next page is asked for.
+      String body(String name) {
+        final start = page.indexOf('async function $name() {');
+        return page.substring(start, page.indexOf('\n}\n', start));
+      }
+
+      expect(
+        body('page'),
+        stringContainsInOrder([
+          'const asked = ++state.asked;',
+          "await api('/api/entries?'",
+          'if (asked !== state.asked) return false;',
+          "byId('list')",
+          'catch (e) {',
+          'if (asked !== state.asked) return false;',
+          'status(e.message);',
+        ]),
+      );
+      expect(
+        body('reload'),
+        stringContainsInOrder([
+          'state.source?.close(); state.source = null;',
+          'if (await page() && ',
+          'setLive(true)',
+        ]),
+      );
       expect(
         page,
         contains('state.size = Number(e.lastEventId) || state.size;'),

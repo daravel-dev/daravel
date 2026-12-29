@@ -88,7 +88,7 @@ pre{margin:0;padding:10px 12px;background:var(--soft);border-radius:6px;overflow
 'use strict';
 const base = document.body.dataset.base;
 const levels = ['emergency','alert','critical','error','warning','notice','info','debug'];
-const state = {file: new URLSearchParams(location.search).get('file'), next: null, levels: new Set(), search: '', source: null};
+const state = {file: new URLSearchParams(location.search).get('file'), next: null, asked: 0, levels: new Set(), search: '', source: null};
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const qs = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString();
 const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -151,17 +151,20 @@ function select(name) {
 }
 
 async function reload() {
+  state.source?.close(); state.source = null;
   state.next = state.size = null;
   byId('list').replaceChildren();
-  await page();
-  if (byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
+  if (await page() && byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
 }
 
 async function page() {
   status('Loading…');
   const before = state.next;
+  // Another file or filter may be chosen before the answer is there.
+  const asked = ++state.asked;
   try {
     const data = await api('/api/entries?' + qs({file: state.file, before, levels: [...state.levels].join(','), search: state.search}));
+    if (asked !== state.asked) return false;
     const list = byId('list');
     list.querySelector('.more')?.remove();
     for (const entry of data.entries) list.append(render(entry, false));
@@ -175,7 +178,11 @@ async function page() {
       const wrap = el('div', 'more'); wrap.append(more); list.append(wrap);
     }
     status(data.entries.length + (data.entries.length === 1 ? ' entry' : ' entries') + ' · ' + size(data.size));
-  } catch (e) { status(e.message); }
+  } catch (e) {
+    if (asked !== state.asked) return false;
+    status(e.message);
+  }
+  return true;
 }
 
 function setLive(on) {
