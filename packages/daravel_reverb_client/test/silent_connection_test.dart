@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
 import 'package:test/test.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'fake_pusher.dart';
 
@@ -32,6 +33,7 @@ void main() {
     Duration connect = const Duration(seconds: 1),
     Duration activity = const Duration(seconds: 120),
     Duration pong = const Duration(seconds: 30),
+    EchoConnector? connector,
   }) {
     final client = Echo.reverb(
       key: 'app-key',
@@ -40,6 +42,7 @@ void main() {
       connectTimeout: connect,
       activityTimeout: activity,
       pongTimeout: pong,
+      connector: connector,
       reconnectBase: const Duration(milliseconds: 20),
       reconnectMax: const Duration(milliseconds: 200),
       autoConnect: false,
@@ -87,10 +90,18 @@ void main() {
       final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       var asked = 0;
       final sockets = <Socket>[];
+      var ended = 0;
       silent.listen((socket) {
         asked++;
         sockets.add(socket);
-        socket.listen((_) {}, onError: (Object _) {});
+        socket.listen(
+          (_) {},
+          onError: (Object _) {},
+          onDone: () {
+            ended++;
+            socket.destroy();
+          },
+        );
       });
       addTearDown(() async {
         for (final socket in sockets) {
@@ -98,8 +109,30 @@ void main() {
         }
         await silent.close();
       });
-      echo(host: 'ws://127.0.0.1:${silent.port}').connect();
+      final client = echo(host: 'ws://127.0.0.1:${silent.port}')..connect();
       await until(() => asked > 1, 'a second try');
+      // The one before does not stay open for ever.
+      await until(() => ended == 1, 'the first connection closed');
+      await client.disconnect();
+      await until(() => ended == 2, 'the second one closed');
+    });
+
+    test('a WebSocket that fails as it is given up is no error of '
+        'nobody', () async {
+      final thrown = <Object>[];
+      await runZonedGuarded(() async {
+        final client = echo(
+          connect: const Duration(milliseconds: 50),
+          connector: (_) => _Unclosable(),
+        )..connect();
+        await until(
+          () => client.connectionState == EchoConnectionState.unavailable,
+          'given up',
+        );
+        await client.disconnect();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }, (error, _) => thrown.add(error));
+      expect(thrown, isEmpty);
     });
 
     test('each try that ran out gives the next one twice the time', () async {
@@ -151,6 +184,8 @@ void main() {
       final client = echo(
         host: 'ws://127.0.0.1:${server.port}',
         connect: const Duration(seconds: 15),
+        // One of the application's: the client can only ask it to close.
+        connector: WebSocketChannel.connect,
       )..connect();
       final request = await asked.future;
       await client.disconnect().timeout(const Duration(seconds: 2));
@@ -339,4 +374,43 @@ void main() {
       });
     }
   });
+}
+
+/// A WebSocket that never opens, and fails when it is closed.
+final class _Unclosable implements WebSocketChannel {
+  @override
+  final Stream<Object?> stream = Stream.fromFuture(Completer<Object?>().future);
+
+  @override
+  WebSocketSink get sink => _sink;
+
+  // ignore: close_sinks
+  final WebSocketSink _sink = _UnclosableSink();
+
+  @override
+  final Future<void> ready = Completer<void>().future;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _UnclosableSink implements WebSocketSink {
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) async =>
+      throw const SocketException('gone');
+
+  @override
+  Future<void> get done => Completer<void>().future;
+
+  @override
+  void add(Object? data) {}
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<Object?> stream) async {}
 }

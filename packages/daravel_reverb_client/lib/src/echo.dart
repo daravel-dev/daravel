@@ -6,6 +6,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'auth.dart';
 import 'auth_support.dart';
+import 'connect.dart' if (dart.library.io) 'connect_io.dart';
 import 'secretbox.dart';
 
 /// The client's version, sent in the connection URL (`version=`).
@@ -58,7 +59,7 @@ final class Echo {
     String path = '',
     this.auth,
     this.namespace = 'App.Events',
-    EchoConnector? connector,
+    this._connector,
     this.reconnectBase = const Duration(seconds: 1),
     this.reconnectMax = const Duration(seconds: 30),
     this.pongTimeout = const Duration(seconds: 30),
@@ -67,7 +68,6 @@ final class Echo {
     Random? random,
     bool autoConnect = true,
   }) : uri = _endpoint(host, path, key),
-       _connector = connector ?? WebSocketChannel.connect,
        _clientActivity = activityTimeout ?? const Duration(seconds: 120),
        _random = random ?? Random() {
     if (autoConnect) {
@@ -122,7 +122,7 @@ final class Echo {
   /// one twice the time, up to four times this.
   final Duration connectTimeout;
 
-  final EchoConnector _connector;
+  final EchoConnector? _connector;
   final Duration _clientActivity;
   final Random _random;
 
@@ -136,6 +136,9 @@ final class Echo {
 
   /// Whether [_socket] is open (its upgrade was answered).
   bool _opened = false;
+
+  /// Ends the try of [_socket] while it is not open.
+  void Function()? _abort;
   StreamSubscription<Object?>? _subscription;
   EchoConnectionState _state = EchoConnectionState.initialized;
   String? _socketId;
@@ -215,6 +218,7 @@ final class Echo {
     _stopTimers();
     final socket = _socket;
     final opened = _opened;
+    final abort = _abort;
     _socket = null;
     final subscription = _subscription;
     _subscription = null;
@@ -229,6 +233,7 @@ final class Echo {
     } else {
       // Not open yet, and maybe never: closed if it opens after all.
       closed?.ignore();
+      abort?.call();
     }
   }
 
@@ -404,7 +409,8 @@ final class Echo {
     _subscription = null;
     if (previous != null) {
       unawaited(previousSubscription?.cancel());
-      unawaited(previous.sink.close(1000));
+      previous.sink.close(1000).ignore();
+      _abort?.call();
     }
     _setState(EchoConnectionState.connecting);
     // A listener may have called [disconnect], and [connect] after it.
@@ -413,7 +419,14 @@ final class Echo {
     }
     final WebSocketChannel socket;
     try {
-      socket = _connector(uri);
+      if (_connector case final connector?) {
+        socket = connector(uri);
+        _abort = null;
+      } else {
+        final opening = openWebSocket(uri);
+        socket = opening.channel;
+        _abort = opening.abort;
+      }
     } on Object {
       _lost(null);
       return;
@@ -456,7 +469,8 @@ final class Echo {
   void _abandon([int? code, int closeWith = 1000]) {
     final socket = _socket;
     unawaited(_subscription?.cancel());
-    unawaited(socket?.sink.close(closeWith));
+    socket?.sink.close(closeWith).ignore();
+    _abort?.call();
     _lost(code);
   }
 
