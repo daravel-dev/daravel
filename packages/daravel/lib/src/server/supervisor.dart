@@ -1266,7 +1266,12 @@ final class Supervisor {
             );
             worker.killed = killed = true;
             isolate.kill(priority: Isolate.immediate);
-            return exited.future;
+            return exited.future.timeout(
+              _killAllowance,
+              onTimeout: () => throw StateError(
+                'It was killed and does not end: it stands in a native call.',
+              ),
+            );
           },
         );
         final ready = await replaced.future.timeout(
@@ -1636,7 +1641,8 @@ enum WorkerRestartStatus {
   /// Its replacement was not ready in time: the round stopped here.
   timedOut,
 
-  /// Its replacement failed to start: the round stopped here.
+  /// Its replacement failed to start, or it did not end when it was killed:
+  /// the round stopped here.
   failed,
 
   /// Not restarted: respawning already, the only one that serves, after a

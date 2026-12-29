@@ -742,10 +742,15 @@ final class ProcessSupervisor {
       onTimeout: () {
         logger.warning('Process ${child.pid} did not stop in time; killing.');
         child.kill(ProcessSignal.sigkill);
-        return child.exitCode;
+        return child.exitCode.timeout(_killAllowance, onTimeout: () => -1);
       },
     );
   }
+
+  /// How long the end of a killed process is waited for. The system ends it
+  /// at once, but for one that waits in the kernel (for a disk that does not
+  /// answer).
+  static const Duration _killAllowance = Duration(seconds: 2);
 
   /// The index of the child that holds the most memory, of those that have
   /// run long enough to be replaced; null when none has.

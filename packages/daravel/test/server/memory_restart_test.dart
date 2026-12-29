@@ -141,6 +141,7 @@ void main() {
       Future<void> Function(_FakeChild child)? beforeListening,
       String executable = 'unused',
       Duration readyTimeout = const Duration(seconds: 30),
+      Duration shutdownTimeout = const Duration(seconds: 30),
     }) async {
       memory = FakeMemory(minUptime: minUptime)
         ..held = {}
@@ -155,6 +156,7 @@ void main() {
           port: await freePort(held.length),
           memory: const MemoryThresholds(restartPercent: 90),
           readyTimeout: readyTimeout,
+          shutdownTimeout: shutdownTimeout,
         ),
         processes: held.length,
         logger: Logger(handlers: [log]),
@@ -326,6 +328,18 @@ void main() {
       await until('the drain', () => child.signals.isNotEmpty);
       return child;
     }
+
+    test('goes on when nothing ends the process that was to go', () async {
+      await start([20, 50, 25], shutdownTimeout: Duration.zero);
+      final child = started[1]..drains = true;
+      memory.percent = 95;
+      await until('the drain', () => child.signals.isNotEmpty);
+      final reads = memory.reads;
+      await until('more readings', () => memory.reads > reads);
+      expect(child.signals.last, ProcessSignal.sigkill);
+      expect(started[0].signals.followedBy(started[2].signals), isEmpty);
+      child.end();
+    });
 
     test('takes none away when its program is gone', () async {
       final program = File('${directory.absolute.path}/server')..createSync();

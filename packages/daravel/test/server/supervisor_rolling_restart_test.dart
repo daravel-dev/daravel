@@ -120,6 +120,7 @@ void main() {
   Future<Supervisor> supervised(
     int isolates, {
     Duration readyTimeout = const Duration(seconds: 60),
+    Duration shutdownTimeout = const Duration(seconds: 5),
   }) async {
     final supervisor = Supervisor(
       rollingApp,
@@ -128,7 +129,7 @@ void main() {
         port: port,
         isolates: isolates,
         handleSignals: false,
-        shutdownTimeout: const Duration(seconds: 5),
+        shutdownTimeout: shutdownTimeout,
         readyTimeout: readyTimeout,
       ),
       logger: Logger(minimumLevel: .critical),
@@ -273,6 +274,29 @@ void main() {
       expect(drained, isNotEmpty);
       expect(least, 2, reason: 'workers that listened before each drain');
     });
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a round ends, though a worker does not: it stands in a native '
+      'call', () async {
+    final supervisor = await supervised(
+      2,
+      shutdownTimeout: const Duration(seconds: 1),
+    );
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:$port/hang'),
+    );
+    request.close().ignore();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    // Whichever hangs has its turn within the round.
+    final result = await supervisor.rollingRestart().timeout(
+      const Duration(seconds: 10),
+    );
+    expect(result.completed, isFalse);
+    expect(
+      result.workers.map((w) => w.status),
+      contains(WorkerRestartStatus.failed),
+    );
+    expect((await boot(fresh: true))['boot'], isNotNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test("a round waits for a replacement as long as the server's ready "
