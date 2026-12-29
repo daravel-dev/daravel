@@ -12,6 +12,14 @@ import 'sqlite_ddl.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
 
+// No member of SchemaGrammar: a class that implements it would lack it.
+extension on SchemaGrammar {
+  /// Quotes [name], which the database itself gave for a table or a key,
+  /// whatever characters it has: another tool may have made it.
+  String wrapExisting(String name) =>
+      '$quoteOpen${name.replaceAll(quoteClose, quoteClose * 2)}$quoteClose';
+}
+
 /// Executes schema operations against a [QueryExecutor] (`Schema::create`,
 /// `Schema::table`, `Schema::dropIfExists`, `Schema::hasTable`...).
 final class SchemaBuilder {
