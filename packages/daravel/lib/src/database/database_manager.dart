@@ -276,10 +276,12 @@ final class DatabaseManager {
   /// runs for every query of the isolate until removed. The returned
   /// function removes this one.
   void Function() listen(void Function(QueryExecuted event) listener) {
-    _queryListeners = [..._queryListeners, listener];
+    // One of its own for each call: [listener] may be registered twice.
+    void entry(QueryExecuted event) => listener(event);
+    _queryListeners = [..._queryListeners, entry];
     return () => _queryListeners = [
       for (final other in _queryListeners)
-        if (!identical(other, listener)) other,
+        if (!identical(other, entry)) other,
     ];
   }
 
@@ -348,10 +350,11 @@ final class DatabaseManager {
   void Function() listenTransactions(
     void Function(TransactionEvent event) listener,
   ) {
-    _transactionListeners = [..._transactionListeners, listener];
+    void entry(TransactionEvent event) => listener(event);
+    _transactionListeners = [..._transactionListeners, entry];
     return () => _transactionListeners = [
       for (final other in _transactionListeners)
-        if (!identical(other, listener)) other,
+        if (!identical(other, entry)) other,
     ];
   }
 

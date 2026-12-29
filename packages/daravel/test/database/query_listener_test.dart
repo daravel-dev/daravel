@@ -81,6 +81,41 @@ void main() {
     });
   });
 
+  test('one function registered twice is told twice, and each stops for '
+      'itself', () async {
+    await app.run(() async {
+      final db = app.container.make<DatabaseManager>();
+      var queries = 0;
+      var transactions = 0;
+      void query(QueryExecuted _) => queries++;
+      void transaction(TransactionEvent _) => transactions++;
+      final stops = [DB.listen(query), DB.listen(query)];
+      final ends = [
+        db.listenTransactions(transaction),
+        db.listenTransactions(transaction),
+      ];
+
+      Future<(int, int)> heard() async {
+        queries = transactions = 0;
+        await DB.select('SELECT 1');
+        final ofQuery = queries;
+        await DB.transaction(() async {});
+        return (ofQuery, transactions);
+      }
+
+      final (_, both) = await heard();
+      expect(queries, greaterThan(0));
+      stops.first();
+      stops.first();
+      ends.first();
+      ends.first();
+      expect(await heard(), (1, both ~/ 2), reason: 'the other one stays');
+      stops.last();
+      ends.last();
+      expect(await heard(), (0, 0));
+    });
+  });
+
   test('no listeners, no wrapping', () async {
     await app.run(() async {
       // Errors are always translated; listening wraps only with listeners.
