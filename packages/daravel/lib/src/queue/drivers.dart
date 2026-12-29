@@ -2205,38 +2205,40 @@ final class DatabaseFailedJobProvider
   }) => _between(after, upTo, queue).count();
 
   @override
-  Future<FailedJob?> find(Object id) async {
-    for (final query in _named(id)) {
-      if (await query.first() case final row?) {
-        return _fromRow(row);
-      }
-    }
-    return null;
-  }
+  Future<FailedJob?> find(Object id) async => switch (await _named(id)) {
+    final row? => _fromRow(row),
+    null => null,
+  };
 
+  /// What a text names is deleted by its row id: two that forget one record
+  /// at once do not reach the record that has this text as its row id.
   @override
   Future<bool> forget(Object id) async {
-    for (final query in _named(id)) {
-      if (await query.delete() > 0) {
-        return true;
-      }
-    }
-    return false;
+    final rowId = id is int ? id : (await _named(id))?['id'];
+    return rowId != null && await _query().where('id', rowId).delete() > 0;
   }
 
-  /// Where the failed job [id] names is, the first that has one: an `int` is
-  /// a row id. A text is a `uuid` (Laravel's `DatabaseUuidFailedJobProvider`
-  /// looks up only that), or else a row id when an `int` writes it back
-  /// exactly (`'12'`; not `'012'`, `'+12'`, `' 12'` or a value past 64 bits).
-  /// Any other value is never compared with the integer `id` column, where a
-  /// database would reject it or read its leading digits.
-  Iterable<QueryBuilder> _named(Object id) sync* {
-    if (id is! int) {
-      yield _query().where('uuid', '$id');
+  /// The row of the failed job that [id] names: an `int` is a row id. A text
+  /// is a `uuid` (Laravel's `DatabaseUuidFailedJobProvider` looks up only
+  /// that), or else a row id when an `int` writes it back exactly (`'12'`;
+  /// not `'012'`, `'+12'`, `' 12'` or a value past 64 bits). Any other value
+  /// is never compared with the integer `id` column, where a database would
+  /// reject it or read its leading digits.
+  ///
+  /// One query for both, so that they are of the same moment.
+  Future<Map<String, Object?>?> _named(Object id) async {
+    final rowId = _failedJobRowId(id);
+    if (id is int) {
+      return _query().where('id', rowId).first();
     }
-    if (_failedJobRowId(id) case final rowId?) {
-      yield _query().where('id', rowId);
+    final query = _query().where('uuid', '$id');
+    if (rowId == null) {
+      return query.first();
     }
+    final rows = await query.orWhere('id', rowId).get();
+    // One with another id is here for its uuid.
+    return rows.where((row) => row['id'] != rowId).firstOrNull ??
+        rows.firstOrNull;
   }
 
   @override

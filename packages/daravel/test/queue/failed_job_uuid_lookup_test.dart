@@ -198,7 +198,26 @@ void failedJobLookup(ConnectionConfig Function() connection) {
     expect(await provider.forget(decoyId), isFalse);
     expect(await provider.forget('$decoyId'), isTrue);
     expect(await ids(), [targetId]);
+
+    // Two at once mean the same record.
+    await insert();
+    await db.table(table).where('id', targetId).update({'id': decoyId});
+    final both = await [
+      provider.forget('$decoyId'),
+      provider.forget('$decoyId'),
+    ].wait;
+    expect(both, unorderedEquals([true, false]));
+    expect(await ids(), [decoyId]);
   });
+
+  test('a text is looked up once', () async {
+    final asked = <String>[];
+    final stop = db.listen((event) => asked.add(event.sql));
+    await provider.find('$decoyId');
+    stop();
+    expect(asked, hasLength(1));
+  });
+
   group('replace', () {
     Future<Object> replace(Object id, {String uuid = targetUuid}) =>
         provider.replace(
