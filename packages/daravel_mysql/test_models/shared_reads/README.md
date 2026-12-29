@@ -119,7 +119,8 @@ server may say nothing any more:
 
 - `LimitTold`: nobody gets the answer to nothing of a read that the limit has cut
   short, also when several answers are read at once, when nobody answers the
-  question how many it has hit, or when it hits that question.
+  question how many it has hit, when it hits that question, or when the driver
+  did not know the count before.
 - `NotAgain`: as long as the driver knows the count, no read runs once more
   because of it unless the limit has hit one of its batch without an error.
 - `NeverMore`: the driver never believes in more hits than there were.

@@ -91,6 +91,7 @@ mutant Kept anew 'Rest(text)' cache Once
 # The server's own limit. That a FLUSH STATUS hides a hit is known.
 mutant Limit all 's.b.now >= Near' FALSE LimitTold
 mutant Limit none 'Nothing(t.b.got[n].a)' FALSE LimitTold
+mutant Limit before 'THEN None' 'THEN 0' LimitTold
 mutant Limit more 'Told(t.b)' 'Told(t.b) + 1' LimitTold
 mutant Limit more 'more > Told(t.b)' TRUE NotAgain
 mutant Limit flush FALSE TRUE LimitTold

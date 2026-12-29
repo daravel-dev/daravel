@@ -70,8 +70,9 @@ Settle(t, more) ==
                   ELSE more > Told(t.b)}, more)                   \* more fence
 \* _LimitCheck._end, with the count that the server gave, if any, after [time].
 Counted(t, count, time) ==
-    LET more == IF count = None \/ t.known = None \/ count < t.known
-                THEN None ELSE count - t.known
+    LET more == IF t.known = None THEN None                       \* before fence
+                ELSE IF count = None \/ count < t.known THEN None
+                ELSE count - t.known
     IN Settle([t EXCEPT !.known = IF time >= Near THEN None ELSE count], more)
 \* The question is a statement as well: the limit may hit it, before it has
 \* counted or after.
