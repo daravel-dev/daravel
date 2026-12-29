@@ -970,6 +970,9 @@ final class HorizonMaster {
         if (w != null) {
           _onGone(w, crashed: !w._saidExited);
         }
+      case ['booting', final String name, final String sessions]:
+        // Only that: how long it boots is counted from its start.
+        _worker(name)?.sessions = sessions;
       case ['judge', final String name, final String reservation]:
         // Sent by [_checkGrace]: its worker's earlier reports are read.
         if (_worker(name) case final w?) {

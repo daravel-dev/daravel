@@ -26,6 +26,50 @@ Application hungApp() =>
         .withProviders([_HungProvider()])
         .create();
 
+/// An application that hangs while it boots, with a database session open.
+Application hungOnSessionApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_CONNECTION': 'mysql'})
+        .withDatabaseDriver('mysql', (_, _) => _SessionDriver())
+        .withLogLevel(LogLevel.critical)
+        .withProviders([_HungOnSessionProvider()])
+        .create();
+
+final class _HungOnSessionProvider extends ServiceProvider {
+  @override
+  void register(Container container) {}
+
+  @override
+  Future<void> boot(Container container) async {
+    await container.make<DatabaseManager>().connection();
+    await Completer<void>().future;
+  }
+}
+
+/// A database on a server, with one session.
+final class _SessionDriver implements SessionTerminatingDriver {
+  @override
+  String get name => 'mysql';
+
+  @override
+  SqlDialect get dialect => SqlDialect.mysql;
+
+  @override
+  bool get isConnected => true;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  List<String> sessionIds() => const ['41'];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// An application that cannot be built.
 Application brokenApp() => throw StateError('no such setting');
 
@@ -1131,6 +1175,43 @@ void main() {
       ],
       ['boot'],
     );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the sessions a worker opened while it boots are ended when it is '
+      'killed for that', () async {
+    final ended = <(String, String)>[];
+    final events = <(String, Map<String, Object?>)>[];
+    final master = HorizonMaster(
+      hungOnSessionApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+          ),
+        ],
+        heartbeat: Duration(milliseconds: 250),
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+      crashDelay: (_) => const Duration(seconds: 30),
+      terminateSession: (connection, id) async {
+        ended.add((connection, id));
+        return true;
+      },
+      onEvent: (event, data) => events.add((event, data)),
+    )..bootTimeout = const Duration(seconds: 3);
+    addTearDown(() => master.stop(timeout: Duration.zero));
+    await master.start();
+    final worker = master.workers('s').single;
+    await until(() => events.any((e) => e.$1 == 'WorkerKilled'), 'the kill');
+    expect(worker.ready, isFalse);
+    final killed = events.firstWhere((e) => e.$1 == 'WorkerKilled').$2;
+    expect(killed['reason'], 'boot');
+    expect(ended, [('mysql', '41')]);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a poll of the signals that is never answered is given up: a later '

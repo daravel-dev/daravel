@@ -98,7 +98,16 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
       app.coordinator = RemoteCoordinatorChannel(port, worker: start.name);
     }
     final booted = app;
+    // What a boot that hangs has opened by then: no heartbeat, so it is not
+    // taken for a worker that runs.
+    beat = Timer.periodic(start.heartbeat, (_) {
+      if (booted.container.resolved<DatabaseManager>() case final database?) {
+        final open = encodeSessions(database.openSessions());
+        start.master.send(<Object>['booting', start.name, open]);
+      }
+    });
     await booted.boot();
+    beat.cancel();
     final database = booted.container.make<DatabaseManager>();
     String sessions() => encodeSessions(database.openSessions());
     final queues = booted.container.make<QueueManager>();
