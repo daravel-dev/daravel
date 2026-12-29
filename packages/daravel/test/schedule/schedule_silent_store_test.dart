@@ -22,7 +22,10 @@ void main() {
 
   /// Runs the minute, with every wait of a second or more a hundred times
   /// shorter.
-  Future<List<TaskRunResult>> run({void Function(Scheduler)? beside}) {
+  Future<List<TaskRunResult>> run({
+    void Function(Scheduler)? beside,
+    Logger? logger,
+  }) {
     Clock.fake(at);
     final locks = CacheRepository(store);
     final scheduler = Scheduler(
@@ -30,6 +33,7 @@ void main() {
       environment: 'testing',
       lockStore: locks,
       signalStore: locks,
+      logger: logger,
     );
     return runZoned(
       () {
@@ -70,6 +74,28 @@ void main() {
     await pumpEventQueue();
     expect(store.owners, isEmpty);
   });
+
+  for (final (how, release) in [
+    ('fails', () => Future<void>.error(StateError('store is down'))),
+    ('is not answered', () => Completer<void>().future),
+  ]) {
+    test('the log says when the release of a late lock $how', () async {
+      final log = StringBuffer();
+      task('first');
+      final answer = Completer<void>();
+      store.acquiring['first'] = answer.future;
+      await run(
+        logger: Logger(out: log, err: log),
+        beside: (_) => Timer(const Duration(milliseconds: 400), () {
+          store.releases = release()..ignore();
+          answer.complete();
+        }),
+      );
+      // The release has five seconds, here a hundredth of them.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect('$log', contains('Could not release a lock of [first]'));
+    });
+  }
 
   test('a single-server lock that is not answered costs its own task '
       'only', () async {

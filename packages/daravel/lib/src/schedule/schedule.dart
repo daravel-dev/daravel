@@ -1439,7 +1439,7 @@ final class Scheduler {
           return (skipped: await _skipped(task, 'late'), execution: null);
         }
         final server = store.lock(serverLockName(task, at), ttl: left);
-        final owned = servers?[task] != false && await _acquire(server);
+        final owned = servers?[task] != false && await _acquire(task, server);
         servers?[task] = owned;
         if (!owned) {
           return (
@@ -1456,7 +1456,7 @@ final class Scheduler {
         );
         final bool free;
         try {
-          free = await _acquire(lock);
+          free = await _acquire(task, lock);
         } on Object {
           // Nothing ran: the minute is for another server, unless the next
           // tick tries again here.
@@ -1506,13 +1506,13 @@ final class Scheduler {
   /// Acquires [lock], or fails after [_lockTimeout] instead of holding up the
   /// tasks after this one, minute after minute. A lock that comes later is
   /// given back.
-  static Future<bool> _acquire(Lock lock) {
+  Future<bool> _acquire(ScheduledTask task, Lock lock) {
     final acquiring = lock.acquire();
     return acquiring.timeout(
       _lockTimeout,
       onTimeout: () {
         acquiring
-            .then<Object?>((owned) => owned ? lock.release() : null)
+            .then((owned) => owned ? _releaseLogged(task, lock) : null)
             .ignore();
         throw TimeoutException(
           'The lock store did not answer for [${lock.name}]',
