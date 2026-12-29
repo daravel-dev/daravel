@@ -2052,12 +2052,12 @@ final class _MinuteNotes {
     }
   }
 
-  /// For an hour: a scheduler that is held up on one task comes to the others
-  /// of its minute much later.
+  /// For a day: a scheduler that is held up on one task comes to the others of
+  /// its minute much later. The next day has the same names, with another minute.
   Future<void> _write(String name) async {
     try {
       await _store
-          .put(_key(name), _minute, ttl: const Duration(hours: 1))
+          .put(_key(name), _minute, ttl: const Duration(days: 1))
           .timeout(_patience);
     } on Object catch (error) {
       _onUnnoted(error);

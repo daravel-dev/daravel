@@ -146,7 +146,7 @@ void main() {
     expect(ran, ['a', 'b', 'a', 'b']);
   });
 
-  test('also when it comes to them minutes later', () async {
+  test('also when it comes to them hours later', () async {
     Clock.fake(now = DateTime.utc(2027, 1, 4, 7, 31));
     addTearDown(Clock.restore);
     final held = Completer<void>();
@@ -161,7 +161,7 @@ void main() {
     final next = scheduler();
     final nextWorks = next.work(tick: const Duration(milliseconds: 5));
     await until(2);
-    const late = Duration(minutes: 50);
+    const late = Duration(hours: 22);
     now = now.add(late);
     Clock.travel(late);
     held.complete();
