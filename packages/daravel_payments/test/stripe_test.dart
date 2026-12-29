@@ -186,4 +186,28 @@ void main() {
     });
     expect((await record())!.status, PaymentStatus.failed);
   });
+
+  for (final (allowed, type) in [
+    (['card'], 'card'),
+    // One of the two, and the event does not say which.
+    (['card', 'us_bank_account'], null),
+  ]) {
+    test('payment_type of a session that takes $allowed is $type', () async {
+      await app.run(
+        () => Payment.checkout(
+          const PaymentRequest(
+            orderId: 'ORDER-1',
+            amount: 19.99,
+            currency: 'USD',
+          ),
+        ),
+      );
+      final event = completed();
+      ((event['data']! as Map<String, Object?>)['object']!
+              as Map<String, Object?>)['payment_method_types'] =
+          allowed;
+      expect(await notify(event), (200, '{"status":"applied"}'));
+      expect((await record())!.paymentType, type);
+    });
+  }
 }

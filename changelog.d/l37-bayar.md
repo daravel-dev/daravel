@@ -3,6 +3,7 @@
 - `daravel_payments`: `toMinorUnits` and `fromMinorUnits` count Uganda's shilling (UGX) in hundredths and BHD, JOD, KWD, OMR and TND in thousandths, as Stripe does, and `UGX` is no longer in `zeroDecimalCurrencies`. A Stripe checkout in one of these six that was started before the upgrade and is paid after it asked the customer for too little: its notification is an `amountMismatch`, where the order was marked paid.
 - `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` when the `items` do not add up to the `amount`. Give a shipping cost, a tax or a rounding a line of its own, or leave `items` out.
 - `daravel_livekit`: an event whose route answered with an error reaches the handler again when LiveKit sends it again. A handler that had done half of its work before it failed does that half twice, unless it checks.
+- `daravel_payments`: `payment_type` of a Stripe payment is null when the session takes more than one payment method, where it was the first of them. The PaymentIntent has the one that was used.
 
 ### Fixed
 
@@ -18,3 +19,4 @@
 - `daravel_google`: one guest without an `email` in Google's answer, which gives it "if available", ended the whole `GoogleCalendar.list` (and `get`) with a null check error. Such a guest has an empty `email`.
 - `daravel_google`, `daravel_livekit`: a setting that is there without a value counts as not set. `GOOGLE_CALENDAR_IMPERSONATE=` asked Google for a token for nobody and was refused, `GOOGLE_CALENDAR_ID=` called a calendar without an id instead of `primary`, and `LIVEKIT_URL=` or `LIVEKIT_API_SECRET=` hid `LIVEKIT_HOST` or `LIVEKIT_SECRET_KEY`.
 - `daravel_payments`: an amount worked out with doubles, such as `100000 * 1.11` (`111000.00000000001`), is the whole amount it stands for. Midtrans' gateway refused it with `Midtrans takes whole rupiah`, and Xendit was sent all its digits.
+- `daravel_payments`: a Stripe payment by bank debit was recorded with `payment_type` `card` when the session took both: a session names the methods it accepts, not the one that was used. With one method that is the one; with several, `payment_type` is null.
