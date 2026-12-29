@@ -504,6 +504,49 @@ void main() {
     }
   });
 
+  // The time of the batch is up while that question is open. It ends once all
+  // the same, and the connection comes back.
+  test('a batch that nobody waits for any more ends once, though the server is '
+      'asked about its limit just then and never answers', () async {
+    server.other = (_, text) => text == 'SELECT VERSION() AS v'
+        ? MySqlReply.texts({'v': '11.8.10-MariaDB'})
+        : null;
+    await open(
+      make(
+        timeout: const Duration(milliseconds: 600),
+        connectTimeout: const Duration(seconds: 20),
+        mode: StatementTimeoutMode.server,
+      ),
+    );
+    var asks = 0;
+    server.other = (_, text) => switch (text) {
+      MySqlReply.asksHits => ++asks == 1 ? const [] : MySqlReply.hits(0),
+      _ => null,
+    };
+    // The batch has the 100 ms of its readers and five seconds; the question,
+    // three seconds of its own. So it is open when those five are over, with a
+    // second and a half to spare on either side for a machine that halts.
+    server.before = (value) => value == 2 && asks == 0
+        ? Future<void>.delayed(const Duration(milliseconds: 3600))
+        : Future<void>.value();
+    final first = read(0);
+    final late = [
+      for (var i = 1; i <= 4; i++)
+        expectLater(
+          (CancellationToken()
+                // ignore: invalid_use_of_internal_member
+                ..expireIn(const Duration(milliseconds: 100), 'too late'))
+              .run(() => read(i)),
+          throwsA(isA<MySQLTimeoutException>()),
+        ),
+    ];
+    await first;
+    await Future.wait(late);
+    expect(await read(7), 7);
+    expect(asks, 1);
+    expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+  });
+
   group('a read that takes long, with others in its batch,', () {
     const mariaDb = '11.8.10-MariaDB';
 
