@@ -1613,20 +1613,26 @@ final class HorizonMaster {
       _replace(plan, w.queues);
       return;
     }
+    _replaceLater(
+      plan,
+      w.queues,
+      'Horizon worker ${w.name} ${w._failed ? 'could not run' : 'crashed'}',
+    );
+  }
+
+  /// [_replace] after the delay of a crash, counted for [plan]; [what] went
+  /// wrong is logged.
+  void _replaceLater(SupervisorPlan plan, String queues, String what) {
     final now = DateTime.now();
     final recent = (_crashes[plan.name.value] ??= [])
       ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1))
       ..add(now);
     final delay = _crashDelay(recent.length);
-    logger.error(
-      'Horizon worker ${w.name} ${w._failed ? 'could not run' : 'crashed'}; '
-      'starting another in '
-      '${delay.inMilliseconds} ms.',
-    );
+    logger.error('$what; starting another in ${delay.inMilliseconds} ms.');
     _timers.add(
       Timer(delay, () {
         if (!_stopping) {
-          _replace(plan, w.queues);
+          _replace(plan, queues);
         }
       }),
     );
@@ -1636,12 +1642,26 @@ final class HorizonMaster {
   /// pool of [plan] already has `maxProcesses` workers: an `auto` pool's
   /// evaluation may have filled it in the meantime (it counts neither a
   /// worker that is stopping nor one that is gone). Below that the worker
-  /// is replaced, and an evaluation shrinks the pool by its own rules.
+  /// is replaced, and an evaluation shrinks the pool by its own rules. One
+  /// that cannot be started is tried again after the delay of a crash.
   void _replace(SupervisorPlan plan, String queues) {
     final running =
         _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
     if (running < plan.maxProcesses) {
-      unawaited(_spawn(plan, queues));
+      unawaited(
+        _spawn(plan, queues).then<void>(
+          (_) {},
+          onError: (Object e) {
+            if (!_stopping) {
+              _replaceLater(
+                plan,
+                queues,
+                'Horizon could not start a worker of ${plan.name.value}: $e',
+              );
+            }
+          },
+        ),
+      );
     }
   }
 

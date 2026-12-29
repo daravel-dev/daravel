@@ -225,6 +225,47 @@ void main() {
     expect(master.workers('s'), isEmpty, reason: 'no worker without isolate');
   });
 
+  test(
+    'a worker that cannot be started in place of one that is gone is '
+    'tried again: the pool does not stay short, and nothing is uncaught',
+    () async {
+      final port = ReceivePort();
+      addTearDown(port.close);
+      // What cannot be sent to an isolate, while there is some.
+      final held = <Object>[];
+      final log = StringBuffer();
+      final master = HorizonMaster(
+        endsHolding(held),
+        const HorizonConfig(
+          plans: [
+            SupervisorPlan(
+              name: SupervisorName('s'),
+              queues: [QueueName('a')],
+              maxProcesses: 1,
+            ),
+          ],
+          heartbeat: Duration(seconds: 1),
+        ),
+        driver: (_) => _HeldDriver(),
+        logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+        store: _CountingChannel(),
+        crashDelay: (_) => const Duration(milliseconds: 100),
+      );
+      addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+      int started() => 'started on [a]'.allMatches('$log').length;
+      await master.start();
+      held.add(port);
+      await until(
+        () => 'could not start a worker'.allMatches('$log').length > 1,
+        'two tries that failed',
+      );
+      final before = started();
+      held.clear();
+      await until(() => started() > before, 'a worker');
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   test('an evaluation under way when the master stops asks the queue nothing '
       'more after it, and a second stop does not wait for it again', () async {
     final driver = _HeldDriver();
@@ -835,3 +876,8 @@ ApplicationFactory unsendable(ReceivePort port) => () {
   port.hashCode;
   return timersApp();
 };
+
+/// A factory whose workers end at once, so that each is replaced; it cannot
+/// be sent to an isolate while [held] holds something that cannot.
+ApplicationFactory endsHolding(List<Object> held) =>
+    () => throw StateError('no application ${held.length}');
