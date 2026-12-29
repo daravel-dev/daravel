@@ -153,7 +153,8 @@ selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
 Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
-selama 15 menit.
+selama 15 menit. Hasil refresh dibuang bila key itu sementara itu sudah
+ditulis atau dihapus.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
@@ -246,6 +247,11 @@ dari package lain mendapatkannya dengan mengimplementasikan
 `LockRefreshingCacheStore`; tanpanya, `refresh` melempar
 `UnsupportedError`.
 
+`acquire` dan `refresh` juga menjawab `false` bila store membutuhkan waktu
+selama umur lock itu (disk yang lambat, perintah SQL yang menunggu): lock itu
+sudah berakhir, dan pihak lain mungkin memegangnya. Pilih `ttl` yang jauh di
+atas waktu yang mungkin dibutuhkan satu penulisan.
+
 `Cache.flush()` dan `dartisan cache:clear` menghapus nilai tetapi
 mempertahankan lock, seperti store array dan database di Laravel, sehingga
 clear di production tidak menyerahkan lock yang sedang dipegang kepada
@@ -261,7 +267,10 @@ dibaca; key yang ditulis sekali dan jarang dibaca lagi (jendela rate limit,
 id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (jadwalkan setiap jam), oleh lotre pada 2 dari 100 penulisan database
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
-file store paling sering sekali per jam.
+file store paling sering sekali per jam. Store `file` menyimpan satu file
+kosong di `mutex/` untuk setiap key yang pernah di-`add`, dihitung, atau
+dikunci; proses yang sama menghapus file yang berumur lebih dari satu jam dan
+tidak sedang dipakai.
 
 Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
 proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah

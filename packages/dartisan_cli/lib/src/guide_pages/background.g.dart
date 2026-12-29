@@ -138,7 +138,8 @@ has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
 reaches the caller. A refresh that never ends keeps the next one from its key
-for 15 minutes.
+for 15 minutes. What a refresh computed is dropped when the key was written or
+forgotten meanwhile.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
@@ -221,6 +222,10 @@ with such a `ttl` is not refused, but takes a lock that is free at once
 gets it by implementing `LockRefreshingCacheStore`; without it, `refresh`
 throws an `UnsupportedError`.
 
+`acquire` and `refresh` also answer `false` when the store took as long as the
+lock lasts (a slow disk, a statement that waited): it is over by then, and
+another may hold it. Choose a `ttl` well above the time a write may take.
+
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and
@@ -234,7 +239,9 @@ an expired entry when it is read; keys written once and rarely read again
 (rate-limit windows, revoked token ids) are deleted by `dartisan
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
 database writes (as Laravel prunes `cache_locks`) and by a background pass
-of the file store at most once an hour.
+of the file store at most once an hour. The `file` store keeps an empty file in
+`mutex/` for each key that was added, counted or locked; the same passes delete
+those that are older than an hour and not in use.
 
 The `file` store writes an entry to a temporary file and renames it, so a
 crash of the process or a full disk leaves the old entry, never half of a new
