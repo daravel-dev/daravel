@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -128,10 +129,8 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
 
   /// [sending] within [limit], or a [TimeoutException]. A response that
   /// arrives after that has no reader, and would keep its socket and what
-  /// the server still writes to it: it is read to its end and dropped,
-  /// without waiting for it, and so is the error it may end with. (A
-  /// `Response.fromStream` that runs out of time needs no such care: it
-  /// goes on reading its body to the end, and `timeout` drops its result.)
+  /// the server still writes to it: it is cancelled, which closes that
+  /// connection.
   static Future<http.StreamedResponse> _within(
     Future<http.StreamedResponse> sending,
     Duration limit,
@@ -139,12 +138,45 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
     limit,
     onTimeout: () {
       sending
-          .then((late) => late.stream.drain<void>())
+          .then((late) => late.stream.listen(null).cancel())
           .catchError((Object _) {})
           .ignore();
       throw TimeoutException(null);
     },
   );
+
+  /// The most bytes of an answer: far above any `channel_data`.
+  static const int _longest = 1 << 20;
+
+  /// [answered] with its whole body, or a [TimeoutException] when nothing
+  /// is [left]. A body that takes longer, or is too long, is not read on.
+  static Future<http.Response> _read(
+    http.StreamedResponse answered,
+    Duration Function() left,
+    String channel,
+  ) async {
+    final chunks = StreamIterator(answered.stream);
+    final body = BytesBuilder(copy: false);
+    try {
+      while (await chunks.moveNext().timeout(left())) {
+        body.add(chunks.current);
+        if (body.length > _longest) {
+          throw EchoAuthException(
+            channel,
+            answered.statusCode,
+            'longer than 1 MiB',
+          );
+        }
+      }
+    } finally {
+      chunks.cancel().ignore();
+    }
+    return http.Response.bytes(
+      body.takeBytes(),
+      answered.statusCode,
+      headers: answered.headers,
+    );
+  }
 
   @override
   Future<Map<String, Object?>> authorize(
@@ -209,9 +241,11 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
       }
       // The endpoint answered: a body that fails from here on is an error,
       // not a reason to ask again.
-      response = await http.Response.fromStream(answered).timeout(left());
+      response = await _read(answered, left, channel);
     } on TimeoutException {
       throw EchoAuthException(channel, 0, 'timeout');
+    } on EchoAuthException {
+      rethrow;
     } on Object catch (error) {
       throw EchoAuthException(channel, 0, '$error');
     } finally {

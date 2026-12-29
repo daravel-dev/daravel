@@ -191,6 +191,97 @@ void main() {
       expect(given.sent, 0);
     });
 
+    group('an answer without an end', () {
+      late ServerSocket endless;
+      late Completer<int> stopped;
+      // Before the headers, and between two pieces of the body.
+      var before = Duration.zero;
+      var pause = Duration.zero;
+
+      setUp(() async {
+        before = Duration.zero;
+        pause = const Duration(milliseconds: 20);
+        // Its own: a socket of the test before may end only now.
+        final ended = stopped = Completer<int>();
+        endless = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        endless.listen((socket) {
+          var sent = 0;
+          void stop() {
+            if (!ended.isCompleted) {
+              ended.complete(sent);
+            }
+          }
+
+          unawaited(
+            socket.done.then((_) => stop(), onError: (Object _) => stop()),
+          );
+          var asked = false;
+          socket.listen(
+            (_) async {
+              if (asked) {
+                return;
+              }
+              asked = true;
+              await Future<void>.delayed(before);
+              socket.write(
+                'HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n',
+              );
+              final piece = 'x' * 4096;
+              while (!ended.isCompleted) {
+                socket.write('1000\r\n$piece\r\n');
+                sent += piece.length;
+                await Future<void>.delayed(pause);
+              }
+            },
+            onDone: stop,
+            onError: (Object _) => stop(),
+          );
+        });
+      });
+
+      tearDown(() async {
+        if (!stopped.isCompleted) {
+          stopped.complete(-1);
+        }
+        await endless.close();
+      });
+
+      EchoAuth auth(Duration timeout) => EchoAuth.endpoint(
+        'http://127.0.0.1:${endless.port}/broadcasting/auth',
+        timeout: timeout,
+      );
+
+      test('is not read any more after the timeout', () async {
+        await expectLater(
+          auth(const Duration(milliseconds: 500))
+              .authorize('1.2', 'private-orders'),
+          throwsA(refused(0, 'timeout')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
+
+      test('nor when it began only after the timeout', () async {
+        before = const Duration(milliseconds: 500);
+        await expectLater(
+          auth(const Duration(milliseconds: 200))
+              .authorize('1.2', 'private-orders'),
+          throwsA(refused(0, 'timeout')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
+
+      test('is refused past 1 MiB, long before the timeout', () async {
+        pause = Duration.zero;
+        await expectLater(
+          auth(const Duration(seconds: 20))
+              .authorize('1.2', 'private-orders')
+              .timeout(const Duration(seconds: 9)),
+          throwsA(refused(200, 'longer than 1 MiB')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
+    });
+
     test("a client the application gives is used and not closed; the "
         "client's own is closed by disconnect and made again", () async {
       final given = _CountingClient();
