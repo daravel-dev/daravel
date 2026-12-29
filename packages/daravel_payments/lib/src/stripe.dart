@@ -268,9 +268,11 @@ final class StripeGateway implements PaymentGateway {
           ? null
           : fromMinorUnits(total, currency),
       currency: currency,
-      // What the session takes; how it was paid only when that is one thing.
+      // What the session takes; how it was paid only when that is one thing,
+      // and when there was something to pay.
       paymentType: switch (session['payment_method_types']) {
-        [final String only] => only,
+        [final String only] when status == PaymentStatus.paid && total != 0 =>
+          only,
         _ => null,
       },
       reference: session['id'] as String?,

@@ -87,6 +87,7 @@ void main() {
         'status': 'complete',
         'payment_status': paymentStatus,
         'amount_total': total,
+        'payment_method_types': ['card'],
         'currency': 'usd',
       },
     },
@@ -272,5 +273,23 @@ void main() {
     await app.run(() => Payment.checkout(order('ISK', 5000)));
     final form = Uri.splitQueryString(http.recorded.single.body);
     expect(form['line_items[0][price_data][unit_amount]'], '500000');
+  });
+
+  test('an order that expired unpaid has no payment_type', () async {
+    await app.run(
+      () => Payment.checkout(
+        const PaymentRequest(
+          orderId: 'ORDER-1',
+          amount: 19.99,
+          currency: 'USD',
+        ),
+      ),
+    );
+    await notify({
+      ...completed(paymentStatus: 'unpaid'),
+      'type': 'checkout.session.expired',
+    });
+    expect((await record())!.status, PaymentStatus.expired);
+    expect((await record())!.paymentType, isNull);
   });
 }
