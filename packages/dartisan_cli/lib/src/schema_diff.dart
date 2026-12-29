@@ -1408,12 +1408,17 @@ Future<void> copySqlite(
   int pages = 25600,
   bool Function()? stopped,
 }) async {
-  final still = Stopwatch()..start();
-  double? before;
-  await for (final copied in source.backup(target, nPage: pages)) {
+  void check() {
     if (stopped?.call() ?? false) {
       throw StateError('stopped by a signal');
     }
+  }
+
+  check();
+  final still = Stopwatch()..start();
+  double? before;
+  await for (final copied in source.backup(target, nPage: pages)) {
+    check();
     if (copied != before) {
       before = copied;
       still.reset();

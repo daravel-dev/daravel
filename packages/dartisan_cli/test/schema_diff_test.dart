@@ -1077,6 +1077,11 @@ void main() {
       );
       expect(steps, 2);
     });
+
+    test('copies nothing when it is asked to before it begins', () async {
+      await expectLater(copy(stopped: () => true), throwsStateError);
+      expect(target.select('SELECT name FROM sqlite_master'), isEmpty);
+    });
   });
 
   group('schema:diff', () {
