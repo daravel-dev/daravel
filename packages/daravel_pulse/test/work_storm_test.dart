@@ -35,6 +35,29 @@ final class _Lookups extends Job {
   }
 }
 
+/// Finds its data invalid.
+final class _Refused extends Job {
+  const _Refused();
+
+  @override
+  String get jobName => 'refused';
+
+  @override
+  int get tries => 2;
+
+  @override
+  List<Duration> get backoff => const [Duration.zero];
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async =>
+      throw ValidationException.withMessages({
+        'email': ['Taken.'],
+      });
+}
+
 /// Leaves lookups behind that start once [_go] completes.
 final class _LeavesWork extends Job {
   const _LeavesWork();
@@ -89,6 +112,7 @@ void main() {
             (json) =>
                 _Lookups(json['times']! as int, fails: json['fails']! as bool),
           ),
+          JobDefinition('refused', (_) => const _Refused()),
           JobDefinition('leaves-work', (_) => const _LeavesWork()),
         ])
         .withSchedule(
@@ -243,6 +267,16 @@ void main() {
       expect(exceptions().single, containsPair('message', 'Bad state: boom'));
       expect(exceptions().single, containsPair('count', 2));
       expect(exceptions().single['location'], contains('work_storm_test.dart'));
+    });
+
+    test('is on the card also when a request would answer it with a '
+        '4xx', () async {
+      await app.run(() async {
+        await Queue.push(const _Refused());
+        await work();
+      });
+      expect(exceptions().single, containsPair('count', 2));
+      expect(exceptions().single['class'], 'ValidationException');
     });
 
     test('of the sync driver is there too, once: the request that ran it '

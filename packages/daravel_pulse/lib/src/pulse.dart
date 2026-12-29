@@ -158,7 +158,7 @@ abstract final class Pulse {
     container.make<MiddlewareRegistry>().prepend(
       PulseMiddleware(recorder, config, except: base),
     );
-    void exception(Object error, StackTrace stack) {
+    container.make<ExceptionHandler>().report<Object>((error, stack, _) {
       final client =
           (error is HttpException && error.status < 500) ||
           // An answer whatever its status, which Laravel does not report.
@@ -167,11 +167,7 @@ abstract final class Pulse {
       if (!client) {
         recorder.recordException(error, stack);
       }
-    }
-
-    container.make<ExceptionHandler>().report<Object>(
-      (error, stack, _) => exception(error, stack),
-    );
+    });
     final work = _WorkTallies(recorder, config);
     container.make<DatabaseManager>().listen((QueryExecuted query) {
       if (DatabasePulseStorage.writing) {
@@ -204,11 +200,13 @@ abstract final class Pulse {
         }
       })
       ..listen<ShadowParityDrift>(recorder.recordParityDrift)
-      // Each attempt, as Laravel's worker reports it (Worker::runJob): the
-      // handler above hears of requests only.
+      // Each attempt, whatever it threw: there is no client whom a 4xx tells.
+      // (Laravel's worker reports to the handler, which leaves those out.)
       ..listen<JobExceptionOccurred>(
-        (JobExceptionOccurred job) =>
-            exception(job.error, job.stackTrace ?? StackTrace.empty),
+        (JobExceptionOccurred job) => recorder.recordException(
+          job.error,
+          job.stackTrace ?? StackTrace.empty,
+        ),
       )
       ..listen<JobFailed>(
         (JobFailed job) => recorder.recordJob(
