@@ -738,14 +738,56 @@ final class SqliteDriver
     }
   }
 
+  /// How many transactions are open or wait for their turn.
+  int _transactions = 0;
+
+  /// Completes with [previous], or fails when [timeout] passes or the work is
+  /// cancelled before that: a transaction may be open for ever.
+  static Future<void> _turnAfter(Future<void> previous, Duration? timeout) {
+    final token = CancellationToken.current;
+    if (timeout == null && token == null) {
+      return previous;
+    }
+    final turn = Completer<void>();
+    Timer? timer;
+    CancellationListener? cancelled;
+    void end([Object? error]) {
+      timer?.cancel();
+      cancelled?.remove();
+      if (turn.isCompleted) {
+        return;
+      }
+      error == null
+          ? turn.complete()
+          : turn.completeError(error, StackTrace.current);
+    }
+
+    if (timeout != null) {
+      timer = Timer(timeout, () => end(TransactionTimeoutException(timeout)));
+    }
+    cancelled = token?.onCancel(
+      () => end(OperationCancelledException(token.reason)),
+    );
+    unawaited(previous.then((_) => end()));
+    return turn.future;
+  }
+
+  /// With a [timeout], the wait for the transactions before this one ends with
+  /// a [TransactionTimeoutException] when that has passed. The [body] is not
+  /// limited by it.
   @override
-  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) {
+  Future<T> transaction<T>(
+    Future<T> Function(QueryExecutor tx) body, {
+    @internal Duration? timeout,
+  }) {
     final previous = _transactionQueue;
     final release = Completer<void>();
     _transactionQueue = release.future;
     final cancellation = CancellationToken.current;
-    return previous
+    var hasTurn = false;
+    return (_transactions++ == 0 ? previous : _turnAfter(previous, timeout))
         .then((_) async {
+          hasTurn = true;
           cancellation?.throwIfCancelled();
           // SQLite calls are synchronous, so nothing else runs between this
           // point and BEGIN: queries outside the transaction see the token
@@ -793,7 +835,15 @@ final class SqliteDriver
             done.complete();
           }
         })
-        .whenComplete(release.complete);
+        .whenComplete(() {
+          _transactions--;
+          if (hasTurn) {
+            release.complete();
+          } else {
+            // Those behind it still wait for the ones before it.
+            unawaited(previous.then((_) => release.complete()));
+          }
+        });
   }
 
   /// Set by the manager when the last end of the transaction that its body sent

@@ -1056,6 +1056,8 @@ final class DatabaseManager {
   /// any later query of that body throws it too instead of running. A query
   /// already waiting in the database (on a row lock, say) ends only when the
   /// database lets it go, so pair this with the database's own lock timeout.
+  /// On SQLite, which runs one transaction at a time, it also ends the wait for
+  /// those before this one; the body then has the whole [timeout] again.
   /// The cancel of the current [CancellationToken] gives the body up in the
   /// same way, with [OperationCancelledException].
   Future<T> transaction<T>(
@@ -1090,7 +1092,7 @@ final class DatabaseManager {
       final watched = _transactionListeners.isNotEmpty;
       var begun = false;
       var reached = false;
-      Future<T> begin() => driver.transaction<T>((tx) {
+      Future<T> work(QueryExecutor tx) {
         reached = true;
         if (watched) {
           begun = true;
@@ -1123,7 +1125,12 @@ final class DatabaseManager {
           timeout,
           scope,
         ).whenComplete(scope.close);
-      });
+      }
+
+      // SQLite has one connection, and no pool whose wait has a limit.
+      Future<T> begin() => driver is SqliteDriver
+          ? driver.transaction<T>(work, timeout: timeout)
+          : driver.transaction<T>(work);
       final run = _obstacles.isEmpty
           ? begin
           : () => _meetObstacles(connectionName).then((_) => begin());
