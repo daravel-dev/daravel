@@ -12,6 +12,9 @@ import 'support/queue_app.dart';
 
 final List<String> _log = [];
 
+/// What the next handler does before it gives up.
+Future<void> Function()? _first;
+
 /// Fails for good in its handler, whatever tries are left.
 final class _GivesUp extends Job {
   const _GivesUp();
@@ -23,7 +26,12 @@ final class _GivesUp extends Job {
   Map<String, Object?> toJson() => const {};
 
   @override
-  Future<void> handle(JobContext ctx) async => ctx.fail(StateError('boom'));
+  Future<void> handle(JobContext ctx) async {
+    final first = _first;
+    _first = null;
+    await first?.call();
+    ctx.fail(StateError('boom'));
+  }
 
   @override
   Future<void> failed(Object error, StackTrace stackTrace) async =>
@@ -46,7 +54,10 @@ void main() {
   for (final engine in RedisQueueEngine.values) {
     final list = engine == RedisQueueEngine.list;
     group('${engine.name}:', () {
-      setUp(_log.clear);
+      setUp(() {
+        _log.clear();
+        _first = null;
+      });
 
       Future<void> run(Future<void> Function(RedisQueue queue) body) async {
         final app = await bootRedisQueue(url, engine, [
@@ -112,8 +123,17 @@ void main() {
       test('its first worker, when it is through before anybody has it again, '
           'ends it: it is failed once and does not run again', () async {
         await run((queue) async {
-          final (a, b) = await two(queue);
+          await Queue.push(const _GivesUp());
+          await Queue.push(const _GivesUp());
+          final a = (await queue.pop('default'))!;
+          late final QueuedJob b;
+          _first = () async {
+            // Blocked, so that it extends nothing.
+            sleep(retryAfter + const Duration(milliseconds: 100));
+            b = (await queue.pop('default'))!;
+          };
           await Queue.manager.processor.process(queue, a);
+          expect(b.id == a.id, !list);
           if (list) {
             expect((await records()).single.uuid, a.id);
             expect(_log, ['hook', 'failed']);
@@ -127,6 +147,22 @@ void main() {
           expect(await queue.size('default'), list ? 0 : 1);
         });
       });
+
+      test(
+        'one that begins only then leaves it to who takes it next',
+        () async {
+          await run((queue) async {
+            final (a, _) = await two(queue);
+            expect(
+              await Queue.manager.processor.process(queue, a),
+              JobOutcome.released,
+            );
+            expect(_log, isEmpty);
+            expect(await records(), isEmpty);
+            expect(await queue.size('default'), 2);
+          });
+        },
+      );
 
       test('a hand-back by the id alone takes the job from the worker that has '
           'it by now: it runs twice, and is there once', () async {
