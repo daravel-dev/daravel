@@ -34,7 +34,11 @@ void main() {
   String framework(String name) =>
       p.join(base.path, 'storage', 'framework', name);
 
-  Future<SwapReport> launcher({int port = 8000, bool swaps = true}) async {
+  Future<SwapReport> launcher({
+    int port = 8000,
+    bool swaps = true,
+    String program = '',
+  }) async {
     final report = await SwapReport.open(
       base.path,
       port: port,
@@ -42,7 +46,7 @@ void main() {
       logger: Logger(minimumLevel: .critical),
     );
     reports.add(report!);
-    report.serving(hangupSwaps: swaps);
+    report.serving(hangupSwaps: swaps, program: program);
     return report;
   }
 
@@ -50,11 +54,13 @@ void main() {
     void Function()? launcher,
     int? port,
     Duration? timeout,
+    String? program,
     String? refused,
   }) => requestSwap(
     [base.path],
     port: port,
     timeout: timeout,
+    program: program,
     signal: (pid) {
       signalled.add(pid);
       launcher?.call();
@@ -93,6 +99,82 @@ void main() {
     expect(
       await ask(launcher: () => outcome(swapped: true, message: 'serves')),
       (code: 0, message: 'serves'),
+    );
+  });
+
+  group('a release that asks', () {
+    const one = '/srv/app/releases/1/bin/server';
+    const two = '/srv/app/releases/2/bin/server';
+    const three = '/srv/app/releases/3/bin/server';
+
+    /// Asked by [program], a server that ran [before] runs [now].
+    Future<SwapAnswer> outcome({
+      required String? program,
+      required String before,
+      required String now,
+    }) async {
+      final report = await launcher(program: before);
+      return ask(
+        program: program,
+        launcher: () => report
+          ..swapping()
+          ..ended(swapped: true, message: 'Swapped.', program: now),
+      );
+    }
+
+    for (final program in [two, '/srv/app/releases/2/bin/dartisan']) {
+      test('by ${p.url.basename(program)} learns with 1 that the server runs '
+          'the one before again: the path it was started by does not lead to '
+          'this one', () async {
+        final answer = await outcome(program: program, before: one, now: one);
+        expect(answer.code, 1);
+        expect(
+          answer.message,
+          allOf(
+            startsWith('Swapped. '),
+            contains('/srv/app/releases/2'),
+            contains('current/bin/server'),
+          ),
+        );
+      });
+    }
+
+    for (final (program, before, now, what) in [
+      (two, one, two, 'serves now'),
+      (two, two, two, 'served before too, and reads its .env anew'),
+      (
+        '/srv/app/releases/2/bin/dartisan',
+        two,
+        two,
+        'served before too, and asks by its dartisan',
+      ),
+      (one, one, two, 'is the one before'),
+      (null, one, one, 'is not known (dartisan serve:swap)'),
+    ]) {
+      test('gets 0 when it $what', () async {
+        expect(await outcome(program: program, before: before, now: now), (
+          code: 0,
+          message: 'Swapped.',
+        ));
+      });
+    }
+
+    test('gets 0 when the path of the server leads to another new one, which '
+        'the line names', () async {
+      expect((await outcome(program: three, before: one, now: two)).code, 0);
+    });
+  });
+
+  test('2 when the new release has taken over and does not listen any '
+      'more', () async {
+    final report = await launcher();
+    expect(
+      await ask(
+        launcher: () => report
+          ..swapping()
+          ..ended(swapped: true, message: 'It is down.', down: [0]),
+      ),
+      (code: 2, message: 'It is down.'),
     );
   });
 

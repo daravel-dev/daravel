@@ -78,16 +78,22 @@ final class SwapReport {
   String _state = 'starting';
   bool _hangupSwaps = true;
   List<int> _ports = const [];
+  String _program = '';
   int _swaps = 0;
-  ({bool swapped, String message})? _last;
+  ({bool swapped, List<int> down, String message})? _last;
   bool _closed = false;
 
-  /// The server serves on [ports]; a `SIGHUP` swaps it if [hangupSwaps], and
-  /// stops it otherwise.
-  void serving({required bool hangupSwaps, List<int> ports = const []}) {
+  /// The server serves on [ports] and runs [program], a path without links; a
+  /// `SIGHUP` swaps it if [hangupSwaps], and stops it otherwise.
+  void serving({
+    required bool hangupSwaps,
+    List<int> ports = const [],
+    String program = '',
+  }) {
     _state = 'serving';
     _hangupSwaps = hangupSwaps;
     _ports = ports;
+    _program = program;
     _write();
   }
 
@@ -105,18 +111,23 @@ final class SwapReport {
     _write();
   }
 
-  /// The swap is over, and the server serves on [ports].
+  /// The swap is over, and the server serves on [ports] and runs [program],
+  /// but for the processes [down], which have exited since and do not listen
+  /// again yet.
   void ended({
     required bool swapped,
     required String message,
     List<int> ports = const [],
+    String program = '',
+    List<int> down = const [],
   }) {
     if (_state != 'stopping') {
       _state = 'serving';
     }
     _ports = ports;
+    _program = program;
     _swaps++;
-    _last = (swapped: swapped, message: message);
+    _last = (swapped: swapped, down: down, message: message);
     _write();
   }
 
@@ -169,9 +180,11 @@ final class SwapReport {
           'hangup_swaps': _hangupSwaps,
           'limit_ms': _limit.inMilliseconds,
           'ports': _ports,
+          'program': _program,
           'swaps': _swaps,
-          if (_last case (:final swapped, :final message)) ...{
+          if (_last case (:final swapped, :final down, :final message)) ...{
             'swapped': swapped,
+            'down': down,
             'message': message,
           },
         }),
@@ -228,10 +241,14 @@ final class _Reported {
   Object? get state => _values['state'];
   bool get hangupSwaps => _values['hangup_swaps'] == true;
   bool get swapped => _values['swapped'] == true;
+  Object? get program => _values['program'];
   String get message => '${_values['message']}';
 
-  List<int> get ports => switch (_values['ports']) {
-    final List<Object?> ports => [...ports.whereType<int>()],
+  List<int> get ports => _numbers('ports');
+  List<int> get down => _numbers('down');
+
+  List<int> _numbers(String name) => switch (_values[name]) {
+    final List<Object?> numbers => [...numbers.whereType<int>()],
     _ => const [],
   };
 
@@ -289,9 +306,12 @@ final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 /// leads to now, and waits for the outcome:
 ///
 /// - 0: the new release serves, and the one before has stopped;
-/// - 1: the one before serves on: rolled back or refused, the line says why;
-/// - 2: no such server runs here, it stops or ended meanwhile, or [timeout]
-///   is over (by default what the launcher gives a swap, and 10 seconds);
+/// - 1: the one before serves on: rolled back or refused, or started again
+///   although another release asks, that of [program] (a path without links);
+///   the line says why;
+/// - 2: no such server runs here, it stops or ended meanwhile, the new
+///   release has exited since it took over, or [timeout] is over (by default
+///   what the launcher gives a swap, and 10 seconds);
 /// - 64: several run and [port] names none.
 ///
 /// [signal] sends the launcher its `SIGHUP`, or returns why it cannot.
@@ -299,6 +319,7 @@ Future<SwapAnswer> requestSwap(
   List<String> basePaths, {
   int? port,
   Duration? timeout,
+  String? program,
   String? Function(int pid) signal = _hangUp,
 }) async {
   SwapAnswer refused(String why) => (code: 1, message: 'Swap refused: $why.');
@@ -409,7 +430,27 @@ Future<SwapAnswer> requestSwap(
       return stopping;
     }
     if (now != null && now.id == before.id && now.swaps > before.swaps) {
-      return (code: now.swapped ? 0 : 1, message: now.message);
+      if (now.program case final String runs
+          when now.swapped &&
+              program != null &&
+              runs == before.program &&
+              p.dirname(runs) != p.dirname(program)) {
+        return (
+          code: 1,
+          message:
+              '${now.message} That is not the release that asks, $program. '
+              'Start the server anew by a path that a deploy moves, such as '
+              '/srv/app/current/bin/server.',
+        );
+      }
+      return (
+        code: !now.swapped
+            ? 1
+            : now.down.isEmpty
+            ? 0
+            : 2,
+        message: now.message,
+      );
     }
     if (!held || (now != null && now.id != before.id)) {
       return (
@@ -486,6 +527,10 @@ Future<int> runSwapCommand(String basePath, List<String> options) async {
     ],
     port: port,
     timeout: seconds == null ? null : Duration(seconds: seconds),
+    // From source every release runs the same `dart`.
+    program: const bool.fromEnvironment('dart.vm.product')
+        ? Platform.resolvedExecutable
+        : null,
   );
   (code == 0 ? stdout : stderr).writeln(message);
   return code;

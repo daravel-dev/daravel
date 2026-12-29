@@ -421,6 +421,66 @@ void main() {
     expect(serving.first.signals, isNotEmpty);
   });
 
+  test('what a swap started is told, and the path that led there when it is '
+      'the program from before', () async {
+    final log = MemoryHandler();
+    var next = 'current/server';
+    final manager = await started(
+      nextExecutable: () => next,
+      logger: Logger(handlers: [log]),
+    );
+    await manager.swap();
+    expect(log.hasLogged(.info, 'It runs current/server.'), isTrue);
+    await manager.swap();
+    expect(
+      log.hasLogged(
+        .info,
+        'It runs current/server again: current/server leads there.',
+      ),
+      isTrue,
+    );
+    next = 'release-3/server';
+    await manager.swap();
+    expect(log.hasLogged(.info, 'It runs release-3/server.'), isTrue);
+  });
+
+  test('serve:swap ends with 2 when the new release has died while the one '
+      'before drained, and does not listen again', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor(nextExecutable: () => 'release-2/server')
+      ..report = report;
+    addTearDown(manager.stop);
+    await manager.start();
+    children[0].stubborn = children[1].stubborn = true;
+    final asked = requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+    await pumpUntil(() => children[0].signals.isNotEmpty);
+    children[2].exit(1);
+    await pumpUntil(() => manager.generation == 1);
+    children[0].exit();
+    children[1].exit();
+    final answer = await asked;
+    expect(answer.code, 2);
+    expect(
+      answer.message,
+      allOf(contains('to generation 1'), contains('process 0 has exited')),
+    );
+  }, skip: Platform.isWindows ? 'the old ones are killed at once' : false);
+
   test('a child whose readiness answer never ends is not ready, within the '
       'ready timeout', () async {
     final manager = await started(
@@ -1281,6 +1341,7 @@ void main() {
     (13, false, 13, 'cuts requests off, and was asked to tell,'),
     (0, true, 0, 'has drained'),
     (MemoryThresholds.exitCode, true, 0, 'ends for its memory'),
+    (-15, true, 0, 'did not hear signals yet, so served nothing,'),
   ]) {
     test('a process of the release before that $what while the server stops: '
         'exit code $expected', () async {
@@ -1372,6 +1433,51 @@ void main() {
     );
     expect(log.hasLogged(LogLevel.warning, 'PATH'), isTrue);
   });
+
+  test(
+    'started in a directory that a shell reached through a symlink, the next '
+    'executable is found through it: cd current && ./bin/server',
+    () {
+      final root = Directory.systemTemp
+          .createTempSync('daravel_launcher_')
+          .resolveSymbolicLinksSync();
+      addTearDown(() => deleteTempDirectory(Directory(root)));
+      for (final name in ['release-1', 'release-2']) {
+        Directory(p.join(root, name, 'bin')).createSync(recursive: true);
+        File(p.join(root, name, 'bin', 'server')).createSync();
+      }
+      final current = Link(p.join(root, 'current'))
+        ..createSync(p.join(root, 'release-1'));
+      final here = p.join(root, 'release-1');
+      String next(String launchedAs, String? shell) =>
+          ProcessSupervisor.launcherPath(
+            launchedAs: launchedAs,
+            resolved: p.join(here, 'bin', 'server'),
+            logger: Logger(minimumLevel: .critical),
+            workingDirectory: here,
+            shellDirectory: shell,
+          );
+      final through = [
+        for (final launchedAs in ['./bin/server', 'bin/server'])
+          next(launchedAs, current.path),
+      ];
+      // What the shell says of another place counts for nothing.
+      final direct = [
+        next('bin/server', here),
+        next('bin/server', p.join(root, 'release-2')),
+        next('bin/server', p.join(root, 'gone')),
+        next('bin/server', 'current'),
+        next(p.join(here, 'bin', 'server'), current.path),
+      ];
+      current.updateSync(p.join(root, 'release-2'));
+      String release(String path) => p.basename(
+        p.dirname(p.dirname(File(path).resolveSymbolicLinksSync())),
+      );
+      expect(through.map(release).toSet(), {'release-2'});
+      expect(direct.map(release).toSet(), {'release-1'});
+    },
+    testOn: '!windows',
+  );
 }
 
 /// Waits until [done]. Long enough for Windows, which does not refuse a

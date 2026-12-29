@@ -542,10 +542,15 @@ within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a longer one is
 cut, with a warning at the start).
 
 The swap starts the same executable with the same arguments, so it suits
-an AOT binary behind a symlink (`/srv/app/current/server`): build the new
+an AOT binary behind a symlink (`/srv/app/current/bin/server`): build the new
 release next to the old one, move the symlink, send `SIGHUP` with
 [`bin/server serve:swap`](#waiting-for-the-outcome), which tells how it
 ended. Not on Windows.
+
+Start the server through that symlink: by its whole path, or after
+`cd /srv/app/current` as `./bin/server` (since 1.36.0). One that was started by
+the path of its release, or found on the `PATH`, starts that release again at
+every swap.
 
 Start the server in the directory of its release
 (`WorkingDirectory=/srv/app/current`). Every process then runs in the
@@ -563,7 +568,8 @@ the process runs in the directory of its bundle.
 
 What places and sizes the server is read once, when it is started:
 `APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
-`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`.
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, `SERVER_READY_TIMEOUT` and
+`SHUTDOWN_TIMEOUT`, after which the supervisor kills a process that still drains.
 Changing one of these takes a restart, not a swap. A release whose `.env` names stores that
 the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
 back, as such a server refuses to start.
@@ -608,8 +614,8 @@ deploy script needs only its exit code:
 | Code | |
 |---|---|
 | 0 | the new release serves |
-| 1 | the release before serves on: the swap was rolled back or refused, and the line says why |
-| 2 | no server that can swap runs here, it is stopping or ended meanwhile, or the time was up |
+| 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink; the line says why |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
@@ -2172,6 +2178,7 @@ as large as its files made it, on either engine. That is no leak, but a memory
 limit (`MemoryMax`, a container's) is nearer. After six clients had each sent
 and fetched eight files of 30 MB, a server of two isolates held 400 to 450 MB,
 and 90 to 190 MB with this, for the same processor time (three runs each).
+Uploads of 300 KB took about a tenth more of it, answers of that size the same.
 `MEMORY_GIVE_BACK=false` leaves glibc as it is. So does each of
 `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and
 `GLIBC_TUNABLES` for what it sets: glibc reads them when the process starts, so

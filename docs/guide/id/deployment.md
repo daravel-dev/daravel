@@ -504,7 +504,7 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 ### Berganti ke rilis baru
-<!-- sha256:97fbebc271e6 -->
+<!-- sha256:84b0f9529b20 -->
 
 Dengan `APP_PROCESSES` di atas 1, atau dengan
 [`SERVER_SWAP=true`](#satu-proses-yang-bisa-swap), `SIGHUP` ke supervisor
@@ -589,10 +589,15 @@ paling lama setengahnya (yang lebih panjang dipotong, dengan peringatan
 saat start).
 
 Swap menjalankan executable yang sama dengan argumen yang sama, jadi
-cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
+cocok untuk binary AOT di balik symlink (`/srv/app/current/bin/server`): build
 rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP` dengan
 [`bin/server serve:swap`](#menunggu-hasilnya), yang memberi tahu hasilnya.
 Tidak tersedia di Windows.
+
+Jalankan server lewat symlink itu: dengan path lengkapnya, atau setelah
+`cd /srv/app/current` sebagai `./bin/server` (sejak 1.36.0). Server yang
+dijalankan dengan path rilisnya, atau yang ditemukan lewat `PATH`, menjalankan
+rilis yang sama lagi di setiap swap.
 
 Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
 Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
@@ -610,8 +615,10 @@ error dan proses itu berjalan di direktori bundle-nya.
 
 Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
 `APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
-`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`.
-Mengubah salah satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, `SERVER_READY_TIMEOUT`, dan
+`SHUTDOWN_TIMEOUT`, batas waktu sebelum supervisor membunuh proses yang belum
+selesai drain. Mengubah salah satunya perlu restart, bukan swap. Rilis yang
+`.env`-nya memakai penyimpanan
 yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
@@ -651,7 +658,7 @@ Perintah yang menentukan sendiri jumlah prosesnya (`serve --processes=1`,
 `reverb:start`) mengabaikan pengaturan ini, begitu juga `serve --watch`.
 
 #### Menunggu hasilnya
-<!-- sha256:b33c58389780 -->
+<!-- sha256:0d4c03ceea40 -->
 
 `bin/server serve:swap` (sejak 1.36.0) mengirim `SIGHUP`, menunggu sampai swap
 selesai, termasuk drain proses lama, lalu mencetak satu baris. Script deploy
@@ -660,8 +667,8 @@ cukup membaca exit code-nya:
 | Kode | |
 |---|---|
 | 0 | rilis baru yang melayani |
-| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, dan barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, atau waktunya habis |
+| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink; barisnya menyebut alasannya |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap
@@ -2253,7 +2260,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:c8d3ba10faf0 -->
+<!-- sha256:18c08ef29c1f -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -2358,6 +2365,8 @@ kebocoran, tetapi batas memori (`MemoryMax`, atau batas container) jadi lebih
 dekat. Setelah enam client masing-masing mengirim dan mengambil delapan file 30
 MB, server dengan dua isolate memegang 400 sampai 450 MB, dan 90 sampai 190 MB
 dengan ini, dengan waktu prosesor yang sama (masing-masing tiga kali uji).
+Upload 300 KB memakai sekitar sepersepuluh lebih banyak waktu prosesor, jawaban
+seukuran itu sama saja.
 `MEMORY_GIVE_BACK=false` membiarkan glibc seperti bawaannya. Begitu juga setiap
 `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, dan
 `GLIBC_TUNABLES` untuk apa yang diaturnya: glibc membacanya saat proses dimulai,

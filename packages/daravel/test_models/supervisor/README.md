@@ -48,7 +48,11 @@ drain discarding the request inside grace. ExitCode gives 1 to the fatal
 crash loop and to a stop in which a serving worker crashed, and to no other.
 A process says by its exit code whether it crashed or a signal ended
 it. An isolate says nothing: those that the supervisor killed at the
-deadline are no crash. Told gives 13 only where `SHUTDOWN_REPORT_FORCED` asks
+deadline are no crash. A process that a swap or a restart has just started
+does not hear signals yet and ends of the stop's own SIGTERM (-15). It has
+served nothing, so it counts as drained; once it hears them it goes on hearing
+them until it ends (`StartStop._outliveTerminate`), so that -15 says nothing
+else. Told gives 13 only where `SHUTDOWN_REPORT_FORCED` asks
 for it and some worker did not end by draining, and there never 0 to such a
 stop, nor to one that cost the request. A forced process exit has no Dart
 return code.

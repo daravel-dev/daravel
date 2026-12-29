@@ -18,9 +18,13 @@ Init ==
 \* after a crash, below 0 when a signal ended it, as the kill of one whose
 \* time is over does. An isolate has none, but the supervisor knows which
 \* ones it killed: those that were still there in the phase "kill".
-Ways == CASE kind = "process" -> {"crash","signal"}
-          [] phase = "kill"   -> {"killed"}
-          [] OTHER            -> {"crash"}
+\* A process that did not hear signals yet ends of the SIGTERM of the stop
+\* itself ("deaf"). It hears them before it listens, so it has served nothing,
+\* and is as good as drained; [young] is that it may be one of those.
+Ways(young) == CASE kind = "process" ->
+                      {"crash","signal"} \cup (IF young THEN {"deaf"} ELSE {})
+                 [] phase = "kill"   -> {"killed"}
+                 [] OTHER            -> {"crash"}
 
 \* 13 says that the stop cut work off, where SHUTDOWN_REPORT_FORCED asks for
 \* it (tells). A crash says more: 1 stays.
@@ -37,8 +41,8 @@ CutOff(c) == IF tells /\ c = 0 THEN 13 ELSE c
 Ended(serves, way, held) ==
     /\ crash' = (crash \/ (Stopping /\ serves /\ way = "crash"))
     /\ lost' = (lost \/ (Stopping /\ held))
-    /\ rough' = (rough \/ Stopping)
-    /\ code' = IF ~Stopping THEN code
+    /\ rough' = (rough \/ (Stopping /\ way # "deaf"))
+    /\ code' = IF ~Stopping \/ way = "deaf" THEN code
                ELSE IF (IF kind = "process"
                           THEN serves /\ way # "signal"
                           ELSE way # "killed")
@@ -79,7 +83,7 @@ Resolve ==
 Retire ==
     /\ swap = "retiring" /\ swap' = "gone"
     /\ \/ UNCHANGED result
-       \/ \E way \in Ways : Ended(moved, way, FALSE)
+       \/ \E way \in Ways(~moved) : Ended(moved, way, FALSE)
     /\ UNCHANGED <<parent,worker,moved,request,late>>
 
 \* ServerEngine request admission and release after writing the answer.
@@ -100,7 +104,8 @@ Exit ==
        THEN worker' \in (IF swap \in {"idle","gone"} THEN {"backoff","loop"}
                          ELSE {"backoff"})
        ELSE worker' = "gone"
-    /\ \E way \in Ways : Ended(~moved, way, request = "held")
+    /\ \E way \in Ways(worker = "draining" /\ ~moved /\ request = "none") :
+         Ended(~moved, way, request = "held")
     /\ UNCHANGED <<parent,swap,moved,late>>
 
 \* _respawn checks stopping again after a port probe (process), or

@@ -115,14 +115,31 @@ final class ProcessSupervisor {
   /// symlinks, so that a symlink moved to a new release starts that
   /// release. Found on the `PATH`, there is no path to follow: [resolved]
   /// again, with a warning on [logger].
+  ///
+  /// After `cd /srv/app/current && ./bin/server` the system names the
+  /// directory without its links, the release that `current` led to then. The
+  /// shell names the way it went, in `PWD`. Windows keeps that way itself.
   static String launcherPath({
     required String launchedAs,
     required String resolved,
     required Logger logger,
+    @visibleForTesting String? workingDirectory,
+    @visibleForTesting String? shellDirectory,
   }) {
     if (launchedAs.contains(Platform.pathSeparator) ||
         (Platform.isWindows && launchedAs.contains('/'))) {
-      return File(launchedAs).absolute.path;
+      if (p.isAbsolute(launchedAs)) {
+        return launchedAs;
+      }
+      final here = workingDirectory ?? Directory.current.path;
+      final shell =
+          shellDirectory ??
+          (Platform.isWindows ? null : Platform.environment['PWD']);
+      final isThere =
+          shell != null &&
+          p.isAbsolute(shell) &&
+          _withoutLinks(shell) == _withoutLinks(here);
+      return p.join(isThere ? shell : here, launchedAs);
     }
     logger.warning(
       'The server was started from the PATH ($launchedAs): a swap (SIGHUP) '
@@ -195,6 +212,10 @@ final class ProcessSupervisor {
   /// The executable of the current generation, which a child that exits
   /// is restarted from.
   String _executable;
+
+  /// The path that led to [_executable] at the last swap, when that was the
+  /// one before too.
+  String? _sameAgain;
 
   final Future<Process> Function(
     String executable,
@@ -436,7 +457,11 @@ final class ProcessSupervisor {
       'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
-    report?.serving(hangupSwaps: _hangupSwaps, ports: ports);
+    report?.serving(
+      hangupSwaps: _hangupSwaps,
+      ports: ports,
+      program: _executable,
+    );
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -655,9 +680,11 @@ final class ProcessSupervisor {
     _crashed(index, 'exited ($code)');
   }
 
-  /// Whether [code] is that of a child [_drain] ended on Windows, where
-  /// `TerminateProcess` is given -1. A crash is below 0 there too.
-  static bool _endedHere(int code) => Platform.isWindows && code == -1;
+  /// Whether [code] is that of a child [_drain] ended at once: on Windows,
+  /// where `TerminateProcess` is given -1 (a crash is below 0 there too), and
+  /// elsewhere before it heard signals, which it does before it listens.
+  static bool _endedHere(int code) =>
+      code == (Platform.isWindows ? -1 : -ProcessSignal.sigterm.signalNumber);
 
   /// The stop cut requests or jobs of a child off. The crash of one that is
   /// not replaced says more.
@@ -1033,20 +1060,34 @@ final class ProcessSupervisor {
     }
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
+        final again = _sameAgain;
         final message =
             'Swapped to generation $generation in '
             '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on '
-            '${processes == 1 ? 'port' : 'ports'} $_range.';
+            '${processes == 1 ? 'port' : 'ports'} $_range. It runs '
+            '$_executable${again == null ? '' : ' again: $again leads there'}.';
         logger.info(message);
+        final down = [..._down.keys];
         report?.ended(
           swapped: true,
-          message: '$message It runs $_executable.',
+          message: down.isEmpty
+              ? message
+              : '$message But process ${down.join(', ')} has exited since and '
+                    'does not listen again yet: the log of the server tells '
+                    'why.',
           ports: ports,
+          program: _executable,
+          down: down,
         );
       case SwapRolledBack(:final reason):
         final message = 'Swap rolled back: $reason.';
         logger.error(message);
-        report?.ended(swapped: false, message: message, ports: ports);
+        report?.ended(
+          swapped: false,
+          message: message,
+          ports: ports,
+          program: _executable,
+        );
     }
     onSwap?.call(outcome);
     return outcome;
@@ -1056,9 +1097,9 @@ final class ProcessSupervisor {
     final watch = Stopwatch()..start();
     final generation = _generation + 1;
     final bank = generation % 2;
-    final String executable;
+    final String next, executable;
     try {
-      final next = nextExecutable?.call() ?? _executable;
+      next = nextExecutable?.call() ?? _executable;
       // The release the path leads to now: this generation's restarts
       // stay on it when a symlink moves on.
       executable =
@@ -1138,6 +1179,7 @@ final class ProcessSupervisor {
       ..addAll(_incoming);
     _incoming.clear();
     _generation = generation;
+    _sameAgain = executable == _executable ? next : null;
     _executable = executable;
     _token = token;
     _crashes.clear();
