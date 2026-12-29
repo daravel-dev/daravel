@@ -385,10 +385,18 @@ final class TeobiefyProfiles {
       decoded = await _decrypt(decoded, body);
     }
     if (profile.compresses && _compression(body) == 'zstd') {
-      decoded = _decompress(decoded);
+      decoded = _decompress(
+        decoded,
+        _replayProtected(profile)
+            ? _maxEnvelopeBytes
+            : config.maxDecompressedBytes,
+      );
     }
     if (_replayProtected(profile)) {
       decoded = await _unwrapReplay(decoded);
+      if (profile.compresses && decoded.length > config.maxDecompressedBytes) {
+        throw const TeobiefyPayloadTooLarge();
+      }
     }
     final Object? json;
     try {
@@ -406,8 +414,10 @@ final class TeobiefyProfiles {
   /// can give: a replay envelope holds it as base64, plus the cipher's and
   /// the frame's overhead, all as base64. Longer ones are refused before
   /// the buffers of decoding and decrypting are allocated.
-  int get _maxEncodedChars =>
-      ((config.maxDecompressedBytes * 4 ~/ 3 + 4096) * 4) ~/ 3;
+  int get _maxEncodedChars => (_maxEnvelopeBytes * 4) ~/ 3;
+
+  /// The longest replay envelope of such a payload.
+  int get _maxEnvelopeBytes => config.maxDecompressedBytes * 4 ~/ 3 + 4096;
 
   String _required(Map<String, Object?> body, String key) =>
       switch (body[key]) {
@@ -607,10 +617,10 @@ final class TeobiefyProfiles {
 
   // -- Zstandard -------------------------------------------------------------
 
-  /// Reads any frame `ext-zstd` writes, up to [maxDecompressedBytes].
-  Uint8List _decompress(Uint8List frame) {
+  /// Reads any frame `ext-zstd` writes, up to [limit] bytes.
+  Uint8List _decompress(Uint8List frame, int limit) {
     try {
-      return zstdDecompress(frame, maxOutput: config.maxDecompressedBytes);
+      return zstdDecompress(frame, maxOutput: limit);
     } on ZstdTooLargeException {
       throw const TeobiefyPayloadTooLarge();
     } on ZstdFormatException {

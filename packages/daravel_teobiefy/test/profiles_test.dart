@@ -234,6 +234,34 @@ void main() {
       }
     });
 
+    test('the limit after decompression counts the payload, not the replay '
+        'envelope around it: what a server writes, the same settings '
+        'read', () async {
+      for (final profile in [
+        TeobiefyProfile.compressedEncrypted,
+        TeobiefyProfile.compressedSigned,
+      ]) {
+        final profiles = _profiles(
+          replay: true,
+          store: CacheRepository(MemoryStore()),
+          maxBytes: 10000,
+        );
+        // {"s":"…"} of [bytes] in all; base64 makes a third more of it.
+        Future<Map<String, Object?>> roundTrip(int bytes) async =>
+            profiles.decodeRequest(
+              await profiles.transformResponse({
+                'data': {'s': 'a' * (bytes - 8)},
+              }, profile),
+              profile,
+            );
+        expect((await roundTrip(10000))['s'], hasLength(9992));
+        await expectLater(
+          roundTrip(10001),
+          throwsA(isA<TeobiefyPayloadTooLarge>()),
+        );
+      }
+    });
+
     test('a bad signature or another algorithm', () async {
       final body = {
         'data_comp': base64.encode(utf8.encode(_payload)),
