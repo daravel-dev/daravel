@@ -966,6 +966,16 @@ final class DatabaseQueue
   /// Selects per [pop] while looking past foreign rows.
   static const int _maxPolls = 8;
 
+  /// The queues whose last [pop] ended after [_maxPolls], with rows left that
+  /// it had not looked at.
+  final Set<String> _unseen = {};
+
+  /// Whether the last [pop] of [queue] found nothing among the foreign rows it
+  /// read, and there are more: the next one goes on behind them. The queue may
+  /// hold a job for this worker all the same.
+  @internal
+  bool hasUnseen(String queue) => _unseen.contains(queue);
+
   /// Slack for clocks of other processes that write `available_at` and
   /// `reserved_at` ([_Cursor.since]).
   static const int _clockSlack = 5;
@@ -1175,7 +1185,10 @@ final class DatabaseQueue
     final now = _now;
     final stale = now - retryAfter.inSeconds;
     var cursor = _cursors[queue];
-    if (cursor != null && now - cursor.since >= retryAfter.inSeconds) {
+    // Not halfway: a worker that looks seldom would never see the rest.
+    if (!_unseen.remove(queue) &&
+        cursor != null &&
+        now - cursor.since >= retryAfter.inSeconds) {
       _cursors.remove(queue);
       cursor = null;
     }
@@ -1227,6 +1240,9 @@ final class DatabaseQueue
       }
       if (foreignThrough == rows.last['id']) {
         batch = math.min(batch * 4, _maxPollBatch);
+        if (poll == _maxPolls - 1 && foreignThrough is int) {
+          _unseen.add(queue);
+        }
       }
     }
     return null;

@@ -2882,6 +2882,10 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
+  /// Whether the last look for a job ended before it had seen a whole queue
+  /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
+  bool _looksOn = false;
+
   /// While [run] runs: outside it a [stop] ends nothing.
   bool _running = false;
 
@@ -3044,6 +3048,10 @@ final class QueueWorker {
           return 1;
         }
         if (!ran) {
+          if (_looksOn) {
+            await Future<void>.delayed(Duration.zero); // [stop] comes in.
+            continue;
+          }
           if (options.stopWhenEmpty) {
             break;
           }
@@ -3175,6 +3183,7 @@ final class QueueWorker {
   /// queues are those of [reassign] when set, else [WorkerOptions.queues].
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
+    _looksOn = false;
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
     if (_paused) {
@@ -3192,6 +3201,7 @@ final class QueueWorker {
         final job = await driver.pop(queue);
         _recovered();
         if (job == null) {
+          _looksOn |= driver is DatabaseQueue && driver.hasUnseen(queue);
           continue;
         }
         final reserved = options.onReserved;
@@ -3311,6 +3321,7 @@ final class QueueWorker {
         // flag, bookkeeping): reported, then the loop waits as if the queue
         // were empty, longer while it lasts, instead of the worker dying.
         _failed('Queue worker error on [$queue]', error, stackTrace);
+        _looksOn = false;
         return false;
       }
     }
