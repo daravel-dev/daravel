@@ -27,6 +27,13 @@ void main() {
           api: (router) {
             router.get('/ping', (request) => 'pong');
             router.post('/ignore', (request) => 'ignored');
+            router.post(
+              '/stream',
+              (request) => Response.stream(
+                Stream.value(utf8.encode('streamed')),
+                contentType: 'text/plain',
+              ),
+            );
             router.get('/block', (request) async {
               await gate.future;
               return 'released';
@@ -118,6 +125,23 @@ void main() {
     expect(reply, startsWith('HTTP/1.1 200'));
     expect(reply, endsWith('ignored'));
     await waitFor(() => engine.inFlight == 0, 'the slot is released');
+  });
+
+  test('a streamed answer to a stalled body says that it is the last on its '
+      'connection', () async {
+    if (dartIoOnly(
+          'relic_native reads a body up to 1 MiB before the request reaches the route',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
+    final engine = await serve();
+    final socket = await stalledPost(engine, '/stream', declared: 1 << 20);
+    final reply = await readUntilClosed(socket);
+    expect(reply, startsWith('HTTP/1.1 200'));
+    expect(reply, contains('streamed'));
+    expect(reply.toLowerCase(), contains('\r\nconnection: close\r\n'));
   });
 
   test('a small stalled body is waited for briefly, then closed', () async {

@@ -3669,9 +3669,12 @@ final class ServerEngine {
                     // The detached socket owns the remaining body read.
                     bodyDetached = true;
                   } else {
-                    if (_stopping || refused) {
+                    if (_stopping ||
+                        refused ||
+                        (unread != null && !unread.arrived)) {
                       // A request in flight when the drain began, or a
-                      // body still arriving.
+                      // body still arriving: dart:io closes behind the
+                      // answer then, and the client is told.
                       raw!.response.persistentConnection = false;
                     }
                     final givenUp = RequestFramingSocket.givenUp;
