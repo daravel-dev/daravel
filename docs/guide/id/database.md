@@ -649,7 +649,7 @@ yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
-<!-- sha256:b2de62f811fb -->
+<!-- sha256:0903cf41b099 -->
 
 Key `DB_*` mengonfigurasi satu database. Tambahkan yang lain dengan
 pengaturannya sendiri di `bootstrap/app.dart`, misalnya dari URL dalam
@@ -669,8 +669,9 @@ LEGACY_DB_URL=mysql://shop:secret@10.0.0.5:3306/shop
 
 `ConnectionConfig.fromUrl` membaca URL `pgsql://`, `mysql://`, `mariadb://`,
 dan `sqlite:`, dan query string-nya menetapkan `sslmode`, `pool`, `charset`,
-dan `timezone`. Koneksi yang driver-nya MySQL atau MariaDB tetap perlu
-driver itu didaftarkan (`db:install mysql`).
+dan `timezone`. URL `sqlite:` tidak punya query string: `?` di dalamnya
+adalah bagian dari nama file. Koneksi yang driver-nya MySQL atau MariaDB
+tetap perlu driver itu didaftarkan (`db:install mysql`).
 
 Query dan model memilih koneksi berdasarkan nama:
 

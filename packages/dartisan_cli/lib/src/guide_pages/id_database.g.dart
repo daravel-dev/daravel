@@ -645,8 +645,9 @@ LEGACY_DB_URL=mysql://shop:secret@10.0.0.5:3306/shop
 
 `ConnectionConfig.fromUrl` membaca URL `pgsql://`, `mysql://`, `mariadb://`,
 dan `sqlite:`, dan query string-nya menetapkan `sslmode`, `pool`, `charset`,
-dan `timezone`. Koneksi yang driver-nya MySQL atau MariaDB tetap perlu
-driver itu didaftarkan (`db:install mysql`).
+dan `timezone`. URL `sqlite:` tidak punya query string: `?` di dalamnya
+adalah bagian dari nama file. Koneksi yang driver-nya MySQL atau MariaDB
+tetap perlu driver itu didaftarkan (`db:install mysql`).
 
 Query dan model memilih koneksi berdasarkan nama:
 

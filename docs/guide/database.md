@@ -621,8 +621,9 @@ LEGACY_DB_URL=mysql://shop:secret@10.0.0.5:3306/shop
 
 `ConnectionConfig.fromUrl` reads `pgsql://`, `mysql://`, `mariadb://` and
 `sqlite:` URLs, and the query string sets `sslmode`, `pool`, `charset` and
-`timezone`. A connection whose driver is MySQL or MariaDB still needs that
-driver registered (`db:install mysql`).
+`timezone`. A `sqlite:` URL has none: a `?` belongs to the name of the file.
+A connection whose driver is MySQL or MariaDB still needs that driver
+registered (`db:install mysql`).
 
 Queries and models pick a connection by name:
 
