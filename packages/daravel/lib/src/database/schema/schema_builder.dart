@@ -153,6 +153,23 @@ final class SchemaBuilder {
   Future<void> dropIfExists(String table) =>
       _changing(() => _executor.execute(grammar.compileDropIfExists(table)));
 
+  /// The rollback of a migration that keeps a table it finds, for that table
+  /// may be Laravel's: drops [table] only when it has no rows. One with rows
+  /// stays, and a line on stderr says so, with the statement that drops it.
+  @internal
+  Future<void> dropUnlessFilled(String table) async {
+    if (await hasTable(table) &&
+        (await _executor.select('SELECT 1 FROM ${grammar.wrap(table)} LIMIT 1'))
+            .isNotEmpty) {
+      stderr.writeln(
+        'The rollback left the table [$table], because it has rows. To drop '
+        'it with them, run: ${grammar.compileDrop(table)}',
+      );
+      return;
+    }
+    await dropIfExists(table);
+  }
+
   /// Renames the table [from] to [to].
   Future<void> rename(String from, String to) =>
       _changing(() => _executor.execute(grammar.compileRename(from, to)));

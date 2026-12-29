@@ -289,6 +289,25 @@ void main() {
     await const CreateNotificationsTable().up(await Schema.builder());
   });
 
+  test('a rollback leaves a notifications table that Laravel filled', () async {
+    final schema = await Schema.builder();
+    const migration = CreateNotificationsTable();
+    // Laravel made the table and wrote into it; `migrate` here kept it.
+    await teo.notify(const InvoicePaid(7));
+    await migration.up(schema);
+
+    await migration.down(schema);
+
+    expect(await schema.hasTable('notifications'), isTrue);
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+
+    // One with nothing in it goes, and a second rollback finds none.
+    await DB.table('notifications').delete();
+    await migration.down(schema);
+    expect(await schema.hasTable('notifications'), isFalse);
+    await migration.down(schema);
+  });
+
   test(
     'a mailable from toMail, on-demand routes and custom channels',
     () async {

@@ -629,7 +629,9 @@ final class CreateNotificationsTable extends Migration {
         table.timestamps();
       });
 
+  /// Drops the table only when it has no rows: [up] keeps one that Laravel
+  /// made, so the notifications in it need not be this application's.
   @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropIfExists(NotificationManager.table);
+      schema.dropUnlessFilled(NotificationManager.table);
 }

@@ -233,7 +233,9 @@ Add `CreateNotificationsTable()` to `bootstrap/migrations.dart`. It is
 Laravel's `make:notifications-table` table (`id` UUID, `type`,
 `notifiable_type`/`notifiable_id`, `data`, `read_at`, timestamps), and it
 is created only when missing, so a database Laravel already migrated works
-as it is. Rows are written as Laravel writes them:
+as it is. A rollback drops it only when it is empty: one with rows stays, since
+they may be Laravel's, and the output has the statement that drops it. Rows are
+written as Laravel writes them:
 
 - `type` is `App\Notifications\InvoicePaid` (override `databaseType`);
 - `notifiable_type` is the model's alias in `Relation.morphMap`, else its
