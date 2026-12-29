@@ -539,7 +539,7 @@ final class _Serving {
       FutureOr<Response> answer;
       try {
         final wait = gate?.enter(nowUs: arrived);
-        answer = wait == null ? _handleAtOnce() : wait.then(_afterWait);
+        answer = wait == null ? _handle() : wait.then(_afterWait);
         if (answer is Response) {
           engine._warnUntrustedForwarding(request);
         }
@@ -555,16 +555,6 @@ final class _Serving {
       rest = Future<void>.error(error, stackTrace);
     }
     return rest is Future<void> ? _ended(rest) : _finish();
-  }
-
-  /// [_handle] in the turn the request [arrived] in, whose time is lent.
-  FutureOr<Response> _handleAtOnce() {
-    ServeClock.lend(arrived);
-    try {
-      return _handle();
-    } finally {
-      ServeClock.takeBack();
-    }
   }
 
   /// [run] from the [pending] answer on: a listener and no `await`, for the

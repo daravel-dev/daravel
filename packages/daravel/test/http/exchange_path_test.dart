@@ -26,6 +26,7 @@ void main() {
       drainGrace: Duration.zero,
     ),
     bool terminates = false,
+    List<Middleware> before = const [],
     FutureOr<void> Function(Request request)? prepare,
   }) async {
     transport = _Transport();
@@ -37,6 +38,9 @@ void main() {
         .withMiddleware((middleware) {
           if (terminates) {
             middleware.use([_Terminates(events)]);
+          }
+          if (before.isNotEmpty) {
+            middleware.use(before);
           }
         })
         .withRouting(
@@ -57,6 +61,10 @@ void main() {
                 '/limited/{name}',
                 handle,
               ).timeout(const Duration(milliseconds: 40))
+              ..get(
+                '/swept/{name}',
+                handle,
+              ).timeout(const Duration(milliseconds: 2500))
               ..get('/{name}', handle)
               ..post('/{name}', handle);
           },
@@ -624,6 +632,58 @@ void main() {
       expect(events, ['handler', 'respond 200 a', 'disposed'], reason: name);
     }
   });
+
+  test('the timeout of a route is counted from where it begins, not from '
+      'when the request came', () async {
+    await serve(before: [_Blocks(() => const Duration(milliseconds: 700))]);
+    // Past the sweep at 2 s, before the one at 3 s: in time by 300 ms.
+    handlers = {
+      'work': (_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 2200));
+        return 'a';
+      },
+    };
+    send('/swept/work');
+    await Future<void>.delayed(const Duration(milliseconds: 2800));
+    expect(events, ['handler', 'respond 200 a', 'disposed']);
+  });
+
+  test('whether maintenance mode is due for a look goes by the time it is '
+      'asked, not by when the request came', () async {
+    final folder = Directory.systemTemp.createTempSync('daravel_due');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final mode = MaintenanceMode('${folder.path}/down');
+    var holds = Duration.zero;
+    await serve(
+      before: [_Blocks(() => holds), PreventRequestsDuringMaintenance(mode)],
+    );
+    handlers = {'ready': (_) => 'a'};
+    send('/ready');
+    await pumpEventQueue();
+    expect(events, contains('respond 200 a'));
+
+    mode.activate();
+    events.clear();
+    // It comes within the second after the last look, which is over once the
+    // middleware before lets it on.
+    holds = const Duration(milliseconds: 1100);
+    send('/ready');
+    await pumpEventQueue();
+    expect(events, contains(startsWith('respond 503 ')));
+  });
+}
+
+/// Holds up the isolate, as work without a wait does.
+final class _Blocks implements Middleware {
+  const _Blocks(this.time);
+
+  final Duration Function() time;
+
+  @override
+  Future<Response> handle(Request request, Next next) {
+    sleep(time());
+    return next(request);
+  }
 }
 
 final class _Terminates implements TerminableMiddleware {

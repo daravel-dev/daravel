@@ -9,16 +9,4 @@ abstract final class ServeClock {
 
   /// The time now.
   static int read() => _watch.elapsedMicroseconds;
-
-  static int? _lent;
-
-  /// [now] is what [recent] gives until [takeBack]: for work that begins as
-  /// that was read, and only until it first waits or returns.
-  static void lend(int now) => _lent = now;
-
-  static void takeBack() => _lent = null;
-
-  /// The time as the work that runs began, if it was read then, and else the
-  /// time now.
-  static int recent() => _lent ?? read();
 }
