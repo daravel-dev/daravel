@@ -105,7 +105,10 @@ void main() {
               )
               ..post(
                 '/unread',
-                (_) => Response.bytes(Uint8List(size), contentType: 'a/b'),
+                (request) => Response.bytes(
+                  Uint8List(int.parse(request.query['size']!)),
+                  contentType: 'a/b',
+                ),
               )
               ..get('/json', (_) => Response.json({'a': 'a' * size}))
               ..get('/text', (_) => Response.text('a' * size))
@@ -157,13 +160,13 @@ void main() {
   }
 
   /// A client that sends the start of a body nobody reads, and reads nothing.
-  Future<Socket> upload() async {
+  Future<Socket> upload({int bytes = size}) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     addTearDown(socket.destroy);
     socket.done.ignore();
     shrinkReceiveBuffer(socket, 4096);
     socket.write(
-      'POST /api/unread HTTP/1.1\r\nHost: localhost\r\n'
+      'POST /api/unread?size=$bytes HTTP/1.1\r\nHost: localhost\r\n'
       'Content-Length: 900000\r\n\r\nab',
     );
     return socket;
@@ -219,6 +222,27 @@ void main() {
       expect(await until(() => engine.inFlight == 0, soon), isTrue);
       expect(await until(() => engine.openConnections == 0, soon), isTrue);
     });
+
+    for (final (what, every) in const [
+      ('whose source is quiet after that', null),
+      ('that goes on in small pieces', Duration(milliseconds: 300)),
+    ]) {
+      test('of a stream of which the system has all, $what', () async {
+        await serve();
+        await ask('/api/events');
+        await underWay();
+        // More than the client has room for, and less than the system of the
+        // server holds for it: nothing of it waits in Dart.
+        events.add('a' * (200 << 10));
+        final pieces = every == null
+            ? null
+            : Timer.periodic(every, (_) => events.add('b'));
+        addTearDown(() => pieces?.cancel());
+        expect(await until(() => engine.inFlight == 0, soon), isTrue);
+        expect(events.hasListener, isFalse, reason: 'the source is let go');
+        expect(engine.writeFailures, 1);
+      });
+    }
 
     test('and that is counted as a failed write, and logged', () async {
       final log = MemoryHandler();
@@ -300,6 +324,20 @@ void main() {
       expect(await until(() => engine.openConnections == 0, soon), isTrue);
     });
   }
+
+  test('an answer that the system has whole is written, and the client is let '
+      'go after the limit all the same', () async {
+    await serve(sendTimeout: const Duration(seconds: 2));
+    await upload(bytes: 100 << 10);
+    final watch = Stopwatch()..start();
+    // One that was over before the first look is over too.
+    await until(() => engine.inFlight == 1, const Duration(seconds: 1));
+    expect(await until(() => engine.inFlight == 0, soon), isTrue);
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    expect(engine.openConnections, 1);
+    expect(await until(() => engine.openConnections == 0, soon), isTrue);
+    expect(engine.writeFailures, 0);
+  }, skip: onlyLinux);
 
   test('a client that leaves in the middle of such an answer is no failed '
       'write', () async {

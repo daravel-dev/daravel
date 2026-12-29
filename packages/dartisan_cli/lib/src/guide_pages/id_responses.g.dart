@@ -492,6 +492,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
+- Pada `dart:io` di Linux, client yang tidak mengonfirmasi apa pun dari yang
+  dikirim selama [`HTTP_SEND_TIMEOUT`](configuration.md) (300 detik)
+  kehilangan koneksinya, dan sumbernya dibatalkan. Komentar `: keep-alive`
+  ikut dihitung: ponsel yang selama itu tidak terjangkau diputus, dan
+  `EventSource` tersambung ulang. Client yang sistemnya masih mengonfirmasi
+  apa yang tiba, misalnya tab di latar belakang, tetap tersambung.
 
 `router.ws` meng-upgrade koneksi menjadi WebSocket setelah middleware route
 lolos. `auth`, `throttle`, dan parameter route bekerja seperti di route mana

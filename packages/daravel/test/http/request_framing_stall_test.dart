@@ -34,9 +34,10 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
     return InternetAddress.loopbackIPv4;
   }
 
-  /// What the system tells of the connection: the bytes that arrived and those
-  /// that came, or `null` when it does not know the question.
-  ({int acked, int received})? told;
+  /// What the system tells of the connection: the bytes that arrived, the
+  /// segments on their way and the bytes not sent yet, and the bytes that came;
+  /// or `null` when it does not know the question.
+  ({int acked, int unacked, int unsent, int received})? told;
 
   @override
   Uint8List getRawOption(RawSocketOption option) {
@@ -45,8 +46,10 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
       throw const OSError('Protocol not available', 92);
     }
     ByteData.sublistView(option.value)
+      ..setUint32(24, told.unacked, Endian.host)
       ..setUint64(120, told.acked, Endian.host)
-      ..setUint64(128, told.received, Endian.host);
+      ..setUint64(128, told.received, Endian.host)
+      ..setUint32(144, told.unsent, Endian.host);
     return option.value;
   }
 
@@ -224,8 +227,20 @@ void main() {
   group('a client that takes nothing', skip: _notLinux, () {
     /// Whether the connection ended while a write waited for six checks, with
     /// a limit of two.
-    Future<bool> ended(({int acked, int received})? told) async {
-      inner = StallingSocket()..told = told;
+    Future<bool> ended(
+      ({int acked, int received})? told, {
+      int unacked = 0,
+      int unsent = 900,
+    }) async {
+      inner = StallingSocket()
+        ..told = told == null
+            ? null
+            : (
+                acked: told.acked,
+                unacked: unacked,
+                unsent: unsent,
+                received: told.received,
+              );
       socket = RequestFramingSocket(
         inner,
         stallCheck: check,
@@ -248,6 +263,15 @@ void main() {
 
     tracked('from the start is given up too', () async {
       expect(await ended((acked: 0, received: 80)), isTrue);
+    });
+
+    tracked('is given up also when all of it is on its way', () async {
+      const told = (acked: 5000, received: 80);
+      expect(await ended(told, unacked: 1, unsent: 0), isTrue);
+    });
+
+    tracked('for there is nothing is waited for', () async {
+      expect(await ended((acked: 5000, received: 80), unsent: 0), isFalse);
     });
 
     tracked('is waited for where the system does not know', () async {

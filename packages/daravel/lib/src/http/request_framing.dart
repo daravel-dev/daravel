@@ -1346,14 +1346,18 @@ final class RequestFramingSocket extends Stream<Uint8List>
     return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
   }
 
-  /// How many bytes have reached the client (`tcpi_bytes_acked`), and whether
-  /// that is all once the server has closed its side. Only Linux tells, whose
-  /// own buffer takes megabytes that a slow client gets for seconds; and not
-  /// one that says that nothing came either (`tcpi_bytes_received`), where a
-  /// request did: it does not count.
-  ({int bytes, bool isAll})? get reached => switch (_info) {
+  /// How many bytes have reached the client (`tcpi_bytes_acked`), whether the
+  /// system holds more that have not (`tcpi_unacked`, `tcpi_notsent_bytes`), and
+  /// whether that is all once the server has closed its side. Only Linux tells,
+  /// whose own buffer takes megabytes that a slow client gets for seconds; and
+  /// not one that says that nothing came either (`tcpi_bytes_received`), where
+  /// a request did: it does not count.
+  ({int bytes, bool isBehind, bool isAll})? get reached => switch (_info) {
     final info? when info.getUint64(128, Endian.host) > 0 => (
       bytes: info.getUint64(120, Endian.host),
+      isBehind:
+          info.getUint32(24, Endian.host) + info.getUint32(144, Endian.host) >
+          0,
       isAll: info.getUint8(0) != _finWait1,
     ),
     _ => null,
@@ -1365,7 +1369,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     }
     try {
       return ByteData.sublistView(
-        _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(136))),
+        _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(148))),
       );
     } on Object {
       return null; // No TCP, an older system, or the socket is gone.
@@ -1641,8 +1645,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// it lapses. A write that ends before it fires asks nothing. A
   /// connection that is always writing (a WebSocket, a server-sent event
   /// stream) is asked once per [stallCheck]: one system call a second per
-  /// such connection, and one more while its client keeps it waiting
-  /// ([_standsStill]).
+  /// such connection, and one more with a [_sendTimeout] ([_standsStill]).
   Future<void> _settled(Future<void> write) {
     final settled = Completer<void>();
     _pending.add(settled);
@@ -1699,20 +1702,18 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// its own: [_sendTimeout] does not count for it.
   bool _isUpgraded = false;
 
-  /// What [addStream] writes, until that is done.
-  _SentStream? _sent;
-
-  /// How far the client was at the last check: the write that waited, and the
-  /// bytes that had arrived. `null` when nothing waited, or the system did not
-  /// tell.
-  (Completer<void>, int)? _taken;
+  /// How many bytes had arrived at the last check. `null` when nothing waited
+  /// for the client, or the system did not tell.
+  int? _taken;
 
   /// How many checks since then have found it no further.
   int _stillChecks = 0;
 
   /// Whether the client has taken nothing for [_sendTimeout], and something
-  /// waited for it all that time. A stream that waits for its source keeps
-  /// nobody waiting.
+  /// waited for it all that time: in the system, which holds what was given to
+  /// it until the client confirms it, and is full while `dart:io` holds more. A
+  /// stream of which all has arrived waits for its source and not for the
+  /// client.
   ///
   /// Counted in checks and not by the clock: after a turn of the event loop
   /// that took long, or a machine that slept, what the client took meanwhile
@@ -1722,13 +1723,11 @@ final class RequestFramingSocket extends Stream<Uint8List>
     if (limit == null || _isUpgraded) {
       return false;
     }
-    final arrived = (_sent?.isHeld ?? true) ? reached?.bytes : null;
-    if (arrived == null) {
-      _taken = null;
-      return false;
-    }
-    final taken = (_pending.last, arrived);
-    if (taken != _taken) {
+    final taken = switch (reached) {
+      (:final bytes, isBehind: true, isAll: _) => bytes,
+      _ => null,
+    };
+    if (taken == null || taken != _taken) {
       _taken = taken;
       _stillChecks = 0;
       return false;
@@ -1964,11 +1963,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
       return _hold(stream);
     }
     _release();
-    if (_sendTimeout == null) {
-      return _settled(_inner.addStream(stream));
-    }
-    final sent = _sent = _SentStream(stream);
-    return _settled(_inner.addStream(sent).whenComplete(() => _sent = null));
+    return _settled(_inner.addStream(stream));
   }
 
   Future<void> _hold(Stream<List<int>> stream) {
@@ -2077,75 +2072,4 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   void setRawOption(RawSocketOption option) => _inner.setRawOption(option);
-}
-
-/// What a socket is given to write, as it listens to it: whether it holds a
-/// chunk that the system has not taken whole. A socket pauses its source
-/// exactly while it holds one.
-final class _SentStream extends Stream<List<int>> {
-  _SentStream(this._source);
-
-  final Stream<List<int>> _source;
-
-  /// Also before the socket listens: what was written before goes first.
-  bool isHeld = true;
-
-  @override
-  StreamSubscription<List<int>> listen(
-    void Function(List<int> bytes)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) {
-    isHeld = false;
-    return _SentSubscription(
-      this,
-      _source.listen(
-        onData,
-        onError: onError,
-        onDone: onDone,
-        cancelOnError: cancelOnError,
-      ),
-    );
-  }
-}
-
-/// Tells [_SentStream] when the socket pauses and goes on.
-final class _SentSubscription implements StreamSubscription<List<int>> {
-  _SentSubscription(this._sent, this._inner);
-
-  final _SentStream _sent;
-  final StreamSubscription<List<int>> _inner;
-
-  @override
-  void pause([Future<void>? resumeSignal]) {
-    _sent.isHeld = true;
-    _inner.pause();
-    resumeSignal?.whenComplete(resume);
-  }
-
-  @override
-  void resume() {
-    _sent.isHeld = false;
-    _inner.resume();
-  }
-
-  @override
-  Future<void> cancel() => _inner.cancel();
-
-  @override
-  bool get isPaused => _inner.isPaused;
-
-  @override
-  void onData(void Function(List<int> data)? handleData) =>
-      _inner.onData(handleData);
-
-  @override
-  void onError(Function? handleError) => _inner.onError(handleError);
-
-  @override
-  void onDone(void Function()? handleDone) => _inner.onDone(handleDone);
-
-  @override
-  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture(futureValue);
 }

@@ -579,8 +579,10 @@ final class ServeOptions {
   /// How long a client may take nothing of its answer while some of that
   /// waits for it, before its connection is ended (`HTTP_SEND_TIMEOUT`,
   /// 300 s; zero for no limit). It counts from the last byte the client took,
-  /// not from the start of the answer. A stream that has nothing to send is not
-  /// cut, nor an upgraded WebSocket, which has limits of its own.
+  /// not from the start of the answer. What the server's system has taken and
+  /// the client has not confirmed waits too. A stream of which the client has
+  /// all is not cut, however long its source is quiet, nor an upgraded
+  /// WebSocket, which has limits of its own.
   ///
   /// The system of a client that reads slowly makes room in steps, and may
   /// confirm nothing between two of them: that of Windows confirms 2 MiB at a

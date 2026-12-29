@@ -449,7 +449,7 @@ kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
 lambat dari aplikasi, selama jawabannya muat di buffer proxy.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:5cabdbee2ba3 -->
+<!-- sha256:180d0b9ba280 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -501,6 +501,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
+- Pada `dart:io` di Linux, client yang tidak mengonfirmasi apa pun dari yang
+  dikirim selama [`HTTP_SEND_TIMEOUT`](configuration.md) (300 detik)
+  kehilangan koneksinya, dan sumbernya dibatalkan. Komentar `: keep-alive`
+  ikut dihitung: ponsel yang selama itu tidak terjangkau diputus, dan
+  `EventSource` tersambung ulang. Client yang sistemnya masih mengonfirmasi
+  apa yang tiba, misalnya tab di latar belakang, tetap tersambung.
 
 `router.ws` meng-upgrade koneksi menjadi WebSocket setelah middleware route
 lolos. `auth`, `throttle`, dan parameter route bekerja seperti di route mana
