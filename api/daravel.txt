@@ -13528,7 +13528,6 @@ member Request.binding(0) required String
 member Request.body method -> Future<Object?>
 member Request.bodyBytesRead getter -> int
 member Request.bodyInput method -> Future<Map<String, Object?>>
-member Request.bodyRefusalAwaitsRoute= setter bool
 member Request.bodyRefusedWhileReading getter -> bool
 member Request.bodyStream method -> Stream<List<int>>
 member Request.boolean method -> Future<bool>
@@ -13594,7 +13593,6 @@ member Request.isSecure getter -> bool
 member Request.jsonMaxDepth field var int?
 member Request.jsonMaxDepthFromEnv static method -> int?
 member Request.jsonMaxDepthFromEnv(0) required Env
-member Request.lostWithRefusal= setter bool Function(Object)?
 member Request.make method <T extends Object> -> T
 member Request.make(name:) optional String?
 member Request.maxBodyBytes field var int?

@@ -467,6 +467,7 @@ final class Request {
   /// kernel, which knows the route's own limit (`deferBodyRefusal`).
   @internal
   bool get bodyRefusalAwaitsRoute => _bodyOrNull?.refusalAwaitsRoute ?? false;
+  @internal
   set bodyRefusalAwaitsRoute(bool awaits) {
     if (awaits || _bodyOrNull != null) {
       _ofBody.refusalAwaitsRoute = awaits;
@@ -899,6 +900,7 @@ final class Request {
   @internal
   bool Function(Object error)? get lostWithRefusal =>
       _rareOrNull?.lostWithRefusal;
+  @internal
   set lostWithRefusal(bool Function(Object error)? tells) =>
       _rare.lostWithRefusal = tells;
 
