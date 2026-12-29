@@ -50,6 +50,19 @@ final class StripeGateway implements PaymentGateway {
               price: request.amount,
             ),
           ];
+    // Stripe charges the sum of the lines, whatever the order's amount is.
+    final sum = items.fold<int>(
+      0,
+      (sum, item) => sum + toMinorUnits(item.price, currency) * item.quantity,
+    );
+    if (sum != toMinorUnits(request.amount, currency)) {
+      throw ArgumentError.value(
+        request.amount,
+        'amount',
+        'Stripe charges the sum of the items, '
+            '${fromMinorUnits(sum, currency)}, not the amount',
+      );
+    }
     final form = <String, String>{
       'mode': 'payment',
       'client_reference_id': request.orderId,

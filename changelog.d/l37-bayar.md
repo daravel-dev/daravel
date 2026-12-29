@@ -1,7 +1,9 @@
 ### Upgrade notes
 
 - `daravel_payments`: `toMinorUnits` and `fromMinorUnits` count Uganda's shilling (UGX) in hundredths and BHD, JOD, KWD, OMR and TND in thousandths, as Stripe does, and `UGX` is no longer in `zeroDecimalCurrencies`. A Stripe checkout in one of these six that was started before the upgrade and is paid after it asked the customer for too little: its notification is an `amountMismatch`, where the order was marked paid.
+- `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` when the `items` do not add up to the `amount`. Give a shipping cost, a tax or a rounding a line of its own, or leave `items` out.
 
 ### Fixed
 
 - `daravel_payments`: with Stripe, a payment in Ugandan shillings charged a hundredth of its amount, and one in BHD, JOD, KWD, OMR or TND a tenth, and the order was marked paid, since the notification was read with the same wrong factor.
+- `daravel_payments`: a Stripe checkout whose `items` did not add up to its `amount` charged the sum of the items, and the paid order stayed `pending` as an `amountMismatch`. It is refused before Stripe is asked.

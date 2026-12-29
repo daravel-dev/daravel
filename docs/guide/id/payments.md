@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:14de1020312b -->
+<!-- sha256:2b815e15e4bd -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -71,7 +71,10 @@ void checkoutRoutes(Router router) {
 
 `amount` ditulis dalam satuan utama mata uangnya; setiap gateway
 mengonversinya sesuai API-nya (unit terkecil untuk Stripe, rupiah bulat
-untuk Midtrans). Pembayaran dicatat sebagai
+untuk Midtrans). Jumlah semua `items` harus sama dengannya, termasuk ongkos
+kirim: Stripe menagih jumlah `items`, sehingga `amount` yang lain menjadi
+`ArgumentError` sebelum Stripe ditanya (tanpa `items`, seluruh `amount` menjadi satu
+baris), dan Midtrans menolaknya. Pembayaran dicatat sebagai
 `pending` sebelum gateway ditanya, lalu dilengkapi dengan jawabannya. Tamu mendapat
 401, dan `order_id` yang tidak dikirim atau tidak menunjuk order apa pun
 mendapat 422 atau 404, sebelum gateway mana pun dipanggil.

@@ -69,7 +69,10 @@ void checkoutRoutes(Router router) {
 <!-- /include -->
 
 `amount` is in the currency's main unit; each gateway converts it as its
-API expects (Stripe's minor units, Midtrans' whole rupiah). The payment is
+API expects (Stripe's minor units, Midtrans' whole rupiah). The `items` have to
+add up to it, a shipping cost included: Stripe charges the sum of
+the items, so another `amount` is an `ArgumentError` before Stripe is asked
+(leave `items` out for one line of the whole amount), and Midtrans refuses it. The payment is
 recorded as `pending` before the gateway is asked, and completed with its
 answer. A guest gets a 401, and an `order_id` that is
 missing or names no order a 422 or a 404, before any gateway is called.

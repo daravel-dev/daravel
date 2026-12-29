@@ -1,0 +1,110 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_payments/daravel_payments.dart';
+import 'package:test/test.dart';
+
+const secret = 'whsec_test';
+
+/// Stripe behind a whole application: the form it is asked with, and its
+/// signed events at the webhook route.
+void main() {
+  late Directory dir;
+  late Application app;
+  late HttpFake http;
+
+  setUp(() async {
+    dir = Directory.systemTemp.createTempSync('daravel_payments_stripe_');
+    app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'LOG_LEVEL': 'emergency',
+          'PAYMENT_GATEWAY': 'stripe',
+          'STRIPE_SECRET': 'sk_test_1',
+          'STRIPE_WEBHOOK_SECRET': secret,
+        })
+        .withPayments()
+        .withMigrations(const [CreatePaymentTables()])
+        .create();
+    await app.boot();
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      http = Http.fake({
+        'api.stripe.com/v1/checkout/sessions': Http.response({
+          'id': 'cs_1',
+          'url': 'https://checkout.stripe.com/c/pay/cs_1',
+        }),
+      });
+    });
+  });
+  tearDown(() async {
+    await app.shutdown();
+    Container.setRoot(null);
+    dir.deleteSync(recursive: true);
+  });
+
+  Future<PaymentRecord?> record() =>
+      app.run<PaymentRecord?>(() => Payment.find('ORDER-1'));
+
+  Future<(int, String)> notify(Map<String, Object?> event) async {
+    final payload = jsonEncode(event);
+    final t = Clock.now().millisecondsSinceEpoch ~/ 1000;
+    final response = await app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/payments/webhook/stripe',
+        headers: {
+          'content-type': 'application/json',
+          'stripe-signature': 't=$t,v1=${hmacSha256Hex(secret, '$t.$payload')}',
+        },
+        body: payload,
+      ),
+    );
+    return (response.status, await response.bodyText());
+  }
+
+  Map<String, Object?> completed({
+    String paymentStatus = 'paid',
+    int total = 1999,
+    int? created,
+  }) => {
+    'id': 'evt_1',
+    'type': 'checkout.session.completed',
+    'created': ?created,
+    'data': {
+      'object': {
+        'id': 'cs_1',
+        'client_reference_id': 'ORDER-1',
+        'status': 'complete',
+        'payment_status': paymentStatus,
+        'amount_total': total,
+        'currency': 'usd',
+      },
+    },
+  };
+
+  test('items that do not add up to the amount are refused before Stripe is '
+      'asked', () async {
+    // Stripe charges the sum of the lines: 24 dollars here, not 19.99, and the
+    // notification is then an amountMismatch of a customer who has paid.
+    PaymentRequest order(num total) => PaymentRequest(
+      orderId: 'ORDER-1',
+      amount: total,
+      currency: 'USD',
+      items: const [
+        PaymentItem(name: 'Shirt', price: 9.5, quantity: 2),
+        PaymentItem(name: 'Shipping', price: 5),
+      ],
+    );
+    await app.run(() async {
+      await expectLater(Payment.checkout(order(19.99)), throwsArgumentError);
+    });
+    expect(http.recorded, isEmpty);
+    expect(await record(), isNull);
+
+    await app.run(() => Payment.checkout(order(24)));
+    expect(http.recorded, hasLength(1));
+  });
+}
