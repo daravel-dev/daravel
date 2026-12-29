@@ -39,6 +39,7 @@ void main() {
       '_CellsCall',
       '_ValueCall',
       '_CountCall',
+      '_ScriptCall',
     ]) {
       // One word is the type argument.
       final words = 1 + own + _fieldsOf(path, kind);
