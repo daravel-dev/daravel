@@ -327,8 +327,19 @@ final class HorizonMaster {
   /// The last scaling state of [plan].
   ScalingState? state(String plan) => _states[plan];
 
-  /// Starts every plan at `minProcesses` and its timers.
+  /// Starts every plan at `minProcesses` and its timers. When that fails,
+  /// the workers started before are stopped first: a caller that tries
+  /// again would add a second set beside them.
   Future<void> start() async {
+    try {
+      await _start();
+    } on Object {
+      await stop(timeout: shutdownTimeout);
+      rethrow;
+    }
+  }
+
+  Future<void> _start() async {
     _reports.listen(_onReport);
     // Less one: a command of the same clock tick (a millisecond or more on
     // Windows) is not from before.

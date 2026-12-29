@@ -63,6 +63,23 @@ final class _HeldDriver implements QueueDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A queue that cannot be reached.
+final class _DownDriver implements QueueDriver {
+  void Function()? asked;
+
+  @override
+  String get name => 'down';
+
+  @override
+  Future<int> size(String queue) async {
+    asked?.call();
+    throw const SocketException('Connection refused');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// A signal store whose reads answer only once [hold] completes, and that
 /// counts them.
 final class _HeldStore implements CacheStore {
@@ -393,6 +410,36 @@ void main() {
     await second.stop(timeout: Duration.zero);
     await scalingToo;
     await late.exited.timeout(const Duration(seconds: 1));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a master whose start fails keeps no worker of the plans it had '
+      'started', () async {
+    final driver = _DownDriver();
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            minProcesses: 2,
+            maxProcesses: 2,
+            sleep: Duration(milliseconds: 50),
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => driver,
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    final started = <HorizonWorker>[];
+    driver.asked = () => started.addAll(master.workers('s'));
+    await expectLater(master.start(), throwsA(isA<SocketException>()));
+    expect(started, hasLength(2));
+    await Future.wait([for (final w in started) w.exited])
+        .timeout(const Duration(seconds: 10));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('an evaluation the queue never answers is given up: the next one '

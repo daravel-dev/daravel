@@ -226,7 +226,13 @@ final class HorizonCommand extends DaravelCommand {
       );
       ServerEngine? server;
       if (address case (final host, final port)) {
-        server = await serveDashboard(app, host: host, port: port);
+        try {
+          server = await serveDashboard(app, host: host, port: port);
+        } on Object {
+          // A port in use: nobody else would stop the workers.
+          await master.stop(timeout: config.shutdownTimeout);
+          rethrow;
+        }
         stdout.writeln(
           'Dashboard: http://$host:${server.port}'
           '${app.container.make<HorizonRoutes>().path}',

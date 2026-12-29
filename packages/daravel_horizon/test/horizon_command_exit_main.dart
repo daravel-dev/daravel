@@ -68,6 +68,20 @@ Future<void> main() async {
   await app.run(() => App.make<Migrator>().run());
   await app.shutdown();
 
+  if (Platform.environment['HORIZON_TEST_TAKEN'] == '1') {
+    // The dashboard's port belongs to somebody else.
+    final taken = await ServerSocket.bind('127.0.0.1', 0);
+    try {
+      await dartisan(['horizon', '--dashboard=127.0.0.1:${taken.port}']);
+    } on SocketException {
+      stdout.writeln('horizon failed');
+    }
+    await taken.close();
+    await stdout.flush();
+    await Isolate.spawn(watchdog, 10);
+    return;
+  }
+
   final running = dartisan(['horizon']);
   final deadline = DateTime.now().add(const Duration(seconds: 60));
   while (await dartisan(['horizon:status']) != 0) {
