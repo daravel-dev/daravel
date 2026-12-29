@@ -1,6 +1,7 @@
 ### Changed
 
 - `RollingRestart`: a round no longer drains the only worker that serves. While another one is being started again after a crash, it waits up to the ready timeout for that one to serve, and ends there, the last worker serving on, when it does not.
+- The coordinator counts the calls it waits for (`Coordinator.maxQueue`, 10,000) for each service on its own, and refuses no critical call for them: a service of the application that hangs is refused by itself, where it took rate limits, locks and the cache of every worker down with it.
 
 ### Upgrade notes
 

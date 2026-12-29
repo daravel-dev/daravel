@@ -368,8 +368,9 @@ final class Coordinator {
   /// long one.
   final Duration probeEvery;
 
-  /// Pending requests above this count are rejected (backpressure); also
-  /// the most calls put off at once.
+  /// More calls of one service than this that wait for its answer are
+  /// rejected (backpressure), but for critical ones; also the most calls put
+  /// off at once.
   final int maxQueue;
 
   /// The queue lag at which the coordinator is lagging
@@ -459,6 +460,9 @@ final class Coordinator {
       <String, CoordinatorService>{};
   RawReceivePort? _port;
   int _inFlight = 0;
+
+  /// [_inFlight] by service.
+  final Map<String, int> _inFlightOf = <String, int>{};
   int _peakInFlight = 0;
   int _handled = 0;
   int _rejected = 0;
@@ -855,7 +859,7 @@ final class Coordinator {
       _unclassified = 0;
       _byPriority[_priorityOfCall(message).index] += classifyEvery;
     }
-    if (_inFlight >= maxQueue) {
+    if (_inFlight >= maxQueue && _isFull(message, priority)) {
       _rejected++;
       _reply(
         message,
@@ -893,8 +897,16 @@ final class Coordinator {
     if (++_inFlight > _peakInFlight) {
       _peakInFlight = _inFlight;
     }
+    _inFlightOf[message.service] = (_inFlightOf[message.service] ?? 0) + 1;
     unawaited(_dispatch(message, result));
   }
+
+  /// Whether [maxQueue] calls of the service of [message] are waited for
+  /// already. Those of others do not count: one that hangs would take every
+  /// service down with it. A critical call is never refused.
+  bool _isFull(CoordinatorRequest message, CoordinatorPriority? priority) =>
+      (_inFlightOf[message.service] ?? 0) >= maxQueue &&
+      (priority ?? _priorityOfCall(message)) != CoordinatorPriority.critical;
 
   /// Sends [reply] to the worker. A result that cannot cross an isolate
   /// (a closure, a socket) makes `send` throw; this listener runs on the
@@ -934,6 +946,7 @@ final class Coordinator {
       );
     } finally {
       _inFlight--;
+      _inFlightOf[request.service] = _inFlightOf[request.service]! - 1;
     }
   }
 

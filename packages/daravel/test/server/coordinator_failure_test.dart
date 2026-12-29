@@ -49,6 +49,53 @@ final class _LostAckChannel implements CoordinatorChannel {
   }
 }
 
+/// A service whose calls never end, as behind a store that has stopped
+/// answering.
+final class _HangingService implements CoordinatorService {
+  @override
+  String get name => 'hanging';
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) =>
+      Completer<Object?>().future;
+
+  @override
+  Map<String, Object?> stats() => const {};
+}
+
+final class _EchoService implements CoordinatorService {
+  @override
+  String get name => 'echo';
+
+  @override
+  Map<String, Object?> stats() => const {};
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) async => op;
+}
+
+/// Its calls are never refused, also when some of them hang.
+final class _CriticalService implements CoordinatorService, PrioritizedService {
+  @override
+  String get name => 'critical';
+
+  @override
+  Map<String, Object?> stats() => const {};
+
+  @override
+  Set<String> get bulkOperations => const {};
+
+  @override
+  CoordinatorPriority get priority => CoordinatorPriority.critical;
+
+  @override
+  CoordinatorPriority priorityFor(String op, Object args) => priority;
+
+  @override
+  Future<Object?> handle(String op, Map<String, Object?> args) async =>
+      op == 'hang' ? await Completer<Object?>().future : op;
+}
+
 /// A cache store whose backend is down: every call fails.
 final class _DownStore implements CacheStore {
   @override
@@ -209,6 +256,45 @@ void main() {
       expect(await reader.get('forever'), 'x');
       await writer.put('forever', 'y');
       expect(await reader.get('forever'), 'x', reason: 'served from L1');
+    });
+  });
+
+  group('a service that hangs', () {
+    const soon = Duration(milliseconds: 50);
+    late Coordinator coordinator;
+
+    setUp(() {
+      coordinator = Coordinator(maxQueue: 2)
+        ..register(_HangingService())
+        ..register(_EchoService())
+        ..register(_CriticalService());
+    });
+    tearDown(() => coordinator.close());
+
+    test('takes no other service down with it', () async {
+      final channel = RemoteCoordinatorChannel(coordinator.listen());
+      addTearDown(channel.close);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          channel.call('hanging', 'read', {}, timeout: soon),
+          throwsA(isA<CoordinatorTimeoutException>()),
+        );
+      }
+      expect(await channel.call('critical', 'release', {}), 'release');
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          channel.call('critical', 'hang', {}, timeout: soon),
+          throwsA(isA<CoordinatorTimeoutException>()),
+        );
+      }
+      expect(await channel.call('critical', 'release', {}), 'release');
+      expect(await channel.call('echo', 'get', {}), 'get');
+      // Its own calls are refused at once: what waits stays bounded.
+      await expectLater(
+        channel.call('hanging', 'read', {}),
+        throwsA(isA<CoordinatorOverloaded>()),
+      );
+      expect(coordinator.stats()['rejected'], 1);
     });
   });
 }
