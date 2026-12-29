@@ -50,6 +50,7 @@ one() {
 # Whose answer it is, and how often it is told.
 mutant Three ping 'a[1] # P' FALSE OwnRows
 mutant One once 't.r[i].st = "told"' FALSE ToldOnce
+mutant One joins 't.r[j].st = "told"' FALSE ToldOnce
 mutant One error '{"killed", "error"}' '{"error"}' NoForeignStop
 mutant One place 'n > t.c[k].from' 'n > t.c[k].from + 1' NoForeignStop
 

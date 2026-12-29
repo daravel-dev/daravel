@@ -36,7 +36,8 @@ statements of one connection. W is a transaction or a write that wants a
 connection too. "Lost" is how many connections may end, the pool's, one that is
 being opened or that of a KILL; "odd" how often the server, or something in
 between, gives one answer too many or too few; "error" how many reads the server
-refuses; "gone" how many callers are cancelled; "asked" how often the driver asks,
+refuses; "gone" how many callers are cancelled, or have no time left, which nobody
+notices until somebody looks; "asked" how often the driver asks,
 behind the last answer of a batch, how many statements the server's own limit has
 hit.
 
@@ -51,6 +52,13 @@ hit.
 `Three` takes longest: six and a half minutes with four workers, on a laptop that
 had other work. With "lost 1" as well it has 15,191,424 states, and holds, too,
 in twice the time.
+
+TLC v1.7.4 can end with `Division by zero` when it has been through every state
+and has found nothing: it fails in its estimate of how likely two states had one
+fingerprint, for some of the functions of which it picks one at random. `Live`
+met that in four runs of six on one PC, before the last change of `Shared.tla`
+as well. It says nothing of the model: run it
+again.
 
 ## What holds, within those bounds
 
@@ -109,6 +117,17 @@ of before, by which only an error made a read run once more, breaks `NothingCut`
 (mutant `cut`; `shared_reads_test.dart`, "whose KILL ends … with the answer to
 nothing").
 
+That a look can end the wait of the caller it looks at was not found here either,
+but by a random test on a real server, before the release of 1.36.0. Work whose
+time is up is cancelled by whoever looks at it first, and that can be the driver
+while it puts a batch together for others: the wait of that caller ended there,
+the driver ended it once more behind the look, which threw, and the batch was
+never sent. The model had a caller go only between two steps of the driver. Now
+`Notices` is that look, inside of `Use`, and a driver that ends the wait again
+breaks `ToldOnce` after 6 steps (mutant `joins`; `shared_reads_test.dart`, "one
+whose time is up when its turn comes"; `time_storm_test.dart` looks for others of
+the kind). It is in `One`, `Two` and `Live`; in `Three` nobody goes.
+
 Something else came up when the model was compared with the code once more, in
 what it leaves out: the pool asked a connection that had rested for a minute
 `SELECT 1` without a limit, and one whose server says nothing any more kept its
@@ -117,7 +136,7 @@ place in the pool. Now it has the limit that the same question has after an erro
 
 ## Which code a step stands for
 
-By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
+By line as of 1.35.0, those of later without; `stamps.txt` has them by name. *driver* is
 `lib/src/mysql_driver.dart`; *connection*, *pool* are files of
 `lib/src/wire/src/mysql_client/`.
 
@@ -127,6 +146,7 @@ By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
 | `Open`, `Live` | pool 383 `_getFreeConnection`, 718 `_mayOpen`, 756 `_wakeNextWaiter` |
 | `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2455 `_whenFree` |
 | `WaitOver` | driver 2561 `_watchWaits` |
+| `Notices`, `Joins` | driver `_SharedRead.goInto`, `_goTogether`, `_whenFree` (`wait.cancelled`, `joins`); `CancellationToken.throwIfCancelled` of daravel |
 | `Use`, `Together`, `Alone` | driver 2188 `_goTogether`, 2960 `_SharedRead.goInto`; connection 4462 `ReadBatch.send` |
 | `Read`, `Result` | connection 4575 `ReadBatch.packet`, 4606 `_answered`; driver 2374 `_finish`, 2902 `_SentReads.undone` |
 | `Ended`, `Over`, `AfterKill` | connection 4660 `ReadBatch._end`, 4688 `_finish`; driver 2246 `ended` in `_goTogether` |
@@ -188,6 +208,9 @@ application's.
   error too: only that a question goes out behind the last answer then, and that
   nobody may answer it (`AskLate`), not what the count says that it asks for.
   `shared_batch_test.dart` and `shared_reads_test.dart` have that.
+- Each caller has work of its own. That several belong to the same, and one look
+  ends the waits of them all, is not in it, nor what an application does when its
+  work is cancelled. `time_storm_test.dart` has both.
 - Nothing about the order in which those run that have to run once more: the one
   that took long is the last of them.
 - Nothing about the `SELECT 1` after an error and after a long rest, how old a

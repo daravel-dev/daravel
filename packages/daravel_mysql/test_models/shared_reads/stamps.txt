@@ -7,17 +7,17 @@ packages/daravel_mysql/lib/src/mysql_driver.dart
   749fa186dc2b MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
   8bcc6d97486a MySqlDriver._handOn: Shared.HandOn
   ae239e9f916f MySqlDriver._sharedRead: Shared.Use
-  1c3664de71a7 MySqlDriver._goTogether: Shared.Use Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
+  1c3664de71a7 MySqlDriver._goTogether: Shared.Use Shared.Joins Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
   a2e379ef635f MySqlDriver._lookAtSent: Shared.Look
   6bbc3d04fe91 MySqlDriver._stop: Shared.Stopped Shared.KillLate Shared.KillLost
   7d7563e6d6a8 MySqlDriver._finish: Shared.Result
   5a3974400de7 MySqlDriver._dropReaders: Shared.Use
-  544c6845b34f MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use
+  544c6845b34f MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use Shared.Notices Shared.Joins
   147ee97f7ef6 MySqlDriver._watchWaits: Shared.WaitOver
   37323c056101 MySqlDriver._endWait: Shared.WaitOver
   5c5eb9f67b70 MySqlDriver._mayKill: Shared.KillRefused
   4ca7fd2f7466 _SentReads.undone: Shared.Undone Shared.AreTold Shared.Result
-  c8e724c3232e _SharedRead.goInto: Shared.Use Shared.Together
+  c8e724c3232e _SharedRead.goInto: Shared.Use Shared.Notices Shared.Together
   5964796e4cfb _SharedRead.next: Shared.Late Shared.HandOn
   e4ee1c6b56f1 _SharedRead.checkTime: Shared.Late
   556ab0d9a2d0 _SharedRead.within: Shared.LateAlone
@@ -62,3 +62,8 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
   c124c38096df MySQLConnectionPool._nextWaiter: Shared.Back
   f759c00e80b0 MySQLConnectionPool._wakeNextWaiter: Shared.Open
   29e56ab64074 MySQLConnectionPool._mayOpen: Shared.Live
+
+packages/daravel/lib/src/foundation/cancellation.dart
+  bfc62c4ea973 CancellationToken.throwIfCancelled: Shared.Notices
+  3e495c1c6a53 CancellationToken._checkTime: Shared.Notices Shared.Gone
+  4ffb683367d8 CancellationToken.cancel: Shared.Notices Shared.Gone
