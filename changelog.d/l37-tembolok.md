@@ -11,6 +11,7 @@
 - `Concurrency.maxWorkers` lowered while there are more workers: the surplus ends, an idle one at the next task and a busy one with its own. All of them stayed before, so as many tasks as before went on running at once.
 - The `file` store: a value that is stored at the moment its expired one before it is deleted, by a read or a prune, stays. The delete took the new file for the old one before, and the value was gone though `put` had returned.
 - The `file` store: a `touch`, `increment`, `decrement` or rate limit hit that has read a value no longer writes it back after a `forget` of the same key has deleted it, so a session that was ended, or a limit that was cleared, does not return.
+- The `database` store: `add` and `acquire` succeed when the expired row they found is deleted by a prune before they take it over, and `acquire` when the lock is released in that moment. They answered `false` for a key that nobody held: a nonce taken for a used one, a scheduled task that no server ran. `add` asks no more statements than before for a key that is taken, and one more for an expired one.
 
 ### Upgrade notes
 

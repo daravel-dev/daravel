@@ -2694,25 +2694,43 @@ final class DatabaseStore
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (await _insertNew(table, <String, Object?>{
-      'key': key,
-      'value': _encode(value),
-      'expiration': _expiration(ttl),
-    })) {
-      return true;
-    }
-    // Exists: take over only when expired.
-    final updated = await _again(
-      () => db
+    for (var attempt = 1; ; attempt++) {
+      if (await _insertNew(table, <String, Object?>{
+        'key': key,
+        'value': _encode(value),
+        'expiration': _expiration(ttl),
+      })) {
+        return true;
+      }
+      final row = await db
           .table(table, connection: connection)
           .where('key', key)
-          .where('expiration', '<=', _now)
-          .update(<String, Object?>{
-            'value': _encode(value),
-            'expiration': _expiration(ttl),
-          }),
-    );
-    return updated > 0;
+          .first();
+      if (row != null) {
+        if (((row['expiration'] as num?)?.toInt() ?? 0) > _now) {
+          return false;
+        }
+        final updated = await _again(
+          () => db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('expiration', '<=', _now)
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }),
+        );
+        if (updated > 0) {
+          return true;
+        }
+      }
+      // Pruned or forgotten since the insert, so there is no value; or
+      // another took it over, which the insert finds. In a transaction of
+      // MySQL the row may look the same each time.
+      if (attempt == 3) {
+        return false;
+      }
+    }
   }
 
   /// One UPDATE, whose count of rows is the answer. MySQL and MariaDB count
@@ -3182,10 +3200,21 @@ final class DatabaseStore
     // the owner and the end the row already has, and changes none (#881).
     // The UPDATE matches any row of this owner, so one that is there now
     // already held the values it wrote: the lock is this owner's.
-    return _ownedBy(
-      db.table(lockTable, connection: connection).where('key', name),
-      owner,
-    ).exists();
+    final row = await db
+        .table(lockTable, connection: connection)
+        .where('key', name)
+        .first();
+    if (row != null) {
+      return row['owner'] == owner;
+    }
+    // Released or pruned since the insert: free.
+    sent = ProcessClock.now;
+    return await _insertNew(lockTable, <String, Object?>{
+          'key': name,
+          'owner': owner,
+          'expiration': _lockEnd(ttl),
+        }) &&
+        await kept();
   }
 
   /// One `UPDATE` of the row that [owner] holds and that has not

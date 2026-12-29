@@ -8,6 +8,9 @@ import 'support/test_databases.dart';
 /// What another request does between two statements of
 /// `DatabaseStore.replace`.
 final class AfterUpdate {
+  /// Runs once, right before an UPDATE outside a transaction.
+  Future<void> Function()? before;
+
   /// Runs once, right after an UPDATE outside a transaction.
   Future<void> Function()? next;
 
@@ -16,11 +19,17 @@ final class AfterUpdate {
 }
 
 /// A driver that runs an [AfterUpdate].
-final class AfterUpdateDriver implements DatabaseDriver {
+final class AfterUpdateDriver implements DatabaseDriver, QueryErrors {
   AfterUpdateDriver(this._inner, this._after);
 
   final DatabaseDriver _inner;
   final AfterUpdate _after;
+
+  @override
+  bool isUniqueConstraintError(Object error) => switch (_inner) {
+    final QueryErrors errors => errors.isUniqueConstraintError(error),
+    _ => false,
+  };
 
   @override
   SqlDialect get dialect => _inner.dialect;
@@ -42,9 +51,15 @@ final class AfterUpdateDriver implements DatabaseDriver {
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) async {
+    final update = sql.trimLeft().toUpperCase().startsWith('UPDATE');
+    final before = _after.before;
+    if (before != null && update) {
+      _after.before = null;
+      await before();
+    }
     final count = await _inner.execute(sql, bindings);
     final next = _after.next;
-    if (next != null && sql.trimLeft().toUpperCase().startsWith('UPDATE')) {
+    if (next != null && update) {
       _after.next = null;
       await next();
     }
@@ -94,7 +109,8 @@ final class _AfterSelect implements QueryExecutor {
 }
 
 /// `DatabaseStore.replace` beside another writer: true only when the value
-/// was stored, false only when no value was there. MySQL and MariaDB count
+/// was stored, false only when no value was there; and `add` and a lock beside
+/// a prune. MySQL and MariaDB count
 /// the rows an UPDATE changed, the other databases those it found
 /// (`daravel_mysql/test/orm_matrix_test.dart` runs this on them).
 void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
@@ -102,6 +118,7 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
   late AfterUpdate after;
   late DatabaseStore store;
   const table = 'replace_race_cache';
+  const locks = 'replace_race_locks';
   const minute = Duration(minutes: 1);
 
   setUp(() async {
@@ -109,18 +126,63 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
     Clock.fake(DateTime.utc(2027, 1, 1, 8));
     after = AfterUpdate();
     db = open(after);
-    final schema = await freshSchema(db, [table]);
+    final schema = await freshSchema(db, [table, locks]);
+    await schema.create(locks, (t) {
+      t.string('key').primary();
+      t.string('owner');
+      t.integer('expiration').index();
+    });
     await schema.create(table, (t) {
       t.string('key').primary();
       t.mediumText('value');
       t.integer('expiration').index();
     });
-    store = DatabaseStore(db, table: table, pruneLottery: (0, 1));
+    store = DatabaseStore(
+      db,
+      table: table,
+      lockTable: locks,
+      pruneLottery: (0, 1),
+    );
   });
   tearDown(() async {
     Clock.restore();
-    await freshSchema(db, [table]);
+    await freshSchema(db, [table, locks]);
     await db.closeAll();
+  });
+
+  group('an expired row that a prune deletes before it is taken over', () {
+    test('is no value that an add found', () async {
+      await store.put('nonce', 1, ttl: Duration.zero);
+      after.before = store.pruneExpired;
+      expect(await store.add('nonce', 2, ttl: minute), isTrue);
+      expect(after.before, isNull, reason: 'the prune ran');
+      expect(await store.get('nonce'), 2);
+    });
+
+    test('is no lock of another', () async {
+      await store.acquireLock('nightly', 'A', Duration.zero);
+      after.before = store.pruneExpired;
+      expect(await store.acquireLock('nightly', 'B', minute), isTrue);
+      expect(after.before, isNull, reason: 'the prune ran');
+      expect(await store.lockOwner('nightly'), 'B');
+    });
+
+    test('and one that another took then is', () async {
+      await store.put('nonce', 1, ttl: Duration.zero);
+      after.before = () async {
+        await store.pruneExpired();
+        await store.add('nonce', 3, ttl: minute);
+      };
+      expect(await store.add('nonce', 2, ttl: minute), isFalse);
+      expect(await store.get('nonce'), 3);
+      await store.acquireLock('nightly', 'A', Duration.zero);
+      after.before = () async {
+        await store.pruneExpired();
+        await store.acquireLock('nightly', 'C', minute);
+      };
+      expect(await store.acquireLock('nightly', 'B', minute), isFalse);
+      expect(await store.lockOwner('nightly'), 'C');
+    });
   });
 
   test('a key another request adds meanwhile is no replaced value', () async {
