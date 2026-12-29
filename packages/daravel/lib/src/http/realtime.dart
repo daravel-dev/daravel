@@ -211,7 +211,8 @@ final class SseStateChannel {
   /// here, even when it goes out after the publish running: one that
   /// throws, to this caller, changes nothing. A batch that waits and is
   /// joined with others (see the class) is applied as one: a `changeKey`
-  /// whose `==` throws then fails every change joined with it.
+  /// whose `==` throws then fails every change joined with it. The error of
+  /// a batch that waited goes to the zone it was published in.
   void publish(Iterable<SseEvent> events) {
     if (_closing) {
       if (_running && !_closed) {
@@ -263,7 +264,8 @@ final class SseStateChannel {
   /// Does [work] now, or after the fan-out running (when a listener
   /// publishes) or a drain cut at [_drainLimit], in the order it came. An
   /// error of [work] is thrown to this caller when [work] runs now; one of
-  /// another caller's work goes to the zone, and the rest still runs.
+  /// another caller's work goes to the zone that queued it, and the rest
+  /// still runs.
   void _run(_Queued work) {
     if (_running || _scheduled) {
       _coalesce(work);
@@ -362,7 +364,7 @@ final class SseStateChannel {
           if (identical(next, own)) {
             failed = (error, stackTrace);
           } else {
-            Zone.current.handleUncaughtError(error, stackTrace);
+            next.zone.handleUncaughtError(error, stackTrace);
           }
         }
       }
@@ -377,15 +379,23 @@ final class SseStateChannel {
     }
   }
 
-  void _apply(List<_Change> changes) {
+  void _apply(_Queued work) {
+    final changes = work.changes;
     // First what can throw (a key's ==, a frame encoded late), for every
     // event: a batch that throws records none of them, so the snapshot
     // never holds what subscribers were not sent. Its names are distinct,
     // so no event here changes what another one is compared with.
-    final frames = [
-      for (final change in changes)
-        _isSent(change.name, change.key) ? null : change.frame(),
-    ];
+    final frames = <_EncodedSseEvent?>[];
+    for (final change in changes) {
+      // Each in the zone it was published in, which gets the error: a batch
+      // may be joined from several.
+      work.zone = change.zone;
+      frames.add(
+        change.zone.run(
+          () => _isSent(change.name, change.key) ? null : change.frame(),
+        ),
+      );
+    }
     final changed = <_EncodedSseEvent>[];
     for (final (i, change) in changes.indexed) {
       final _Change(:name, :key) = change;
@@ -615,11 +625,14 @@ final class _Queued {
   _Queued(this.run) : changes = const <_Change>[], isBatch = false;
 
   /// [changes] applied by [channel].
-  _Queued.batch(SseStateChannel channel, this.changes)
-    : run = (() => channel._apply(changes)),
-      isBatch = true;
+  _Queued.batch(SseStateChannel channel, this.changes) : isBatch = true {
+    run = () => channel._apply(this);
+  }
 
-  final void Function() run;
+  late final void Function() run;
+
+  /// The zone its error goes to when another caller's drain does it.
+  Zone zone = Zone.current;
   final List<_Change> changes;
 
   /// A batch of changes, not one of the other two.
@@ -637,6 +650,9 @@ final class _Change {
   final String name;
   final Object? key;
   final SseEvent _event;
+
+  /// The zone it was published in.
+  final Zone zone = Zone.current;
 
   /// The frame's text and the data's JSON (null for a string or a
   /// number), or null for an event left unencoded as unchanged.

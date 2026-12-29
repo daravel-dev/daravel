@@ -750,14 +750,18 @@ void main() {
       addTearDown(channel.close);
       channel.publish([const SseEvent('0', event: 'n', id: 'touchy')]);
       final seen = collect(channel.subscribe());
-      channel.subscribe().listen((event) {
-        if (event.event == 'm') {
-          // Its key is compared with the one n has, which throws.
-          channel
-            ..publish([const SseEvent('1', event: 'n', id: 'x')])
-            ..publish([const SseEvent('ok', event: 'o', id: 'o')]);
-        }
-      });
+      final own = <Object>[];
+      runZonedGuarded(
+        () => channel.subscribe().listen((event) {
+          if (event.event == 'm') {
+            // Its key is compared with the one n has, which throws.
+            channel
+              ..publish([const SseEvent('1', event: 'n', id: 'x')])
+              ..publish([const SseEvent('ok', event: 'o', id: 'o')]);
+          }
+        }),
+        (error, _) => own.add(error),
+      );
       await pumpEventQueue();
       final errors = <Object>[];
       var threw = false;
@@ -768,9 +772,10 @@ void main() {
           threw = true;
         }
       }, (error, _) => errors.add(error));
-      // Not this publisher's error: to the zone, not to it.
+      // Not this publisher's error: to the zone of the listener.
       expect(threw, isFalse);
-      expect(errors.single, isA<StateError>());
+      expect(errors, isEmpty);
+      expect(own.single, isA<StateError>());
       expect(seen, ['n=0', 'm=go', 'o=ok']);
       // Its own item: to the caller.
       expect(
@@ -1047,22 +1052,22 @@ void main() {
       addTearDown(channel.close);
       channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
       final seen = collect(channel.subscribe());
-      channel.subscribe().listen((event) {
-        if (event.event == 'go') {
-          // Queued: b is valid, x's key is compared with touchy's, which
-          // throws.
-          channel.publish([
-            const SseEvent('good', event: 'b', id: 'b1'),
-            const SseEvent('1', event: 'x', id: 'y'),
-          ]);
-        }
-      });
-      await pumpEventQueue();
       final errors = <Object>[];
       runZonedGuarded(
-        () => channel.publish([const SseEvent('go', event: 'go', id: 'g')]),
+        () => channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            // Queued: b is valid, x's key is compared with touchy's, which
+            // throws.
+            channel.publish([
+              const SseEvent('good', event: 'b', id: 'b1'),
+              const SseEvent('1', event: 'x', id: 'y'),
+            ]);
+          }
+        }),
         (error, _) => errors.add(error),
       );
+      await pumpEventQueue();
+      channel.publish([const SseEvent('go', event: 'go', id: 'g')]);
       expect(errors.single, isA<StateError>());
       expect(seen, ['x=0', 'go=go']);
       expect([for (final e in channel.snapshot) e.event], ['x', 'go']);
@@ -1783,6 +1788,56 @@ void main() {
       expect(seen, ['1', '3'], reason: 'the timer of 2');
       due.last();
       expect(seen, ['1', '3', '4']);
+    });
+
+    group('errors of queued work go to the zone it was published in', () {
+      Object? key(SseEvent event) =>
+          event.id == 'touchy' ? const _Touchy() : event.id;
+
+      /// Publishes [events] in a zone whose errors go to [errors].
+      void publishIn(
+        List<Object> errors,
+        SseStateChannel channel,
+        List<SseEvent> events,
+      ) => runZonedGuarded(
+        () => channel.publish(events),
+        (error, _) => errors.add(error),
+      );
+
+      test('not to the one whose publish was running', () async {
+        final channel = SseStateChannel(changeKey: key);
+        addTearDown(channel.close);
+        channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
+        final a = <Object>[], b = <Object>[];
+        channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            // Compared with touchy's key when it runs, which throws.
+            publishIn(a, channel, [const SseEvent('1', event: 'x', id: '1')]);
+          }
+        });
+        await pumpEventQueue();
+        publishIn(b, channel, [const SseEvent('go', event: 'go', id: 'go')]);
+        expect((a: a.length, b: b.length), (a: 1, b: 0));
+      });
+
+      test('and of joined batches to the one whose change failed', () async {
+        final channel = SseStateChannel(changeKey: key);
+        addTearDown(channel.close);
+        channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
+        final a = <Object>[], b = <Object>[], c = <Object>[];
+        channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            publishIn(a, channel, [
+              const SseEvent('1', event: 'x', id: '1'),
+              const SseEvent('1', event: 'y', id: '1'),
+            ]);
+            publishIn(c, channel, [const SseEvent('2', event: 'y', id: '2')]);
+          }
+        });
+        await pumpEventQueue();
+        publishIn(b, channel, [const SseEvent('go', event: 'go', id: 'go')]);
+        expect((a: a.length, b: b.length, c: c.length), (a: 1, b: 0, c: 0));
+      });
     });
 
     group('the event loop turns while a listener publishes on each event', () {
