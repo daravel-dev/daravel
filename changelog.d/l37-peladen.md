@@ -8,10 +8,12 @@
 - `APP_PROCESSES` and `SERVER_SWAP`: a `SIGHUP` (or `serve:swap`) before every process of a server that starts listens is refused with a warning. It was taken, and could end with both generations stopped. A deploy that starts the server and swaps it at once has to wait until it serves.
 - `APP_PROCESSES` and `SERVER_SWAP`: a server whose port another program has does not start: it waits up to 10 seconds for the port, with a warning, and fails then. It said that it listened, and stopped with exit code 1 some seconds later.
 - A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
+- `serve:swap` ends with 2, no longer with 0, when a process of the release before still runs two seconds after it was killed, and says which one.
 
 ### Fixed
 
 - A swap asked for while the server started could stop the release it had just put in place: the first start went on waiting for the ports of the generation that was replaced, and stopped the server when its time was up.
 - A swap whose new process cannot be told that it takes over (its stdin is closed) is rolled back. It served, but its embedded workers (`SERVER_EMBED_*`) never started, with those of the release before stopped.
 - A swap ends when the start of a new process hangs: after `SERVER_READY_TIMEOUT`, or at once when another new process exits. It never ended, and every later swap was refused. `SERVER_READY_TIMEOUT` counts from the start of the first new process.
+- A swap that had to kill a process of the release before is over once that process has ended.
 - A worker or process that does not end when it is killed (it stands in a native call, or waits for a disk) no longer holds up every later rolling restart or restart for memory: its end is waited for two more seconds.

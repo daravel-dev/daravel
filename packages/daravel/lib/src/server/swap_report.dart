@@ -80,7 +80,7 @@ final class SwapReport {
   List<int> _ports = const [];
   String _program = '';
   int _swaps = 0;
-  ({bool swapped, List<int> down, String message})? _last;
+  ({bool swapped, List<int> down, List<int> left, String message})? _last;
   bool _closed = false;
 
   /// The server serves on [ports] and runs [program], a path without links; a
@@ -113,13 +113,14 @@ final class SwapReport {
 
   /// The swap is over, and the server serves on [ports] and runs [program],
   /// but for the processes [down], which have exited since and do not listen
-  /// again yet.
+  /// again yet. The pids [left] of the release before could not be ended.
   void ended({
     required bool swapped,
     required String message,
     List<int> ports = const [],
     String program = '',
     List<int> down = const [],
+    List<int> left = const [],
   }) {
     if (_state != 'stopping') {
       _state = 'serving';
@@ -127,7 +128,7 @@ final class SwapReport {
     _ports = ports;
     _program = program;
     _swaps++;
-    _last = (swapped: swapped, down: down, message: message);
+    _last = (swapped: swapped, down: down, left: left, message: message);
     _write();
   }
 
@@ -182,9 +183,15 @@ final class SwapReport {
           'ports': _ports,
           'program': _program,
           'swaps': _swaps,
-          if (_last case (:final swapped, :final down, :final message)) ...{
+          if (_last case (
+            :final swapped,
+            :final down,
+            :final left,
+            :final message,
+          )) ...{
             'swapped': swapped,
             'down': down,
+            'left': left,
             'message': message,
           },
         }),
@@ -246,6 +253,7 @@ final class _Reported {
 
   List<int> get ports => _numbers('ports');
   List<int> get down => _numbers('down');
+  List<int> get left => _numbers('left');
 
   List<int> _numbers(String name) => switch (_values[name]) {
     final List<Object?> numbers => [...numbers.whereType<int>()],
@@ -321,7 +329,8 @@ final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 ///   although another release asks, that of [program] (a path without links);
 ///   the line says why;
 /// - 2: no such server runs here, it stops or ended meanwhile, the new
-///   release has exited since it took over, or [timeout] is over (by default
+///   release has exited since it took over, a process of the one before could
+///   not be ended, or [timeout] is over (by default
 ///   what the launcher gives a swap, and 10 seconds);
 /// - 64: several run and [port] names none.
 ///
@@ -457,7 +466,7 @@ Future<SwapAnswer> requestSwap(
       return (
         code: !now.swapped
             ? 1
-            : now.down.isEmpty
+            : now.down.isEmpty && now.left.isEmpty
             ? 0
             : 2,
         message: now.message,

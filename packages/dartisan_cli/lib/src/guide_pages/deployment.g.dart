@@ -622,7 +622,7 @@ deploy script needs only its exit code:
 |---|---|
 | 0 | the new release serves |
 | 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink; the line says why |
-| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, or the time was up |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, one of the release before still runs though it was killed, or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`

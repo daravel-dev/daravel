@@ -658,7 +658,7 @@ cukup membaca exit code-nya:
 |---|---|
 | 0 | rilis baru yang melayani |
 | 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink; barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, atau waktunya habis |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, sebuah proses rilis sebelumnya masih berjalan walau sudah di-kill, atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap

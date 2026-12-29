@@ -207,6 +207,9 @@ final class ProcessSupervisor {
   /// one before too.
   String? _sameAgain;
 
+  /// The pids that the last swap could not end.
+  List<int> _left = const [];
+
   final Future<Process> Function(
     String executable,
     List<String> arguments, {
@@ -1110,17 +1113,22 @@ final class ProcessSupervisor {
             '${processes == 1 ? 'port' : 'ports'} $_range. It runs '
             '$_executable${again == null ? '' : ' again: $again leads there'}.';
         logger.info(message);
-        final down = [..._down.keys];
+        final down = [..._down.keys], left = _left;
         report?.ended(
           swapped: true,
-          message: down.isEmpty
-              ? message
-              : '$message But process ${down.join(', ')} has exited since and '
-                    'does not listen again yet: the log of the server tells '
-                    'why.',
+          message: [
+            message,
+            if (down.isNotEmpty)
+              'But process ${down.join(', ')} has exited since and does not '
+                  'listen again yet: the log of the server tells why.',
+            if (left.isNotEmpty)
+              'But pid ${left.join(', ')} of the release before still runs, '
+                  'though it was killed.',
+          ].join(' '),
           ports: ports,
           program: _executable,
           down: down,
+          left: left,
         );
       case SwapRolledBack(:final reason):
         final message = 'Swap rolled back: $reason.';
@@ -1239,6 +1247,10 @@ final class ProcessSupervisor {
     _inVain = 0;
     _moveLogs(executable);
     await _retire(old);
+    _left = [
+      for (final child in old)
+        if (_outgoing.contains(child)) child.pid,
+    ];
     return Swapped(generation, watch.elapsed);
   }
 
@@ -1272,12 +1284,14 @@ final class ProcessSupervisor {
   }
 
   /// Stops [children], which no longer count as this server's, and waits
-  /// for them to exit: up to the shutdown timeout, then they are killed.
+  /// for them to exit: up to the shutdown timeout, then they are killed. One
+  /// that has not ended [_killAllowance] after that stays in [_outgoing].
   Future<void> _retire(List<Process> children) async {
     _outgoing.addAll(children);
     children.forEach(_drain);
     _finishIfStopped();
-    await Future.wait([for (final child in children) child.exitCode]).timeout(
+    final ended = Future.wait([for (final child in children) child.exitCode]);
+    await ended.timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
         for (final child in children) {
@@ -1288,7 +1302,19 @@ final class ProcessSupervisor {
             child.kill(ProcessSignal.sigkill);
           }
         }
-        return const <int>[];
+        return ended.timeout(
+          _killAllowance,
+          onTimeout: () {
+            for (final child in children) {
+              if (_outgoing.contains(child)) {
+                logger.error(
+                  'Process ${child.pid} still runs, though it was killed.',
+                );
+              }
+            }
+            return const <int>[];
+          },
+        );
       },
     );
   }

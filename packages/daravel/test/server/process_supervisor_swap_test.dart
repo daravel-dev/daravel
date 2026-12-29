@@ -484,6 +484,51 @@ void main() {
     });
   });
 
+  test('serve:swap learns that a process of the release before does not end, '
+      'whatever it is sent', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor()..report = report;
+    addTearDown(manager.stop);
+    unkillable.add(port);
+    await manager.start();
+    addTearDown(() => children.first.exit(-9));
+    final answer = await requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+    expect(children.first.signals.last, ProcessSignal.sigkill);
+    expect(manager.generation, 1);
+    expect(answer.code, 2);
+    expect(answer.message, contains('1000 of the release before still runs'));
+  });
+
+  test('a swap is over once the processes it had to kill have ended', () async {
+    unkillable.add(port);
+    final manager = await started();
+    children.first.onKill = () {
+      if (children.first.signals.length > (Platform.isWindows ? 0 : 1)) {
+        Timer(
+          Duration(milliseconds: Platform.isWindows ? 4700 : 700),
+          () => children.first.exit(-9),
+        );
+      }
+    };
+    expect(await manager.swap(), isA<Swapped>());
+    expect(children.first.exited, isTrue);
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',
