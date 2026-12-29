@@ -2518,6 +2518,9 @@ final class MySqlDriver
       shared
         ..wait = wait
         ..joins = (error, stackTrace) {
+          if (wait.isOver) {
+            return; // The look at its work cancelled that, and so this wait.
+          }
           connected();
           if (error == null) {
             result.complete(null);

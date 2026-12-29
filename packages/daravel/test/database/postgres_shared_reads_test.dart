@@ -1501,6 +1501,37 @@ void main() {
       },
     );
 
+    for (final place in [0, 1, 2]) {
+      test('whose time is up when its turn comes hears of it alone, and the '
+          'others get theirs: number $place', () async {
+        final server = _Server();
+        final driver = await open(server);
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final work = CancellationToken();
+        final reads = all([
+          for (var i = 0; i < 3; i++)
+            i == place ? work.run(() => ask(driver, i)) : ask(driver, i),
+        ]);
+        // Nobody cancels it: the driver's own look at it is the first to see.
+        work.expireIn(Duration.zero, 'its time');
+        server.open();
+        expect(await first, 99);
+        expect(await reads, [
+          for (var i = 0; i < 3; i++)
+            i == place ? isA<OperationCancelledException>() : i,
+        ]);
+        expect(server.asked, [
+          99,
+          for (var i = 0; i < 3; i++)
+            if (i != place) i,
+        ]);
+        expect(await ask(driver, 7), 7);
+        expect(driver.poolUsage()!.inUse, 0);
+      });
+    }
+
     group('sent away, it has no more than the one time it had:', () {
       late _Server server;
       late PostgresDriver driver;

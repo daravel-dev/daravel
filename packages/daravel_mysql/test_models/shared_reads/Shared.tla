@@ -133,6 +133,8 @@ Together(t, k, line) ==
                 ELSE IF t.c[m].st = "opening" /\ t.c[m].by \in Range(line)
                 THEN [t.c[m] EXCEPT !.by = P] ELSE t.c[m]],
        !.bad = @ \cup (IF \E i \in Range(line) : t.r[i].gone THEN {"late"} ELSE {})]
+\* The look at work whose time is up cancels it, and that tells its caller:
+\* once, for the wait is over then.
 RECURSIVE Refuse(_,_)
 Refuse(t, set) == IF set = {} THEN t
                   ELSE LET i == Least(set) IN Refuse(Tell(t,i,"cancelled"), set \ {i})

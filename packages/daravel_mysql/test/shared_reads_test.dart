@@ -1134,6 +1134,33 @@ void main() {
   });
 
   for (final place in [1, 2, 3]) {
+    test('one whose time is up when its turn comes hears of it alone, and the '
+        'others get theirs: number $place', () async {
+      await open(make());
+      final held = hold();
+      final work = CancellationToken();
+      final answers = [read(0)];
+      late final Future<Object?> tooLate;
+      for (var i = 1; i < 4; i++) {
+        i == place ? tooLate = work.run(() => read(i)) : answers.add(read(i));
+      }
+      // Nobody cancels it: the driver's own look at it is the first to see.
+      // ignore: invalid_use_of_internal_member
+      work.expireIn(Duration.zero, 'its time');
+      held.complete();
+      await expectLater(tooLate, throwsA(isA<OperationCancelledException>()));
+      final others = [1, 2, 3]..remove(place);
+      expect(await Future.wait(answers).timeout(const Duration(seconds: 9)), [
+        0,
+        ...others,
+      ]);
+      expect(server.asked, [0, ...others, null]);
+      expect(await read(7), 7);
+      expect([driver.poolUsage()!.waiting, driver.inFlight], [0, 0]);
+    });
+  }
+
+  for (final place in [1, 2, 3]) {
     test('a read of a body on another connection that was given up while it '
         'waited is not sent, and the others are: number $place', () async {
       await open(make());
