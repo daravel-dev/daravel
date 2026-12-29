@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:daravel/daravel.dart' show SqlDialect;
+
 /// One function on the stack of a CPU sample, or on the way to a query.
 final class ProfileFrame {
   /// The function [name] of [library], declared at [line] of [file].
@@ -665,31 +667,106 @@ final class ProfileReport {
 
 /// [sql] without a value in it, on one line: each text and number becomes a
 /// `?`, and a list of them one, so that a statement written with its values
-/// in it is the same statement each time and shows none. [mysql] reads a
-/// backslash and a double quote as MySQL does.
-String statementText(String sql, {bool mysql = false}) => sql
-    .replaceAll(mysql ? _mysqlText : _text, '?')
-    .replaceAll(_number, '?')
-    .replaceAll(RegExp(r'\s+'), ' ')
-    .replaceAllMapped(
-      RegExp(r'\(\s*(\?|\$\d+)(?:\s*,\s*(?:\?|\$\d+))+\s*\)'),
-      (list) => '(${list[1]}, …)',
-    )
-    .trim();
+/// in it is the same statement each time and shows none. Comments go, names
+/// stay. [dialect] says what is a text and what a name.
+String statementText(String sql, {SqlDialect dialect = .sqlite}) {
+  final token = dialect.isMySqlFamily
+      ? _mysqlToken
+      : dialect == .postgres
+      ? _postgresToken
+      : _sqliteToken;
+  final out = StringBuffer();
+  for (var at = 0; at < sql.length;) {
+    if (sql.startsWith('/*', at)) {
+      out.write(' ');
+      at = _commentEnd(sql, at, nested: dialect == .postgres);
+    } else if (token.matchAsPrefix(sql, at) case final RegExpMatch match) {
+      out.write(
+        match.namedGroup('name') ??
+            (match.namedGroup('comment') == null ? '?' : ' '),
+      );
+      at = match.end;
+    } else {
+      out.write(sql[at++]);
+    }
+  }
+  return '$out'
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAllMapped(
+        RegExp(r'\(\s*(\?|\$\d+)(?:\s*,\s*(?:\?|\$\d+))+\s*\)'),
+        (list) => '(${list[1]}, …)',
+      )
+      .trim();
+}
 
-/// `'text'` with `''` inside, `E'text'` with backslashes and `$tag$text$tag$`.
-/// A name in double quotes is matched to be left out of [_number].
-final RegExp _text = RegExp(
-  r"\b[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"
-  r'\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$',
-);
-final RegExp _mysqlText = RegExp(
-  r"'(?:[^'\\]|\\.|'')*'|"
-  r'"(?:[^"\\]|\\.|"")*"',
+/// Where the comment that begins at [at] ends; one within it counts in
+/// PostgreSQL only.
+int _commentEnd(String sql, int at, {required bool nested}) {
+  var depth = 0;
+  for (final mark in RegExp(r'/\*|\*/').allMatches(sql, at)) {
+    if (mark[0] == '*/') {
+      depth--;
+    } else if (nested || depth == 0) {
+      depth++;
+    }
+    if (depth == 0) {
+      return mark.end;
+    }
+  }
+  return sql.length;
+}
+
+/// One token, the first that fits: a `name` (also a placeholder), a
+/// `comment` to the end of its line, or a value. What never ends goes on to
+/// the end of the statement.
+RegExp _token({
+  required String names,
+  required String texts,
+  String comment = '--[^\n]*',
+}) => RegExp(
+  '(?<comment>$comment)|$texts|'
+  '(?<name>$names|[:@]?$_word|\\?\\d*)|$_number',
 );
 
-/// A number that stands alone: not in a name (`a1`, `"2fa"`) or `$1`.
-final RegExp _number = RegExp(r'(?<![\w$"`.])\d+(?:\.\d+)?(?![\w"`])');
+const String _word = r'[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*';
+
+/// `12`, `1_000`, `.5`, `5.`, `1.5e-4`, `0xff`, `0b11` and `0o17`, with
+/// whatever is written against it.
+const String _number =
+    r'(?:0[xX]\w+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?\w*)';
+
+/// `'text'` with `''` inside, and the same with backslashes.
+const String _plain = "'[^']*(?:''[^']*)*'?";
+const String _escaped = r"'[^'\\]*(?:(?:\\[\s\S]|'')[^'\\]*)*'?";
+const String _quoted = '"[^"]*(?:""[^"]*)*"?';
+const String _ticked = '`[^`]*(?:``[^`]*)*`?';
+
+final RegExp _sqliteToken = _token(
+  texts: '[xX]?$_plain',
+  names:
+      '$_quoted|$_ticked|'
+      r'\[[^\]]*\]?|\$\w+',
+);
+
+/// Also `E'text'`, `U&'text'`, `B'01'` and `$tag$text$tag$`.
+final RegExp _postgresToken = _token(
+  texts:
+      '[eE]$_escaped|(?:[xXbBnN]|[uU]&)?$_plain|'
+      r'\$(?<tag>(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?)\$[\s\S]*?(?:\$\k<tag>\$|$)',
+  names:
+      '$_quoted|'
+      r'\$\d+',
+);
+
+/// A double quote is a text, `#` begins a comment, and `--` only before a
+/// space: `5--3` is 8.
+final RegExp _mysqlToken = _token(
+  comment: r'#[^\n]*|--(?=\s|$)[^\n]*',
+  texts:
+      '[xXbBnN]?$_escaped|'
+      r'"[^"\\]*(?:(?:\\[\s\S]|"")[^"\\]*)*"?',
+  names: _ticked,
+);
 
 /// The relation that [line], a line of source, loads: `loadAuthor()`,
 /// `load(['author'])` or `relatedQuery<User>('author')`.

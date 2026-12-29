@@ -248,9 +248,7 @@ final class _Recorder implements Middleware {
           {
             'sql': statementText(
               sql,
-              mysql:
-                  _database!.config.connections[statement.connection]?.driver ==
-                  'mysql',
+              dialect: _database!.dialectOf(statement.connection),
             ),
             'count': statement.count,
             'time_us': statement.time.inMicroseconds,

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:daravel/daravel.dart' show SqlDialect;
 import 'package:dartisan_cli/src/profile_report.dart';
 import 'package:test/test.dart';
 
@@ -466,14 +467,87 @@ void main() {
       );
     });
 
+    for (final number in [
+      '0xdeadbeef',
+      '0XFF',
+      '0b101',
+      '1e5',
+      '1.5e-4',
+      '2E+10',
+      '.5',
+      '5.',
+      '1_000',
+    ]) {
+      test('knows that $number is a number, and a1 a name', () {
+        expect(
+          statementText('select a1 from t2 where x=$number and y = 3'),
+          'select a1 from t2 where x=? and y = ?',
+        );
+      });
+    }
+
+    test('knows a name in quotes, whatever is in it', () {
+      const sql = '''SELECT 1 AS "O'Brien", 's3cret' AS "2fa"''';
+      for (final dialect in [SqlDialect.sqlite, SqlDialect.postgres]) {
+        expect(
+          statementText(sql, dialect: dialect),
+          'SELECT ? AS "O\'Brien", ? AS "2fa"',
+        );
+      }
+      expect(
+        statementText("select [it's], `it's` from t where a = 's3cret'"),
+        "select [it's], `it's` from t where a = ?",
+      );
+      // Not in PostgreSQL, where it is the element of an array.
+      expect(
+        statementText(
+          "select a[1], '{s3cret}' from t",
+          dialect: SqlDialect.postgres,
+        ),
+        'select a[?], ? from t',
+      );
+    });
+
+    test('leaves out the comments, and knows where they end', () {
+      expect(
+        statementText("select 1 -- it's s3cret\n, /* it's */ 's3cret'"),
+        'select ? , ?',
+      );
+      const nested = "select /* a /* b */ s3cret */ 'c'";
+      expect(statementText(nested, dialect: SqlDialect.postgres), 'select ?');
+      expect(statementText('select 1 /* s3cret'), 'select ?');
+      expect(
+        statementText("select 5--3 # it's\n, 's3cret'", dialect: .mysql),
+        'select ?--? , ?',
+      );
+    });
+
+    test('knows the texts of PostgreSQL', () {
+      expect(
+        statementText(
+          r"select E'it\'s s3cret', $$it's s3cret$$, $a$ $$ s3cret $a$, "
+          r"U&'s3cret', B'01', c::text, a$b from t where d = $1 and e = '",
+          dialect: .postgres,
+        ),
+        r'select ?, ?, ?, ?, ?, c::text, a$b from t where d = $1 and e = ?',
+      );
+    });
+
     test('knows how MySQL writes a text', () {
       expect(
         statementText(
           r"select `a1` from t where a = 'it\'s' and b = "
           '"s3cret"',
-          mysql: true,
+          dialect: .mysql,
         ),
         'select `a1` from t where a = ? and b = ?',
+      );
+      expect(
+        statementText(
+          r"""select * from t where a = 'it\'s' and b = "s3cret" and c = x'ff'""",
+          dialect: .mariadb,
+        ),
+        'select * from t where a = ? and b = ? and c = ?',
       );
       // Elsewhere a backslash is a character, and "b" a name.
       expect(
