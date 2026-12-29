@@ -309,6 +309,9 @@ pengiriman ulang persis sama.
   sementara); instance role dan web identity token belum dibaca.
 - Setiap part multipart upload, kecuali yang terakhir, minimal 5 MiB;
   `S3Disk(..., partSize: ...)` mengubah default 8 MiB.
+- Satu multipart upload berisi paling banyak 10.000 part, yaitu sekitar 78 GiB
+  dengan default itu. Untuk file yang lebih besar, beri `partSize` yang lebih
+  besar; setiap upload menyimpan satu part di memori.
 
 ## Padanan Laravel
 
