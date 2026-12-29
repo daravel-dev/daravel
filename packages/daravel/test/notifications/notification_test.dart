@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -323,6 +324,28 @@ void main() {
     expect(await schema.hasTable('notifications'), isFalse);
     await migration.down(schema);
   });
+
+  test('a rollback keeps what is written while it looks', () async {
+    const migration = CreateNotificationsTable();
+    final schema = await Schema.builder();
+    final written = Completer<void>();
+    final commit = Completer<void>();
+    // Laravel, about to commit a notification.
+    final writing = DB.transaction(() async {
+      await teo.notify(const InvoicePaid(7, channels: ['database']));
+      written.complete();
+      await commit.future;
+    });
+    await written.future;
+    final rollback = migration.down(schema);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    commit.complete();
+    await writing;
+    await rollback;
+
+    expect(await schema.hasTable('notifications'), isTrue);
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+  }, skip: pg == null || pg.isEmpty ? 'DARAVEL_TEST_PG is not set' : false);
 
   test('one mailable for every recipient goes to each of them alone', () async {
     final mail = Mail.fake();

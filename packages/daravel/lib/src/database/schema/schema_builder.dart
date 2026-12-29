@@ -156,18 +156,43 @@ final class SchemaBuilder {
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
+  ///
+  /// PostgreSQL locks the table before it looks, in the transaction of the
+  /// migration, so a row that comes meanwhile is seen. On MySQL and MariaDB,
+  /// whose DDL ends a transaction, one that comes between the look and the drop
+  /// goes with the table.
   @internal
   Future<void> dropUnlessFilled(String table) async {
-    if (await hasTable(table) &&
-        (await _executor.select('SELECT 1 FROM ${grammar.wrap(table)} LIMIT 1'))
-            .isNotEmpty) {
+    if (!await hasTable(table)) {
+      return;
+    }
+    final name = grammar.wrap(table);
+    final bool filled;
+    if (grammar.dialect == .postgres) {
+      // One statement, so it holds the lock outside a transaction too.
+      await _changing(
+        () => _executor.execute(
+          'DO \$daravel\$ BEGIN '
+          'LOCK TABLE $name IN ACCESS EXCLUSIVE MODE; '
+          'IF NOT EXISTS (SELECT 1 FROM $name) THEN '
+          '${grammar.compileDrop(table)}; END IF; '
+          'END \$daravel\$',
+        ),
+      );
+      filled = await hasTable(table);
+    } else {
+      filled = (await _executor.select('SELECT 1 FROM $name LIMIT 1'))
+          .isNotEmpty;
+      if (!filled) {
+        await drop(table);
+      }
+    }
+    if (filled) {
       stderr.writeln(
         'The rollback left the table [$table], because it has rows. To drop '
         'it with them, run: ${grammar.compileDrop(table)}',
       );
-      return;
     }
-    await dropIfExists(table);
   }
 
   /// Renames the table [from] to [to].
