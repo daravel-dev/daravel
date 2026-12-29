@@ -45,6 +45,7 @@ Not in it:
 - A read that is sent again on a connection of its own, and one whose time is over while it waits for a line.
 - The age and the use of a connection as reasons to replace it.
 - More than two connections, and so many callers as a real pool has.
+- That a look ends what it looks at. `CancellationToken.throwIfCancelled()` cancels work whose time is up, and the shared reads of the MySQL driver once ended the wait of another caller by it in the middle of a step. No step of this pool looks at the work of another caller: the one look, at the start of `_whileWanted` in `pg_pool.dart`, is at the work of whoever asks, before anything is done for it. The connection does look at the reads of others, in `_sendReads` of `pg_connection.dart`; `test/database/postgres_time_storm_test.dart` runs that, with work whose time runs out. Here a caller leaves only as an event, each with a token of its own.
 - What somebody is told who has waited too long (`_whyNone`): it changes nothing in the pool, and the look leaves it out.
 - How long somebody waits: only the order of times counts. Who gets a place late has the whole time for the first connect again, and so may hear of a failure long after its first deadline.
 - What comes between a deadline and its alarm, which really rings up to a millisecond later and here at once.
