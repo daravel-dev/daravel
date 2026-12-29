@@ -24,6 +24,9 @@ void main() {
   late ServerEngine engine;
   late Directory folder;
 
+  /// How many answers to a body nobody reads were made.
+  var unread = 0;
+
   /// How often the source of a streamed answer was let go, and what it gave.
   var cancelled = 0;
   var given = 0;
@@ -89,7 +92,7 @@ void main() {
   }
 
   setUp(() async {
-    cancelled = given = 0;
+    cancelled = given = unread = 0;
     events = StreamController<Object?>();
     folder = await Directory.systemTemp.createTemp('send_timeout');
     final file = File('${folder.path}/large.bin');
@@ -103,13 +106,13 @@ void main() {
                 '/bytes',
                 (_) => Response.bytes(Uint8List(size), contentType: 'a/b'),
               )
-              ..post(
-                '/unread',
-                (request) => Response.bytes(
+              ..post('/unread', (request) {
+                unread++;
+                return Response.bytes(
                   Uint8List(int.parse(request.query['size']!)),
                   contentType: 'a/b',
-                ),
-              )
+                );
+              })
               ..post(
                 '/stream',
                 (_) => Response.stream(chunks(), contentType: 'a/b'),
@@ -342,15 +345,15 @@ void main() {
 
   test('an answer that the system has whole is written, and the client is let '
       'go after the limit all the same', () async {
-    await serve(sendTimeout: const Duration(seconds: 2));
-    await upload(bytes: 100 << 10);
+    const patient = Duration(seconds: 3);
+    await serve(sendTimeout: patient);
     final watch = Stopwatch()..start();
-    // One that was over before the first look is over too.
-    await until(() => engine.inFlight == 1, const Duration(seconds: 1));
+    await upload(bytes: 100 << 10);
+    expect(await until(() => unread == 1, soon), isTrue);
     expect(await until(() => engine.inFlight == 0, soon), isTrue);
-    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
-    expect(engine.openConnections, 1);
+    expect(engine.openConnections, 1, reason: 'over before it is let go');
     expect(await until(() => engine.openConnections == 0, soon), isTrue);
+    expect(watch.elapsed, greaterThanOrEqualTo(patient), reason: 'not sooner');
     expect(engine.writeFailures, 0);
   }, skip: onlyLinux);
 
