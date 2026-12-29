@@ -171,7 +171,11 @@ final class NativeCore implements Finalizable {
 
   static NativeCore? _open([int inSize = _inSize]) {
     late final NativeCore core;
-    final port = RawReceivePort((Object? _) => core._turn(), 'daravel_native');
+    final port = RawReceivePort((Object? message) {
+      // The helper thread posts a 1, [_schedule] a 0.
+      if (message == 0) core._scheduled = false;
+      core._turn();
+    }, 'daravel_native');
     final handle = dnOpen(port.sendPort.nativePort);
     if (handle == 0) {
       port.close();
@@ -192,6 +196,7 @@ final class NativeCore implements Finalizable {
 
   final int _handle;
   final RawReceivePort _port;
+  late final SendPort _toItself = _port.sendPort;
 
   /// The core for a call into the library, which frees it with [close]:
   /// every call takes it from here.
@@ -588,13 +593,16 @@ final class NativeCore implements Finalizable {
   void _keepAlive() {
     final isUsed = _listening || _sockets.isNotEmpty;
     _isLeaving = !isUsed && _closing > 0;
-    _port.keepIsolateAlive = isUsed || _isLeaving;
+    _port.keepIsolateAlive = _isAlive = isUsed || _isLeaving;
     // Not from within a turn, whose batch is being read.
     if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
   }
 
   /// Whether only closed sockets keep the isolate alive. They end in a turn.
   bool _isLeaving = false;
+
+  /// Whether [_port] keeps the isolate alive.
+  bool _isAlive = false;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -829,21 +837,29 @@ final class NativeCore implements Finalizable {
   bool _scheduled = false;
   bool _closed = false;
   bool get isClosed => _closed;
-  late final void Function() _turnCallback = _scheduledTurn;
 
   void _schedule() {
     if (_scheduled || _closed) return;
     _scheduled = true;
     // Through the event loop: the work of the last batch ends first, its
-    // answers go over together, and timers and other ports get a turn. In
-    // the root zone, since it is nobody's work in particular.
-    Zone.root.run(() => Timer.run(_turnCallback));
+    // answers go over together, and timers and other ports get a turn.
+    if (_isAlive) {
+      // A small number: the VM hands it over as it is.
+      _toItself.send(0);
+    } else {
+      _scheduleLast();
+    }
   }
 
-  void _scheduledTurn() {
-    _scheduled = false;
-    _turn();
-  }
+  /// Without a socket or a server the isolate may end before it hears its own
+  /// port: it waits for a timer. In the root zone, since it is nobody's work
+  /// in particular.
+  void _scheduleLast() => Zone.root.run(
+    () => Timer.run(() {
+      _scheduled = false;
+      _turn();
+    }),
+  );
 
   /// What was said takes effect before this returns. In answer to a batch,
   /// whose buffer a turn would write over, nothing is fetched.
