@@ -52,7 +52,19 @@ String xmlWithoutPrefixes(String xml) => xml.replaceAllMapped(
 /// The name of the root element of [xml], and whether [xml] goes on to the end
 /// of that element; `null` when it starts with none.
 ({String name, bool isWhole})? xmlRoot(String xml) {
-  final start = _root.firstMatch(xml);
+  var at = xml.indexOf(_notBlank);
+  // Behind the declaration and the comments, each read once.
+  while (at >= 0) {
+    final (open, close) = xml.startsWith('<!--', at)
+        ? ('<!--', '-->')
+        : ('<?', '?>');
+    if (!xml.startsWith(open, at)) {
+      break;
+    }
+    final end = xml.indexOf(close, at + open.length);
+    at = end < 0 ? -1 : xml.indexOf(_notBlank, end + close.length);
+  }
+  final start = at < 0 ? null : _startTag.matchAsPrefix(xml, at);
   if (start == null) {
     return null;
   }
@@ -65,11 +77,8 @@ String xmlWithoutPrefixes(String xml) => xml.replaceAllMapped(
   );
 }
 
-/// The start tag of the root, behind the declaration, comments and blanks.
-final RegExp _root = RegExp(
-  r'^\s*(?:<\?.*?\?>\s*|<!--.*?-->\s*)*<([\w.-]+)(?:\s[^>]*?)?(/?)>',
-  dotAll: true,
-);
+final RegExp _notBlank = RegExp(r'\S');
+final RegExp _startTag = RegExp(r'<([\w.-]+)(?:\s[^>]*?)?(/?)>');
 
 /// Escapes text for an element body.
 String xmlEscape(String text) => text

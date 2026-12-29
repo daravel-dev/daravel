@@ -39,4 +39,21 @@ void main() {
     }
     expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
   });
+
+  test('what stands before the root is read once, however much it is', () {
+    const parts = ['<?a?>', '<!--a-->', '<?a', '<!--a', ' ', '<'];
+    final watch = Stopwatch()..start();
+    for (final part in parts) {
+      expect(xmlRoot('${part * 24}!'), isNull, reason: part);
+    }
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    for (final part in parts) {
+      expect(xmlRoot('${part * 400000}!'), isNull, reason: part);
+    }
+    expect(xmlRoot('${'<?a?> <!-- <b> -->' * 400000}<Key/>'), (
+      name: 'Key',
+      isWhole: true,
+    ));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+  });
 }
