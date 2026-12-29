@@ -16016,6 +16016,7 @@ member SqliteDriver.select(0) required String
 member SqliteDriver.select(1) optional List<Object?> = const <Object?>[]
 member SqliteDriver.transaction method <T> -> Future<T>
 member SqliteDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member SqliteDriver.transaction(timeout:) optional Duration?
 member SqliteDriver.unprepared method -> Future<void>
 member SqliteDriver.unprepared(0) required String
 member SqliteQueryGrammar.compileLimitOffset method -> String
