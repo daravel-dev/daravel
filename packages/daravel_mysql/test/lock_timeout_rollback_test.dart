@@ -101,6 +101,26 @@ void main() {
       expect(saved, ['INSERT INTO t VALUES (9)']);
     });
 
+    for (final (moment, first) in [('after it', true), ('with it', false)]) {
+      test('also when the body sends several at once $moment, $mode', () async {
+        rollsBack = true;
+        final db = await open(mode);
+        await expectLater(
+          db.transaction((tx) async {
+            final waits = waitInVain(tx);
+            if (first) await waits;
+            await Future.wait([
+              waits,
+              for (var i = 2; i < 6; i++)
+                tx.execute('INSERT INTO t VALUES ($i)').catchError((_) => 0),
+            ]);
+          }),
+          throwsA(isEnded),
+        );
+        expect(saved, isEmpty);
+      });
+    }
+
     test('a transaction whose statement alone was undone goes on, and is asked '
         'about once, $mode', () async {
       rollsBack = false;

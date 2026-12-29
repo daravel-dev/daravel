@@ -270,6 +270,14 @@ void main() {
           '${(await db.select('SELECT @@innodb_rollback_on_timeout AS it')).single['it']}' ==
           '1';
 
+      /// Of such a server: the 1205 that ended it, or as [gone].
+      final rolledBackWhole = throwsA(
+        predicate<Object>(
+          (e) => '$e'.contains('1205') || '$e'.contains('daravel_sp_2'),
+          'the lock wait timeout, or the savepoint',
+        ),
+      );
+
       /// Runs [work] while another connection has the row 1 of `ic_rows`.
       Future<void> withRowLocked(Future<void> Function() work) async {
         await create('ic_rows');
@@ -300,7 +308,7 @@ void main() {
             await db.select('SELECT 1');
             await db.transaction(() => more(2));
           });
-          await (rolledBack ? expectLater(work, gone) : work);
+          await (rolledBack ? expectLater(work, rolledBackWhole) : work);
         });
       });
 
@@ -329,7 +337,9 @@ void main() {
               });
             });
             // The driver cannot tell with autocommit off, and does not guess.
-            await (rolledBack || what == 'no autocommit'
+            await (rolledBack
+                ? expectLater(work, rolledBackWhole)
+                : what == 'no autocommit'
                 ? expectLater(work, gone)
                 : work);
           });
