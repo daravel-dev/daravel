@@ -121,6 +121,76 @@ void main() {
       );
     });
 
+    test('a token that does not come: the timeout counts, and a late one '
+        'sends nothing', () async {
+      final given = _CountingClient();
+      final token = Completer<String?>();
+      final auth = EchoAuth.bearer(
+        () => token.future,
+        endpoint: url(),
+        client: given,
+        timeout: const Duration(milliseconds: 100),
+      );
+      await expectLater(
+        auth
+            .authorize('1.2', 'private-orders')
+            .timeout(const Duration(seconds: 3)),
+        throwsA(refused(0, 'timeout')),
+      );
+      token.complete('late');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(given.sent, 0);
+    });
+
+    test('the token and the request share one timeout', () async {
+      answer = (200, '{"auth":"k:s"}', const Duration(milliseconds: 1500));
+      final auth = EchoAuth.bearer(
+        () => Future.delayed(const Duration(milliseconds: 1000), () => 't'),
+        endpoint: url(),
+        timeout: const Duration(seconds: 2),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+    });
+
+    test('a token that fails is that failure, also a late one', () async {
+      final given = _CountingClient();
+      final auth = EchoAuth.bearer(
+        () async => throw TimeoutException('the refresh'),
+        endpoint: url(),
+        client: given,
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            'the refresh',
+          ),
+        ),
+      );
+      final token = Completer<String?>();
+      final late = EchoAuth.bearer(
+        () => token.future,
+        endpoint: url(),
+        client: given,
+        timeout: const Duration(milliseconds: 50),
+      );
+      await expectLater(
+        late
+            .authorize('1.2', 'private-orders')
+            .timeout(const Duration(seconds: 3)),
+        throwsA(refused(0, 'timeout')),
+      );
+      // Nobody waits for it any more: no unhandled error either.
+      token.completeError(StateError('no session'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(given.sent, 0);
+    });
+
     test("a client the application gives is used and not closed; the "
         "client's own is closed by disconnect and made again", () async {
       final given = _CountingClient();

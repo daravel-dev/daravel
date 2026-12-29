@@ -7,6 +7,7 @@
 - `daravel_reverb_client`: a connection that is not established within `connectTimeout` goes to `unavailable` and is tried again. On a network or a server that needs longer than 60 seconds for it, give `Echo.reverb` a longer one.
 - `daravel_reverb_client`: a client that Laravel Reverb refuses with a code from 4000 to 4099 (an unknown key, a forbidden origin, no connection left) is `disconnected` and stays so until `connect()`; it went on trying before. An application that waits for a place on a full server (4004) calls `connect()` itself.
 - `daravel_reverb_client`: `echo.private(…)` (`channel`, `join`, `encryptedPrivate`) for a channel whose subscription failed makes a new authorization request on a connection that is up; it did nothing before. Code that asks for such a channel in its `error` callback only to reach it (to stop a listener) keeps the channel in a variable instead, or it asks the endpoint again and again.
+- `daravel_reverb_client`: a token callback that asks the user first (a sign-in screen) has the 30 seconds of `EchoAuth.bearer` now; give it a longer `timeout`, or let it fail and ask for the channel again after the sign-in.
 
 ### Fixed
 
@@ -20,3 +21,4 @@
 - `daravel_reverb_client`: a channel left while its subscription was on its way, and joined again before that ended or after a reconnect, still called the listeners from before: a screen that was closed and opened again quickly got every event twice, once for the screen that is gone.
 - `daravel_reverb_client`: a connection on which messages arrived was given up when the pong of a ping was late or never came (a slow line with much to deliver, a server whose rate limit counts the ping). Any message counts as a sign of life now, as in pusher-js.
 - `daravel_reverb_client`: a subscription that the rate limit of the server refused (`pusher:error` `4301`, which names no channel) was lost without a word until the next connection. The subscriptions that the server has not confirmed are sent again after a pause, longer each time (`reconnectBase` to `reconnectMax`), with the authorization they have. A connection that is closed for the limit (`4301`, `terminate_on_limit`) again and again is opened again after a longer pause each time, not about every second.
+- `daravel_reverb_client`: the `timeout` of `EchoAuth.bearer` includes the wait for the token. A token callback that did not come back (a refresh on a dead line) kept its channels waiting for ever, without an error; now the authorization fails with `timeout`, and a token that comes later sends nothing.

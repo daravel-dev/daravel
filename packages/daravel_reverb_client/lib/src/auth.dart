@@ -12,8 +12,8 @@ abstract interface class EchoAuth {
   /// POSTs `socket_id` and `channel_name` (a form, as Laravel Echo does) to
   /// [endpoint] with `Authorization: Bearer <token>` when [token] gives one.
   ///
-  /// An authorization that takes longer than [timeout] fails (status 0,
-  /// `timeout`). Without a [client], one is made when first needed, used
+  /// An authorization that takes longer than [timeout], the wait for [token]
+  /// included, fails (status 0, `timeout`). Without a [client], one is made when first needed, used
   /// for every authorization and closed by `Echo.disconnect` and when the
   /// connection is lost; a request that fails before any answer began (a
   /// keep-alive socket the server closed) is then sent once more, within
@@ -36,7 +36,8 @@ abstract interface class EchoAuth {
     Duration timeout,
   }) = _HttpAuth.plain;
 
-  /// Asks [authorize], which answers the auth response's JSON map.
+  /// Asks [authorize], which answers the auth response's JSON map; it
+  /// has no time limit but its own.
   factory EchoAuth.custom(
     FutureOr<Map<String, Object?>> Function(String socketId, String channel)
     authorize,
@@ -150,7 +151,22 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
     String socketId,
     String channel,
   ) async {
-    final token = await _token?.call();
+    // One deadline for the whole authorization, the token and a second
+    // request included.
+    final elapsed = Stopwatch()..start();
+    Duration left() {
+      final left = timeout - elapsed.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
+    final token = switch (_token?.call()) {
+      // A token that comes later than that has no reader, nor has its error.
+      final Future<String?> asked => await asked.timeout(
+        left(),
+        onTimeout: () => throw EchoAuthException(channel, 0, 'timeout'),
+      ),
+      final String? token => token,
+    };
     if (_gone.contains(socketId)) {
       throw EchoAuthException(channel, 0, 'closed');
     }
@@ -163,13 +179,6 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
     http.Request request() => http.Request('POST', uri)
       ..headers.addAll(requestHeaders)
       ..bodyFields = {'socket_id': socketId, 'channel_name': channel};
-    // One deadline for the whole authorization, a second request included.
-    final elapsed = Stopwatch()..start();
-    Duration left() {
-      final left = timeout - elapsed.elapsed;
-      return left > Duration.zero ? left : Duration.zero;
-    }
-
     final http.Response response;
     http.Client? second;
     try {
