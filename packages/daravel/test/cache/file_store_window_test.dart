@@ -16,9 +16,11 @@ void main() {
     store = FileStore(base.path);
     Clock.freeze();
   });
-  tearDown(() {
+  tearDown(() async {
     FileStore.debugRenameFile = rename;
     Clock.restore();
+    // A write a day later starts one, which has files of the directory open.
+    await store.pruning;
     base.deleteSync(recursive: true);
   });
 
