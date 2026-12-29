@@ -65,6 +65,16 @@ void main() {
     return engine;
   }
 
+  Future<void> waitFor(bool Function() condition, String what) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!condition()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('$what within 5s');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
   Future<bool> isServed(int port) async {
     try {
       (await Socket.connect('127.0.0.1', port)).destroy();
@@ -120,4 +130,29 @@ void main() {
       hasLength(1),
     );
   });
+
+  test(
+    'a forced stop lets nobody wait for a handler that never ends',
+    () async {
+      final engine = await make(maxConcurrency: 1);
+      await engine.start();
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      void ask(String path) => unawaited(
+        client
+            .get('127.0.0.1', engine.port!, path)
+            .then((request) => request.close())
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+      ask('/hold');
+      await waitFor(() => engine.inFlight == 1, 'the first is held');
+      ask('/ok');
+      ask('/ok');
+      await waitFor(() => engine.waitingRequests == 2, 'two are in line');
+      await engine.stop(force: true);
+      expect(engine.waitingRequests, 0);
+      await waitFor(() => engine.inFlight == 1, 'the two have left');
+      expect(engine.shedRequests, 0);
+    },
+  );
 }

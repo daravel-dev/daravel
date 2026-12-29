@@ -129,6 +129,13 @@ final class HandlerGate {
     }
   }
 
+  /// Sends all of them away: the server has ended, and with it every turn.
+  void sendAllAway() {
+    while (_line.isNotEmpty) {
+      _leaveLine(hasTurn: false);
+    }
+  }
+
   final ListQueue<_InLine> _line = ListQueue<_InLine>();
 
   /// Requests in line.

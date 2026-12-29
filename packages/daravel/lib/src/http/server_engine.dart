@@ -1177,7 +1177,11 @@ final class ServerEngine {
 
   /// Whether nothing is started any more: the connections are closed, or
   /// about to be.
-  bool get _isOver => _forced || _isTimeOver;
+  bool get _isOver => _forced || _isCutOff || _isTimeOver;
+
+  /// Whether the server has let go of its connections, whatever the stop came
+  /// to that by: also by a close that failed.
+  bool _isCutOff = false;
 
   /// What the drain waits on during its grace: completed when the grace is
   /// over, or by a forced stop.
@@ -3017,6 +3021,9 @@ final class ServerEngine {
       _lagTimer?.cancel();
       _lagTimer = null;
       _takeCensus();
+      // Whoever still holds a handler may never give it back.
+      _isCutOff = true;
+      _gate?.sendAllAway();
       if (!_closed.isCompleted) {
         _closed.complete();
       }
