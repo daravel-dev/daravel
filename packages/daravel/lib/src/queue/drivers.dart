@@ -940,7 +940,7 @@ final class DatabaseQueue
   final Duration retryAfter;
 
   /// How long after a `LISTEN` that failed or dropped (PostgreSQL) the
-  /// next wait listens again.
+  /// next wait listens again; one that has no answer for as long has failed.
   final Duration listenRetry;
 
   /// Called once per foreign job (pushed by a Laravel app sharing the
@@ -1096,8 +1096,13 @@ final class DatabaseQueue
   /// False once the database answered that it has no notifications.
   bool _notifiable = true;
 
-  /// The subscription being opened, shared by concurrent waits.
-  Future<void>? _subscribing;
+  /// Whether a subscription is being opened, for all waits together.
+  bool _subscribing = false;
+
+  /// The waits that hear when that has ended, whatever came of it. One that is
+  /// over takes itself out: with a server that is silent for a day, each wait
+  /// would leave a listener behind on the same future.
+  final Set<Completer<void>> _untilSubscribed = {};
 
   /// Counts [stopWaiting]: what was being opened before the last is not used.
   int _stops = 0;
@@ -1115,16 +1120,21 @@ final class DatabaseQueue
     final over = Completer<void>();
     final timer = Timer(maxWait, over.complete);
     final waiter = Completer<void>();
+    final subscribed = Completer<void>();
     try {
-      final stops = _stops;
-      await Future.any([
-        _subscribing ??= _subscribe().whenComplete(() {
-          if (stops == _stops) {
-            _subscribing = null;
-          }
-        }),
-        over.future,
-      ]);
+      _untilSubscribed.add(subscribed);
+      if (!_subscribing) {
+        _subscribing = true;
+        final stops = _stops;
+        unawaited(
+          _subscribe().whenComplete(() {
+            if (stops == _stops) {
+              _subscribed();
+            }
+          }),
+        );
+      }
+      await Future.any([subscribed.future, over.future]);
       if (_notifications == null) {
         return await over.future;
       }
@@ -1134,11 +1144,25 @@ final class DatabaseQueue
       await Future.any([waiter.future, over.future]);
     } finally {
       timer.cancel();
+      _untilSubscribed.remove(subscribed);
       for (final queue in queues) {
         _waiting[queue]?.remove(waiter);
       }
     }
   }
+
+  void _subscribed() {
+    _subscribing = false;
+    for (final wait in _untilSubscribed) {
+      wait.complete();
+    }
+    _untilSubscribed.clear();
+  }
+
+  /// How long the server has to answer; it is asked again after
+  /// [listenRetry].
+  Duration get _listenPatience =>
+      listenRetry > Duration.zero ? listenRetry : const Duration(seconds: 30);
 
   Future<void> _subscribe() async {
     final stops = _stops;
@@ -1150,7 +1174,10 @@ final class DatabaseQueue
     }
     final Stream<String>? stream;
     try {
-      stream = await db.notifications(_channel, connection: connection);
+      // One that comes later is not listened to, and so holds no connection.
+      stream = await db
+          .notifications(_channel, connection: connection)
+          .timeout(_listenPatience);
     } on Object {
       if (stops == _stops) {
         _listenAfter = DateTime.now().add(listenRetry);
@@ -1192,7 +1219,7 @@ final class DatabaseQueue
   @override
   Future<void> stopWaiting() async {
     _stops++;
-    _subscribing = null;
+    _subscribed();
     _listenAfter = null;
     _notifiable = true;
     await _dropNotifications();

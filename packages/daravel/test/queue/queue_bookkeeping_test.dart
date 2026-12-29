@@ -1581,6 +1581,25 @@ void main() {
       await queue.stopWaiting();
     });
 
+    test('an answer after listenRetry is too late, and the server is asked '
+        'again', () async {
+      final queue = DatabaseQueue(
+        db,
+        listenRetry: const Duration(milliseconds: 100),
+      );
+      addTearDown(queue.stopWaiting);
+      final silent = driver.silent = Completer();
+      await queue.waitForWork(['default'], const Duration(milliseconds: 300));
+      silent.complete();
+      await pumpEventQueue();
+      expect(driver.listens.where((listen) => listen.hasListener), isEmpty);
+      await queue.waitForWork(['default'], const Duration(milliseconds: 300));
+      expect(
+        driver.listens.where((listen) => listen.hasListener),
+        hasLength(1),
+      );
+    });
+
     test('a dropped LISTEN is opened again after listenRetry', () async {
       final queue = DatabaseQueue(db, listenRetry: Duration.zero);
       addTearDown(queue.stopWaiting);
