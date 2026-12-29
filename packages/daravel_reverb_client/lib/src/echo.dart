@@ -687,7 +687,9 @@ base class EchoChannel {
 
   Future<void> _subscribe() async {
     final socketId = _echo.socketId;
-    if (socketId == null) {
+    // Joined by a listener of `connected`, it is on its way already when
+    // the connection comes to its channels.
+    if (socketId == null || _pending || _subscribed) {
       return;
     }
     _pending = true;

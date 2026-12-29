@@ -13,3 +13,4 @@
 - `daravel_reverb_client`: `await echo.disconnect()` did not end while the upgrade of the WebSocket had no answer. It ends at once then, and an answer that comes later is closed.
 - `daravel_reverb_client`: a `pusher:connection_established` whose `socket_id` was missing, empty or no text made the client `connected`, and no channel was ever subscribed. It is an error on `onError` now (`{type: HandshakeError, error}`), and the client tries again after a backoff.
 - `daravel_reverb_client`: a `pusher:error` that comes in place of `pusher:connection_established` counts as the answer, as in pusher-js: Laravel Reverb closes such a connection without a code, so a client that was refused for good (4000 to 4099) tried again for ever.
+- `daravel_reverb_client`: a channel joined by a listener of `onConnectionStateChange` (or by code that awaited `connected` on it) was authorized and subscribed twice on that connection, and `subscribedTo` was called twice.
