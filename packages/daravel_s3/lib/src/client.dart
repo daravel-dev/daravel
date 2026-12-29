@@ -245,7 +245,11 @@ final class S3Client {
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
-        await _drain(response, target, method);
+        try {
+          await _drain(response, target, method);
+        } on ConnectionException {
+          // Read for the sake of the connection only: the next has its own.
+        }
         await Future<void>.delayed(backoff(attempt));
         continue;
       }

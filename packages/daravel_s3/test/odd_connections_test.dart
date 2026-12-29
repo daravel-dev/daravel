@@ -51,4 +51,28 @@ void main() {
     // dart:io sends `Host: [::1]:9000`.
     expect(headers['host'], '[::1]:9000');
   });
+
+  test('a 503 that is cut off is sent again', () async {
+    var calls = 0;
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    server.listen((socket) {
+      calls++;
+      final first = calls == 1;
+      socket.listen((_) async {
+        socket.write(
+          first
+              ? 'HTTP/1.1 503 Slow Down\r\nContent-Length: 100\r\n\r\n<Er'
+              : 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n',
+        );
+        await socket.flush();
+        socket.destroy();
+      }, onError: (_) {});
+    });
+    await client(
+      'http://127.0.0.1:${server.port}',
+      retries: 2,
+    ).putObject('a', [1]);
+    expect(calls, 2);
+  });
 }

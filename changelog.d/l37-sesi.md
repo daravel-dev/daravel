@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- `daravel_s3`: a `503` whose body is cut off is sent again as any other: a server that has too much to do closes connections too, and the upload was an error at the first one.
 - `daravel_s3`: an endpoint with an IPv6 address (`http://[::1]:9000`) works: the signature was for the address without its brackets, and every call was a `SignatureDoesNotMatch`.
 - `daravel_s3`: a TLS connection that fails (a certificate that is not trusted, an `https` endpoint without TLS) is a `ConnectionException`, as every other one is; the `HandshakeException` of `dart:io` went past code that catches it.
 - `daravel_s3`: `AWS_ENDPOINT`, `AWS_DEFAULT_REGION`, `AWS_URL`, `AWS_SESSION_TOKEN` and `AWS_VISIBILITY` that are there with nothing in them (`AWS_ENDPOINT=` in `.env`, `${AWS_SESSION_TOKEN:-}` in a compose file) count as not set. A blank endpoint was a `FormatException` at the first call, and a blank token was signed and sent.
