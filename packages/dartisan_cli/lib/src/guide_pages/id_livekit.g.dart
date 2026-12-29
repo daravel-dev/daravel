@@ -104,6 +104,12 @@ await rooms.deleteRoom('class-7a');
 ```
 <!-- /include -->
 
+`updateParticipant(permission: ParticipantPermission(...))` mengganti semua izin
+peserta: field yang tidak diisi menjadi `false` di LiveKit, sehingga
+`ParticipantPermission(canPublish: false)` saja juga menghentikan apa yang mereka
+lihat dan dengar. Sebutkan setiap izin yang tetap berlaku, misalnya
+`canSubscribe: true`.
+
 Setiap pemanggilan ditandatangani dengan token 10 menit yang hanya membawa
 grant yang dibutuhkannya (`roomCreate`, `roomList`, atau `roomAdmin` pada
 room itu), seperti SDK LiveKit. Penolakan berupa `LivekitException` dengan

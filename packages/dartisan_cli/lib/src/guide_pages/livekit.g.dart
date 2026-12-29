@@ -103,6 +103,11 @@ await rooms.deleteRoom('class-7a');
 ```
 <!-- /include -->
 
+`updateParticipant(permission: ParticipantPermission(...))` replaces all
+permissions of the participant: a field left out is `false` at LiveKit, so
+`ParticipantPermission(canPublish: false)` alone also ends what they see and
+hear. Name each one they keep, such as `canSubscribe: true`.
+
 Each call is signed with a 10-minute token carrying only the grant it needs
 (`roomCreate`, `roomList`, or `roomAdmin` on that room), as LiveKit's SDKs
 do. A refusal is a `LivekitException` with Twirp's `code` (`not_found`,
