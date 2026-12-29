@@ -705,7 +705,9 @@ tasks boot the application:
   before 3.15 can crash the whole process. `listDirectory(directory)` gives the
   same stream without that danger, and `listSync()` is safe too. In the isolates
   that Daravel starts (the workers of the server, of the queues, of Horizon and
-  of this pool), `Directory.list()` is safe as it is.
+  of this pool), `Directory.list()` is safe as it is, but for a `Directory` that
+  was made elsewhere and sent there (send the path, and make it in the task) and
+  one of `Directory.fromRawPath`: `listDirectory` lists both safely.
 
 `Concurrency.defer` runs tasks on the workers after the response is sent, and logs
 failures. For deferred work that needs facades, use `Request.defer`.

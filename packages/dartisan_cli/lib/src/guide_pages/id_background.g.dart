@@ -777,7 +777,10 @@ mem-boot aplikasi untuk setiap task:
   macOS, Dart sebelum 3.15 bisa membuat seluruh proses crash.
   `listDirectory(directory)` memberi stream yang sama tanpa bahaya itu, dan
   `listSync()` juga aman. Di isolate yang dimulai Daravel (worker server, antrean,
-  Horizon, dan pool ini), `Directory.list()` sudah aman apa adanya.
+  Horizon, dan pool ini), `Directory.list()` sudah aman apa adanya, kecuali untuk
+  `Directory` yang dibuat di tempat lain lalu dikirim ke sana (kirim path-nya,
+  dan buat objeknya di dalam task) dan yang berasal dari `Directory.fromRawPath`:
+  `listDirectory` membaca keduanya dengan aman.
 
 `Concurrency.defer` menjalankan task di worker setelah response terkirim, dan
 mencatat kegagalannya ke log. Untuk pekerjaan tertunda yang butuh facade, pakai

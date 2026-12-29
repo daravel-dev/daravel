@@ -6,7 +6,8 @@ import 'directory_listing.dart';
 /// [Directory] in it is the one of `dart:io`, but for [Directory.list], which
 /// is [listDirectory]. So the code of the application, and of packages, cannot
 /// take the process with it when its isolate is killed in the middle of a
-/// listing.
+/// listing. Not covered: one that was made in another isolate and sent here, and
+/// one of `Directory.fromRawPath`, which asks no overrides.
 final class SafeDirectories extends IOOverrides {
   SafeDirectories._();
 
