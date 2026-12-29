@@ -1,5 +1,7 @@
-// Work that is cancelled while it waits for a connection leaves the queue of
-// the pool: both PostgreSQL clients, against a server that only lets in.
+// Who gets a connection of the pool, and that everybody who waits for one has
+// an end: work that is cancelled meanwhile leaves the queue, and an opening
+// that fails takes nobody else's turn away. Both PostgreSQL clients, against a
+// server that only lets in, or refuses.
 import 'dart:async';
 import 'dart:math';
 
@@ -53,18 +55,31 @@ Future<Object?> _request(Future<Object?> Function() work) =>
 void main() {
   for (final MapEntry(key: client, value: make) in _clients.entries) {
     group('DB_PGSQL_CLIENT=$client:', () {
-      /// Waited for before a connection is let in.
+      /// Waited for before a connection is let in; an error refuses it.
       late Future<void> Function() door;
+
+      /// Those that were let in.
+      late List<FakeSession> letIn;
       late FakePostgres server;
 
       Future<PgPool> open(int connections) async {
         door = () async {};
+        letIn = [];
         server = await FakePostgres.start(
           onBatch: (session, last) async {
-            if (last == '') {
-              await door();
+            if (last != '') {
+              session.send(Reply.ready());
+              return;
             }
-            session.send(last == '' ? Reply.trusted : Reply.ready());
+            try {
+              await door();
+            } on _Refused {
+              session.send(_Refused.reply);
+              await session.socket.close();
+              return;
+            }
+            letIn.add(session);
+            session.send(Reply.trusted);
           },
         );
         addTearDown(server.stop);
@@ -217,10 +232,10 @@ void main() {
         () async {
           final pool = await open(1);
           final knock = Completer<void>();
-          final letIn = Completer<void>();
+          final answer = Completer<void>();
           door = () {
             knock.complete();
-            return letIn.future;
+            return answer.future;
           };
           final token = CancellationToken();
           final first = token.run(
@@ -236,7 +251,7 @@ void main() {
             ),
             isA<OperationCancelledException>(),
           );
-          letIn.complete();
+          answer.complete();
           expect(await second, 'second');
           expect(server.sessions, 1);
         },
@@ -246,10 +261,10 @@ void main() {
           'when nobody else waits', () async {
         final pool = await open(1);
         final knock = Completer<void>();
-        final letIn = Completer<void>();
+        final answer = Completer<void>();
         door = () {
           knock.complete();
-          return letIn.future;
+          return answer.future;
         };
         final token = CancellationToken();
         final first = token.run(
@@ -258,10 +273,100 @@ void main() {
         await knock.future;
         token.cancel();
         expect(await first, isA<OperationCancelledException>());
-        letIn.complete();
+        answer.complete();
         await _turns(20);
         expect(await pool.withConnection((_) async => 'second'), 'second');
         expect(server.sessions, 1);
+      });
+
+      test('a connection that becomes free is for the one that waits for it, '
+          'not for the one that opens its own', () async {
+        final pool = await open(2);
+        final leave = await takeAll(pool, 1);
+        final knock = Completer<void>();
+        final answer = Completer<void>();
+        door = () {
+          knock.complete();
+          return answer.future;
+        };
+        final opens = _request(() => pool.withConnection((_) async => 'opens'));
+        await knock.future;
+        final waits = _request(() => pool.withConnection((_) async => 'waits'));
+        await _turns();
+        leave();
+        expect(
+          await waits.timeout(
+            const Duration(seconds: 1),
+            onTimeout: () => 'still in the queue',
+          ),
+          'waits',
+        );
+        answer.completeError(const _Refused());
+        expect(
+          await opens.timeout(
+            const Duration(seconds: 1),
+            onTimeout: () => 'waits for ever',
+          ),
+          isA<pg.PgException>(),
+        );
+      });
+
+      test('openings that fail and sessions that end, random timings: '
+          'everybody has an end, and the pool stays whole', () async {
+        const connections = 3;
+        final pool = await open(connections);
+        for (var seed = 0; seed < 30; seed++) {
+          final random = Random(seed);
+          Future<void> pause(int milliseconds) => Future<void>.delayed(
+            Duration(milliseconds: random.nextInt(milliseconds)),
+          );
+          door = () async {
+            await pause(8);
+            if (random.nextInt(3) == 0) {
+              throw const _Refused();
+            }
+          };
+          final work = <Future<Object?>>[];
+          for (var i = 0; i < 20; i++) {
+            final token = random.nextInt(4) == 0 ? CancellationToken() : null;
+            Future<Object?> ask() => pool.withConnection((_) async {
+              await pause(4);
+              if (letIn.isNotEmpty && random.nextInt(3) == 0) {
+                // The pool has to open another.
+                letIn.removeAt(random.nextInt(letIn.length)).socket.destroy();
+              }
+              return i;
+            });
+            work.add(_request(() => token == null ? ask() : token.run(ask)));
+            if (token != null) {
+              Timer(Duration(milliseconds: random.nextInt(12)), token.cancel);
+            }
+            if (random.nextBool()) {
+              await pause(4);
+            }
+          }
+          final ends = await Future.wait(work).timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => fail('seed $seed: somebody waits for ever'),
+          );
+          for (final (i, end) in ends.indexed) {
+            expect(
+              end,
+              anyOf(
+                i,
+                isA<pg.PgException>(),
+                isA<OperationCancelledException>(),
+              ),
+              reason: 'seed $seed: $i',
+            );
+          }
+        }
+        door = () async {};
+        final leave = await takeAll(
+          pool,
+          connections,
+        ).timeout(const Duration(seconds: 3));
+        leave();
       });
 
       // The end of the token and the hand-over meet in every way: before it,
@@ -294,6 +399,18 @@ void main() {
       }
     });
   }
+}
+
+/// Why the server lets a connection not in: any reason but that it has too
+/// many, for which a pool goes on with those it has.
+final class _Refused implements Exception {
+  const _Refused();
+
+  static final List<int> reply = Reply.error(
+    '57P03',
+    'the database system is starting up',
+    severity: 'FATAL',
+  );
 }
 
 Future<void> _randomRound(

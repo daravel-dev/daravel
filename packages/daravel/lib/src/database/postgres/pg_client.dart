@@ -293,9 +293,11 @@ final class PackagePool implements PgPool {
   final StatementCache<PackageColumns> _columns = StatementCache();
 
   /// Those that wait for a connection. Each has a place in the queue of
-  /// [_pool] too, which no one can leave. So whoever is first here gets what
-  /// the next place there is given: when work that was cancelled has left, the
-  /// others move up, and the last places come when nobody waits.
+  /// [_pool] too, which no one can leave: what that is given, a connection or
+  /// an error, is for the one that took it. When that one was cancelled, the
+  /// connection is for the first here, whose own place is then left over, and
+  /// so on: the others move up, and the last places come when nobody waits. So
+  /// whoever waits has a place there, and an end.
   final ListQueue<_PackageWaiter> _waiters = ListQueue<_PackageWaiter>();
 
   /// The places taken in [_pool], in use or waiting, and the connections it
@@ -362,7 +364,7 @@ final class PackagePool implements PgPool {
       PackageConnection(connection, _dateText, columns: _columns);
 
   /// Queues in [_pool] for [own], and lends what comes to the first that waits
-  /// by then. An error of the pool is for [own], if it still waits.
+  /// when that one does not any more. An error of the pool is for [own] alone.
   Future<void> _takePlace(_PackageWaiter own) async {
     _places++;
     _PackageLoan? loan;
@@ -373,9 +375,10 @@ final class PackagePool implements PgPool {
               .whenComplete(() => _seen.remove(connection))
               .ignore();
         }
-        if (_waiters.isNotEmpty) {
+        final isOwn = _waiters.remove(own);
+        if (isOwn || _waiters.isNotEmpty) {
           final lent = loan = _PackageLoan(connection);
-          _waiters.removeFirst().turn.complete(lent);
+          (isOwn ? own : _waiters.removeFirst()).turn.complete(lent);
           await lent.over.future;
         }
       });
