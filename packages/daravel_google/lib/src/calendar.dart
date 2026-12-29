@@ -396,9 +396,19 @@ final class GoogleCalendar {
       'PATCH',
       _events(id),
       query: {'conferenceDataVersion': '1', 'sendUpdates': sendUpdates.name},
-      json: changes.toJson(timeZone),
+      json: {
+        ...changes.toJson(timeZone),
+        'start': ?_patched(changes.start),
+        'end': ?_patched(changes.end),
+      },
     )).jsonMap(),
   );
+
+  /// [time] for a patch, which Google merges with the time the event has: the
+  /// `date` of a whole day, or the `dateTime` of a time, has to go.
+  Map<String, Object?>? _patched(EventTime? time) => time == null
+      ? null
+      : {time.allDay ? 'dateTime' : 'date': null, ...time.toJson(timeZone)};
 
   /// Replaces event [id] with [event] (PUT), as google/apiclient's
   /// `events->update` does: fields left out are cleared, guests and the

@@ -767,6 +767,26 @@ void main() {
       expect(request.url.queryParameters['sendUpdates'], 'none');
     });
 
+    test('patch moves a whole day to a time, and back', () async {
+      // Google merges `start` with the one it has, and refuses an event with
+      // both a date and a dateTime.
+      await calendar.patch(
+        'evt1',
+        CalendarEvent(
+          start: EventTime(DateTime(2026, 10, 28, 7, 30)),
+          end: EventTime.date(DateTime(2026, 10, 29)),
+        ),
+      );
+      expect(fake.recorded.single.data(), {
+        'start': {
+          'date': null,
+          'dateTime': '2026-10-28T07:30:00',
+          'timeZone': 'Asia/Makassar',
+        },
+        'end': {'dateTime': null, 'date': '2026-10-29'},
+      });
+    });
+
     test('lists every page in order of start', () async {
       final events = await calendar.list(
         from: DateTime.utc(2026, 10, 28),
