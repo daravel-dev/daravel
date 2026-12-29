@@ -71,8 +71,9 @@ final class Case {
   final bool outgrowsBuffers;
 
   /// The request declares a body it does not send and its route does not
-  /// read: the response is handed to the connection, which the server
-  /// then closes, and the request is over before the response is.
+  /// read, and takes nothing of the answer: `dart:io` gives it up after the
+  /// send timeout, which is a failed write, and the client resets the
+  /// connection after that.
   final bool owesBody;
 
   /// The source of the response (see `WriteOutcomeApp.source`) whose
@@ -374,17 +375,18 @@ const List<Case> cases = <Case>[
     'GET /big-stream',
     resetAfter: 4096,
   ),
+  // The client stays and takes nothing, for longer than the server waits.
   Case(
-    'a response written to the connection itself, its client gone (a '
-        'chunked request body)',
+    'a response written to the connection itself, its client reading no '
+        'more (a chunked request body)',
     'GET /big',
     headers: ['Transfer-Encoding: chunked'],
     resetAfter: 0,
     owesBody: true,
   ),
   Case(
-    'a response written to the connection itself, its client gone (a '
-        'request body with a length)',
+    'a response written to the connection itself, its client reading no '
+        'more (a request body with a length)',
     'GET /big',
     headers: ['Content-Length: 1048576'],
     resetAfter: 0,
@@ -431,8 +433,8 @@ List<List<Object?>> logsOf(Map<String, Object?> stats) =>
 const Map<String, String> onlyDartIo = {
   'a method written head, sent to the upstream as a GET':
       'relic_native takes the nine standard methods, in capitals, only',
-  'a response written to the connection itself, its client gone (a request '
-          'body with a length)':
+  'a response written to the connection itself, its client reading no more '
+          '(a request body with a length)':
       'relic_native reads a body up to 1 MiB before the request reaches the route',
   'a short stream answering a request whose body nothing read': 'relic_native reads a body up to 1 MiB before the request reaches the route',
   'HEAD of bytes, to a request that owes a body': 'relic_native reads a body up to 1 MiB before the request reaches the route',
@@ -485,8 +487,7 @@ Future<void> check(Target target, Case c) async {
       resetAfter: c.resetAfter,
       beforeReset: () async {
         if (c.owesBody) {
-          // The request is over once its response was handed to the
-          // connection; the bytes are still on their way.
+          // The request is over once its client was given up.
           await settled(target.port, c.path, terminatedBefore + i + 1);
         } else {
           // While its client takes no more of it, the response is not
@@ -548,7 +549,8 @@ Future<void> check(Target target, Case c) async {
     terminatedBefore + c.times,
     reason: 'terminate() runs once per request',
   );
-  final failures = c.failed ? c.times : 0;
+  final givenUp = c.owesBody && dartIoOnly('it counts them') == null;
+  final failures = c.failed || givenUp ? c.times : 0;
   expect(after['writeFailures'], failuresBefore + failures);
   // Nothing reached the server's zone uncaught.
   expect(after['uncaughtErrors'], before['uncaughtErrors']);

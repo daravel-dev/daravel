@@ -64,6 +64,7 @@ void main() {
 
   Future<void> serve({
     Duration sendTimeout = limit,
+    Duration idleTimeout = const Duration(seconds: 60),
     Duration shutdownTimeout = const Duration(seconds: 30),
     int? maxInFlight,
     Logger? logger,
@@ -76,6 +77,7 @@ void main() {
         port: 0,
         handleSignals: false,
         sendTimeout: sendTimeout,
+        idleTimeout: idleTimeout,
         shutdownTimeout: shutdownTimeout,
         maxInFlight: maxInFlight,
       ),
@@ -99,6 +101,10 @@ void main() {
             r
               ..get(
                 '/bytes',
+                (_) => Response.bytes(Uint8List(size), contentType: 'a/b'),
+              )
+              ..post(
+                '/unread',
                 (_) => Response.bytes(Uint8List(size), contentType: 'a/b'),
               )
               ..get('/json', (_) => Response.json({'a': 'a' * size}))
@@ -147,6 +153,19 @@ void main() {
     socket.done.ignore();
     shrinkReceiveBuffer(socket, buffer);
     socket.write('GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n');
+    return socket;
+  }
+
+  /// A client that sends the start of a body nobody reads, and reads nothing.
+  Future<Socket> upload() async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(socket.destroy);
+    socket.done.ignore();
+    shrinkReceiveBuffer(socket, 4096);
+    socket.write(
+      'POST /api/unread HTTP/1.1\r\nHost: localhost\r\n'
+      'Content-Length: 900000\r\n\r\nab',
+    );
     return socket;
   }
 
@@ -236,6 +255,60 @@ void main() {
       final next = await exchange(engine.port!, 'GET /api/small');
       expect(next.status, 200);
     });
+  });
+
+  // The server has such an answer to itself and sees each part of it leave, on
+  // every system.
+  for (final (what, sendTimeout, idleTimeout, setting) in const [
+    ('the limit', limit, Duration(seconds: 60), 'HTTP_SEND_TIMEOUT'),
+    (
+      'the idle timeout where there is no limit',
+      Duration.zero,
+      Duration(seconds: 2),
+      'HTTP_IDLE_TIMEOUT',
+    ),
+  ]) {
+    test('a client that takes nothing of the answer to a body nobody reads is '
+        'given up after $what, counted and logged', () async {
+      final log = MemoryHandler();
+      var failures = 0;
+      await serve(
+        sendTimeout: sendTimeout,
+        idleTimeout: idleTimeout,
+        logger: Logger(handlers: [log], minimumLevel: LogLevel.warning),
+        onWriteFailure: () => failures++,
+      );
+      final watch = Stopwatch()..start();
+      await upload();
+      await underWay();
+      expect(
+        await until(() => engine.inFlight == 0, soon),
+        isTrue,
+        reason: 'still in flight after ${watch.elapsed}',
+      );
+      expect(watch.elapsed, greaterThan(limit), reason: 'not at once');
+      expect(engine.writeFailures, 1);
+      expect(failures, 1);
+      expect(
+        log.records.single.message,
+        allOf(
+          startsWith('Failed to write response for request '),
+          contains('took nothing of its answer'),
+          contains(setting),
+        ),
+      );
+      expect(await until(() => engine.openConnections == 0, soon), isTrue);
+    });
+  }
+
+  test('a client that leaves in the middle of such an answer is no failed '
+      'write', () async {
+    await serve(sendTimeout: const Duration(minutes: 1));
+    final socket = await upload();
+    await underWay();
+    socket.destroy();
+    expect(await until(() => engine.inFlight == 0, soon), isTrue);
+    expect(engine.writeFailures, 0);
   });
 
   test(

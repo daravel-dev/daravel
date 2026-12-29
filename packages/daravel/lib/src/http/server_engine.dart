@@ -578,16 +578,19 @@ final class ServeOptions {
 
   /// How long a client may take nothing of its answer while some of that
   /// waits for it, before its connection is ended (`HTTP_SEND_TIMEOUT`,
-  /// 300 s; zero for no limit). It counts from the last byte the client took:
-  /// one that reads slowly is not cut, however long the whole takes, nor is
-  /// a stream that has nothing to send, nor an upgraded WebSocket, which has
-  /// limits of its own.
+  /// 300 s; zero for no limit). It counts from the last byte the client took,
+  /// not from the start of the answer. A stream that has nothing to send is not
+  /// cut, nor an upgraded WebSocket, which has limits of its own.
   ///
-  /// The system of a client that reads slowly makes room in steps, and
-  /// takes nothing between two of them: that of Windows confirms 2 MiB at a
-  /// time, which at 16 KiB/s takes it two minutes. A shorter limit cuts such
-  /// clients. On `dart:io` it holds on Linux alone, which tells how many bytes
-  /// arrived; elsewhere no client is disconnected for this.
+  /// The system of a client that reads slowly makes room in steps, and may
+  /// confirm nothing between two of them: that of Windows confirms 2 MiB at a
+  /// time. So with 300 s a client that takes less than about 7 KB a second can
+  /// be cut, and a shorter limit cuts faster ones.
+  ///
+  /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived.
+  /// Elsewhere no client is disconnected for this, except from an answer of
+  /// more than 64 KB to a request whose body was not read: the server sends
+  /// that in parts and sees each one leave.
   final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a
@@ -1326,9 +1329,9 @@ final class ServerEngine {
 
   /// Responses that could not be written whole: a body that did not match
   /// its declared length, a source that failed, a response that could not
-  /// be ended, a client given up after [ServeOptions.sendTimeout] on
-  /// `dart:io`. Each is logged (`Failed to write response`), its request is
-  /// terminated as any other and its connection is closed.
+  /// be ended, on `dart:io` a client given up for taking nothing of it
+  /// ([ServeOptions.sendTimeout]). Each is logged (`Failed to write response`),
+  /// its request is terminated as any other and its connection is closed.
   int get writeFailures => _writeFailures;
 
   /// Errors nothing in the server's zone caught (see [start]). Each is
@@ -1884,16 +1887,19 @@ final class ServerEngine {
   ///
   /// The response itself may take as long as its client goes on reading, as
   /// any other may. One that takes nothing of it is let go after
-  /// [ServeOptions.idleTimeout], and after [_linger] when the server stops or
-  /// the response is short: refusals are, and what is refused is not to keep
-  /// a server that has too much to do.
+  /// [ServeOptions.sendTimeout], or [ServeOptions.idleTimeout] without a limit
+  /// there, and after [_linger] when the server stops or the response is
+  /// short: refusals are, and what is refused is not to keep a server that has
+  /// too much to do. This server sees each part leave, so it holds on every
+  /// system.
   ///
   /// The detached socket belongs to the zone the server accepts in, and
   /// so do the futures of its end: all of this runs in that zone, and its
   /// outcome is handed to the caller's (see [Response.writeTo]).
   ///
-  /// It returns once the response is written, or was given up; [end] is what
-  /// the connection ends as when it is.
+  /// It returns once the response is written, or its client has left; [end] is
+  /// what the connection ends as when it is. It throws when the client was let
+  /// go before that, other than by a stop.
   Future<void> _writeClosing(
     HttpRequest httpRequest,
     Response response, {
@@ -1941,6 +1947,8 @@ final class ServerEngine {
     // server may stop meanwhile.
     final still = Stopwatch();
     var reached = 0;
+    // What the client was let go after, before it was written.
+    String? givenUpAfter;
     void look() {
       // A stop waits for nobody once the system has all of the response.
       final now = isWritten && _stopping ? null : connection?.reached;
@@ -1949,14 +1957,20 @@ final class ServerEngine {
         still.reset();
       }
       final hasIt = isWritten && (now?.isAll ?? true);
-      final idle = options.idleTimeout;
-      final most = isShort || hasIt || _stopping || idle < _linger
-          ? _linger
-          : idle;
+      final (most, after) = isShort || hasIt || _stopping
+          ? (_linger, 'a second')
+          : options.sendTimeout > Duration.zero
+          ? (options.sendTimeout, _sendLimit)
+          : options.idleTimeout > _linger
+          ? (options.idleTimeout, 'as long as HTTP_IDLE_TIMEOUT allows')
+          : (_linger, 'a second');
       final left = most - still.elapsed;
       if (left > Duration.zero) {
         timer = Timer(left < _look ? left : _look, look);
       } else {
+        if (!isWritten && !_stopping) {
+          givenUpAfter = after;
+        }
         end();
       }
     }
@@ -2026,6 +2040,13 @@ final class ServerEngine {
     // The request is over when its answer is out, as with any other: a stop
     // that did not wait ended the process with a part of it unsent.
     await Future.any([written, gone]);
+    if (connection?.isGivenUp ?? false) {
+      // Its own check was first.
+      givenUpAfter = _sendLimit;
+    }
+    if (givenUpAfter case final after?) {
+      throw _notTaken(after);
+    }
   }
 
   /// Answers `503` without routing, scope or body read. A body-less
@@ -3216,12 +3237,14 @@ final class ServerEngine {
   void _checkTaken(HttpRequest httpRequest, RequestFramingSocket? connection) {
     if ((connection ?? RequestFramingSocket.of(httpRequest))?.isGivenUp ??
         false) {
-      throw const SocketException(
-        'the client took nothing of its answer for as long as '
-        'HTTP_SEND_TIMEOUT allows',
-      );
+      throw _notTaken(_sendLimit);
     }
   }
+
+  static const String _sendLimit = 'as long as HTTP_SEND_TIMEOUT allows';
+
+  static SocketException _notTaken(String after) =>
+      SocketException('the client took nothing of its answer for $after');
 
   /// Writes [response] with its streamed [body] to [httpRequest]; it counts
   /// as [_streams] tells meanwhile.

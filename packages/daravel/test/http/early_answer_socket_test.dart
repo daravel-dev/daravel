@@ -33,7 +33,7 @@ void main() {
   /// that: a busy machine takes many seconds for the reads below.
   Future<int> serve({
     Duration shutdownTimeout = const Duration(seconds: 60),
-    Duration idleTimeout = const Duration(seconds: 60),
+    Duration sendTimeout = const Duration(seconds: 60),
     Socket Function(Socket socket)? accept,
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -70,7 +70,7 @@ void main() {
         handleSignals: false,
         engine: ServeOptions.ioEngine,
         shutdownTimeout: shutdownTimeout,
-        idleTimeout: idleTimeout,
+        sendTimeout: sendTimeout,
         drainGrace: const Duration(milliseconds: 200),
         maxInFlight: 1,
         maxHeaderLineBytes: 1000,
@@ -162,9 +162,9 @@ void main() {
       expect(ends(), {'answered': 1});
     }, testOn: 'linux');
 
-    for (final (what, idle, leave) in [
+    for (final (what, limit, leave) in [
       (
-        'reads nothing more: it is let go after the idle timeout',
+        'reads nothing more: it is let go after the send timeout',
         const Duration(seconds: 2),
         (_Client client) {},
       ),
@@ -175,7 +175,7 @@ void main() {
       ),
     ]) {
       test('and then $what', () async {
-        final port = await serve(idleTimeout: idle);
+        final port = await serve(sendTimeout: limit);
         final client = await _Client.connect(port, readsOn: false)
           ..send(
             'POST /large HTTP/1.1\r\nHost: x\r\n'
@@ -188,7 +188,7 @@ void main() {
         expect(engine.inFlight, 1);
         // No longer than ten seconds.
         await _until(() => engine.inFlight == 0);
-        if (idle < const Duration(seconds: 10)) {
+        if (limit < const Duration(seconds: 10)) {
           expect(
             watch.elapsed,
             greaterThan(const Duration(milliseconds: 1500)),
@@ -343,11 +343,11 @@ void main() {
     ('a longer answer', '/large?size=400000', 3000),
   ]) {
     test('$what that does not reach its client any more is let go after '
-        '${after == 1000 ? 'a second' : 'the idle timeout'}', () async {
+        '${after == 1000 ? 'a second' : 'the send timeout'}', () async {
       final watch = Stopwatch();
       int? closed;
       final port = await serve(
-        idleTimeout: const Duration(seconds: 3),
+        sendTimeout: const Duration(seconds: 3),
         accept: (socket) =>
             _Unreached(socket, () => closed ??= watch.elapsedMilliseconds),
       );
