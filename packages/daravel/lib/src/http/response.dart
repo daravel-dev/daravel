@@ -797,7 +797,11 @@ final class Response {
         _noBody(out);
         // The headers go out as they are; a plain close would add
         // `Content-Length: 0`.
-        await out.addStream(const Stream<List<int>>.empty());
+        late final Future<void> written;
+        RequestFramingSocket.writeWhole(
+          () => written = out.addStream(const Stream<List<int>>.empty()),
+        );
+        await written;
       case EmptyBody():
         out.contentLength = _declaredLength;
       case BytesBody(:final bytes):
