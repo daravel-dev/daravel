@@ -73,6 +73,15 @@ final class HorizonWorker {
   /// job ran past its timeout: that attempt failed, which is not a crash.
   String? _timedOut;
 
+  /// Whether the job of [_timedOut] is marked to fail
+  /// ([HorizonMaster._markIfFails]), begun just before the kill.
+  Future<bool>? _marking;
+
+  /// Its uuid, once marked, and whether the mark was there before its
+  /// reservation ended, so before another worker could take it.
+  String? _marked;
+  bool _markedInTime = false;
+
   /// The reservation it runs now, as last reported.
   String get _reservation => '${last?.jobId}@${last?.jobReservedAtMs}';
 
@@ -1027,6 +1036,10 @@ final class HorizonMaster {
         return true;
       }
       w._timedOut = w._reservation;
+      // Asked before the kill, and not waited for: a blocked job goes on
+      // until it is killed. The mark names the attempt, and hits only a later
+      // one, so it may come first.
+      w._marking = _settle(_markIfFails(w, limit));
       _kill(w, 'timeout', reclaim: false);
     } else {
       _armLimit(w, started.add(limit));
@@ -1276,12 +1289,6 @@ final class HorizonMaster {
     return !DateTime.now().isBefore(expiry.subtract(_reclaimMargin));
   }
 
-  /// Whether [w]'s reservation is over ([_reservationExpiry]).
-  bool _reservationEnded(HorizonWorker w) {
-    final expiry = _reservationExpiry(w);
-    return expiry != null && !DateTime.now().isBefore(expiry);
-  }
-
   /// The id as the driver stores it: a number for the database queue.
   static Object _key(String id) => int.tryParse(id) ?? id;
 
@@ -1352,16 +1359,14 @@ final class HorizonMaster {
         return;
       }
       final limit = _jobLimit(w);
-      // Judged before the mark: the reclaim margin (a heartbeat, at least a
-      // second) covers the moment the mark takes.
+      // Judged before the mark is waited for: the reclaim margin (a
+      // heartbeat, at least a second) covers the moment that takes.
       final past = _pastReclaimWindow(w);
-      // The mark needs less than the reclaim: it names the attempt, and hits
-      // only a later one, so it is safe until the reservation ends. A kill
-      // at the cap of [_jobLimit] always comes inside the reclaim margin.
-      final marked = !_reservationEnded(w) && await _markIfFails(w, limit);
+      final marked = await w._marking!;
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
-      var willFail = marked;
+      // One that came too late may still be read in time, or not.
+      var willFail = marked && w._markedInTime;
       if (_stopped) {
         // Ended without it ([_settled]). A mark stays: the job comes back
         // after retry_after and fails then.
@@ -1377,7 +1382,7 @@ final class HorizonMaster {
         // nothing of this attempt to fail. A reclaim that failed, or came
         // too late, keeps the mark: the job comes back after retry_after
         // and fails then.
-        await HorizonSignals.unmarkTimedOut(store, job.jobUuid!);
+        await _unmark(w);
         willFail = false;
       }
       final fate = willFail
@@ -1421,12 +1426,25 @@ final class HorizonMaster {
     }
   }
 
+  /// Takes the mark of [w]'s timed-out job back: that job left the worker
+  /// just before the kill, so nothing of the attempt is there to fail.
+  Future<void> _unmark(HorizonWorker w) async {
+    if (!await w._marking! || _stopped) {
+      return;
+    }
+    try {
+      await HorizonSignals.unmarkTimedOut(signals!, w._marked!);
+    } on Object catch (e) {
+      logger.error('Could not take the mark of job ${w._marked} back: $e');
+    }
+  }
+
   /// Marks [w]'s job to fail on its next reservation when it fails after
   /// this timeout ([failsAfterTimeout] on the retry settings [w] reported); true
-  /// when marked. The caller does not ask once the reservation has ended (the
-  /// job may be another worker's). Nothing is marked without a store, a rule or the job's retry
-  /// settings, or when deciding or marking fails (the job is then made
-  /// available again, as before).
+  /// when marked. Nothing is marked without a store, a rule or the job's retry
+  /// settings, once the reservation has ended (the job may be another
+  /// worker's, which did not see the mark), or when deciding or marking
+  /// fails (the job is then made available again, as before).
   Future<bool> _markIfFails(HorizonWorker w, Duration? limit) async {
     final job = w.last;
     final store = signals;
@@ -1440,6 +1458,9 @@ final class HorizonMaster {
       return false;
     }
     final attempt = job.attempt ?? 1;
+    // Now: [w] may report another job while this one is decided.
+    final expiry = _reservationExpiry(w);
+    bool ended() => expiry != null && !DateTime.now().isBefore(expiry);
     // The job's retry settings, as the worker reported them: the rule reads
     // nothing else of a payload, and the master never sees the job's data.
     final settings = JobPayload(
@@ -1456,7 +1477,9 @@ final class HorizonMaster {
       retryUntil: job.jobRetryUntil,
     );
     try {
-      if (!await decide(settings, attempt, tries: w.plan.tries) || _stopped) {
+      if (!await decide(settings, attempt, tries: w.plan.tries) ||
+          _stopped ||
+          ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
@@ -1471,6 +1494,9 @@ final class HorizonMaster {
             ? retryAfter * 2
             : timedOutMarkTtl,
       );
+      w
+        .._marked = uuid
+        .._markedInTime = !ended();
       return true;
     } on Object catch (e) {
       logger.error(
@@ -1592,16 +1618,21 @@ final class HorizonMaster {
       // (Those of one killed at the stop deadline are ended by stop.)
       w._sessionsEnded ??= _settle(_endSessions(w));
     }
-    if (crashed && w.last?.jobId != null && !w._killedAtStop) {
+    final running = crashed && w.last?.jobId != null && !w._killedAtStop;
+    final timedOut = running && w._timedOut == w._reservation;
+    if (running) {
       unawaited(
         _settle(switch (w._timedOut) {
           null => _afterCrash(w),
-          final past when past == w._reservation => _afterTimeout(w),
+          _ when timedOut => _afterTimeout(w),
           // The one past its time ended just before the kill, which hit the
           // next: that one is neither timed out nor a crash.
           _ => Future.value(w._sessionsEnded).then((_) => _reclaim(w)),
         }),
       );
+    }
+    if (w._marking != null && !timedOut) {
+      unawaited(_settle(_unmark(w)));
     }
     if (w.recycling && !_stopping) {
       _replace(w.plan, w.queues);

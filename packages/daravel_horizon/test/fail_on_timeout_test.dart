@@ -444,7 +444,10 @@ void main() {
       'before it does not inherit that timeout: it is available again at '
       'once, and runs', () async {
     await app.run(() async {
-      await Queue.push(const Blocks('late', seconds: 1), queue: 'a');
+      await Queue.push(
+        const Blocks('late', seconds: 1, failsOnTimeout: true),
+        queue: 'a',
+      );
       await Queue.push(
         const Blocks('healthy', seconds: 60, failsOnTimeout: true),
         queue: 'a',
@@ -452,6 +455,9 @@ void main() {
     });
     final m = master(timeout: null, killGrace: Duration.zero);
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    final late = jsonDecode(
+      '${(await app.run(() => DB.table('jobs').orderBy('id').first()))!['payload']}',
+    ) as Map<String, Object?>;
     // The first job is past its time and still runs, with every report read:
     // the kill is decided. It ends, and the next one begins, before the kill
     // takes effect.
@@ -467,6 +473,14 @@ void main() {
     await until(() async => await jobRows() == 0, 'both jobs done');
     expect(logged(), ['start:late:1', 'start:healthy:1', 'start:healthy:2']);
     expect(timedOut(), isEmpty, reason: 'the one past its time had ended');
+    final marks = app.container.make<QueueManager>().signalStore!.store;
+    await until(
+      () async =>
+          await marks.get(HorizonSignals.timedOutKey('${late['uuid']}')) ==
+          null,
+      'its mark taken back',
+      seconds: 5,
+    );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a failOnTimeout job whose worker is killed because its reservation '
@@ -490,6 +504,49 @@ void main() {
     expect(logged(), ['start:cap:1', 'failed:cap:TimeoutExceededException']);
     expect(await failedRows(), hasLength(1));
     expect(timedOut().single['fate'], 'will fail on next reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('whether a timed-out job fails is asked before its worker is killed: '
+      'the mark has the whole margin before the next reservation', () async {
+    await app.run(
+      () => Queue.push(const Blocks('ask', failsOnTimeout: true), queue: 'a'),
+    );
+    final killed = <bool>[];
+    beforeDeciding = () async => killed.add('$masterLog'.contains('killed ('));
+    final m = master();
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() async => await jobRows() == 0, 'the job gone');
+    expect(killed, [false]);
+    expect(logged(), ['start:ask:1', 'failed:ask:TimeoutExceededException']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a decision that comes after the end of the reservation marks '
+      'nothing and promises nothing: the job may run again', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('slow', failsOnTimeout: true), queue: 'a'),
+    );
+    // The kill comes a second before the reservation ends.
+    beforeDeciding = () => Future<void>.delayed(const Duration(seconds: 3));
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(timedOut().single['fate'], 'left to retry_after');
+    final mark = await app.run(
+      () => Queue.manager.signalStore!.store.get(
+        HorizonSignals.timedOutKey('${timedOut().single['job']}'),
+      ),
+    );
+    expect(mark, isNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stop() waits until a job killed for its timeout meanwhile is marked '
