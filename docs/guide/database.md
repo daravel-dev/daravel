@@ -874,8 +874,13 @@ databases.
   lowest id. Ids before the sequence's range (an explicit id below its
   `MINVALUE`) leave it at its start too. The sequences move with
   `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
-  the rows. Copied ids that reach the end of a sequence (its `MAXVALUE`)
-  leave it no next id: the transfer stops and changes nothing.
+  the rows; the role of `--to` must own them
+  ([below](#postgresql-sequences-at-a-cutover)). Copied ids that reach the end
+  of a sequence (its `MAXVALUE`) leave it no next id: the transfer stops and
+  changes nothing. One thing a failed transfer does not give back: the numbers
+  that a `serial` or identity column took for the copied rows because the
+  source has no such column. PostgreSQL never takes a number back, so the next
+  row gets a higher one.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), each behind the
@@ -906,6 +911,58 @@ error 1205, which is retried (see below).
 MariaDB (measured on 11.8) stops some statements without an error: one that it
 still plans at that moment is answered as if it had found nothing, with no rows,
 a count of 0, or an `UPDATE` of 0 rows. The `CALL` of a procedure with such a
+### PostgreSQL sequences at a cutover
+
+A `serial` or identity column takes its numbers from a sequence, a thing of
+its own beside the table, with a position, an owner and rights. What a cutover
+must do with it depends on where the rows are:
+
+- **The same database**, Laravel and Daravel side by side or one after the
+  other: nothing to move. Both take the next number from the same sequence. If
+  Daravel connects as another role than Laravel, that role needs rights beside
+  those on the tables: `USAGE` on the sequence of a `serial` column, which
+  Laravel's `id()` makes (an insert fails without it with "permission denied
+  for sequence"); an identity column needs none.
+
+  ```sql
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app;
+  -- and for the tables that role laravel makes later:
+  ALTER DEFAULT PRIVILEGES FOR ROLE laravel IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO app;
+  ```
+
+- **Copied with `db:transfer`**: it moves each sequence behind the highest
+  copied id. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
+  for the owner of the sequence; `UPDATE` on it, enough for `setval`, is not
+  enough here ("must be owner of sequence", and nothing is copied). Run the
+  transfer as the role that owns the tables, or as a member of it
+  (`GRANT laravel TO app`). The sequence of a `serial` or identity column
+  always has the owner of its table: `ALTER TABLE users OWNER TO app` takes it
+  along, and `ALTER SEQUENCE` alone cannot change it.
+- **Copied by other means** (`COPY`, `INSERT ... SELECT`, logical
+  replication): the rows arrive with their ids and the sequence stays where it
+  was, so the first inserts collide with them. Move each one after the last
+  row has come and before the first insert, which needs `UPDATE` on the
+  sequence:
+
+  ```sql
+  SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
+  ```
+
+  On an empty table that changes nothing.
+- **A sequence that no column owns** (`DEFAULT nextval('users_seq')` written by
+  hand, in an older schema) is not found by `pg_get_serial_sequence`, and
+  `db:transfer` leaves it where it is. Give it to its column first:
+  `ALTER SEQUENCE users_seq OWNED BY users.id`.
+
+`schema:diff` tells whether a column counts, and shows the name of its
+sequence where the default differs, but not where the sequence stands or whose
+it is. Look at that before the cutover:
+
+```sql
+SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
+```
+
 statement says that all is well. It happens mostly when the server has stood
 still for `DB_QUERY_TIMEOUT`: a virtual machine that was paused, a disk that did
 not answer. So in `server` mode Daravel asks MariaDB how many statements it has

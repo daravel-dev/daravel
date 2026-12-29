@@ -890,7 +890,7 @@ varying`. Index dan foreign key tidak dibandingkan. Dengan
 membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:53900738052d -->
+<!-- sha256:f02524698721 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -936,9 +936,14 @@ database.
   menurun dilanjutkan di bawah id terendah. Id yang berada sebelum rentang
   sequence (id eksplisit di bawah `MINVALUE`-nya) juga membuatnya tetap di
   start-nya. Sequence dipindahkan dengan `ALTER SEQUENCE ... RESTART`,
-  yang ikut di-rollback bersama baris-barisnya bila transfer gagal. Id
+  yang ikut di-rollback bersama baris-barisnya bila transfer gagal; role di
+  `--to` harus memilikinya ([di bawah](#sequence-postgresql-saat-cutover)). Id
   yang disalin sampai ke ujung sebuah sequence (`MAXVALUE`-nya) tidak
-  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun.
+  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun. Satu
+  hal tidak dikembalikan oleh transfer yang gagal: nomor yang diambil kolom
+  `serial` atau identity untuk baris salinan karena source tidak punya kolom
+  itu. PostgreSQL tidak pernah menarik kembali sebuah nomor, jadi baris
+  berikutnya mendapat nomor yang lebih tinggi.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
   `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), masing-masing
@@ -969,6 +974,60 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 MariaDB (diukur pada 11.8) menghentikan sebagian statement tanpa error:
+### Sequence PostgreSQL saat cutover
+<!-- sha256:90badc8488ad -->
+
+Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
+tersendiri di samping tabel, dengan posisi, pemilik, dan hak akses. Apa yang
+harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
+
+- **Database yang sama**, Laravel dan Daravel berdampingan atau bergantian:
+  tidak ada yang perlu dipindahkan. Keduanya mengambil nomor berikutnya dari
+  sequence yang sama. Bila Daravel terhubung dengan role yang berbeda dari
+  Laravel, role itu butuh hak selain hak atas tabel: `USAGE` pada sequence
+  kolom `serial`, yang dibuat `id()` di Laravel (tanpa itu insert gagal dengan
+  "permission denied for sequence"); kolom identity tidak membutuhkannya.
+
+  ```sql
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app;
+  -- dan untuk tabel yang nanti dibuat role laravel:
+  ALTER DEFAULT PRIVILEGES FOR ROLE laravel IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO app;
+  ```
+
+- **Disalin dengan `db:transfer`**: setiap sequence dipindahkan ke belakang id
+  tertinggi yang disalin. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
+  PostgreSQL hanya diizinkan bagi pemilik sequence; `UPDATE` padanya, yang
+  cukup untuk `setval`, tidak cukup di sini ("must be owner of sequence", dan
+  tidak ada yang disalin). Jalankan transfer sebagai role pemilik tabel, atau
+  sebagai anggotanya (`GRANT laravel TO app`). Sequence milik kolom `serial`
+  atau identity selalu berpemilik sama dengan tabelnya:
+  `ALTER TABLE users OWNER TO app` ikut memindahkannya, dan `ALTER SEQUENCE`
+  sendiri tidak bisa mengubahnya.
+- **Disalin dengan cara lain** (`COPY`, `INSERT ... SELECT`, logical
+  replication): baris datang dengan id-nya dan sequence tetap di tempatnya,
+  sehingga insert pertama bertabrakan dengannya. Pindahkan setiap sequence
+  setelah baris terakhir datang dan sebelum insert pertama; ini butuh `UPDATE`
+  pada sequence:
+
+  ```sql
+  SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
+  ```
+
+  Pada tabel kosong, perintah itu tidak mengubah apa pun.
+- **Sequence yang tidak dimiliki kolom mana pun** (`DEFAULT
+  nextval('users_seq')` yang ditulis tangan, di skema lama) tidak ditemukan
+  `pg_get_serial_sequence`, dan `db:transfer` membiarkannya di tempatnya.
+  Berikan dulu ke kolomnya: `ALTER SEQUENCE users_seq OWNED BY users.id`.
+
+`schema:diff` menunjukkan apakah sebuah kolom menghitung, dan menampilkan nama
+sequence-nya bila default-nya berbeda, tetapi bukan posisi sequence itu atau
+siapa pemiliknya. Periksa itu sebelum cutover:
+
+```sql
+SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
+```
+
 statement yang saat itu masih direncanakannya dijawab seolah-olah tidak ada yang
 ditemukan, yaitu tanpa baris, dengan hitungan 0, atau `UPDATE` atas 0 baris.
 `CALL` atas prosedur yang berisi statement seperti itu menjawab bahwa semuanya
