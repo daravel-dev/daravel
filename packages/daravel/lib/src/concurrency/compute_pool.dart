@@ -37,7 +37,7 @@ final class ComputePool {
 
   /// Read for each task, so it can change between runs: with fewer allowed
   /// than there are, an idle worker ends at the next task, a busy one with its
-  /// own.
+  /// own, and one that is starting with the task it starts for.
   final int Function() maxWorkers;
 
   /// Read at each queued task: the most tasks waiting for a worker, or null
@@ -287,11 +287,9 @@ final class ComputePool {
     } else if (waiter.completer.isCompleted) {
       // It gave up or was served meanwhile: the worker serves the next one.
       _release(worker);
-    } else if (_isSurplus) {
-      // Fewer are allowed than when it started: as many others are there.
-      _retire(worker);
-      _waiters.addFirst(waiter);
     } else {
+      // Also when fewer are allowed by now: it ends with this task, which had
+      // no place in the queue and perhaps no time for one.
       waiter.complete(worker);
     }
   }

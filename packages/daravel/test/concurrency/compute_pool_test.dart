@@ -229,27 +229,27 @@ void main() {
       expect(await pool.run(number(4)), 4);
     });
 
-    test('a start above the limit leaves its task to the others', () async {
+    test('a start above the limit serves its task, and then ends', () async {
       var limit = 2;
       final starts = [Completer<void>()..complete(), Completer<void>()];
       final pool = ComputePool(
         () => limit,
+        maxQueue: () => 0,
         beforeSpawn: () => starts.removeAt(0).future,
       );
       addTearDown(pool.shutdown);
       final slow = starts.last;
       final busy = pool.run(holder(gate));
       await pumpUntil(() => pool.size == 1);
-      var ran = false;
-      final starting = pool.run(number(1)).whenComplete(() => ran = true);
+      // No place in the queue, and no time for one.
+      final starting = pool.run(number(1), queueTimeout: Duration.zero);
       limit = 1;
       slow.complete();
-      await Future<void>.delayed(const Duration(seconds: 1));
-      expect(ran, isFalse, reason: 'one at a time is allowed');
+      expect(await starting.timeout(const Duration(seconds: 10)), 1);
       expect(pool.size, 1);
       release();
       expect(await busy, 0);
-      expect(await starting, 1);
+      expect(await pool.run(number(2)), 2);
     });
 
     test('timeout covers the start, and costs no worker', () async {
