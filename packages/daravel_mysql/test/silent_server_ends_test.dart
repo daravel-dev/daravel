@@ -4,6 +4,8 @@
 import 'dart:async';
 
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_mysql/src/wire/exception.dart'
+    show MySQLTimeoutException;
 import 'package:daravel_mysql/src/wire/mysql_dart.dart' as my;
 import 'package:test/test.dart';
 
@@ -118,5 +120,125 @@ void main() {
     await pool.giveBack(held);
     await pool.giveBack(await next);
     expect(pool.waitingQty, 0);
+  });
+
+  test('a KILL QUERY without an answer leaves no connection behind, and the '
+      'statement ends', () async {
+    // As a server that says who it is: else no KILL is sent.
+    server = await FakeMySql.start();
+    addTearDown(server.close);
+    server.other = (_, text) => switch (text) {
+      _ when text.contains('CONNECTION_ID() AS id') => MySqlReply.texts({
+        'id': '1',
+        'user': 'u',
+      }),
+      _ when text.contains('@@server_uuid') => MySqlReply.texts({'s': 'one'}),
+      _ when text.contains('connect_attrs') => MySqlReply.error(1142, 'No'),
+      _ => null,
+    };
+    final db = driver();
+    addTearDown(db.close);
+    await db.connect();
+    var kills = 0;
+    server
+      ..before = (value) async {
+        if (value == 1) await Completer<void>().future;
+      }
+      ..mutes = (_, text) {
+        final isKill = text.startsWith('KILL QUERY');
+        kills += isKill ? 1 : 0;
+        return isKill;
+      };
+    expect(
+      await _end(db.select('SELECT ? AS n', [1])),
+      isA<StatementTimeoutException>(),
+    );
+    expect(kills, 1);
+    expect((await db.select('SELECT ? AS n', [2])).single['n'], 2);
+    await Future<void>.delayed(const Duration(seconds: 5));
+    await untilOpen(1);
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test(
+    'the client alone ends a statement whose KILL QUERY has no answer',
+    () async {
+      server = await FakeMySql.start();
+      addTearDown(server.close);
+      final connection = await my.MySQLConnection.createConnection(
+        host: '127.0.0.1',
+        port: server.port,
+        userName: 'u',
+        password: 'p',
+        secure: false,
+      );
+      await connection.connect();
+      // Both connections say nothing more.
+      server.mutes = (_, text) =>
+          text.startsWith('KILL QUERY') || text == 'SELECT SLEEP(60)';
+      expect(
+        await _end(
+          connection.execute(
+            'SELECT SLEEP(60)',
+            null,
+            false,
+            const Duration(milliseconds: 100),
+          ),
+          seconds: 12,
+        ),
+        isA<MySQLTimeoutException>(),
+      );
+      await untilOpen(0);
+    },
+    timeout: const Timeout(Duration(seconds: 25)),
+  );
+
+  group('the lock of a migration', () {
+    test('that is not given back in time takes nothing from a transaction that '
+        'was committed', () async {
+      final db = await open(queryTimeout: const Duration(seconds: 1));
+      addTearDown(db.close);
+      server.other = (_, text) => switch (text) {
+        _ when text.contains('DATABASE()') => MySqlReply.texts({'name': 'd'}),
+        _ when text.contains('GET_LOCK') => MySqlReply.texts({
+          text.contains('taken') ? 'taken' : 'answer': '1',
+        }),
+        _ => null,
+      };
+      final lock = (await db.advisoryLock('migrate', wait: Duration.zero))!;
+      addTearDown(lock.release);
+      server.mutes = (_, text) => text.contains('RELEASE_LOCK');
+      final result = await _end(
+        db.transaction((tx) async {
+          expect(await lock.join(tx), isTrue);
+          return 42;
+        }),
+        seconds: 12,
+      );
+      expect(result, 42);
+      expect(server.texts, contains('COMMIT'));
+      expect((await db.select('SELECT ? AS n', [3])).single['n'], 3);
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test('fails when the server does not answer to it', () async {
+      final db = await open();
+      addTearDown(db.close);
+      for (final silent in ['wait_timeout', 'DATABASE()', 'GET_LOCK']) {
+        server
+          ..other = ((_, text) => text.contains('DATABASE()')
+              ? MySqlReply.texts({'name': 'd'})
+              : null)
+          ..mutes = (_, text) => text.contains(silent);
+        final before = server.open;
+        expect(
+          await _end(
+            db.advisoryLock('migrate', wait: Duration.zero),
+            seconds: 9,
+          ),
+          isA<TimeoutException>(),
+          reason: silent,
+        );
+        await untilOpen(before);
+      }
+    }, timeout: const Timeout(Duration(seconds: 40)));
   });
 }

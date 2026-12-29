@@ -2596,7 +2596,9 @@ class MySQLConnection {
     // connection is ready for the next command when the error is thrown.
     try {
       if (mayKill == null) {
-        await _killRunningQuery();
+        if (await _killRunningQuery() == _Kill.unknown) {
+          throw MySQLClientException("Nobody knows whether it was stopped");
+        }
       } else if (await _killRunningQuery(mayKill).timeout(_stopGrace) !=
           _Kill.done) {
         throw MySQLClientException("Query not stopped");
@@ -2682,13 +2684,17 @@ class MySQLConnection {
   /// MySQL protocol has no in-band cancel). Errors are ignored.
   ///
   /// Daravel: with [_Kill.unknown], and after a timeout of this future, it may
-  /// still stop something, so the connection must be closed then.
+  /// still stop something, so the connection must be closed then. The second
+  /// connection is closed [_stopGrace] after it was opened, whatever the server
+  /// has not answered by then: else each statement past its time would leave
+  /// one behind.
   ///
   /// [onSend] is called when it goes out.
   Future<_Kill> _killRunningQuery(
       [MayKill? mayKill, void Function()? onSend]) async {
     if (_serverConnectionId == 0) return _Kill.none;
     MySQLConnection? killer;
+    Timer? limit;
     var isSent = false;
     try {
       // The host as given, not the resolved address: the certificate names
@@ -2707,6 +2713,8 @@ class MySQLConnection {
         serverPublicKey: _serverPublicKey,
         socketTimeout: _socketTimeout,
       );
+      final socket = killer.getSocket;
+      limit = Timer(_stopGrace, () => socket().destroy());
       await killer.connect();
       if (mayKill != null && !await mayKill(killer, _serverConnectionId)) {
         return _Kill.none;
@@ -2724,6 +2732,7 @@ class MySQLConnection {
       try {
         await killer?.close();
       } catch (_) {}
+      limit?.cancel();
     }
   }
 
