@@ -1192,6 +1192,11 @@ final class PaymentManager {
         }
       }
 
+      final next = event.status;
+      if (next == null) {
+        // Also without an order: nothing would come of it once it is stored.
+        return PaymentOutcome.ignored;
+      }
       final (:row, :other) = await _look(
         event.gateway,
         event.orderId,
@@ -1214,10 +1219,6 @@ final class PaymentManager {
       if (judged != null &&
           (!payment.starting || _Attempt.of(row)?.key != judged.key)) {
         return PaymentOutcome.unchanged;
-      }
-      final next = event.status;
-      if (next == null) {
-        return PaymentOutcome.ignored;
       }
       final amount = event.amount;
       final currency = event.currency;

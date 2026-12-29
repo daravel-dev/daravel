@@ -123,4 +123,22 @@ void main() {
       expect((await record())!.status, PaymentStatus.paid);
     },
   );
+
+  test(
+    'an event that says nothing about a payment is not asked for again',
+    () async {
+      // The endpoint gets every event it is set to, and Stripe sends one with
+      // another answer than 2xx for three days.
+      final customer = await notify({
+        'id': 'evt_2',
+        'type': 'customer.created',
+        'data': {
+          'object': {'id': 'cus_1', 'object': 'customer', 'currency': null},
+        },
+      });
+      expect(customer, (200, '{"status":"ignored"}'));
+      // One that does, for an order not stored yet, still is.
+      expect(await notify(completed()), (409, '{"status":"unknownOrder"}'));
+    },
+  );
 }
