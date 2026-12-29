@@ -108,6 +108,13 @@ void oddEnds(Map<String, DatabaseManager Function()> open) {
 /// Bodies whose fault takes more than one text: one fails, and the next goes on
 /// where it left off.
 List<Map<String, String>> _inARow(_Server server) => [
+  // Two that fail, and nobody can tell whether either came to its COMMIT.
+  if (!server.tellsEach)
+    {
+      '{m}; ROLLBACK; BEGIN; {m}': 'w r b w',
+      'COMMIT; BEGIN; {m}; SELECT * FROM nowhere': 'c b w !',
+      'COMMIT; BEGIN; {m}; {m}; SELECT * FROM nowhere': 'c b w w !',
+    },
   if (server.isPostgres)
     {
       r"COMMIT; SELECT $A$x$A$, $a$y$a$; BEGIN; {m}; ROLLBACK; BEGIN; "
@@ -779,6 +786,7 @@ final class _Model {
     final next = rows.iterator;
     final ends = last;
     final wasOpen = isOpen;
+    final wasInDoubt = isInDoubt;
     var hasFailed = false;
     for (final act in text.acts) {
       if (!_does(act, next, isAlone: text.acts.length == 1)) {
@@ -807,7 +815,9 @@ final class _Model {
           ? last != ends && text.acts.any(_mayBegin)
           : text.sql.contains(RegExp('ROLLBACK|ABORT')) ||
                 ends == _End.lost && last != ends;
-      isInDoubt = isInDoubt || mayEnd;
+      // A doubt from before stays too: what is open now may be from then.
+      final stays = wasInDoubt && text.acts.any(_mayBegin);
+      isInDoubt = isInDoubt || mayEnd || stays;
     }
   }
 
