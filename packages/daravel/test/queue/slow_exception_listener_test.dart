@@ -1,0 +1,119 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+final List<String> _log = [];
+
+final class _Payment extends Job {
+  const _Payment(this.rejected);
+
+  final bool rejected;
+
+  @override
+  String get jobName => 'payment';
+
+  @override
+  int get tries => 3;
+
+  @override
+  List<Duration> get backoff => const [Duration(hours: 1)];
+
+  @override
+  Duration get timeout => const Duration(milliseconds: 500);
+
+  @override
+  Map<String, Object?> toJson() => {'rejected': rejected};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    _log.add('ran ${ctx.attempt}');
+    if (rejected) {
+      ctx.fail('Payment rejected');
+    } else {
+      throw StateError('gateway down');
+    }
+  }
+}
+
+/// A `JobExceptionOccurred` listener runs before the failure is recorded, or
+/// the job released. The worker let go of the reservation before it: a
+/// listener slower than `retry_after` gave a job that had failed to another
+/// worker, which ran it again, and nothing was recorded by the first.
+void main() {
+  late Application app;
+
+  setUp(() async {
+    _log.clear();
+    final dir = Directory.systemTemp.createTempSync('daravel_slow_listener_');
+    app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': '${dir.path}${Platform.pathSeparator}app.sqlite',
+          'QUEUE_CONNECTION': 'database',
+          'QUEUE_RETRY_AFTER': '4',
+          'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+          'QUEUE_SIGNAL_STORE': 'memory',
+        })
+        .withLogLevel(LogLevel.emergency)
+        .withJobs([
+          JobDefinition(
+            'payment',
+            (json) => _Payment(json['rejected']! as bool),
+          ),
+        ])
+        .create();
+    await app.boot();
+    await app.run(
+      () async => const CreateJobsTable().up(await Schema.builder()),
+    );
+    addTearDown(() async {
+      await app.shutdown();
+      try {
+        dir.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Windows may still hold the file.
+      }
+    });
+  });
+
+  /// Runs one job beside another worker that looks for work while the
+  /// listener is busy for longer than `retry_after`.
+  Future<void> work({required bool rejected}) async {
+    app.container.make<EventDispatcher>().listen<JobExceptionOccurred>((
+      _,
+    ) async {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < const Duration(milliseconds: 5500)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (await Queue.connection().pop('default') != null) {
+          _log.add('taken');
+        }
+      }
+    });
+    await Queue.push(_Payment(rejected));
+    await QueueWorker(Queue.manager)
+        .runNextJob(Queue.connection(), const WorkerOptions());
+  }
+
+  test('a job that failed is not taken by another worker', () async {
+    await app.run(() async {
+      await work(rejected: true);
+      expect(_log, ['ran 1']);
+      expect(await Queue.manager.processor.failedJobs.all(), hasLength(1));
+      expect(await Queue.size('default'), 0);
+    });
+  });
+
+  test('one that is tried again waits for its backoff', () async {
+    await app.run(() async {
+      await work(rejected: false);
+      expect(_log, ['ran 1']);
+      final row = (await DB.table('jobs').first())!;
+      expect(row['attempts'], 1);
+      expect(row['reserved_at'], isNull);
+    });
+  });
+}

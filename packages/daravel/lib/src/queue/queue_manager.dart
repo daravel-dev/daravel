@@ -713,7 +713,7 @@ final class JobProcessor {
       ctx.cancellation
         ..unfollow()
         ..disarm();
-      reservation.end();
+      reservation.handled();
     }
     final strayError = stray;
     if (error == null && strayError != null) {
@@ -731,6 +731,7 @@ final class JobProcessor {
       trace = StackTrace.current;
     }
     if (error == null) {
+      reservation.end();
       if (ctx.deleted) {
         await _finish(driver, queued, payload);
         return .deleted;
@@ -763,6 +764,7 @@ final class JobProcessor {
     // the row back.
     final missingModel = error is ModelNotFoundException;
     if (missingModel && job.deleteWhenMissingModels) {
+      reservation.end();
       await _finish(driver, queued, payload);
       return .deleted;
     }
@@ -816,6 +818,9 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
+    // Not before the listeners: the queue does not know yet what became of
+    // the job, and another worker would run it again.
+    reservation.end();
     if (exhausted) {
       final removed = await orStillReserved(
         _fail(
@@ -1509,9 +1514,10 @@ final class _Reservation {
   final void Function(QueuedJob job, DateTime until)? _onExtended;
   final Logger? _logger;
 
-  /// How long it is extended before the handler begins: a listener that never
-  /// returns must not keep the job from the other workers for ever.
-  final Duration _patience;
+  /// How long it is extended before the handler begins, and once it has ended:
+  /// a listener that never returns must not keep the job from the other
+  /// workers for ever.
+  Duration _patience;
   final Stopwatch _held = Stopwatch()..start();
   bool _begun = false;
 
@@ -1592,6 +1598,16 @@ final class _Reservation {
       final OwnershipQueueDriver queue => await queue.owns(_job),
       _ => true,
     };
+  }
+
+  /// The handler has ended, and the listeners of its error come before the
+  /// queue hears of it: they get as long as the job, and a minute at least.
+  void handled() {
+    _begun = false;
+    if (_patience < const Duration(minutes: 1)) {
+      _patience = const Duration(minutes: 1);
+    }
+    _held.reset();
   }
 
   /// Leaves the reservation as it is: the job is over here.
