@@ -381,18 +381,20 @@ final class MetricsRegistry {
         for (final s in (metric['series']! as Map<String, Object?>).entries) {
           if (metric['type'] == 'histogram') {
             final incoming = s.value! as Map<String, Object?>;
+            final add = _countsAt(
+              target['buckets']! as List<Object?>,
+              metric['buckets']! as List<Object?>,
+              incoming['counts']! as List<Object?>,
+            );
             final existing = series[s.key] as Map<String, Object?>?;
             if (existing == null) {
               series[s.key] = <String, Object?>{
-                'counts': List<int>.of(
-                  (incoming['counts']! as List<Object?>).cast<int>(),
-                ),
+                'counts': add,
                 'sum': incoming['sum'],
                 'count': incoming['count'],
               };
             } else {
               final counts = existing['counts']! as List<int>;
-              final add = (incoming['counts']! as List<Object?>).cast<int>();
               for (var i = 0; i < counts.length; i++) {
                 counts[i] += add[i];
               }
@@ -409,6 +411,25 @@ final class MetricsRegistry {
     }
     return result;
   }
+
+  /// The [counts] of a histogram with the buckets [from], at the bounds [to]
+  /// of another isolate's. They include what is below, so at a bound that
+  /// [from] lacks they are those of the next one below it: too few there
+  /// perhaps, never too many.
+  static List<int> _countsAt(
+    List<Object?> to,
+    List<Object?> from,
+    List<Object?> counts,
+  ) => [
+    for (var i = 0; i < to.length; i++)
+      if (i < from.length && from[i] == to[i])
+        counts[i]! as int
+      else
+        switch (from.lastIndexWhere((b) => (b! as num) <= (to[i]! as num))) {
+          -1 => 0,
+          final at => counts[at]! as int,
+        },
+  ];
 
   /// Prometheus exposition format (text 0.0.4) of this registry.
   String render() => renderSnapshot(snapshot());

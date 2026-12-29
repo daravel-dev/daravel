@@ -169,6 +169,34 @@ void main() {
       );
     });
 
+    test('a histogram of a worker with other buckets than the server\'s of '
+        'that name', () async {
+      start(createStandardCoordinator());
+      metrics.registry.histogram('took', 'T.', buckets: [1, 2, 4]).observe(3);
+      for (final (worker, buckets) in [
+        ('daravel-fewer', [2.0]),
+        ('daravel-more', [0.5, 1.0, 2.0, 3.0, 4.0, 8.0]),
+        ('daravel-others', [1.5, 3.0]),
+      ]) {
+        final registry = MetricsRegistry();
+        registry.histogram('took', 'T.', buckets: buckets)
+          ..observe(0.4)
+          ..observe(1.2);
+        await coordinator.handle(MetricsService.serviceName, 'publish', {
+          'worker': worker,
+          'snapshot': jsonEncode(registry.snapshot()),
+        });
+      }
+      final text = await metrics.render();
+      // What a worker does not say of a bound is not made up: at 1 only the
+      // second one knows of its 0.4.
+      expect(line(text, 'took_bucket{le="1"}'), '1');
+      expect(line(text, 'took_bucket{le="2"}'), '6');
+      expect(line(text, 'took_bucket{le="4"}'), '7');
+      expect(line(text, 'took_bucket{le="+Inf"}'), '7');
+      expect(line(text, 'took_count'), '7');
+    });
+
     test('and no service for metrics on it: the server\'s own', () async {
       start(Coordinator());
       metrics.jobs.inc({'status': 'processed'}, 2);
