@@ -22,14 +22,18 @@ Future<Map<String, List<String>>> readKeys(
     return keys;
   }
   await (dialect.isMySqlFamily ? _mySqlKeys(db, keys) : _sqliteKeys(db, keys));
+  final quote = schema.grammar.quoteOpen;
   final own = dialect.isMySqlFamily
       ? (await db.select('SELECT DATABASE() AS name')).single['name']
       : 'main';
   for (final MapEntry(key: table, value: lines) in keys.entries) {
     for (final key in await schema.getForeignKeys(table)) {
-      final to = key.foreignSchema == own
-          ? key.foreignTable
-          : '${key.foreignSchema}.${key.foreignTable}';
+      final to = [
+        if (key.foreignSchema != own) _named(key.foreignSchema, quote),
+        _named(key.foreignTable, quote),
+      ].join('.');
+      String named(List<String> columns) =>
+          [for (final name in columns) _named(name, quote)].join(', ');
       // What the server does without the clause, under its two names.
       String clause(String event, String? action) => switch (action) {
         null || 'no action' => '',
@@ -37,15 +41,22 @@ Future<Map<String, List<String>>> readKeys(
         _ => ' ON $event ${action.toUpperCase()}',
       };
       lines.add(
-        'FOREIGN KEY (${key.columns.join(', ')}) REFERENCES $to'
+        'FOREIGN KEY (${named(key.columns)}) REFERENCES $to'
         // SQLite: none named means its primary key.
-        '${key.foreignColumns.isEmpty ? '' : ' (${key.foreignColumns.join(', ')})'}'
+        '${key.foreignColumns.isEmpty ? '' : ' (${named(key.foreignColumns)})'}'
         '${clause('UPDATE', key.onUpdate)}${clause('DELETE', key.onDelete)}',
       );
     }
   }
   return keys;
 }
+
+/// [name] as a line has it: in quotes unless it is all letters, digits and
+/// underscores, as PostgreSQL writes it. `a, b` can be the name of a column,
+/// too.
+String _named(Object? name, String quote) => RegExp(r'^\w+$').hasMatch('$name')
+    ? '$name'
+    : '$quote${'$name'.replaceAll(quote, quote * 2)}$quote';
 
 /// What differs between the keys, indexes and checks of [expected] and
 /// [actual] ([readKeys]) in the tables that both have. One that is there
@@ -138,7 +149,7 @@ Future<void> _mySqlKeys(
         : 'INDEX';
     final columns = [
       for (final part in parts)
-        '${part['column_name'] ?? '(${part['expression']})'}'
+        '${part['column_name'] == null ? '(${part['expression']})' : _named(part['column_name'], '`')}'
             '${part['sub_part'] == null ? '' : '(${part['sub_part']})'}'
             '${part['collation'] == 'D' ? ' DESC' : ''}',
     ];
@@ -159,23 +170,24 @@ Future<void> _mySqlKeys(
     return;
   }
   // MariaDB names a check within its table, MySQL within the database.
-  final checks = await read(
-    'SELECT * FROM information_schema.check_constraints '
-    'WHERE constraint_schema = DATABASE()',
-  );
+  final clauses = {
+    for (final check in await read(
+      'SELECT * FROM information_schema.check_constraints '
+      'WHERE constraint_schema = DATABASE()',
+    ))
+      (check['table_name'], check['constraint_name']): check['check_clause'],
+  };
   for (final row in await read(
     'SELECT * FROM information_schema.table_constraints '
     "WHERE table_schema = DATABASE() AND constraint_type = 'CHECK' "
     'ORDER BY table_name, constraint_name',
   )) {
-    for (final check in checks) {
-      if (check['constraint_name'] == row['constraint_name'] &&
-          (check['table_name'] ?? row['table_name']) == row['table_name']) {
-        keys['${row['table_name']}']?.add(
-          'CHECK (${check['check_clause']})'
-          '${row['enforced'] == 'NO' ? ' (not enforced)' : ''}',
-        );
-      }
+    final (table, name) = (row['table_name'], row['constraint_name']);
+    if (clauses[(table, name)] ?? clauses[(null, name)] case final clause?) {
+      keys['$table']?.add(
+        'CHECK ($clause)'
+        '${row['enforced'] == 'NO' ? ' (not enforced)' : ''}',
+      );
     }
   }
 }
@@ -190,7 +202,7 @@ Future<void> _sqliteKeys(
         'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
         [table],
       ))
-        '${row['name']}',
+        _named(row['name'], '"'),
     ];
     if (primary.isNotEmpty) {
       lines.add('PRIMARY KEY (${primary.join(', ')})');
@@ -215,7 +227,7 @@ Future<void> _sqliteKeys(
           index['partial'] == 0 && columns.every((c) => c['name'] != null);
       lines.add(
         plain
-            ? '$kind (${[for (final c in columns) '${c['name']}'
+            ? '$kind (${[for (final c in columns) '${_named(c['name'], '"')}'
                     '${c['coll'] == 'BINARY' ? '' : ' COLLATE ${c['coll']}'}'
                     '${c['descending'] == 1 ? ' DESC' : ''}'].join(', ')})'
             : '$kind ${'${index['sql']}'.replaceFirst(_indexHead, '')}',

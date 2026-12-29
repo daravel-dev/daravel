@@ -955,8 +955,8 @@ void main() {
         keys['odd on (x)'],
         unorderedEquals([
           'PRIMARY KEY (id)',
-          'UNIQUE (b c)',
-          'INDEX (a COLLATE NOCASE, b c DESC)',
+          'UNIQUE ("b c")',
+          'INDEX (a COLLATE NOCASE, "b c" DESC)',
           'INDEX (a)',
           'UNIQUE (lower(a)) WHERE id > 1',
           'FOREIGN KEY (p_id) REFERENCES p',
@@ -964,6 +964,41 @@ void main() {
               'ON DELETE SET NULL',
         ]),
       );
+    });
+
+    test('a column that has a comma in its name is told from two', () async {
+      for (final sql in [
+        'CREATE TABLE p (a INT, b INT, "a, b" INT, PRIMARY KEY (a, b))',
+        'CREATE TABLE q (a INT, b INT, "a, b" INT, PRIMARY KEY ("a, b"))',
+        'CREATE UNIQUE INDEX pu ON p (a, b)',
+        'CREATE UNIQUE INDEX qu ON q ("a, b")',
+        'CREATE TABLE r (a INT, b INT, "say ""a b""" INT, '
+            'FOREIGN KEY (a, b) REFERENCES p (a, b), '
+            'FOREIGN KEY ("say ""a b""") REFERENCES "p (a)" ("a b"))',
+      ]) {
+        await target.statement(sql);
+      }
+      final keys = await readKeys(target, ['p', 'q', 'r']);
+      expect(keys['p'], ['PRIMARY KEY (a, b)', 'UNIQUE (a, b)']);
+      expect(keys['q'], ['PRIMARY KEY ("a, b")', 'UNIQUE ("a, b")']);
+      expect(
+        keys['r'],
+        unorderedEquals([
+          'FOREIGN KEY (a, b) REFERENCES p (a, b)',
+          'FOREIGN KEY ("say ""a b""") REFERENCES "p (a)" ("a b")',
+        ]),
+      );
+    });
+
+    test('an index with a condition is one whatever stands before WHERE, a '
+        'comment too', () async {
+      await target.statement('CREATE TABLE u (email TEXT, gone TEXT)');
+      await target.statement(
+        'CREATE UNIQUE INDEX live ON u(email) /* active */ WHERE gone IS NULL',
+      );
+      expect((await readKeys(target, ['u']))['u'], [
+        'UNIQUE (email) /* active */ WHERE gone IS NULL',
+      ]);
     });
 
     test('an index is read past its name and the one of its table, whatever '
