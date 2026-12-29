@@ -1183,6 +1183,12 @@ final class HorizonMaster {
     return !DateTime.now().isBefore(expiry.subtract(_reclaimMargin));
   }
 
+  /// Whether [w]'s reservation is over ([_reservationExpiry]).
+  bool _reservationEnded(HorizonWorker w) {
+    final expiry = _reservationExpiry(w);
+    return expiry != null && !DateTime.now().isBefore(expiry);
+  }
+
   /// The id as the driver stores it: a number for the database queue.
   static Object _key(String id) => int.tryParse(id) ?? id;
 
@@ -1253,12 +1259,13 @@ final class HorizonMaster {
         return;
       }
       final limit = _jobLimit(w);
-      // Judged once, for the mark and the reclaim alike: judged twice, the
-      // window could pass in between, and a job marked to fail would be
-      // left to retry_after unmarked. The reclaim margin (a heartbeat, at
-      // least a second) covers the moment the mark takes.
+      // Judged before the mark: the reclaim margin (a heartbeat, at least a
+      // second) covers the moment the mark takes.
       final past = _pastReclaimWindow(w);
-      final marked = !past && await _markIfFails(w, limit);
+      // The mark needs less than the reclaim: it names the attempt, and hits
+      // only a later one, so it is safe until the reservation ends. A kill
+      // at the cap of [_jobLimit] always comes inside the reclaim margin.
+      final marked = !_reservationEnded(w) && await _markIfFails(w, limit);
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
       var willFail = marked;
@@ -1267,11 +1274,16 @@ final class HorizonMaster {
         // after retry_after and fails then.
         return;
       }
-      if (marked && !reclaimed && !w._reclaimFailed && store != null) {
+      if (marked &&
+          !reclaimed &&
+          !w._reclaimFailed &&
+          !w._leftToRetryAfter &&
+          store != null) {
         // No longer reserved: the job ended just before the kill (its row
         // is gone), or was reserved again by another worker, so there is
-        // nothing of this attempt to fail. A reclaim that failed keeps the
-        // mark: the job comes back after retry_after and fails then.
+        // nothing of this attempt to fail. A reclaim that failed, or came
+        // too late, keeps the mark: the job comes back after retry_after
+        // and fails then.
         await HorizonSignals.unmarkTimedOut(store, job.jobUuid!);
         willFail = false;
       }
@@ -1318,7 +1330,7 @@ final class HorizonMaster {
 
   /// Marks [w]'s job to fail on its next reservation when it fails after
   /// this timeout ([failsAfterTimeout] on the retry settings [w] reported); true
-  /// when marked. The caller does not ask once `retry_after` has passed (the
+  /// when marked. The caller does not ask once the reservation has ended (the
   /// job may be another worker's). Nothing is marked without a store, a rule or the job's retry
   /// settings, or when deciding or marking fails (the job is then made
   /// available again, as before).

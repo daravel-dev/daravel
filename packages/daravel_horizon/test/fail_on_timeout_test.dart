@@ -432,6 +432,29 @@ void main() {
     expect(timedOut(), isEmpty, reason: 'the one past its time had ended');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a failOnTimeout job whose worker is killed because its reservation '
+      'ends soon, before its timeout and the grace, never runs '
+      'again', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('cap', failsOnTimeout: true), queue: 'a'),
+    );
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() async => await jobRows() == 0, 'the job gone');
+    expect(logged(), ['start:cap:1', 'failed:cap:TimeoutExceededException']);
+    expect(await failedRows(), hasLength(1));
+    expect(timedOut().single['fate'], 'will fail on next reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('stop() waits until a job killed for its timeout meanwhile is marked '
       'and available again, and nothing is asked of the queue after '
       'it', () async {
