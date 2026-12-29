@@ -1329,10 +1329,22 @@ final class AppMetrics {
   Future<String> render() async {
     final remote = channel;
     if (remote is LocalCoordinatorChannel) {
-      // One isolate: the coordinator is in this one; add its counters.
+      // One isolate: the coordinator is in this one; add its counters, and
+      // what the embedded workers published to it.
+      final coordinator = remote.coordinator;
+      final service = coordinator.service(MetricsService.serviceName);
+      final own = registry.snapshot();
       return MetricsRegistry.renderSnapshot(<String, Object?>{
-        ...registry.snapshot(),
-        ...MetricsService.coordinatorSnapshot(remote.coordinator.stats()),
+        if (service is MetricsService && service._snapshots.isNotEmpty)
+          ...MetricsRegistry.merge([
+            own,
+            ...service._snapshots.values.map(_decodeSnapshot),
+          ])
+        else
+          ...own,
+        // Of the process, not a sum.
+        'process_resident_memory_bytes': ?own['process_resident_memory_bytes'],
+        ...MetricsService.coordinatorSnapshot(coordinator.stats()),
       });
     }
     if (remote == null || !remote.isRemote) {
