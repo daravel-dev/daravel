@@ -3185,25 +3185,15 @@ final class DatabaseStore
   }
 
   /// The end is computed before the statement, which may wait for another
-  /// connection or for one of the pool: a lock that ran out meanwhile is
-  /// given back, unless this owner has given it another end by then (in whole
-  /// seconds), and the answer is false, as that of [ProcessStore.acquireLock].
+  /// connection or for one of the pool: a lock that ran out meanwhile is not
+  /// taken, as in [ProcessStore.acquireLock]. Its row is left for the next
+  /// caller to take over: by then it may be one that this owner took anew.
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
     var sent = ProcessClock.now;
     var end = _lockEnd(ttl);
-    QueryBuilder own() => _ownedBy(
-      db.table(lockTable, connection: connection).where('key', name),
-      owner,
-    );
-    Future<bool> kept() async {
-      if (!ProcessStore._ranOut(ttl, sent)) {
-        return true;
-      }
-      await _again(() => own().where('expiration', end).delete());
-      return false;
-    }
+    bool kept() => !ProcessStore._ranOut(ttl, sent);
 
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
@@ -3239,7 +3229,7 @@ final class DatabaseStore
       final until = (row['expiration'] as num?)?.toInt() ?? 0;
       return row['owner'] == owner &&
           (ttl <= Duration.zero || until > _now) &&
-          await kept();
+          kept();
     }
     // Released or pruned since the insert: free.
     sent = ProcessClock.now;
@@ -3249,7 +3239,7 @@ final class DatabaseStore
           'owner': owner,
           'expiration': end,
         }) &&
-        await kept();
+        kept();
   }
 
   /// One `UPDATE` of the row that [owner] holds and that has not

@@ -377,7 +377,19 @@ void main() {
       expect(await store.acquireLock('export', 'A', second), isTrue);
       _ChangedRows.afterWrite = late;
       expect(await store.acquireLock('export', 'A', second), isFalse);
-      expect(await store.lockOwner('export'), isNull, reason: 'given back');
+    });
+
+    test('leaves the next one of its owner alone, with the same end', () async {
+      Clock.fake(DateTime.utc(2027, 1, 1, 8));
+      addTearDown(Clock.restore);
+      _ChangedRows.afterWrite = (driver) async {
+        await store.releaseLock('export', 'A');
+        expect(await store.acquireLock('export', 'A', second), isTrue);
+        await late();
+      };
+      expect(await store.acquireLock('export', 'A', second), isFalse);
+      expect(await store.lockOwner('export'), 'A');
+      expect(await store.acquireLock('export', 'B', second), isFalse);
     });
 
     for (final (name, held) in [('taken', false), ('taken again', true)]) {
