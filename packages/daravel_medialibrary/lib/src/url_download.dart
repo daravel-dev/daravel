@@ -589,13 +589,23 @@ ConnectionTask<Socket> connectPinned(
     throw failure ?? const SocketException('The connection was not made.');
   }
 
-  return ConnectionTask.fromSocket(connect(), () {
-    cancelled = true;
-    final raw = handshaking;
-    if (raw != null) {
-      _closeQuietly(raw);
-    }
-  });
+  // Closing a socket does not end a TLS handshake on it: its future stays
+  // pending. The connection ends with this one, at once.
+  final cancellation = Completer<Never>();
+  return ConnectionTask.fromSocket(
+    Future.any([connect(), cancellation.future]),
+    () {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      final raw = handshaking;
+      if (raw != null) {
+        _closeQuietly(raw);
+      }
+      cancellation.completeError(const SocketException('Connection cancelled'));
+    },
+  );
 }
 
 /// Closes [socket], whatever closing it says.
