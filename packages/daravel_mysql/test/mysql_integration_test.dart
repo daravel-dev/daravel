@@ -421,6 +421,55 @@ void main() {
     expect((await queue.pop('default'))!.id, job.id);
   });
 
+  test('clear() tells of the unique jobs that waited, and a failed job is '
+      'forgotten alone', () async {
+    final schema = SchemaBuilder(await db.executor());
+    const tables = ['failed_jobs', 'job_batches', 'jobs'];
+    for (final table in tables) {
+      await schema.dropIfExists(table);
+    }
+    await const CreateJobsTable().up(schema);
+    addTearDown(() async {
+      for (final table in tables) {
+        await schema.dropIfExists(table);
+      }
+    });
+    final told = <String?>[];
+    final queue = DatabaseQueue(db);
+    // ignore: invalid_use_of_internal_member
+    queue.onCleared = (payload) async => told.add(payload.uniqueKey);
+    for (final key in ['held', 'one', 'two', null]) {
+      await queue.push(
+        JobPayload.forJob(
+          const _Ping(),
+          uniqueKey: key,
+          uniqueOwner: key == null ? null : 'owner',
+        ),
+        queue: 'default',
+      );
+    }
+    expect((await queue.pop('default'))!.payload.uniqueKey, 'held');
+    expect(await queue.clear('default'), 4);
+    expect(told, ['one', 'two']);
+
+    final failed = DatabaseFailedJobProvider(db);
+    final first = await failed.log(
+      connection: 'mysql',
+      queue: 'default',
+      payload: '{"uuid":"a"}',
+      exception: 'boom',
+    );
+    final other = await failed.log(
+      connection: 'mysql',
+      queue: 'default',
+      payload: '{"uuid":"$first"}',
+      exception: 'boom',
+    );
+    expect((await failed.find('$first'))?.id, other);
+    expect(await failed.forget(first), isTrue);
+    expect([for (final job in await failed.all()) job.id], [other]);
+  });
+
   test('an application uses the driver through withDatabaseDriver', () async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
