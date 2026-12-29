@@ -291,7 +291,9 @@ Daravel does not use reflection. Drivers: `sync`, `database` (Laravel's
 `jobs` / `failed_jobs` tables) and `memory`. Retries, backoff, timeouts,
 unique jobs, job middleware, `queue:work`, `queue:failed`, `queue:retry` and
 `queue:restart` are supported. Dispatch inside a transaction is deferred
-until commit by default. The `sync` driver runs a job inside its dispatch,
+until commit by default. The `sync` driver runs a job inside its dispatch and
+never tries it again: as in Laravel it fails at its first exception, whatever
+its `tries` or `retryUntil`. It does so
 in the dispatching isolate: a loop that dispatches through it without real
 I/O (retrying jobs that fail again at once against an in-memory store) can
 keep the isolate busy with microtasks, so a timer around that loop (a
@@ -383,7 +385,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   like a handler that does. The handler of an attempt given up in its
   middleware does not begin any more. Middleware around a handler past its
   timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
-  to clean up.
+  to clean up. The attempt stays one that ran out of time when a middleware
+  catches it: only `ctx.delete()` there drops the job.
+- The listeners of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` and
+  `JobFailed`, and `failed()`, come on top of that: each event, and the hook,
+  is waited for as long as the job's `timeout`, and a minute at least. Then the
+  worker logs an error and goes on without them, as it does when one throws.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -492,7 +499,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
   extends its reservation every half `retry_after`, so a long job, or one that
   waits for a slow `JobProcessing` listener, is not run twice at once. Before
-  the handler begins it does so for as long as the job's `timeout`, no longer.
+  the handler begins it does so for as long as the job's `timeout`, no longer;
+  and again while listeners of `JobExceptionOccurred` run, before the failure
+  is recorded or the job released.
   The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the
   worker warns when a job's timeout (or `--timeout`) is not below it.
@@ -588,6 +597,9 @@ does not stop:
   long as it takes jobs. A dispatch that is skipped
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
+- `queue:clear` on the `database` queue gives back the unique locks of the jobs
+  that waited; a job that a worker has keeps its lock until it is done. On Redis
+  they stay until `uniqueFor` ends, as in Laravel.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
@@ -611,7 +623,9 @@ on):
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
-  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through:
+  `debounceId`, that long after it. Without one (the default) all dispatches of
+  the class are one burst, whatever they hold, as in Laravel: a job about one
+  customer names that customer there. `debounceMaxWait` lets a long burst through:
   the first dispatch after that time does not wait. It still has to be taken by
   a worker before the next dispatch replaces it, so with dispatches closer
   together than the time a job waits for a worker (a backlog, or the 3 seconds

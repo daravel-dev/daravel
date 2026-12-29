@@ -322,7 +322,9 @@ Daravel tidak memakai reflection. Driver: `sync`, `database` (tabel `jobs` /
 `failed_jobs` dari Laravel), dan `memory`. Retry, backoff, timeout, unique
 job, job middleware, `queue:work`, `queue:failed`, `queue:retry`, dan
 `queue:restart` didukung. Dispatch di dalam transaksi secara default ditunda
-sampai commit. Driver `sync` menjalankan job di dalam dispatch-nya, di
+sampai commit. Driver `sync` menjalankan job di dalam dispatch-nya dan tidak
+pernah mencobanya lagi: seperti di Laravel, job gagal pada exception pertamanya,
+berapa pun `tries` atau `retryUntil`-nya. Job berjalan di
 isolate yang men-dispatch: loop yang men-dispatch lewat driver ini tanpa I/O
 nyata (me-retry job yang langsung gagal lagi pada store di memori) dapat
 membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
@@ -401,7 +403,13 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   dihentikan saat masih di middleware tidak dimulai lagi. Middleware di
   sekeliling handler yang melewati timeout menerima
   `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
-  bersih-bersih.
+  bersih-bersih. Percobaan itu tetap percobaan yang kehabisan waktu bila
+  middleware menangkapnya: hanya `ctx.delete()` di sana yang membuang job.
+- Listener `JobProcessing`, `JobProcessed`, `JobExceptionOccurred`, dan
+  `JobFailed`, serta `failed()`, mendapat waktu di luar itu: setiap event, dan
+  hook tersebut, ditunggu selama `timeout` job, dan paling sedikit satu menit.
+  Setelah itu worker mencatat error dan melanjutkan tanpa menunggunya, seperti
+  ketika salah satunya melempar exception.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -541,7 +549,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
   lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
   dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
-  berlangsung paling lama selama `timeout` job tersebut. Job dari worker yang
+  berlangsung paling lama selama `timeout` job tersebut; begitu pula selagi
+  listener `JobExceptionOccurred` berjalan, sebelum kegagalan dicatat atau job
+  di-release. Job dari worker yang
   berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga
   `QUEUE_RETRY_AFTER` di atas `timeout` job yang paling lama: worker
   memperingatkan bila timeout sebuah job (atau `--timeout`) tidak di
@@ -643,6 +653,10 @@ berhenti:
   jam, selama worker itu masih mengambil job. Dispatch
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
+- `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
+  masih menunggu; job yang sedang dipegang worker menyimpan kuncinya sampai
+  selesai. Di Redis kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
+  Laravel.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
@@ -668,7 +682,9 @@ Horizon):
   Model yang hilang kini langsung menggagalkan job, seperti di Laravel, bukan
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
-  dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
+  dengan `debounceId` yang sama, selama itu setelahnya. Tanpa `debounceId` (nilai
+  default) semua dispatch class itu adalah satu burst, apa pun isinya, seperti di
+  Laravel: job tentang satu pelanggan menyebut pelanggan itu di sana. `debounceMaxWait` meloloskan
   burst yang panjang: dispatch pertama setelah waktu itu tidak menunggu. Dispatch
   itu tetap harus diambil worker sebelum digantikan dispatch berikutnya. Jadi bila
   jarak antar-dispatch lebih pendek daripada waktu tunggu job akan worker (antrean
