@@ -66,6 +66,7 @@ void main() {
         // The backslash before the last quote is itself escaped.
         'A="C:\\\\"\nB="first\nsecond"\n',
         'A="say \\"hi"\nB="first\nsecond"\n',
+        'A="say \\"hi\n\\"there"\nB=2\n',
       ]) {
         final readable = await encrypter.encrypt(env, readable: true);
         expect(await encrypter.decrypt(readable), env);
