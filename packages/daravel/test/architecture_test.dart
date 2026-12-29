@@ -317,6 +317,45 @@ void main() {
     expect(offenders, isEmpty);
   });
 
+  test('an isolate that a package starts lists folders safely, or is known '
+      'to list none', () {
+    // One that can be killed runs code of the application: the first thing
+    // it does is SafeDirectories.install().
+    const listsNone = {
+      'daravel/lib/src/database/postgres/pg_login.dart': 'hashes a password',
+      'daravel/lib/src/database/sqlite_driver.dart': 'a timer',
+      'daravel/lib/src/foundation/start_stop.dart': 'hears a signal',
+      'daravel/lib/src/server/exit_backstop.dart': 'counts to the exit',
+      // The command line, which kills none of them.
+      'dartisan_cli/lib/src/stress.dart': 'sends requests',
+    };
+    const entries = {
+      'daravel/lib/src/concurrency/compute_pool.dart':
+          'daravel/lib/src/concurrency/compute_pool.dart',
+      'daravel/lib/src/foundation/embedded_workers.dart':
+          'daravel/lib/src/foundation/embedded_workers.dart',
+      'daravel/lib/src/server/supervisor.dart':
+          'daravel/lib/src/server/supervisor.dart',
+      'daravel_horizon/lib/src/master.dart':
+          'daravel_horizon/lib/src/worker_isolate.dart',
+    };
+    final starts = RegExp(r'\bIsolate\.(?:spawn|spawnUri|run)\b[<(]');
+    final found = <String>{};
+    for (final (path, text) in _packageSources()) {
+      if (starts.hasMatch(text)) {
+        found.add(path);
+      }
+    }
+    expect(found, {...listsNone.keys, ...entries.keys});
+    for (final entry in entries.values) {
+      expect(
+        File(p.join('..', entry)).readAsStringSync(),
+        matches(RegExp(r'\) (?:async )?\{\s+SafeDirectories\.install\(\);')),
+        reason: entry,
+      );
+    }
+  });
+
   test('periodic timers and stream listeners are detached or known', () {
     // A Timer.periodic or a listen() started lazily from a request lives on
     // in that request's zone (its scope, log context, cancellation token;

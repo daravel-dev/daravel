@@ -82,6 +82,7 @@ final class HorizonWorkerStart {
 /// with the job it is running, and obeys [Assign], [Pause], [Resume] and
 /// [Stop]. Ends with [Exited] (an isolate killed or crashed sends nothing).
 Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
+  SafeDirectories.install();
   final inbox = ReceivePort();
   // By name: workers may answer in any order.
   start.master.send(<Object>[start.name, inbox.sendPort]);

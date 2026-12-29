@@ -658,6 +658,7 @@ final class _EmbeddedStart {
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
+  SafeDirectories.install();
   final letGo = keepTimer();
   final inbox = ReceivePort();
   start.control.send(inbox.sendPort);

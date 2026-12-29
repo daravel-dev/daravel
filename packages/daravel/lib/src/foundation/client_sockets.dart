@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:meta/meta.dart';
 
+import 'safe_directories.dart';
+
 /// Opens a plain connection for [ClientSockets], as `RawSocket.connect` does:
 /// [host] is a name or an [InternetAddress], and with
 /// `ClientSockets.use(unixSockets: true)` also the path of a Unix socket
@@ -55,7 +57,7 @@ abstract final class ClientSockets {
   }) {
     final opener = _opener;
     // Who overrides the sockets of a zone wants those.
-    if (opener == null || IOOverrides.current != null) return null;
+    if (opener == null || overridden) return null;
     final unix =
         host is InternetAddress && host.type == InternetAddressType.unix;
     if (!secure && (!unix || _unixSockets)) return opener;
@@ -67,6 +69,10 @@ abstract final class ClientSockets {
     }
     return null;
   }
+
+  /// Whether somebody has [IOOverrides] here, and so wants the sockets of
+  /// `dart:io`. Those that Daravel gives its own isolates do not count.
+  static bool get overridden => overridesIo;
 
   /// A plain connection of [client] to [host], from [openerFor] or from
   /// `dart:io`; with [secure], one that the caller puts TLS on. The system

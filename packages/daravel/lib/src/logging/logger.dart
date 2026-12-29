@@ -13,6 +13,7 @@ import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/file_mutex.dart';
+import '../foundation/safe_directories.dart';
 import '../foundation/loggable.dart';
 import '../foundation/url_redaction.dart';
 
@@ -331,7 +332,7 @@ void Function(String line) _lineWriter(
   if (given != null) {
     return given.writeln;
   }
-  if (IOOverrides.current != null) {
+  if (overridesIo) {
     return (error ? stderr : stdout).writeln;
   }
   return _stdQueue(error).add;

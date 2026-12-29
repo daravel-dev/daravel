@@ -365,7 +365,7 @@ class MySQLConnection {
     // during a TLS handshake the server never answers (see RawSocketAdapter).
     // Daravel: a plain connection may be the native engine's. Who overrides
     // the sockets of a zone wants those.
-    final Socket socket = !secure && IOOverrides.current != null
+    final Socket socket = !secure && ClientSockets.overridden
         ? await Socket.connect(host, port, timeout: socketTimeout)
         : RawSocketAdapter(
             await ClientSockets.connect(

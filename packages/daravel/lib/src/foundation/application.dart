@@ -115,6 +115,7 @@ import 'ids.dart';
 import 'exceptions.dart';
 import 'native_memory.dart';
 import 'processors.dart';
+import 'safe_directories.dart';
 import 'serve_guard.dart';
 import 'server_sizing.dart';
 import 'service_provider.dart';

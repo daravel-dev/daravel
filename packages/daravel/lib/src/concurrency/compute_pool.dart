@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../foundation/cancellation.dart';
+import '../foundation/safe_directories.dart';
 import 'isolate_payload.dart';
 import 'kept_timer.dart';
 
@@ -490,6 +491,7 @@ FutureOr<Object> Function() _sendsBytes(FutureOr<Uint8List> Function() task) =>
 Object? _fromWire(Object? wire) => IsolatePayload.fromWire(wire!);
 
 void _workerMain(SendPort ready) {
+  SafeDirectories.install();
   // Never let go: the inbox keeps this isolate until the pool kills it.
   keepTimer();
   final inbox = RawReceivePort();

@@ -3775,6 +3775,7 @@ lib daravel.dart RuleChain
 lib daravel.dart RuleParser
 lib daravel.dart Rules
 lib daravel.dart RunsBeforeBindings
+lib daravel.dart SafeDirectories
 lib daravel.dart SameRule
 lib daravel.dart Schedule
 lib daravel.dart ScheduleCommandRunner
@@ -4366,6 +4367,7 @@ lib foundation.dart OperationCancelledException
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
 lib foundation.dart RawSocketOpener
+lib foundation.dart SafeDirectories
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
@@ -6431,6 +6433,7 @@ member ClientSockets.openerFor static method -> Future<RawSocket> Function(Objec
 member ClientSockets.openerFor(0) required Object
 member ClientSockets.openerFor(client:) required String
 member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.overridden static getter -> bool
 member ClientSockets.use static method -> void
 member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.use(log:) optional void Function(String)?
@@ -15181,6 +15184,11 @@ member Rules.whenInput static method -> Rule
 member Rules.whenInput(0) required bool Function(Map<String, Object?>)
 member Rules.whenInput(1) required List<Rule>
 member Rules.whenInput(otherwise:) optional List<Rule> = const []
+member SafeDirectories.createDirectory method -> Directory
+member SafeDirectories.createDirectory(0) required String
+member SafeDirectories.getCurrentDirectory method -> Directory
+member SafeDirectories.getSystemTempDirectory method -> Directory
+member SafeDirectories.install static method -> void
 member SameRule.name getter -> String
 member SameRule.negate field final bool
 member SameRule.other field final String
@@ -18416,6 +18424,7 @@ type RuleChain extension on Rule
 type RuleParser abstract final class
 type Rules abstract final class
 type RunsBeforeBindings abstract interface class implements Middleware
+type SafeDirectories final class extends IOOverrides
 type SameRule final class extends Rule
 type SavepointExecutor abstract interface class
 type Schedule final class

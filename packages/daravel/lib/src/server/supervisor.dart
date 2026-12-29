@@ -8,6 +8,7 @@ import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../foundation/application.dart';
 import '../foundation/processors.dart';
+import '../foundation/safe_directories.dart';
 import '../foundation/serve_guard.dart';
 import '../http/rate_limiter.dart';
 import '../http/server_engine.dart';
@@ -1427,6 +1428,7 @@ final class Supervisor {
   /// and served in a [ServeGuard], so an uncaught error of what a
   /// provider started at boot does not end the isolate once it serves.
   static Future<void> _workerMain(_WorkerSpawn spawn) {
+    SafeDirectories.install();
     final guard = ServeGuard();
     return guard.run(() => _runWorker(spawn, guard));
   }
