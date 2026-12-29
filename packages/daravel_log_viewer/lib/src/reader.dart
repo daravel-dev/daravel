@@ -41,7 +41,10 @@ final class LogFilter {
         !(masker != null && _mayShow(lower, wanted.first))) {
       return false;
     }
-    return levels.isEmpty || levels.any(lower.contains);
+    // The level of a line that has none is in no text.
+    return levels.isEmpty ||
+        levels.contains('unknown') ||
+        levels.any(lower.contains);
   }
 
   /// Whether the entry of [text], which does not hold [wanted], may still
@@ -439,7 +442,7 @@ final class ReverseLogReader {
 
     while (!cancelled()) {
       final file = File(path);
-      final length = await file.exists() ? await file.length() : 0;
+      final length = await _length(file);
       if (length < (position ?? from)) {
         final done = flush();
         if (done != null) {
@@ -451,20 +454,25 @@ final class ReverseLogReader {
       }
       var block = Uint8List(0);
       if (position == null || length > position) {
-        final handle = await file.open();
-        try {
-          if (position == null) {
-            position = math.max(0, from);
-            final lineStart = await _lineStart(handle, position);
-            skipping = lineStart == null;
-            position = lineOffset = lineStart ?? position;
+        final handle = await _open(file);
+        if (handle == null) {
+          // Gone since: what is there next is read from its start.
+          position ??= 0;
+        } else {
+          try {
+            if (position == null) {
+              position = math.max(0, from);
+              final lineStart = await _lineStart(handle, position);
+              skipping = lineStart == null;
+              position = lineOffset = lineStart ?? position;
+            }
+            await handle.setPosition(position);
+            block = await handle.read(
+              math.min(length - position, 8 * 1024 * 1024),
+            );
+          } finally {
+            await handle.close();
           }
-          await handle.setPosition(position);
-          block = await handle.read(
-            math.min(length - position, 8 * 1024 * 1024),
-          );
-        } finally {
-          await handle.close();
         }
       }
       var at = 0;
@@ -504,14 +512,32 @@ final class ReverseLogReader {
         lineOffset = lineEnd;
       }
       position += block.length;
-      if (at == 0) {
-        // No new line: the entry being gathered is complete.
+      if (block.isEmpty) {
+        // Nothing new, not even a part of a line that may belong to it: the
+        // entry being gathered is complete.
         final done = flush();
         if (done != null) {
           yield done;
         }
       }
       await Future<void>.delayed(interval);
+    }
+  }
+
+  /// How long [file] is; 0 while it is not there (rotated, deleted).
+  static Future<int> _length(File file) async {
+    try {
+      return await file.length();
+    } on PathNotFoundException {
+      return 0;
+    }
+  }
+
+  static Future<RandomAccessFile?> _open(File file) async {
+    try {
+      return await file.open();
+    } on PathNotFoundException {
+      return null;
     }
   }
 }

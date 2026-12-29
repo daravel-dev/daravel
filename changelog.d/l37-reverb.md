@@ -28,3 +28,6 @@
 - `daravel_reverb`: `DatabaseAppProvider.forget()` did not count for a lookup that was on its way: what it had read before the row changed was kept afterwards, for up to a minute (`ttl`), as if `forget()` had not been called.
 - `daravel_reverb`: the dashboard gave each part of an answer from `REVERB_METRICS_URL` two seconds, and could wait for almost six. Connecting, the head and the body have two seconds together, as the guide says.
 - `daravel_reverb`: the live dashboard wrote "Live" and the time over its own "Metrics unreachable" at once, each second, beside figures that were old. The message stays until the metrics are there again.
+- `daravel_log_viewer`: the level "unknown" found nothing: lines without a level (the output of a fatal error, say) are shown with that name, but were looked for as if it were in their text.
+- `daravel_log_viewer`: in the live tail, a stack trace of which only a part of a line had been written when the file was read lost its entry: the error came without a trace, and the trace as an entry of its own. An entry is complete once nothing more has been written.
+- `daravel_log_viewer`: the live tail ended with an error when the file went away between two looks at it (a rotation, a delete), and when an empty one was gone from the start. It waits for the file to come back, as it did otherwise.

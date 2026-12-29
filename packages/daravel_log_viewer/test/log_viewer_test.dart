@@ -310,6 +310,13 @@ void main() {
       },
     );
 
+    test('the level "unknown" finds the lines that have none', () async {
+      final file = write('plain.log', 'Fatal boot failure\n${jsonLine(1)}\n');
+      final page = await ReverseLogReader(file.path)
+          .page(filter: const LogFilter(levels: {'unknown'}));
+      expect(page.entries.map((e) => e.message), ['Fatal boot failure']);
+    });
+
     test('tail: a line that is written in parts comes once, whole', () async {
       final file = write('parts.log', '');
       final entries = StreamIterator(
@@ -325,6 +332,29 @@ void main() {
       expect(entries.current.raw, line);
       expect(entries.current.length, line.length + 1);
       await entries.cancel();
+    });
+
+    test('tail: a stack trace whose line is written in parts stays with its '
+        'entry', () async {
+      const interval = Duration(milliseconds: 400);
+      // Read at 0, 400, 800 ms, …; written to half-way between.
+      final file = write(
+        'trace.log',
+        '[2026-10-28 08:00:00] local.ERROR: boom\n',
+      );
+      final got = <LogEntry>[];
+      final subscription = ReverseLogReader(file.path)
+          .tail(from: 0, interval: interval)
+          .listen(got.add);
+      await Future<void>.delayed(interval ~/ 2);
+      file.writeAsStringSync('#0 /app/a.php', mode: FileMode.append);
+      await Future<void>.delayed(interval);
+      file.writeAsStringSync('(10): main\n', mode: FileMode.append);
+      await Future<void>.delayed(interval * 3);
+      await subscription.cancel();
+      expect(got, hasLength(1));
+      expect(got.single.level, 'error');
+      expect(got.single.raw, endsWith('#0 /app/a.php(10): main'));
     });
 
     test('tail: a line longer than one read is cut, and the next one '
@@ -373,6 +403,20 @@ void main() {
         lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
       );
       expect(entries.last.offset, entries.first.offset + entries.first.length);
+    });
+
+    test('tail: a file that is gone, empty before, is waited for', () async {
+      final file = write('gone.log', '')..deleteSync();
+      final entries = StreamIterator(
+        ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10)),
+      );
+      final next = entries.moveNext();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      file.writeAsStringSync('${jsonLine(1)}\n');
+      expect(await next, isTrue);
+      expect(entries.current.message, 'message 1');
+      await entries.cancel();
     });
 
     test('tail: appended entries, then a cleared file', () async {
