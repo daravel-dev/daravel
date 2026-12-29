@@ -23,6 +23,25 @@ final class _ReadOnly implements Disk {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A disk whose texts are not in UTF-8.
+final class _Latin1 implements Disk {
+  _Latin1(this._disk);
+  final Disk _disk;
+
+  @override
+  Future<String> get(String path) async =>
+      latin1.decode(await _disk.getBytes(path));
+
+  @override
+  Future<Uint8List> getBytes(String path) => _disk.getBytes(path);
+
+  @override
+  Future<bool> exists(String path) => _disk.exists(path);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// A disk that has read a file and does not hand it over yet.
 final class _Paused implements Disk {
   _Paused(this._disk) {
@@ -253,6 +272,21 @@ void main() {
       expect(await disk.get('c.txt'), 'new');
       expect(await disk.get('b.txt'), 'new');
     });
+  });
+  test('what is no text for the fallback does not move up as one', () async {
+    await fallback.put('report.csv', [0xff, 0x41]);
+    await expectLater(disk.get('report.csv'), throwsFormatException);
+    expect(await primary.exists('report.csv'), isFalse);
+    await fallback.put('report.csv', 'mended');
+    expect(await disk.get('report.csv'), 'mended');
+  });
+
+  test('the fallback reads its own text', () async {
+    final old = _Latin1(fallback);
+    await fallback.put('report.csv', [0xe9, 0x41]);
+    final disk = ReadThroughDisk(primary: primary, fallback: old);
+    expect(await disk.get('report.csv'), 'éA');
+    expect(await primary.getBytes('report.csv'), [0xe9, 0x41]);
   });
 
   test('a text read from the fallback moves up byte for byte', () async {

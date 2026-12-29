@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'storage.dart';
@@ -76,16 +75,11 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     }
   }
 
-  /// The bytes of [path] on [fallback], written to [primary] too.
-  Future<Uint8List> _promoted(String path) async {
-    final bytes = await fallback.getBytes(path);
-    await _promote(
-      () async => await _isOutdated(path)
-          ? throw const _Outdated()
-          : await primary.put(path, bytes),
-    );
-    return bytes;
-  }
+  /// Writes [bytes], those of [path] on [fallback], to [primary].
+  Future<void> _put(String path, Uint8List bytes) async =>
+      await _isOutdated(path)
+      ? throw const _Outdated()
+      : await primary.put(path, bytes);
 
   /// Writes to [primary]; answers whether that worked. Any failure counts: a
   /// local disk throws `FileSystemException`, S3 its own.
@@ -136,12 +130,14 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   Future<String> get(String path) async {
     if (await primary.exists(path)) {
       return primary.get(path);
+    } // First, and by the fallback: what is no text to it does not go up.
+    final text = await fallback.get(path);
+    if (promote) {
+      // Its bytes go up, not the text: without a byte order mark, say, it
+      // would be another file.
+      await _promote(() async => _put(path, await fallback.getBytes(path)));
     }
-    // Its bytes go up, not the text: without a byte order mark, say, it would
-    // be another file.
-    return promote
-        ? utf8.decode(await _promoted(path))
-        : await fallback.get(path);
+    return text;
   }
 
   @override
@@ -149,7 +145,11 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     if (await primary.exists(path)) {
       return primary.getBytes(path);
     }
-    return promote ? await _promoted(path) : await fallback.getBytes(path);
+    final bytes = await fallback.getBytes(path);
+    if (promote) {
+      await _promote(() => _put(path, bytes));
+    }
+    return bytes;
   }
 
   @override
