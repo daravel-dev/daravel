@@ -1474,7 +1474,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        onCallTimeout?.call(waiting.service);
+        _tellTimeout(waiting.service);
         continue;
       }
       // Refused now rather than sent to be refused (ACK 238, Addendum 1).
@@ -1676,7 +1676,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       call.completer.completeError(
         CoordinatorTimeoutException(call.service, call.timeout),
       );
-      onCallTimeout?.call(call.service);
+      _tellTimeout(call.service);
       if (call.bulk) {
         _bulkTimedOut++;
       }
@@ -1693,7 +1693,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        onCallTimeout?.call(waiting.service);
+        _tellTimeout(waiting.service);
         return true;
       });
     }
@@ -1705,6 +1705,20 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       _sweeper = null;
     }
   }
+
+  /// Calls [onCallTimeout]. An error of it is reported, and keeps no other
+  /// call from its end.
+  void _tellTimeout(String service) {
+    try {
+      onCallTimeout?.call(service);
+    } catch (error, stackTrace) {
+      _zone.handleUncaughtError(error, stackTrace);
+    }
+  }
+
+  /// The zone this was made in, which hears the errors of the hooks: the
+  /// sweeper runs in the root zone, where one would end the isolate.
+  final Zone _zone = Zone.current;
 
   void _onReply(Object? message) {
     if (message is CoordinatorHealth) {
@@ -1740,10 +1754,15 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (call == null) {
       return false;
     }
-    onCallDuration?.call(
-      call.service,
-      Duration(microseconds: ProcessClock.now - call.started),
-    );
+    try {
+      onCallDuration?.call(
+        call.service,
+        Duration(microseconds: ProcessClock.now - call.started),
+      );
+    } catch (error, stackTrace) {
+      // Reported: the caller has its answer all the same.
+      _zone.handleUncaughtError(error, stackTrace);
+    }
     final error = reply.error;
     if (error != null) {
       call.completer.completeError(switch (reply.errorKind) {

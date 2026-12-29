@@ -297,4 +297,58 @@ void main() {
       expect(coordinator.stats()['rejected'], 1);
     });
   });
+
+  group('a hook of the channel that throws', () {
+    late Coordinator coordinator;
+    late RemoteCoordinatorChannel channel;
+    late List<Object> uncaught;
+
+    setUp(() {
+      uncaught = [];
+      coordinator = Coordinator()
+        ..register(_HangingService())
+        ..register(_EchoService());
+      runZonedGuarded(
+        () => channel = RemoteCoordinatorChannel(coordinator.listen()),
+        (error, _) => uncaught.add(error),
+      );
+    });
+    tearDown(() {
+      channel.close();
+      coordinator.close();
+    });
+
+    test('onCallDuration: the caller has its answer', () async {
+      channel.onCallDuration = (_, _) => throw StateError('recorder closed');
+      expect(
+        await channel
+            .call('echo', 'get', {})
+            .timeout(const Duration(seconds: 3)),
+        'get',
+      );
+      await pumpEventQueue();
+      expect(uncaught, [isStateError]);
+    });
+
+    test('onCallTimeout: every call still ends', () async {
+      channel.onCallTimeout = (_) => throw StateError('recorder closed');
+      final ends = <Object?>[];
+      for (var i = 0; i < 3; i++) {
+        unawaited(
+          channel
+              .call(
+                'hanging',
+                'read',
+                {},
+                timeout: Duration(milliseconds: 50 + 300 * i),
+              )
+              .then(ends.add, onError: ends.add),
+        );
+      }
+      await eventually(() => ends.length == 3);
+      expect(ends, everyElement(isA<CoordinatorTimeoutException>()));
+      expect(uncaught, hasLength(3));
+      expect(uncaught, everyElement(isStateError));
+    });
+  });
 }
