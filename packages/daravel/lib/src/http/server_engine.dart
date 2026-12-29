@@ -1576,7 +1576,17 @@ final class ServerEngine {
   /// Sets the limit of [HandlerConcurrency.auto].
   void _applyLimit(int limit) {
     _gate!.limit = limit;
-    onHandlerLimit?.call(limit);
+    _tellLimit(limit);
+  }
+
+  /// What [onHandlerLimit] throws keeps nothing here from going on: neither a
+  /// start, whose port is bound, nor a stop, which has to close it.
+  void _tellLimit(int limit) {
+    try {
+      onHandlerLimit?.call(limit);
+    } on Object catch (error, stackTrace) {
+      _uncaught(error, stackTrace);
+    }
   }
 
   /// `HTTP_MAX_CONCURRENCY` as a log line names it.
@@ -2454,7 +2464,7 @@ final class ServerEngine {
     app.startLiveDoctor();
     final handlerGate = _gate;
     if (handlerGate != null) {
-      onHandlerLimit?.call(handlerGate.limit);
+      _tellLimit(handlerGate.limit);
       onWaiting?.call(0);
     }
     final address = server.address;

@@ -43,7 +43,7 @@ extension _TransportServing on ServerEngine {
     // dartisan doctor --live: measured while the server runs.
     app.startLiveDoctor();
     if (_gate case final gate?) {
-      onHandlerLimit?.call(gate.limit);
+      _tellLimit(gate.limit);
       onWaiting?.call(0);
     }
     final address = listener.address;
