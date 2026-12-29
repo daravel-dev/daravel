@@ -779,8 +779,9 @@ mem-boot aplikasi untuk setiap task:
   `listSync()` juga aman. Di isolate yang dimulai Daravel (worker server, antrean,
   Horizon, dan pool ini), `Directory.list()` sudah aman apa adanya, kecuali untuk
   `Directory` yang dibuat di tempat lain lalu dikirim ke sana (kirim path-nya,
-  dan buat objeknya di dalam task) dan yang berasal dari `Directory.fromRawPath`:
-  `listDirectory` membaca keduanya dengan aman.
+  dan buat objeknya di dalam task), untuk yang berasal dari
+  `Directory.fromRawPath`, dan di tempat aplikasi memasang `IOOverrides` sendiri:
+  `listDirectory` juga aman di sana.
 
 `Concurrency.defer` menjalankan task di worker setelah response terkirim, dan
 mencatat kegagalannya ke log. Untuk pekerjaan tertunda yang butuh facade, pakai
