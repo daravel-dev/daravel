@@ -120,6 +120,11 @@ while (true) {
 }
 ```
 
+A command or a `queue:work` is a process of its own: the dashboard of the
+server shows its rows only with `PULSE_STORAGE_DRIVER=database`
+([below](#every-server-across-restarts)). By default they stay in the memory of
+that process.
+
 Name the turn, not the loop: a scope that is open for more than an hour is not
 listed, nor what a queue worker or the scheduler itself asks the database.
 Without a scope of your own (`app.run` alone is `command`), nothing is counted.

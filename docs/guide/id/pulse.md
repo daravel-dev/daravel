@@ -108,7 +108,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
 ### N+1 di job, task, dan command
-<!-- sha256:4e6b840c88f7 -->
+<!-- sha256:52cf5b2c0155 -->
 
 Kartu ini menampilkan request sebagai `GET /orders`, dan pekerjaan lain dengan
 jenis dan namanya:
@@ -128,6 +128,11 @@ while (true) {
   await Future<void>.delayed(const Duration(seconds: 5));
 }
 ```
+
+Command atau `queue:work` adalah proses tersendiri: dashboard server hanya
+menampilkan barisnya dengan `PULSE_STORAGE_DRIVER=database`
+([di bawah](#semua-server-lintas-restart)). Secara default baris itu tinggal di
+memori proses tersebut.
 
 Beri nama putarannya, bukan loop-nya: scope yang terbuka lebih dari satu jam
 tidak ditampilkan, begitu juga query yang dijalankan queue worker atau

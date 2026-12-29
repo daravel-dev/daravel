@@ -128,6 +128,11 @@ while (true) {
 }
 ```
 
+Command atau `queue:work` adalah proses tersendiri: dashboard server hanya
+menampilkan barisnya dengan `PULSE_STORAGE_DRIVER=database`
+([di bawah](#semua-server-lintas-restart)). Secara default baris itu tinggal di
+memori proses tersebut.
+
 Beri nama putarannya, bukan loop-nya: scope yang terbuka lebih dari satu jam
 tidak ditampilkan, begitu juga query yang dijalankan queue worker atau
 scheduler itu sendiri. Tanpa scope bernama (`app.run` saja berarti `command`),
