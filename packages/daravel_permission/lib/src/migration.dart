@@ -1044,12 +1044,16 @@ final class AddPermissionTeamFields extends Migration {
     await schema.drop(before);
   }
 
-  /// Gives [columns] of the new, still empty [pivot] the type and the
+  /// Gives [columns] of the new [pivot] the type and the
   /// collation they have in [before]: Spatie's migration changes the table
   /// in place and leaves them so. On the columns of a new table the primary
   /// key takes two model types for one that the old key kept apart, and a
   /// longer type, or a model key that is no number, does not fit. Not on
   /// SQLite, whose columns take any value.
+  ///
+  /// A [pivot] with rows, which an earlier release copied into columns of
+  /// the default kind before it stopped, is not changed but refused, while
+  /// [before] still says what its columns were.
   static Future<void> _keepColumns(
     SchemaBuilder schema,
     String pivot,
@@ -1057,9 +1061,10 @@ final class AddPermissionTeamFields extends Migration {
     List<String> columns,
   ) async {
     final g = schema.grammar;
-    if (g.dialect == .sqlite || await DB.table(pivot).exists()) {
+    if (g.dialect == .sqlite) {
       return;
     }
+    final filled = await DB.table(pivot).exists();
     Future<Map<String, String>> kinds(String table) async => {
       for (final row
           in g.dialect == .postgres
@@ -1096,12 +1101,23 @@ final class AddPermissionTeamFields extends Migration {
       for (final column in columns)
         if (had[column] case final kind? when kind != has[column])
           g.dialect == .postgres
-              ? 'ALTER COLUMN ${g.wrap(column)} TYPE $kind USING NULL'
+              ? 'ALTER COLUMN ${g.wrap(column)} TYPE $kind'
+                    '${filled ? '' : ' USING NULL'}'
               : 'MODIFY ${g.wrap(column)} $kind NOT NULL',
     ];
-    if (changes.isNotEmpty) {
-      await DB.statement('ALTER TABLE ${g.wrap(pivot)} ${changes.join(', ')}');
+    if (changes.isEmpty) {
+      return;
     }
+    final change = 'ALTER TABLE ${g.wrap(pivot)} ${changes.join(', ')}';
+    if (filled) {
+      throw StateError(
+        '$pivot holds the assignments already, in columns of another type or '
+        'collation than those of $before: an earlier release copied them and '
+        'stopped before its end. Change them with "$change" and run it '
+        'again. No assignment was lost, and $before stays until then.',
+      );
+    }
+    await DB.statement(change);
   }
 
   /// Gives [pivot] the indexes and the foreign key of its teams shape

@@ -3245,6 +3245,67 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     );
 
     test(
+      'a new pivot filled already is refused while its columns differ, with '
+      'the statement that changes them',
+      () async {
+        // As 1.36.0 left it on MySQL when it stopped after the copy.
+        final after = await givenTo(
+          const [],
+          'MODIFY model_type VARCHAR(400) CHARACTER SET utf8mb4 '
+              'COLLATE utf8mb4_bin NOT NULL',
+          '',
+        );
+        await after.run(() async {
+          final schema = await Schema.builder();
+          await schema.table('model_has_roles', (table) {
+            table.dropForeign('model_has_roles_role_id_foreign');
+            table.dropIndex('model_has_roles_model_id_model_type_index');
+          });
+          await schema.rename(
+            'model_has_roles',
+            'model_has_roles_before_teams',
+          );
+          await schema.create(
+            'model_has_roles',
+            (table) => CreatePermissionTables.modelHasRoles(
+              table,
+              team: 'team_id',
+              teamDefault: 1,
+            ),
+          );
+          await DB.table('model_has_roles').insert({
+            'role_id': 1,
+            'model_type': 'Shop',
+            'model_id': 7,
+          });
+          late String change;
+          await expectLater(
+            App.make<Migrator>().run(),
+            throwsA(
+              isA<StateError>().having(
+                (e) =>
+                    change = RegExp(r'ALTER TABLE \S+ MODIFY .*? NOT NULL')
+                        .firstMatch(e.message)![0]!,
+                'the statement',
+                contains('varchar(400)'),
+              ),
+            ),
+          );
+          expect(await schema.hasTable('model_has_roles_before_teams'), isTrue);
+          await DB.statement(change);
+          await App.make<Migrator>().run();
+          expect(await kinds(), were);
+          expect(await held(), {('Shop', '7')});
+          expect(
+            await schema.hasTable('model_has_roles_before_teams'),
+            isFalse,
+          );
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL commits each step' : null,
+    );
+
+    test(
       'the type of the role key, which its foreign key has to share',
       () async {
         // `increments('id')`, as Laravel and Spatie made it before `id()`.
