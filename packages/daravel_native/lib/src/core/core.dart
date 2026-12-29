@@ -83,11 +83,14 @@ final class CoreFields {
   final bool _close;
 
   /// Names and values, in turn.
-  final List<String> _all = <String>[];
+  List<String> _all = const <String>[];
 
-  void add(String name, String value) => _all
-    ..add(name)
-    ..add(value);
+  void add(String name, String value) {
+    if (_all.isEmpty) _all = <String>[];
+    _all
+      ..add(name)
+      ..add(value);
+  }
 
   void _forEach(void Function(String name, String value) each) {
     _headers?.forEachList((name, values) {
@@ -291,7 +294,8 @@ final class NativeCore implements Finalizable {
     var at = _length;
     for (var i = 0; i < text.length; i++) {
       final unit = text.codeUnitAt(i);
-      if ((unit < 0x20 && unit != 0x09) || unit == 0x7f || unit > 0xff) {
+      if ((unit < 0x20 || unit > 0x7e) &&
+          (unit < 0x20 && unit != 0x09 || unit == 0x7f || unit > 0xff)) {
         throw FormatException('Invalid HTTP header field value of $name');
       }
       out[at++] = unit;
