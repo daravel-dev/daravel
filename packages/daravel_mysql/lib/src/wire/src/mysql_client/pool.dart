@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'package:daravel/daravel.dart' show UnknownCommitException;
 import '../../exception.dart';
 import '../../mysql_dart.dart';
 
@@ -638,7 +639,10 @@ class MySQLConnectionPool {
   }
 
   bool _shouldRetry(Object error, int attempt) {
-    if (retryOptions.maxAttempts <= attempt) {
+    // Daravel: nor when nobody knows whether the transaction is saved: again,
+    // it would be done twice.
+    if (retryOptions.maxAttempts <= attempt ||
+        error is UnknownCommitException) {
       return false;
     }
 
