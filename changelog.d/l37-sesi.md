@@ -1,10 +1,12 @@
 ### Upgrade notes
 
+- `daravel_session`: without `SESSION_COOKIE`, the session cookie of an application whose `APP_NAME` has an accent or a sign other than a space, `-` or `_` has another name now, and its visitors log in once more: `joes_shop_session` for `Joe's Shop`, `shoptest_session` for `shop.test`. `SESSION_COOKIE=joe_s_shop_session` keeps the old one.
 - `daravel_session`: `session.previousUrl` has the query string of the page now (`https://shop.test/search?page=2`); code that compares it with a path should take `Uri.parse(url).path`.
 - `daravel_session`: a number in a dotted session key is a place in a list, as in Laravel: `session.put('cart.0.qty', 2)` on a list changes its first item, where it put a map with that one entry in the place of the whole list.
 
 ### Fixed
 
+- `daravel_session`: the name of the session cookie is `Str::slug(APP_NAME, '_')` as Laravel makes it, so that the two applications share the visitor's session: `Joe's Shop` gives `joes_shop_session`, where it gave `joe_s_shop_session`, and `Café` gives `cafe_session`, where it gave `caf_session`.
 - `daravel_session`: a `*` anywhere in a pattern of `withSession(csrfExcept: ...)` stands for any text (`shops/*/webhook`), a slash at its end does not count, and a pattern can be a whole URL (`https://shop.test/webhooks/*`), as in Laravel. Only a `*` at the end worked; the others left the webhook with a `419`.
 - `daravel_session`: a session in the table or in a file whose bytes are no UTF-8 starts empty, as any other that cannot be read. PHP stores one when `substr()` cut a character in half, and every request of that visitor was a `500` until their session ended.
 - `daravel_session`: a sweep of the expired sessions that fails (a deadlock, a lock that takes too long) is logged as a warning and no longer fails the request that won the lottery. Its route had run, but it got a `500` and its session was not saved: a login was lost, and a client that sent the order again on a `503` had it twice.

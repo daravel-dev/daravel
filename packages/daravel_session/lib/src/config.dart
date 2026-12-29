@@ -146,12 +146,8 @@ final class SessionConfig implements ConfigSection {
   /// session keeps the format it has (`Session`).
   final String serialization;
 
-  /// Laravel's `Str::slug($name, '_')`: lower case, letters and digits,
-  /// runs of anything else as one `_`.
-  static String slug(String value) => value
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-      .replaceAll(RegExp(r'^_+|_+$'), '');
+  /// Laravel's `Str::slug($name, '_')`.
+  static String slug(String value) => Str.slug(value, separator: '_');
 
   static bool _isHttps(String url) => url.toLowerCase().startsWith('https://');
 
