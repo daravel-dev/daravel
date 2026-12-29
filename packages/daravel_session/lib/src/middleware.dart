@@ -147,9 +147,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
-        request.header('purpose') != 'prefetch';
+        !_isPrefetch(request);
     if (visited) {
-      session.previousUrl = request.url;
+      session.previousUrl = request.fullUrl;
     }
     try {
       await session.save(request: request);
@@ -281,6 +281,15 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   static bool _isAjax(Request request) =>
       request.header('x-requested-with') == 'XMLHttpRequest';
+
+  /// Whether the browser fetches the page ahead (`Request::prefetch`): the
+  /// visitor is not on it. `Sec-Purpose` may say more after a `;`.
+  static bool _isPrefetch(Request request) =>
+      const ['x-moz', 'purpose', 'sec-purpose'].any(
+        (name) =>
+            request.header(name)?.split(';').first.trim().toLowerCase() ==
+            'prefetch',
+      );
 }
 
 /// The `session.read` alias: a [StartSessionMiddleware] that loads the
