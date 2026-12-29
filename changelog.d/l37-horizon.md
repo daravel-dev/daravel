@@ -29,3 +29,4 @@
 - Horizon: a queue whose target wait (`waits`) is `Duration.zero` is not watched, as in Laravel: no `LongWaitDetected`. Each waiting job was past it, and an `auto` supervisor with such a queue never lowered its number of workers.
 - Horizon: when the isolate of a replacement worker cannot be started, that is logged and tried again after the delay of a crash. The error was uncaught in the process of the master, and an `off` or `simple` supervisor stayed one worker short.
 - Horizon, `HORIZON_STORE=process`: the metric snapshots count every job the store holds. One that ended just before a snapshot and was reported just after it was in none.
+- Horizon: `horizon:supervisors` shows a supervisor paused with `horizon:pause-supervisor` as `paused`. It said `running`, the state of Horizon as a whole.

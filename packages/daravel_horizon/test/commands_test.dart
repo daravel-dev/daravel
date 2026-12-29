@@ -97,6 +97,17 @@ Future<void> until(bool Function() done, String what) async {
   }
 }
 
+/// Standard output, kept.
+final class _Out implements Stdout {
+  final StringBuffer text = StringBuffer();
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Application app;
 
@@ -198,6 +209,45 @@ void main() {
       'Killed past their timeout (latest last):',
       '  Report u-1 attempt 2, limit 70s, on horizon-s-3',
     ]);
+  });
+
+  test('horizon:supervisors says which supervisor is paused on its own, as '
+      "Laravel's does", () async {
+    final config = app.config.section<HorizonConfig>();
+    final signals = app.container.make<QueueManager>().signalStore;
+    Future<String> supervisors(void Function(HorizonMaster master) then) async {
+      final master = HorizonMaster(
+        cmdApp,
+        config,
+        driver: (_) => throw StateError('not asked'),
+        logger: app.logger,
+      );
+      then(master);
+      await HorizonSignals.publishStatus(signals, 'horizon', master.status());
+      // ignore: close_sinks (keeps what is written, nothing to close)
+      final out = _Out();
+      await IOOverrides.runZoned(
+        () => dartisan(['horizon:supervisors']),
+        stdout: () => out,
+      );
+      return '${out.text}'.trim();
+    }
+
+    final name = config.plans.single.name.value;
+    expect(await supervisors((_) {}), endsWith('(running)'));
+    expect(
+      await supervisors((m) => m.pauseSupervisor(name)),
+      endsWith('(paused)'),
+    );
+    expect(await supervisors((m) => m.pause()), endsWith('(paused)'));
+    expect(
+      await supervisors(
+        (m) => m
+          ..pauseSupervisor(name)
+          ..resumeSupervisor(name),
+      ),
+      endsWith('(running)'),
+    );
   });
 
   test(

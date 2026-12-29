@@ -384,12 +384,18 @@ final class HorizonSupervisorsCommand extends DaravelCommand {
       stdout.writeln('Warning: ${HorizonConfig.sqliteWarning}');
     }
     final running = (state['supervisors'] as Map<String, Object?>?) ?? {};
+    // Those of a Horizon that is gone are paused no more.
+    final paused = switch (state) {
+      {'state': 'running', 'paused': final List<Object?> names} => names,
+      _ => const <Object?>[],
+    };
     for (final plan in config.plans) {
       final workers = (running[plan.name.value] as List<Object?>?) ?? const [];
       stdout.writeln(
         '${plan.name.value}  [${[for (final q in plan.queues) q.value].join(', ')}]  '
         '${workers.length} of ${plan.minProcesses}..${plan.maxProcesses} '
-        'workers  ${plan.balance.name}  (${state['state']})',
+        'workers  ${plan.balance.name}  '
+        '(${paused.contains(plan.name.value) ? 'paused' : state['state']})',
       );
     }
     return 0;

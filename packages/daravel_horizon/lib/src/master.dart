@@ -496,11 +496,12 @@ final class HorizonMaster {
     }
   }
 
-  /// The state [HorizonSignals.status] reads: running or paused, and the
-  /// workers of each supervisor.
+  /// The state [HorizonSignals.status] reads: running or paused, the
+  /// supervisors paused on their own, and the workers of each.
   Map<String, Object?> status() => <String, Object?>{
     'state': _stopping ? 'inactive' : (_paused ? 'paused' : 'running'),
     'at': DateTime.now().millisecondsSinceEpoch,
+    if (_pausedPlans.isNotEmpty) 'paused': [..._pausedPlans],
     'supervisors': {
       for (final MapEntry(key: plan, value: pool) in _pools.entries)
         plan: [

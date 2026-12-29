@@ -513,7 +513,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | `horizon [--dashboard=[host]:port]` | Runs the supervisors in this process |
 | `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`; exit code 1 when inactive |
 | `horizon:list` | The workers: name, supervisor, queues, jobs processed, busy; then the last attempts killed past their timeout |
-| `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance |
+| `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance, and whether it is `running`, `paused` or `inactive` |
 | `horizon:pause`, `horizon:continue` | Every worker stops taking jobs; takes them again |
 | `horizon:pause-supervisor <name>`, `horizon:continue-supervisor <name>` | The same for one supervisor |
 | `horizon:terminate [--wait]` | The workers finish their jobs and Horizon stops; `--wait` waits until it is inactive, for 10 minutes at most |
