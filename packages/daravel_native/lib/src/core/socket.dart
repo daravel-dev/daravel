@@ -440,7 +440,8 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       }
     }
     _available -= want;
-    if (_available == 0 && _failure != null) _more();
+    // Who reads later than at the event has not heard of the end.
+    if (_available == 0 && (_isReadClosed || _failure != null)) _more();
     if (_isPaused && _available < _mostUnread ~/ 2) {
       _isPaused = false;
       _core.pauseSocket(_id, paused: false);

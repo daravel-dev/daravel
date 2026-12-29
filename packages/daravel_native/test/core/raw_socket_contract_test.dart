@@ -807,6 +807,27 @@ void contract(
       await socket.close();
     });
 
+    test('a listener that reads later hears of the end', () async {
+      final (socket, peer) = await rawPair();
+      socket.writeEventsEnabled = false;
+      final said = <String>[];
+      final got = <int>[];
+      socket.listen((event) {
+        said.add('$event'.split('.').last);
+        if (event != RawSocketEvent.read) return;
+        scheduleMicrotask(() => got.addAll(socket.read() ?? const []));
+      });
+      peer
+        ..write([1, 2, 3])
+        ..shutdown(SocketDirection.send);
+      // So that both are there when it is told of the first.
+      sleep(const Duration(milliseconds: 50));
+      await settle();
+      expect(got, [1, 2, 3]);
+      expect(said.last, 'readClosed');
+      expect(said.where((word) => word == 'readClosed'), hasLength(1));
+    });
+
     test('a listener that stops reading makes the peer wait', () async {
       final (socket, peer) = await pair();
       socket.writeEventsEnabled = false;
