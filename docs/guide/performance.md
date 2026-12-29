@@ -61,10 +61,10 @@ Queries: 26 in one request, 3.1 ms
    0.30 ms     1 x  SELECT * FROM "chirps" LIMIT ?
                     lib/app/http/controllers/chirp_controller.dart:11
 
-CPU by function of your code, with what it calls
+CPU by function of your code, with what it calls (estimated from samples)
     3.9 ms   50%  ChirpController.index  lib/app/http/controllers/chirp_controller.dart:9
 
-CPU by owner
+CPU by owner (estimated from samples)
     3.9 ms   50%  Daravel
     2.5 ms   32%  database client
    0.88 ms   11%  Dart (sockets, timers, event loop)
@@ -77,11 +77,19 @@ It starts your application in a process of its own, on a free port of this
 machine, warms the route up, asks it 200 times one request after the other
 (`--times`) and reads what the CPU did from the Dart VM. The first line is the
 answer: what costs most, or the split into CPU and waiting when nothing stands
-out. *CPU* is that of the whole process, a password hashed in another isolate
-included. *Waiting* is the time in which no code of the request ran: a query to a
-database server, an HTTP call, a timer. What is left, *outside the application*,
-is the way to it and back, or a machine that is busy with something else: close
-what else is running and ask again.
+out. It speaks of the median answer, and is measured on the middle half of them,
+so one that was exceptionally slow explains nothing here. *Waiting* is the time in
+which no code of the request ran: a query to a database server, an HTTP call, a
+timer. *CPU* is what the process used in the rest of the time, and for a password
+hashed in another isolate. What is left, *outside the application*, is the way to
+it and back, or a machine that is busy with something else: close what else is
+running and ask again.
+
+Two numbers are estimates, and the screen says so: the shares of the functions and
+owners, which come from samples, and how much of the waiting was a password's
+hash. Work that your code hands to an isolate of its own (`Isolate.run`) counts as
+waiting, since nothing tells whose it is: a line says how much CPU the process
+used meanwhile that cannot be attributed.
 
 | Option | What it does |
 |---|---|
@@ -97,11 +105,20 @@ and the command says how often before the first request. Each request runs in a
 transaction of the default connection that is rolled back. What it does elsewhere
 stays done each time: mail, jobs outside that database, files, another
 connection, calls to other services. An application without a database gets one
-request, unless `--times` asks for more.
+request, unless `--times` asks for more. A database that is configured and does not
+answer ends the command.
 
-- An answer that is an error (`401`, `404`, `419`, `422`, `500`) is not profiled;
-  the command says what may be missing. A route behind the CSRF check needs the
+- A first answer that is an error (`401`, `404`, `419`, `422`, `500`) is not
+  profiled; the command says what may be missing. Later answers of another kind
+  than the first (a `500` after a `200`) are counted on top of the screen, are not
+  in its numbers, and make the exit code 1. A route behind the CSRF check needs the
   cookies of a session and `X-XSRF-TOKEN` as headers.
+- The process answers only the requests of the command, and only for this path:
+  everything else that asks its port gets a `403` and no user.
+- What the command adds to a request, the look-up of the user of `--as` and the
+  transaction it rolls back, is not in the numbers. It is shown when it is more
+  than a tenth of the whole.
+- An answer has a minute: after that the command stops the application and fails.
 - Rate limits do not count: the process keeps its own counters and forgets them
   before each request.
 - The values of headers, the bindings of queries and the texts and numbers

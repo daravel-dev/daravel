@@ -67,10 +67,10 @@ Queries: 26 in one request, 3.1 ms
    0.30 ms     1 x  SELECT * FROM "chirps" LIMIT ?
                     lib/app/http/controllers/chirp_controller.dart:11
 
-CPU by function of your code, with what it calls
+CPU by function of your code, with what it calls (estimated from samples)
     3.9 ms   50%  ChirpController.index  lib/app/http/controllers/chirp_controller.dart:9
 
-CPU by owner
+CPU by owner (estimated from samples)
     3.9 ms   50%  Daravel
     2.5 ms   32%  database client
    0.88 ms   11%  Dart (sockets, timers, event loop)
@@ -83,11 +83,21 @@ Perintah ini menjalankan aplikasi Anda di prosesnya sendiri, di port kosong mesi
 ini, memanaskan route itu, memintanya 200 kali satu per satu (`--times`), lalu
 membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: apa
 yang paling mahal, atau pembagian CPU dan menunggu (*waiting*) bila tidak ada yang
-menonjol. *CPU* adalah CPU seluruh proses, termasuk password yang di-hash di
-isolate lain. *Waiting* adalah waktu ketika tidak ada kode request yang berjalan:
-query ke server database, panggilan HTTP, timer. Sisanya, *outside the
-application*, adalah perjalanan ke aplikasi dan kembali, atau mesin yang sedang
-sibuk dengan hal lain: tutup program lain yang berjalan, lalu ulangi.
+menonjol. Baris itu berbicara tentang jawaban median dan diukur pada separuh
+jawaban yang di tengah, jadi satu jawaban yang luar biasa lambat tidak menjelaskan
+apa-apa di sini. *Waiting* adalah waktu ketika tidak ada kode request yang
+berjalan: query ke server database, panggilan HTTP, timer. *CPU* adalah yang
+dipakai proses itu pada waktu selebihnya, dan untuk password yang di-hash di
+isolate lain. Sisanya, *outside the application*, adalah perjalanan ke aplikasi
+dan kembali, atau mesin yang sedang sibuk dengan hal lain: tutup program lain yang
+berjalan, lalu ulangi.
+
+Dua angka adalah perkiraan, dan layar menyebutkannya: bagian tiap fungsi dan
+pemilik, yang berasal dari sampel, dan berapa dari waktu menunggu yang sebenarnya
+hash sebuah password. Pekerjaan yang diserahkan kode Anda ke isolate-nya sendiri
+(`Isolate.run`) dihitung sebagai menunggu, karena tidak ada yang menunjukkan
+milik siapa pekerjaan itu: satu baris menyebutkan berapa CPU yang dipakai proses
+itu sementara itu yang tidak bisa dikaitkan.
 
 | Opsi | Fungsinya |
 |---|---|
@@ -103,11 +113,21 @@ lain, dan perintah ini menyebutkan berapa kali sebelum request pertama. Setiap
 request berjalan di dalam transaksi koneksi default yang di-rollback. Yang
 dilakukannya di tempat lain tetap terjadi setiap kali: mail, job di luar database
 itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database hanya
-mendapat satu request, kecuali `--times` meminta lebih.
+mendapat satu request, kecuali `--times` meminta lebih. Database yang
+dikonfigurasi tetapi tidak menjawab menghentikan perintah ini.
 
-- Jawaban berupa error (`401`, `404`, `419`, `422`, `500`) tidak diprofil; perintah
-  ini menyebutkan apa yang mungkin kurang. Route di belakang pengecekan CSRF
+- Jawaban pertama yang berupa error (`401`, `404`, `419`, `422`, `500`) tidak
+  diprofil; perintah ini menyebutkan apa yang mungkin kurang. Jawaban berikutnya
+  yang jenisnya lain dari yang pertama (`500` setelah `200`) dihitung di bagian
+  atas layar, tidak masuk ke angkanya, dan membuat exit code menjadi 1. Route di belakang pengecekan CSRF
   membutuhkan cookie sebuah session dan `X-XSRF-TOKEN` sebagai header.
+- Proses itu hanya menjawab request dari perintah ini, dan hanya untuk path ini:
+  yang lain, yang meminta ke port-nya, mendapat `403` dan tanpa user.
+- Yang ditambahkan perintah ini pada sebuah request, yaitu pencarian user dari
+  `--as` dan transaksi yang di-rollback, tidak masuk ke angkanya. Itu ditampilkan
+  bila lebih dari sepersepuluh keseluruhannya.
+- Satu jawaban diberi waktu satu menit: setelah itu perintah ini menghentikan
+  aplikasi dan gagal.
 - Rate limit tidak berlaku: proses itu menyimpan hitungannya sendiri dan
   melupakannya sebelum setiap request.
 - Nilai header, binding query, serta teks dan angka yang ditulis di dalam sebuah
