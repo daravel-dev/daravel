@@ -70,6 +70,20 @@ void main() {
   /// listen, after its boot.
   final doomed = <int>{};
 
+  /// Ports whose children answer their readiness with a redirect to a page
+  /// that is there.
+  final redirected = <int>{};
+
+  /// Ports whose children cannot be written to.
+  final deaf = <int>{};
+
+  /// Ports whose children no signal ends.
+  final unkillable = <int>{};
+
+  /// Ports for which `Process.start` waits for [holdStart].
+  final heldStarts = <int>{};
+  Completer<void> holdStart = Completer<void>();
+
   /// While set, a start of the first generation waits for it.
   Completer<void>? holdFirstGeneration;
 
@@ -89,6 +103,11 @@ void main() {
     doomed.clear();
     endless.clear();
     guarded.clear();
+    redirected.clear();
+    deaf.clear();
+    unkillable.clear();
+    heldStarts.clear();
+    holdStart = Completer<void>();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -132,6 +151,11 @@ void main() {
     });
     server.listen((request) {
       if (request.uri.path != '/up/ready') {
+        // A middleware for all requests echoes the token here too.
+        final asked = request.headers.value('x-daravel-process-token');
+        if (asked != null) {
+          request.response.headers.set('x-daravel-process-token', asked);
+        }
         request.response.statusCode = 200;
         unawaited(request.response.close());
         return;
@@ -140,6 +164,12 @@ void main() {
       if (guarded.contains(at)) {
         request.response.statusCode = 403;
         unawaited(request.response.close());
+        return;
+      }
+      if (redirected.contains(at)) {
+        unawaited(
+          request.response.redirect(Uri(path: '/welcome')).then((_) {}),
+        );
         return;
       }
       final status = ready[at] ?? 200;
@@ -201,12 +231,18 @@ void main() {
             held++;
             await holdFirstGeneration?.future;
           }
+          final at = int.parse(environment['APP_PORT']!);
+          if (heldStarts.contains(at)) {
+            await holdStart.future;
+          }
           final child = _FakeChild(
             1000 + children.length,
             executable: executable,
             directory: workingDirectory,
             environment: environment,
             stubborn: stubborn,
+            unkillable: unkillable.contains(at),
+            deaf: deaf.contains(at),
           );
           children.add(child);
           await serve(child);
@@ -314,6 +350,30 @@ void main() {
     expect(fresh.map((c) => c.signals), everyElement(isEmpty));
     expect(manager.generation, 1);
     expect(manager.ports, [port + 2, port + 3]);
+  });
+
+  test('a swap asked for while the server starts is refused, and the server '
+      'starts', () async {
+    holdFirstGeneration = Completer<void>();
+    final manager = supervisor();
+    addTearDown(manager.stop);
+    final starting = manager.start();
+    await pumpUntil(() => held == 1);
+    final early = manager.swap();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    holdFirstGeneration!.complete();
+    expect(
+      await early,
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        'the server is still starting',
+      ),
+    );
+    await starting;
+    expect(manager.generation, 0);
+    expect(children.map((child) => child.signals), everyElement(isEmpty));
+    expect(await manager.swap(), isA<Swapped>());
   });
 
   test(
@@ -1455,7 +1515,15 @@ final class _FakeChild implements Process {
     required this.directory,
     required this.environment,
     this.stubborn = false,
+    this.unkillable = false,
+    this.deaf = false,
   });
+
+  /// Whether no signal ends it.
+  final bool unkillable;
+
+  /// Whether what is written to it fails.
+  final bool deaf;
 
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
@@ -1498,13 +1566,13 @@ final class _FakeChild implements Process {
 
   @override
   // ignore: close_sinks
-  late final IOSink stdin = _Told(told);
+  late final IOSink stdin = _Told(told, isBroken: deaf);
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
     onKill?.call();
-    if (stubborn && signal != ProcessSignal.sigkill) {
+    if (unkillable || stubborn && signal != ProcessSignal.sigkill) {
       return true;
     }
     exit(signal == ProcessSignal.sigkill ? -9 : 0);
@@ -1514,9 +1582,17 @@ final class _FakeChild implements Process {
 
 /// The stdin of a [_FakeChild].
 final class _Told implements IOSink {
-  _Told(this._told);
+  _Told(this._told, {required this.isBroken});
 
   final StringBuffer _told;
+  final bool isBroken;
+
+  @override
+  Future<void> flush() async {
+    if (isBroken) {
+      throw const SocketException('Write failed (OS Error: Broken pipe)');
+    }
+  }
 
   @override
   Future<void> get done => Future.value();

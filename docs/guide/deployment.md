@@ -491,7 +491,8 @@ answered. A port of the other bank already in
 use (another application on `APP_PORT + N`) refuses the swap before
 anything starts, and a new process counts as ready only when it answers
 with its generation's token, so another server on its port is never
-taken for it. A `SIGHUP` during a swap is refused with a warning, not
+taken for it. A `SIGHUP` during a swap, or before every process of a
+server that starts listens, is refused with a warning, not
 queued. Run in a terminal, `SIGHUP` is the terminal's hangup (an ssh
 session closed) and stops the server as `SIGTERM` does; the swap is for a
 server run without one (systemd, a container, `nohup`). A container given

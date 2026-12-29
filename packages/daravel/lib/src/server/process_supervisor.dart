@@ -1015,14 +1015,17 @@ final class ProcessSupervisor {
   /// generation as [stop] would, within [ServeOptions.shutdownTimeout].
   /// When a new child exits or is not ready in time, the new generation is
   /// stopped in the same way and the old one serves on ([SwapRolledBack]).
-  /// A swap asked for while one runs, or during a stop, is refused, not
-  /// queued.
+  /// A swap asked for while one runs, before [start] is over or during a stop
+  /// is refused, not queued.
   ///
   /// A refused swap is logged as a warning and not given to [onSwap]:
   /// nothing was tried.
   Future<SwapOutcome> swap() async {
     final refused = _stopping
         ? 'the server is stopping'
+        // [start] waits for the first generation, on its ports.
+        : !_started
+        ? 'the server is still starting'
         : _swapping
         ? 'a swap is already running'
         : null;

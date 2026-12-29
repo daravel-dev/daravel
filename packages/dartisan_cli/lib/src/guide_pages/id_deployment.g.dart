@@ -522,7 +522,8 @@ terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
 menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
-port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
+port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan,
+atau sebelum setiap proses dari server yang baru dijalankan mendengarkan,
 ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
 `SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
 server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
