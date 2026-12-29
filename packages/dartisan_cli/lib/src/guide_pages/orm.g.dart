@@ -218,13 +218,15 @@ hidden: ['national_id', 'medical'],
   a number that is an `ArgumentError`, and on a model that was read without
   the column a `MissingAttributeException`.
 - `increment` and `decrement` of the column are an `ArgumentError`, on a model
-  and on its query: the database cannot add to an encrypted number. Set the
-  attribute and save.
+  and on its query: the database cannot add to an encrypted number. So is a
+  JSON path into the column in `ModelQuery.update` and in the `extra` of its
+  `increment`. Set the attribute and save.
 - `toJson` decrypts too, and so do the changes an activity log records: keep
   the attribute in `hidden`, and out of the log.
 - No `where` finds a value: the same text is encrypted to another one each
-  time. To look a row up, store a keyed hash of the value beside it. A unique
-  index on the column does not help either.
+  time. So `firstOrCreate` and `updateOrCreate` that look for one make a new
+  row each time. To look a row up, store a keyed hash of the value beside it. A
+  unique index on the column does not help either.
 - The casts are the model's. What goes past it is not encrypted:
   `ModelQuery.update(values)`, the `extra` columns of `ModelQuery.increment`
   and `decrement`, and `insert`, `update` and `upsert` of `DB.table`, write

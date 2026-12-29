@@ -409,6 +409,53 @@ void main() {
     });
   });
 
+  test('a query refuses a JSON path into an encrypted column, which it would '
+      'write as plain text', () async {
+    await boot();
+    await app.run(() async {
+      final empty = await Vault.definition.query().create({'visits': 1});
+      final full = await Vault.definition.query().create({
+        'visits': 1,
+        'prefs': {'a': 1},
+      });
+      final before = [await row(empty.key), await row(full.key)];
+      final queries = <QueryExecuted>[];
+      DB.listen(queries.add);
+      for (final column in ['prefs->pin', 'patients.prefs->pin', ' prefs->x']) {
+        final values = {'name': 'n', column: '4711'};
+        for (final (name, call) in <(String, Future<int> Function())>[
+          ('update()', () => Vault.definition.query().update(values)),
+          (
+            'increment()',
+            () => Vault.definition.query().increment('visits', 1, values),
+          ),
+          (
+            'decrement()',
+            () => Vault.definition.query().decrement('visits', 1, values),
+          ),
+        ]) {
+          await expectLater(
+            call,
+            throwsA(
+              isA<ArgumentError>().having(
+                (e) => '$e',
+                'text',
+                allOf(
+                  contains(name),
+                  contains('encrypted column [prefs]'),
+                  isNot(contains('4711')),
+                ),
+              ),
+            ),
+            reason: '$name $column',
+          );
+        }
+      }
+      expect(queries, isEmpty);
+      expect([await row(empty.key), await row(full.key)], before);
+    });
+  });
+
   test('a value that is not to be decrypted fails when it is read', () async {
     await boot();
     await app.run(() async {

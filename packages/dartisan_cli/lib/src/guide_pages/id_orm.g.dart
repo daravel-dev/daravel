@@ -226,14 +226,16 @@ hidden: ['national_id', 'medical'],
   kolomnya berisi teks atau angka, itu `ArgumentError`, dan pada model yang
   dibaca tanpa kolomnya, `MissingAttributeException`.
 - `increment` dan `decrement` atas kolomnya adalah `ArgumentError`, pada model
-  maupun query-nya: database tidak bisa menambah angka yang terenkripsi. Isi
-  atributnya, lalu simpan.
+  maupun query-nya: database tidak bisa menambah angka yang terenkripsi. Begitu
+  pula path JSON ke dalam kolom itu di `ModelQuery.update` dan di `extra` dari
+  `increment`-nya. Isi atributnya, lalu simpan.
 - `toJson` juga mendekripsi, begitu pula perubahan yang dicatat activity log:
   masukkan atributnya ke `hidden`, dan jangan ikutkan di log.
 - Tidak ada `where` yang menemukan nilainya: teks yang sama dienkripsi menjadi
-  teks lain setiap kali. Untuk mencari baris, simpan hash berkunci dari
-  nilainya di kolom sebelahnya. Unique index pada kolom itu juga tidak
-  berguna.
+  teks lain setiap kali. Karena itu `firstOrCreate` dan `updateOrCreate` yang
+  mencarinya membuat baris baru setiap kali. Untuk mencari baris, simpan hash
+  berkunci dari nilainya di kolom sebelahnya. Unique index pada kolom itu juga
+  tidak berguna.
 - Cast adalah milik model. Yang tidak melewatinya tidak dienkripsi:
   `ModelQuery.update(values)`, kolom `extra` dari `ModelQuery.increment` dan
   `decrement`, serta `insert`, `update`, dan `upsert` dari `DB.table`, menulis

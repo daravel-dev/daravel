@@ -1895,9 +1895,11 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// [ModelDefinition.bulkWriteGuards] see the values first.
   ///
   /// A generated column ([ModelDefinition.generated]) in [values] is an
-  /// [ArgumentError], before the guards run and anything is sent.
+  /// [ArgumentError], before the guards run and anything is sent; so is a JSON
+  /// path into an encrypted one ([Cast.encrypted]).
   Future<int> update(Map<String, Object?> values) async {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
+    refuseEncryptedPaths(definition, values.keys, 'update()', 'values');
     final written = {
       ...values,
       if (definition.timestamps && !_writesUpdatedAt(values.keys))
@@ -1957,8 +1959,8 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// definition's [ModelDefinition.bulkWriteGuards] see the values first.
   /// A generated column ([ModelDefinition.generated]) is an [ArgumentError],
   /// before the guards run and anything is sent; so is an encrypted one
-  /// ([Cast.encrypted]) as [column]. [extra] is written as given, past the
-  /// casts, as [update]'s values.
+  /// ([Cast.encrypted]) as [column], or a JSON path into one in [extra], which
+  /// is written as given, past the casts, as [update]'s values.
   Future<int> increment(
     Object column, [
     num amount = 1,
@@ -1983,6 +1985,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     refuseGeneratedColumns(definition, [name], method, 'column');
     refuseGeneratedColumns(definition, extra.keys, method, 'extra');
     refuseEncryptedSum(definition, name, method);
+    refuseEncryptedPaths(definition, extra.keys, method, 'extra');
     final ModelDefinition(:connection, :table, :updatedAt) = definition;
     final stamps =
         definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);
