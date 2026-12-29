@@ -1126,14 +1126,12 @@ abstract base class Model extends _ModelHooks {
   /// a change.)
   void _takeAsOriginal(Map<String, Object?> row) {
     _original = row;
-    if (!row.values.any(_isMutable)) {
-      return; // As nearly every row is.
-    }
-    for (final MapEntry(:key, :value) in row.entries) {
+    // Not by its entries, each of which would be an object.
+    row.forEach((key, value) {
       if (_isMutable(value) && _isTwin(_attributes[key], value)) {
         _writableAttributes[key] = value;
       }
-    }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1370,15 +1368,14 @@ abstract base class Model extends _ModelHooks {
       );
     }
     final values = _withoutGenerated(_attributes);
-    // Text, numbers and dates, as nearly every row is, are looked at once.
-    final isPlain = !values.values.any(_isMutable);
-    if (!isPlain) {
-      for (final MapEntry(:key, :value) in values.entries) {
-        if (_isMutable(value)) {
-          values[key] = _copied(value);
-        }
+    // Text, numbers and dates only, as in nearly every row.
+    var isPlain = true;
+    values.forEach((key, value) {
+      if (_isMutable(value)) {
+        isPlain = false;
+        values[key] = _copied(value);
       }
-    }
+    });
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     if (modelDefinition.keyType == .autoInt) {
       final id = await _query().builder.insertGetId(
