@@ -60,9 +60,14 @@ void main() {
           ('IDR', 1000.004, null, 'amount'),
           ('IDR', 5001, 2500.5, kopi),
           ('IDR', 5000, 2500.004, kopi),
+          ('IDR', 2, 1.2345, kopi),
+          // Doubles are 0.0002 apart there: this one is a fraction.
+          ('IDR', 2000000000000.001, null, 'amount'),
         ] else ...[
           ('USD', 20.005, null, 'amount'),
           ('USD', 20.01, 10.005, kopi),
+          ('USD', 2.47, 1.2345, kopi),
+          ('USD', 2000000000000.001, null, 'amount'),
           ('VND', 10000.4, null, 'amount'),
           ('VND', 20001, 10000.5, kopi),
           // The order's column has two decimals.
@@ -100,7 +105,9 @@ void main() {
       for (final (amount, sent) in [
         (19.99 * 3, 5997), // 59.97 or 59.969999999999995
         (1000000.1 - 1000000, 10),
+        (100000000.10 - 100000000, 10), // 0.09999999403953552
         (100000000 * 1.11, 11100000000),
+        (100000000000 * 1.11, 11100000000000), // 111000000000.00002
       ]) {
         await gateways[1].create(order('USD', amount));
         final form = Uri.splitQueryString(http.recorded.last.body);

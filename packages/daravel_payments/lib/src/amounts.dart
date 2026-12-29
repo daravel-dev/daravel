@@ -15,8 +15,10 @@ int exactMinorUnits(
   if (amount.isFinite) {
     final units = toMinorUnits(amount, code);
     final held = fromMinorUnits(units, code);
-    // 100000 * 1.11 is 111000.00000000001 as a double: no fraction.
-    if ((amount - held).abs() <= 1e-9 + amount.abs() * 1e-15 &&
+    // What doubles leave behind is no fraction: 100000 * 1.11 is
+    // 111000.00000000001, and 100000000.10 - 100000000 is 0.09999999403953552.
+    // A millionth, and two units in the last place of the amount.
+    if ((amount - held).abs() <= 0.000001 + amount.abs() * 4.5e-16 &&
         (!whole || held % 1 == 0)) {
       return units;
     }
