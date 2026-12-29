@@ -334,4 +334,27 @@ void main() {
       expect(row!['embedding'], '[4.0,1.0]');
     });
   });
+
+  for (final (many, vectors) in const [('more', 5), ('fewer', 3)]) {
+    test('an embedder that gives $many vectors than texts writes '
+        'none', () async {
+      // As one that cuts a long text into pieces, or leaves out what it has
+      // seen before: nobody can say whose vector is whose.
+      Scout.embedder = (_) async => List.filled(vectors, [1.0, 2.0]);
+      await app.run(() async {
+        final posts = await Post.definition.query().get();
+        await expectLater(
+          Scout.makeSearchable(posts),
+          throwsA(
+            isA<ScoutException>().having(
+              (e) => e.message,
+              'message',
+              contains('$vectors vectors for 4 texts'),
+            ),
+          ),
+        );
+        expect(await DB.table('posts').whereNotNull('embedding').count(), 0);
+      });
+    });
+  }
 }

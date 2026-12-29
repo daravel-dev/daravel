@@ -18,7 +18,8 @@ final class ScoutException implements Exception {
 }
 
 /// Turns texts into vectors for `semantic()` and `hybrid()`, as `laravel/ai`'s
-/// `Embeddings` does for Scout.
+/// `Embeddings` does for Scout. One vector for each text, in their order;
+/// any other number is a [ScoutException].
 typedef ScoutEmbedder = Future<List<List<double>>> Function(List<String> texts);
 
 /// Laravel Scout on the database engine.
@@ -96,7 +97,14 @@ abstract final class Scout {
         'Semantic search needs Scout.embedder, a function from texts to vectors.',
       );
     }
-    return make(texts);
+    final vectors = await make(texts);
+    if (vectors.length != texts.length) {
+      throw ScoutException(
+        'Scout.embedder gave ${vectors.length} vectors for ${texts.length} texts; '
+        'it must give one for each, in their order.',
+      );
+    }
+    return vectors;
   }
 
   /// Scout's reciprocal rank fusion: each list adds `weight / (60 + rank)` to

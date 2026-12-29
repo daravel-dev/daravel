@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Scout: an embedder that gives more or fewer vectors than it got texts is a `ScoutException` that says so, and nothing is written. With more, the rows were given vectors that need not be theirs; with fewer, it was a `RangeError`.
 - `daravel_session`: "remember me" works for a user whose key is text of digits (`keyType: KeyType.string`, a staff number such as `0019800101`). The guard looked them up by the number `19800101`, so they had to log in again after each session.
 - `daravel_session`: a session in which a Laravel application keeps an enum (`session(['locale' => Locale::En])`) is read, and written back as it was. It started empty here and was saved so, and the visitor was logged out of both applications.
 - `daravel_s3`: a `503` whose body is cut off is sent again as any other: a server that has too much to do closes connections too, and the upload was an error at the first one.
