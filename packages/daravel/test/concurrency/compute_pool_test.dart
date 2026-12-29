@@ -34,6 +34,9 @@ Future<void> pumpUntil(bool Function() ready) async {
 FutureOr<int> Function() holder(String path) =>
     () => holdUntil(path);
 
+int Function() number(int value) =>
+    () => value;
+
 void main() {
   late Directory dir;
   late String gate;
@@ -147,6 +150,25 @@ void main() {
       expect((spawns, pool.size), (1, 1));
     });
 
+    test('a start that shutdown leaves behind holds nobody up', () async {
+      final pool = slowPool();
+      final before = expectLater(pool.run(() => 1), throwsStateError);
+      await pool.shutdown();
+      await before.timeout(const Duration(seconds: 5));
+
+      final stalled = start;
+      start = Completer<void>()..complete();
+      expect(await pool.run(() => 2, queueTimeout: Duration.zero), 2);
+      expect((spawns, pool.size), (2, 1));
+
+      // It may end later, or not: its worker is not one of this pool's, and
+      // its place was given up already.
+      stalled.complete();
+      final busy = [for (var i = 0; i < 4; i++) pool.run(number(i))];
+      expect(await Future.wait(busy), [0, 1, 2, 3]);
+      expect((spawns, pool.size), (2, 1));
+    });
+
     test('timeout covers the start, and costs no worker', () async {
       final pool = slowPool();
       await expectLater(
@@ -183,18 +205,26 @@ void main() {
       expect(pool.size, 1, reason: 'the worker of before was stopped');
     });
 
-    test('a task whose start outlives its wait and a shutdown fails by its '
-        'wait', () async {
-      final pool = slowPool();
-      final waiting = expectLater(
-        pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
-        throwsA(isA<ComputePoolSaturatedError>()),
-      );
-      await pool.shutdown();
-      await waiting;
-      start.complete();
-      expect(await pool.run(() => 2), 2);
-    });
+    test(
+      'a task whose start outlives a shutdown fails by that, once',
+      () async {
+        final pool = slowPool();
+        final waiting = expectLater(
+          pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('shut down'),
+            ),
+          ),
+        );
+        await pool.shutdown();
+        await waiting;
+        start.complete();
+        expect(await pool.run(() => 2), 2);
+      },
+    );
 
     test('a worker that comes free first serves a task that waits for a '
         'start', () async {

@@ -246,6 +246,7 @@ final class ComputePool {
 
   /// Starts a worker for [waiter], unless one comes free sooner.
   Future<void> _spawnFor(_Waiter waiter) async {
+    final epoch = _epoch;
     _starting.add(waiter);
     _spawning++;
     _Worker? worker;
@@ -254,7 +255,9 @@ final class ComputePool {
     } catch (error, stackTrace) {
       waiter.completeError(error, stackTrace);
     } finally {
-      _spawning--;
+      if (epoch == _epoch) {
+        _spawning--;
+      }
       _starting.remove(waiter);
     }
     if (worker == null) {
@@ -267,17 +270,18 @@ final class ComputePool {
     }
   }
 
-  /// Stops every worker. Tasks still running fail; the next run spawns anew.
+  /// Stops every worker. Tasks still running or waiting fail; the next run
+  /// spawns anew, also while a worker of before is still starting (which ends
+  /// as soon as it has started: [_spawn] sees the new epoch).
   Future<void> shutdown() async {
     _epoch++;
     final workers = _workers.toList();
     _workers.clear();
     _idle.clear();
-    final waiters = _waiters.toList();
+    final waiters = [..._waiters, ..._starting];
     _waiters.clear();
-    // Each fails when its start ends ([_spawn] sees the new epoch), or by
-    // its own limits; a worker started after this must not run it.
     _starting.clear();
+    _spawning = 0;
     for (final waiter in waiters) {
       waiter.completeError(StateError('The compute pool was shut down.'));
     }

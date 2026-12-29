@@ -166,9 +166,9 @@ void main() {
   });
 
   test('a shutdown during a spawn leaves no worker behind', () async {
-    final run = Concurrency.run<int>([() => 1]);
+    final run = expectLater(Concurrency.run<int>([() => 1]), throwsStateError);
     await Concurrency.shutdown();
-    await expectLater(run, throwsStateError);
+    await run;
     expect(await Concurrency.run<int>([() => 2]), [2]);
   });
 
