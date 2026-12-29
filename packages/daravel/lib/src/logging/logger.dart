@@ -1366,11 +1366,12 @@ final class Logger {
   }
 
   Object? _redactValue(Object? value, int depth, _RedactBudget budget) {
-    if (depth > _maxDepth) {
-      return '[DEPTH]';
-    }
+    // Before the depth: an endless iterable may be that deep.
     if (!budget.take()) {
       return '[TRUNCATED]';
+    }
+    if (depth > _maxDepth) {
+      return '[DEPTH]';
     }
     try {
       return switch (value) {
