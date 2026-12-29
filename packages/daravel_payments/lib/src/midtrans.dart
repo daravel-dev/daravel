@@ -73,9 +73,8 @@ final class MidtransGateway implements PaymentGateway {
             for (final (i, item) in request.items.indexed)
               {
                 'id': item.id ?? '${i + 1}',
-                'name': item.name.length > 50
-                    ? item.name.substring(0, 50)
-                    : item.name,
+                // Of characters: half of one is no text that JSON can hold.
+                'name': String.fromCharCodes(item.name.runes.take(50)),
                 'price': _rupiah(item.price),
                 'quantity': item.quantity,
               },

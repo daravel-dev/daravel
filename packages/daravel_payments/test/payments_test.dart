@@ -207,6 +207,32 @@ void main() {
       },
     );
 
+    test('Midtrans gets the first 50 characters of an item name, none of them '
+        'cut in half', () async {
+      await app.run(() async {
+        final http = Http.fake({
+          'app.sandbox.midtrans.com/snap/v1/transactions': Http.response({
+            'token': 'snap-token',
+            'redirect_url': 'https://app.sandbox.midtrans.com/snap/v4/x',
+          }, 201),
+        });
+        await MidtransGateway(serverKey: serverKey).create(
+          PaymentRequest(
+            orderId: 'ORDER-42',
+            amount: 1000,
+            items: [PaymentItem(name: '${'a' * 49}🎁 gift', price: 1000)],
+          ),
+        );
+        final body =
+            jsonDecode(http.recorded.single.body) as Map<String, Object?>;
+        final items = body['item_details']! as List<Object?>;
+        expect(
+          (items.single! as Map<String, Object?>)['name'],
+          '${'a' * 49}🎁',
+        );
+      });
+    });
+
     test('Stripe Checkout: form fields, amounts in minor units', () async {
       await app.run(() async {
         final http = Http.fake({
