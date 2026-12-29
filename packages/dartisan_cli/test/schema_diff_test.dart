@@ -536,6 +536,24 @@ void main() {
       expect(diffSchemas(expected, actual, ignoreTypeCase: true), isEmpty);
     });
 
+    test('ignoreTypeCase: of the lengths only the one of tinyint(1) '
+        'counts', () {
+      int differences(String want, String have) => diffSchemas(
+        {
+          't': [column('a', type: want)],
+        },
+        {
+          't': [column('a', type: have)],
+        },
+        ignoreTypeCase: true,
+      ).length;
+      expect(differences('tinyint', 'TINYINT(4)'), 0);
+      expect(differences('tinyint(2)', 'tinyint(4)'), 0);
+      expect(differences('tinyint(1)', 'TINYINT ( 1 )'), 0);
+      expect(differences('tinyint(1)', 'tinyint'), 1);
+      expect(differences('tinyint(1)', 'tinyint(4)'), 1);
+    });
+
     test('nothing when the schemas match', () {
       final schema = {
         'users': [column('id', autoIncrement: true), column('name')],

@@ -336,8 +336,8 @@ final RegExp _plainLiteral = RegExp(
 /// [type] as SQLite takes it: in any case, a length without a meaning.
 String _sqliteType(String type) {
   final lower = type.toLowerCase();
-  return lower.startsWith('tinyint')
-      ? lower
+  return RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)
+      ? 'tinyint(1)'
       : lower.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
 }
 
