@@ -1276,7 +1276,8 @@ abstract base class Model extends _ModelHooks {
       // Not when an observer put the values back or saved them itself.
       if (_hasUnsaved) {
         if (modelDefinition.timestamps &&
-            !_isUnsaved(modelDefinition.updatedAt)) {
+            !_isUnsaved(modelDefinition.updatedAt) &&
+            !identical(Zone.current[_untouched], this)) {
           setAttr(modelDefinition.updatedAt, _now());
         }
         final changes = _changesToRow();
@@ -1294,6 +1295,16 @@ abstract base class Model extends _ModelHooks {
     _dropUnwrittenGenerated();
     return _finishSave(wrote: false);
   }
+
+  /// Where a zone has the model that [saveUntouched] is saving in it: other
+  /// saves of the same model meanwhile are not that one.
+  static final Object _untouched = Object();
+
+  /// [save] that leaves `updated_at` of a stored model as it is, as Laravel's
+  /// does while `$timestamps` of the model is false.
+  @internal
+  Future<bool> saveUntouched() =>
+      runZoned(save, zoneValues: {_untouched: this});
 
   /// The key of a model without one, where the application makes it.
   void _setGeneratedKey() {

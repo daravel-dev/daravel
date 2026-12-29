@@ -172,7 +172,8 @@ final class ModelUserProvider<T extends Authenticatable>
   Future<void> updateRememberToken(T user, String token) async {
     final model = user as Model;
     model.forceFill(<String, Object?>{'remember_token': token});
-    await model.save();
+    // Not a change of the user, for whom `updated_at` stays, as in Laravel.
+    await model.saveUntouched();
   }
 
   @override
