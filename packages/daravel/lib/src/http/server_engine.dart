@@ -3174,13 +3174,13 @@ final class ServerEngine {
   /// Writes [response] to [httpRequest]; a streamed body counts as
   /// [_streams] tells meanwhile.
   ///
-  /// A client that was cut off for being slow ([SseBody]) has
-  /// [BufferedWebSocket.closeGraceCap] from the last byte that arrived, or
-  /// from the last chunk where the system does not tell that
-  /// ([RequestFramingSocket.reached]). Then its connection ends: `dart:io`
-  /// would wait for it for as long as it keeps that open. Not sooner: the
-  /// system of a client that reads steadily, but slowly, makes room in steps
-  /// of hundreds of kilobytes, and nothing arrives between two of them.
+  /// A client that was cut off for being slow ([SseBody]) loses its
+  /// connection when nothing arrived in [BufferedWebSocket.closeGraceCap],
+  /// from one look to the next: no byte, or no chunk where the system does
+  /// not tell of bytes ([RequestFramingSocket.reached]). `dart:io` would wait
+  /// for it for as long as it keeps that open. Not sooner: the system of a
+  /// client that reads slowly makes room in steps, of hundreds of kilobytes
+  /// or more, and nothing arrives between two of them.
   Future<void> _write(
     Response response,
     HttpRequest httpRequest,
