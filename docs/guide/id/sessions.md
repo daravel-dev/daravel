@@ -402,7 +402,7 @@ terbaca oleh script atau sistem lain ditaruh di `withSession(cookiesExcept:
 ['theme'])`.
 
 ## CSRF
-<!-- sha256:3308c141e70e -->
+<!-- sha256:1eac05f91ecb -->
 
 `VerifyCsrfTokenMiddleware` meloloskan `GET`, `HEAD`, dan `OPTIONS`, dan
 mewajibkan token session pada method lainnya, dari input `_token`, header
@@ -413,7 +413,9 @@ dan Angular sebagai `X-XSRF-TOKEN`. Token yang hilang atau salah dijawab
 Webhook dan endpoint lain yang dipanggil tanpa session melewati pemeriksaan
 lewat `withSession(csrfExcept: ['webhooks/*'])`, atau pada route itu sendiri
 lewat `.withoutMiddleware(['csrf'])`; sekumpulan endpoint seperti itu juga
-bisa ditaruh di `api:` atau `then:`, di luar route web.
+bisa ditaruh di `api:` atau `then:`, di luar route web. Tanda `*` di dalam
+pola berarti teks apa saja (`'shops/*/webhook'`), dan pola boleh berupa URL
+utuh (`'https://shop.test/webhooks/*'`), seperti di Laravel.
 
 ```html
 <form method="post" action="/profile">

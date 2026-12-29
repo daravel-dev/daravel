@@ -5,6 +5,7 @@
 
 ### Fixed
 
+- `daravel_session`: a `*` anywhere in a pattern of `withSession(csrfExcept: ...)` stands for any text (`shops/*/webhook`), a slash at its end does not count, and a pattern can be a whole URL (`https://shop.test/webhooks/*`), as in Laravel. Only a `*` at the end worked; the others left the webhook with a `419`.
 - `daravel_session`: a session in the table or in a file whose bytes are no UTF-8 starts empty, as any other that cannot be read. PHP stores one when `substr()` cut a character in half, and every request of that visitor was a `500` until their session ended.
 - `daravel_session`: a sweep of the expired sessions that fails (a deadlock, a lock that takes too long) is logged as a warning and no longer fails the request that won the lottery. Its route had run, but it got a `500` and its session was not saved: a login was lost, and a client that sent the order again on a `503` had it twice.
 - `daravel_session`: `session.previousUrl`, where `Response.back` and a failed validation go when the browser sends no `Referer`, holds the query of the page, as Laravel's: a form on `/search?q=shoes&page=2` led back to `/search`. A page that the browser only fetches ahead no longer counts when it says so with `Sec-Purpose` (Firefox, Chrome) or `X-Moz`, or in capitals.

@@ -489,7 +489,8 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
     this.addHttpCookie = true,
   });
 
-  /// Paths without a leading slash; a trailing `*` matches any suffix.
+  /// Paths (`webhooks/*`) or whole URLs (`https://shop.test/hooks/*`); a `*`
+  /// stands for any text, as in Laravel.
   final List<String> except;
 
   /// Whether to set the `XSRF-TOKEN` cookie.
@@ -532,21 +533,28 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
   static bool _isReading(Request request) =>
       const {'HEAD', 'GET', 'OPTIONS'}.contains(request.method);
 
+  /// Laravel's `ExcludesPaths`: a pattern is of the path or of the whole URL,
+  /// and `*` in it stands for any text.
   bool _isExcepted(Request request) {
-    final path = request.path.replaceFirst(RegExp(r'^/+'), '');
+    final path = _trimmed(request.path);
     for (final pattern in except) {
-      final clean = pattern.replaceFirst(RegExp(r'^/+'), '');
-      if (clean.endsWith('*')) {
-        final prefix = clean.substring(0, clean.length - 1);
-        if (path.startsWith(prefix)) {
-          return true;
-        }
-      } else if (path == clean) {
+      final clean = _trimmed(pattern);
+      if (clean == path) {
+        return true;
+      }
+      final matches = RegExp(
+        '^${clean.split('*').map(RegExp.escape).join('.*')}\$',
+        dotAll: true,
+      ).hasMatch;
+      if (matches(path) || matches(request.fullUrl)) {
         return true;
       }
     }
     return false;
   }
+
+  static String _trimmed(String path) =>
+      path.replaceAll(RegExp(r'^/+|/+$'), '');
 
   Future<bool> _tokensMatch(Request request, Session session) async {
     final expected = session.token;

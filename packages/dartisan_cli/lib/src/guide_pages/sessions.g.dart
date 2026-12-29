@@ -385,7 +385,9 @@ with `{"message": "CSRF token mismatch."}`, as Laravel does. Webhooks and
 other endpoints called without a session skip the check with
 `withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
 `.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
-or `then:`, outside the web routes.
+or `then:`, outside the web routes. A `*` in a pattern stands for
+any text (`'shops/*/webhook'`), and a pattern can be a whole URL
+(`'https://shop.test/webhooks/*'`), as in Laravel.
 
 ```html
 <form method="post" action="/profile">
