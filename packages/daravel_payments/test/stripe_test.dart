@@ -14,6 +14,7 @@ void main() {
   late Application app;
   late HttpFake http;
   var down = false;
+  Object? session;
 
   setUp(() async {
     down = false;
@@ -34,6 +35,8 @@ void main() {
     await app.run(() async {
       await App.make<Migrator>().run();
       http = Http.fake({
+        'api.stripe.com/v1/checkout/sessions/cs_1': (ClientRequest request) =>
+            Http.response(session),
         'api.stripe.com/v1/checkout/sessions': (ClientRequest request) => down
             ? Http.response('', 503)
             : Http.response({
@@ -210,4 +213,26 @@ void main() {
       expect((await record())!.paymentType, type);
     });
   }
+
+  test('a session that asked for no payment is paid only when it costs '
+      'nothing', () async {
+    await app.run(
+      () => Payment.checkout(
+        const PaymentRequest(
+          orderId: 'ORDER-1',
+          amount: 19.99,
+          currency: 'USD',
+        ),
+      ),
+    );
+    final event = completed(paymentStatus: 'no_payment_required');
+    expect(await notify(event), (200, '{"status":"unchanged"}'));
+    expect((await record())!.status, PaymentStatus.pending);
+
+    // The same answer to payment:check.
+    session = (event['data']! as Map<String, Object?>)['object'];
+    final outcome = await app.run(() => Payment.manager.reconcile('ORDER-1'));
+    expect(outcome, PaymentOutcome.unchanged);
+    expect((await record())!.status, PaymentStatus.pending);
+  });
 }

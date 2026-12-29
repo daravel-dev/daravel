@@ -129,12 +129,21 @@ final class StripeGateway implements PaymentGateway {
     }
     final session = apiObject(response, 'Stripe status');
     final status = switch ((session['status'], session['payment_status'])) {
-      (_, 'paid' || 'no_payment_required') => PaymentStatus.paid,
+      _ when _isPaid(session) => PaymentStatus.paid,
       ('expired', _) => PaymentStatus.expired,
       _ => PaymentStatus.pending,
     };
     return _session(session, status, 'status:${session['id']}:${status.name}');
   }
+
+  /// Whether [session] is paid. One that asked for no payment is, when it
+  /// costs nothing: with an amount nobody has paid that.
+  static bool _isPaid(Map<String, Object?> session) =>
+      switch (session['payment_status']) {
+        'paid' => true,
+        'no_payment_required' => session['amount_total'] == 0,
+        _ => false,
+      };
 
   @override
   Future<PaymentEvent> parseWebhook(Request request) async {
@@ -152,10 +161,7 @@ final class StripeGateway implements PaymentGateway {
         (data?['object'] ?? const <String, Object?>{}) as Map<String, Object?>;
     final status = switch (event['type']) {
       'checkout.session.completed' =>
-        // `no_payment_required`: the order costs nothing.
-        const {'paid', 'no_payment_required'}.contains(object['payment_status'])
-            ? PaymentStatus.paid
-            : PaymentStatus.pending,
+        _isPaid(object) ? PaymentStatus.paid : PaymentStatus.pending,
       'checkout.session.async_payment_succeeded' => PaymentStatus.paid,
       'checkout.session.async_payment_failed' => PaymentStatus.failed,
       'checkout.session.expired' => PaymentStatus.expired,
