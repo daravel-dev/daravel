@@ -179,12 +179,21 @@ final class _Storm {
 
   Future<void> _blow() async {
     // Nobody waits yet: these are sent at once, and their time is up before the
-    // server answers.
+    // server answers. The others wait until it was asked: so many calls can keep
+    // this isolate busy for as long as the first ones have.
+    final first = <int>[];
     for (var i = 0; i < on.connections; i++) {
-      final token = CancellationToken();
+      first.add(_value);
       on.slow.add(_value);
-      _callRead('one of the first', token);
-      token.expireIn(Duration(milliseconds: 5 + random.nextInt(20)), _itsTime);
+      _callRead(
+        'one of the first',
+        CancellationToken()
+          ..expireIn(Duration(milliseconds: 20 + random.nextInt(15)), _itsTime),
+      );
+    }
+    final watch = Stopwatch()..start();
+    while (!first.every(on.wasAsked) && watch.elapsedMilliseconds < 20) {
+      await Future<void>.delayed(Duration.zero);
     }
     for (var i = 0; i < _callers; i++) {
       if (random.nextInt(5) > 0) {
