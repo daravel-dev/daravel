@@ -107,4 +107,20 @@ void main() {
     await app.run(() => Payment.checkout(order(24)));
     expect(http.recorded, hasLength(1));
   });
+
+  test(
+    'an order that costs nothing is paid when its session is completed',
+    () async {
+      await app.run(
+        () => Payment.checkout(
+          const PaymentRequest(orderId: 'ORDER-1', amount: 0, currency: 'USD'),
+        ),
+      );
+      final answer = await notify(
+        completed(paymentStatus: 'no_payment_required', total: 0),
+      );
+      expect(answer, (200, '{"status":"applied"}'));
+      expect((await record())!.status, PaymentStatus.paid);
+    },
+  );
 }

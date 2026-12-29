@@ -152,7 +152,8 @@ final class StripeGateway implements PaymentGateway {
         (data?['object'] ?? const <String, Object?>{}) as Map<String, Object?>;
     final status = switch (event['type']) {
       'checkout.session.completed' =>
-        object['payment_status'] == 'paid'
+        // `no_payment_required`: the order costs nothing.
+        const {'paid', 'no_payment_required'}.contains(object['payment_status'])
             ? PaymentStatus.paid
             : PaymentStatus.pending,
       'checkout.session.async_payment_succeeded' => PaymentStatus.paid,

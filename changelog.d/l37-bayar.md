@@ -7,3 +7,4 @@
 
 - `daravel_payments`: with Stripe, a payment in Ugandan shillings charged a hundredth of its amount, and one in BHD, JOD, KWD, OMR or TND a tenth, and the order was marked paid, since the notification was read with the same wrong factor.
 - `daravel_payments`: a Stripe checkout whose `items` did not add up to its `amount` charged the sum of the items, and the paid order stayed `pending` as an `amountMismatch`. It is refused before Stripe is asked.
+- `daravel_payments`: a Stripe order that costs nothing stayed `pending` when its session was completed, since the notification says `no_payment_required` instead of `paid`; `dartisan payment:check` made it `paid`, and now the notification does.
