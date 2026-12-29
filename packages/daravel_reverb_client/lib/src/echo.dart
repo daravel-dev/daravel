@@ -518,10 +518,10 @@ final class Echo {
     final channelName = decoded['channel'];
     switch (event) {
       case 'pusher:connection_established':
+        final socket = _socket;
         final socketId = data['socket_id'];
         if (socketId is! String || socketId.isEmpty) {
           // Connected without one, no channel could be subscribed.
-          final socket = _socket;
           _error({'type': 'HandshakeError', 'error': 'no socket_id'});
           // A listener may have closed it.
           if (identical(_socket, socket)) {
@@ -536,6 +536,10 @@ final class Echo {
         _connectTimer?.cancel();
         _connectTimer = null;
         _setState(EchoConnectionState.connected);
+        // A listener may have closed it: its timers and channels are over.
+        if (!identical(_socket, socket)) {
+          return;
+        }
         _resetActivity();
         // Channels left while subscribing on the lost connection are gone
         // (pusher-js subscribeAll).

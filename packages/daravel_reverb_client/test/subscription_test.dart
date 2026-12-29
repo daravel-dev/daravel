@@ -98,4 +98,62 @@ void main() {
     expect(subscribes('private-orders.7'), 2);
     expect(asked, hasLength(2));
   });
+
+  for (final again in [false, true]) {
+    test('disconnect()${again ? ' and connect()' : ''} from a listener of '
+        '`connected`: no timer of that connection is left', () async {
+      // Every timer armed in this zone, with how long it was to run.
+      final timers = <(Timer, Duration)>[];
+      late final Echo client;
+      final states = <EchoConnectionState>[];
+      runZoned(
+        () {
+          client = echo(activity: const Duration(milliseconds: 7077));
+          client.onConnectionStateChange.listen((state) {
+            states.add(state);
+            if (state == EchoConnectionState.connected &&
+                server.connections.length == 1) {
+              unawaited(client.disconnect());
+              if (again) {
+                client.connect();
+              }
+            }
+          });
+          client
+            ..channel('news')
+            ..connect();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            timers.add((timer, duration));
+            return timer;
+          },
+        ),
+      );
+      await until(
+        () => states.contains(EchoConnectionState.disconnected),
+        'disconnected',
+      );
+      expect(
+        [
+          for (final (timer, duration) in timers)
+            if (timer.isActive && duration.inMilliseconds == 7077) duration,
+        ],
+        isEmpty,
+        reason: 'the ping of a connection that is closed',
+      );
+      await until(
+        () =>
+            client.connectionState ==
+            (again
+                ? EchoConnectionState.connected
+                : EchoConnectionState.disconnected),
+        'the last word of the application',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(server.connections, hasLength(again ? 2 : 1));
+      expect(subscribes('news'), again ? 1 : 0);
+    });
+  }
 }
