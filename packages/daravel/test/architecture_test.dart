@@ -304,7 +304,9 @@ void main() {
     const others = {'Rules', '_chain'};
     final offenders = <String>[];
     for (final (path, text) in _packageSources()) {
-      if (path == 'daravel/lib/src/foundation/directory_listing.dart') {
+      if (path == 'daravel/lib/src/foundation/directory_listing.dart' ||
+          // The guide, which tells of it.
+          path.startsWith('dartisan_cli/lib/src/guide_pages/')) {
         continue;
       }
       for (final match in lists.allMatches(text)) {
