@@ -1317,7 +1317,7 @@ final class CacheRepository {
           extending?.cancel();
           try {
             await guard.release();
-          } on Exception {
+          } on Object {
             // The value is there, or its own error: neither is this one.
             unawaited(_releaseLater(guard));
           }

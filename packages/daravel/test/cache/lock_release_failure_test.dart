@@ -6,12 +6,14 @@ import 'package:test/test.dart';
 final class _FailingRelease implements CacheStore {
   final MemoryStore _inner = MemoryStore();
   int failures = 0;
+  Object failure = const FormatException('the database is gone');
 
   @override
   Future<bool> releaseLock(String name, String owner) {
     if (failures > 0) {
       failures--;
-      throw const FormatException('the database is gone');
+      // ignore: only_throw_errors
+      throw failure;
     }
     return _inner.releaseLock(name, owner);
   }
@@ -74,5 +76,18 @@ void main() {
 
     store.failures = 1;
     await expectLater(cache.remember<int>('x', null, work), throwsStateError);
+  });
+
+  test('also when the release fails with an error, as that of a store that '
+      'was closed', () async {
+    store
+      ..failure = StateError('closed')
+      ..failures = 1;
+    expect(await cache.remember('k', null, () => 5), 5);
+    store.failures = 1;
+    await expectLater(
+      cache.remember<int>('x', null, () => throw const FormatException('bad')),
+      throwsFormatException,
+    );
   });
 }
