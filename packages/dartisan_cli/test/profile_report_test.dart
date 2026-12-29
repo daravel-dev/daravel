@@ -274,6 +274,47 @@ void main() {
       );
     });
 
+    test('come before the function that asks them: what Daravel does for '
+        'it is no work of its own', () {
+      final report = ProfileReport(
+        _data(
+          queries: [author(relation: 'author')],
+          stacks: const [
+            ProfileStack([_sqlite, _driver, _index], 5),
+            ProfileStack([_kernel, _index], 4),
+            ProfileStack([_index], 1),
+          ],
+        ),
+      );
+      expect(_first(report), endsWith('is the same query 25 times.'));
+      expect(report.findings, hasLength(1));
+      expect(report.functions.single.share, 1);
+      // A package it calls itself is its own choice.
+      final own = ProfileReport(
+        _data(
+          stacks: const [
+            ProfileStack([_yaml, _index], 1),
+          ],
+        ),
+      );
+      expect(_first(own), contains('CPU in OrderController.index'));
+    });
+
+    test(
+      'one answer that was slow does not make them more than the median',
+      () {
+        final report = ProfileReport(
+          _data(
+            latencies: [10000, 10000, 10000, 130000],
+            queries: [author(relation: 'author')],
+          ),
+        );
+        // 6 ms of 40 ms on average: 1.5 ms of the median.
+        expect(report.queryMs, 1.5);
+        expect(report.findings.single.ms, 1.5);
+      },
+    );
+
     test('without a relation, the remedy is one query for all', () {
       final report = ProfileReport(_data(queries: [author()]));
       expect(
@@ -444,6 +485,8 @@ void main() {
     expect(relationIn("await order.load(['author']);"), 'author');
     expect(relationIn("await order.loadMissing(['line.item'])"), 'line.item');
     expect(relationIn("order.relatedQuery<User>('author').first()"), 'author');
+    expect(relationIn('await load([rels.author]);'), 'author');
+    expect(relationIn('await order.load([Order.rels.author]);'), 'author');
     expect(relationIn('final user = await User.find(order.userId);'), isNull);
     expect(relationIn('await report.loadMissing(names);'), isNull);
   });

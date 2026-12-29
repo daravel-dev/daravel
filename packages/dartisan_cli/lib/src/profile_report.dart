@@ -218,9 +218,23 @@ final class ProfileReport {
   /// busy with something else.
   double get outsideMs => medianMs - waitingMs - cpuMs;
 
-  /// The statements, the most expensive first.
-  late final List<ProfiledQuery> queries = [...data.queries]
-    ..sort((a, b) => b.timeMs.compareTo(a.timeMs));
+  /// The statements, the most expensive first, their times as a part of
+  /// [medianMs] too: they are measured over all the answers.
+  late final List<ProfiledQuery> queries = () {
+    final total = _sorted.fold(0, (sum, us) => sum + us);
+    final scale = total == 0 ? 1.0 : medianMs * 1000 * _sorted.length / total;
+    return [
+      for (final query in data.queries)
+        ProfiledQuery(
+          query.sql,
+          count: query.count,
+          timeMs: query.timeMs * scale,
+          poolWaitMs: query.poolWaitMs * scale,
+          origin: query.origin,
+          relation: query.relation,
+        ),
+    ]..sort((a, b) => b.timeMs.compareTo(a.timeMs));
+  }();
 
   /// How many statements one request runs.
   double get queryCount => queries.fold(0, (sum, q) => sum + q.count);
@@ -245,23 +259,34 @@ final class ProfileReport {
   }();
 
   /// The functions of the application by the share of the CPU that they and
-  /// what they called of others had, the largest first.
-  late final List<({ProfileFrame frame, double share})> functions = () {
-    final counts = <String, (ProfileFrame, int)>{};
-    for (final stack in data.stacks) {
-      for (final frame in stack.frames) {
-        if (frame.application) {
-          final key = '${frame.name} ${frame.location}';
-          counts[key] = (frame, (counts[key]?.$2 ?? 0) + stack.samples);
-          break;
+  /// what they called of others had, the largest first; `own` is the share
+  /// without what Daravel and the database did for them.
+  late final List<({ProfileFrame frame, double share, double own})> functions =
+      () {
+        final counts = <String, (ProfileFrame, int, int)>{};
+        for (final stack in data.stacks) {
+          final own = const {
+            ProfileOwner.application,
+            ProfileOwner.packages,
+          }.contains(_ownerOf(stack.frames));
+          for (final frame in stack.frames) {
+            if (frame.application) {
+              final key = '${frame.name} ${frame.location}';
+              final (_, all, its) = counts[key] ?? (frame, 0, 0);
+              counts[key] = (
+                frame,
+                all + stack.samples,
+                own ? its + stack.samples : its,
+              );
+              break;
+            }
+          }
         }
-      }
-    }
-    return [
-      for (final (frame, count) in counts.values)
-        (frame: frame, share: count / samples),
-    ]..sort((a, b) => b.share.compareTo(a.share));
-  }();
+        return [
+          for (final (frame, all, own) in counts.values)
+            (frame: frame, share: all / samples, own: own / samples),
+        ]..sort((a, b) => b.share.compareTo(a.share));
+      }();
 
   /// What stands out, the most expensive first.
   late final List<ProfileFinding> findings = [
@@ -326,14 +351,14 @@ final class ProfileReport {
   }
 
   Iterable<ProfileFinding> _cpuFindings() sync* {
-    for (final (:frame, :share) in functions) {
+    for (final (:frame, share: _, own: share) in functions) {
       final ms = share * cpuMs;
       if (share >= .25 && ms >= medianMs / 10) {
         yield ProfileFinding(
           ms,
           'CPU in ${frame.name} (${frame.location})',
-          '`${frame.name}` (${frame.location}) has ${_percent(share)} of the '
-              'CPU: ${_ms(ms)} of each answer.',
+          '`${frame.name}` (${frame.location}) computes ${_ms(ms)} of each '
+              'answer itself, ${_percent(share)} of the CPU.',
         );
       }
     }
@@ -472,7 +497,7 @@ final class ProfileReport {
     final names = seen
         .take(shown)
         .fold(0, (w, f) => f.frame.name.length > w ? f.frame.name.length : w);
-    for (final (:frame, :share) in seen.take(shown)) {
+    for (final (:frame, :share, own: _) in seen.take(shown)) {
       out.writeln(
         '${_shareOf(share)}  ${frame.name.padRight(names)}  ${frame.location}',
       );
@@ -542,7 +567,7 @@ final class ProfileReport {
         },
     ],
     'functions': [
-      for (final (:frame, :share) in functions)
+      for (final (:frame, :share, own: _) in functions)
         {
           'name': frame.name,
           'file': frame.file,
@@ -665,6 +690,7 @@ String? relationIn(String line) {
 }
 
 final List<RegExp> _relationCalls = [
+  RegExp(r'\bload(?:Missing)?\(\s*\[\s*(?:\w+\.)?rels\.(\w+)'),
   RegExp(r'''\.?load(?:Missing)?\(\s*\[\s*['"]([\w.]+)['"]'''),
   RegExp(r'''\brelatedQuery(?:<[^(]*>)?\(\s*['"](\w+)['"]'''),
   RegExp(r'\.load(?!Missing\b)([A-Z]\w*)\(\s*\)'),
