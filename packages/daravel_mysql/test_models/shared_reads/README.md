@@ -95,6 +95,8 @@ at the end only, and what TLC had found by then was right.
   nothing unread on it; so it does to the next that runs once more. (A second
   time is seen where nobody waits for it: whoever waits has it at once, and
   then it looks like theirs.)
+- `EndsOnce`: a batch ends once, also when its time is up while the driver asks
+  what the server's own limit has hit.
 - `AtMost`: no more connections of the pool are open, or being opened, than
   allowed. That of a KILL is not one of the pool, and comes on top.
 
@@ -157,6 +159,16 @@ breaks `ToldOnce` after 6 steps (mutant `joins`; `shared_reads_test.dart`, "one
 whose time is up when its turn comes"; `time_storm_test.dart` looks for others of
 the kind). It is in `One`, `Two` and `Live`; in `Three` nobody goes.
 
+That a batch could end twice was found by a reader, not here, and in no version
+of the driver but one without the rule that prevents it: no test missed that
+rule. When nobody waits for a batch any more, its connection has five seconds,
+and is closed then. If the driver has just asked what the server's limit has hit,
+that question has a time of its own (`TimeLimit.settling`); without that rule the
+batch fails with the question open, and the question ends it once more. The model
+let the batch end there as well, and took no notice. Now `Grace` waits for the
+question, and without that `EndsOnce` is broken (mutant `settling`;
+`shared_reads_test.dart`, "a batch that nobody waits for any more ends once").
+
 Something else came up when the model was compared with the code once more, in
 what it leaves out: the pool asked a connection that had rested for a minute
 `SELECT 1` without a limit, and one whose server says nothing any more kept its
@@ -188,7 +200,7 @@ By line as of 1.35.0, those of later without; `stamps.txt` has them by name. *dr
 | `KillLate`, `Stopped` | driver 2358 `_stop` |
 | `Late` | connection 4537 `ReadBatch._tellLate`; driver 2237 `onLate`, 2983 `_SharedRead.next` |
 | `LateAlone` | connection 2566 `_stopCommand` |
-| `Grace` | connection 4565 `ReadBatch._tooLate` |
+| `Grace` | connection 4565 `ReadBatch._tooLate`, `_timeLimit` (`settling`); `TimeLimit._rang` in `time_limit.dart` |
 | `Lost` | connection 3165 `_forceClose` |
 
 `Serve`, `Odd`, `KillRuns` and `StaleRuns` are the server's, `Gone` the

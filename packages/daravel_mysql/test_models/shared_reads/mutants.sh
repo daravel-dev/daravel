@@ -71,6 +71,7 @@ mutant One may 't.c[k].may' FALSE NextUserSafe
 mutant One lost '!.c[k].may = TRUE' '!.c[k].may = @' NextUserSafe
 mutant One wait 't.c[k].kill # "-"' FALSE BackOnce
 mutant One under 't.c[k].mode # "batch"' TRUE NothingUnread
+mutant One settling '~s.c[k].asks' TRUE EndsOnce
 mutant One opening 't.c[k].st = "opening"' FALSE AtMost
 mutant Two opening 't.c[k].st = "opening"' FALSE AtMost
 

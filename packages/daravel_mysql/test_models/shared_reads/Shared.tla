@@ -194,12 +194,13 @@ Over(t, k) ==
                                           !.kills = 0, !.from = 0, !.asks = FALSE]] IN
     IF t.c[k].kill # "-"                                         \* wait fence
     THEN u ELSE AfterKill(u, k)
-\* ReadBatch.fail, _forceClose: nobody gets anything.
+\* ReadBatch.fail, _forceClose: nobody gets anything. While the question is open
+\* the batch has ended but for that: this would end it a second time.
 Fail(t, k) ==
     LET lost == {i \in Range(t.c[k].line) : t.r[i].st = "sent"} IN
-    Over(Closed([t EXCEPT !.r = [i \in Callers |-> IF i \in lost
+    Over(Closed(Note([t EXCEPT !.r = [i \in Callers |-> IF i \in lost
                    THEN [t.r[i] EXCEPT !.st = "told", !.told = "unreachable", !.n = @ + 1]
-                   ELSE t.r[i]]], k), k)
+                   ELSE t.r[i]]], "ends", t.c[k].asks), k), k)
 \* _SentReads.undone: the n-th has to run once more. An error that came behind
 \* the first KILL may be what that did; so may rows, unless there is an error of
 \* a stopped statement for each KILL, or the server never stops without one.
@@ -318,10 +319,12 @@ LateAlone(k) ==
     /\ LET t == Tell(s, s.c[k].by, "timeout") IN
        \/ s' = HandOn(Closed(t, k), k)
        \/ s' = HandOn([t EXCEPT !.c[k] = [@ EXCEPT !.srv = <<>>, !.ans = <<>>, !.sig = FALSE]], k)
-\* ReadBatch._tooLate: nobody waits any more, and the grace is over.
+\* ReadBatch._tooLate: nobody waits any more, and the grace is over. An open
+\* question has its own time (TimeLimit.settling).
 Grace(k) ==
     /\ s.c[k].mode = "batch" /\ \A i \in Range(s.c[k].line) : s.r[i].st = "told"
     /\ TRUE                                                      \* grace fence
+    /\ ~s.c[k].asks                                              \* settling fence
     /\ s' = Fail(s, k)
 \* The connection ends, wherever it is.
 Lost(k) ==
@@ -365,6 +368,7 @@ NoForeignStop == \A i \in Callers : s.r[i].told # "killed"
 NothingCut == \A i \in Callers : s.r[i].told # "cut"
 NoStaleSend == "late" \notin s.bad
 BackOnce == "twice" \notin s.bad
+EndsOnce == "ends" \notin s.bad
 NothingUnread == "unread" \notin s.bad
 AtMost == Live(s) <= Max
 Heard == \A i \in Callers : s.r[i].st # "new" ~> s.r[i].st = "told"
