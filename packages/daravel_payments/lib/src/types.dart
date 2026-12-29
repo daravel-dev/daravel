@@ -274,7 +274,9 @@ abstract interface class PaymentGateway {
 
   /// Asks the gateway where the payment is now (reconciliation).
   /// [reference] is the [PaymentCheckout.reference] when the gateway needs
-  /// it rather than the order id.
+  /// it rather than the order id. One that cannot do without says so with
+  /// `ArgumentError.notNull('reference')`: a payment that has none is then
+  /// left as it is. Any other error reaches who asked.
   Future<PaymentEvent> status(String orderId, {String? reference});
 
   /// Verifies a webhook ([InvalidPaymentSignatureException] when it is

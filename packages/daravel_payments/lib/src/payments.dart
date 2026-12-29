@@ -1015,8 +1015,8 @@ final class PaymentManager {
       event = await this
           .gateway(record.gateway)
           .status(orderId, reference: record.reference);
-    } on ArgumentError {
-      if (record.reference != null) {
+    } on ArgumentError catch (error) {
+      if (record.reference != null || !_needsReference(error)) {
         rethrow;
       }
       // Given up, and the gateway needs the reference that nobody has.
@@ -1025,12 +1025,20 @@ final class PaymentManager {
     return apply(event);
   }
 
+  /// Whether [error] is the one of [PaymentGateway.status] without the
+  /// reference it needs.
+  static bool _needsReference(ArgumentError error) =>
+      error.name == 'reference' && error.invalidValue == null;
+
   Future<PaymentOutcome> _reconcileStarting(PaymentRecord record) async {
     PaymentEvent? event;
     try {
       event = await gateway(record.gateway).status(record.orderId);
-    } on ArgumentError {
-      // Needs the reference that nobody has.
+    } on ArgumentError catch (error) {
+      if (!_needsReference(error)) {
+        rethrow;
+      }
+      // Nobody has it.
     } on PaymentGatewayException catch (error) {
       if (error.status case final status? when status != 404) {
         rethrow;

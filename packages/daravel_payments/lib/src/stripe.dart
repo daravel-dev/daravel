@@ -129,7 +129,7 @@ final class StripeGateway implements PaymentGateway {
   @override
   Future<PaymentEvent> status(String orderId, {String? reference}) async {
     if (reference == null) {
-      throw ArgumentError.notNull('reference (the Checkout Session id)');
+      throw ArgumentError.notNull('reference');
     }
     final response = await _http.get(
       '$baseUrl/v1/checkout/sessions/${Uri.encodeComponent(reference)}',

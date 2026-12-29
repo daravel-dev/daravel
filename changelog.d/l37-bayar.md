@@ -5,6 +5,7 @@
 - `daravel_livekit`: an event whose route answered with an error reaches the handler again when LiveKit sends it again. A handler that had done half of its work before it failed does that half twice, unless it checks.
 - `daravel_payments`: `payment_type` of a Stripe payment is null when the session takes more than one payment method, where it was the first of them. The PaymentIntent has the one that was used.
 - `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` for a fraction of a shilling (UGX) or a króna (ISK), in the `amount` or the price of an item. Stripe charges whole ones only.
+- `daravel_payments`: a payment gateway of your own whose `status` cannot do without the reference says so with `ArgumentError.notNull('reference')`. `PaymentManager.reconcile` and `dartisan payment:check` took any `ArgumentError` for that, of a payment without an answer; every other one now reaches you.
 
 ### Fixed
 
@@ -26,3 +27,4 @@
 - `daravel_payments`: a Stripe session with an amount that says `no_payment_required` does not make its order paid, neither by its notification nor by `dartisan payment:check`, which took it as paid until now. Only one that costs nothing is paid that way.
 - `daravel_payments`: an amount in a currency without decimals is rounded to the two decimals of the order's column first, and then to a whole one. `10000.499` VND was sent as 10000 and stored as 10000.50, which is compared as 10001, so the paid order stayed `pending` as an `amountMismatch`.
 - `daravel_payments`: of a Stripe event that is not one of the four followed `checkout.session` ones only the type is read. An `order_id` of more than 255 characters in the metadata of a customer, or a field of another type, answered 400 or 500, and Stripe sent the event again. The webhook log holds the type of such an event, no longer its content.
+- `daravel_payments`: `dartisan payment:check --starting` goes on with the other payments after an error of any kind, such as a gateway that is set up wrongly, and ends with exit code 1.

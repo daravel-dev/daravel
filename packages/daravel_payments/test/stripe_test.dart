@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_payments/commands.dart';
 import 'package:daravel_payments/daravel_payments.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
 const secret = 'whsec_test';
@@ -129,6 +131,7 @@ void main() {
       );
       expect(answer, (200, '{"status":"applied"}'));
       expect((await record())!.status, PaymentStatus.paid);
+      expect((await record())!.paymentType, isNull, reason: 'nobody paid');
     },
   );
 
@@ -292,4 +295,83 @@ void main() {
     expect((await record())!.status, PaymentStatus.expired);
     expect((await record())!.paymentType, isNull);
   });
+
+  test('payment:check hides no other error of a gateway than the missing '
+      'reference', () async {
+    // Given up without a reference, once and while it is still starting.
+    for (final givenUp in const [false, true]) {
+      await app.run(() async {
+        final manager = Payment.manager..register(_Misconfigured());
+        final id = 'ORDER-$givenUp';
+        await expectLater(
+          Payment.checkout(
+            PaymentRequest(orderId: id, amount: 1000),
+            gateway: 'own',
+          ),
+          throwsA(isA<PaymentGatewayException>()),
+        );
+        if (givenUp) {
+          await DB
+              .table(PaymentManager.transactionsTable)
+              .where('order_id', id)
+              .update({'status': PaymentStatus.failed.name});
+        }
+        await expectLater(
+          manager.reconcile(id),
+          throwsA(
+            isA<ArgumentError>().having((e) => e.name, 'name', 'merchant'),
+          ),
+        );
+      });
+    }
+  });
+
+  test(
+    'payment:check --starting goes on after an error of one gateway',
+    () async {
+      Clock.fake(DateTime.utc(2026, 12, 23, 8));
+      addTearDown(Clock.restore);
+      down = true;
+      await app.run(() async {
+        Payment.manager.register(_Misconfigured());
+        for (final gateway in ['own', 'stripe']) {
+          await expectLater(
+            Payment.checkout(
+              const PaymentRequest(orderId: 'ORDER-1', amount: 1000),
+              gateway: gateway,
+            ),
+            throwsA(isA<PaymentGatewayException>()),
+          );
+        }
+      });
+      Clock.travel(const Duration(hours: 26));
+      final code = await DartisanRunner(
+        () => app,
+        commands: paymentCommands,
+      ).run(['payment:check', '--starting']);
+      expect(code, 1);
+      Future<PaymentRecord?> of(String gateway) =>
+          app.run(() => Payment.manager.find('ORDER-1', gateway: gateway));
+      expect((await of('stripe'))!.status, PaymentStatus.failed);
+      expect((await of('own'))!.starting, isTrue);
+    },
+  );
+}
+
+/// A gateway that finds a payment by the order, and is set up wrongly.
+final class _Misconfigured implements PaymentGateway {
+  @override
+  String get name => 'own';
+
+  @override
+  Future<PaymentCheckout> create(PaymentRequest request) async =>
+      throw const PaymentGatewayException('down', status: 503);
+
+  @override
+  Future<PaymentEvent> status(String orderId, {String? reference}) async =>
+      throw ArgumentError.value('', 'merchant', 'is empty');
+
+  @override
+  Future<PaymentEvent> parseWebhook(Request request) async =>
+      throw UnimplementedError();
 }
