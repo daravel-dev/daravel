@@ -278,4 +278,65 @@ void main() {
       await until(() => client.channels['news']!.subscribed, 'confirmed');
     },
   );
+
+  group('cut off without a close, as by a server for a client that took '
+      'nothing for too long', () {
+    late ServerSocket proxy;
+    late List<Socket> toClient;
+
+    // Everything passes, until the test ends the client's side.
+    setUp(() async {
+      toClient = [];
+      proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      proxy.listen((client) async {
+        toClient.add(client);
+        final upstream = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          server.port,
+        );
+        client.listen(
+          upstream.add,
+          onDone: upstream.destroy,
+          onError: (Object _) => upstream.destroy(),
+        );
+        upstream.listen(
+          client.add,
+          onDone: client.destroy,
+          onError: (Object _) => client.destroy(),
+        );
+        unawaited(client.done.then((_) {}, onError: (Object _) {}));
+        unawaited(upstream.done.then((_) {}, onError: (Object _) {}));
+      });
+    });
+
+    tearDown(() => proxy.close());
+
+    // A text frame of 4096 bytes, of which three arrive.
+    const half = [0x81, 0x7e, 0x10, 0x00, 0x7b, 0x22, 0x65];
+
+    for (final (what, bytes) in [
+      ('between two messages', const <int>[]),
+      ('in the middle of a message', half),
+    ]) {
+      test('$what: it reconnects and subscribes again', () async {
+        final client = echo(host: 'ws://127.0.0.1:${proxy.port}')..connect();
+        final heard = <Map<String, Object?>>[];
+        var told = 0;
+        client.channel('news')
+          ..subscribedTo(() => told++)
+          ..listen('.tick', heard.add);
+        await until(() => told == 1, 'subscribed');
+        toClient.single.add(bytes);
+        await toClient.single.flush();
+        toClient.single.destroy();
+        await until(() => told == 2, 'subscribed again');
+        expect(server.connections, hasLength(2));
+        server.event('news', 'tick', {'n': 1});
+        await until(() => heard.isNotEmpty, 'the event');
+        expect(heard, [
+          {'n': 1},
+        ]);
+      });
+    }
+  });
 }
