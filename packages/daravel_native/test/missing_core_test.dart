@@ -2,6 +2,7 @@
 // it: how to get one, or that there is none.
 import 'dart:ffi';
 
+import 'package:daravel/daravel.dart' show Env;
 import 'package:daravel_native/src/core/transport.dart';
 import 'package:daravel_native/src/hook/core_release.dart';
 import 'package:test/test.dart';
@@ -47,6 +48,19 @@ void main() {
     expect(
       CoreTransport.missing(abi: Abi.linuxX64, pins: null),
       allOf(contains('no released library'), contains('for linux-x64')),
+    );
+  });
+
+  test('its own send timeout goes first, and without it there is none: that of '
+      'the server counts', () {
+    Duration? read(Map<String, String> env) =>
+        CoreTransport.fromEnv(Env.fromMap(env)).sendTimeout;
+    expect(read(const {'HTTP_SEND_TIMEOUT': '5'}), isNull);
+    expect(read(const {'HTTP_NATIVE_SEND_TIMEOUT': ' '}), isNull);
+    expect(read(const {'HTTP_NATIVE_SEND_TIMEOUT': '0'}), Duration.zero);
+    expect(
+      read(const {'HTTP_NATIVE_SEND_TIMEOUT': '9', 'HTTP_SEND_TIMEOUT': '5'}),
+      const Duration(seconds: 9),
     );
   });
 }
