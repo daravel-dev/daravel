@@ -2,6 +2,9 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
 import 'package:test/test.dart';
@@ -30,6 +33,7 @@ void main() {
     Duration pong = const Duration(seconds: 30),
     Duration base = const Duration(milliseconds: 20),
     Duration max = const Duration(milliseconds: 200),
+    Random? random,
   }) {
     final client = Echo.reverb(
       key: 'app-key',
@@ -39,6 +43,7 @@ void main() {
       pongTimeout: pong,
       reconnectBase: base,
       reconnectMax: max,
+      random: random,
       autoConnect: false,
     );
     clients.add(client);
@@ -284,4 +289,134 @@ void main() {
       },
     );
   }
+
+  group('past the rate limit of the server', () {
+    // As Laravel Reverb and Daravel do it: a window per connection, a
+    // message past it refused unread, with an error that names no channel.
+    void limit(int most, Duration window, {bool terminate = false}) {
+      final windows = <WebSocket, (int, DateTime)>{};
+      server.intercept = (frame, socket) {
+        final now = DateTime.now();
+        var (count, ends) = windows[socket] ?? (0, now.add(window));
+        if (!now.isBefore(ends)) {
+          (count, ends) = (0, now.add(window));
+        }
+        if (count < most) {
+          windows[socket] = (count + 1, ends);
+          return false;
+        }
+        if (socket.readyState != WebSocket.open) {
+          return true;
+        }
+        socket.add(
+          jsonEncode({
+            'event': 'pusher:error',
+            'data': '{"code":4301,"message":"Rate limit exceeded"}',
+          }),
+        );
+        if (terminate) {
+          unawaited(socket.close(4301));
+        }
+        return true;
+      };
+    }
+
+    test('every channel is subscribed in the end, on one connection', () async {
+      limit(2, const Duration(milliseconds: 300));
+      final client = echo();
+      final names = ['a', 'b', 'c', 'd', 'e'];
+      for (final name in names) {
+        client.channel(name);
+      }
+      final errors = <Map<String, Object?>>[];
+      client.onError.listen(errors.add);
+      client.connect();
+      await until(
+        () => client.channels.values.every((c) => c.subscribed),
+        'all of them, only ${[for (final c in client.channels.values)
+          if (c.subscribed) c.name]}',
+      );
+      expect(server.connections, hasLength(1));
+      expect(errors, isNotEmpty);
+      expect(errors, everyElement(containsPair('code', 4301)));
+      // Nothing more is sent once they are.
+      final sent = server.received.length;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(server.received, hasLength(sent));
+    });
+
+    test('a channel that was left meanwhile is not asked for again', () async {
+      limit(1, const Duration(milliseconds: 300));
+      final client = echo()
+        ..channel('a')
+        ..channel('b')
+        ..connect();
+      await until(() => subscribes('b') == 1, 'refused');
+      client.leave('b');
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(subscribes('b'), 1);
+      expect(client.channels.keys, ['a']);
+      client.channel('b');
+      await until(() => client.channels['b']!.subscribed, 'joined after all');
+    });
+
+    test(
+      'authorized once: the frame is sent again, not the question',
+      () async {
+        limit(1, const Duration(milliseconds: 300));
+        var asked = 0;
+        final client = echo(
+          auth: EchoAuth.custom((_, _) {
+            asked++;
+            return {'auth': 'key:signature'};
+          }),
+        )..connect();
+        final channels = [client.private('a'), client.private('b')];
+        await until(() => channels.every((c) => c.subscribed), 'both');
+        expect(asked, 2);
+      },
+    );
+
+    test('closed for it (4301), the tries grow apart', () async {
+      limit(1, const Duration(seconds: 60), terminate: true);
+      final client = echo(
+        base: const Duration(milliseconds: 100),
+        max: const Duration(milliseconds: 800),
+        random: const _Longest(),
+      );
+      final watch = Stopwatch();
+      final tries = <int>[];
+      client.onConnectionStateChange.listen((state) {
+        if (state == EchoConnectionState.unavailable) {
+          watch
+            ..reset()
+            ..start();
+        } else if (state == EchoConnectionState.connecting) {
+          tries.add(watch.elapsedMilliseconds);
+        }
+      });
+      client
+        ..channel('a')
+        ..channel('b')
+        ..connect();
+      await until(() => tries.length == 6, 'five tries more');
+      for (final (i, least) in [0, 100, 200, 400, 800, 800].indexed) {
+        expect(tries[i], greaterThanOrEqualTo(least - 5), reason: '$tries');
+      }
+    });
+  });
+}
+
+/// Always the largest number: the jitter adds all it can.
+final class _Longest implements Random {
+  const _Longest();
+
+  @override
+  int nextInt(int max) => max - 1;
+
+  @override
+  bool nextBool() => true;
+
+  @override
+  double nextDouble() => 0.999;
 }

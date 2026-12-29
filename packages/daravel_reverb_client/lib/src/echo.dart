@@ -148,6 +148,18 @@ final class Echo {
   /// The tries in a row that ran out of [connectTimeout].
   int _silent = 0;
   int _attempts = 0;
+
+  /// How long the connection has been established.
+  final Stopwatch _up = Stopwatch();
+
+  /// The closes in a row for the rate limit (4301), each soon after the
+  /// connection was established.
+  int _limited = 0;
+
+  /// Sends the subscriptions again that the rate limit may have refused,
+  /// and how often in a row it did so without one confirmed.
+  Timer? _againTimer;
+  int _again = 0;
   bool _closing = false;
 
   /// The connection's socket id once connected: the `X-Socket-ID` header
@@ -443,6 +455,14 @@ final class Echo {
       _setState(EchoConnectionState.disconnected);
       return;
     }
+    if (code == 4301) {
+      // Over the rate limit: the next connection subscribes the same
+      // channels, and is closed for it as soon. One that lasted counts anew.
+      if (_up.elapsed > reconnectMax) {
+        _limited = 0;
+      }
+      _attempts = _limited++;
+    }
     final delay = code != null && code >= 4200 && code < 4300
         ? Duration.zero
         : _backoff();
@@ -467,7 +487,8 @@ final class Echo {
     for (final channel in _channels.values) {
       channel
         .._subscribed = false
-        .._pending = false;
+        .._pending = false
+        .._sent = null;
     }
     if (auth case final ClosableEchoAuth closable) {
       closable.close(socketId);
@@ -476,10 +497,11 @@ final class Echo {
 
   /// The next reconnect delay: exponential, capped, with jitter (half to
   /// all of it) so clients do not all come back at once.
-  Duration _backoff() {
-    final exp = reconnectBase * pow(2, _attempts.clamp(0, 16)).toInt();
+  Duration _backoff() => _delay(_attempts++);
+
+  Duration _delay(int attempts) {
+    final exp = reconnectBase * pow(2, attempts.clamp(0, 16)).toInt();
     final capped = exp > reconnectMax ? reconnectMax : exp;
-    _attempts++;
     final ms = capped.inMilliseconds;
     return Duration(milliseconds: ms ~/ 2 + _random.nextInt(ms ~/ 2 + 1));
   }
@@ -488,6 +510,8 @@ final class Echo {
     _activityTimer?.cancel();
     _pongTimer?.cancel();
     _connectTimer?.cancel();
+    _againTimer?.cancel();
+    _againTimer = null;
     _activityTimer = null;
     _pongTimer = null;
     _connectTimer = null;
@@ -507,6 +531,22 @@ final class Echo {
         // No pong: the connection is gone without a close.
         _abandon(4201, 4201);
       });
+    });
+  }
+
+  /// The server refused a message for its rate limit, without saying which:
+  /// the subscriptions it has not confirmed are sent again after a pause, a
+  /// longer one each time that confirmed none, until it takes them.
+  void _sendAgain() {
+    if (_againTimer != null ||
+        !_channels.values.any((channel) => channel._sent != null)) {
+      return;
+    }
+    _againTimer = Timer(_delay(_again++), () {
+      _againTimer = null;
+      for (final channel in [..._channels.values]) {
+        channel._sendAgain();
+      }
     });
   }
 
@@ -548,6 +588,10 @@ final class Echo {
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
         _silent = 0;
+        _again = 0;
+        _up
+          ..reset()
+          ..start();
         _connectTimer?.cancel();
         _connectTimer = null;
         _setState(EchoConnectionState.connected);
@@ -577,6 +621,8 @@ final class Echo {
         if (refused && socket != null && identical(_socket, socket)) {
           final code = data['code'];
           _abandon(code is int ? code : null);
+        } else if (data['code'] == 4301) {
+          _sendAgain();
         }
       default:
         if (channelName is String && event is String) {
@@ -629,6 +675,9 @@ base class EchoChannel {
   /// A subscription is on its way (authorizing, or sent and not yet
   /// confirmed).
   bool _pending = false;
+
+  /// The subscription as it was sent, until the server answers it.
+  Map<String, Object?>? _sent;
 
   /// Left while [_pending]: unsubscribed once confirmed.
   bool _cancelled = false;
@@ -754,16 +803,36 @@ base class EchoChannel {
       _echo.leaveChannel(name);
       return;
     }
-    _echo._send({
-      'event': 'pusher:subscribe',
-      'data': {'channel': name, ...authorization},
-    });
+    _echo._send(
+      _sent = {
+        'event': 'pusher:subscribe',
+        'data': {'channel': name, ...authorization},
+      },
+    );
+  }
+
+  /// Sends the subscription again when the server has not answered it; one
+  /// left meanwhile is undone, in case the server has it after all.
+  void _sendAgain() {
+    final sent = _sent;
+    if (sent == null) {
+      return;
+    }
+    if (!_cancelled) {
+      _echo._send(sent);
+      return;
+    }
+    _pending = false;
+    _subscribed = true;
+    _echo.leaveChannel(name);
   }
 
   void _receive(String event, Object? raw) {
     switch (event) {
       case 'pusher_internal:subscription_succeeded':
         _pending = false;
+        _sent = null;
+        _echo._again = 0;
         _subscribed = true;
         if (_cancelled) {
           // Left while subscribing: leave now, and tell no listener.
@@ -777,6 +846,7 @@ base class EchoChannel {
         return;
       case 'pusher:subscription_error':
         _pending = false;
+        _sent = null;
         if (_cancelled) {
           _echo.leaveChannel(name);
           return;
