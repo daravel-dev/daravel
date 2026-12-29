@@ -250,8 +250,8 @@ final class S3Client {
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
-        // The other 5xx are no refusals: nobody knows what was done.
-        answerLost |= const {500, 502, 504}.contains(response.statusCode);
+        // 502 and 504 are a gateway's: what S3 answered is lost.
+        answerLost |= const {502, 504}.contains(response.statusCode);
         try {
           await _drain(response, target, method);
         } on ConnectionException {

@@ -323,6 +323,7 @@ void main() {
     for (final (name, first) in const [
       ('its first answer was that there is no such upload', 404),
       ('it was refused first, and not begun', 503),
+      ('it had failed first', 500),
     ]) {
       test('has failed when $name, whatever object is there', () async {
         final s3 = await losing(stored: true, first: first);
