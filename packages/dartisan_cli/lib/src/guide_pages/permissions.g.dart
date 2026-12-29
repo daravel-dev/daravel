@@ -27,7 +27,9 @@ Application createApp() => Application.configure(basePath: basePath)
 `CreatePermissionTables` creates `roles`, `permissions`, `model_has_roles`,
 `model_has_permissions` and `role_has_permissions` with Spatie's columns,
 keys and index names, and does nothing when `permissions` exists already,
-so a database that ran Spatie's migration keeps it.
+so a database that ran Spatie's migration keeps it. With only some of the
+others there (a run on MySQL that stopped part way), it throws and names those
+that are missing.
 
 ## The model
 
@@ -351,7 +353,8 @@ with Spatie's migration: move them with an `UPDATE` when your first team
 has another key. Each of `model_has_roles` and `model_has_permissions` is
 copied into a new table, since a primary key cannot be changed in place
 on every database; their team column keeps the default of `1` that
-Spatie's migration gives it. Each step is skipped when done already, so a
+Spatie's migration gives it, and the other columns the type, length and
+collation they had (on SQLite those of a new table). Each step is skipped when done already, so a
 run that stopped part way (MySQL cannot roll a schema change back) is
 finished by the next; the old unique index of `roles` is found by its
 columns, whatever its name, and a new pivot left without its indexes or
@@ -374,7 +377,11 @@ PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
 rebuild cannot run in one. A rollback of `AddPermissionTeamFields` leaves the
 tables as they are, as that of Spatie's migration does: the team columns, the
 index below and every assignment stay, and the next `migrate` finds each step
-done.
+done. What turns teams off is `PERMISSION_TEAMS`: without it nobody reads the
+team, so a role given in one team holds everywhere, and the same role given to
+a model in two teams is one. The rollback logs a warning that counts both when
+roles or permissions are given in more than one team; take away what should
+not hold before you turn teams off.
 
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
@@ -384,13 +391,17 @@ to the tables meets too: a partial index on PostgreSQL and SQLite, an
 expression in the index on MySQL from 8.0.13, and on MariaDB, and MySQL
 before 8.0.13, a generated column `global_role` (1 for a global role)
 that the index covers. MariaDB keeps it out of `SELECT *`; on such an
-older MySQL a role has it among its attributes; a `global_role` column
+older MySQL a role has it among its attributes, and Laravel's
+`$role->replicate()` copies it, which the server refuses to insert: write
+`$role->replicate(['global_role'])` there (Daravel's leaves it out by
+itself). A `global_role` column
 that is not that one (the application's) is refused before anything is
 changed, never indexed. A team column named `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
 table is made. On SQLite an index by that name that names a collation of its
 own (`name COLLATE BINARY`) is made again, so that it compares names as the
-column does. For teams tables that a
+column does, and so is one on MySQL and MariaDB over the beginning of a name
+only (`name(50)`), which refuses two names that begin alike. For teams tables that a
 Laravel application made, list `AddPermissionTeamFields` too, to add it.
 When `roles` already holds a global role twice, as the database compares
 names (under MySQL's default collation `Admin` and `admin` are one), the
@@ -439,8 +450,10 @@ final List<CommandFactory> commands = [...permissionCommands];
 it, Daravel assigns, Laravel reads it (`hasRole`, `can`), on tables
 without teams. The teams tables are Spatie's shape and its rules (a role
 given in one team, global roles with a null team), so a Laravel
-application with `'teams' => true` shares them; the script does not run
-that variant yet. UUID model keys are not supported yet.
+application with `'teams' => true` shares them. The script does not run
+that variant: `test/laravel_teams_rows_test.dart` of the package checks it
+against the tables and rows that Spatie's source writes, in both directions.
+UUID model keys are not supported yet.
 
 ## Laravel equivalents
 
