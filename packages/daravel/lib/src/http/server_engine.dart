@@ -34,6 +34,7 @@ import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'serve_clock.dart';
+import 'sse_body.dart';
 import 'stop_census.dart';
 import 'server_transport.dart';
 import 'transport_handshake.dart';
@@ -246,7 +247,12 @@ final class ServeOptions {
     this.drainDelay = Duration.zero,
     this.engine,
     this.memory = const MemoryThresholds(),
+    this.reportForcedStop = false,
   });
+
+  /// The exit code of a server whose stop was forced, when
+  /// [reportForcedStop] asks for one.
+  static const int forcedStopExitCode = 13;
 
   /// The [engine] that is `dart:io`'s, the default.
   static const String ioEngine = 'io';
@@ -320,6 +326,7 @@ final class ServeOptions {
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
       memory: MemoryThresholds.fromEnv(env),
+      reportForcedStop: env.boolean('SHUTDOWN_REPORT_FORCED'),
       readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
@@ -529,6 +536,12 @@ final class ServeOptions {
 
   /// How long shutdown waits for requests in progress (`SHUTDOWN_TIMEOUT`).
   final Duration shutdownTimeout;
+
+  /// Whether a stop that cut requests or jobs off, because [shutdownTimeout]
+  /// was over, ends `Application.serveWith` with [forcedStopExitCode] instead
+  /// of 0 (`SHUTDOWN_REPORT_FORCED`). A stop that ended with another code for
+  /// a reason of its own (a crash, the memory limit) keeps it.
+  final bool reportForcedStop;
 
   /// How long a drain keeps the connections accepted just before it, while
   /// no new one is accepted, so their requests arrive and are answered
@@ -1203,13 +1216,18 @@ final class ServerEngine {
   int _lagExpectedUs = 0;
   int _lagUs = 0;
 
-  /// When a request last took its slot or gave it back: [lagIdleStop]
-  /// counts from then.
+  /// When there last was something to do: a request took its slot or gave
+  /// it back, or a streamed body was begun, written to or ended. [_lagCalm]
+  /// and [lagIdleStop] count from then.
   int _lagBusyUs = 0;
 
-  /// Whether a request gave its slot back since the last tick, also one
-  /// that came since: the tick moves [_lagBusyUs] on.
-  bool _lagReleased = false;
+  /// Whether there was since the last tick, but for a request that came: the
+  /// tick moves [_lagBusyUs] on.
+  bool _lagStirred = false;
+
+  /// The requests in flight whose handler has answered with a streamed body
+  /// that is being written: they are no work while nothing is written.
+  int _streaming = 0;
   int _poolWindowStartUs = 0;
   int _poolWindowMinUs = -1;
   int _poolWindowWaits = 0;
@@ -1222,24 +1240,32 @@ final class ServerEngine {
 
   /// How often the lag timer runs; the measured lag is at least this
   /// coarse, so the smallest useful [ServeOptions.maxQueueDelay] is a few
-  /// ticks. The timer runs only while requests are being handled and for
-  /// [lagIdleStop] after the last one, so an idle isolate does not wake up
-  /// for it. An upgraded WebSocket holds no slot and does not keep it
-  /// running; a response still being written (a long streamed response)
-  /// does.
+  /// ticks. The timer runs only while requests are being handled and for a
+  /// few ticks after the last one, so an idle isolate does not wake up for
+  /// it. An upgraded WebSocket holds no slot and does not keep it running,
+  /// nor does a streamed response (server-sent events) that writes nothing:
+  /// each write is work.
   static const Duration lagTick = Duration(milliseconds: 5);
 
-  /// How long the engine must have been idle (nothing in flight) before the
-  /// lag timer stops itself, which it does not do while the measured lag is
-  /// over [ServeOptions.maxQueueDelay]. Not at once: a burst of synchronous requests is
-  /// handled one after another and the in-flight count can touch zero
-  /// between two of them, which must not reset the measured lag.
+  /// How long the engine must have been idle (nothing in flight but streams
+  /// that write nothing) before the lag timer stops itself, whatever was
+  /// measured, unless the lag is over [ServeOptions.maxQueueDelay]. It stops
+  /// a few ticks after the last work when nothing it has measured is near a
+  /// limit: the next request then starts from zero and is judged no
+  /// differently.
   static const Duration lagIdleStop = Duration(seconds: 1);
+
+  /// How long the engine must have been idle before the lag timer stops when
+  /// all [_isCalm]. Not at once: a burst of synchronous requests is handled
+  /// one after another and the in-flight count can touch zero between two of
+  /// them, which must not reset the measured lag; and requests that follow
+  /// one another share a timer.
+  static const Duration _lagCalm = Duration(milliseconds: 20);
 
   /// Whether the lag timer is running: only with
   /// [ServeOptions.maxQueueDelay] or [HandlerConcurrency.auto], from the
-  /// first accepted request until the engine has been idle for
-  /// [lagIdleStop].
+  /// first accepted request until a few ticks after the last work, or
+  /// [lagIdleStop] after it when the engine was near a limit.
   bool get lagTimerActive => _lagTimer != null;
 
   /// Requests this engine is handling right now (open WebSockets are not
@@ -1300,7 +1326,7 @@ final class ServerEngine {
   /// over the last few ticks, or how overdue the next tick already is when
   /// that is more. Zero without [ServeOptions.maxQueueDelay], and the lag is
   /// zero while the lag timer is stopped (it runs only while requests are
-  /// being handled and for [lagIdleStop] after the last one; see [lagTick]).
+  /// being handled and a little longer; see [lagTick]).
   ///
   /// It is also the standing wait for a pooled database connection when
   /// that is more and the lag timer runs (see [recordPoolWait]), and how
@@ -1373,7 +1399,7 @@ final class ServerEngine {
     _lagUs = 0;
     _lagExpectedUs = start + lagTick.inMicroseconds;
     _lagBusyUs = start;
-    _lagReleased = false;
+    _lagStirred = false;
     _poolWindowStartUs = start;
     _poolWindowMinUs = -1;
     _poolWindowWaits = 0;
@@ -1385,8 +1411,8 @@ final class ServerEngine {
     _lagTimer = Timer.periodic(lagTick, (timer) {
       RequestFramingSocket.tick();
       final now = ServeClock.read();
-      if (_lagReleased) {
-        _lagReleased = false;
+      if (_lagStirred) {
+        _lagStirred = false;
         _lagBusyUs = now;
       }
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
@@ -1411,9 +1437,11 @@ final class ServerEngine {
         _shedBefore = _shed;
         _socket?.isHurried = _isRefusing;
       }
-      if (_inFlight == 0 &&
-          now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
-          (limitUs == null || _lagUs <= limitUs)) {
+      final idleUs = now - _lagBusyUs;
+      if (_inFlight == _streaming &&
+          (idleUs >= lagIdleStop.inMicroseconds
+              ? limitUs == null || _lagUs <= limitUs
+              : idleUs >= _lagCalm.inMicroseconds && _isCalm(late))) {
         // Not while the loop is behind: work that blocked it without a
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
@@ -1426,6 +1454,54 @@ final class ServerEngine {
         _pools.clear();
       }
     });
+  }
+
+  /// Whether nothing the lag timer has measured would make the next request
+  /// fare otherwise than a start from zero does: the loop is on time ([late]
+  /// is this tick's delay), no wait for a connection is over the limit, and
+  /// [HandlerConcurrency.auto] holds nobody back.
+  bool _isCalm(int late) {
+    if (_controller case final controller?
+        when controller.limit < controller.max) {
+      return false;
+    }
+    final limitUs = options.maxQueueDelay?.inMicroseconds;
+    return limitUs == null ||
+        !_isRefusing &&
+            max(late, _lagUs) <= limitUs ~/ 4 &&
+            max(_poolPreviousUs, _poolWindowMinUs) <= limitUs;
+  }
+
+  /// There is something to do that is no request which came: the lag timer
+  /// goes on, or starts for a stream that writes again.
+  void _stir() {
+    _lagStirred = true;
+    if (_lagTimer == null && _streaming > 0) {
+      // Not in the zone of the request that writes.
+      _zone.run(() => _startLagTimer(ServeClock.read()));
+    }
+  }
+
+  /// [response], each write of whose streamed body is work for the lag timer
+  /// ([_stir]). It counts as [_streaming] until [_streamed].
+  Response _streams(Response response, StreamBody body) {
+    _streaming++;
+    _lagStirred = true;
+    return response.withBody(
+      StreamBody(
+        body.stream.map((bytes) {
+          _stir();
+          return bytes;
+        }),
+        contentLength: body.contentLength,
+      ),
+    );
+  }
+
+  /// A streamed body has ended: what follows is work again.
+  void _streamed() {
+    _stir();
+    _streaming--;
   }
 
   /// Hands the worker's readings to [controller] and applies the limit it
@@ -1490,9 +1566,15 @@ final class ServerEngine {
   /// queue. So does one slow checkout alone, such as a connection the pool
   /// had to open again: it waits for the connect, not behind other queries.
   /// Without effect without [ServeOptions.maxQueueDelay], and ignored while
-  /// the lag timer is stopped (no request in flight).
+  /// the lag timer is stopped (no request in flight), but for a wait over the
+  /// limit while a stream is open, whose queries wait like any others.
   @internal
   void recordPoolWait(Duration waited) {
+    if (_streaming > 0) {
+      if (options.maxQueueDelay case final limit? when waited > limit) {
+        _stir();
+      }
+    }
     if (_lagTimer == null) {
       return;
     }
@@ -2098,6 +2180,7 @@ final class ServerEngine {
   /// says how many are served at once, and not that the server is behind.
   void _countShed(String method, String path) {
     _shed++;
+    _stir();
     final wasLate = _socket?.isLate ?? false;
     // Not when only [ServeOptions.maxInFlight] refuses it.
     final most = options.maxInFlight;
@@ -3088,6 +3171,69 @@ final class ServerEngine {
     }, status: 500);
   }
 
+  /// Writes [response] to [httpRequest].
+  Future<void> _write(
+    Response response,
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+  ) {
+    if (response.body case final StreamBody body) {
+      return _writeStream(response, body, httpRequest, connection);
+    }
+    return response.writeTo(
+      httpRequest.response,
+      sinkZone: _zone,
+      head: httpRequest.method == 'HEAD',
+    );
+  }
+
+  /// Writes [response] with its streamed [body] to [httpRequest]; it counts
+  /// as [_streams] tells meanwhile.
+  ///
+  /// A client that was cut off for being slow ([SseBody]) loses its
+  /// connection when nothing arrived in [BufferedWebSocket.closeGraceCap],
+  /// from one look to the next: no byte, or no chunk where the system does
+  /// not tell of bytes ([RequestFramingSocket.reached]). `dart:io` would wait
+  /// for it for as long as it keeps that open. Not sooner: the system of a
+  /// client that reads slowly makes room in steps, of hundreds of kilobytes
+  /// or more, and nothing arrives between two of them.
+  Future<void> _writeStream(
+    Response response,
+    StreamBody body,
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+  ) async {
+    Timer? giveUp;
+    if (body.stream case final SseBody events) {
+      // Closed with its connection.
+      // ignore: close_sinks
+      final socket = connection ?? RequestFramingSocket.of(httpRequest);
+      (int, int?) taken() => (events.taken, socket?.reached?.bytes);
+      void wait() {
+        final before = taken();
+        giveUp = Timer(BufferedWebSocket.closeGraceCap, () {
+          if (taken() == before) {
+            httpRequest.response.deadline = Duration.zero;
+          } else {
+            wait();
+          }
+        });
+      }
+
+      events.onCutOff = wait;
+    }
+    try {
+      await _streams(response, body).writeTo(
+        httpRequest.response,
+        sinkZone: _zone,
+        head: httpRequest.method == 'HEAD',
+      );
+    } finally {
+      giveUp?.cancel();
+      _streamed();
+    }
+  }
+
   /// The answer in place of [response], whose header [name] cannot be sent:
   /// the error page, and the error reported, as if the handler had thrown.
   /// The kernel does so for what a route answers, behind the global
@@ -3236,7 +3382,7 @@ final class ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
-        _lagReleased = true;
+        _lagStirred = true;
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -3410,11 +3556,7 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    await response.writeTo(
-                      raw!.response,
-                      sinkZone: _zone,
-                      head: raw!.method == 'HEAD',
-                    );
+                    await _write(response, raw!, connection);
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
                     if (refused) {

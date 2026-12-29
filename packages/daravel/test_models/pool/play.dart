@@ -17,7 +17,9 @@ final class Scene {
     this.shared = 0,
     this.ones = 0,
     this.quitters = 0,
+    this.leavers = 0,
     this.reads = 0,
+    this.readLeavers = 0,
     this.ends = const [End.well],
     this.connects = const ['ok'],
     this.resets = const ['ok'],
@@ -42,8 +44,14 @@ final class Scene {
   /// The same, who may stop waiting for a connection.
   final int quitters;
 
+  /// The same, whose token may be cancelled while they wait.
+  final int leavers;
+
   /// Callers with a read that shares.
   final int reads;
+
+  /// The same, whose token may be cancelled while they wait.
+  final int readLeavers;
   final List<End> ends;
   final List<String> connects;
   final List<String> resets;
@@ -171,6 +179,52 @@ const List<Scene> scenes = [
     hasTime: true,
     closes: [false, true],
   ),
+  Scene(
+    'leavers',
+    ones: 1,
+    leavers: 2,
+    ends: [End.well, End.dirty],
+    connects: ['ok', 'fails'],
+    hasTime: true,
+  ),
+  Scene(
+    'leavers-turns',
+    max: 1,
+    ones: 1,
+    leavers: 2,
+    ends: [End.well, End.dirty, End.dies],
+    connects: ['ok', 'fails'],
+    closes: [false, true],
+    hasTurns: true,
+  ),
+  Scene(
+    'leavers-full',
+    ones: 1,
+    leavers: 1,
+    connects: ['ok', 'refused'],
+    hasTurns: true,
+  ),
+  Scene(
+    'shared-leavers',
+    max: 1,
+    shared: 2,
+    ones: 1,
+    leavers: 1,
+    reads: 1,
+    readLeavers: 1,
+    connects: ['ok', 'fails'],
+    hasDeaths: true,
+    hasTime: true,
+  ),
+  Scene(
+    'shared-leavers-turns',
+    max: 1,
+    shared: 2,
+    leavers: 1,
+    reads: 2,
+    readLeavers: 1,
+    hasTurns: true,
+  ),
 ];
 
 /// What is wrong.
@@ -190,8 +244,14 @@ final class Caller {
 
   final int id;
 
-  /// `one`, `quitter` or `read`.
+  /// `one`, `quitter`, `leaver`, `read` or `read-leaver`.
   final String kind;
+  bool get isRead => kind.startsWith('read');
+
+  /// What ends its wait, when it is a leaver.
+  late final CancellationToken? token = kind.endsWith('leaver')
+      ? CancellationToken()
+      : null;
   Phase phase = Phase.fresh;
 
   /// When it asked, and as which of all.
@@ -224,7 +284,9 @@ final class Play {
     for (final (kind, count) in [
       ('one', scene.ones),
       ('quitter', scene.quitters),
+      ('leaver', scene.leavers),
       ('read', scene.reads),
+      ('read-leaver', scene.readLeavers),
     ]) {
       for (var i = 0; i < count; i++) {
         callers.add(Caller(callers.length, kind));
@@ -266,13 +328,15 @@ final class Play {
   void _start(Caller caller) {
     _asks(caller);
     runZoned(
-      () => unawaited(caller.kind == 'read' ? _read(caller) : _one(caller)),
-      zoneValues: {#caller: caller.id},
+      () => unawaited(caller.isRead ? _read(caller) : _one(caller)),
+      zoneValues: {#caller: caller.id, #token: caller.token},
     );
   }
 
   void _failed(Caller caller, Object error) {
-    if (error is! TimeoutException && error is! PgException) {
+    if (error is! TimeoutException &&
+        error is! PgException &&
+        !(error is OperationCancelledException && _hasLeft(caller))) {
       world.uncaught.add('caller ${caller.id} got $error');
     }
     caller
@@ -280,8 +344,19 @@ final class Play {
       ..phase = Phase.done;
   }
 
+  static bool _hasLeft(Caller caller) => caller.token?.isCancelled ?? false;
+
+  void _notLeft(Caller caller, PgWireConnection connection) {
+    if (_hasLeft(caller)) {
+      world.uncaught.add(
+        'connection ${connection.id} goes to caller ${caller.id}, who has left',
+      );
+    }
+  }
+
   /// Notes in the model's own books that [caller] has [connection] alone.
   void _own(Caller caller, PgWireConnection connection) {
+    _notLeft(caller, connection);
     if (connection.owner case final other?) {
       world.uncaught.add(
         'connection ${connection.id} goes to caller ${caller.id} while caller '
@@ -375,6 +450,7 @@ final class Play {
         return;
       }
       final connection = line.connection;
+      _notLeft(caller, connection);
       _lines[connection] = line;
       if (connection.owner case final other?) {
         world.uncaught.add(
@@ -432,6 +508,7 @@ final class Play {
   static bool _isCall(String move) =>
       move.endsWith('asks') ||
       move.endsWith('waits no longer') ||
+      move.endsWith('gives up') ||
       move.startsWith('close');
 
   /// What can happen now, by name.
@@ -450,6 +527,14 @@ final class Play {
         case Phase.waits:
           if (caller.kind == 'quitter' && !caller.hasQuit) {
             can['$id waits no longer'] = () => caller.hasQuit = true;
+          }
+          if (caller.token case final token? when !token.isCancelled) {
+            can['$id gives up'] = () {
+              // In the same turn it may have a connection by now.
+              if (caller.phase == Phase.waits) {
+                token.cancel();
+              }
+            };
           }
         case Phase.works:
           for (final end in scene.ends) {
@@ -639,6 +724,11 @@ final class Play {
     if (world.uncaught.isNotEmpty) {
       _wrong('${world.uncaught.first}');
     }
+    for (final caller in callers) {
+      if (caller.phase == Phase.waits && _hasLeft(caller)) {
+        _wrong('caller ${caller.id} has left, and still waits');
+      }
+    }
     final free = pool.free;
     if (free.toSet().length != free.length) {
       _wrong('a connection is free twice');
@@ -671,6 +761,9 @@ final class Play {
       _wrong('${pool.taken} connections, and ${pool.room} are allowed');
     }
     final waits = pool.waiting.length + pool.reading.length;
+    if (waits > callers.where((one) => one.phase == Phase.waits).length) {
+      _wrong('one that waits no more stands in the queue');
+    }
     if (waits > 0 && (free.isNotEmpty || pool.taken < pool.room)) {
       _wrong('$waits wait while there is a connection or a place');
     }
@@ -809,7 +902,7 @@ final class Play {
   /// Whether the deadline of [caller] still counts though it has its place: a
   /// connection is opened or reset for it, and there may be another try.
   static bool _counts(Caller caller) =>
-      caller.phase == Phase.waits &&
+      (caller.phase == Phase.waits || _hasLeft(caller)) &&
       world.all.any(
         (one) =>
             one.by == caller.id &&

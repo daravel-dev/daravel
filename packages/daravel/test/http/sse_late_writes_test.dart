@@ -130,8 +130,8 @@ void main() {
     // Not at once.
     expect(watch.elapsedMilliseconds, greaterThan(100));
     expect(slow.count(SlowClients.sse), 1);
-    // What waited is still sent, and no end event.
-    expect(await rest(chunks), endsWith('c\n\nretry: 1000\n\n'));
+    // None of what waited, and no end event.
+    expect(await rest(chunks), 'retry: 1000\n\n');
   });
 
   test('one that takes less than comes is ended', () async {

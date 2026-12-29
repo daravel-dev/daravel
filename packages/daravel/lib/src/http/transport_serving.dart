@@ -278,7 +278,7 @@ extension _TransportServing on ServerEngine {
   /// A request left [_inFlight].
   void _released() {
     _inFlight--;
-    _lagReleased = true;
+    _lagStirred = true;
     if (_inFlight == 0) {
       _idle?.complete();
       _idle = null;
@@ -707,6 +707,10 @@ final class _Serving {
     if (_end == .refused) {
       engine._given.refuses(exchange);
     }
+    final body = response.body;
+    if (body is StreamBody) {
+      response = engine._streams(response, body);
+    }
     Future<void> written;
     try {
       written = exchange.respond(
@@ -714,6 +718,9 @@ final class _Serving {
       );
     } catch (error, stackTrace) {
       written = Future<void>.error(error, stackTrace);
+    }
+    if (body is StreamBody) {
+      written = written.whenComplete(engine._streamed);
     }
     if (identical(written, ServerTransportExchange.written) && !refused) {
       engine._count(exchange, _end, isLast: close);

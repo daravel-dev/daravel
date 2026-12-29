@@ -14,9 +14,11 @@ import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import '../schema/schema_builder.dart';
 import 'casts.dart';
 import 'column_names.dart';
+import 'encrypted_columns.dart';
 import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
@@ -27,7 +29,7 @@ import 'relations.dart';
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
 /// and hydrates models, applies global scopes and soft deletes, eager loads
 /// relations and offers `whereHas` / `withCount`.
-final class ModelQuery<T extends Model> {
+final class ModelQuery<T extends Model> implements Subquery {
   /// A query on the model of [definition]; `Model.query()` and the
   /// generated statics create it. Relations listed in the definition's `with`
   /// are eager loaded by default.
@@ -237,18 +239,17 @@ final class ModelQuery<T extends Model> {
       _on((b) => b.orWhereColumn(first, operator, second));
 
   /// `EXISTS (subquery)`, as [QueryBuilder.whereExists].
-  ModelQuery<T> whereExists(QueryBuilder sub) => _on((b) => b.whereExists(sub));
+  ModelQuery<T> whereExists(Subquery sub) => _on((b) => b.whereExists(sub));
 
   /// `NOT EXISTS (subquery)`.
-  ModelQuery<T> whereNotExists(QueryBuilder sub) =>
+  ModelQuery<T> whereNotExists(Subquery sub) =>
       _on((b) => b.whereNotExists(sub));
 
   /// [whereExists] joined with `OR`.
-  ModelQuery<T> orWhereExists(QueryBuilder sub) =>
-      _on((b) => b.orWhereExists(sub));
+  ModelQuery<T> orWhereExists(Subquery sub) => _on((b) => b.orWhereExists(sub));
 
   /// [whereNotExists] joined with `OR`.
-  ModelQuery<T> orWhereNotExists(QueryBuilder sub) =>
+  ModelQuery<T> orWhereNotExists(Subquery sub) =>
       _on((b) => b.orWhereNotExists(sub));
 
   /// A raw condition with `?` [bindings]. Never interpolate input into
@@ -660,16 +661,16 @@ final class ModelQuery<T extends Model> {
     void Function(ModelQuery<T> query)? otherwise,
   ]) {
     if (condition) {
-      callback(this);
+      refuseFuture(callback(this) as Object?);
     } else if (otherwise != null) {
-      otherwise(this);
+      refuseFuture(otherwise(this) as Object?);
     }
     return this;
   }
 
   /// Calls [callback] with the query and returns it.
   ModelQuery<T> tap(void Function(ModelQuery<T> query) callback) {
-    callback(this);
+    refuseFuture(callback(this) as Object?);
     return this;
   }
 
@@ -720,7 +721,7 @@ final class ModelQuery<T extends Model> {
     final settings = _ScopeSettings(this);
     wheres.clear();
     try {
-      apply();
+      refuseFuture(apply() as Object?);
     } catch (_) {
       wheres
         ..clear()
@@ -1152,7 +1153,7 @@ final class ModelQuery<T extends Model> {
           ? constraint
           : (ModelQuery<Model> query) {
               query.builder.select(columns);
-              constraint?.call(query);
+              refuseFuture(constraint?.call(query) as Object?);
             };
     }
 
@@ -1165,7 +1166,10 @@ final class ModelQuery<T extends Model> {
         }
       case Map<Object?, Object?>():
         for (final entry in relations.entries) {
-          add('${entry.key}', entry.value as RelationConstraint?);
+          final constraint = entry.value as RelationConstraint?;
+          // Not only when it runs: that is after the parents were read.
+          refuseAsync(constraint);
+          add('${entry.key}', constraint);
         }
       default:
         throw ArgumentError.value(
@@ -1192,6 +1196,16 @@ final class ModelQuery<T extends Model> {
   /// delete constraint and the `withCount` columns applied. The query itself
   /// is left as it is, so it can be extended and run again.
   QueryBuilder prepared() => _applyScopes()._compiled();
+
+  /// This query for another one to hold, as Laravel's `toBase()` gives it:
+  /// with its scopes, and without the columns that only an eager load reads.
+  @internal
+  @override
+  QueryBuilder subqueryBuilder() {
+    final scoped = _applyScopes();
+    scoped._with.clear();
+    return scoped._compiled();
+  }
 
   /// A copy of this query with its global scopes, named global scopes and
   /// soft delete constraint applied, each through [_callScope] as Laravel's
@@ -1424,7 +1438,7 @@ final class ModelQuery<T extends Model> {
         nested.isEmpty
             ? own
             : (ModelQuery<Model> query) {
-                own?.call(query);
+                refuseFuture(own?.call(query) as Object?);
                 // The children's own relations read these columns.
                 Relation.keepColumns(query.builder, query.tableName, [
                   for (final name in nested)
@@ -1881,9 +1895,17 @@ final class ModelQuery<T extends Model> {
   /// [ModelDefinition.bulkWriteGuards] see the values first.
   ///
   /// A generated column ([ModelDefinition.generated]) in [values] is an
-  /// [ArgumentError], before the guards run and anything is sent.
+  /// [ArgumentError], before the guards run and anything is sent; so is a JSON
+  /// path into an encrypted one ([Cast.encrypted]).
   Future<int> update(Map<String, Object?> values) async {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
+    refuseEncryptedPaths(
+      definition,
+      values.keys,
+      'update()',
+      'values',
+      alias: builder.tableAlias,
+    );
     final written = {
       ...values,
       if (definition.timestamps && !_writesUpdatedAt(values.keys))
@@ -1942,7 +1964,9 @@ final class ModelQuery<T extends Model> {
   /// does; a table without that column is written without it. The
   /// definition's [ModelDefinition.bulkWriteGuards] see the values first.
   /// A generated column ([ModelDefinition.generated]) is an [ArgumentError],
-  /// before the guards run and anything is sent.
+  /// before the guards run and anything is sent; so is an encrypted one
+  /// ([Cast.encrypted]) as [column], or a JSON path into one in [extra], which
+  /// is written as given, past the casts, as [update]'s values.
   Future<int> increment(
     Object column, [
     num amount = 1,
@@ -1966,6 +1990,9 @@ final class ModelQuery<T extends Model> {
     final name = QueryBuilder.columnName(column, 'column');
     refuseGeneratedColumns(definition, [name], method, 'column');
     refuseGeneratedColumns(definition, extra.keys, method, 'extra');
+    final alias = builder.tableAlias;
+    refuseEncryptedSum(definition, name, method, alias: alias);
+    refuseEncryptedPaths(definition, extra.keys, method, 'extra', alias: alias);
     final ModelDefinition(:connection, :table, :updatedAt) = definition;
     final stamps =
         definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);

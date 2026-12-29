@@ -312,7 +312,9 @@ final class ScoutBuilder<T extends Model> {
   }
 
   ModelQuery<T> _constrained(ModelQuery<T> query) {
-    _callback?.call(query);
+    if (_callback case final callback?) {
+      query.tap(callback);
+    }
     for (final MapEntry(:key, :value) in _wheres.entries) {
       query.where(key, value);
     }

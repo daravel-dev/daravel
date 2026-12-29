@@ -12,10 +12,12 @@ import 'memory_watch.dart';
 import 'ready_timeout.dart';
 import 'release_directory.dart';
 import 'supervisor.dart' show Supervisor;
+import 'swap_report.dart';
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
-/// `serve --processes=N`.
+/// `serve --processes=N`. With `SERVER_SWAP=true` it runs a single one, for
+/// [swap].
 ///
 /// The isolates of one process share a heap, so an endpoint that allocates
 /// a lot per request (a thousand wide rows decoded and encoded as JSON)
@@ -84,7 +86,7 @@ final class ProcessSupervisor {
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
        _startedIn = _currentDirectory(),
-       _startedFrom = _withoutLinks(executable),
+       _startedFrom = withoutLinks(executable),
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
        _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _crashes = CrashWindow(maxCrashesPerMinute, elapsed: elapsed),
@@ -120,7 +122,14 @@ final class ProcessSupervisor {
   }) {
     if (launchedAs.contains(Platform.pathSeparator) ||
         (Platform.isWindows && launchedAs.contains('/'))) {
-      return File(launchedAs).absolute.path;
+      return p.isAbsolute(launchedAs)
+          ? launchedAs
+          : launchPath(
+              launchedAs,
+              here: Directory.current.path,
+              // Windows keeps the way through a link itself.
+              shell: Platform.isWindows ? null : Platform.environment['PWD'],
+            );
     }
     logger.warning(
       'The server was started from the PATH ($launchedAs): a swap (SIGHUP) '
@@ -183,9 +192,20 @@ final class ProcessSupervisor {
   /// Called with the outcome of each [swap].
   final void Function(SwapOutcome outcome)? onSwap;
 
+  /// Where `serve:swap` reads how a [swap] ended; null when nobody can ask.
+  @internal
+  SwapReport? report;
+
+  /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
+  bool _hangupSwaps = true;
+
   /// The executable of the current generation, which a child that exits
   /// is restarted from.
   String _executable;
+
+  /// The path that led to [_executable] at the last swap, when that was the
+  /// one before too.
+  String? _sameAgain;
 
   final Future<Process> Function(
     String executable,
@@ -206,14 +226,6 @@ final class ProcessSupervisor {
       return Directory.current.path;
     } on FileSystemException {
       return null;
-    }
-  }
-
-  static String _withoutLinks(String path) {
-    try {
-      return File(path).resolveSymbolicLinksSync();
-    } on FileSystemException {
-      return path;
     }
   }
 
@@ -309,6 +321,10 @@ final class ProcessSupervisor {
   final CrashWindow _crashes;
   final List<StreamSubscription<ProcessSignal>> _signals = [];
 
+  /// Swaps at a `SIGHUP`, until every child has stopped: one that comes
+  /// during the stop is refused, and does not end this process.
+  StreamSubscription<ProcessSignal>? _hangup;
+
   /// The restarts that wait for their delay.
   final Set<Timer> _restarts = <Timer>{};
   final Completer<void> _done = Completer<void>();
@@ -379,6 +395,10 @@ final class ProcessSupervisor {
   /// The ports of the current generation's children.
   List<int> get ports => [for (var i = 0; i < processes; i++) portOf(i)];
 
+  /// [ports] in a line of the log.
+  String get _range =>
+      processes == 1 ? '${ports.first}' : '${ports.first}-${ports.last}';
+
   /// The ports of both banks, for the proxy configuration.
   List<int> get allPorts => [
     for (var bank = 0; bank < 2; bank++)
@@ -414,10 +434,16 @@ final class ProcessSupervisor {
     await Future.wait([for (var i = 0; i < processes; i++) _waitReady(i)]);
     _started = true;
     logger.info(
-      'Daravel: $processes processes listening on ${options.host}:'
-      '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
+      'Daravel: $processes ${processes == 1 ? 'process' : 'processes'} '
+      'listening on ${options.host}:$_range. '
+      'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
+    report?.serving(
+      hangupSwaps: _hangupSwaps,
+      ports: ports,
+      program: _executable,
+    );
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -480,8 +506,9 @@ final class ProcessSupervisor {
     int index,
     int generation,
     String executable,
-    String token,
-  ) async {
+    String token, {
+    bool takesOver = false,
+  }) async {
     _starting++;
     final port = portOf(index, bank: generation % 2);
     final Process process;
@@ -503,6 +530,8 @@ final class ProcessSupervisor {
           // does when this process dies, even when it is killed outright
           // (no signal reaches it on Windows): no orphan keeps the port.
           'DARAVEL_PROCESS_WATCH_PARENT': 'stdin',
+          // Its embedded workers wait until stdin says that it has.
+          if (takesOver) 'DARAVEL_PROCESS_TAKES_OVER': 'stdin',
         },
       );
     } on Object {
@@ -577,6 +606,18 @@ final class ProcessSupervisor {
   }
 
   void _onExit(int index, Process process, int code) {
+    // A child says so only when it was asked to, by the `.env` of its
+    // release. One that crashed or that a signal ended (the system out of
+    // memory, a second signal) says nothing. One that a swap is starting
+    // counts too: the proxy may have sent it requests.
+    if (_stopping &&
+        (code == ServeOptions.forcedStopExitCode ||
+            options.reportForcedStop &&
+                code != 0 &&
+                code != MemoryThresholds.exitCode &&
+                !_endedHere(code))) {
+      _forced();
+    }
     if (_outgoing.remove(process)) {
       // The generation a swap replaced: draining, not restarted.
       _finishIfStopped();
@@ -599,9 +640,10 @@ final class ProcessSupervisor {
     }
     _children.remove(index);
     if (_stopping) {
-      if (code > 0 && code != MemoryThresholds.exitCode && _exitCode == 0) {
-        // Not one that a signal ended (below 0), as the kill of a child that
-        // did not stop in time does.
+      if (code > 0 &&
+          code != MemoryThresholds.exitCode &&
+          code != ServeOptions.forcedStopExitCode) {
+        // Not one that a signal ended (below 0): see above.
         _exitCode = 1;
       }
       _finishIfStopped();
@@ -618,6 +660,20 @@ final class ProcessSupervisor {
       return;
     }
     _crashed(index, 'exited ($code)');
+  }
+
+  /// Whether [code] is that of a child [_drain] ended at once: on Windows,
+  /// where `TerminateProcess` is given -1 (a crash is below 0 there too), and
+  /// elsewhere before it heard signals, which it does before it listens.
+  static bool _endedHere(int code) =>
+      code == (Platform.isWindows ? -1 : -ProcessSignal.sigterm.signalNumber);
+
+  /// The stop cut requests or jobs of a child off. The crash of one that is
+  /// not replaced says more.
+  void _forced() {
+    if (_exitCode == 0) {
+      _exitCode = ServeOptions.forcedStopExitCode;
+    }
   }
 
   void _startedInVain(int index) {
@@ -711,11 +767,13 @@ final class ProcessSupervisor {
     }
   }
 
-  /// [watchSupervisorParent] of [child] reads it.
-  static void _askToCollect(Process child) {
+  static void _askToCollect(Process child) => _tell(child, 'collect');
+
+  /// [watchSupervisorParent] of [child] reads [word].
+  static void _tell(Process child, String word) {
     try {
       child.stdin.done.ignore();
-      child.stdin.writeln('collect');
+      child.stdin.writeln(word);
     } on Object {
       // Gone: its exit is handled where it is reported.
     }
@@ -878,6 +936,8 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
+    // Before a signal is heard no more: `serve:swap` sends none from here.
+    report?.stopping();
     _memory.stop();
     // A timer left would keep the program running after [done].
     for (final timer in _restarts) {
@@ -908,12 +968,16 @@ final class ProcessSupervisor {
         ]) {
           logger.warning('Process ${child.pid} did not stop in time; killing.');
           child.kill(ProcessSignal.sigkill);
+          if (options.reportForcedStop) {
+            _forced();
+          }
         }
         if (!_done.isCompleted) {
           _done.complete();
         }
       },
     );
+    await _hangup?.cancel();
   }
 
   void _installSignalHandlers() {
@@ -928,23 +992,20 @@ final class ProcessSupervisor {
         // stdin that cannot tell (closed, or not a file): no terminal.
         terminal = false;
       }
-      final swapOnHangup = !terminal;
-      _signals
-        ..add(
-          _watchSignal(ProcessSignal.sigterm)
-              .listen((_) => _onSignal('SIGTERM')),
-        )
-        ..add(
-          _watchSignal(ProcessSignal.sighup).listen((_) {
-            if (!swapOnHangup) {
-              // The terminal hung up: a foreground run ends, as before.
-              _onSignal('SIGHUP');
-              return;
-            }
-            logger.info('Received SIGHUP, swapping to a new generation...');
-            swap().ignore();
-          }),
-        );
+      _hangupSwaps = !terminal;
+      _signals.add(
+        _watchSignal(ProcessSignal.sigterm).listen((_) => _onSignal('SIGTERM')),
+      );
+      final hangup = _watchSignal(ProcessSignal.sighup);
+      if (terminal) {
+        // It hung up: a foreground run ends, as before.
+        _signals.add(hangup.listen((_) => _onSignal('SIGHUP')));
+      } else {
+        _hangup = hangup.listen((_) {
+          logger.info('Received SIGHUP, swapping to a new generation...');
+          swap().ignore();
+        });
+      }
     }
   }
 
@@ -971,6 +1032,7 @@ final class ProcessSupervisor {
     }
     SwapOutcome outcome;
     _swapping = true;
+    report?.swapping();
     try {
       outcome = await _swap();
     } on Object catch (error) {
@@ -980,13 +1042,34 @@ final class ProcessSupervisor {
     }
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
-        logger.info(
-          'Swapped to generation $generation in '
-          '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on ports '
-          '${ports.first}-${ports.last}.',
+        final again = _sameAgain;
+        final message =
+            'Swapped to generation $generation in '
+            '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)}s, on '
+            '${processes == 1 ? 'port' : 'ports'} $_range. It runs '
+            '$_executable${again == null ? '' : ' again: $again leads there'}.';
+        logger.info(message);
+        final down = [..._down.keys];
+        report?.ended(
+          swapped: true,
+          message: down.isEmpty
+              ? message
+              : '$message But process ${down.join(', ')} has exited since and '
+                    'does not listen again yet: the log of the server tells '
+                    'why.',
+          ports: ports,
+          program: _executable,
+          down: down,
         );
       case SwapRolledBack(:final reason):
-        logger.error('Swap rolled back: $reason.');
+        final message = 'Swap rolled back: $reason.';
+        logger.error(message);
+        report?.ended(
+          swapped: false,
+          message: message,
+          ports: ports,
+          program: _executable,
+        );
     }
     onSwap?.call(outcome);
     return outcome;
@@ -996,9 +1079,9 @@ final class ProcessSupervisor {
     final watch = Stopwatch()..start();
     final generation = _generation + 1;
     final bank = generation % 2;
-    final String executable;
+    final String next, executable;
     try {
-      final next = nextExecutable?.call() ?? _executable;
+      next = nextExecutable?.call() ?? _executable;
       // The release the path leads to now: this generation's restarts
       // stay on it when a symlink moves on.
       executable =
@@ -1025,7 +1108,13 @@ final class ProcessSupervisor {
     final failed = _incomingFailed = Completer<String>();
     try {
       for (var i = 0; i < processes; i++) {
-        final process = await _launch(i, generation, executable, token);
+        final process = await _launch(
+          i,
+          generation,
+          executable,
+          token,
+          takesOver: true,
+        );
         _incoming[i] = process;
         unawaited(process.exitCode.then((code) => _onExit(i, process, code)));
         if (_stopping) {
@@ -1072,12 +1161,18 @@ final class ProcessSupervisor {
       ..addAll(_incoming);
     _incoming.clear();
     _generation = generation;
+    _sameAgain = executable == _executable ? next : null;
     _executable = executable;
     _token = token;
     _crashes.clear();
     _down.clear();
     _inVain = 0;
     _moveLogs(executable);
+    // Before the old ones are asked to stop: a tick that these leave out is
+    // the first of the new ones.
+    for (final child in _children.values) {
+      _tell(child, _takenOver);
+    }
     await _retire(old);
     return Swapped(generation, watch.elapsed);
   }
@@ -1294,24 +1389,35 @@ final class SwapRolledBack extends SwapOutcome {
   final String reason;
 }
 
+/// What a [ProcessSupervisor] writes to a child that has taken over.
+const String _takenOver = 'taken over';
+
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
-/// stopped, crashed or was killed. What the parent writes asks for a garbage
-/// collection: the memory of all its children nears their limit. Does nothing
-/// in any other process.
+/// stopped, crashed or was killed. The parent writes when a child that a swap
+/// started serves in place of the one before, for [onTakenOver], and to ask
+/// for a garbage collection: the memory of all its children nears their
+/// limit. Does nothing in any other process.
 ///
 /// Returns a function that stops watching. While it watches, stdin keeps
 /// the process running: a child that stopped serving (after `SIGTERM`)
 /// calls it, or it would run on until the supervisor kills it.
 Future<void> Function() watchSupervisorParent(
   Map<String, String> environment,
-  Future<void> Function() onParentGone,
-) {
+  Future<void> Function() onParentGone, {
+  void Function()? onTakenOver,
+}) {
   if (environment['DARAVEL_PROCESS_WATCH_PARENT'] != 'stdin') {
     return () async {};
   }
   final subscription = stdin.listen(
-    (_) => MemoryProbe.current.collect(),
+    (written) {
+      if (String.fromCharCodes(written).contains(_takenOver)) {
+        onTakenOver?.call();
+      } else {
+        MemoryProbe.current.collect();
+      }
+    },
     onDone: () => unawaited(onParentGone()),
     onError: (Object _) => unawaited(onParentGone()),
     cancelOnError: true,

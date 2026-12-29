@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/swap_report.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -172,6 +173,7 @@ void main() {
     bool terminal = false,
     bool Function()? hasTerminal,
     Duration Function()? elapsed,
+    bool reportForcedStop = false,
   }) => ProcessSupervisor(
     executable: executable,
     arguments: const ['serve'],
@@ -180,6 +182,7 @@ void main() {
       port: port,
       readyTimeout: readyTimeout,
       shutdownTimeout: const Duration(seconds: 2),
+      reportForcedStop: reportForcedStop,
     ),
     processes: 2,
     maxCrashesPerMinute: maxCrashesPerMinute,
@@ -222,6 +225,7 @@ void main() {
     bool terminal = false,
     bool Function()? hasTerminal,
     Duration Function()? elapsed,
+    bool reportForcedStop = false,
   }) async {
     final manager = supervisor(
       readyTimeout: readyTimeout,
@@ -234,6 +238,7 @@ void main() {
       terminal: terminal,
       hasTerminal: hasTerminal,
       elapsed: elapsed,
+      reportForcedStop: reportForcedStop,
     );
     addTearDown(manager.stop);
     await manager.start();
@@ -310,6 +315,171 @@ void main() {
     expect(manager.generation, 1);
     expect(manager.ports, [port + 2, port + 3]);
   });
+
+  test(
+    'a child that a swap starts hears that it has taken over, before the '
+    'one before is asked to stop; one that is rolled back never does',
+    () async {
+      final manager = await started(nextExecutable: () => 'release-2/server');
+      final first = children.sublist(0, 2);
+      ready[port + 2] = 503;
+      final outcome = manager.swap();
+      await pumpUntil(() => children.length == 4);
+      final fresh = children.sublist(2);
+      // It is told how it will hear; the ones that serve already wait for
+      // nothing.
+      for (final child in children) {
+        expect(
+          child.environment['DARAVEL_PROCESS_TAKES_OVER'],
+          fresh.contains(child) ? 'stdin' : isNull,
+        );
+      }
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 2);
+      expect(children.map((child) => child.told), everyElement(isEmpty));
+      for (final child in first) {
+        child.onKill = () => expect(
+          fresh.map((child) => '${child.told}'),
+          everyElement('taken over\n'),
+        );
+      }
+      ready[port + 2] = 200;
+      expect(await outcome, isA<Swapped>());
+      expect(first.map((child) => child.signals), everyElement(isNotEmpty));
+      expect(first.map((child) => child.told), everyElement(isEmpty));
+
+      ready[port] = 503;
+      final back = manager.swap();
+      await pumpUntil(() => children.length == 6);
+      children.last.exit(1);
+      expect(await back, isA<SwapRolledBack>());
+      expect(
+        children.sublist(4).map((child) => child.told),
+        everyElement(isEmpty),
+      );
+    },
+  );
+
+  test('serve:swap learns that a swap took over, that one was rolled back, '
+      'and that a second one is refused', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor(
+      nextExecutable: () => 'release-2/server',
+      readyTimeout: const Duration(seconds: 1),
+    )..report = report;
+    addTearDown(manager.stop);
+    Future<SwapAnswer> ask() => requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+
+    expect((await ask()).message, contains('still starting'));
+    await manager.start();
+
+    ready[port + 2] = 503;
+    final first = ask();
+    await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+    expect((await ask()).message, contains('a swap is already running'));
+    ready[port + 2] = 200;
+    final swapped = await first;
+    expect(swapped.code, 0);
+    expect(
+      swapped.message,
+      allOf(contains('to generation 1'), contains('release-2/server')),
+    );
+
+    ready[port] = 503;
+    final rolledBack = await ask();
+    expect(rolledBack.code, 1);
+    expect(rolledBack.message, contains('answered 503'));
+    expect(manager.generation, 1);
+
+    // Told before a child is asked to stop, while all of them still run.
+    final serving = children.where((child) => !child.exited).toList();
+    expect(serving, hasLength(2));
+    serving.first.onKill = () => expect(
+      File(p.join(base.path, 'storage', 'framework', 'server-$port.json'))
+          .readAsStringSync(),
+      contains('"stopping"'),
+    );
+    final stopping = manager.stop();
+    final late = await ask();
+    expect(late.code, 2);
+    expect(late.message, contains('is stopping'));
+    await stopping;
+    expect(serving.first.signals, isNotEmpty);
+  });
+
+  test('what a swap started is told, and the path that led there when it is '
+      'the program from before', () async {
+    final log = MemoryHandler();
+    var next = 'current/server';
+    final manager = await started(
+      nextExecutable: () => next,
+      logger: Logger(handlers: [log]),
+    );
+    await manager.swap();
+    expect(log.hasLogged(.info, 'It runs current/server.'), isTrue);
+    await manager.swap();
+    expect(
+      log.hasLogged(
+        .info,
+        'It runs current/server again: current/server leads there.',
+      ),
+      isTrue,
+    );
+    next = 'release-3/server';
+    await manager.swap();
+    expect(log.hasLogged(.info, 'It runs release-3/server.'), isTrue);
+  });
+
+  test('serve:swap ends with 2 when the new release has died while the one '
+      'before drained, and does not listen again', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor(nextExecutable: () => 'release-2/server')
+      ..report = report;
+    addTearDown(manager.stop);
+    await manager.start();
+    children[0].stubborn = children[1].stubborn = true;
+    final asked = requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+    await pumpUntil(() => children[0].signals.isNotEmpty);
+    children[2].exit(1);
+    await pumpUntil(() => manager.generation == 1);
+    children[0].exit();
+    children[1].exit();
+    final answer = await asked;
+    expect(answer.code, 2);
+    expect(
+      answer.message,
+      allOf(contains('to generation 1'), contains('process 0 has exited')),
+    );
+  }, skip: Platform.isWindows ? 'the old ones are killed at once' : false);
 
   test('a child whose readiness answer never ends is not ready, within the '
       'ready timeout', () async {
@@ -1163,6 +1333,53 @@ void main() {
     await outcome;
   }, timeout: const Timeout(Duration(seconds: 30)));
 
+  // The steps Retire and Cut of test_models/supervisor.
+  for (final (code, report, expected, what) in [
+    (255, true, 13, 'crashes'),
+    (255, false, 0, 'crashes, which nobody asked to be told,'),
+    (-9, true, 13, 'is killed'),
+    (13, false, 13, 'cuts requests off, and was asked to tell,'),
+    (0, true, 0, 'has drained'),
+    (MemoryThresholds.exitCode, true, 0, 'ends for its memory'),
+    (-15, true, 0, 'did not hear signals yet, so served nothing,'),
+  ]) {
+    test('a process of the release before that $what while the server stops: '
+        'exit code $expected', () async {
+      final manager = await started(reportForcedStop: report);
+      children[0].stubborn = children[1].stubborn = true;
+      final outcome = manager.swap();
+      await pumpUntil(() => children[1].signals.isNotEmpty);
+      final stopping = manager.stop();
+      children[0].exit(code);
+      children[1].exit(0);
+      await stopping;
+      await outcome;
+      expect(manager.exitCode, expected);
+    }, skip: Platform.isWindows ? 'it is killed at once there' : false);
+  }
+
+  test('a process of the next release that has to be killed counts too, since '
+      'the proxy may have sent it requests: exit code 13', () async {
+    for (final (report, expected) in [(true, 13), (false, 0)]) {
+      final manager = await started(
+        readyTimeout: const Duration(seconds: 30),
+        reportForcedStop: report,
+      );
+      final before = children.length;
+      ready[port + 2] = -1;
+      stubborn = true;
+      final outcome = manager.swap();
+      await pumpUntil(() => children.length > before && hits[port + 2] != null);
+      await manager.stop();
+      expect(children[before].signals.last, ProcessSignal.sigkill);
+      expect(await outcome, isA<SwapRolledBack>());
+      expect(manager.exitCode, expected);
+      stubborn = false;
+      ready.clear();
+      hits.clear();
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('a swap starts the release a symlink points to then, and restarts '
       'of that generation stay on it when the symlink moves', () async {
     final dir = await Directory.systemTemp.createTemp('swap_symlink_');
@@ -1243,6 +1460,9 @@ final class _FakeChild implements Process {
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
 
+  /// Called when it gets a signal.
+  void Function()? onKill;
+
   @override
   final int pid;
 
@@ -1273,18 +1493,39 @@ final class _FakeChild implements Process {
   @override
   Stream<List<int>> get stderr => const Stream<List<int>>.empty();
 
+  /// What the launcher wrote to it.
+  final StringBuffer told = StringBuffer();
+
   @override
-  IOSink get stdin => throw UnsupportedError('no stdin in a fake child');
+  // ignore: close_sinks
+  late final IOSink stdin = _Told(told);
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
+    onKill?.call();
     if (stubborn && signal != ProcessSignal.sigkill) {
       return true;
     }
     exit(signal == ProcessSignal.sigkill ? -9 : 0);
     return true;
   }
+}
+
+/// The stdin of a [_FakeChild].
+final class _Told implements IOSink {
+  _Told(this._told);
+
+  final StringBuffer _told;
+
+  @override
+  Future<void> get done => Future.value();
+
+  @override
+  void writeln([Object? object = '']) => _told.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// `HTTP_PROXY` in the environment, for the clients of a zone.

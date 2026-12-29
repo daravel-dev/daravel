@@ -338,8 +338,10 @@ const _Length _length = (characters: 4000000, limit: 16);
 
 /// For the rules that match the value with a repeated class: the engine
 /// keeps a stack that grows with the text, and past a million characters
-/// that alone takes longer for each of them.
-const _Length _patternLength = (characters: 1024000, limit: 12);
+/// that alone takes longer for each of them. The smaller value probably fits
+/// into the cache of some processors: linear work was once seen to grow 12.1
+/// times, and 8.5 to 9.6 times elsewhere.
+const _Length _patternLength = (characters: 1024000, limit: 16);
 
 const Set<String> _patternRules = {
   'alpha',

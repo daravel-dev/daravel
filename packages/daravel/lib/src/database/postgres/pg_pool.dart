@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../../foundation/cancellation.dart';
 import 'pg_alarm.dart';
 import 'pg_client.dart';
 import 'pg_connection.dart';
@@ -243,12 +244,14 @@ final class PgWirePool implements PgPool {
   /// A connection that the pool has, after the server refused another: one that
   /// became free meanwhile, else the next, for whoever stands where this one
   /// would had it waited from the start.
-  Future<PgWireConnection> _haveInstead(int deadline) async {
+  Future<PgWireConnection> _haveInstead(int deadline, _Asker? asker) async {
+    asker?.ensureWaits(); // Its place is given up already.
     PgWireConnection? connection;
     if (_free.isNotEmpty) {
       connection = _free.removeLast();
     } else {
       final waiter = _Waiter(deadline);
+      asker?.waiter = waiter;
       final later = <_Waiter>[];
       while (_waiters.isNotEmpty && _waiters.last.deadline > deadline) {
         later.add(_waiters.removeLast());
@@ -262,16 +265,103 @@ final class PgWirePool implements PgPool {
       if (_isClosing) {
         await _turnedAway(connection);
       }
+      _passOnIfLeft(asker, connection);
     }
     return connection != null &&
             !connection.isDirty &&
             _isUsable(connection, pgNow())
         ? connection
-        : _madeReady(connection, deadline);
+        : _madeReady(connection, deadline, asker);
   }
 
-  /// A connection, once there is one, within the connect timeout.
-  Future<PgWireConnection> acquire() async {
+  /// A connection, once there is one, within the connect timeout. Work whose
+  /// [CancellationToken] is cancelled meanwhile waits no longer.
+  Future<PgWireConnection> acquire() => switch (CancellationToken.current) {
+    null => _acquire(null),
+    final token => _whileWanted(
+      token,
+      _acquire,
+      (late) => giveBack(late, pgNow(), null)?.ignore(),
+    ),
+  };
+
+  /// What [ask] gives, or an [OperationCancelledException] as soon as [token]
+  /// is cancelled. The asker has left the queue then: what was on its way to
+  /// it, a connection that opens for one, goes to [giveBack] when it comes,
+  /// and so to the next that waits.
+  Future<T> _whileWanted<T>(
+    CancellationToken token,
+    Future<T> Function(_Asker asker) ask,
+    void Function(T late) giveBack,
+  ) {
+    try {
+      token.throwIfCancelled();
+    } catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
+    final asker = _Asker();
+    // Nothing comes between the last look at the token and the caller.
+    final given = Completer<T>.sync();
+    final listener = token.onCancel(() {
+      asker.hasLeft = true;
+      if (asker.waiter case final waiter?) {
+        _leaveQueue(waiter);
+      }
+      // Not while the token calls its listeners.
+      scheduleMicrotask(
+        () => given.completeError(
+          OperationCancelledException(token.reason),
+          StackTrace.empty,
+        ),
+      );
+    });
+    ask(asker).then<void>(
+      (got) {
+        if (asker.hasLeft) {
+          giveBack(got);
+          return;
+        }
+        listener.remove();
+        given.complete(got);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!asker.hasLeft) {
+          listener.remove();
+          given.completeError(error, stack);
+        }
+      },
+    );
+    return given.future;
+  }
+
+  void _leaveQueue(_Waiter waiter) {
+    if (_waiters.remove(waiter) || _readers.remove(waiter)) {
+      _someLeft();
+    }
+  }
+
+  /// Some that waited do not any more, and have no connection either.
+  void _someLeft() {
+    // Whoever a place was promised to may have been one of them.
+    _promised = min(_promised, _waiters.length);
+    _reserve();
+  }
+
+  /// Has the next one take [connection], or the place to open one, when
+  /// [asker] has left in the turn in which it was given that.
+  void _passOnIfLeft(_Asker? asker, PgWireConnection? connection) {
+    if (asker == null || !asker.hasLeft) {
+      return;
+    }
+    if (connection != null) {
+      giveBack(connection, pgNow(), null)?.ignore();
+    } else {
+      _giveUpPlace();
+    }
+    asker.ensureWaits();
+  }
+
+  Future<PgWireConnection> _acquire(_Asker? asker) async {
     _checkOpen();
     if (_mayGrow) {
       _grow();
@@ -285,6 +375,7 @@ final class PgWirePool implements PgPool {
       _taken++;
     } else {
       final waiter = _Waiter(deadline);
+      asker?.waiter = waiter;
       _waiters.add(waiter);
       _alarm.by(deadline);
       _reserve();
@@ -292,6 +383,7 @@ final class PgWirePool implements PgPool {
       if (_isClosing) {
         await _turnedAway(connection);
       }
+      _passOnIfLeft(asker, connection);
       now = _passedOn;
     }
     // No future more than needed: under load every query comes this way.
@@ -299,7 +391,7 @@ final class PgWirePool implements PgPool {
             !connection.isDirty &&
             _isUsable(connection, now)
         ? connection
-        : _madeReady(connection, deadline);
+        : _madeReady(connection, deadline, asker);
   }
 
   /// The pool has closed before [connection], or a place, could be used.
@@ -317,6 +409,7 @@ final class PgWirePool implements PgPool {
   Future<PgWireConnection> _madeReady(
     PgWireConnection? connection,
     int deadline,
+    _Asker? asker,
   ) async {
     if (connection != null) {
       if (_isUsable(connection, pgNow())) {
@@ -342,13 +435,13 @@ final class PgWirePool implements PgPool {
         throw TimeoutException(pgPoolTimeout, _settings.connectTimeout);
       }
     }
-    return _connect(deadline);
+    return _connect(deadline, asker);
   }
 
   /// Opens a connection in a place that is counted already. One whose first
   /// statements left a cancel on its way is no good to anybody: then another,
   /// until [deadline].
-  Future<PgWireConnection> _connect(int deadline) async {
+  Future<PgWireConnection> _connect(int deadline, _Asker? asker) async {
     for (var isFirst = true; ; isFirst = false) {
       final connection = PgWireConnection(_settings, _statements);
       _all.add(connection);
@@ -386,7 +479,7 @@ final class PgWirePool implements PgPool {
           _growsAt = pgNow() + _pause;
           _recovery.by(_growsAt);
           _onFull?.call(_taken, error);
-          return _haveInstead(deadline);
+          return _haveInstead(deadline, asker);
         }
         // That cancel may have hit one of them.
         if (!connection.isSpent || _isClosing || pgNow() >= deadline) {
@@ -455,9 +548,7 @@ final class PgWirePool implements PgPool {
         next = min(next, waiting.first.deadline);
       }
     }
-    // Whoever a place was promised to may have been one of them.
-    _promised = min(_promised, _waiters.length);
-    _reserve();
+    _someLeft();
     return next;
   }
 
@@ -488,22 +579,32 @@ final class PgWirePool implements PgPool {
     return _join(now);
   }
 
-  /// [takeLine], once there is one, within the connect timeout.
-  Future<PgLine> waitForLine() async {
+  /// [takeLine], once there is one, within the connect timeout. Work that is
+  /// cancelled meanwhile waits no longer, as in [acquire].
+  Future<PgLine> waitForLine() => switch (CancellationToken.current) {
+    null => _waitForLine(null),
+    final token => _whileWanted(token, _waitForLine, leave),
+  };
+
+  Future<PgLine> _waitForLine(_Asker? asker) async {
     _checkOpen();
     if (_free.isNotEmpty || _taken < _room || _mayGrow) {
-      return _begin(await acquire(), pgNow());
+      return _begin(await _acquire(asker), pgNow());
     }
     final deadline = pgDeadline(_settings.connectTimeout);
     final waiter = _Waiter(deadline);
+    asker?.waiter = waiter;
     _readers.add(waiter);
     _alarm.by(deadline);
     final connection = await waiter.turn.future;
-    if (_isClosing && waiter.line == null) {
+    if (waiter.line case final line?) {
+      return line;
+    }
+    if (_isClosing) {
       await _turnedAway(connection);
     }
-    return waiter.line ??
-        _begin(await _madeReady(connection, deadline), pgNow());
+    _passOnIfLeft(asker, connection);
+    return _begin(await _madeReady(connection, deadline, asker), pgNow());
   }
 
   /// One read less in [line].
@@ -720,6 +821,22 @@ final class PgLine {
 
   /// Whether it takes no more: somebody waits for a connection.
   bool _isReserved = false;
+}
+
+/// Work that asks for a connection and may be cancelled before it has one.
+final class _Asker {
+  /// Where it waits, or did.
+  _Waiter? waiter;
+
+  /// Whether it was cancelled, and has been told.
+  bool hasLeft = false;
+
+  /// Ends what is still done for it once it [hasLeft]. Nobody hears of that.
+  void ensureWaits() {
+    if (hasLeft) {
+      throw OperationCancelledException(null);
+    }
+  }
 }
 
 /// One that waits for a connection, or for the place to open one (null).

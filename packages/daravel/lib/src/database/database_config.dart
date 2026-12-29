@@ -1,6 +1,7 @@
 import 'dart:convert' show utf8;
 import 'dart:io' show File, FileSystemException, Platform;
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
@@ -118,6 +119,50 @@ final class ConnectionConfig {
     'pgsql' when host?.startsWith('/') ?? false => host,
     _ => null,
   };
+
+  /// Whether a query made for [other] reads the same tables when it runs on
+  /// this connection: the server and the database are the same, and in
+  /// PostgreSQL the `search_path`. For one whose tables are all [qualified]
+  /// less is enough, for what stands before the dot is the database in MySQL
+  /// and MariaDB, and the schema in PostgreSQL.
+  ///
+  /// It compares settings: one server by two names (a socket and a port, two
+  /// host names) counts as two. A connection without a `search_path` counts
+  /// as one with `public`, whatever the server has as its default, and
+  /// `"$user"` is passed over, for few users have a schema of their name.
+  @internal
+  bool readsTablesOf(ConnectionConfig other, {bool qualified = false}) {
+    final family = _serverFamily(driver);
+    if (family != _serverFamily(other.driver) || _server != other._server) {
+      return false;
+    }
+    return switch (family) {
+      'mysql' => qualified || database == other.database,
+      'pgsql' =>
+        database == other.database &&
+            (qualified || _searchPath == other._searchPath),
+      _ =>
+        driver == other.driver &&
+            database != ':memory:' &&
+            (database == other.database ||
+                driver == 'sqlite' && p.equals(database, other.database)),
+    };
+  }
+
+  String get _server => switch (unixSocket) {
+    final socket? when _serverFamily(driver) == 'mysql' => socket,
+    _ =>
+      '${switch (host?.toLowerCase()) {
+        null || '' || '127.0.0.1' || '::1' => 'localhost',
+        final name => name,
+      }}:${port ?? (_serverFamily(driver) == 'pgsql' ? 5432 : 3306)}',
+  };
+
+  String get _searchPath {
+    final schemas = PostgresDriver.parseSearchPath(options['search_path'])
+        .where((schema) => schema != r'$user');
+    return schemas.isEmpty ? 'public' : schemas.join(',');
+  }
 
   /// The settings family of a server [driver]: `pgsql`, or `mysql` for
   /// MySQL and MariaDB; null for SQLite and other drivers.

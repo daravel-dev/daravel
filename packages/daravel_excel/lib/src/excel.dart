@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'cells.dart';
 import 'concerns.dart';
 import 'exporter.dart';
 import 'format.dart';
@@ -109,6 +110,27 @@ abstract final class Excel {
         input,
         await _readable(input, name, type),
         headingRow: headingRow,
+        fileName: name.isEmpty ? null : name,
+      );
+    } finally {
+      await cleanup();
+    }
+  }
+
+  /// Whether [source] is a workbook that counts its days from 1904, an
+  /// option of Excel for Mac; false for a CSV. Within [import], [ExcelDate]
+  /// knows it. For rows that are used elsewhere, such as those of [toArray],
+  /// pass it to [ExcelDate.toDateTime].
+  static Future<bool> date1904(
+    Object source, {
+    String? disk,
+    ExcelType? type,
+  }) async {
+    final (input, name, cleanup) = await _source(source, disk);
+    try {
+      return await readDate1904(
+        input,
+        await _readable(input, name, type),
         fileName: name.isEmpty ? null : name,
       );
     } finally {

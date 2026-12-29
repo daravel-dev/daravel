@@ -101,6 +101,13 @@ ctor AuthResponse.allow(0) optional String?
 ctor AuthResponse.deny const generative
 ctor AuthResponse.deny(0) optional String? = 'This action is unauthorized.'
 ctor AuthResponse.deny(1) optional Object?
+ctor AuthResponse.denyAsNotFound const generative
+ctor AuthResponse.denyAsNotFound(0) optional String?
+ctor AuthResponse.denyAsNotFound(1) optional Object?
+ctor AuthResponse.denyWithStatus generative
+ctor AuthResponse.denyWithStatus(0) required int
+ctor AuthResponse.denyWithStatus(1) optional String?
+ctor AuthResponse.denyWithStatus(2) optional Object?
 ctor AuthScope.new generative
 ctor AuthState.new generative
 ctor Authenticatable.new generative
@@ -113,6 +120,10 @@ ctor AuthenticationException.new(redirectTo:) optional String?
 ctor AuthorizationException.new const generative
 ctor AuthorizationException.new(0) optional String = 'This action is unauthorized.'
 ctor AuthorizationException.new(1) optional Object?
+ctor AuthorizationException.withStatus generative
+ctor AuthorizationException.withStatus(0) required int
+ctor AuthorizationException.withStatus(1) optional String?
+ctor AuthorizationException.withStatus(2) optional Object?
 ctor AuthorizationGate.new generative
 ctor AuthorizationGate.new(userResolver:) optional Future<Authenticatable?> Function()?
 ctor AuthorizeMiddleware.fromParams factory
@@ -422,6 +433,7 @@ ctor ColumnInfo.new(defaultValue:) optional String?
 ctor ColumnInfo.new(generation:) optional ColumnGeneration?
 ctor ColumnInfo.new(name:) required String
 ctor ColumnInfo.new(nullable:) required bool
+ctor ColumnInfo.new(onUpdate:) optional String?
 ctor ColumnInfo.new(primary:) optional bool = false
 ctor ColumnInfo.new(type:) required String
 ctor ColumnRows.new generative
@@ -777,6 +789,8 @@ ctor EncodingRule.new const generative
 ctor EncodingRule.new(0) required String
 ctor EncryptException.new const generative
 ctor EncryptException.new(0) required String
+ctor EncryptedCast.new const generative
+ctor EncryptedCast.new(json:) optional bool = false
 ctor Encrypter.fromAppKey factory
 ctor Encrypter.fromAppKey(0) required String
 ctor Encrypter.fromAppKey(cipher:) optional EncryptionCipher = .aes256cbc
@@ -1591,6 +1605,7 @@ ctor ModelDefinition.new(softDeletes:) optional bool = false
 ctor ModelDefinition.new(table:) required String
 ctor ModelDefinition.new(timestamps:) optional bool = true
 ctor ModelDefinition.new(touches:) optional List<String> = const <String>[]
+ctor ModelDefinition.new(uniqueIds:) optional Map<String, KeyType> = const <String, KeyType>{}
 ctor ModelDefinition.new(updatedAt:) optional String = 'updated_at'
 ctor ModelDefinition.new(visible:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(withRelations:) optional List<String> = const <String>[]
@@ -2440,6 +2455,7 @@ ctor ServeOptions.new(maxQueueDelay:) optional Duration?
 ctor ServeOptions.new(memory:) optional MemoryThresholds = const MemoryThresholds()
 ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
+ctor ServeOptions.new(reportForcedStop:) optional bool = false
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
 ctor ServeOptions.new(shared:) optional bool = true
 ctor ServeOptions.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
@@ -2667,12 +2683,14 @@ ctor StreamBody.new(0) required Stream<List<int>>
 ctor StreamBody.new(contentLength:) optional int?
 ctor StrictReadCacheStore.new generative
 ctor StringCast.new const generative
+ctor StringEncrypter.new generative
 ctor StringRule.new const generative
 ctor StringSchema.new generative
 ctor SubSelect.new const generative
 ctor SubSelect.new(0) required QueryAst
 ctor SubSelect.new(1) required String
 ctor SubSelect.new(exists:) optional bool = false
+ctor Subquery.new generative
 ctor Supervisor.new generative
 ctor Supervisor.new(0) required Application Function()
 ctor Supervisor.new(1) required ServeOptions
@@ -3305,6 +3323,7 @@ lib daravel.dart EmbeddedWorkers
 lib daravel.dart EmptyBody
 lib daravel.dart EncodingRule
 lib daravel.dart EncryptException
+lib daravel.dart EncryptedCast
 lib daravel.dart Encrypter
 lib daravel.dart EncryptionCipher
 lib daravel.dart EndsWithRule
@@ -3846,9 +3865,11 @@ lib daravel.dart StrayRequestException
 lib daravel.dart StreamBody
 lib daravel.dart StrictReadCacheStore
 lib daravel.dart StringCast
+lib daravel.dart StringEncrypter
 lib daravel.dart StringRule
 lib daravel.dart StringSchema
 lib daravel.dart SubSelect
+lib daravel.dart Subquery
 lib daravel.dart Supervisor
 lib daravel.dart SupervisorHook
 lib daravel.dart SwapOutcome
@@ -4112,6 +4133,7 @@ lib database.dart DbTransactionCommitted
 lib database.dart DbTransactionRolledBack
 lib database.dart DecimalStringCast
 lib database.dart DoubleCast
+lib database.dart EncryptedCast
 lib database.dart EnumCast
 lib database.dart ExistsWhere
 lib database.dart FactoryDefinition
@@ -4229,6 +4251,7 @@ lib database.dart SqliteTableRebuilder
 lib database.dart SqliteVersion
 lib database.dart StringCast
 lib database.dart SubSelect
+lib database.dart Subquery
 lib database.dart TextColumnConditions
 lib database.dart TransactionEvent
 lib database.dart TransactionFailure
@@ -4349,6 +4372,7 @@ lib foundation.dart ServiceProvider
 lib foundation.dart SharedResult
 lib foundation.dart ShutdownPhase
 lib foundation.dart SizingLimit
+lib foundation.dart StringEncrypter
 lib foundation.dart TranslationLines
 lib foundation.dart TypedId
 lib foundation.dart Xxh128
@@ -5353,6 +5377,7 @@ member AuthResponse.denied getter -> bool
 member AuthResponse.from static method -> AuthResponse
 member AuthResponse.from(0) required Object?
 member AuthResponse.message field final String?
+member AuthResponse.status field final int?
 member AuthScope.request static method -> Request?
 member AuthScope.state static method -> AuthState
 member AuthState.activeGuard field var String?
@@ -5383,6 +5408,7 @@ member AuthenticationException.redirectTo field final String?
 member AuthenticationException.render method -> Response?
 member AuthenticationException.render(0) required Request
 member AuthorizationException.code field final Object?
+member AuthorizationException.hasStatus field final bool
 member AuthorizationGate.abilities getter -> Iterable<String>
 member AuthorizationGate.after method -> void
 member AuthorizationGate.after(0) required FutureOr<Object?> Function(Authenticatable?, String, AuthResponse, List<Object?>)
@@ -5547,6 +5573,12 @@ member Blueprint.changedColumns getter -> List<ColumnDefinition>
 member Blueprint.char method -> ColumnDefinition
 member Blueprint.char(0) required String
 member Blueprint.char(length:) optional int = 255
+member Blueprint.charset method -> void
+member Blueprint.charset(0) required String
+member Blueprint.charsetName getter -> String?
+member Blueprint.collation method -> void
+member Blueprint.collation(0) required String
+member Blueprint.collationName getter -> String?
 member Blueprint.columns field final List<ColumnDefinition>
 member Blueprint.date method -> ColumnDefinition
 member Blueprint.date(0) required String
@@ -6254,6 +6286,8 @@ member Cast.dateTimeIn(format:) optional String?
 member Cast.decimal field static const Cast
 member Cast.decimalString static method -> Cast
 member Cast.decimalString(0) required int
+member Cast.encrypted field static const Cast
+member Cast.encryptedJson field static const Cast
 member Cast.enumeration static method <E extends Enum> -> Cast
 member Cast.enumeration(0) required List<E>
 member Cast.get abstract method -> Object?
@@ -6426,6 +6460,12 @@ member ClosureRule.passes method -> FutureOr<String?>
 member ClosureRule.passes(0) required ValidationContext
 member ColumnDefinition.allowed field final List<String>
 member ColumnDefinition.change method -> ColumnDefinition
+member ColumnDefinition.charset method -> ColumnDefinition
+member ColumnDefinition.charset(0) required String
+member ColumnDefinition.charsetName getter -> String?
+member ColumnDefinition.collation method -> ColumnDefinition
+member ColumnDefinition.collation(0) required String
+member ColumnDefinition.collationName getter -> String?
 member ColumnDefinition.comment method -> ColumnDefinition
 member ColumnDefinition.comment(0) required String
 member ColumnDefinition.commentText getter -> String?
@@ -6464,7 +6504,9 @@ member ColumnDefinition.type field final ColumnType
 member ColumnDefinition.unique method -> ColumnDefinition
 member ColumnDefinition.unsigned method -> ColumnDefinition
 member ColumnDefinition.useCurrent method -> ColumnDefinition
+member ColumnDefinition.useCurrentOnUpdate method -> ColumnDefinition
 member ColumnDefinition.usesCurrent getter -> bool
+member ColumnDefinition.usesCurrentOnUpdate getter -> bool
 member ColumnDefinition.virtualAs method -> ColumnDefinition
 member ColumnDefinition.virtualAs(0) required String
 member ColumnGeneration.== operator -> bool
@@ -6481,6 +6523,7 @@ member ColumnInfo.defaultValue field final String?
 member ColumnInfo.generation field final ColumnGeneration?
 member ColumnInfo.name field final String
 member ColumnInfo.nullable field final bool
+member ColumnInfo.onUpdate field final String?
 member ColumnInfo.primary field final bool
 member ColumnInfo.toString method -> String
 member ColumnInfo.type field final String
@@ -7921,16 +7964,26 @@ member EncodingRule.parameters getter -> Map<String, Object?>
 member EncodingRule.passes method -> String?
 member EncodingRule.passes(0) required ValidationContext
 member EncodingRule.supported field static const Set<String>
+member EncryptedCast.get method -> Object?
+member EncryptedCast.get(0) required Object?
+member EncryptedCast.json field final bool
+member EncryptedCast.set method -> Object?
+member EncryptedCast.set(0) required Object?
 member Encrypter.cipher field final EncryptionCipher
 member Encrypter.decrypt method <T> -> Future<T>
 member Encrypter.decrypt(0) required String
 member Encrypter.decryptString method -> Future<String>
 member Encrypter.decryptString(0) required String
+member Encrypter.decryptStringSync method -> String
+member Encrypter.decryptStringSync(0) required String
 member Encrypter.encrypt method -> Future<String>
 member Encrypter.encrypt(0) required Object?
 member Encrypter.encryptString method -> Future<String>
 member Encrypter.encryptString(0) required String
+member Encrypter.encryptStringSync method -> String
+member Encrypter.encryptStringSync(0) required String
 member Encrypter.generateKey static method -> String
+member Encrypter.hasPreviousKeys getter -> bool
 member Encrypter.key getter -> List<int>
 member Encrypter.keys getter -> List<List<int>>
 member Encrypter.parseKey static method -> List<int>
@@ -10624,6 +10677,7 @@ member ModelDefinition.table field final String
 member ModelDefinition.timestamps field final bool
 member ModelDefinition.totallyGuarded getter -> bool
 member ModelDefinition.touches field final List<String>
+member ModelDefinition.uniqueIds field final Map<String, KeyType>
 member ModelDefinition.updatedAt field final String
 member ModelDefinition.visible field final List<String>
 member ModelDefinition.withRelations field final List<String>
@@ -10853,7 +10907,7 @@ member ModelQuery.orWhereDoesntHaveMorph(0) required String
 member ModelQuery.orWhereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereExists method -> ModelQuery<T>
-member ModelQuery.orWhereExists(0) required QueryBuilder
+member ModelQuery.orWhereExists(0) required Subquery
 member ModelQuery.orWhereFuture method -> ModelQuery<T>
 member ModelQuery.orWhereFuture(0) required Object
 member ModelQuery.orWhereHas method -> ModelQuery<T>
@@ -10892,7 +10946,7 @@ member ModelQuery.orWhereNotBetween(0) required String
 member ModelQuery.orWhereNotBetween(1) required Object?
 member ModelQuery.orWhereNotBetween(2) required Object?
 member ModelQuery.orWhereNotExists method -> ModelQuery<T>
-member ModelQuery.orWhereNotExists(0) required QueryBuilder
+member ModelQuery.orWhereNotExists(0) required Subquery
 member ModelQuery.orWhereNotIn method -> ModelQuery<T>
 member ModelQuery.orWhereNotIn(0) required String
 member ModelQuery.orWhereNotIn(1) required Object
@@ -11024,7 +11078,7 @@ member ModelQuery.whereDoesntHaveMorph(0) required String
 member ModelQuery.whereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereExists method -> ModelQuery<T>
-member ModelQuery.whereExists(0) required QueryBuilder
+member ModelQuery.whereExists(0) required Subquery
 member ModelQuery.whereFuture method -> ModelQuery<T>
 member ModelQuery.whereFuture(0) required Object
 member ModelQuery.whereHas method -> ModelQuery<T>
@@ -11073,7 +11127,7 @@ member ModelQuery.whereNotBetween(0) required String
 member ModelQuery.whereNotBetween(1) required Object?
 member ModelQuery.whereNotBetween(2) required Object?
 member ModelQuery.whereNotExists method -> ModelQuery<T>
-member ModelQuery.whereNotExists(0) required QueryBuilder
+member ModelQuery.whereNotExists(0) required Subquery
 member ModelQuery.whereNotIn method -> ModelQuery<T>
 member ModelQuery.whereNotIn(0) required String
 member ModelQuery.whereNotIn(1) required Object
@@ -11306,6 +11360,8 @@ member MySqlQueryGrammar.quoteClose getter -> String
 member MySqlQueryGrammar.quoteOpen getter -> String
 member MySqlQueryGrammar.supportsReturning getter -> bool
 member MySqlSchemaGrammar.autoIncrementClause getter -> String
+member MySqlSchemaGrammar.collateClause method -> String
+member MySqlSchemaGrammar.collateClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.columnInfo method -> ColumnInfo
 member MySqlSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member MySqlSchemaGrammar.compileChange method -> List<String>
@@ -11349,6 +11405,8 @@ member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
 member MySqlSchemaGrammar.quoteOpen getter -> String
 member MySqlSchemaGrammar.supportsUnsigned getter -> bool
+member MySqlSchemaGrammar.tableOptions method -> String
+member MySqlSchemaGrammar.tableOptions(0) required Blueprint
 member MySqlSchemaGrammar.typeFor method -> String
 member MySqlSchemaGrammar.typeFor(0) required ColumnDefinition
 member NestedWhere.not field final bool
@@ -11916,6 +11974,8 @@ member PostgresQueryGrammar.jsonWhere(5) required Compilation
 member PostgresQueryGrammar.parameter method -> String
 member PostgresQueryGrammar.parameter(0) required int
 member PostgresSchemaGrammar.autoIncrementClause getter -> String
+member PostgresSchemaGrammar.collateClause method -> String
+member PostgresSchemaGrammar.collateClause(0) required ColumnDefinition
 member PostgresSchemaGrammar.columnInfo method -> ColumnInfo
 member PostgresSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member PostgresSchemaGrammar.compileAlter method -> List<String>
@@ -12394,7 +12454,7 @@ member QueryBuilder.from method -> QueryBuilder
 member QueryBuilder.from(0) required String
 member QueryBuilder.from(alias:) optional String?
 member QueryBuilder.fromSub method -> QueryBuilder
-member QueryBuilder.fromSub(0) required QueryBuilder
+member QueryBuilder.fromSub(0) required Subquery
 member QueryBuilder.fromSub(1) required String
 member QueryBuilder.get method -> Future<List<Map<String, Object?>>>
 member QueryBuilder.getBindings method -> List<Object?>
@@ -12430,7 +12490,7 @@ member QueryBuilder.join(2) optional String?
 member QueryBuilder.join(3) optional String?
 member QueryBuilder.join(4) optional JoinType = .inner
 member QueryBuilder.joinSub method -> QueryBuilder
-member QueryBuilder.joinSub(0) required QueryBuilder
+member QueryBuilder.joinSub(0) required Subquery
 member QueryBuilder.joinSub(1) required String
 member QueryBuilder.joinSub(2) required String
 member QueryBuilder.joinSub(3) required String
@@ -12498,7 +12558,7 @@ member QueryBuilder.orWhereDay(0) required String
 member QueryBuilder.orWhereDay(1) required Object
 member QueryBuilder.orWhereDay(2) optional Object? = absent
 member QueryBuilder.orWhereExists method -> QueryBuilder
-member QueryBuilder.orWhereExists(0) required QueryBuilder
+member QueryBuilder.orWhereExists(0) required Subquery
 member QueryBuilder.orWhereFuture method -> QueryBuilder
 member QueryBuilder.orWhereFuture(0) required Object
 member QueryBuilder.orWhereIn method -> QueryBuilder
@@ -12530,7 +12590,7 @@ member QueryBuilder.orWhereNotBetween(0) required String
 member QueryBuilder.orWhereNotBetween(1) required Object?
 member QueryBuilder.orWhereNotBetween(2) required Object?
 member QueryBuilder.orWhereNotExists method -> QueryBuilder
-member QueryBuilder.orWhereNotExists(0) required QueryBuilder
+member QueryBuilder.orWhereNotExists(0) required Subquery
 member QueryBuilder.orWhereNotIn method -> QueryBuilder
 member QueryBuilder.orWhereNotIn(0) required String
 member QueryBuilder.orWhereNotIn(1) required Object
@@ -12606,7 +12666,7 @@ member QueryBuilder.selectRaw method -> QueryBuilder
 member QueryBuilder.selectRaw(0) required String
 member QueryBuilder.selectRaw(1) optional List<Object?> = const []
 member QueryBuilder.selectSub method -> QueryBuilder
-member QueryBuilder.selectSub(0) required QueryBuilder
+member QueryBuilder.selectSub(0) required Subquery
 member QueryBuilder.selectSub(1) required String
 member QueryBuilder.selectSub(exists:) optional bool = false
 member QueryBuilder.selectVector method -> QueryBuilder
@@ -12638,10 +12698,10 @@ member QueryBuilder.toRawSql method -> String
 member QueryBuilder.toSql method -> String
 member QueryBuilder.truncate method -> Future<void>
 member QueryBuilder.union method -> QueryBuilder
-member QueryBuilder.union(0) required QueryBuilder
+member QueryBuilder.union(0) required Subquery
 member QueryBuilder.union(all:) optional bool = false
 member QueryBuilder.unionAll method -> QueryBuilder
-member QueryBuilder.unionAll(0) required QueryBuilder
+member QueryBuilder.unionAll(0) required Subquery
 member QueryBuilder.unless method -> QueryBuilder
 member QueryBuilder.unless(0) required bool
 member QueryBuilder.unless(1) required void Function(QueryBuilder)
@@ -12697,7 +12757,7 @@ member QueryBuilder.whereDay(0) required String
 member QueryBuilder.whereDay(1) required Object
 member QueryBuilder.whereDay(2) optional Object? = absent
 member QueryBuilder.whereExists method -> QueryBuilder
-member QueryBuilder.whereExists(0) required QueryBuilder
+member QueryBuilder.whereExists(0) required Subquery
 member QueryBuilder.whereExists(boolean:) optional String = 'AND'
 member QueryBuilder.whereExists(not:) optional bool = false
 member QueryBuilder.whereFuture method -> QueryBuilder
@@ -12740,7 +12800,7 @@ member QueryBuilder.whereNotBetween(0) required String
 member QueryBuilder.whereNotBetween(1) required Object?
 member QueryBuilder.whereNotBetween(2) required Object?
 member QueryBuilder.whereNotExists method -> QueryBuilder
-member QueryBuilder.whereNotExists(0) required QueryBuilder
+member QueryBuilder.whereNotExists(0) required Subquery
 member QueryBuilder.whereNotIn method -> QueryBuilder
 member QueryBuilder.whereNotIn(0) required String
 member QueryBuilder.whereNotIn(1) required Object
@@ -15392,6 +15452,8 @@ member SchemaBuilder.table(1) required void Function(Blueprint)
 member SchemaGrammar.autoIncrementClause abstract getter -> String
 member SchemaGrammar.checkGenerated method -> void
 member SchemaGrammar.checkGenerated(0) required ColumnDefinition
+member SchemaGrammar.collateClause method -> String
+member SchemaGrammar.collateClause(0) required ColumnDefinition
 member SchemaGrammar.columnIndexes method -> List<IndexDefinition>
 member SchemaGrammar.columnIndexes(0) required Blueprint
 member SchemaGrammar.columnInfo abstract method -> ColumnInfo
@@ -15468,6 +15530,8 @@ member SchemaGrammar.skipsVectorIndex getter -> bool
 member SchemaGrammar.supportsUnsigned getter -> bool
 member SchemaGrammar.tableBindings method -> List<Object?>
 member SchemaGrammar.tableBindings(0) required String
+member SchemaGrammar.tableOptions method -> String
+member SchemaGrammar.tableOptions(0) required Blueprint
 member SchemaGrammar.typeFor abstract method -> String
 member SchemaGrammar.typeFor(0) required ColumnDefinition
 member SchemaGrammar.wrap method -> String
@@ -15582,6 +15646,7 @@ member ServeOptions.embedWorkers field final List<String>
 member ServeOptions.embeddedIsolates getter -> int
 member ServeOptions.embeddedQueueIsolates getter -> int
 member ServeOptions.engine field final String?
+member ServeOptions.forcedStopExitCode field static const int
 member ServeOptions.handleSignals field final bool
 member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
@@ -15600,6 +15665,7 @@ member ServeOptions.parseMaxQueueDelay static method -> Duration?
 member ServeOptions.parseMaxQueueDelay(0) required String
 member ServeOptions.port field final int
 member ServeOptions.readyTimeout field final Duration
+member ServeOptions.reportForcedStop field final bool
 member ServeOptions.requestTimeout field final Duration?
 member ServeOptions.shared field final bool
 member ServeOptions.shutdownTimeout field final Duration
@@ -16279,6 +16345,11 @@ member StringCast.get method -> Object?
 member StringCast.get(0) required Object?
 member StringCast.set method -> Object?
 member StringCast.set(0) required Object?
+member StringEncrypter.decryptStringSync abstract method -> String
+member StringEncrypter.decryptStringSync(0) required String
+member StringEncrypter.encryptStringSync abstract method -> String
+member StringEncrypter.encryptStringSync(0) required String
+member StringEncrypter.hasPreviousKeys abstract getter -> bool
 member StringRule.name getter -> String
 member StringRule.passes method -> String?
 member StringRule.passes(0) required ValidationContext
@@ -17582,6 +17653,7 @@ top walChecksum(5) required int
 top watchSupervisorParent function -> Future<void> Function()
 top watchSupervisorParent(0) required Map<String, String>
 top watchSupervisorParent(1) required Future<void> Function()
+top watchSupervisorParent(onTakenOver:) optional void Function()?
 type Ability extension type (String) implements String
 type AbilityChecker abstract interface class
 type AcceptanceConditionRule final class extends Rule
@@ -17864,7 +17936,8 @@ type EmbeddedWorkers final class
 type EmptyBody final class extends ResponseBody
 type EncodingRule final class extends Rule
 type EncryptException final class extends DaravelException
-type Encrypter final class
+type EncryptedCast final class extends Cast
+type Encrypter final class implements StringEncrypter
 type EncryptionCipher enum
 type EndsWithRule final class extends Rule
 type EnsureFeaturesAreActive final class implements Middleware
@@ -18120,7 +18193,7 @@ type ModelEvent enum
 type ModelFactory <T extends Model> final class
 type ModelNotFoundException final class extends HttpException
 type ModelObserver <T extends Model> abstract class
-type ModelQuery <T extends Model> final class
+type ModelQuery <T extends Model> final class implements Subquery
 type ModelRef <T extends Model> final class
 type ModelRegistry final class
 type ModelRules <M extends Model> extension type (ModelDefinition<M>) implements Object
@@ -18219,7 +18292,7 @@ type PusherObservers final class extends PusherObserver
 type PusherServer final class
 type PusherSignature abstract final class
 type QueryAst final class
-type QueryBuilder final class
+type QueryBuilder final class implements Subquery
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
@@ -18428,9 +18501,11 @@ type StrayRequestException final class extends DaravelException
 type StreamBody final class extends ResponseBody
 type StrictReadCacheStore abstract interface class implements CacheStore
 type StringCast final class extends Cast
+type StringEncrypter abstract interface class
 type StringRule final class extends Rule
 type StringSchema final class extends SchemaType
 type SubSelect final class
+type Subquery abstract interface class
 type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
 type SwapOutcome sealed class

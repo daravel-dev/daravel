@@ -118,6 +118,17 @@ enum CheckStatus {
   error,
 }
 
+/// Whether a server of one process swaps (`SERVER_SWAP=true`): two run side
+/// by side then, on `APP_PORT` and the port after it. One with more
+/// [processes] swaps without the setting.
+bool _swapsAlone(Env env, int processes) {
+  try {
+    return processes <= 1 && env.boolean('SERVER_SWAP');
+  } on EnvException {
+    return false; // The server refuses it.
+  }
+}
+
 /// What `serve` reads from [env], or why it refuses it (an [EnvException]
 /// or an [ArgumentError] from [ServeOptions.fromEnv]).
 /// [isolates] is the number a server runs when it differs from [env]'s
@@ -1144,12 +1155,27 @@ final class DoctorCommand extends DaravelCommand {
         return 1;
       }
       final processes = env.integer('APP_PROCESSES', 1);
+      // After every other swap the processes are on the other ports, as the
+      // server tells; one that could not write it down is looked for.
+      // ignore: invalid_use_of_internal_member (where the server says it is)
+      var ports = await servingPorts(app.basePath, options.port);
+      if (ports.isEmpty) {
+        ports = [
+          for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+            options.port + index,
+        ];
+        if (_swapsAlone(env, processes) &&
+            !await _listens(options.port) &&
+            await _listens(options.port + 1)) {
+          ports = [options.port + 1];
+        }
+      }
       targets = [
-        for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+        for (final port in ports)
           Uri(
             scheme: 'http',
             host: '127.0.0.1',
-            port: options.port + index,
+            port: port,
             path: LiveDoctorConfig.path,
           ),
       ];
@@ -1275,6 +1301,19 @@ final class DoctorCommand extends DaravelCommand {
           : null;
     } on SocketException {
       return null;
+    }
+  }
+
+  static Future<bool> _listens(int port) async {
+    try {
+      (await Socket.connect(
+        '127.0.0.1',
+        port,
+        timeout: _connectTimeout,
+      )).destroy();
+      return true;
+    } on Object {
+      return false;
     }
   }
 
@@ -1534,6 +1573,7 @@ final class DoctorCommand extends DaravelCommand {
       final embedded = serve.embeddedIsolates;
       // APP_ISOLATES=0 serves in the process: one isolate.
       final serving = serve.isolates < 1 ? 1 : serve.isolates;
+      final swaps = _swapsAlone(env, processes);
       final total = pool * (serving + embedded) * counted;
       final formula = [
         '$pool × ',
@@ -1542,7 +1582,10 @@ final class DoctorCommand extends DaravelCommand {
         if (embedded > 0) ' + $embedded embedded)',
         if (counted > 1) ' × $counted processes',
         ' = $total',
+        // The release that serves and the next one, each with its pools.
+        if (swaps) ', ${total * 2} during a swap',
       ].join();
+      final most = swaps ? total * 2 : total;
       final isPostgres = DatabaseConfig.postgresDrivers.contains(driver);
       int? limit;
       if (reachable) {
@@ -1571,12 +1614,12 @@ final class DoctorCommand extends DaravelCommand {
                 : 'The database is unreachable.',
           ),
         );
-      } else if (total > limit * 0.8) {
+      } else if (most > limit * 0.8) {
         checks.add(
           DoctorCheck(
             CheckStatus.warning,
             'Connection pool: $formula of max_connections=$limit',
-            'Each instance can open $total connections; lower DB_POOL_SIZE, '
+            'Each instance can open $most connections; lower DB_POOL_SIZE, '
                 'APP_ISOLATES or APP_PROCESSES, raise max_connections, or '
                 'put ${isPostgres ? 'PgBouncer' : 'ProxySQL'} in front.',
           ),

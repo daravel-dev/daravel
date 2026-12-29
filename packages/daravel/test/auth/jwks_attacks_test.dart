@@ -670,7 +670,7 @@ void main() {
       );
     });
 
-    test('unknown kids cannot make it fetch more than once a minute', () async {
+    test('unknown kids make it fetch 6 times a minute at most', () async {
       final v = verifier();
       await v.verify(tokenOf());
       for (var second = 0; second < 180; second++) {
@@ -688,7 +688,7 @@ void main() {
             ),
         ]);
       }
-      expect(fetches, 3, reason: 'at 0:00, 1:00 and 2:00');
+      expect(fetches, 18, reason: 'at 0:00, 0:10 and so on to 2:50');
     }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('a provider that is down is asked every 5 seconds at most', () async {

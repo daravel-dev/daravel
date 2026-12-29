@@ -24,6 +24,7 @@ import '../result_buffer.dart';
 import 'casts.dart';
 import 'decimal_text.dart';
 import 'discarded_attributes.dart';
+import 'encrypted_columns.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -714,6 +715,12 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Attribute write with mutators and casts applied.
+  ///
+  /// A JSON path into an encrypted column (`prefs->pin`) is set in the
+  /// value the model holds, which is encrypted again whole, as in Laravel.
+  /// Over a text or a number that is an [ArgumentError], and on a model read
+  /// without the column a [MissingAttributeException]: the rest of the
+  /// value would be lost.
   void setAttr(String key, Object? value) {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
@@ -730,7 +737,34 @@ abstract base class Model extends _ModelHooks {
       _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
-    _writableAttributes[key] = stored;
+    final encrypted = cast is EncryptedCast || !modelDefinition.hasEncrypted
+        ? null
+        : modelDefinition.encryptedColumn(key);
+    if (encrypted == null || encrypted == key) {
+      _writableAttributes[key] = stored;
+    } else if (key.indexOf('->') case final arrow when arrow >= 0) {
+      _setInEncrypted(encrypted, key, key.substring(arrow + 2), stored);
+    } else {
+      setAttr(encrypted, stored);
+    }
+  }
+
+  /// Sets [value] at [path] of what the encrypted [column] holds; [key] is
+  /// the name the caller gave.
+  void _setInEncrypted(String column, String key, String path, Object? value) {
+    if (_wasRead && !_attributes.containsKey(column)) {
+      throw MissingAttributeException(column, table);
+    }
+    final cast = modelDefinition.casts[column]! as EncryptedCast;
+    final stored = cast.setPath(_attributes[column], path, value);
+    if (stored == null) {
+      // Without the value: it is a secret.
+      throw ArgumentError(
+        '[$key] of [$table]: the encrypted column [$column] holds no map or '
+        'list to set a path in.',
+      );
+    }
+    _writableAttributes[column] = stored;
   }
 
   /// The attribute [key], cast: `user['email']`.
@@ -813,6 +847,9 @@ abstract base class Model extends _ModelHooks {
   /// - an integer, boolean, string, [Cast.decimalString] or vector cast's
   ///   value as the cast reads it (`1` and `true` for a boolean, `1.5` and
   ///   `"1.50"` at two places);
+  /// - a [Cast.encrypted] or [Cast.encryptedJson] value decrypted; with
+  ///   `APP_PREVIOUS_KEYS` one that was set is a change, so that a save
+  ///   encrypts it with the key of now;
   /// - other values, those of [Cast.enumeration] and [Cast.custom] too, as
   ///   they are stored, or numbers by their text (`5` and `"5"` are equal,
   ///   `"05"` is not).
@@ -916,6 +953,9 @@ abstract base class Model extends _ModelHooks {
       switch (cast) {
         case JsonCast():
           return _phpIdentical(_decodedJson(attribute), _decodedJson(original));
+        case EncryptedCast():
+          return !cast.writesAnew &&
+              _phpIdentical(cast.get(attribute), cast.get(original));
         case DoubleCast():
           final (a, b) = (cast.get(attribute), cast.get(original));
           return a is num && b is num && _sameDecimal(a, b);
@@ -1255,8 +1295,42 @@ abstract base class Model extends _ModelHooks {
     return _finishSave(wrote: false);
   }
 
+  /// The key of a model without one, where the application makes it.
+  void _setGeneratedKey() {
+    if (key == null) {
+      switch (modelDefinition.keyType) {
+        case .uuid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
+        case .ulid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
+        case .manualInt:
+        case .autoInt:
+        case .string:
+          break;
+      }
+    }
+  }
+
+  /// Laravel's `setUniqueIds()`: a value that is `empty()` is none.
+  void _setUniqueIds() {
+    for (final MapEntry(key: column, value: type)
+        in modelDefinition.uniqueIds.entries) {
+      if ((_attributes[column] ?? '') == '') {
+        setAttr(
+          column,
+          type == .uuid ? KeyGenerator.uuid() : KeyGenerator.ulid(),
+        );
+      }
+    }
+  }
+
   /// The insert of [save].
   Future<bool> _insert() async {
+    // Before the event, as Laravel's performInsert() does.
+    _setGeneratedKey();
+    if (modelDefinition.uniqueIds.isNotEmpty) {
+      _setUniqueIds();
+    }
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.creating)) {
@@ -1273,21 +1347,13 @@ abstract base class Model extends _ModelHooks {
         setAttr(modelDefinition.updatedAt, now);
       }
     }
-    if (key == null) {
-      switch (modelDefinition.keyType) {
-        case .uuid:
-          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
-        case .ulid:
-          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
-        case .manualInt:
-          throw StateError(
-            '${modelDefinition.table}.${modelDefinition.primaryKey} is '
-            'not generated: set it before saving.',
-          );
-        case .autoInt:
-        case .string:
-          break;
-      }
+    // Again, for an observer that took it away.
+    _setGeneratedKey();
+    if (key == null && modelDefinition.keyType == .manualInt) {
+      throw StateError(
+        '${modelDefinition.table}.${modelDefinition.primaryKey} is '
+        'not generated: set it before saving.',
+      );
     }
     final values = _withoutGenerated(_attributes);
     for (final MapEntry(:key, :value) in values.entries) {
@@ -1670,7 +1736,7 @@ abstract base class Model extends _ModelHooks {
   ///
   /// A generated column ([ModelDefinition.generated]) as [column] or in
   /// [extra] is an [ArgumentError], before the model or the database is
-  /// changed.
+  /// changed; so is an encrypted one ([Cast.encrypted]) as [column].
   Future<int> increment(
     String column, [
     num amount = 1,
@@ -1678,6 +1744,7 @@ abstract base class Model extends _ModelHooks {
   ]) async {
     refuseGeneratedColumns(modelDefinition, [column], 'increment()', 'column');
     refuseGeneratedColumns(modelDefinition, extra.keys, 'increment()', 'extra');
+    refuseEncryptedSum(modelDefinition, column, 'increment() or decrement()');
     if (!exists) {
       if (this.key == null) {
         // No row to write: Laravel's query would raise every row of the
@@ -1764,7 +1831,11 @@ abstract base class Model extends _ModelHooks {
       wasRecentlyCreated = recentlyCreated;
     }
 
-    final written = {column, ...given.keys};
+    // A path into an encrypted column is held, and written, as the column.
+    final names = {
+      for (final name in given.keys) definition.encryptedColumn(name) ?? name,
+    };
+    final written = {column, ...names};
     // The model's sum is the row's only when both started from one value
     // and no observer set another.
     final wasUnsaved = _unsure.contains(column) || _isUnsaved(column);
@@ -1791,9 +1862,7 @@ abstract base class Model extends _ModelHooks {
       // What [extra] writes: the model's values before observers run, read
       // once, so neither an observer nor a change to the caller's map
       // moves them.
-      final extraValues = {
-        for (final name in given.keys) name: _attributes[name],
-      };
+      final extraValues = {for (final name in names) name: _attributes[name]};
       final sum = _attributes[column];
       if (_unheard) {
         await null;
@@ -2016,13 +2085,30 @@ abstract base class Model extends _ModelHooks {
     // As given: what the caller's map holds once the write is awaited may
     // differ from what was written.
     final given = Map<String, Object?>.of(extra);
+    // Encrypted, as the model takes them. The row's value of a path is not
+    // known, and writing the path alone would lose it.
+    final sent = <String, Object?>{};
+    for (final MapEntry(key: name, :value) in given.entries) {
+      final encrypted = modelDefinition.encryptedColumn(name);
+      if (encrypted != null && name.contains('->')) {
+        throw ArgumentError.value(
+          name,
+          'extra',
+          'increment() of a model that does not exist with a path into the '
+              'encrypted column [$encrypted]',
+        );
+      }
+      sent[name] = encrypted == null
+          ? value
+          : modelDefinition.casts[encrypted]!.set(value);
+    }
     // Read before the write: a value that is not a number writes nothing.
     final next = _incremented(column, amount) ?? amount;
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
       {
-        ...given,
+        ...sent,
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt: switch ((
             modelDefinition.casts[modelDefinition.updatedAt],
@@ -2054,9 +2140,10 @@ abstract base class Model extends _ModelHooks {
   ]) => increment(column, -amount, extra);
 
   /// A copy that does not exist yet (Laravel's `replicate`): the
-  /// attributes without the key, the timestamps, the generated columns
-  /// ([ModelDefinition.generated]), the through key alias of a
-  /// has-many-through read and [except], and the loaded relations.
+  /// attributes without the key, the [ModelDefinition.uniqueIds], the
+  /// timestamps, the generated columns ([ModelDefinition.generated]), the
+  /// through key alias of a has-many-through read and [except], and the
+  /// loaded relations.
   ///
   /// `deleted_at` is left out only on a model with soft deletes, so the
   /// copy is not born trashed (Laravel copies it there too); on another
@@ -2067,6 +2154,7 @@ abstract base class Model extends _ModelHooks {
     final copy = modelDefinition.factory()..attachDatabase(_db);
     final skip = {
       modelDefinition.primaryKey,
+      ...modelDefinition.uniqueIds.keys,
       modelDefinition.createdAt,
       modelDefinition.updatedAt,
       if (modelDefinition.softDeletes) modelDefinition.deletedAt,

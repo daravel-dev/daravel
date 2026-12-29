@@ -558,7 +558,7 @@ final class _Pipeline<T extends Model> {
       final custom = declaration.customSorts[column];
       final scope = declaration.sortScope;
       if (custom != null) {
-        custom(query, direction);
+        query.tap((query) => custom(query, direction));
       } else if (scope != null) {
         query.scope(scope, [column, direction]);
       } else {

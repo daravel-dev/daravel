@@ -69,9 +69,9 @@ nothing refused.
 `.github/workflows/soak.yml` runs scene 5 for 60 minutes on each engine every
 Sunday, at 500 arrivals a second, and ends red when a promise is broken. The
 first quarter is the warm-up. Of the second and the last quarter the medians are
-compared, and the difference may be as much as the medians of ten parts of the
-second quarter lie apart (around a straight line, so that a leak does not
-count as spread), but at least:
+compared (of the p99 the lower quartiles), and the difference may be as much as
+those of ten parts of the second quarter lie apart (around a straight line, so
+that a leak does not count as spread), but at least:
 
 | Measure | Sampled | Never a finding below |
 |---|---|---|
@@ -109,8 +109,16 @@ stay, connections of the database when more than 4 do.
 - How fast the server is. The runner has four virtual cores, as a rule two
   real ones with their siblings, on a machine shared with others, and the load, the
   database and the server take turns on them. The p99 is compared with that of the
-  same run only, and a neighbour that begins in the last quarter can turn it red:
-  start it again before looking for a cause.
+  same run only, and by the lower quartile of its windows: the work of other
+  machines only ever makes an answer slower, and leaves some windows alone. On 28
+  December 2026 an hour on `dart:io` had 89 of its 360 windows above 20 ms, most of
+  them near the end, and was called broken by the medians, 3.3 -> 13.7 ms; the lower
+  quartiles are 2.9 -> 3.4, and an hour later the same commit was level by both. A
+  neighbour that is at work in more than three of four windows of the last quarter
+  can still turn it red: start it again before looking for a cause.
+- Answers of our own that get slower in bursts, for the same reason: a p99 that
+  grows by 60 ms in 7 of 10 windows passes, in 8 of 10 it is red. The p99 of each
+  window is in the artifact.
 - More load than 500 arrivals a second, more than two isolates, a network, TLS,
   a proxy in front, or arm64.
 - The spread on the runner itself is not known yet: the numbers below are of our
@@ -135,7 +143,8 @@ hour, which is below what this run can call a leak and not proof that it ends.
 
 Planted faults, each red: `listener` 912 -> 1,788 MB, `files` 175 -> 324,
 `connections` 84 -> 159 (5 minutes each); `map` 107.5 -> 115.5 MB and `latency`
-13.8 -> 22.9 ms (13 minutes; in 5 they were just below what is a finding).
+13.8 -> 22.9 ms (13 minutes; in 5 they were just below what is a finding). Here and
+below, `latency` is by the medians.
 
 Again on 25 December 2026, native, since the second half has to rise too: all
 five red (`map` 108.5 -> 116.8 MB and `latency` 12.1 -> 22.1 ms in 13 minutes;

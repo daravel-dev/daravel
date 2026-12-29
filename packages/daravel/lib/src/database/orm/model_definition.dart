@@ -122,6 +122,7 @@ final class ModelDefinition<T extends Model> {
     required this.factory,
     this.primaryKey = 'id',
     this.keyType = .autoInt,
+    this.uniqueIds = const <String, KeyType>{},
     this.idType,
     this.connection,
     this.fillable = const <String>[],
@@ -184,7 +185,19 @@ final class ModelDefinition<T extends Model> {
          for (final entry in mutators.entries)
            entry.key: (Model model, Object? value) =>
                entry.value(model as T, value),
-       };
+       } {
+    for (final MapEntry(key: column, value: type) in uniqueIds.entries) {
+      if (column == primaryKey || type != .uuid && type != .ulid) {
+        throw ArgumentError.value(
+          uniqueIds,
+          'uniqueIds',
+          column == primaryKey
+              ? '[$column] is the key of [$table]: give its keyType'
+              : '[$column] of [$table] can be KeyType.uuid or KeyType.ulid',
+        );
+      }
+    }
+  }
 
   /// The table (`$table`).
   final String table;
@@ -213,6 +226,12 @@ final class ModelDefinition<T extends Model> {
 
   /// How primary keys are made: auto-increment, UUID or ULID.
   final KeyType keyType;
+
+  /// Columns besides the key that get a UUID or a ULID when a model is
+  /// created without one: `{'public_id': KeyType.uuid}` (`uniqueIds()` of
+  /// Laravel's `HasUuids` and `HasUlids`). They are there before the
+  /// `creating` event, and [Model.replicate] leaves them out of the copy.
+  final Map<String, KeyType> uniqueIds;
 
   /// The typed id of this model (opt-in, `IdType.integer(UserId.new)`):
   /// route model binding parses the parameter with it and answers 404 when
@@ -431,20 +450,49 @@ final class ModelDefinition<T extends Model> {
   /// (`others.full_name`) names another column, as in `Model.increment`'s
   /// check of the primary key.
   bool isGenerated(String key) {
-    if (generated.isEmpty) {
-      return false;
+    return _named(generated, key) != null;
+  }
+
+  /// The column cast with [Cast.encrypted] or [Cast.encryptedJson] that
+  /// [key] names, by the rules of [isGenerated], or null. In a query where the
+  /// table goes by an [alias], that names the table too.
+  @internal
+  String? encryptedColumn(String key, {String? alias}) =>
+      casts[key] is EncryptedCast ? key : _named(_encrypted, key, alias);
+
+  /// Whether [encryptedColumn] can name a column for a key that has no such
+  /// cast itself. Most models have none, and each write of an attribute asks.
+  @internal
+  bool get hasEncrypted => _encrypted.isNotEmpty;
+
+  late final List<String> _encrypted = [
+    for (final MapEntry(:key, :value) in casts.entries)
+      if (value is EncryptedCast) key,
+  ];
+
+  /// The one of [columns] that [key] names, as [isGenerated] describes, in a
+  /// query that calls the table [alias].
+  String? _named(List<String> columns, String key, [String? alias]) {
+    if (columns.isEmpty) {
+      return null;
     }
-    bool listed(String name) {
+    String? listed(String name) {
       final lower = name.toLowerCase();
-      return generated.any((column) => column.toLowerCase() == lower);
+      for (final column in columns) {
+        if (column.toLowerCase() == lower) {
+          return column;
+        }
+      }
+      return null;
     }
 
     if (_plainIdentifier.hasMatch(key)) {
       return listed(key);
     }
     final parts = columnNameParts(key);
-    if (!listed(parts.last)) {
-      return false;
+    final column = listed(parts.last);
+    if (column == null) {
+      return null;
     }
     final names = [
       for (final part in table.split('.')) part.trim().toLowerCase(),
@@ -452,14 +500,17 @@ final class ModelDefinition<T extends Model> {
     final prefix = [
       for (final part in parts.sublist(0, parts.length - 1)) part.toLowerCase(),
     ];
+    if (alias != null && prefix.join('.') == alias.trim().toLowerCase()) {
+      return column;
+    }
     // The table's names and the prefix's agree from the right: `people`,
     // `app.people` and `people` with the table `app.people`.
     for (var i = 1; i <= prefix.length && i <= names.length; i++) {
       if (prefix[prefix.length - i] != names[names.length - i]) {
-        return false;
+        return null;
       }
     }
-    return true;
+    return column;
   }
 
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');

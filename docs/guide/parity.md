@@ -369,6 +369,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `class User extends Model` | `final class User extends Model` |  |
 | `protected $table / $fillable / $hidden / $casts` | `ModelDefinition<User>(table:, fillable:, hidden:, casts:)` |  |
 | `protected $attributes = ['status' => 'draft']` | `ModelDefinition<Exam>(attributes: {'status': 'draft'})` | Stored values, before casts; a new model starts with them. |
+| `use HasUuids; / use HasUlids;` | `ModelDefinition<Order>(keyType: .uuid) / (keyType: .ulid)` | UUIDs of version 4, as HasVersion4Uuids; HasUuids gives version 7. |
+| `public function uniqueIds() { return ['public_id']; }` | `ModelDefinition<Order>(uniqueIds: {'public_id': .uuid})` | Columns besides the key. DB.table(...).upsert adds none, where Eloquent's upsert does. |
 | `protected $dateFormat = 'Y-m-d H:i:s.v'` | `ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')` | Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds. |
 | `(none)` | `dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))` | Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime. |
 | `$table->vector('embedding', dimensions: 1536)` | `table.vector('embedding', dimensions: 1536)` |  |
@@ -376,6 +378,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | `table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it. |
 | `->whereVectorSimilarTo('embedding', $vector, 0.7)` | `.whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)` |  |
 | `'embedding' => AsVector::class (casts)` | `casts: {'embedding': Cast.vector}` |  |
+| `'national_id' => 'encrypted' (casts)` | `casts: {'national_id': Cast.encrypted}` | The same payload with the same APP_KEY and either APP_CIPHER, decrypted at each read. pluck returns it encrypted, where Laravel's decrypts. |
+| `'medical' => 'encrypted:array' / 'encrypted:json' / 'encrypted:collection' / 'encrypted:object' (casts)` | `casts: {'medical': Cast.encryptedJson}` |  |
+| `Model::encryptUsing($encrypter)` | `container.instance<StringEncrypter>(encrypter)` | In a service provider; Crypt keeps the Encrypter of APP_KEY. |
 | `'published_at' => 'datetime:Y-m-d H:i' (casts)` | `casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}` | PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values. |
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | No class discovery: the registry is explicit, like migrations and jobs. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | The morph alias, else `ModelDefinition.morphClass` (`App\Models\User` by default). |
@@ -469,6 +474,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->id() / string() / foreignId()->constrained()` | `table.id() / string() / foreignId().constrained()` |  |
 | `$table->morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` | `table.morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` |  |
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
+| `$table->timestamp('seen_at')->useCurrent()->useCurrentOnUpdate()` | `table.timestamp('seen_at').useCurrent().useCurrentOnUpdate()` | MySQL and MariaDB; PostgreSQL and SQLite ignore useCurrentOnUpdate(), as in Laravel. |
+| `$table->string('code')->charset('latin1')->collation('latin1_bin')` | `table.string('code').charset('latin1').collation('latin1_bin')` | charset() on MySQL and MariaDB only, as in Laravel. A name with any other letter than a collation or character set has is an ArgumentError. change() on SQLite keeps a collation it does not name. |
+| `$table->charset('latin1') / collation('latin1_bin')` | `table.charset('latin1') / collation('latin1_bin')` | Schema.create on MySQL and MariaDB, as in Laravel; one named alone takes the other that belongs to it from the server, not from the connection. |
 | `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
 | `php artisan migrate --isolated` | `dartisan migrate` | Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs. |
@@ -491,7 +499,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->currentAccessToken()->delete()` | `await Auth.tokenGuard().revokeCurrent()` | **async** |
 | `JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)` | `JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)` | PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both. |
 | `JWT::decode($jwt, JWK::parseKeySet($jwks)) (firebase/php-jwt)` | `JwtCodec(keys: JsonWebKeySet.parse(jwks).keys).verify(jwt)` | **async**; RS256 (RSA, 2048 bits or more), ES256 (EC P-256) and EdDSA (OKP Ed25519) keys verify; RS256 keys never sign. This checks the signature and, where present, exp, nbf and iat, as JWT::decode does: give JwtCodec issuer:, audience: and requiredClaims: to check the rest, or use JwksVerifier. Keys for encryption, other algorithms and malformed entries are skipped. |
-| `new CachedKeySet($jwksUri, ...) (firebase/php-jwt)` | `JwksVerifier(uri, issuers: {...}, audience: ...)` | **async**; Fetches the provider's key set on first use, keeps it for its Cache-Control max-age less Age, refetches for an unknown kid at most once a minute, over https without redirects; issuers and audience are required arguments, which php-jwt leaves to the caller to check; presets JwksVerifier.firebase(projectId) and JwksVerifier.google(clientId). |
+| `new CachedKeySet($jwksUri, ...) (firebase/php-jwt)` | `JwksVerifier(uri, issuers: {...}, audience: ...)` | **async**; Fetches the provider's key set on first use, keeps it for its Cache-Control max-age less Age, refetches for an unknown kid at most every 10 seconds, over https without redirects; issuers and audience are required arguments, which php-jwt leaves to the caller to check; presets JwksVerifier.firebase(projectId) and JwksVerifier.google(clientId). |
 | `config('jwt.required_claims') (tymon/jwt-auth)` | `JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])` | The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is. |
 | `$user->tokenCan('posts:read')` | `await Auth.tokenGuard().tokenCan('posts:read')` | **async** |
 | `Hash::make / check / needsRehash` | `await Hash.make / check, Hash.needsRehash` |  |
@@ -499,7 +507,10 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Crypt::encrypt / decrypt` | `await Crypt.encrypt / decrypt` | **async**; PHP serialize() inside, as Laravel: maps and lists are arrays on both sides. |
 | `php artisan env:encrypt / env:decrypt` | `dartisan env:encrypt / env:decrypt` | Same .env.encrypted file (default and --readable); decrypted in memory at boot with DARAVEL_ENV_ENCRYPTION_KEY or LARAVEL_ENV_ENCRYPTION_KEY. |
 | `Gate::define / allows / denies / authorize` | `Gate.define / allows / denies / authorize` | **async** |
+| `Gate::before(fn) / Gate::after(fn)` | `Gate.before((user, ability, args) => ...) / Gate.after((user, ability, result, args) => ...)` | result is an AuthResponse, denied where Laravel's is null. An after hook allows only what nothing else decided; it can also refuse what was allowed, which Laravel ignores. |
 | `class PostPolicy` | `final class PostPolicy extends Policy<Post>` |  |
+| `Response::denyAsNotFound() / denyWithStatus(423, $message)` | `AuthResponse.denyAsNotFound() / AuthResponse.denyWithStatus(423, message)` | Without a message the body says what the status is called (Not Found), as Laravel's handler. In a form request, await Gate.authorize(...) in authorize. |
+| `(new AuthorizationException)->withStatus(404) / ->asNotFound()` | `AuthorizationException.withStatus(404)` | Thrown in a policy, it is the answer of Gate.allows and Gate.inspect too. |
 | `RateLimiter::for('login', fn)` | `limiter.define('login', (request) => Limit.perMinute(5))` |  |
 | `Limit::perMinute(60)->by($key)` | `Limit.perMinute(60).by(key)` |  |
 

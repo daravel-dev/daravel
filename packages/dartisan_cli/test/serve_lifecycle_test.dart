@@ -66,6 +66,29 @@ void main() {
     });
   });
 
+  test('serve:swap asks the server of the project, and ends with 2 where none '
+      'runs, with 64 for a port that is none', () async {
+    final project = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => project.delete(recursive: true));
+    Directory('${project.path}/storage').createSync();
+    Future<(int?, String)> swap(List<String> options) async {
+      final errors = _Captured();
+      addTearDown(errors.close);
+      final code = await IOOverrides.runZoned(
+        () => DartisanRunner(
+          () => Application.configure(basePath: project.path).create(),
+        ).run(['serve:swap', ...options]),
+        stderr: () => errors,
+      );
+      return (code, '${errors.text}');
+    }
+
+    final (none, said) = await swap(['--port=8000']);
+    expect(none, 2);
+    expect(said, allOf(contains('on port 8000'), contains(project.path)));
+    expect((await swap(['--port=http'])).$1, 64);
+  });
+
   group('serve --max-concurrency', () {
     test('lets auto and its bounds through to the application', () async {
       for (final value in ['auto', 'auto:8-64', 'off', '16']) {
@@ -189,6 +212,26 @@ void main() {
   });
 
   group('serve --watch', () {
+    test('starts a server without a launcher, and says so once where '
+        'SERVER_SWAP asks for one', () async {
+      final project = await Directory.systemTemp.createTemp('dartisan_watch_');
+      addTearDown(() => deleteTempDirectory(project));
+      for (final (value, said) in [('true', 1), ('false', 0)]) {
+        await File(p.join(project.path, '.env'))
+            .writeAsString('SERVER_SWAP=$value\n');
+        final out = StringBuffer();
+        final server = DevServer(
+          root: project.path,
+          dart: p.join(project.path, 'no-dart'),
+          out: out,
+        );
+        expect(server.serverEnvironment['SERVER_SWAP'], 'false');
+        // It says so before it starts the server, which fails here.
+        await expectLater(server.start(), throwsA(isA<ProcessException>()));
+        expect('SERVER_SWAP is ignored'.allMatches('$out'), hasLength(said));
+      }
+    });
+
     /// A free port, below every ephemeral range (see the supervisor tests
     /// of package:daravel).
     Future<int> freePort() async {

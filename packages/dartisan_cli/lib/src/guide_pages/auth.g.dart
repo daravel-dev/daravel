@@ -491,9 +491,13 @@ provider about a token, so a user disabled after sign-in passes until `exp`.
 `Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
 a day at most, or for a minute (`refetchInterval`) with `no-store` or
 `no-cache`. A token whose `kid` is
-unknown fetches them again, since providers rotate keys, at most once a
-minute whoever sent it. So a new key can be refused for up to a minute when a
-fetch has just happened, and a key replaced under the same `kid` is noticed
+unknown fetches them again, since providers rotate keys, but not sooner than
+10 seconds after the last fetch (a sixth of `refetchInterval`), whoever sent
+it. So made-up names make each isolate ask the provider 6 times a minute at
+most (12 while it holds no key at all, as when the provider cannot be reached
+from the start), and a new key is refused for about 10 seconds at most once the
+provider serves it. A `refetchInterval` under a minute lets it ask more often.
+A key replaced under the same `kid` is noticed
 only when the set's time is up. `flush()` forgets the keys at once, in the
 isolate that calls it. It is for a key known to be withdrawn, not for the path
 of a request: after every call the provider is asked again.
@@ -612,6 +616,12 @@ final class PostPolicy extends Policy<Post> {
       user is User && user.id == post.userId;
 
   @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
+
+  @override
   AuthResponse delete(Authenticatable? user, Post post) =>
       user is User && user.isEditor
       ? const AuthResponse.allow()
@@ -635,9 +645,9 @@ void registerPolicies(AuthorizationGate gate) {
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 with `This action is
 unauthorized.`) and the `Mw.can('update', ['post'])` middleware
-(`can:update,post`) work like Laravel's. Policy methods default to `false`,
-and the ones `make:policy --model` writes answer `false` until you change
-them.
+(`can:update,post`) work like Laravel's. A policy method that you do not write
+refuses, and the ones `make:policy --model` writes answer `false` until you
+change them.
 
 `viewAny` and `create` get the user only, the others the user and the model;
 the user is `null` for a guest. A policy method, and the callback of
@@ -657,6 +667,40 @@ await Gate.authorize('create', [Post]); // or a 403
 `allows` and `denies` return a `Future<bool>`, so `await` them; `authorize`
 and `inspect` return a `Future<AuthResponse>`. `Mw.can` passes route
 parameters only, so check `create` in the handler.
+
+A 403 tells a stranger that the row exists. `AuthResponse.denyAsNotFound()`
+answers 404 with `Not Found` instead, and
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` any other status from
+400 to 599, from wherever the ability is asked: `Gate.authorize`, `Mw.can`, a
+`before` hook, and a form request whose `authorize` awaits `Gate.authorize`. A
+denial is an answer: none is logged as an error, a `503` neither. A policy may
+also throw `AuthorizationException.withStatus(404)`; `Gate.allows` and
+`Gate.inspect` take what it throws as its denial.
+
+The status alone does not hide the row, in Laravel neither: a model that a
+route binds and does not find answers `No query results for model
+[App\Models\Post] 8`, and the denial `Not Found`. A message in the policy does
+not make the two alike. Where a stranger must not see a difference, register
+a renderer that writes one body for every 404:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-hidden-404 -->
+```dart
+// bootstrap/app.dart
+builder.withExceptions((exceptions) {
+  exceptions.render<HttpException>(
+    (error, request) => error.status == 404
+        ? Response.json({'message': 'Not Found'}, status: 404)
+        : null,
+  );
+});
+```
+<!-- /include -->
+
+A hook of `gate.before` that returns something decides the check. One of
+`gate.after` sees every result. It allows only where nothing else answered, as
+in Laravel: the ability is not defined, or its callback or policy method
+returned `null` or is not written. It can also refuse what was allowed, which
+Laravel ignores; a denial stays as it is.
 
 ## Laravel equivalents
 

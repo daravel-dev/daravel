@@ -154,6 +154,54 @@ bool endsConnection(Object error) =>
 /// shorter than a connection may live.
 const int limit = 1 << 32;
 
+/// The token of the work of a caller, as `foundation/cancellation.dart` has it.
+final class CancellationToken {
+  static CancellationToken? get current =>
+      Zone.current[#token] as CancellationToken?;
+
+  final List<CancellationListener> _listeners = <CancellationListener>[];
+  bool isCancelled = false;
+  Object? get reason => null;
+
+  CancellationListener onCancel(void Function() callback) {
+    final listener = CancellationListener._(
+      this,
+      Zone.current.bindCallbackGuarded(callback),
+    );
+    _listeners.add(listener);
+    return listener;
+  }
+
+  void cancel() {
+    isCancelled = true;
+    for (final listener in _listeners.toList()) {
+      listener._callback();
+    }
+    _listeners.clear();
+  }
+
+  void throwIfCancelled() {
+    if (isCancelled) {
+      throw OperationCancelledException(null);
+    }
+  }
+}
+
+final class CancellationListener {
+  CancellationListener._(this._token, this._callback);
+
+  final CancellationToken _token;
+  final void Function() _callback;
+
+  void remove() => _token._listeners.remove(this);
+}
+
+final class OperationCancelledException implements Exception {
+  OperationCancelledException(this.reason);
+
+  final Object? reason;
+}
+
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
 const String pgConnectTimeout = 'Failed to acquire connection.';
 

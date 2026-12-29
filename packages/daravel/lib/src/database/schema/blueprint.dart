@@ -117,12 +117,15 @@ final class ColumnDefinition {
   bool _index = false;
   bool _unsigned = false;
   bool _useCurrent = false;
+  bool _useCurrentOnUpdate = false;
   bool _hasDefault = false;
   bool _change = false;
   Object? _defaultValue;
   String? _defaultRaw;
   Map<SqlDialect, String> _defaultRawFor = const {};
   String? _comment;
+  String? _charset;
+  String? _collation;
   ColumnGeneration? _generation;
 
   /// Whether the column accepts `NULL` ([nullable]).
@@ -142,6 +145,10 @@ final class ColumnDefinition {
 
   /// Whether the column defaults to `CURRENT_TIMESTAMP` ([useCurrent]).
   bool get usesCurrent => _useCurrent;
+
+  /// Whether MySQL and MariaDB set the column to the current time when an
+  /// update changes its row ([useCurrentOnUpdate]).
+  bool get usesCurrentOnUpdate => _useCurrentOnUpdate;
 
   /// Whether the column has any default: a value, raw SQL or the current time.
   bool get hasDefault => _hasDefault || _defaultRaw != null || _useCurrent;
@@ -166,6 +173,12 @@ final class ColumnDefinition {
 
   /// The comment given to [comment].
   String? get commentText => _comment;
+
+  /// The character set given to [charset].
+  String? get charsetName => _charset;
+
+  /// The collation given to [collation].
+  String? get collationName => _collation;
 
   /// Whether this modifies an existing column ([change]).
   bool get isChange => _change;
@@ -265,9 +278,50 @@ final class ColumnDefinition {
     return this;
   }
 
+  /// On MySQL and MariaDB, sets a date and time or timestamp column to the
+  /// current time when an update changes its row and gives it no value:
+  /// `ON UPDATE CURRENT_TIMESTAMP`, with the column's precision, whether it
+  /// has a default or not. PostgreSQL and SQLite have no such column and
+  /// ignore it, as in Laravel, and so does a column of another type.
+  ///
+  /// Like the rest of a column, a [change] drops it unless it is named
+  /// again.
+  ColumnDefinition useCurrentOnUpdate() {
+    _useCurrentOnUpdate = true;
+    return this;
+  }
+
   /// A comment on the column (`->comment('...')`). SQLite keeps none.
   ColumnDefinition comment(String text) {
     _comment = text;
+    return this;
+  }
+
+  /// The character set of a text column on MySQL and MariaDB
+  /// (`->charset('latin1')`): `CHARACTER SET latin1`. PostgreSQL and SQLite
+  /// have none for a column and ignore it, as in Laravel.
+  ///
+  /// The name takes letters, digits and `_`; any other is an
+  /// `ArgumentError` when the migration runs.
+  ColumnDefinition charset(String name) {
+    _charset = name;
+    return this;
+  }
+
+  /// The collation of a text column (`->collation('utf8mb4_bin')`), by which
+  /// it compares and sorts, on every database, each with names of its own:
+  /// `utf8mb4_bin` on MySQL, `C` or `en-x-icu` on PostgreSQL, `NOCASE` on
+  /// SQLite.
+  ///
+  /// The name takes letters, digits and `_`, and on PostgreSQL `.`, `-`,
+  /// `@` and a space too (`nb_NO.utf8`); any other is an `ArgumentError`
+  /// when the migration runs.
+  ///
+  /// A [change] that does not name it again gives the column the default
+  /// one, as in Laravel, except on SQLite, where a changed column keeps
+  /// its own.
+  ColumnDefinition collation(String name) {
+    _collation = name;
     return this;
   }
 
@@ -481,6 +535,14 @@ final class Blueprint {
 
   /// Foreign keys to drop by name ([dropForeign]).
   final List<String> dropForeignKeys = <String>[];
+
+  /// The character set given to [charset].
+  String? get charsetName => _charset;
+  String? _charset;
+
+  /// The collation given to [collation].
+  String? get collationName => _collation;
+  String? _collation;
 
   /// Columns being added (not changed).
   List<ColumnDefinition> get addedColumns =>
@@ -757,6 +819,20 @@ final class Blueprint {
     return key;
   }
 
+  /// The default character set of the table that `Schema.create` makes on
+  /// MySQL and MariaDB (`$table->charset('latin1')`), in place of `utf8mb4`,
+  /// with the collation the server has for it unless [collation] names
+  /// one. `Schema.table`, PostgreSQL and SQLite ignore it, as in Laravel.
+  /// For the name, see [ColumnDefinition.charset].
+  void charset(String name) => _charset = name;
+
+  /// The default collation of the table that `Schema.create` makes on MySQL
+  /// and MariaDB (`$table->collation('utf8mb4_bin')`), in place of
+  /// `utf8mb4_unicode_ci`; it brings its character set. `Schema.table`,
+  /// PostgreSQL and SQLite ignore it, as in Laravel. For the name, see
+  /// [ColumnDefinition.charset].
+  void collation(String name) => _collation = name;
+
   // --- change commands (Schema.table) ---------------------------------------
 
   /// Drops a column, or a list of columns (`Schema.table` only).
@@ -798,6 +874,7 @@ final class ColumnInfo {
     this.autoIncrement = false,
     this.primary = false,
     this.generation,
+    this.onUpdate,
   });
 
   /// The column name.
@@ -834,6 +911,13 @@ final class ColumnInfo {
   /// The database refuses a value for a generated column on insert and
   /// update; `model:sync` gives one a getter only.
   final ColumnGeneration? generation;
+
+  /// What MySQL or MariaDB sets the column to when an `UPDATE` changes its
+  /// row and names no value for it (Laravel's `useCurrentOnUpdate()`):
+  /// `CURRENT_TIMESTAMP`, or with the digits of a second
+  /// `CURRENT_TIMESTAMP(6)`, however the server spells it. Null for a column
+  /// without that, and on PostgreSQL and SQLite, which have no such thing.
+  final String? onUpdate;
 
   @override
   String toString() =>
@@ -1082,6 +1166,7 @@ abstract class SchemaGrammar {
     if (supportsUnsigned && column.isUnsigned && !column.isAutoIncrement) {
       buffer.write(' UNSIGNED');
     }
+    buffer.write(collateClause(column));
     if (column.isAutoIncrement) {
       buffer.write(autoIncrementClause);
       return buffer.toString();
@@ -1136,6 +1221,15 @@ abstract class SchemaGrammar {
   ) =>
       ' GENERATED ALWAYS AS (${generation.expression}) '
       '${generation.type == ColumnGenerationType.stored ? 'STORED' : 'VIRTUAL'}';
+
+  /// ` COLLATE name` after the type of a column with a
+  /// [ColumnDefinition.collation], its name quoted by [wrap]; empty for a
+  /// column without one.
+  String collateClause(ColumnDefinition column) =>
+      switch (column.collationName) {
+        null => '',
+        final name => ' COLLATE ${wrap(name)}',
+      };
 
   /// ` NULL` or ` NOT NULL` for [column].
   String nullClause(ColumnDefinition column) =>
@@ -1309,7 +1403,7 @@ abstract class SchemaGrammar {
         compileForeignClause(blueprint.table, key),
     ];
     return <String>[
-      'CREATE TABLE ${wrap(blueprint.table)} (${parts.join(', ')})$createSuffix',
+      'CREATE TABLE ${wrap(blueprint.table)} (${parts.join(', ')})${tableOptions(blueprint)}',
       for (final index in [...columnIndexes(blueprint), ...blueprint.indexes])
         if (!index.vector || !skipsVectorIndex)
           compileIndex(blueprint.table, index),
@@ -1324,6 +1418,10 @@ abstract class SchemaGrammar {
 
   /// Text appended to `CREATE TABLE`, such as MySQL's engine and charset.
   String get createSuffix => '';
+
+  /// What `CREATE TABLE` of [blueprint] ends with: [createSuffix], unless
+  /// the database takes a [Blueprint.charset] or [Blueprint.collation].
+  String tableOptions(Blueprint blueprint) => createSuffix;
 
   /// ALTER statements for [blueprint] (PostgreSQL/MySQL style; SQLite uses
   /// [SqliteTableRebuilder] when needed).

@@ -2779,6 +2779,93 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a rollback of the add-teams migration loses no assignment, and the '
+      'next run finds each step done', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      await (await member('Ana')).assignRole(await Role.create('admin'));
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      final migrator = App.make<Migrator>();
+      await migrator.run();
+      // The same role in another team too: without the team it would be one.
+      final given = (await rows('model_has_roles')).single;
+      await DB.table('model_has_roles').insert({...given, 'team_id': 2});
+      final held = await DB.table('model_has_roles').orderBy('team_id').get();
+      const name = '2026_12_20_000000_add_teams_fields';
+      expect(await migrator.rollback(), [name]);
+      expect(await DB.table('model_has_roles').orderBy('team_id').get(), held);
+      expect(await indexNames('roles'), contains(globalIndex));
+      expect(await migrator.run(), [name]);
+      expect(await DB.table('model_has_roles').orderBy('team_id').get(), held);
+    });
+  });
+
+  test('an index of the global role names with another collation than the '
+      'columns is made again (SQLite)', () async {
+    // What the index takes for two names has to be two names to the
+    // queries, and the other way round.
+    final before = await boot(env: const {});
+    await migrate(before);
+    late String skipped;
+    await before.run(() async {
+      final dialect = (await Schema.builder()).grammar.dialect;
+      skipped = dialect == SqlDialect.sqlite ? '' : dialect.name;
+      if (skipped.isNotEmpty) {
+        return;
+      }
+      await DB.statement('DROP TABLE role_has_permissions');
+      await DB.statement('DROP TABLE model_has_roles');
+      await DB.statement('DROP TABLE roles');
+      await DB.statement(
+        'CREATE TABLE roles (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'team_id INTEGER, name VARCHAR(255) COLLATE NOCASE NOT NULL, '
+        'guard_name VARCHAR(255) NOT NULL, created_at DATETIME, '
+        'updated_at DATETIME)',
+      );
+      await DB.statement(
+        'CREATE TABLE model_has_roles (role_id INTEGER NOT NULL, '
+        'model_type VARCHAR(255) NOT NULL, model_id INTEGER NOT NULL, '
+        'PRIMARY KEY (role_id, model_id, model_type))',
+      );
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(name COLLATE BINARY, guard_name) WHERE team_id IS NULL',
+      );
+    });
+    if (skipped.isNotEmpty) {
+      markTestSkipped('SQLite compares by the collation of a column: $skipped');
+      return;
+    }
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    Future<Object?> sql() async => (await DB.select(
+      'SELECT rowid AS id, sql FROM sqlite_master WHERE name = ?',
+      [globalIndex],
+    )).single.toString();
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin');
+      await expectLater(
+        insertRole('Admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      await insertRole('Admin', team: 1);
+      final made = await sql();
+      await AddPermissionTeamFields().up(await Schema.builder());
+      expect(await sql(), made, reason: 'made again once only');
+    });
+  });
+
   test('a second run of the add-teams migration keeps the global role '
       'names index it made: it is not taken for the old one and made '
       'again', () async {
@@ -3012,6 +3099,130 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('permission:assign and permission:revoke write in the team they '
+      'looked the role up in', () async {
+    final app = await migrated();
+    late Object id;
+    await app.run(() async {
+      await Role.create('agent', team: 3);
+      id = (await member('Ana')).key!;
+    });
+    // Code of the application that runs once the role is read, a listener of
+    // its queries here, leaves another team behind.
+    Future<int?> run(String command, [StringBuffer? err]) =>
+        IOOverrides.runZoned(
+          () => DartisanRunner(
+            () => builder(
+              {'PERMISSION_TEAMS': 'true', 'LOG_LEVEL': 'error'},
+              const [CreatePermissionTables()],
+            ).withProviders([_TeamSwitch()]).create(),
+            commands: permissionCommands,
+          ).run([command, '$id', 'agent', '--team=3']),
+          stderr: err == null ? null : () => _Capture(err),
+        );
+    Future<List<Object?>> teams() => app.run(
+      () async => [
+        for (final row in await rows('model_has_roles')) row['team_id'],
+      ],
+    );
+    expect(await run('permission:assign'), 0);
+    expect(await teams(), [3]);
+    final err = StringBuffer();
+    expect(await run('permission:revoke', err), 0, reason: '$err');
+    expect(await teams(), isEmpty);
+    expect(await run('permission:revoke', err), 1);
+    expect('$err', contains('in team 3'));
+  });
+
+  test('the add-teams migration that an assignment made meanwhile stops '
+      'half way does not say that nothing was changed (SQLite)', () async {
+    final before = await boot(env: const {});
+    final sqlite = await before.run(
+      () async => (await Schema.builder()).grammar.dialect == SqlDialect.sqlite,
+    );
+    if (!sqlite) {
+      markTestSkipped('the write between the two checks is timed for SQLite');
+      return;
+    }
+    await migrate(before);
+    late int writer;
+    await before.run(() async {
+      final schema = await Schema.builder();
+      writer = (await Role.create('writer')).id;
+      // As a run left it that stopped before the copy.
+      await schema.rename('model_has_roles', 'model_has_roles_before_teams');
+      await schema.table(
+        'model_has_roles_before_teams',
+        (table) => table.dropIndex('model_has_roles_model_id_model_type_index'),
+      );
+      await DB.table('model_has_roles_before_teams').insert({
+        'role_id': writer,
+        'model_type': r'App\Models\User',
+        'model_id': 7,
+      });
+      await schema.create(
+        'model_has_roles',
+        (table) => CreatePermissionTables.modelHasRoles(
+          table,
+          team: 'team_id',
+          teamDefault: 1,
+        ),
+      );
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      Future<void>? written;
+      final stop = DB.listen((query) {
+        // The first change of `roles`, after the first check of the pivots.
+        if (written == null && query.sql.startsWith('ALTER TABLE "roles"')) {
+          written = DB.table('model_has_roles').insert({
+            'role_id': writer,
+            'model_type': r'App\Models\User',
+            'model_id': 8,
+            'team_id': 2,
+          });
+        }
+      });
+      try {
+        await expectLater(
+          App.make<Migrator>().run(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('has been written to'),
+                contains('No assignment was lost'),
+                isNot(contains('Nothing was changed')),
+              ),
+            ),
+          ),
+        );
+      } finally {
+        stop();
+      }
+      await written;
+      final schema = await Schema.builder();
+      expect(await schema.hasColumn('roles', 'team_id'), isTrue);
+      expect(await DB.table('model_has_roles_before_teams').count(), 1);
+      // What the message says to do, and the next run goes on from there.
+      await DB.table('model_has_roles').insert({
+        'role_id': writer,
+        'model_type': r'App\Models\User',
+        'model_id': 7,
+        'team_id': 1,
+      });
+      await DB.table('model_has_roles_before_teams').delete();
+      await App.make<Migrator>().run();
+      expect(await schema.hasTable('model_has_roles_before_teams'), isFalse);
+      expect(await DB.table('model_has_roles').count(), 2);
+    });
+  });
+
   test(
     'the add-teams migration refuses to resume when the new pivot was '
     'written to before the old rows were copied, and changes nothing',
@@ -3189,4 +3400,16 @@ final class _Capture implements Stdout {
   void writeln([Object? object = '']) => _buffer.writeln(object);
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Sets another team once a role was read, as code of an application may.
+final class _TeamSwitch extends ServiceProvider {
+  @override
+  void boot(Container container) {
+    container.make<DatabaseManager>().listen((query) {
+      if (query.sql.startsWith('SELECT') && query.sql.contains('roles')) {
+        setPermissionsTeamId(9);
+      }
+    });
+  }
 }

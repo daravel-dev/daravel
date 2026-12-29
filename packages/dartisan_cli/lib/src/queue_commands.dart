@@ -63,6 +63,8 @@ final class QueueWorkCommand extends DaravelCommand {
   }
 
   Future<int> _work() => withApp((app) async {
+    // ignore: invalid_use_of_internal_member (as the server does)
+    app.giveBackMemory();
     final r = argResults!;
     final connection = r.rest.isEmpty ? null : r.rest.first;
     final tries = int.tryParse(r['tries'] as String? ?? '');
@@ -768,6 +770,8 @@ final class ScheduleWorkCommand extends DaravelCommand {
   Future<int> run() async {
     Timer? deadline;
     final code = await withApp((app) async {
+      // ignore: invalid_use_of_internal_member (as the server does)
+      app.giveBackMemory();
       final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
       _mayRestart(
         scheduler,

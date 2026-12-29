@@ -48,6 +48,42 @@ name stored in polymorphic columns, `App\Models\User` by default). With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
+### UUIDs and ULIDs
+
+`keyType: .uuid` or `.ulid` gives a new model its key. `uniqueIds` does the
+same for columns besides the key, as `uniqueIds()` of Laravel's `HasUuids` and
+`HasUlids`: an integer key for the joins, and an id for the outside that does
+not tell how many rows there are.
+
+```dart
+static final ModelDefinition<Order> definition = ModelDefinition<Order>(
+  table: 'orders',
+  factory: Order.new,
+  uniqueIds: {'public_id': .uuid}, // the key stays an integer
+);
+```
+
+- Whatever saves a new model fills them: `save`, `create`, `firstOrCreate`,
+  `updateOrCreate`, a relation's `create` and factories. One that is set
+  already is kept, `null` and an empty text are not. A `creating` observer sees
+  them, and a `.uuid` or `.ulid` key. They need not be in `fillable`.
+- `replicate` leaves them out, so the copy gets its own.
+- `insert` and `upsert` of `DB.table` know no model and add none, as Laravel's
+  `insert`. Eloquent's `upsert` adds them: here, put `Str.uuid()` in the rows,
+  and leave the column out of those to update.
+- A route that binds such a column (`/orders/{order:public_id}`), or a UUID or
+  ULID key, answers 404 for a value that is not one, without asking the
+  database.
+- The UUIDs are random ones (version 4), as `HasVersion4Uuids` gives them;
+  those of `HasUuids` in Laravel 12 are version 7, which begin with the time.
+  Both fit one column.
+- The ULIDs are in lower case, as those of `HasUlids`; `Str.ulid()` gives upper
+  case, as `Str::ulid()`. Before 1.36 a `.ulid` key was in upper case. Such rows
+  are found by their id as before. A database that compares bytes (SQLite,
+  PostgreSQL with the `C` collation) sorts the lower-case ids after them: the
+  order by age, unless a Laravel application wrote lower-case ids to the table
+  before. Order that one by `created_at`.
+
 ### Mass assignment
 
 `create`, `update` and `fill` write only what `fillable` lists (or all but
@@ -103,7 +139,9 @@ query builder (`DB.table`) does not know the list.
 ## Attributes
 
 Casts: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
-`json`, `Cast.enumeration(MyEnum.values)` and `Cast.custom(...)`.
+`json`, `Cast.enumeration(MyEnum.values)`, `Cast.custom(...)`, and
+`Cast.encrypted` and `Cast.encryptedJson` ([Encrypted
+attributes](#encrypted-attributes)).
 `Cast.dateTimeIn('Asia/Makassar')` and `Cast.dateIn(...)` are for columns
 without a zone that hold the wall clock of a zone, as a Laravel application
 with that `app.timezone` writes them: see [Sharing a database with a
@@ -147,6 +185,66 @@ When reading, both casts take a column's text without a zone (`2024-01-03
 as the instant it names. They read the forms Dart's `DateTime.parse` reads,
 without the zone of the machine: under a `TZ` whose clocks skip an hour, a
 time in that hour is read as written.
+
+### Encrypted attributes
+
+`Cast.encrypted` is Laravel's `encrypted` cast, and `Cast.encryptedJson` its
+`encrypted:array`, `encrypted:json`, `encrypted:collection` and
+`encrypted:object`, which all store the same. The column holds what
+`Crypt.encryptString` writes, so a Laravel application with the same
+`APP_KEY` reads it, and the other way round, in either `APP_CIPHER`:
+
+```dart
+casts: {'national_id': Cast.encrypted, 'medical': Cast.encryptedJson},
+hidden: ['national_id', 'medical'],
+```
+
+- Make the column a `text`: 20 characters are stored as about 230, 1,000 as
+  about 2,000. Null is stored as null.
+- The model holds the encrypted text and decrypts it at each read of the
+  attribute. A value that cannot be decrypted (another key, a column that held
+  plain text before) throws a `DecryptException` there, not when the row is
+  loaded; the attribute can still be set to a new value.
+- `Cast.encrypted` takes a `String` or an `int`, and gives a `String` back. A
+  `double` or a `bool` is an `ArgumentError`: Laravel stores its text, and
+  `false` comes back as an empty one. `Cast.encryptedJson` keeps the type.
+- A JSON path is set in the value the model holds, which is encrypted again
+  whole, as in Laravel: `user['medical->blood'] = 'O'`, and the same in
+  `fill`, `update` and `increment`'s `extra`. Where the column holds a text or
+  a number that is an `ArgumentError`, and on a model that was read without
+  the column a `MissingAttributeException`.
+- `increment` and `decrement` of the column are an `ArgumentError`, on a model
+  and on its query: the database cannot add to an encrypted number. So is a
+  JSON path into the column in `ModelQuery.update` and in the `extra` of its
+  `increment`. Set the attribute and save.
+- `toJson` decrypts too, and so do the changes an activity log records: keep
+  the attribute in `hidden`, and out of the log.
+- No `where` finds a value: the same text is encrypted to another one each
+  time. So `firstOrCreate` and `updateOrCreate` that look for one make a new
+  row each time. To look a row up, store a keyed hash of the value beside it. A
+  unique index on the column does not help either.
+- The casts are the model's. What goes past it is not encrypted:
+  `ModelQuery.update(values)`, the `extra` columns of `ModelQuery.increment`
+  and `decrement`, and `insert`, `update` and `upsert` of `DB.table`, write
+  the plain text they are given, as in Laravel; give them
+  `Cast.encrypted.set(value)`. `pluck` returns the encrypted text, where
+  Laravel's decrypts it: `Cast.encrypted.get(value)` reads it.
+- A log of queries holds the encrypted text of a model that was saved, and the
+  plain one of a `where`.
+- `isDirty` compares the decrypted values, so setting the same one again saves
+  nothing. With `APP_PREVIOUS_KEYS` a value set again is saved, as in
+  Laravel: that is how a row comes to the new key
+  (`user['national_id'] = user['national_id']`, then `save`). The value read
+  is decrypted with the old key until then.
+- Encrypting is work of the isolate, for each value: some microseconds with
+  the system's `libcrypto`, but about 0.2 ms for a short text and 2 ms for
+  1,000 characters in `AES-256-CBC` where that is missing, as on Windows and
+  macOS ([Encryption](auth.md#encryption)). It is not for files.
+
+To encrypt columns with a key of their own, as `Model::encryptUsing` does,
+bind another `StringEncrypter`:
+`container.instance<StringEncrypter>(Encrypter.fromAppKey(key))` in a service
+provider.
 
 `attributes:` is Laravel's `$attributes`: default values every new model
 starts with (`attributes: {'status': 'draft'}`, stored values before casts).

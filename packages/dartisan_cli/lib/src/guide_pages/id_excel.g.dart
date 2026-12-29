@@ -297,10 +297,13 @@ Sel terbaca sebagai `int`, `double`, `bool`, atau `String`. Sel tanggal
 berupa nomor seri Excel, seperti yang dikembalikan Laravel Excel:
 `ExcelDate.toDateTime` mengubah nomor itu menjadi `DateTime`. Workbook
 yang disimpan dengan sistem tanggal 1904 (opsi Excel untuk Mac) menyimpan
-nomor seri 1.462 hari lebih rendah: `XlsxReader.date1904` dan
-`XlsReader.date1904` menandainya, dan `ExcelDate.toDateTime(value,
-date1904: true)` membacanya. Sel formula
-memberi nilai yang dihitung Excel saat file disimpan. Di CSV, `true` dan `false`
+nomor seri 1.462 hari lebih rendah. Di dalam import, `ExcelDate`
+mengetahui sistem workbook yang sedang diimpor. Baris yang Anda pakai
+setelah import, di job antrean, atau dari `Excel.toArray` tidak
+menyebutkannya: ubah tanggalnya di dalam import, atau berikan
+`date1904: await Excel.date1904(source)` ke `ExcelDate.toDateTime`. Export
+menulis sistem 1900, jadi berikan `DateTime`-nya, bukan nomor dari baris
+itu. Sel formula memberi nilai yang dihitung Excel saat file disimpan. Di CSV, `true` dan `false`
 (huruf besar atau kecil) menjadi boolean dan teks berbentuk angka menjadi
 angka kecuali diawali nol (`0123` tetap teks), seperti cara PhpSpreadsheet
 membacanya, dan delimiter dideteksi di antara `,`, `;`, tab, dan `|`.

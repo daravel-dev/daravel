@@ -37,7 +37,12 @@ enum SchemaDifferenceKind {
   generation('generated'),
 
   /// One auto-increments and the other does not.
-  autoIncrement('auto increment');
+  autoIncrement('auto increment'),
+
+  /// The server sets one when an update changes its row (`ON UPDATE
+  /// CURRENT_TIMESTAMP`, MySQL and MariaDB) and the other not, or with
+  /// another precision.
+  onUpdate('on update');
 
   const SchemaDifferenceKind(this.label);
 
@@ -266,6 +271,7 @@ _compared = [
     (c) => c.autoIncrement ? 'yes' : 'no',
     null,
   ),
+  (SchemaDifferenceKind.onUpdate, (c) => c.onUpdate ?? 'none', null),
 ];
 
 /// [value], a default as a database reports it, with the SQL keywords

@@ -458,14 +458,18 @@ written against either backend works with both. On top of that:
   and once more than `maxBufferedBytes` (1 MiB) wait for the client and do
   not become less for a quarter of a second, the stream ends with
   `retry: 1000` instead of its end event and the source is cancelled, so
-  `EventSource` reconnects a second later. One event larger than that still
-  reaches a client that reads, and so do several sent at once; the stream
-  goes on when each write ends within that quarter of a second, so send
-  large data in several events. Past four times `maxBufferedBytes` the
-  stream ends without waiting: count with that much memory for a client
-  that is behind. Pass
-  `maxBufferedBytes: null` to pause the source while the client is behind
-  instead, for a generator that honours pause.
+  `EventSource` reconnects a second later. What waited is dropped: the
+  client gets the rest of the event it was taking, then `retry: 1000`. Where
+  no event may be missed, give each an `id` and resume from `last-event-id`.
+  A client that then takes nothing for 30 seconds loses its connection (with
+  the `core` of the native engine, for `HTTP_NATIVE_SEND_TIMEOUT`). One event
+  larger than the limit still reaches a client that reads, and so do several
+  sent at once; the stream goes on when each write ends within that quarter of
+  a second, so send large data in several events. Past four times
+  `maxBufferedBytes` the stream ends without waiting: count with that much
+  memory for a client that is behind. Pass `maxBufferedBytes: null` to pause
+  the source while the client is behind instead, for a generator that
+  honours pause.
 
 `router.ws` upgrades a connection to a WebSocket after the route's
 middleware has passed. `auth`, `throttle` and route parameters work as on
@@ -665,16 +669,17 @@ void sessionRoutes(Router router) {
   always publishes again), the rest go out in a later event-loop turn, so
   other work can run. A publish of a name that already waits joins what
   waits from there on into one batch, the latest change of each name.
-  Subscribers may skip states in between, but never see one that was not,
-  and at most a batch per name waits, however long a listener goes on. A
-  listener may also `close()` the channel: the publish under way still
-  reaches every subscriber.
+  Subscribers may skip states in between but, once all of a batch went out,
+  never have one that was not, and at most a batch per name waits, however
+  long a listener goes on. A listener may also `close()` the channel: the
+  publish under way still reaches every subscriber.
 - `close()` loses no `publish` that has returned: what still waits goes
   out first, in order, as the latest of each name, and any `publish` from
   outside after `close()` throws (one from a listener is dropped). A
   change waiting for its throttle period is dropped. A batch is the
   state whole or not at all: when one of its events throws, none of them
-  is recorded or sent.
+  is recorded or sent. The error of a `publish` that waited goes to the
+  zone (the request, the job) it was called in.
 - An event named in `throttle:` goes out at most once per its period while
   anyone subscribes. A change within the period waits, and only the latest
   one is sent at its end. Other events go out at once. When the last
@@ -698,6 +703,16 @@ while it is paused; one that fell due then goes out when it reads on, so
 a proxy's idle timeout does not cut it. `close()` hands what is held on
 before the stream ends. Each frame's bytes are shared by
 every stream and cannot be modified.
+
+What was held arrives as events of their own, the newest of each name, in
+the order the names last changed. Until the last of them is there, a client
+that shows each event as it comes may show a combination that never was: the
+new score beside the old phase. The order holds again once all of them went
+out. The same is true, for a moment, of the first events of a new stream and
+of a `publish` that changes several names. `EventSource`, HTMX and the
+generated client take one event at a time and have no sign for the end of a
+batch, so put what must never be seen apart into one event:
+`SseEvent({'phase': phase, 'score': score}, event: 'state')`.
 
 A channel lives in one isolate, and with several isolates each holds its
 own clients. Give each isolate its channel and the same state: compute the

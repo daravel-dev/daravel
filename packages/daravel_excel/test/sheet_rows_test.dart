@@ -189,11 +189,11 @@ void main() {
       ('$anchor<sheetData><row><c><v>1</v></c></row></sheetData>', '1: [1]'),
       ('<sheetData><row/><row/></sheetData>$anchor', '1: []\n2: []'),
       ('<sheetData/>$anchor<row/>', ''),
-      ('<x:sheetData><x:row/></x:sheetData><x:row/>', '1: []'),
+      ('<x:sheetData xmlns:x="m"><x:row/></x:sheetData><x:row/>', '1: []'),
       // It ends where no row is open.
       ('<sheetData><row></sheetData><c/></row><row/></sheetData>', null),
     ]) {
-      final read_ = read('<worksheet>$xml</worksheet>');
+      final read_ = read('<worksheet xmlns="m">$xml</worksheet>');
       if (rows == null) {
         expect(read_, hasLength(2));
       } else {

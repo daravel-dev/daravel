@@ -29,6 +29,7 @@ void main() {
   late MemoryHandler memory;
   late bool reached;
   late Completer<void> release;
+  late Stream<List<int>> streamed;
 
   Future<(ServerEngine, _FakeTransport)> serve({
     String? engine = 'fake',
@@ -37,6 +38,7 @@ void main() {
   }) async {
     reached = false;
     release = Completer<void>()..complete();
+    streamed = Stream.value(utf8.encode('streamed'));
     final fake = transport ?? _FakeTransport('fake');
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withHttpEngine(fake.name, (_) => fake)
@@ -56,10 +58,7 @@ void main() {
             });
             router.get(
               '/stream',
-              (request) => Response.stream(
-                Stream.value(utf8.encode('streamed')),
-                contentType: 'text/plain',
-              ),
+              (request) => Response.stream(streamed, contentType: 'text/plain'),
             );
             router.get('/none', (request) => Response(status: 204));
             router.post('/echo', (request) async {
@@ -704,6 +703,39 @@ void main() {
       await stopping;
     });
 
+    test('HTTP_MAX_QUEUE_DELAY: a stream that writes nothing keeps no timer '
+        'running, a write starts it', () async {
+      final (engine, fake) = await serve(
+        options: limited(maxQueueDelay: const Duration(seconds: 2)),
+      );
+      final events = StreamController<List<int>>();
+      streamed = events.stream;
+      final exchange = _FakeExchange('GET', '/stream')..readsBody = true;
+      expect((await fake.send(exchange)).status, 200);
+      Future<void> rests() async {
+        final waited = Stopwatch()..start();
+        while (engine.lagTimerActive) {
+          expect(waited.elapsed, lessThan(const Duration(seconds: 5)));
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+
+      await rests();
+      expect(engine.inFlight, 1);
+      events.add(utf8.encode('one'));
+      await pumpEventQueue(times: 1);
+      expect(engine.lagTimerActive, isTrue);
+      await rests();
+      expect(engine.inFlight, 1);
+      await events.close();
+      await pumpEventQueue();
+      expect(engine.inFlight, 0);
+      // Nor does it count any more once it has ended.
+      expect((await fake.send(_FakeExchange('GET', '/ok'))).status, 200);
+      expect(engine.lagTimerActive, isTrue);
+      await rests();
+    });
+
     test('HTTP_MAX_QUEUE_DELAY: refused once the loop is behind, served '
         'once it has caught up', () async {
       final (engine, fake) = await serve(
@@ -1111,6 +1143,9 @@ final class _FakeExchange implements ServerTransportExchange {
   final Headers _headers;
   final Object? unreadable;
   bool failWrite = false;
+
+  /// Whether a streamed body is written, to its end.
+  bool readsBody = false;
   bool aborted = false;
   final Completer<ServerTransportResponse> response = Completer();
 
@@ -1142,6 +1177,9 @@ final class _FakeExchange implements ServerTransportExchange {
     response.complete(answer);
     if (failWrite) {
       throw const SocketException('peer gone');
+    }
+    if (readsBody) {
+      await answer.stream!.drain<void>();
     }
   }
 

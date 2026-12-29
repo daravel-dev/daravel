@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
 
 /// The directory a server process started from [program] runs in, after the
@@ -38,6 +40,34 @@ String releaseDirectory({
     }
   }
   return paths.joinAll(parts.take(depth));
+}
+
+/// The absolute path of a program that was launched as the relative path
+/// [launchedAs] in the directory [here].
+///
+/// After `cd /srv/app/current && ./bin/server` the system names the directory
+/// without its links: the release that `current` led to then. [shell], the
+/// `PWD` of the shell, names the way it went. That counts when it leads
+/// [here] too: a program may be started in another directory than its shell.
+String launchPath(
+  String launchedAs, {
+  required String here,
+  required String? shell,
+}) {
+  final isHere =
+      shell != null &&
+      p.isAbsolute(shell) &&
+      withoutLinks(shell) == withoutLinks(here);
+  return p.join(isHere ? shell : here, launchedAs);
+}
+
+/// [path] with its symbolic links followed; as it is when nothing is there.
+String withoutLinks(String path) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return path;
+  }
 }
 
 /// The directory of the build bundle that holds [program] (`bin/server`).

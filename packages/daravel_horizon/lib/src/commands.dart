@@ -141,6 +141,8 @@ final class HorizonCommand extends DaravelCommand {
 
   @override
   Future<int> run() => withApp((app) async {
+    // ignore: invalid_use_of_internal_member (as the server does)
+    app.giveBackMemory();
     final config = app.config.section<HorizonConfig>();
     if (!config.enabled) {
       stderr.writeln('Horizon is disabled (HORIZON_ENABLED=false).');

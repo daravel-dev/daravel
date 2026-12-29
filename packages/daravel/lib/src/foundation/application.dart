@@ -101,6 +101,7 @@ import '../server/exit_backstop.dart';
 import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
+import '../server/swap_report.dart';
 import '../validation/auth_rules.dart';
 import 'config.dart';
 import 'config_validator.dart';
@@ -111,12 +112,14 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'native_memory.dart';
 import 'processors.dart';
 import 'serve_guard.dart';
 import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'shared_result.dart';
 import 'start_stop.dart';
+import 'string_encrypter.dart';
 import 'url_redaction.dart';
 
 part 'cache_jwt_denylist.dart';
@@ -1396,6 +1399,7 @@ final class Application {
           ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
+      ..bind<StringEncrypter>((c) => c.make<Encrypter>())
       ..singleton<HttpClientFactory>((_) {
         final http = HttpClientFactory();
         // A line a minute at most: a full service refuses call after call,
@@ -3077,7 +3081,9 @@ final class Application {
   /// With [processes] (or `APP_PROCESSES`) above 1, a [ProcessSupervisor]
   /// runs that many copies of this program with [childArguments]; each
   /// child serves on the host and the port of its own that the supervisor
-  /// gives it, whatever [host] and [port] it passes here.
+  /// gives it, whatever [host] and [port] it passes here. With
+  /// `SERVER_SWAP=true` and without [processes], it runs a single one too, so
+  /// that a server of one process can [ProcessSupervisor.swap].
   ///
   /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
   /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
@@ -3086,8 +3092,13 @@ final class Application {
   /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
   ///
   /// [arguments] are those of the program (`main(List<String> args)` of
-  /// `bin/server.dart`). There are none: with any, nothing is served, a
-  /// message says where the settings come from, and the exit code is 64.
+  /// `bin/server.dart`). There is one, `serve:swap`: it serves nothing, asks
+  /// the server that runs for a [ProcessSupervisor.swap] and waits. The exit
+  /// code is 0 when the new release serves, 1 when the one before serves on
+  /// (the line printed says why), and 2 when no server runs here or the
+  /// outcome does not come in time (`--timeout=<seconds>`; `--port=<number>`
+  /// where several run). With any other, nothing is served, a message says
+  /// where the settings come from, and the exit code is 64.
   /// Those of a child of [processes] are [childArguments], and are let
   /// through.
   ///
@@ -3106,7 +3117,9 @@ final class Application {
   ///
   /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
   /// loop or a stop in which a worker crashed, and [MemoryThresholds.exitCode] when the server stopped near its
-  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
+  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again. With
+  /// `SHUTDOWN_REPORT_FORCED=true` a stop that cut requests or jobs off at the
+  /// end of `SHUTDOWN_TIMEOUT` is [ServeOptions.forcedStopExitCode], not 0.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -3126,13 +3139,27 @@ final class Application {
   }) async {
     if (arguments.isNotEmpty &&
         !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
+      if (arguments.first == swapCommand) {
+        // Not booted: the server that runs has all it needs.
+        return runSwapCommand(factory().basePath, arguments.sublist(1));
+      }
       // Without what follows a `=`, which may be a secret.
       final given = arguments.map((a) => a.split('=').first).join(' ');
       _writeToStderr(
         'The server takes no arguments, but was given: $given. Its settings '
         'come from the environment and .env (APP_HOST, APP_PORT, '
         'APP_ISOLATES, APP_PROCESSES, SERVER_EMBED_QUEUE, ...); the flags '
-        'are those of `dartisan serve`.',
+        'are those of `dartisan serve`. Only `$swapCommand` serves nothing '
+        'and is taken: it swaps the server that runs to a new release.',
+      );
+      return 64;
+    }
+    if (arguments.isEmpty && swapArgumentLost()) {
+      _writeToStderr(
+        '`$swapCommand` was not started: bin/server.dart keeps its arguments '
+        'to itself, so this would be a second server. Hand them on: '
+        '`Application.serveWith(createApp, arguments: arguments)`, with '
+        '`main(List<String> arguments)`.',
       );
       return 64;
     }
@@ -3258,6 +3285,7 @@ final class Application {
       await probe.shutdown();
       return 0;
     }
+    probe.giveBackMemory();
     // APP_ISOLATES=auto chose several isolates, and the booted application
     // shows a store or queue of one isolate the environment did not (one
     // of withCacheStore or a provider): one isolate, without a second boot
@@ -3295,7 +3323,11 @@ final class Application {
     // [processes] says.
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
-    if (processCount > 1 && !child) {
+    // SERVER_SWAP=true: one process that can swap needs the supervisor too.
+    // Not where the code or the command line says how many there are: what
+    // passes 1 (`reverb:start`) has no arguments for a child.
+    final swaps = processes == null && probe.env.boolean('SERVER_SWAP');
+    if ((processCount > 1 || swaps) && !child) {
       final options = ServeOptions.fromEnv(
         probe.env,
         host: host,
@@ -3324,8 +3356,10 @@ final class Application {
         if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
         if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
       };
+      if (processCount > 1) {
+        probe._ensureProcessesShareState(processCount);
+      }
       probe
-        .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
         .._ensureClusterSharesState()
@@ -3342,7 +3376,18 @@ final class Application {
       final logger = probe.logger;
       final health = probe.healthPath;
       await probe.shutdown();
+      final report = await SwapReport.open(
+        probe.basePath,
+        port: options.port,
+        // The new processes get ready, then the old ones drain.
+        limit:
+            options.readyTimeout +
+            options.shutdownTimeout +
+            const Duration(seconds: 2),
+        logger: logger,
+      );
       if (starting.asked) {
+        await report?.close();
         return 0;
       }
       // A swap (SIGHUP) starts what is at the path this process was
@@ -3357,7 +3402,7 @@ final class Application {
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
-        processes: processCount,
+        processes: processCount < 1 ? 1 : processCount,
         logger: logger,
         readinessPath: health == null
             ? null
@@ -3369,7 +3414,7 @@ final class Application {
           // environment given here; checked here as the child reads it.
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
-      );
+      )..report = report;
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
@@ -3380,6 +3425,8 @@ final class Application {
         if (!supervisor.stoppedWhileStarting) {
           rethrow;
         }
+      } finally {
+        await report?.close();
       }
       if (supervisor.stoppedBySignal) {
         probe._limitExit(options, code);
@@ -3391,10 +3438,11 @@ final class Application {
       // swap may have started this child from another one.
       final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
       if (siblings > 1) {
-        probe
-          .._ensureProcessesShareState(siblings)
-          // The parent has said the warnings, once for all its children.
-          .._ensureClusterSharesState(warns: false);
+        probe._ensureProcessesShareState(siblings);
+      }
+      // The parent has said the warnings, once for all its children.
+      if (probe.env.has('DARAVEL_PROCESS_COUNT')) {
+        probe._ensureClusterSharesState(warns: false);
       }
     } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3515,7 +3563,37 @@ final class Application {
                     stackTrace: stackTrace,
                   ),
             );
+    // Since the server was told to stop: the launcher of a child counts too.
+    final sinceStop = Stopwatch();
+    void onServerStopping() {
+      sinceStop.start();
+      if (embedded != null) {
+        unawaited(stopEmbedded());
+      }
+    }
+
+    void limitExit(int code) => probe._limitExit(
+      options,
+      code,
+      stopping: child ? sinceStop.elapsed : null,
+    );
     Supervisor? supervisor;
+    // Whether the requests of this isolate's own server were cut off.
+    var forced = false;
+    // The code of a server that ended with [code], once the embedded workers
+    // have stopped too: SHUTDOWN_REPORT_FORCED=true tells of what was cut.
+    Future<int> codeOf(int code) async {
+      if (code != 0 || !options.reportForcedStop) {
+        return code;
+      }
+      await stopEmbedded();
+      return forced ||
+              (supervisor?.wasForced ?? false) ||
+              (embedded?.wasForced ?? false)
+          ? ServeOptions.forcedStopExitCode
+          : code;
+    }
+
     // Ends the database sessions of a worker the supervisor kills (#207):
     // a manager of this isolate's own, opened when first needed. Off with
     // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
@@ -3540,6 +3618,11 @@ final class Application {
     // parent-gone path to exit only then.
     final released = Completer<void>();
     try {
+      if (options.isolates <= 1) {
+        // The server's stop, not a drain marked on its own
+        // (Application.markDraining changes readiness only).
+        probe._onServerStopping = onServerStopping;
+      }
       if (roles.isNotEmpty || options.embedWorkers.isNotEmpty) {
         final workers = embedded = EmbeddedWorkers(
           factory,
@@ -3562,12 +3645,14 @@ final class Application {
             EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
           },
         );
-        if (options.isolates <= 1) {
-          // The server's stop, not a drain marked on its own
-          // (Application.markDraining changes readiness only).
-          probe._onServerStopping = () => unawaited(stopEmbedded());
+        if (starting.takenOver case final takenOver?) {
+          // A swap started this one beside the release that serves, whose
+          // workers run: these begin when it has taken over, or never.
+          await workers.startHeld(within: options.readyTimeout ~/ 2);
+          unawaited(takenOver.then((_) => workers.release()));
+        } else {
+          await workers.start();
         }
-        await workers.start();
       }
       if (starting.asked) {
         return 0;
@@ -3605,8 +3690,9 @@ final class Application {
         // Not while it drains for another reason: that has its own code.
         probe.drainSignal.onDrain(memory.stop);
         probe._onServed = (engine) {
+          forced = engine.stopCensus?.wasForced ?? false;
           if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
-            probe._limitExit(options, code);
+            unawaited(codeOf(code).then(limitExit));
           }
         };
         try {
@@ -3620,7 +3706,7 @@ final class Application {
         } finally {
           memory.stop();
         }
-        return code;
+        return await codeOf(code);
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
@@ -3639,14 +3725,14 @@ final class Application {
         // The embedded workers still use it until they have stopped:
         // closed below.
         ownsCoordinator: false,
-        onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        onStopping: onServerStopping,
         terminateSession: sessionEnder?.terminate,
       );
       unawaited(
         started.done.then((_) {
           if (started.stoppedBySignal ||
               started.exitCode == MemoryThresholds.exitCode) {
-            probe._limitExit(options, started.exitCode);
+            unawaited(codeOf(started.exitCode).then(limitExit));
           }
         }),
       );
@@ -3666,7 +3752,7 @@ final class Application {
       if (hooks.isEmpty) {
         await startWorkers();
         await started.done;
-        return started.exitCode;
+        return await codeOf(started.exitCode);
       }
       try {
         await startWorkers();
@@ -3693,7 +3779,7 @@ final class Application {
         // No hook kept anything running: no pool held for nothing.
         await shutDownProbe();
         await started.done;
-        return started.exitCode;
+        return await codeOf(started.exitCode);
       }
       started.onRollingRestart = (result) => unawaited(
         probe.container
@@ -3720,7 +3806,7 @@ final class Application {
         }
       }
       await shutDownProbe();
-      return started.exitCode;
+      return await codeOf(started.exitCode);
     } on Object {
       failed = true;
       rethrow;
@@ -3949,6 +4035,17 @@ final class Application {
       stopQueries();
       stopTransactions();
     };
+  }
+
+  /// Has the memory of large buffers given back to the system once they are
+  /// free ([NativeMemory.giveBack]), unless `MEMORY_GIVE_BACK=false`: for a
+  /// process that runs for long. [serveWith] calls it, and so do the
+  /// commands `queue:work`, `schedule:work` and `horizon`.
+  @internal
+  void giveBackMemory() {
+    if (env.boolean('MEMORY_GIVE_BACK', true)) {
+      NativeMemory.giveBack();
+    }
   }
 
   /// Throws a [ConfigException] when this booted application runs with
@@ -4576,8 +4673,17 @@ final class Application {
   /// Ends the process with [code] when something still keeps it running
   /// after its server, told to end, has stopped: what is left has as long as
   /// the requests had (two seconds more, as a worker of the supervisor).
-  void _limitExit(ServeOptions options, int code) {
-    final limit = options.shutdownTimeout + const Duration(seconds: 2);
+  ///
+  /// Given how long a child of a launcher has been [stopping], it ends one
+  /// second before the launcher would kill it, so that [code] is heard: a
+  /// killed child looks as if it had cut requests off.
+  void _limitExit(ServeOptions options, int code, {Duration? stopping}) {
+    final own = options.shutdownTimeout + const Duration(seconds: 1);
+    final limit = stopping == null
+        ? options.shutdownTimeout + const Duration(seconds: 2)
+        : stopping < own
+        ? own - stopping
+        : Duration.zero;
     unawaited(
       ExitBackstop.arm(limit, code, () async {
         final step = _releasingStep;

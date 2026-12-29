@@ -449,7 +449,7 @@ kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
 lambat dari aplikasi, selama jawabannya muat di buffer proxy.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:32258b8e6568 -->
+<!-- sha256:c076af76c521 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -487,7 +487,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
   berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
   alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
-  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu
+  tersambung ulang sedetik kemudian. Yang masih menunggu dibuang: client
+  menerima sisa event yang sedang diambilnya, lalu `retry: 1000`. Kalau tidak
+  boleh ada event yang terlewat, beri setiap event sebuah `id` dan lanjutkan
+  dari `last-event-id`. Client yang setelah itu tidak mengambil apa pun selama
+  30 detik kehilangan koneksinya (dengan `core` dari engine native, selama
+  `HTTP_NATIVE_SEND_TIMEOUT`). Satu event yang lebih besar dari batas itu
   tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
   sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
   seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat
@@ -654,7 +659,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
-<!-- sha256:6f94cdbcb8b0 -->
+<!-- sha256:f4dc19dad4c2 -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
@@ -710,8 +715,9 @@ void sessionRoutes(Router router) {
   lain bisa berjalan. `publish` untuk nama yang sudah menunggu
   menggabungkan semua yang menunggu sejak itu menjadi satu batch, berisi
   perubahan terakhir dari setiap nama. Subscriber bisa melewatkan state di
-  antaranya, tetapi tidak pernah melihat state yang tidak pernah ada, dan
-  paling banyak satu batch per nama yang menunggu, selama apa pun listener
+  antaranya, tetapi begitu seluruh batch terkirim tidak pernah memegang
+  state yang tidak pernah ada, dan paling banyak satu batch per nama yang
+  menunggu, selama apa pun listener
   terus menerbitkan. Listener juga boleh memanggil `close()` pada channel:
   `publish` yang sedang berjalan tetap sampai ke semua subscriber.
 - `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
@@ -720,7 +726,8 @@ void sessionRoutes(Router router) {
   error (yang dari listener dibuang). Perubahan yang menunggu periode
   throttle-nya dibuang. Satu batch menjadi state seluruhnya atau tidak
   sama sekali: bila salah satu event-nya melempar error, tidak ada yang
-  dicatat atau dikirim.
+  dicatat atau dikirim. Error dari `publish` yang menunggu masuk ke zone
+  (request, job) tempat `publish` itu dipanggil.
 - Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
   periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
   dan hanya yang terakhir dikirim di akhir periode. Event lain langsung
@@ -745,6 +752,17 @@ terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
 di-pause; heartbeat yang jatuh tempo saat itu dikirim ketika ia membaca
 lagi, jadi idle timeout proxy tidak memutusnya. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
 bisa diubah.
+
+Yang disimpan itu datang sebagai event sendiri-sendiri, yang terbaru dari
+setiap nama, sesuai urutan nama itu terakhir berubah. Sampai yang terakhir
+tiba, client yang menampilkan setiap event begitu datang bisa menampilkan
+kombinasi yang tidak pernah ada: skor baru di samping fase lama. Urutannya
+benar lagi setelah semuanya terkirim. Hal yang sama berlaku sesaat untuk
+event-event pertama sebuah stream baru dan untuk `publish` yang mengubah
+beberapa nama. `EventSource`, HTMX, dan client yang dihasilkan membaca satu
+event setiap kali dan tidak punya tanda untuk akhir sebuah batch, jadi
+satukan yang tidak boleh terlihat terpisah dalam satu event:
+`SseEvent({'phase': phase, 'score': score}, event: 'state')`.
 
 Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap
 isolate memegang client-nya sendiri. Beri setiap isolate channel-nya dan

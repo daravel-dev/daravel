@@ -143,11 +143,16 @@ final class JsonWebKeySet {
 /// most. `no-store`, `no-cache` and a `max-age` or `Expires` that cannot be
 /// read give it the shortest life there is, [refetchInterval]: a provider
 /// is not asked for every request. A token whose `kid` is not in the set
-/// fetches it again, since providers rotate keys, but at most once per
-/// [refetchInterval], a limit that tokens with made-up ids use up like any
-/// other: a key published in that time is refused until it is over. A key
-/// replaced under the `kid` it had is seen when the set's life is over, or
-/// after [flush]. Time passes by the wall clock and by one that is never set
+/// fetches it again, since providers rotate keys, a sixth of
+/// [refetchInterval] after the last fetch at the earliest (10 seconds; never
+/// under 5, unless [refetchInterval] is). A made-up id cannot be told from a
+/// new one before the provider has answered, so the tries are spread evenly:
+/// whatever ids arrive, a key is refused for 10 seconds and the time of a
+/// fetch at most once the provider serves it, and the provider is asked 6
+/// times a minute at most, by each isolate and application container: 12
+/// while it holds no key, and more with a [refetchInterval] under a minute.
+/// A key replaced under the `kid` it had is seen when the set's life is over,
+/// or after [flush]. Time passes by the wall clock and by one that is never set
 /// back, whichever shows more of it, so neither a clock set back nor a
 /// suspended machine prolongs a life by itself.
 ///
@@ -155,7 +160,8 @@ final class JsonWebKeySet {
 /// [maxStale] past their time, whatever `must-revalidate` says, and a
 /// warning is logged. The requests that need the first such fetch wait for
 /// it, [fetchTimeout] at most; from then on, until one succeeds, fetches run
-/// beside the requests, one per [refetchInterval]. With no key held,
+/// beside the requests, one per [refetchInterval], or as often as above for
+/// a `kid` that is not among the keys held. With no key held,
 /// [verify] throws [JwtKeysUnavailableException], at once after the first
 /// failure, and a request that comes 5 seconds or more after a failure
 /// starts the next fetch, whose keys are there for the requests after it.
@@ -420,7 +426,9 @@ final class JwksVerifier {
   final Duration defaultCacheFor;
 
   /// The shortest time between two fetches while keys are held, and the
-  /// shortest life of a set; a day at most.
+  /// shortest life of a set; a day at most. For a token whose `kid` is not
+  /// among the keys held the time between two is a sixth of this, but not
+  /// under 5 seconds, unless this is.
   final Duration refetchInterval;
 
   /// How long keys whose time is up go on verifying while no fetch
@@ -451,6 +459,10 @@ final class JwksVerifier {
   static const int _maxRounds = 3;
   static const int _maxSetBytes = 512 * 1024;
   static const Duration _coldRetry = Duration(seconds: 5);
+
+  /// How many fetches per [refetchInterval] tokens with a `kid` that is not
+  /// held can bring about.
+  static const int _unknownKidTries = 6;
   static const Duration _maxCacheFor = Duration(days: 1);
 
   /// Well above any token that fits in a request header.
@@ -564,16 +576,19 @@ final class JwksVerifier {
       await _refreshUnlessDown(held);
     }
     if (_pick(held, kid).isEmpty) {
-      await _refreshUnlessDown(held);
+      await _refreshUnlessDown(held, unknownKid: true);
     }
   }
 
   /// [_refresh], which is waited for only when the last fetch succeeded:
   /// while the provider is down, each request would wait up to
   /// [fetchTimeout] for the next failure.
-  Future<void> _refreshUnlessDown(_HeldKeys held) async {
+  Future<void> _refreshUnlessDown(
+    _HeldKeys held, {
+    bool unknownKid = false,
+  }) async {
     final down = held.failing;
-    final refresh = _refresh(held);
+    final refresh = _refresh(held, unknownKid: unknownKid);
     if (down) {
       unawaited(refresh);
     } else {
@@ -616,15 +631,19 @@ final class JwksVerifier {
 
   /// Fetches the set, or waits for the fetch under way; neither when the
   /// last one was too short ago. Never fails.
-  Future<void> _refresh(_HeldKeys held) async {
+  Future<void> _refresh(_HeldKeys held, {required bool unknownKid}) async {
     if (held.inFlight == null) {
       final last = held.fetchedAt;
       // Without a key to verify with, there is more to gain from asking.
-      final wait =
-          (_current(held)?.keys.isEmpty ?? true) && refetchInterval > _coldRetry
+      // For an unknown kid the tries are spread, not counted: made-up ones
+      // could use up a number of them at the start of each interval.
+      final wait = _current(held)?.keys.isEmpty ?? true
           ? _coldRetry
+          : unknownKid
+          ? _longer(refetchInterval ~/ _unknownKidTries, _coldRetry)
           : refetchInterval;
-      if (last != null && _since(last) < wait) {
+      if (last != null &&
+          _since(last) < (wait < refetchInterval ? wait : refetchInterval)) {
         return;
       }
     }

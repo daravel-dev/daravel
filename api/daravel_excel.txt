@@ -165,6 +165,10 @@ member CsvSettings.inputEncoding field final String
 member CsvSettings.lineEnding field final String
 member CsvSettings.tsv field static const CsvSettings
 member CsvSettings.useBom field final bool
+member Excel.date1904 static method -> Future<bool>
+member Excel.date1904(0) required Object
+member Excel.date1904(disk:) optional String?
+member Excel.date1904(type:) optional ExcelType?
 member Excel.download static method -> Response
 member Excel.download(0) required Object
 member Excel.download(1) required String
@@ -194,10 +198,10 @@ member Excel.toArray(headingRow:) optional bool = false
 member Excel.toArray(type:) optional ExcelType?
 member ExcelDate.fromDateTime static method -> double
 member ExcelDate.fromDateTime(0) required DateTime
-member ExcelDate.fromDateTime(date1904:) optional bool = false
+member ExcelDate.fromDateTime(date1904:) optional bool?
 member ExcelDate.toDateTime static method -> DateTime
 member ExcelDate.toDateTime(0) required num
-member ExcelDate.toDateTime(date1904:) optional bool = false
+member ExcelDate.toDateTime(date1904:) optional bool?
 member ExcelRow.[] operator -> Object?
 member ExcelRow.[](0) required String
 member ExcelRow.index field final int

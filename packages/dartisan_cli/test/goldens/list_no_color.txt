@@ -122,6 +122,8 @@ Available commands:
   schema:diff           Compare the migrations' schema with a database (exit 1 on a difference, 2 when it could not run).
  security
   security:audit        Audit a running server for common deployment security mistakes.
+ serve
+  serve:swap            Swap the running server to a new release and wait for the outcome.
  static
   static:hash           Write the versions of the static files for a faster production boot.
  storage

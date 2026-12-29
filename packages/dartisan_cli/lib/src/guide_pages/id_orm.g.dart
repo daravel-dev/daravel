@@ -52,6 +52,45 @@ default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
+### UUID dan ULID
+
+`keyType: .uuid` atau `.ulid` memberi kunci pada model baru. `uniqueIds`
+melakukan hal yang sama untuk kolom selain kunci, seperti `uniqueIds()` milik
+`HasUuids` dan `HasUlids` di Laravel: kunci integer untuk join, dan id untuk
+pihak luar yang tidak memberi tahu berapa banyak barisnya.
+
+```dart
+static final ModelDefinition<Order> definition = ModelDefinition<Order>(
+  table: 'orders',
+  factory: Order.new,
+  uniqueIds: {'public_id': .uuid}, // the key stays an integer
+);
+```
+
+- Semua yang menyimpan model baru mengisinya: `save`, `create`,
+  `firstOrCreate`, `updateOrCreate`, `create` dari sebuah relasi, dan factory.
+  Yang sudah diisi dipertahankan, kecuali `null` dan teks kosong. Observer
+  `creating` sudah melihatnya, begitu pula kunci `.uuid` atau `.ulid`.
+  Kolomnya tidak perlu ada di `fillable`.
+- `replicate` tidak menyalinnya, sehingga salinannya mendapat id sendiri.
+- `insert` dan `upsert` dari `DB.table` tidak mengenal model dan tidak
+  menambahkannya, seperti `insert` di Laravel. `upsert` milik Eloquent
+  menambahkannya: di sini, isi `Str.uuid()` di barisnya, dan jangan sebut
+  kolomnya di antara yang diperbarui.
+- Route yang mengikat kolom seperti itu (`/orders/{order:public_id}`), atau
+  kunci UUID atau ULID, menjawab 404 untuk nilai yang bukan id semacam itu,
+  tanpa bertanya ke database.
+- UUID-nya acak (versi 4), seperti yang diberikan `HasVersion4Uuids`; UUID dari
+  `HasUuids` di Laravel 12 adalah versi 7, yang diawali waktu. Keduanya muat
+  di kolom yang sama.
+- ULID-nya berhuruf kecil, seperti dari `HasUlids`; `Str.ulid()` memberi huruf
+  besar, seperti `Str::ulid()`. Sebelum 1.36 kunci `.ulid` berhuruf besar.
+  Baris seperti itu tetap ditemukan dengan id-nya. Database yang membandingkan
+  byte (SQLite, PostgreSQL dengan collation `C`) mengurutkan id berhuruf kecil
+  sesudahnya: urutan menurut umur, kecuali bila aplikasi Laravel sudah lebih
+  dulu menulis id berhuruf kecil ke tabel itu. Urutkan tabel seperti itu
+  dengan `created_at`.
+
 ### Mass assignment
 
 `create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau
@@ -108,7 +147,9 @@ JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 ## Atribut
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
-`json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
+`json`, `Cast.enumeration(MyEnum.values)`, `Cast.custom(...)`, serta
+`Cast.encrypted` dan `Cast.encryptedJson` ([Atribut
+terenkripsi](#atribut-terenkripsi)).
 `Cast.dateTimeIn('Asia/Makassar')` dan `Cast.dateIn(...)` untuk kolom tanpa
 zona yang menyimpan jam dinding suatu zona, seperti yang ditulis aplikasi
 Laravel dengan `app.timezone` itu: lihat [Berbagi database dengan aplikasi
@@ -155,6 +196,69 @@ Saat membaca, kedua cast memperlakukan teks kolom tanpa zona (`2024-01-03
 atau offset sebagai instan yang disebutnya. Keduanya menerima bentuk yang
 dibaca `DateTime.parse` milik Dart, tanpa zona waktu mesin: di bawah `TZ`
 yang jamnya melompati satu jam, waktu di jam itu dibaca seperti tertulis.
+
+### Atribut terenkripsi
+
+`Cast.encrypted` adalah cast `encrypted` dari Laravel, dan
+`Cast.encryptedJson` adalah `encrypted:array`, `encrypted:json`,
+`encrypted:collection`, dan `encrypted:object`, yang semuanya menyimpan hal
+yang sama. Kolomnya berisi apa yang ditulis `Crypt.encryptString`, sehingga
+aplikasi Laravel dengan `APP_KEY` yang sama bisa membacanya, dan sebaliknya,
+dengan `APP_CIPHER` yang mana pun:
+
+```dart
+casts: {'national_id': Cast.encrypted, 'medical': Cast.encryptedJson},
+hidden: ['national_id', 'medical'],
+```
+
+- Jadikan kolomnya `text`: 20 karakter disimpan sebagai sekitar 230, dan
+  1.000 sebagai sekitar 2.000. Null disimpan sebagai null.
+- Model memegang teks terenkripsi dan mendekripsinya setiap kali atributnya
+  dibaca. Nilai yang tidak bisa didekripsi (kunci lain, kolom yang dulu berisi
+  teks biasa) melempar `DecryptException` di situ, bukan saat barisnya dimuat;
+  atributnya tetap bisa diisi nilai baru.
+- `Cast.encrypted` menerima `String` atau `int`, dan mengembalikan `String`.
+  `double` atau `bool` adalah `ArgumentError`: Laravel menyimpan teksnya, dan
+  `false` kembali sebagai teks kosong. `Cast.encryptedJson` menjaga tipenya.
+- Path JSON diisi di dalam nilai yang dipegang model, lalu seluruhnya
+  dienkripsi lagi, seperti di Laravel: `user['medical->blood'] = 'O'`, dan
+  begitu pula di `fill`, `update`, serta `extra` dari `increment`. Bila
+  kolomnya berisi teks atau angka, itu `ArgumentError`, dan pada model yang
+  dibaca tanpa kolomnya, `MissingAttributeException`.
+- `increment` dan `decrement` atas kolomnya adalah `ArgumentError`, pada model
+  maupun query-nya: database tidak bisa menambah angka yang terenkripsi. Begitu
+  pula path JSON ke dalam kolom itu di `ModelQuery.update` dan di `extra` dari
+  `increment`-nya. Isi atributnya, lalu simpan.
+- `toJson` juga mendekripsi, begitu pula perubahan yang dicatat activity log:
+  masukkan atributnya ke `hidden`, dan jangan ikutkan di log.
+- Tidak ada `where` yang menemukan nilainya: teks yang sama dienkripsi menjadi
+  teks lain setiap kali. Karena itu `firstOrCreate` dan `updateOrCreate` yang
+  mencarinya membuat baris baru setiap kali. Untuk mencari baris, simpan hash
+  berkunci dari nilainya di kolom sebelahnya. Unique index pada kolom itu juga
+  tidak berguna.
+- Cast adalah milik model. Yang tidak melewatinya tidak dienkripsi:
+  `ModelQuery.update(values)`, kolom `extra` dari `ModelQuery.increment` dan
+  `decrement`, serta `insert`, `update`, dan `upsert` dari `DB.table`, menulis
+  teks biasa yang diberikan, seperti di Laravel; beri
+  `Cast.encrypted.set(value)`. `pluck` mengembalikan teks terenkripsi,
+  sedangkan di Laravel didekripsi: `Cast.encrypted.get(value)` membacanya.
+- Log query berisi teks terenkripsi dari model yang disimpan, dan teks biasa
+  dari sebuah `where`.
+- `isDirty` membandingkan nilai yang sudah didekripsi, jadi mengisi nilai yang
+  sama tidak menyimpan apa pun. Dengan `APP_PREVIOUS_KEYS`, nilai yang diisi
+  lagi disimpan, seperti di Laravel: begitulah sebuah baris pindah ke kunci
+  baru (`user['national_id'] = user['national_id']`, lalu `save`). Sebelum itu
+  nilainya dibaca dengan kunci lama.
+- Enkripsi adalah pekerjaan isolate, untuk setiap nilai: beberapa mikrodetik
+  dengan `libcrypto` milik sistem, tetapi sekitar 0,2 ms untuk teks pendek dan
+  2 ms untuk 1.000 karakter dalam `AES-256-CBC` bila pustaka itu tidak ada,
+  seperti di Windows dan macOS ([Enkripsi](auth.md#enkripsi)). Ini bukan untuk
+  file.
+
+Untuk mengenkripsi kolom dengan kunci tersendiri, seperti
+`Model::encryptUsing`, daftarkan `StringEncrypter` lain:
+`container.instance<StringEncrypter>(Encrypter.fromAppKey(key))` di sebuah
+service provider.
 
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum

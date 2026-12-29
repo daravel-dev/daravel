@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -7,6 +8,7 @@ import '../foundation/hmac_sha256.dart';
 import '../foundation/native_cipher.dart';
 import '../foundation/php_serialize.dart';
 import '../foundation/secure_random.dart';
+import '../foundation/string_encrypter.dart';
 import '../foundation/untrusted_json.dart';
 import 'aes.dart';
 import 'hashing.dart' show constantTimeEquals;
@@ -64,7 +66,7 @@ final class EncryptException extends DaravelException {
 /// [phpSerializeMaxDepth] levels is neither written ([encrypt] throws
 /// [ArgumentError]) nor read ([decrypt] throws [DecryptException]); PHP
 /// itself reads 4096 levels by default.
-final class Encrypter {
+final class Encrypter implements StringEncrypter {
   /// An encrypter with the application key, compatible with Laravel's
   /// `Crypt` payloads.
   Encrypter(
@@ -118,6 +120,9 @@ final class Encrypter {
   /// Every key that decrypts: the active one first, then
   /// `APP_PREVIOUS_KEYS` (Laravel's `getAllKeys()`).
   List<List<int>> get keys => List.unmodifiable(_keys);
+
+  @override
+  bool get hasPreviousKeys => _keys.length > 1;
 
   /// Decodes `base64:<key>` (or raw base64) into bytes.
   static List<int> parseKey(String value) {
@@ -198,6 +203,49 @@ final class Encrypter {
           value is Future<Uint8List> ? await value : value,
         );
     }
+  }
+
+  /// [encryptString], done when it returns: for a text of the size of a
+  /// column, since nothing else runs meanwhile.
+  @override
+  String encryptStringSync(String value) => _atOnce(() => encryptString(value));
+
+  /// [decryptString], done when it returns, as [encryptStringSync].
+  @override
+  String decryptStringSync(String payload) =>
+      _atOnce(() => decryptString(payload));
+
+  /// What [work] gives. Its steps wait for nothing outside the isolate, no
+  /// timer and no port: the implementation in Dart of
+  /// `package:cryptography` has futures for the sake of others that do. So
+  /// they are run here, one after the other, until it is done.
+  static String _atOnce(Future<String> Function() work) {
+    final steps = Queue<void Function()>();
+    String? done;
+    (Object, StackTrace)? failed;
+    Zone.current
+        .fork(
+          specification: ZoneSpecification(
+            scheduleMicrotask: (_, _, zone, step) =>
+                steps.add(() => zone.run(step)),
+          ),
+        )
+        .run(
+          () => unawaited(
+            work().then<void>(
+              (text) => done = text,
+              onError: (Object error, StackTrace trace) =>
+                  failed = (error, trace),
+            ),
+          ),
+        );
+    while (steps.isNotEmpty) {
+      steps.removeFirst()();
+    }
+    if (failed case (final error, final trace)) {
+      Error.throwWithStackTrace(error, trace);
+    }
+    return done ?? (throw StateError('The cipher waits for something else.'));
   }
 
   /// The payload of a CBC box: `jsonEncode` of the four texts, none of

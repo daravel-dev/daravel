@@ -306,7 +306,7 @@ final class XlsxWriter {
           );
         }
         _buffer.write(
-          '<c r="$ref"${_s(style)}><v>${_number(ExcelDate.fromDateTime(value))}</v></c>',
+          '<c r="$ref"${_s(style)}><v>${_number(ExcelDate.fromDateTime(value, date1904: false))}</v></c>',
         );
       default:
         final text = cutText(

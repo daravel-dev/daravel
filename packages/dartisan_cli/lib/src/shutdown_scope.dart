@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:daravel/daravel.dart' show CancellationToken;
+
 /// The work a console command lets finish before its application closes
 /// its connections (Redis, the database, broadcasting).
 ///
@@ -29,6 +31,18 @@ final class ShutdownScope {
   /// Completes when the scope stops ([stop], a stop signal, the end of the
   /// command).
   Future<void> get stopped => _stopped.future;
+
+  /// Cancelled when the work still running is abandoned: `SHUTDOWN_TIMEOUT` is
+  /// over ([drain]), or a second stop signal came ([abandon]). Not by [stop],
+  /// from which on the work has its time to end.
+  ///
+  /// Work that `cancellation.run` starts ends by itself then: its query or its
+  /// wait for a connection fails, and its `DB.transaction` rolls back, before
+  /// the application closes under it. Other work listens to it
+  /// ([CancellationToken.onCancel]).
+  final CancellationToken cancellation = CancellationToken();
+
+  static const String _reason = 'The stop did not wait for it any longer';
 
   /// How much tracked work has not ended yet.
   int get pending => _work.length;
@@ -97,6 +111,7 @@ final class ShutdownScope {
     if (!_abandoned.isCompleted) {
       _abandoned.complete(false);
     }
+    cancellation.cancel(_reason);
   }
 
   /// Stops the scope and waits for its tracked work, the work tracked
@@ -111,7 +126,10 @@ final class ShutdownScope {
       }
     }
 
-    final timer = Timer(timeout, () => settle(false));
+    final timer = Timer(timeout, () {
+      settle(false);
+      cancellation.cancel(_reason);
+    });
     unawaited(_abandoned.future.then(settle));
     unawaited(() async {
       while (_work.isNotEmpty) {

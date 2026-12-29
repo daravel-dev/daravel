@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:daravel/daravel.dart' show Env;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
@@ -84,8 +86,37 @@ final class DevServer {
   /// Completes when [stop] is called.
   Future<void> get done => _done.future;
 
+  /// The environment of the server: `SERVER_SWAP` is off, since a launcher
+  /// between this program and the server would get the changed code instead.
+  @visibleForTesting
+  Map<String, String> get serverEnvironment => {
+    ...environment,
+    'APP_ISOLATES': '1',
+    'SERVER_SWAP': 'false',
+  };
+
+  /// Whether the project asks for a server that can swap, in [platform] or in
+  /// its `.env`.
+  bool _asksForSwaps(Map<String, String> platform) {
+    try {
+      final file = File(p.join(root, '.env'));
+      return Env.fromMap({
+        if (file.existsSync()) ...Env.parse(file.readAsStringSync()),
+        ...platform,
+      }).boolean('SERVER_SWAP');
+    } on Object {
+      return false; // The server says what is wrong with it.
+    }
+  }
+
   /// Starts the child process and the watchers.
   Future<void> start() async {
+    if (_asksForSwaps(Platform.environment)) {
+      _out.writeln(
+        'SERVER_SWAP is ignored with --watch, which starts the server itself '
+        'and reloads it.',
+      );
+    }
     await _spawn();
     for (final dir in watched) {
       final path = p.join(root, dir);
@@ -190,7 +221,7 @@ final class DevServer {
         'bin/server.dart',
       ],
       workingDirectory: root,
-      environment: <String, String>{...environment, 'APP_ISOLATES': '1'},
+      environment: serverEnvironment,
     );
     _process = process;
     final uri = Completer<Uri>();

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/swap_report.dart' show SwapReport;
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:dartisan_cli/src/live_report.dart';
 import 'package:path/path.dart' as p;
@@ -385,6 +386,31 @@ http_requests_in_flight{worker="c"} 0
       expect(out, contains('[ok]   Queues on [sync]: default 0, emails 0'));
       expect(out, contains('[ok]   Isolates: 1 reporting (APP_ISOLATES=1)'));
       expect(out, contains('All checks passed.'));
+    });
+
+    test('finds a server that has swapped to the next port: as it tells, and '
+        'with SERVER_SWAP when it could not', () async {
+      Directory(p.join(root.path, 'storage')).createSync();
+      final report = await SwapReport.open(
+        root.path,
+        port: 47001,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .critical),
+      );
+      addTearDown(report!.close);
+      report.serving(hangupSwaps: true, ports: [engine.port!]);
+
+      for (final env in [
+        {'APP_PORT': '47001', 'APP_PROCESSES': '2'},
+        {'APP_PORT': '${engine.port! - 1}', 'SERVER_SWAP': 'true'},
+      ]) {
+        final (code, out, err) = await run(
+          ['--live'],
+          env: {...env, 'DOCTOR_LIVE_TOKEN': token},
+        );
+        expect(err, isEmpty);
+        expect(code, 0, reason: out);
+      }
     });
 
     test('--json prints the answer; --url and --token reach it too', () async {

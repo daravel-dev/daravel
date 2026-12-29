@@ -108,11 +108,13 @@ di `bundle/lib/`. Salin seluruh direktori `bundle/` ke server lalu jalankan
 `bin/server`. (`dart compile exe` tidak bisa dipakai karena menolak paket yang
 punya build hook.)
 
-`bin/server` tidak menerima argumen; pengaturannya datang dari environment dan
-`.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0 `bin/server.dart` dari
-proyek baru meneruskan argumennya ke `serveWith(createApp, arguments: args)`,
-yang lalu mengatakannya dan berakhir dengan exit code 64. Tanpa `arguments:`,
-`--port=8080` diabaikan.
+`bin/server` tidak menerima argumen, kecuali satu; pengaturannya datang dari
+environment dan `.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0
+`bin/server.dart` dari proyek baru meneruskan argumennya ke
+`serveWith(createApp, arguments: args)`, yang lalu mengatakannya dan berakhir
+dengan exit code 64. Tanpa `arguments:`, `--port=8080` diabaikan. Yang satu itu
+adalah `serve:swap`, yang tidak melayani apa pun dan meminta server yang
+berjalan melakukan [swap](#menunggu-hasilnya).
 
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
@@ -492,8 +494,9 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 
 ### Berganti ke rilis baru
 
-Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
-prosesnya dengan proses baru tanpa satu request pun ditolak:
+Dengan `APP_PROCESSES` di atas 1, atau dengan
+[`SERVER_SWAP=true`](#satu-proses-yang-bisa-swap), `SIGHUP` ke supervisor
+mengganti prosesnya dengan proses baru tanpa satu request pun ditolak:
 
 1. Supervisor menjalankan generasi baru dari apa yang sekarang ada di
    path tempat ia dijalankan (arahkan symlink `current` ke rilis baru
@@ -574,10 +577,15 @@ paling lama setengahnya (yang lebih panjang dipotong, dengan peringatan
 saat start).
 
 Swap menjalankan executable yang sama dengan argumen yang sama, jadi
-cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
-rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
-(`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
-tersedia di Windows.
+cocok untuk binary AOT di balik symlink (`/srv/app/current/bin/server`): build
+rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP` dengan
+[`bin/server serve:swap`](#menunggu-hasilnya), yang memberi tahu hasilnya.
+Tidak tersedia di Windows.
+
+Jalankan server lewat symlink itu: dengan path lengkapnya, atau di shell setelah
+`cd /srv/app/current` sebagai `./bin/server` (sejak 1.36.0). Server yang
+dijalankan dengan path rilisnya, atau yang ditemukan lewat `PATH`, menjalankan
+rilis yang sama lagi di setiap swap.
 
 Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
 Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
@@ -594,11 +602,83 @@ sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
 error dan proses itu berjalan di direktori bundle-nya.
 
 Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
-`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
-`SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
-satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
+`APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, `SERVER_READY_TIMEOUT`, dan
+`SHUTDOWN_TIMEOUT`, batas waktu sebelum supervisor membunuh proses yang belum
+selesai drain. Mengubah salah satunya perlu restart, bukan swap. Rilis yang
+`.env`-nya memakai penyimpanan
 yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
+
+#### Satu proses yang bisa swap
+
+`SERVER_SWAP=true` (sejak 1.36.0) memberi server satu proses sebuah supervisor
+juga: supervisor menjalankan server sebagai proses tersendiri di `APP_PORT`, dan
+rilis berikutnya di `APP_PORT + 1`, lalu kembali lagi. Tanpa pengaturan ini
+tidak ada yang berubah. Semua yang dijelaskan di atas berlaku, dengan perbedaan
+berikut dari beberapa proses:
+
+- `CACHE_STORE`, `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` boleh tetap
+  `process`: hanya satu proses yang melayani pada satu waktu. Setelah swap
+  isinya mulai dari kosong, seperti setelah restart, dan selama drain proses
+  lama dan proses baru masing-masing menghitung dan mengunci sendiri. Pakai
+  `database` atau Redis untuk lock yang harus tetap berlaku saat itu.
+- Proses yang mati dijalankan lagi setelah satu detik, seperti oleh systemd, dan
+  selama itu tidak ada yang melayani.
+- Worker tertanam (`SERVER_EMBED_*`) berpindah ke rilis baru: di sana worker itu
+  baru mulai setelah rilis itu mengambil alih, dan tidak pernah mulai di rilis
+  yang di-rollback. Sementara itu rilis lama menyelesaikan task dan job yang
+  sedang berjalan, jadi selama itu keduanya tumpang tindih, dan task di menit
+  yang sama bisa berjalan di keduanya. Dengan `QUEUE_UNIQUE_LOCK_STORE` di
+  `database` atau Redis, yang dibagi kedua rilis, `onOneServer()` membatasinya
+  menjadi satu kali dan `withoutOverlapping()` mencegah dua yang bersamaan;
+  store `process` tidak bisa keduanya, karena setiap rilis punya miliknya
+  sendiri.
+- Supervisor adalah satu proses tambahan. Ia tidak memegang koneksi database dan
+  tidak menjawab request; untuk aplikasi starter yang sudah dikompilasi ia
+  memakai memori 25 MB (20 MB miliknya sendiri) di samping 33 MB milik server
+  dengan empat isolate, diukur di Windows. Selama swap server lama dan server
+  baru berjalan berdampingan: sediakan ruang untuk keduanya di batas memori dan
+  di jumlah koneksi database.
+
+Perintah yang menentukan sendiri jumlah prosesnya (`serve --processes=1`,
+`reverb:start`) mengabaikan pengaturan ini, begitu juga `serve --watch`.
+
+#### Menunggu hasilnya
+
+`bin/server serve:swap` (sejak 1.36.0) mengirim `SIGHUP`, menunggu sampai swap
+selesai, termasuk drain proses lama, lalu mencetak satu baris. Script deploy
+cukup membaca exit code-nya:
+
+| Kode | |
+|---|---|
+| 0 | rilis baru yang melayani |
+| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink; barisnya menyebut alasannya |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, atau waktunya habis |
+| 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
+
+Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap
+(`SERVER_READY_TIMEOUT` dan `SHUTDOWN_TIMEOUT`, ditambah 12 detik), atau
+`--timeout=<detik>`. `--port=<nomor>` menyebut `APP_PORT` salah satu dari
+beberapa server. Di checkout, `dartisan serve:swap` melakukan hal yang sama.
+
+Jalankan sebagai user server itu, di mesinnya (di dalam container-nya), dari
+rilis yang baru. Server yang berjalan menulis apa yang dilakukannya ke
+`storage/framework/server-<port>.json`, jadi `storage/` harus satu direktori
+yang ditautkan oleh setiap rilis, di file system yang mendukung lock. Server
+memegang lock `server-<port>.lock` selama ia berjalan: file yang ditinggalkan
+server yang di-kill tidak dikira server yang masih berjalan, dan proses lain
+yang kini memakai pid-nya tidak menerima sinyal itu. Begitu juga pid 1, yaitu
+server yang menjadi proses pertama di container-nya: jalankan dengan init
+(`docker run --init`). Server tanpa direktori `storage/` yang bisa ditulisi
+tetap berjalan dan tetap bisa swap; `serve:swap` lalu menjawab 2, dan sebuah
+peringatan di log server menyebut alasannya. Server yang dijalankan oleh versi
+sebelum 1.36.0 tidak menulis file itu: deploy pertama 1.36.0 memerlukan restart.
+
+`bin/server.dart` harus meneruskan argumennya, seperti di proyek baru:
+`Application.serveWith(createApp, arguments: args)`. File dari sebelum 1.35
+tanpa `arguments: args` malah menjalankan server kedua; sejak 1.36.0 hal itu
+ditolak dengan kode 64 di Linux.
 
 ### Beberapa replika
 
@@ -1008,7 +1088,10 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
-  selama beberapa detak ketika naik; keterlambatan itu adalah lamanya request menunggu
+  selama beberapa detak ketika naik. Timer itu berjalan selama request
+  ditangani dan beberapa detak sesudahnya, dan tidak untuk stream yang sedang
+  tidak menulis apa pun (server-sent events), sehingga worker yang sepi tidak
+  terbangun karenanya; keterlambatan itu adalah lamanya request menunggu
   di antrean event setelah `dart:io` menerima koneksinya, apa pun yang
   dilakukan handler. Waktu di antrean accept (accept backlog) kernel tidak
   terlihat: `dart:io` menerima koneksi sebuah burst beberapa sekaligus, satu
@@ -1116,7 +1199,9 @@ yang tidak membutuhkan database tetap dilayani, begitu pula health check.
 Penolakan itu datang dari handler (`PoolExhaustedException`, seperti setelah
 `DB_CONNECT_TIMEOUT`, hanya lebih cepat), sehingga tercatat sebagai error di
 `http_requests_total` dan tidak di `http_requests_shed_total`. Request yang
-sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
+sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s),
+atau dengan `HTTP_CANCEL_ON_TIMEOUT=enforce` sampai timeout-nya sendiri; saat
+itu mereka keluar dari antrean pool, untuk yang jawabannya masih ditunggu.
 Itu berakhir ketika koneksi kembali cukup cepat untuk antrean yang ada, dan
 seketika bila tidak ada lagi yang menunggu.
 
@@ -1204,8 +1289,8 @@ dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 Di Linux `SIGHUP` menghentikan server dengan cara yang sama: proses
 menerimanya ketika terminalnya hilang. Server yang dijalankan agar hidup lebih
 lama dari terminalnya (`nohup`) terus berjalan, dan dengan `APP_PROCESSES` di
-atas 1 sinyal itu adalah [swap](#berganti-ke-rilis-baru). Di macOS
-sinyal itu langsung mengakhiri proses.
+atas 1 atau `SERVER_SWAP=true` sinyal itu adalah
+[swap](#berganti-ke-rilis-baru). Di macOS sinyal itu langsung mengakhiri proses.
 
 Exit code sebuah penghentian adalah 0, juga bila `SHUTDOWN_TIMEOUT` yang
 mengakhirinya. Nilainya 1 bila sebuah worker isolate crash saat drain (baris di
@@ -1213,6 +1298,25 @@ bawah menyebutnya di `missing_workers`), atau bila sebuah proses dari
 `APP_PROCESSES` berakhir dengan galatnya sendiri: siapa pun yang menghentikan
 server jadi tahu bahwa penghentiannya tidak bersih. systemd lalu menampilkan
 unit itu sebagai failed, dan tidak menjalankannya lagi setelah `systemctl stop`.
+
+Dengan `SHUTDOWN_REPORT_FORCED=true` (bawaannya mati, sejak 1.36.0) nilainya 13
+bila ada request atau job yang diputus karena `SHUTDOWN_TIMEOUT` habis: koneksi
+yang di baris di bawah dihitung hilang pada penghentian yang kehabisan waktu,
+worker, worker tertanam, atau proses yang terpaksa di-kill, proses yang diakhiri
+pihak lain dengan sinyal (sistem yang kehabisan memori), proses yang sedang
+digantikan sebuah swap lalu crash, atau task terjadwal yang ditinggalkan
+scheduler. Dengan `APP_PROCESSES` atau `SERVER_SWAP`, itulah kode supervisor
+bila salah satu prosesnya berakhir begitu saat server dihentikan. Penghentian
+yang bersih tetap 0, crash tetap 1, dan batas memori tetap 12; sinyal kedua
+mengakhiri server seperti sebelumnya, dan drain sebuah swap tidak dihitung,
+karena servernya terus berjalan. Job yang diakhiri Horizon sendiri pada batas
+waktunya tidak terlihat di sini.
+
+systemd juga menganggap 13 sebagai kegagalan: unit tampil sebagai failed setelah
+dihentikan, dan `Restart=on-failure` menjalankan lagi server yang dihentikan
+oleh sesuatu selain systemd. `SuccessExitStatus=13` di unit membuatnya kembali
+dianggap akhir yang bersih; `systemctl show -p ExecMainStatus api` tetap menyebut
+kodenya, sampai start berikutnya.
 
 Koneksi yang dibuat tepat saat socket pendengar ditutup akan di-reset, dan
 yang datang sesudahnya ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
@@ -1486,8 +1590,8 @@ bertahan di sana.
 
 Di container dengan batas memori kecil, jalankan server di engine ini dengan
 `MALLOC_ARENA_MAX=1` di environment prosesnya (bukan di `.env`: glibc membacanya
-saat start). Thread library native lalu berbagi satu arena glibc, bukan
-masing-masing menyimpan memori yang sudah dibebaskan di arena sendiri. Pada beban
+saat start). Thread library native lalu berbagi satu arena glibc, bukan empat
+atau lebih yang diminta Daravel. Pada beban
 sedang, 505 request/s, server terukur sama cepatnya dengan tanpa pengaturan itu;
 pada beban penuh, saat thread akan saling menunggu, belum diukur.
 
@@ -1741,7 +1845,8 @@ menghitung sendiri. Yang sengaja berbeda:
   koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
-  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.
+  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori, kecuali untuk
+  client `Response.sse` yang [diputus karena lambat](responses.md).
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
@@ -1814,6 +1919,11 @@ Proxy itu juga menjauhkan klien yang lambat dari aplikasi. Tanpa proxy, pada
 pun di depan aplikasi. Klien yang membaca jawaban besar dengan lambat menahan
 seluruh jawaban itu di memori
 ([Jawaban besar dan klien yang lambat](responses.md#jawaban-besar-dan-klien-yang-lambat)).
+
+Aturan di proxy yang menjaga sebuah path harus membandingkan path itu setelah
+di-decode, sebab `/%61dmin` adalah `/admin`. nginx melakukannya untuk `location`;
+di HAProxy bandingkan `path,url_dec`, bukan `path`. Jaga juga rutenya di
+aplikasi: middleware pada rute itu berlaku bagaimanapun path-nya ditulis.
 
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request
@@ -2136,6 +2246,11 @@ Aplikasi membaca `.env` dari direktori kerjanya, jadi setiap rilis menautkan
 `.env` dan `storage/` bersama. Rollback berarti mengarahkan `current` ke
 rilis sebelumnya lalu me-restart.
 
+Restart ini meninggalkan jeda satu detik atau lebih, selama rilis baru boot, dan
+selama itu proxy menjawab `502`. [Deploy tanpa jeda](#deploy-tanpa-jeda)
+menggantikannya, juga untuk server satu proses
+([di belakang nginx](#satu-server-di-belakang-nginx)).
+
 Kalau database-nya juga berjalan di server ini, hubungi lewat
 [Unix socket](database.md#database-di-mesin-yang-sama)-nya: beban CPU-nya lebih
 ringan daripada TCP. Dengan `PrivateTmp=true`, seperti di unit di bawah, socket
@@ -2181,7 +2296,6 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2209,16 +2323,23 @@ apa pun lainnya yang membuka file atau koneksi gagal dengan
 file dan memakai bawaannya; queue atau scheduler yang di-embed berjalan di
 proses server dan berbagi batasnya.
 
-Dengan tiga setelan `MALLOC_` itu, glibc mengembalikan memori bekas upload atau
-download yang besar. Bawaannya, buffer seperti itu tetap disimpan setelah
-dilepas, per thread, sehingga proses tetap kira-kira sebesar saat melayani file
-itu, di engine mana pun. Ini bukan kebocoran, tetapi batas memori (`MemoryMax`,
-atau batas container) jadi lebih dekat. Dengan login, stream yang terbuka, dan
-file 20 sampai 60 MB, tiga server memegang 500 sampai 650 MB setelah dua jam,
-sedangkan satu server dengan setelan ini sekitar 100 MB setelah satu jam, dengan
-waktu prosesor per request yang sama. glibc membacanya saat proses dimulai, jadi
-tempatnya di unit, atau di `environment:` sebuah container, bukan di `.env`.
-musl (Alpine) mengabaikannya.
+Server, `queue:work`, `schedule:work`, dan `horizon` meminta glibc mengembalikan
+memori bekas upload atau download yang besar begitu dilepas (sejak 1.36.0). Bila
+dibiarkan, glibc menyimpan buffer seperti itu, per thread, sehingga proses tetap
+kira-kira sebesar saat melayani file itu, di engine mana pun. Ini bukan
+kebocoran, tetapi batas memori (`MemoryMax`, atau batas container) jadi lebih
+dekat. Setelah enam client masing-masing mengirim dan mengambil delapan file 30
+MB, server dengan dua isolate memegang 400 sampai 450 MB, dan 90 sampai 190 MB
+dengan ini, dengan waktu prosesor yang sama (masing-masing tiga kali uji).
+Upload 300 KB memakai sekitar sepersepuluh lebih banyak waktu prosesor, jawaban
+seukuran itu sama saja.
+`MEMORY_GIVE_BACK=false` membiarkan glibc seperti bawaannya. Begitu juga setiap
+`MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, dan
+`GLIBC_TUNABLES` untuk apa yang diaturnya: glibc membacanya saat proses dimulai,
+jadi tempatnya di unit, atau di `environment:` sebuah container, bukan di
+`.env`. Di 1.35.0 dan sebelumnya, `MALLOC_ARENA_MAX=4
+MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072` di sana melakukan
+hal yang sama. musl (Alpine) tidak punya setelan ini.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:
@@ -2290,8 +2411,13 @@ Ubah baris ini di `api.service`:
 
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 ```
+
+`KillMode=mixed` mengirim `SIGTERM` saat unit dihentikan hanya ke supervisor,
+yang menghentikan sendiri proses-prosesnya; bawaannya systemd mengirimnya juga
+ke setiap proses itu.
 
 Setiap proses punya pool dan store cache `process` sendiri, jadi `CACHE_STORE`,
 `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` harus menunjuk ke store bersama;
@@ -2320,12 +2446,162 @@ terakhir deploy cukup me-reload server:
 sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 ```
 
-`reload` langsung kembali; log mencatat kapan swap selesai, atau
-`Swap rolled back` beserta alasannya, dan dalam hal itu rilis lama tetap
-melayani. Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
+`reload` kembali setelah swap selesai, dan gagal bila swap itu di-rollback: log
+menyebut alasannya, dan rilis lama tetap melayani
+([Menunggu hasilnya](#menunggu-hasilnya)). Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
 tidak menghilangkan satu pun dari 60.000 request, di `dart:io` maupun di engine
 native. Cara yang sama dengan Caddy ada di
 [Berganti ke rilis baru](#berganti-ke-rilis-baru); yang itu tidak diukur.
+
+#### Satu server di belakang nginx
+
+Satu proses dengan isolate-isolatenya tidak perlu proses kedua supaya bisa
+di-swap, dan tidak perlu store bersama: `SERVER_SWAP=true`
+([Satu proses yang bisa swap](#satu-proses-yang-bisa-swap)) menjalankan rilis
+berikutnya di sampingnya, di `APP_PORT + 1`. Ubah baris ini di `api.service`:
+
+```ini
+[Service]
+WorkingDirectory=/srv/api/current
+ExecStart=/srv/api/current/bin/server
+ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
+Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+```
+
+`KillMode=mixed` mengirim `SIGTERM` saat unit dihentikan hanya ke supervisor,
+yang menghentikan sendiri servernya. `bin/server.dart` harus meneruskan
+argumennya (`arguments: args`, [di atas](#menunggu-hasilnya)); kalau tidak,
+`ExecReload` akan menjalankan server kedua.
+
+`systemctl reload` menjalankan `ExecReload` sebagai user unit itu, menunggunya,
+dan gagal bila perintah itu gagal. systemd memberinya waktu `TimeoutStartSec`
+(bawaannya 90 detik): jaga nilainya di atas jumlah `SERVER_READY_TIMEOUT` dan
+`SHUTDOWN_TIMEOUT` ditambah 12 detik.
+
+nginx mencantumkan kedua port. `max_fails=0` mencegah nginx menyisihkan port yang
+menganggur selama sepuluh detik, padahal saat itu rilis berikutnya mungkin sudah
+satu-satunya yang ada di sana:
+
+```nginx
+upstream api {
+    server 127.0.0.1:8000 max_fails=0;
+    server 127.0.0.1:8001 max_fails=0;
+    keepalive 64;
+}
+
+server {
+    server_name api.example.com;
+    # listen, ssl_certificate, ...
+
+    # WebSocket: path milik Anda, /app/ dengan Reverb.
+    location /app/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 1h;
+    }
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Koneksi ke port yang menganggur langsung ditolak, dan nginx mencoba port yang
+satunya, juga untuk `POST`, karena belum ada yang terkirim. Setiap kali itu
+terjadi nginx menulis satu baris di error log-nya
+(`connect() failed (111: Connection refused)`). `PUT` atau `DELETE` yang sudah
+terkirim lalu terputus saat drain bisa dikirim sekali lagi, ke rilis yang
+satunya: nginx menganggap keduanya boleh diulang, `POST` dan `PATCH` tidak.
+
+Kedua perubahan itu memerlukan satu kali restart: `sudo systemctl daemon-reload
+&& sudo systemctl restart api`, lalu `sudo nginx -t && sudo systemctl reload
+nginx`. Setelah itu script berikut di server men-deploy rilis yang dibawa
+`rsync`, disebut dengan nama direktorinya:
+
+```bash
+#!/usr/bin/env bash
+# /srv/api/deploy.sh 20261229101500
+set -euo pipefail
+cd "/srv/api/releases/$1"
+before=$(readlink -f /srv/api/current)
+
+# Program yang dijalankan supervisor: dua selama swap, lalu satu.
+running() {
+  ps -o args= --ppid "$(systemctl show --value -p MainPID api)" 2> /dev/null |
+    grep -x '/srv/api/releases/[^/]*/bin/server' | sort -u || true
+}
+
+ln -sfn /srv/api/shared/.env .env
+ln -sfn /srv/api/shared/storage storage
+./bin/dartisan migrate
+
+ln -sfn "$PWD" /srv/api/current
+if ! sudo systemctl reload api; then
+  # Biasanya rilis sebelumnya tetap melayani, tetapi yang baru mungkin sudah
+  # mengambil alih tanpa jawaban: restart harus menemukan yang melayani.
+  for _ in $(seq 60); do
+    serving=$(running)
+    [[ $serving == *$'\n'* ]] || break
+    sleep 1
+  done
+  [[ $serving == /* && $serving != *$'\n'* ]] || serving=$before/bin/server
+  ln -sfn "${serving%/bin/server}" /srv/api/current
+  sudo journalctl -u api -n 30 --no-pager
+  exit 1
+fi
+sudo systemctl restart api-queue api-schedule
+```
+
+`./bin/dartisan` ada di bundle yang di-build dengan `--with-cli`; tanpa itu,
+jalankan migrasi dengan cara Anda sekarang, sebelum `current` dipindahkan.
+Hilangkan baris terakhir bila queue dan scheduler tertanam di server.
+
+**Jalan kembali** adalah script yang sama dengan nama rilis sebelumnya: server
+di-swap ke rilis itu, dan tidak ada yang di-build. Migrasi tidak dibatalkan.
+Rilis yang di-build dengan Daravel 1.35 atau yang lebih lama memerlukan restart
+([Upgrade](upgrading.md#kembali-ke-135)).
+
+Yang tidak bisa dilakukan dengan swap:
+
+- **Migrasi yang tidak bisa diterima rilis sebelumnya.** Rilis itu melayani
+  selama `migrate` berjalan, sampai yang baru siap, dan seterusnya setelah
+  rollback. Tambahkan kolom di satu rilis, dan hapus yang tidak dibaca lagi di
+  rilis berikutnya.
+- **`APP_PORT`, `APP_ISOLATES`, dan pengaturan lain yang menentukan tempat dan
+  ukuran server** ([di atas](#berganti-ke-rilis-baru)), serta perubahan apa pun
+  di file unit: semuanya memerlukan `daemon-reload` dan restart. Begitu juga
+  versi baru dari supervisor: yang berjalan tetap supervisor dari rilis saat
+  unit itu dijalankan, sampai restart berikutnya.
+- **`.env`** di sini adalah satu file untuk semua rilis. Proses baru membacanya
+  seperti isinya saat itu, begitu juga rilis sebelumnya saat ia kembali atau
+  saat salah satu prosesnya dijalankan ulang: pertahankan sebuah nilai sampai
+  tidak ada rilis yang membutuhkannya.
+- **Database SQLite di direktori rilis.** Rilis berikutnya punya direktori lain
+  dan akan mulai dengan file lain. Simpan di `storage/`, atau sebut dengan path
+  absolut.
+- **Yang hidup di dalam proses**: WebSocket yang terbuka ditutup lalu tersambung
+  lagi, dan store cache `process` mulai dari kosong.
+- **Aplikasi kedua di port berikutnya.** Aplikasi ini memakai `APP_PORT` dan
+  `APP_PORT + 1`: beri aplikasi yang lain 8010, misalnya.
+
+nginx tanpa health check aktif tidak menanyai `/up/ready`. Rilis yang gagal start
+tidak mendapat request, tetapi rilis yang listen dan tidak kunjung siap
+(misalnya database-nya tidak terjangkau) mendapat sekitar separuhnya sampai
+di-rollback, setelah `SERVER_READY_TIMEOUT`. HAProxy dan Caddy, yang
+memeriksanya, tidak mengiriminya satu pun. Swap di belakang nginx tidak diukur.
+
+#### Dua proses di satu port
 
 Dengan `HTTP_NATIVE_BACKEND=core` di Linux, proses baru milik user yang sama bisa
 listen di port itu selagi yang lama masih melayani: jalankan yang baru, tunggu

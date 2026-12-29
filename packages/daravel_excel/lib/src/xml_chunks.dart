@@ -344,14 +344,113 @@ String localName(String name) {
   return colon < 0 ? name : name.substring(colon + 1);
 }
 
-/// The attribute of [event] with the local name [local], or null.
-String? attributeOf(XmlStartElementEvent event, String local) {
+/// The attribute of [event] called [name], or null. One with a prefix belongs
+/// to an extension, whatever its local name.
+String? attributeOf(XmlStartElementEvent event, String name) {
   for (final attribute in event.attributes) {
-    if (localName(attribute.name) == local) {
+    if (attribute.name == name) {
       return attribute.value;
     }
   }
   return null;
+}
+
+/// Tells the elements of a part that are of the format from those of an
+/// extension, which may have the same local names: Excel 2013 and later write
+/// an `<x15:workbookPr>` after the `<workbookPr>`.
+///
+/// Those of the format have a namespace of it, or that of the root, or none:
+/// what a program wrote without a thought for namespaces is still read. All
+/// that is in an element of another namespace (such as
+/// `<mc:AlternateContent>`) or in an `<extLst>` is of an extension.
+///
+/// Held are a number and a few prefixes, however the part goes on.
+final class OwnElements {
+  /// For the elements of the part at [path], from its first.
+  OwnElements(this.path);
+
+  /// Where the part lies in the workbook.
+  final String path;
+
+  /// Those of a workbook, of a strict one, and of the relationships.
+  static const Set<String> _format = {
+    'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+    'http://purl.oclc.org/ooxml/spreadsheetml/main',
+    'http://schemas.openxmlformats.org/package/2006/relationships',
+  };
+
+  /// The namespace of the root, empty when it has none. Null before it.
+  String? _root;
+
+  bool _isOwn(String namespace) =>
+      namespace.isEmpty || namespace == _root || _format.contains(namespace);
+
+  /// The prefixes of the format's elements.
+  final Set<String> _prefixes = {};
+
+  /// How many elements are open from that of an extension on, and its name.
+  int _foreign = 0;
+  String _opened = '';
+
+  /// Whether what comes now is in an extension.
+  bool get inExtension => _foreign > 0;
+
+  /// The local name of the element that [event] opens, or null for one of an
+  /// extension.
+  String? start(XmlStartElementEvent event) {
+    if (_foreign == 0) {
+      final name = event.name;
+      final colon = name.indexOf(':');
+      final prefix = colon < 0 ? '' : name.substring(0, colon);
+      if (_root == null) {
+        _root = attributeOf(event, colon < 0 ? 'xmlns' : 'xmlns:$prefix') ?? '';
+        _prefixes.add(prefix);
+        if (_isOwn(attributeOf(event, 'xmlns') ?? '')) {
+          _prefixes.add('');
+        }
+      }
+      var own = _prefixes.contains(prefix);
+      for (final attribute in event.attributes) {
+        if (!attribute.name.startsWith('xmlns')) {
+          continue;
+        }
+        final declared = switch (attribute.name) {
+          'xmlns' => '',
+          final other => localName(other),
+        };
+        final isOwn = _isOwn(attribute.value);
+        if (declared == prefix) {
+          own = isOwn;
+        }
+        if (isOwn && _prefixes.add(declared) && _prefixes.length > 64) {
+          throw ZipFormatException(
+            '$path has more than 64 prefixes for its own elements.',
+          );
+        }
+      }
+      final local = colon < 0 ? name : name.substring(colon + 1);
+      if (own && local != 'extLst') {
+        return local;
+      }
+    }
+    if (!event.isSelfClosing && _foreign++ == 0) {
+      _opened = event.name;
+    }
+    return null;
+  }
+
+  /// The local name of the element that [event] ends, or null for one of an
+  /// extension. Where that is not closed, what comes after it would be taken
+  /// for a part of it: a [ZipFormatException].
+  String? end(XmlEndElementEvent event) {
+    if (_foreign > 0) {
+      if (--_foreign == 0 && event.name != _opened) {
+        throw ZipFormatException('An extension in $path is not closed.');
+      }
+      return null;
+    }
+    return localName(event.name);
+  }
 }
 
 /// Collects the events of an [XmlEventDecoder].

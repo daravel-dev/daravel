@@ -348,6 +348,8 @@ ctor SelfUpdateCommand.new generative
 ctor SelfUpdateCommand.new(dart:) optional Future<int> Function(List<String>, {String? workingDirectory})?
 ctor ServeCommand.new generative
 ctor ServeCommand.new(0) required Application Function()
+ctor ServeSwapCommand.new generative
+ctor ServeSwapCommand.new(0) required Application Function()
 ctor ServiceCalls.new const generative
 ctor ServiceCalls.new(buckets:) required Map<double, double>
 ctor ServiceCalls.new(count:) required int
@@ -543,6 +545,7 @@ lib dartisan_cli.dart SelectorKey
 lib dartisan_cli.dart SelectorState
 lib dartisan_cli.dart SelfUpdateCommand
 lib dartisan_cli.dart ServeCommand
+lib dartisan_cli.dart ServeSwapCommand
 lib dartisan_cli.dart ServiceCalls
 lib dartisan_cli.dart ShutdownScope
 lib dartisan_cli.dart SkippedField
@@ -1500,6 +1503,7 @@ member SchemaDifferenceKind.label field final String
 member SchemaDifferenceKind.missingColumn value
 member SchemaDifferenceKind.missingTable value
 member SchemaDifferenceKind.nullable value
+member SchemaDifferenceKind.onUpdate value
 member SchemaDifferenceKind.type value
 member SecurityAudit.all field static const List<AuditCheck>
 member SecurityAudit.cookieFlags field static const AuditCheck
@@ -1554,6 +1558,9 @@ member ServeCommand.childArguments(0) required List<String>
 member ServeCommand.description getter -> String
 member ServeCommand.name getter -> String
 member ServeCommand.run method -> Future<int>
+member ServeSwapCommand.description getter -> String
+member ServeSwapCommand.name getter -> String
+member ServeSwapCommand.run method -> Future<int>
 member ServiceCalls.buckets field final Map<double, double>
 member ServiceCalls.count field final int
 member ServiceCalls.quantile method -> double?
@@ -1561,6 +1568,7 @@ member ServiceCalls.quantile(0) required double
 member ServiceCalls.sumSeconds field final double
 member ServiceCalls.timeouts field final int
 member ShutdownScope.abandon method -> void
+member ShutdownScope.cancellation field final CancellationToken
 member ShutdownScope.drain method -> Future<bool>
 member ShutdownScope.drain(timeout:) required Duration
 member ShutdownScope.onError field final void Function(Object, StackTrace)?
@@ -2311,6 +2319,7 @@ type SelectorKey enum
 type SelectorState final class
 type SelfUpdateCommand final class extends Command<int>
 type ServeCommand final class extends DaravelCommand
+type ServeSwapCommand final class extends DaravelCommand
 type ServiceCalls final class
 type ShutdownScope final class
 type SkippedField typedef ({String name, String reason})

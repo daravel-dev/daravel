@@ -2930,10 +2930,14 @@ final class QueueWorker {
     // The restart signal at start; read again until a read succeeds.
     var (markKnown, restartMark) = await _restartSignal();
     _running = true;
+    final forgetContext = Context.keep();
     try {
       while (!_stop) {
         final ran = await runNextJob(driver, options);
         if (ran) {
+          // What listeners of the job's events added. Not after a look that
+          // found nothing: another worker may have a job in this context.
+          forgetContext();
           processed++;
         }
         final maxJobs = options.maxJobs;

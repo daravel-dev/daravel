@@ -33,6 +33,7 @@ export 'src/foundation/server_sizing.dart'
         autoIsolateMemory,
         planServerSizing;
 export 'src/foundation/php_serialize.dart';
+export 'src/foundation/string_encrypter.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
 export 'src/foundation/clock.dart';

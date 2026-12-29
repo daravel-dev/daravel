@@ -517,9 +517,13 @@ dinonaktifkan setelah login tetap lolos sampai `exp`.
 `Cache-Control: max-age`-nya atau, bila tidak ada, sampai `Expires`-nya
 (dikurangi `Age`), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
 Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
-provider merotasi kunci, paling banyak sekali per menit siapa pun
-pengirimnya. Jadi kunci baru bisa ditolak sampai satu menit bila pengambilan
-baru saja terjadi, dan kunci yang diganti dengan `kid` yang sama baru
+provider merotasi kunci, tetapi paling cepat 10 detik setelah pengambilan
+terakhir (seperenam `refetchInterval`), siapa pun pengirimnya. Jadi nama
+kunci karangan membuat tiap isolate menanyai provider paling banyak 6 kali
+per menit (12 kali selama belum memegang satu kunci pun, misalnya provider
+tidak terjangkau sejak server dinyalakan), dan kunci baru ditolak paling lama
+sekitar 10 detik setelah provider menyajikannya. `refetchInterval` di bawah
+satu menit membuatnya bertanya lebih sering. Kunci yang diganti dengan `kid` yang sama baru
 diketahui setelah masa simpan key set habis. `flush()` langsung melupakan
 kuncinya, di isolate yang memanggilnya. Gunanya untuk kunci yang diketahui
 sudah dicabut, bukan untuk dipanggil di alur request: setelah setiap
@@ -649,6 +653,12 @@ final class PostPolicy extends Policy<Post> {
       user is User && user.id == post.userId;
 
   @override
+  AuthResponse view(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId
+      ? const AuthResponse.allow()
+      : const AuthResponse.denyAsNotFound(); // a 404 in place of the 403
+
+  @override
   AuthResponse delete(Authenticatable? user, Post post) =>
       user is User && user.isEditor
       ? const AuthResponse.allow()
@@ -672,8 +682,8 @@ void registerPolicies(AuthorizationGate gate) {
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
 unauthorized.`), dan middleware `Mw.can('update', ['post'])`
-(`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
-`false`, dan method yang ditulis `make:policy --model` menjawab `false`
+(`can:update,post`) bekerja seperti di Laravel. Method policy yang tidak Anda
+tulis menolak, dan method yang ditulis `make:policy --model` menjawab `false`
 sampai Anda mengubahnya.
 
 `viewAny` dan `create` hanya menerima user, method lain menerima user dan
@@ -695,6 +705,42 @@ await Gate.authorize('create', [Post]); // or a 403
 `allows` dan `denies` mengembalikan `Future<bool>`, jadi pakai `await`;
 `authorize` dan `inspect` mengembalikan `Future<AuthResponse>`. `Mw.can`
 hanya meneruskan parameter route, jadi periksa `create` di handler.
+
+Jawaban 403 memberi tahu orang luar bahwa barisnya ada.
+`AuthResponse.denyAsNotFound()` menjawab 404 dengan `Not Found`, dan
+`AuthResponse.denyWithStatus(423, 'Locked for now.')` menjawab status lain
+dari 400 sampai 599, dari mana pun ability itu ditanyakan: `Gate.authorize`,
+`Mw.can`, sebuah hook `before`, dan form request yang `authorize`-nya menunggu
+`Gate.authorize`. Penolakan adalah jawaban: tidak ada yang dicatat sebagai
+error, `503` pun tidak. Policy juga boleh melempar
+`AuthorizationException.withStatus(404)`; `Gate.allows` dan `Gate.inspect`
+menganggap yang dilemparnya sebagai penolakan.
+
+Statusnya saja tidak menyembunyikan barisnya, begitu juga di Laravel: model
+yang diikat route dan tidak ditemukan menjawab `No query results for model
+[App\Models\Post] 8`, sedangkan penolakan menjawab `Not Found`. Pesan di
+policy tidak membuat keduanya sama. Bila orang luar tidak boleh melihat
+bedanya, daftarkan renderer yang menulis satu body untuk semua 404:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-hidden-404 -->
+```dart
+// bootstrap/app.dart
+builder.withExceptions((exceptions) {
+  exceptions.render<HttpException>(
+    (error, request) => error.status == 404
+        ? Response.json({'message': 'Not Found'}, status: 404)
+        : null,
+  );
+});
+```
+<!-- /include -->
+
+Hook `gate.before` yang mengembalikan sesuatu memutuskan pemeriksaannya. Hook
+`gate.after` melihat setiap hasil. Hook itu mengizinkan hanya bila tidak ada yang
+menjawab, seperti di Laravel: ability-nya tidak didefinisikan, atau callback atau
+method policy-nya mengembalikan `null` atau tidak ditulis. Hook itu juga bisa
+menolak yang tadinya diizinkan, yang diabaikan Laravel; sebuah penolakan tetap
+seperti adanya.
 
 ## Padanan Laravel
 

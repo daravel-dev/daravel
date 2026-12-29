@@ -46,7 +46,10 @@ final class ContextRepository {
 /// ```
 ///
 /// Values must be JSON-encodable, like job data. Outside any scope the data
-/// belongs to the isolate.
+/// belongs to the isolate and stays until it is removed: use fixed keys
+/// there. A queue worker takes away after each job, and the scheduler each
+/// minute, what was added around them since it began (by a listener of
+/// `JobProcessing`, say).
 abstract final class Context {
   static final ContextRepository _isolate = ContextRepository();
 
@@ -122,6 +125,24 @@ abstract final class Context {
 
   /// The whole hidden context.
   static Map<String, Object?> allHidden() => Map.unmodifiable(_current.hidden);
+
+  /// Notes what the current context holds. The function it answers puts it
+  /// back to that: for a loop that lasts, so that what each round adds goes
+  /// with the round (Laravel's worker resets its scope before each job).
+  @internal
+  static void Function() keep() {
+    final repository = _current;
+    final data = {...repository.data};
+    final hidden = {...repository.hidden};
+    return () {
+      repository.data
+        ..clear()
+        ..addAll(data);
+      repository.hidden
+        ..clear()
+        ..addAll(hidden);
+    };
+  }
 
   /// What a queued job carries (`null` when empty).
   @internal

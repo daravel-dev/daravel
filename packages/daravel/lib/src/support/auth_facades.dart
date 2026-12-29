@@ -154,7 +154,8 @@ abstract final class Gate {
   /// Runs [hook] before every check; a non-null result decides it.
   static void before(GateBeforeHook hook) => gate.before(hook);
 
-  /// Runs [hook] after every check.
+  /// Runs [hook] after every check. It decides only what nothing else did
+  /// (see [GateAfterHook]).
   static void after(GateAfterHook hook) => gate.after(hook);
 
   /// Whether [ability] is defined.

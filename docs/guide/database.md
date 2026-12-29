@@ -683,10 +683,16 @@ and column by column. It reports:
 - tables and columns that the migrations create and the database lacks,
   or the other way around;
 - per column, differences in type, nullability, default (an expression
-  against a literal included), generation and auto increment. The SQL
+  against a literal included), generation, auto increment and, on MySQL
+  and MariaDB, `ON UPDATE CURRENT_TIMESTAMP` (Laravel's
+  `useCurrentOnUpdate()`). The SQL
   keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
   a literal string is compared as the database stores it, so `'true'`
-  and `'TRUE'` differ.
+  and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
+  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database).
+
+The character set and the collation of a column or a table are not compared:
+look at those yourself (`SHOW CREATE TABLE` on MySQL and MariaDB).
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
@@ -1626,6 +1632,46 @@ await schema.create('orders', (table) {
 });
 ```
 
+### Column modifiers that depend on the database
+
+As in Laravel, a database that does not have a modifier ignores it without
+a word:
+
+| Migration | MySQL, MariaDB | PostgreSQL | SQLite |
+| --- | --- | --- | --- |
+| `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Ignored | Ignored |
+| `table.string('code').charset('latin1')` | `CHARACTER SET latin1` | Ignored | Ignored |
+| `table.string('code').collation('utf8mb4_bin')` | `COLLATE utf8mb4_bin` | `COLLATE "..."`, with a collation of its own: `C`, `en-x-icu` | `COLLATE "..."`: `NOCASE`, `RTRIM` |
+| `table.charset('latin1')`, `table.collation('latin1_bin')`, of the table in `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Ignored | Ignored |
+
+`useCurrentOnUpdate()` has the server set a `timestamp` or `dateTime`
+column to the current time when an update changes its row and gives it no
+value, with the column's precision
+(`timestamp('seen_at', precision: 3)` gives
+`ON UPDATE CURRENT_TIMESTAMP(3)`). It works with `useCurrent()`, with
+another default and without one. A column of another type ignores it. On
+PostgreSQL and SQLite the column keeps its old time: set it in the
+application there, as a model does with its `updated_at`.
+
+`change()` states the whole column again on MySQL and MariaDB, so a column
+that is changed without `useCurrentOnUpdate()` loses it, as in Laravel.
+
+Each database has collations of its own under its own names, so a migration
+that runs on more than one asks `schema.grammar.dialect` which to name. A table
+without `charset()` and `collation()` is `utf8mb4` with
+`utf8mb4_unicode_ci` on MySQL and MariaDB. With only one of the two, the
+server adds the other that belongs to it, where Laravel adds the one of the
+connection, which the server may refuse. A name takes letters, digits and
+`_`, and on PostgreSQL `.`, `-`, `@` and a space too; any other is an
+`ArgumentError` before anything runs, on a database that uses the name: one
+that ignores it does not look at it.
+
+A `change()` that does not name them again gives the column the character
+set and collation of the table on MySQL and MariaDB, and the default
+collation on PostgreSQL, as in Laravel. On SQLite the column keeps its
+collation, where Laravel drops it: name `BINARY`, the default there, to be
+rid of it.
+
 ### Generated columns
 
 `virtualAs` and `storedAs` make a column generated, as in Laravel: the
@@ -1729,7 +1775,7 @@ an expression from a literal default.
 `hasColumns` on a `SchemaBuilder`) read a table as the database reports
 it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
 `nullable`, `defaultValue`, `defaultIsExpression`, `autoIncrement`,
-`primary` and `generation`.
+`primary`, `generation` and `onUpdate`.
 
 `defaultIsExpression` is true for a default the database evaluates for each
 row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`), as
@@ -1743,6 +1789,11 @@ bare. A `mysql` connection to a MariaDB server reads it as MariaDB's.
 For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
 `expression` as the database writes it. For any other column it is null.
+
+`onUpdate` is what MySQL or MariaDB sets the column to when an update changes
+its row and gives it no value: `CURRENT_TIMESTAMP`, or `CURRENT_TIMESTAMP(6)`
+with a precision, on both in the same spelling. For any other column, and on
+PostgreSQL and SQLite, it is null.
 
 | Database | Where the generation comes from |
 | --- | --- |
@@ -2003,6 +2054,44 @@ A query runs as it is when you call it, and a subquery counts as it is when you
 give it to another query: what you add to either builder afterwards is for its
 next use.
 
+A subquery is a `QueryBuilder` or a model's query, as in Laravel: `whereIn`,
+`whereExists` and their relatives, `selectSub`, `fromSub`, `joinSub`, `union`
+and the value of a `where` take both. A model's query keeps its global scopes
+there, so soft deleted rows are not in the subquery unless it asks for them
+with `withTrashed()`:
+
+```dart
+final posts = await Post.query()
+    .whereIn('user_id', User.query().where('active', true).select(['id']))
+    .get();
+```
+
+All of a query runs on one connection. A subquery from a connection to another
+database is therefore an `ArgumentError`, also the one that `whereHas` and
+`withCount` make for a model with a `connection` of its own: it would read a
+table of that name in the wrong database. Read the values first
+(`final ids = await reports.pluck('id')`) and give those to `whereIn`.
+
+- Two connections to one database (the same server, another user) are fine.
+- On MySQL and MariaDB another database of the same server is fine once every
+  table of the subquery is named with it (`reporting.reports`), and on
+  PostgreSQL another `search_path` once every table is named with its schema (a
+  connection without one counts as `public`).
+- Two names of one server count as two, also those of a primary and its
+  replica: write the subquery on the connection of the query.
+
+Laravel writes the name of the other database before the first table by
+itself, and does not look whether it is on the same server.
+
+`pluck()` on a model's query gives the values as the database holds them, where
+Laravel applies the model's casts. `(await Post.query().get()).pluck('meta')`
+gives them cast.
+
+MySQL and MariaDB compare a text column with a number as numbers:
+`where('code', 5)` finds `'05'` and `'5 boxes'` too, and reads every row, for no
+index serves it. Write `where('code', '5')`. PostgreSQL and SQLite compare the
+text.
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
@@ -2144,6 +2233,20 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
   `value<T>`. Declare the variable's type
   (`final String? title = await query.value('title');`) or pass it
   (`query.value<String>('title')`).
+
+A closure that builds a query cannot be `async`: it runs at once and nothing
+waits for it, so a condition added after its first `await` would be missing.
+Such a closure is refused with an `ArgumentError` before the query runs, in
+the groups, `when`, `unless`, `tap`, joins, scopes, `whereHas`, `withCount`
+and `Schema.create`/`table`; in an eager load before the query of the
+relation, when the parents have been read. Get the value before the query:
+
+```dart
+final ids = await DB.table('members').where('team_id', 7).pluck('id');
+final posts = await Post.query()
+    .whereNested((q) => q.whereIn('user_id', ids).orWhere('public', true))
+    .get();
+```
 
 ### OR conditions
 
@@ -3083,7 +3186,9 @@ and the log gets one line a second at most, which counts the others
 by itself may repeat what the request did before the query that found no
 connection, as it may after any `5xx`: keep such writes in one transaction,
 which gets its connection first. In a job or a command it is an error like
-any other.
+any other. Work that is cancelled while it waits (a request past its timeout
+with `HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its own) leaves the queue at
+once with an `OperationCancelledException`, and the next one moves up.
 
 For a time budget rather than single slow queries, Laravel's
 `whenQueryingForLongerThan` adds up the queries of each request, job or

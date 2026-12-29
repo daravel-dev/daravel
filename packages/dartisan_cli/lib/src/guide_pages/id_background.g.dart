@@ -825,7 +825,15 @@ catatan log yang dibuat di luarnya, dan ikut terbawa oleh setiap job yang
 di-dispatch dari sana. Tambahkan ke dalamnya hanya hal yang menggambarkan
 seluruh proses, dan `forget` key yang Anda tambahkan untuk satu pekerjaan:
 loop yang menambahkan key baru setiap kali membuatnya terus membesar
-selama isolate hidup.
+selama isolate hidup. Listener event sebuah job (`JobProcessing`,
+`JobProcessed`) berbagi context milik worker: yang mereka tambahkan ada
+sampai job itu selesai, lalu context kembali seperti saat worker mulai,
+seperti worker Laravel yang mengosongkan miliknya di antara job. Bila Anda
+menjalankan dua `QueueWorker` sendiri, beri masing-masing satu scope
+(`app.run(() => worker.run(…))`): dalam satu scope keduanya berbagi context itu,
+dan job yang lebih dulu selesai mengosongkannya untuk keduanya. Scheduler
+melakukan hal yang sama seperti worker setiap menit untuk kondisi tugasnya
+(`when`).
 
 ## Penjadwalan
 

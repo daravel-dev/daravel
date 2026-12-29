@@ -412,10 +412,13 @@ Future<Map<String, Object?>> logChanges(Model model, LogOptions options) async {
 
 /// [attribute] as the model gives it, or PostgreSQL's `infinity` as its text
 /// where a date cast refuses it: the row is already written when this is
-/// read, and what was written must be logged.
+/// read, and what was written must be logged. An encrypted value that cannot
+/// be decrypted is its stored text, so that it can be replaced.
 Object? _attribute(Model model, String attribute) {
   try {
     return model.getAttr<Object?>(attribute);
+  } on DecryptException {
+    return model.attributes[attribute];
   } on FormatException {
     final raw = model.attributes[attribute];
     if (raw == 'infinity' || raw == '-infinity') {
@@ -507,7 +510,7 @@ String _relationName(Model model, String name) {
 /// `meta->color` or `meta->colors.main`: a value inside a JSON attribute.
 Object? _jsonValue(Model model, String attribute) {
   final [column, ...path] = attribute.split('->');
-  var value = model.getAttr<Object?>(column);
+  var value = _attribute(model, column);
   if (value is String) {
     try {
       value = jsonDecode(value);

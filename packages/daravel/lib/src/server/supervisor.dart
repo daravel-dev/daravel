@@ -930,6 +930,11 @@ final class Supervisor {
   /// Those that served, and ended in the stop without a word of it.
   final List<int> _silent = <int>[];
   bool _killedSilent = false;
+
+  /// Whether the stop cut requests off because its time was over.
+  @internal
+  bool get wasForced => _wasForced;
+  bool _wasForced = false;
   final Stopwatch _sinceStop = Stopwatch();
 
   /// [worker] has ended: what it said of its connections goes into the line
@@ -944,6 +949,7 @@ final class Supervisor {
     final census = worker.census;
     worker.census = null;
     if (_stopping) {
+      _wasForced = _wasForced || (census?.wasForced ?? worker.killed);
       if (census != null) {
         _censuses.add(census);
       } else {

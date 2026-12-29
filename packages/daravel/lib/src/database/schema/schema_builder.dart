@@ -4,9 +4,11 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import 'blueprint.dart';
 import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
+import 'sqlite_ddl.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
 
@@ -54,7 +56,7 @@ final class SchemaBuilder {
     void Function(Blueprint table) define,
   ) async {
     final blueprint = Blueprint(table);
-    define(blueprint);
+    refuseFuture(define(blueprint) as Object?);
     if (blueprint.columns.isEmpty) {
       throw ArgumentError('Table [$table] must define at least one column.');
     }
@@ -83,7 +85,7 @@ final class SchemaBuilder {
     void Function(Blueprint table) define,
   ) async {
     final blueprint = Blueprint(table, alter: true);
-    define(blueprint);
+    refuseFuture(define(blueprint) as Object?);
     await _changing(() async {
       final g = await _grammarFor(blueprint);
       if (g is SqliteSchemaGrammar) {
@@ -204,7 +206,9 @@ final class SchemaBuilder {
         <Object?>[table],
       );
       final createSql = sql.isEmpty ? '' : '${sql.first['sql']}';
-      final auto = createSql.toUpperCase().contains('AUTOINCREMENT');
+      // SQLite takes the bare word for nothing else, no name either.
+      final auto = sqliteTokens(createSql)
+          .any((token) => token.isWord('AUTOINCREMENT'));
       final expressions = rows.any((r) => r['hidden'] == 2 || r['hidden'] == 3)
           ? sqliteGenerationExpressions(createSql)
           : const <String, String>{};

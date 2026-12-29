@@ -166,7 +166,7 @@ void main() {
     );
   });
 
-  test('before hooks short-circuit, after hooks may override', () async {
+  test('before hooks short-circuit, after hooks see the result', () async {
     final gate = gateFor(stranger)
       ..before(
         (user, ability, _) => user is FakeUser && user.admin ? true : null,
@@ -178,11 +178,67 @@ void main() {
     final audited = <String>[];
     gate.after((user, ability, result, _) {
       audited.add('$ability:${result.allowed}');
-      return ability == 'delete' ? true : null;
+      return true;
     });
-    expect(await gate.allows('delete', [post]), isTrue);
+    // The policy said no, and no hook after it says yes.
     expect(await gate.allows('update', [post]), isFalse);
-    expect(audited, ['delete:false', 'update:false']);
+    expect(audited, ['update:false']);
+  });
+
+  // `$result ??= $afterResult` (Gate.php, callAfterCallbacks).
+  test('an after hook allows only what nothing else decided', () async {
+    final results = <bool>[];
+    final gate = AuthorizationGate(userResolver: () async => owner)
+      ..policy<Post>(const PostPolicy())
+      ..define('no', (_, _) => false)
+      ..define('yes', (_, _) => true)
+      ..define('none', (_, _) => null)
+      ..after((_, _, _, _) => true)
+      ..after((_, _, result, _) {
+        results.add(result.allowed);
+        return null;
+      });
+    expect(await gate.allows('no'), isFalse);
+    expect(await gate.allows('yes'), isTrue);
+    expect(await gate.allows('none'), isTrue);
+    expect(await gate.allows('nowhere defined'), isTrue);
+    // A policy method that is not written has no answer either.
+    expect(await gate.allows('restore', [post]), isTrue);
+    expect(results, [false, true, true, true, true]);
+
+    final before = AuthorizationGate(userResolver: () async => owner)
+      ..before((_, _, _) => false)
+      ..after((_, _, _, _) => true);
+    expect(await before.allows('nowhere defined'), isFalse);
+    final silent = AuthorizationGate(userResolver: () async => owner)
+      ..policy<Post>(const PostPolicy())
+      ..after((_, _, _, _) => null);
+    expect(await silent.allows('restore', [post]), isFalse);
+    expect(await silent.allows('nowhere defined'), isFalse);
+  });
+
+  // Laravel ignores it, and allows. An application of before 1.36.0 that takes
+  // a permission back this way must not open with an upgrade.
+  test('an after hook refuses what was allowed', () async {
+    final gate = AuthorizationGate(userResolver: () async => owner)
+      ..define('yes', (_, _) => const AuthResponse.allow('Welcome.'))
+      ..define('none', (_, _) => null)
+      ..after((_, _, _, _) => true)
+      ..after((_, _, _, _) => const AuthResponse.denyAsNotFound('Gone.'))
+      ..after((_, _, _, _) => true)
+      ..after((_, _, _, _) => false);
+    for (final ability in ['yes', 'none', 'nowhere defined']) {
+      final answer = await gate.inspect(ability);
+      expect(
+        (answer.allowed, answer.status, answer.message),
+        (false, 404, 'Gone.'),
+        reason: ability,
+      );
+    }
+    final before = AuthorizationGate(userResolver: () async => owner)
+      ..before((_, _, _) => true)
+      ..after((_, _, _, _) => false);
+    expect(await before.allows('anything'), isFalse);
   });
 
   test(

@@ -726,10 +726,16 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
 - tabel dan kolom yang dibuat migrasi tetapi tidak ada di database, atau
   sebaliknya;
 - per kolom, perbedaan type, nullability, default (termasuk ekspresi
-  lawan literal), generation, dan auto increment. Keyword SQL di sebuah
+  lawan literal), generation, auto increment, dan, di MySQL dan MariaDB,
+  `ON UPDATE CURRENT_TIMESTAMP` (`useCurrentOnUpdate()` di Laravel).
+  Keyword SQL di sebuah
   default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
-  dan `'TRUE'` berbeda.
+  dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
+  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database).
+
+Character set dan collation kolom atau tabel tidak dibandingkan: periksa
+sendiri (`SHOW CREATE TABLE` di MySQL dan MariaDB).
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -1744,6 +1750,47 @@ await schema.create('orders', (table) {
 });
 ```
 
+### Modifier kolom yang bergantung pada database
+
+Seperti di Laravel, database yang tidak punya sebuah modifier
+mengabaikannya tanpa pesan:
+
+| Migration | MySQL, MariaDB | PostgreSQL | SQLite |
+| --- | --- | --- | --- |
+| `table.timestamp('seen_at').useCurrentOnUpdate()` | `ON UPDATE CURRENT_TIMESTAMP` | Diabaikan | Diabaikan |
+| `table.string('code').charset('latin1')` | `CHARACTER SET latin1` | Diabaikan | Diabaikan |
+| `table.string('code').collation('utf8mb4_bin')` | `COLLATE utf8mb4_bin` | `COLLATE "..."`, dengan collation miliknya sendiri: `C`, `en-x-icu` | `COLLATE "..."`: `NOCASE`, `RTRIM` |
+| `table.charset('latin1')`, `table.collation('latin1_bin')`, milik tabel di `create` | `DEFAULT CHARACTER SET latin1 COLLATE latin1_bin` | Diabaikan | Diabaikan |
+
+`useCurrentOnUpdate()` membuat server mengisi kolom `timestamp` atau
+`dateTime` dengan waktu sekarang saat sebuah update mengubah barisnya dan
+tidak memberi nilai untuk kolom itu, dengan presisi kolomnya
+(`timestamp('seen_at', precision: 3)` menghasilkan
+`ON UPDATE CURRENT_TIMESTAMP(3)`). Modifier ini bisa dipakai bersama
+`useCurrent()`, bersama default lain, atau tanpa default. Kolom bertipe lain
+mengabaikannya. Di PostgreSQL dan SQLite kolom itu tetap berisi waktu yang
+lama: isi dari aplikasi, seperti yang dilakukan model pada `updated_at`.
+
+`change()` menyatakan ulang seluruh kolom di MySQL dan MariaDB. Kolom yang
+diubah tanpa `useCurrentOnUpdate()` kehilangan modifier itu, seperti di
+Laravel.
+
+Setiap database punya collation dengan namanya sendiri, jadi migration yang
+berjalan di lebih dari satu database memeriksa `schema.grammar.dialect` untuk
+memilih namanya. Tabel tanpa `charset()` dan `collation()` memakai `utf8mb4` dengan
+`utf8mb4_unicode_ci` di MySQL dan MariaDB. Bila hanya salah satunya yang
+disebut, server menambahkan pasangannya yang cocok, sedangkan Laravel
+menambahkan milik koneksinya, yang bisa ditolak server. Nama hanya boleh
+berisi huruf, angka, dan `_`, dan di PostgreSQL juga `.`, `-`, `@`, dan
+spasi; selain itu `ArgumentError` sebelum apa pun dijalankan, di database yang
+memakai nama itu: yang mengabaikannya tidak memeriksanya.
+
+`change()` yang tidak menyebutnya lagi memberi kolom itu character set dan
+collation milik tabel di MySQL dan MariaDB, dan collation default di
+PostgreSQL, seperti di Laravel. Di SQLite kolom itu mempertahankan
+collation-nya, sedangkan Laravel menghapusnya: sebut `BINARY`, default di
+sana, untuk melepasnya.
+
 ### Kolom generated
 
 `virtualAs` dan `storedAs` menjadikan kolom generated, seperti di Laravel:
@@ -1855,7 +1902,7 @@ seperti itu dari default literal.
 `hasColumns` pada `SchemaBuilder`) membaca tabel seperti yang dilaporkan
 database. `getColumns` memberi satu `ColumnInfo` per kolom: `name`,
 `type`, `nullable`, `defaultValue`, `defaultIsExpression`,
-`autoIncrement`, `primary`, dan `generation`.
+`autoIncrement`, `primary`, `generation`, dan `onUpdate`.
 
 `defaultIsExpression` bernilai true untuk default yang dihitung database
 untuk setiap baris (`unix_timestamp()`, `CURRENT_TIMESTAMP`,
@@ -1872,6 +1919,12 @@ seperti MariaDB.
 `ColumnGeneration` dengan `type`-nya (`ColumnGenerationType.virtual` atau
 `ColumnGenerationType.stored`) dan `expression`-nya seperti yang ditulis
 database. Untuk kolom lain, isinya null.
+
+`onUpdate` adalah nilai yang diisikan MySQL atau MariaDB ke kolom itu saat
+sebuah update mengubah barisnya dan tidak memberi nilai untuknya:
+`CURRENT_TIMESTAMP`, atau `CURRENT_TIMESTAMP(6)` dengan presisi, dengan
+ejaan yang sama di keduanya. Untuk kolom lain, dan di PostgreSQL dan SQLite,
+isinya null.
 
 | Database | Asal generation |
 | --- | --- |
@@ -2140,6 +2193,44 @@ Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
 sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
 kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
 
+Subquery adalah `QueryBuilder` atau query sebuah model, seperti di Laravel:
+`whereIn`, `whereExists` dan kerabatnya, `selectSub`, `fromSub`, `joinSub`,
+`union`, dan nilai pada `where` menerima keduanya. Query model tetap membawa
+global scope-nya di sana, sehingga baris yang di-soft delete tidak ada di
+subquery kecuali diminta dengan `withTrashed()`:
+
+```dart
+final posts = await Post.query()
+    .whereIn('user_id', User.query().where('active', true).select(['id']))
+    .get();
+```
+
+Seluruh query berjalan di satu koneksi. Karena itu subquery dari koneksi ke
+database lain ditolak dengan `ArgumentError`, juga yang dibuat `whereHas` dan
+`withCount` untuk model yang punya `connection` sendiri: tabel bernama sama akan
+dibaca di database yang salah. Ambil dulu nilainya
+(`final ids = await reports.pluck('id')`), lalu berikan ke `whereIn`.
+
+- Dua koneksi ke satu database (server yang sama, user lain) boleh.
+- Di MySQL dan MariaDB, database lain di server yang sama boleh asalkan setiap
+  tabel di subquery ditulis dengan nama database-nya (`reporting.reports`). Di
+  PostgreSQL, `search_path` lain boleh asalkan setiap tabel ditulis dengan nama
+  schema-nya (koneksi tanpa `search_path` dihitung `public`).
+- Dua nama untuk satu server dihitung dua, juga nama primary dan replikanya:
+  tulis subquery-nya di koneksi query itu.
+
+Laravel menulis sendiri nama database yang lain di depan tabel pertama, dan
+tidak memeriksa apakah database itu ada di server yang sama.
+
+`pluck()` pada query sebuah model memberikan nilai seperti yang tersimpan di
+database, sedangkan Laravel menerapkan cast modelnya.
+`(await Post.query().get()).pluck('meta')` memberikan nilai yang sudah di-cast.
+
+MySQL dan MariaDB membandingkan kolom teks dengan angka sebagai angka:
+`where('code', 5)` juga menemukan `'05'` dan `'5 boxes'`, dan membaca semua
+baris karena tidak ada index yang terpakai. Tulis `where('code', '5')`.
+PostgreSQL dan SQLite membandingkan teksnya.
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
@@ -2293,6 +2384,21 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   pada `value<T>`. Deklarasikan tipe variabelnya
   (`final String? title = await query.value('title');`) atau berikan
   (`query.value<String>('title')`).
+
+Closure yang membangun query tidak boleh `async`: ia langsung dijalankan dan
+tidak ada yang menunggunya, sehingga kondisi yang ditambahkan setelah `await`
+pertamanya akan hilang. Closure seperti itu ditolak dengan `ArgumentError`
+sebelum query berjalan, di grup, `when`, `unless`, `tap`, join, scope,
+`whereHas`, `withCount`, dan `Schema.create`/`table`; di eager load sebelum
+query relasinya, saat baris induknya sudah dibaca. Ambil nilainya sebelum
+query:
+
+```dart
+final ids = await DB.table('members').where('team_id', 7).pluck('id');
+final posts = await Post.query()
+    .whereNested((q) => q.whereIn('user_id', ids).orWhere('public', true))
+    .get();
+```
 
 ### Kondisi OR
 
@@ -3285,7 +3391,10 @@ otomatis mengulang `503` bisa mengulang apa yang sudah dikerjakan request itu
 sebelum query yang tidak mendapat koneksi, sama seperti setelah `5xx` lain:
 kumpulkan penulisan seperti itu dalam satu transaksi, yang mengambil
 koneksinya lebih dulu. Di job atau command, ini tetap error seperti yang
-lain.
+lain. Pekerjaan yang dibatalkan selagi menunggu (request yang melewati
+timeout-nya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`, job yang melewati
+timeout-nya sendiri) langsung keluar dari antrean dengan
+`OperationCancelledException`, dan yang berikutnya maju.
 
 Untuk anggaran waktu, bukan query lambat satu per satu,
 `whenQueryingForLongerThan` dari Laravel menjumlahkan query setiap request,

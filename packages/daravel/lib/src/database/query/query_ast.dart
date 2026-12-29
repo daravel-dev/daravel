@@ -452,6 +452,39 @@ final class QueryAst {
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;
 
+  /// The tables this query and the subqueries in it read, as they are named
+  /// (`items as i`). What raw SQL reads is not known.
+  @internal
+  Iterable<String> get tables sync* {
+    yield* fromSubQuery?.tables ?? [table];
+    for (final join in joins) {
+      yield* join.subQuery?.tables ?? [join.table];
+    }
+    for (final column in columns) {
+      if (column is SubSelect) {
+        yield* column.query.tables;
+      }
+    }
+    yield* _tablesOf(wheres);
+    for (final union in unions) {
+      yield* union.query.tables;
+    }
+  }
+
+  static Iterable<String> _tablesOf(List<WhereClause> wheres) sync* {
+    for (final where in wheres) {
+      switch (where) {
+        case NestedWhere(wheres: final inner):
+          yield* _tablesOf(inner);
+        case BasicWhere(value: final QueryAst query) ||
+            InWhere(subQuery: final query?) ||
+            ExistsWhere(subQuery: final query):
+          yield* query.tables;
+        default:
+      }
+    }
+  }
+
   /// The selected columns; empty means `*`.
   final List<Object> columns = <Object>[];
 

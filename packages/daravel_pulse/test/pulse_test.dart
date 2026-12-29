@@ -245,7 +245,11 @@ void main() {
                   return {'id': request.param<int>('id')};
                 })
                 ..get('/boom', (_) => throw StateError('Something broke'))
-                ..get('/gone', (_) => throw NotFoundHttpException());
+                ..get('/gone', (_) => throw NotFoundHttpException())
+                ..get(
+                  '/closed',
+                  (_) => throw AuthorizationException.withStatus(503),
+                );
             },
           )
           .create();
@@ -307,6 +311,14 @@ void main() {
       expect(data['memory_bytes'], greaterThan(0));
       expect(data['thresholds'], containsPair('requests_ms', 0));
       expect(data['thresholds'], containsPair('parity_drifts', 5));
+    });
+
+    test('a denial is no exception, whatever its status', () async {
+      app = await boot();
+      expect((await get('/api/closed')).$1, 503);
+      final data = await stats();
+      expect(data['exceptions'], isEmpty);
+      expect((data['requests']! as Map<String, Object?>)['errors'], 1);
     });
 
     test('the parity drift threshold comes from the environment', () async {

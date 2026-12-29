@@ -6,6 +6,8 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
+import '../../foundation/container.dart';
+import '../../foundation/string_encrypter.dart';
 import '../../foundation/untrusted_json.dart';
 import '../../foundation/wall_clock.dart';
 import '../postgres/pg_value_text.dart';
@@ -45,6 +47,17 @@ sealed class Cast {
 
   /// A JSON attribute: a map or list in Dart, JSON text in the database.
   static const Cast json = JsonCast();
+
+  /// Laravel's `encrypted`: a text that the database holds encrypted with
+  /// `APP_KEY`, as `Crypt.encryptString` writes it, so that a Laravel
+  /// application with the same key reads it, and the other way round. See
+  /// [EncryptedCast].
+  static const Cast encrypted = EncryptedCast();
+
+  /// Laravel's `encrypted:array`, `encrypted:json`, `encrypted:collection`
+  /// and `encrypted:object`, which store the same: [json], encrypted as
+  /// [encrypted].
+  static const Cast encryptedJson = EncryptedCast(json: true);
 
   /// Laravel's `AsVector`: a vector column as a `List<double>`.
   static const Cast vector = VectorCast();
@@ -1083,6 +1096,95 @@ final class JsonCast extends Cast {
       return false;
     }
   }
+}
+
+/// A text, or JSON, that is encrypted in the database.
+///
+/// The model holds what is stored, and decrypts it each time the attribute is
+/// read: a value that cannot be decrypted throws a `DecryptException` there,
+/// and in `toJson`, not when the row is loaded. Null is not encrypted. The
+/// column has to be a `text`: 200 bytes and more for a short value.
+///
+/// The [StringEncrypter] of the container does the work: the `Encrypter` of
+/// the application.
+final class EncryptedCast extends Cast {
+  /// The encrypted cast; use [Cast.encrypted] or [Cast.encryptedJson].
+  const EncryptedCast({this.json = false});
+
+  /// Whether the text is JSON, read and written as [Cast.json] does.
+  final bool json;
+
+  static StringEncrypter get _encrypter =>
+      Container.current.make<StringEncrypter>();
+
+  /// Whether a value set again has to be saved, for the key of now.
+  @internal
+  bool get writesAnew => _encrypter.hasPreviousKeys;
+
+  @override
+  Object? get(Object? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final text = _encrypter.decryptStringSync('$raw');
+    return json ? Cast.json.get(text) : text;
+  }
+
+  /// [raw] with [value] at [path] of the JSON it holds, encrypted again, as
+  /// Laravel's `fillJsonAttribute`: `->` and `.` part the keys, and what is
+  /// no map or list on the way is replaced. Null when the whole value is
+  /// text or a number, which has no keys.
+  @internal
+  Object? setPath(Object? raw, String path, Object? value) {
+    final held = raw == null
+        ? null
+        : Cast.json.get(_encrypter.decryptStringSync('$raw'));
+    if (held is! Map && held is! List && held != null) {
+      return null;
+    }
+    final keys = path.replaceAll('->', '.').split('.');
+    return _encrypter.encryptStringSync(
+      jsonEncode(_withValue(held, keys, value)),
+    );
+  }
+
+  /// [held] with [value] at [keys]. A list stays one while its keys go on
+  /// from 0, as PHP encodes an array.
+  static Object? _withValue(Object? held, List<String> keys, Object? value) {
+    if (keys.isEmpty) {
+      return value;
+    }
+    final [key, ...rest] = keys;
+    if (held is Map) {
+      return {...held, key: _withValue(held[key], rest, value)};
+    }
+    final list = held is List ? held : const <Object?>[];
+    final index = int.tryParse(key);
+    if (index != null && '$index' == key && index >= 0) {
+      if (index < list.length) {
+        return [...list]..[index] = _withValue(list[index], rest, value);
+      }
+      if (index == list.length) {
+        return [...list, _withValue(null, rest, value)];
+      }
+    }
+    return {
+      for (final (i, item) in list.indexed) '$i': item,
+      key: _withValue(null, rest, value),
+    };
+  }
+
+  @override
+  Object? set(Object? value) => switch (json ? Cast.json.set(value) : value) {
+    null => null,
+    final String text => _encrypter.encryptStringSync(text),
+    final int number => _encrypter.encryptStringSync('$number'),
+    // Without the value: it is a secret.
+    final other => throw ArgumentError(
+      'Cast.encrypted takes a String, not a ${other.runtimeType}; a map or '
+      'a list needs Cast.encryptedJson.',
+    ),
+  };
 }
 
 /// A Dart enum stored by its `name`: `EnumCast(Status.values)`. An unknown

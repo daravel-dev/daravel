@@ -373,9 +373,9 @@ const String _dateHint = 'add Cast.dateTime for a DateTime accessor';
       return (type: 'double', hint: null);
     case 'decimalString':
       return (type: 'String', hint: null);
-    case 'json' || 'array' || 'map':
+    case 'json' || 'array' || 'map' || 'encryptedJson':
       return (type: 'Object', hint: null);
-    case 'string':
+    case 'string' || 'encrypted':
       return (type: 'String', hint: null);
   }
   if (dialect == SqlDialect.postgres) {

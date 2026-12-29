@@ -163,6 +163,39 @@ final class EmbeddedWorkers {
     }
   }
 
+  /// As [start], but every isolate waits, its application booted, until
+  /// [release]: a server that takes over from another one runs no job and no
+  /// tick before it has. Completes once all of them wait, so that none is
+  /// slow to begin then, or [within] that time at the latest; one that ended
+  /// is not waited for.
+  @internal
+  Future<void> startHeld({required Duration within}) async {
+    _held = true;
+    await start();
+    await Future.wait([for (final embedded in _running.values) embedded.booted])
+        .timeout(within, onTimeout: () => const <void>[]);
+  }
+
+  /// Lets the isolates of [startHeld] begin, those started later too.
+  @internal
+  void release() {
+    _held = false;
+    _letIn(true);
+  }
+
+  bool _held = false;
+
+  /// Where the isolates that wait hear whether to begin.
+  final Map<String, SendPort> _gates = {};
+
+  // Read and cleared at once: nothing is sent twice.
+  void _letIn(bool begin) {
+    for (final gate in _gates.values) {
+      gate.send(begin);
+    }
+    _gates.clear();
+  }
+
   /// Sends [message] to the custom embedded worker [name]: its
   /// [EmbeddedControl.messages] receives it (sendable values only, as
   /// through any [SendPort]). Nothing happens when it is not running.
@@ -207,6 +240,7 @@ final class EmbeddedWorkers {
           coordinator,
           environment,
           _queuesOf[name],
+          held: _held,
         ),
         onExit: control.sendPort,
         debugName: 'daravel-$name',
@@ -252,23 +286,41 @@ final class EmbeddedWorkers {
     // crash: an isolate killed by an error sends nothing.
     var outcome = _EmbeddedOutcome.crashed;
     final done = Completer<void>();
+    final booted = Completer<void>();
     control.listen((message) {
       if (message is SendPort) {
         if (!inbox.isCompleted) {
           inbox.complete(message);
         }
+      } else if (message is _EmbeddedGate) {
+        booted.complete();
+        _gates[name] = message.port;
+        if (_stopping || !_held) {
+          _letIn(!_stopping);
+        }
+      } else if (message is int) {
+        _wasForced = _wasForced || (_stopping && message > 0);
       } else if (message is String) {
         outcome = _EmbeddedOutcome.values.byName(message);
       } else if (message == null) {
         control.close();
         _running.remove(name);
+        _gates.remove(name);
         done.complete();
+        if (!booted.isCompleted) {
+          booted.complete();
+        }
         if (!_stopping) {
           _exited(name, role, outcome);
         }
       }
     });
-    _running[name] = _EmbeddedIsolate(isolate, inbox.future, done.future);
+    _running[name] = _EmbeddedIsolate(
+      isolate,
+      inbox.future,
+      done.future,
+      booted.future,
+    );
     isolate.resume(resume);
     final queues = _queuesOf[name];
     logger.info(
@@ -355,8 +407,15 @@ final class EmbeddedWorkers {
 
   Future<void>? _stopped;
 
+  /// Whether the stop cut work off because its time was over: an isolate was
+  /// killed, or the scheduler gave its tasks up.
+  @internal
+  bool get wasForced => _wasForced;
+  bool _wasForced = false;
+
   Future<void> _stop(Duration timeout) async {
     _stopping = true;
+    _letIn(false);
     for (final respawn in _respawns) {
       respawn.cancel();
     }
@@ -399,6 +458,7 @@ final class EmbeddedWorkers {
       left(),
       onTimeout: () {
         _late = true;
+        _wasForced = _wasForced || _running.isNotEmpty;
         for (final MapEntry(key: name, value: embedded) in _running.entries) {
           logger.warning(
             'Embedded $name isolate did not stop in time; killing it.',
@@ -422,11 +482,14 @@ enum _EmbeddedOutcome {
 }
 
 final class _EmbeddedIsolate {
-  _EmbeddedIsolate(this.isolate, this.inbox, this.done);
+  _EmbeddedIsolate(this.isolate, this.inbox, this.done, this.booted);
 
   final Isolate isolate;
   final Future<SendPort> inbox;
   final Future<void> done;
+
+  /// That it waits to begin ([EmbeddedWorkers.startHeld]), or ended.
+  final Future<void> booted;
 }
 
 /// What a custom embedded worker ([ApplicationBuilder.withEmbeddedWorker])
@@ -474,6 +537,13 @@ final class _EmbeddedMessage {
   final Object? payload;
 }
 
+/// What an isolate that waits to begin sends: where to tell it.
+final class _EmbeddedGate {
+  const _EmbeddedGate(this.port);
+
+  final SendPort port;
+}
+
 final class _EmbeddedStart {
   const _EmbeddedStart(
     this.factory,
@@ -483,8 +553,9 @@ final class _EmbeddedStart {
     this.commands,
     this.coordinator,
     this.environment,
-    this.queues,
-  );
+    this.queues, {
+    required this.held,
+  });
 
   final ApplicationFactory factory;
   final String name;
@@ -495,6 +566,18 @@ final class _EmbeddedStart {
   final Map<String, String> environment;
   // A worker of SERVER_EMBED_QUEUE_WORKERS: its queues.
   final List<String>? queues;
+  // Whether it begins only when it is told to.
+  final bool held;
+
+  /// Whether to begin: at once, or as the server says once it knows.
+  Future<bool> letIn() async {
+    if (!held) {
+      return true;
+    }
+    final gate = ReceivePort();
+    control.send(_EmbeddedGate(gate.sendPort));
+    return await gate.first == true;
+  }
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
@@ -520,6 +603,9 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
     await booted.container.runScoped<void>(
       'job',
       (_) async {
+        if (!await start.letIn()) {
+          return;
+        }
         switch (start.role) {
           case null:
             final entry = booted._builder._embeddedWorkers[start.name];
@@ -616,6 +702,7 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
               ),
             );
             await scheduler.work();
+            start.control.send(scheduler.abandonedTasks);
         }
       },
       onUncaughtError: (error, stackTrace) => booted.logger.error(

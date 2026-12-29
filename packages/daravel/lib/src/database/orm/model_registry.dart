@@ -41,6 +41,11 @@ Map<String, Object?> describeModel(ModelDefinition<Model> definition) => {
   if (definition.connection != null) 'connection': definition.connection,
   'primaryKey': definition.primaryKey,
   'keyType': definition.keyType.name,
+  if (definition.uniqueIds.isNotEmpty)
+    'uniqueIds': {
+      for (final MapEntry(:key, :value) in definition.uniqueIds.entries)
+        key: value.name,
+    },
   'morphClass': definition.morphClass,
   'timestamps': definition.timestamps,
   'softDeletes': definition.softDeletes,
@@ -77,6 +82,8 @@ String castName(Cast cast) => switch (cast) {
   ZonedDateCast(format: null) => 'date',
   ZonedDateCast(:final format?) => 'date:$format',
   JsonCast() => 'json',
+  EncryptedCast(json: false) => 'encrypted',
+  EncryptedCast(json: true) => 'encrypted:json',
   VectorCast() => 'vector',
   EnumCast() => 'enum',
   CustomCast() => 'custom',

@@ -522,6 +522,22 @@ void main() {
       );
     });
 
+    test('also the one of a server of one process that can swap', () async {
+      final outcome = await _serve({
+        ...child,
+        ..._unshared,
+        'DARAVEL_PROCESS_COUNT': '1',
+        'APP_CLUSTERED': 'true',
+      });
+      expect(
+        '${outcome.refused}',
+        allOf(
+          contains('APP_CLUSTERED=true'),
+          isNot(contains('APP_PROCESSES=')),
+        ),
+      );
+    });
+
     test('and leaves the warning of a production server to its parent, '
         'which says it once', () async {
       final outcome = await _serve({

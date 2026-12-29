@@ -135,6 +135,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     );
     addCommand(AboutCommand(createApp));
     addCommand(ServeCommand(createApp));
+    addCommand(ServeSwapCommand(createApp));
     addCommand(RouteListCommand(createApp));
     addCommand(RouteExplainCommand(createApp));
     addCommand(RouteDiffCommand(createApp));
@@ -821,6 +822,42 @@ final class ServeCommand extends DaravelCommand {
       childArguments: ['serve', ...childArguments(results.arguments)],
     );
   }
+}
+
+/// `dartisan serve:swap` — swaps the server that runs to a new release, as
+/// `bin/server serve:swap` does where there is no `dartisan`.
+final class ServeSwapCommand extends DaravelCommand {
+  /// The `dartisan serve:swap` command.
+  ServeSwapCommand(super.createApp) {
+    argParser
+      ..addOption(
+        'port',
+        help: 'The APP_PORT of the server, where several run.',
+      )
+      ..addOption(
+        'timeout',
+        help:
+            'Seconds to wait for the outcome (default: SERVER_READY_TIMEOUT '
+            'and SHUTDOWN_TIMEOUT of the server, and 12 more).',
+      );
+  }
+
+  @override
+  String get name => 'serve:swap';
+
+  @override
+  String get description =>
+      'Swap the running server to a new release and wait for the outcome.';
+
+  @override
+  Future<int> run() => Application.serveWith(
+    createApp,
+    arguments: [
+      name,
+      for (final option in ['port', 'timeout'])
+        if (argResults![option] case final String value) '--$option=$value',
+    ],
+  );
 }
 
 /// `dartisan route:list` — prints the compiled route table.

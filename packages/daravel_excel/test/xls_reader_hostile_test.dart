@@ -322,6 +322,24 @@ void main() {
       expect(await date1904('<workbookPr/>'), isFalse);
       expect(await date1904('<workbookPr date1904="1"/>'), isTrue);
       expect(await date1904('<workbookPr date1904="true"/>'), isTrue);
+      // What else PhpSpreadsheet takes, and what it does not.
+      for (final (value, taken) in [
+        ('TRUE', true),
+        ('2', true),
+        ('-1', true),
+        ('0.0', true),
+        ('True', false),
+        ('FALSE', false),
+        ('yes', false),
+        ('NaN', false),
+        ('', false),
+      ]) {
+        expect(
+          await date1904('<workbookPr date1904="$value"/>'),
+          taken,
+          reason: value,
+        );
+      }
     });
 
     test('ExcelDate converts its serials', () {
@@ -753,7 +771,8 @@ void _round3() {
     test('a MULBLANK without a cell, or whose last column is wrong', () async {
       await expectLater(
         _sheet([
-          record(0x00BE, [...le(0, 2), ...le(3, 2), ...le(3, 2)]),
+          // The last column no cell gives: only the count is wrong.
+          record(0x00BE, [...le(0, 2), ...le(3, 2), ...le(2, 2)]),
         ]),
         _format,
       );

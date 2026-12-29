@@ -100,11 +100,13 @@ hooks: SQLite is downloaded (hash-verified) and placed in `bundle/lib/`.
 Copy the whole `bundle/` directory to the server and start `bin/server`.
 (`dart compile exe` cannot be used: it refuses packages with build hooks.)
 
-`bin/server` takes no arguments; its settings come from the environment and
-`.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart` of a
-new project hands what it is given to `serveWith(createApp, arguments: args)`,
-which then says so and ends with exit code 64. Without `arguments:` a
-`--port=8080` is ignored.
+`bin/server` takes no arguments but one; its settings come from the environment
+and `.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart`
+of a new project hands what it is given to
+`serveWith(createApp, arguments: args)`, which then says so and ends with exit
+code 64. Without `arguments:` a `--port=8080` is ignored. The one is
+`serve:swap`, which serves nothing and asks the running server for a
+[swap](#waiting-for-the-outcome).
 
 The bundle holds the executables and their libraries, not the files the
 server reads from disk. `--include` copies those in at the same relative
@@ -463,8 +465,9 @@ for that.
 
 ### Swapping to a new release
 
-With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
-processes for new ones without a refused request:
+With `APP_PROCESSES` above 1, or with
+[`SERVER_SWAP=true`](#one-process-that-can-swap), `SIGHUP` to the supervisor
+swaps its processes for new ones without a refused request:
 
 1. It starts a new generation from what is now at the path it was started
    from (point a `current` symlink at the new release first), on the
@@ -539,10 +542,15 @@ within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a longer one is
 cut, with a warning at the start).
 
 The swap starts the same executable with the same arguments, so it suits
-an AOT binary behind a symlink (`/srv/app/current/server`): build the new
-release next to the old one, move the symlink, send `SIGHUP`
-(`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
-Windows.
+an AOT binary behind a symlink (`/srv/app/current/bin/server`): build the new
+release next to the old one, move the symlink, send `SIGHUP` with
+[`bin/server serve:swap`](#waiting-for-the-outcome), which tells how it
+ended. Not on Windows.
+
+Start the server through that symlink: by its whole path, or in a shell after
+`cd /srv/app/current` as `./bin/server` (since 1.36.0). One that was started by
+the path of its release, or found on the `PATH`, starts that release again at
+every swap.
 
 Start the server in the directory of its release
 (`WorkingDirectory=/srv/app/current`). Every process then runs in the
@@ -559,11 +567,79 @@ directory a process should run in is gone, an error in the log says so and
 the process runs in the directory of its bundle.
 
 What places and sizes the server is read once, when it is started:
-`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
-`SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`. Changing one of
-these takes a restart, not a swap. A release whose `.env` names stores that
+`APP_PROCESSES`, `SERVER_SWAP`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`,
+`DB_POOL_SIZE`, `SERVER_EMBED_*`, `SERVER_MEMORY_*`, `SERVER_READY_TIMEOUT` and
+`SHUTDOWN_TIMEOUT`, after which the supervisor kills a process that still drains.
+Changing one of these takes a restart, not a swap. A release whose `.env` names stores that
 the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
 back, as such a server refuses to start.
+
+#### One process that can swap
+
+`SERVER_SWAP=true` (since 1.36.0) gives a server of one process the supervisor
+too: it starts the server as a process of its own on `APP_PORT`, and the next
+release on `APP_PORT + 1`, then back. Without the setting nothing changes. All
+that is said above holds, with these differences to several processes:
+
+- `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` may stay
+  `process`: one process serves at a time. A swap starts with empty ones, as a
+  restart does, and during the drain the old process and the new one each count
+  and lock for themselves. Use `database` or Redis for a lock that must hold
+  then too.
+- A process that exits is started again after a second, as by systemd, and
+  nothing serves meanwhile.
+- Embedded workers (`SERVER_EMBED_*`) go over to the new release: they start
+  there once it has taken over, and never in one that is rolled back. The old
+  release ends the tasks and jobs under way meanwhile, so the two overlap for
+  that long, and a task of the current minute can run in both. With
+  `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis, which both releases share,
+  `onOneServer()` keeps it to one run and `withoutOverlapping()` keeps two runs
+  apart; the `process` store does neither, since each release has its own.
+- The supervisor is one process more. It holds no database connection and
+  answers no request; for the compiled starter application it took 25 MB of
+  memory (20 MB of its own) beside the 33 MB of the server with four isolates,
+  measured on Windows. During a swap the old server and the new one run side by
+  side: leave room in the memory limit and in the database's connections for
+  both.
+
+A command that says itself how many processes it runs (`serve --processes=1`,
+`reverb:start`) ignores the setting, and so does `serve --watch`.
+
+#### Waiting for the outcome
+
+`bin/server serve:swap` (since 1.36.0) sends the `SIGHUP`, waits until the swap
+is over, the drain of the old processes included, and prints one line. A
+deploy script needs only its exit code:
+
+| Code | |
+|---|---|
+| 0 | the new release serves |
+| 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink; the line says why |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, or the time was up |
+| 64 | an option it does not know, or several servers run here and `--port` names none |
+
+It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
+and `SHUTDOWN_TIMEOUT`, and 12 seconds more), or `--timeout=<seconds>`.
+`--port=<number>` names the `APP_PORT` of one of several servers. In a
+checkout, `dartisan serve:swap` does the same.
+
+Run it as the user of the server, on its machine (in its container), from the
+new release. The running server writes what it does to
+`storage/framework/server-<port>.json`, so `storage/` has to be one directory
+that every release links to, on a file system with locks. The server holds the
+lock of `server-<port>.lock` while it runs: a file that a killed server left
+behind is not taken for a running one, and no other process that has its pid by
+now gets the signal. Nor does pid 1, a server that is the first process of its
+container: start it with an init (`docker run --init`). A server without a
+`storage/` directory it can write to runs and swaps all the same; `serve:swap`
+then answers 2, and a warning in the log of the server says why. A server that
+was started by a version before 1.36.0 writes no such file: the first deploy of
+1.36.0 takes a restart.
+
+`bin/server.dart` has to hand its arguments on, as a new project does:
+`Application.serveWith(createApp, arguments: args)`. One from before 1.35
+without `arguments: args` starts a second server instead; since 1.36.0 it is
+refused with code 64 on Linux.
 
 ### Several replicas
 
@@ -939,7 +1015,9 @@ want.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks on
-  its way up;
+  its way up. It runs while requests are handled and for a few ticks after
+  them, and not for a stream that writes nothing just now (server-sent
+  events), so a quiet worker does not wake up for it;
   that delay is how long a request waits in the event queue once `dart:io`
   has accepted its connection, whatever the handler does. Time in the
   kernel's accept backlog is not seen: `dart:io` accepts the connections of
@@ -1039,7 +1117,9 @@ database is still served, and so are the health checks. The refusal comes
 from the handler (`PoolExhaustedException`, as after
 `DB_CONNECT_TIMEOUT`, only sooner), so it is an error in
 `http_requests_total` and not one in `http_requests_shed_total`. The requests
-that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
+that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s),
+or with `HTTP_CANCEL_ON_TIMEOUT=enforce` until their own timeout, at which they
+leave the line for the pool to those who are still waited for.
 It ends when connections come back fast enough for the line there is, and
 at once when nobody waits any more.
 
@@ -1125,8 +1205,8 @@ second signal ends it at once.
 
 On Linux `SIGHUP` stops a server in the same way: a process gets it when its
 terminal goes away. A server that was started to outlive the terminal
-(`nohup`) goes on, and with `APP_PROCESSES` above 1 the signal is the
-[swap](#swapping-to-a-new-release). On macOS it ends the process at once.
+(`nohup`) goes on, and with `APP_PROCESSES` above 1 or `SERVER_SWAP=true` the
+signal is the [swap](#swapping-to-a-new-release). On macOS it ends the process at once.
 
 The exit code of a stop is 0, also when `SHUTDOWN_TIMEOUT` ended it. It is 1
 when a worker isolate crashed while it drained (the line below has it among
@@ -1134,6 +1214,24 @@ when a worker isolate crashed while it drained (the line below has it among
 its own: whoever stopped the server learns that the stop was not a clean one.
 systemd then shows the unit as failed, and does not start it again after a
 `systemctl stop`.
+
+With `SHUTDOWN_REPORT_FORCED=true` (off by default, since 1.36.0) the code is 13
+when requests or jobs were cut off because `SHUTDOWN_TIMEOUT` was over:
+connections the line below counts as lost in a stop that timed out, a worker, an
+embedded worker or a process that had to be killed, a process that something
+else ended by a signal (the system out of memory), one that a swap was replacing
+and that crashed, or a scheduled task that the scheduler gave up. With
+`APP_PROCESSES` or `SERVER_SWAP` it is the code of the supervisor when one of
+its processes ended so in the stop. A clean stop stays 0, a crash 1 and the
+memory limit 12; a second signal ends the server as before, and the drain of a
+swap does not count, since the server goes on. A job that Horizon itself ended
+at its own time limit is not seen.
+
+systemd takes 13 for a failure as well: the unit is shown as failed after a
+stop, and `Restart=on-failure` starts a server again that something other than
+systemd stopped. `SuccessExitStatus=13` in the unit makes it a clean end again;
+`systemctl show -p ExecMainStatus api` tells the code either way, until the
+next start.
 
 A connection made in the moment in which the listening socket closes is
 reset, and a later one is refused: point the load balancer's health check at `/up/ready`
@@ -1389,7 +1487,7 @@ it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 In a container with a small memory limit, start the server on this engine with
 `MALLOC_ARENA_MAX=1` in the environment of the process (not in `.env`: glibc
 reads it at the start). The threads of the native library then share one arena
-of glibc instead of each keeping freed memory in its own. At a moderate load of
+of glibc, not the four or more that Daravel asks for. At a moderate load of
 505 requests/s the server was measured to be as fast as without it; at full
 load, where the threads would wait for one another, it has not been measured.
 
@@ -1627,7 +1725,8 @@ isolate for itself. What it does otherwise, on purpose:
   answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
   (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
-  for ever, with the answer in memory.
+  for ever, with the answer in memory, but for a client of `Response.sse`
+  that was [cut off for being slow](responses.md).
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the
@@ -1696,6 +1795,11 @@ The proxy also keeps slow clients away from the application. Without one, on
 for 1 to 2 times `HTTP_IDLE_TIMEOUT` (60 seconds by default): lower it when
 nothing stands in front. One that reads a large answer slowly keeps all of it in
 memory ([Large answers and slow readers](responses.md#large-answers-and-slow-readers)).
+
+A rule of the proxy that guards a path has to decode the path before it compares
+it, for `/%61dmin` is `/admin`. nginx does so for a `location`; in HAProxy compare
+`path,url_dec`, not `path`. Guard the route in the application too: a middleware
+on it holds however the path was written.
 
 On the [native engine](#native-http-engine-experimental) the proxy is not
 optional: it has to frame request bodies again (nginx's default request
@@ -1993,6 +2097,11 @@ The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
 
+This restart leaves a gap of a second or more in which the proxy answers `502`,
+as long as the new release takes to boot. [Deploying without a
+gap](#deploying-without-a-gap) replaces it, also for a server of one process
+([behind nginx](#one-server-behind-nginx)).
+
 When the database runs on this server too, connect to it over its
 [Unix socket](database.md#a-database-on-the-same-machine): that takes less of
 the processor than TCP. With `PrivateTmp=true`, as in the unit below, a socket in
@@ -2037,7 +2146,6 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-Environment=MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=131072
 LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
@@ -2063,15 +2171,21 @@ opens a file or a connection fails with `Too many open files`. The queue
 and scheduler units below hold few files and keep the default; an embedded
 queue or scheduler runs in the server's process and shares its limit.
 
-With the three `MALLOC_` settings glibc gives back the memory of a large upload
-or download. By default it keeps such buffers after they are freed, for each
-thread of its own, so the process stays about as large as its files made it, on
-either engine. That is no leak, but a memory limit (`MemoryMax`, a container's)
-is nearer. With logins, open streams and files of 20 to 60 MB three servers held
-500 to 650 MB after two hours, and one with these settings about 100 after one,
-for the same processor time a request. glibc reads them when the process starts,
-so they belong in the unit, or in `environment:` of a container, not in `.env`.
-musl (Alpine) ignores them.
+The server, `queue:work`, `schedule:work` and `horizon` have glibc give back the
+memory of a large upload or download once it is free (since 1.36.0). By itself
+glibc keeps such buffers, for each thread of its own, so the process stays about
+as large as its files made it, on either engine. That is no leak, but a memory
+limit (`MemoryMax`, a container's) is nearer. After six clients had each sent
+and fetched eight files of 30 MB, a server of two isolates held 400 to 450 MB,
+and 90 to 190 MB with this, for the same processor time (three runs each).
+Uploads of 300 KB took about a tenth more of it, answers of that size the same.
+`MEMORY_GIVE_BACK=false` leaves glibc as it is. So does each of
+`MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and
+`GLIBC_TUNABLES` for what it sets: glibc reads them when the process starts, so
+they belong in the unit, or in `environment:` of a container, not in `.env`. On
+1.35.0 and before, `MALLOC_ARENA_MAX=4 MALLOC_MMAP_THRESHOLD_=131072
+MALLOC_TRIM_THRESHOLD_=131072` there does the same. musl (Alpine) has no such
+settings.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:
@@ -2141,8 +2255,12 @@ Change these lines in `api.service`:
 
 ```ini
 Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
 ```
+
+`KillMode=mixed` sends the `SIGTERM` of a stop to the supervisor alone, which
+stops its processes itself; by default systemd sends it to each of them too.
 
 Each process has its own pools and its own `process` cache store, so
 `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` have to name a
@@ -2171,11 +2289,158 @@ line of the deploy reloads the server:
 sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 ```
 
-`reload` returns at once; the log says when the swap is done, or
-`Swap rolled back` and why, and then the old release serves on. With this
+`reload` returns when the swap is over, and fails when it was rolled back: the
+log says why, and the old release serves on
+([Waiting for the outcome](#waiting-for-the-outcome)). With this
 HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
 `dart:io` and on the native engine. The same with Caddy is under
 [Swapping to a new release](#swapping-to-a-new-release); it was not measured.
+
+#### One server behind nginx
+
+One process with its isolates needs no second one to be swapped, and no shared
+store: `SERVER_SWAP=true`
+([One process that can swap](#one-process-that-can-swap)) starts the next
+release beside it, on `APP_PORT + 1`. Change these lines of `api.service`:
+
+```ini
+[Service]
+WorkingDirectory=/srv/api/current
+ExecStart=/srv/api/current/bin/server
+ExecReload=/srv/api/current/bin/server serve:swap
+KillMode=mixed
+Environment=SERVER_SWAP=true APP_ISOLATES=4 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+```
+
+`KillMode=mixed` sends the `SIGTERM` of a stop to the supervisor alone, which
+stops the server itself. `bin/server.dart` has to hand its arguments on
+(`arguments: args`, [above](#waiting-for-the-outcome)), or `ExecReload` would
+start a second server.
+
+`systemctl reload` runs `ExecReload` as the user of the unit, waits for it and
+fails when it does. systemd gives it `TimeoutStartSec` (90 seconds by default):
+keep that above `SERVER_READY_TIMEOUT` and `SHUTDOWN_TIMEOUT` together, and 12
+seconds more.
+
+nginx lists both ports. `max_fails=0` keeps it from setting the idle one aside
+for ten seconds, in which the next release may already be the only one there:
+
+```nginx
+upstream api {
+    server 127.0.0.1:8000 max_fails=0;
+    server 127.0.0.1:8001 max_fails=0;
+    keepalive 64;
+}
+
+server {
+    server_name api.example.com;
+    # listen, ssl_certificate, ...
+
+    # WebSockets: the path of yours, /app/ with Reverb.
+    location /app/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 1h;
+    }
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+A connection to the idle port is refused at once, and nginx tries the other one,
+also for a `POST`, since nothing was sent yet. It writes a line to its error log
+each time (`connect() failed (111: Connection refused)`). A `PUT` or `DELETE`
+that was sent and is cut off in the drain may be sent again, to the other
+release: nginx takes both for repeatable, `POST` and `PATCH` not.
+
+Both changes take one restart: `sudo systemctl daemon-reload && sudo systemctl
+restart api`, then `sudo nginx -t && sudo systemctl reload nginx`. From then on
+this script on the server deploys the release that `rsync` brought, named by its
+directory:
+
+```bash
+#!/usr/bin/env bash
+# /srv/api/deploy.sh 20261229101500
+set -euo pipefail
+cd "/srv/api/releases/$1"
+before=$(readlink -f /srv/api/current)
+
+# The programs that the supervisor runs: two during a swap, then one.
+running() {
+  ps -o args= --ppid "$(systemctl show --value -p MainPID api)" 2> /dev/null |
+    grep -x '/srv/api/releases/[^/]*/bin/server' | sort -u || true
+}
+
+ln -sfn /srv/api/shared/.env .env
+ln -sfn /srv/api/shared/storage storage
+./bin/dartisan migrate
+
+ln -sfn "$PWD" /srv/api/current
+if ! sudo systemctl reload api; then
+  # Mostly the release before serves on, but the new one may have taken over
+  # without the answer: a restart must find the one that serves.
+  for _ in $(seq 60); do
+    serving=$(running)
+    [[ $serving == *$'\n'* ]] || break
+    sleep 1
+  done
+  [[ $serving == /* && $serving != *$'\n'* ]] || serving=$before/bin/server
+  ln -sfn "${serving%/bin/server}" /srv/api/current
+  sudo journalctl -u api -n 30 --no-pager
+  exit 1
+fi
+sudo systemctl restart api-queue api-schedule
+```
+
+`./bin/dartisan` is in a bundle built `--with-cli`; without it, migrate as you do
+now, before `current` moves. Leave out the last line where the queue and the
+scheduler are embedded in the server.
+
+**The way back** is the same script with the name of the release before: it
+swaps to that one, and nothing is built. Migrations are not undone. A release
+built with Daravel 1.35 or older takes a restart instead
+([Upgrading](upgrading.md#back-to-135)).
+
+What does not go with a swap:
+
+- **A migration the release before cannot live with.** It serves while
+  `migrate` runs, until the new one is ready, and on after a rollback. Add
+  columns in one release and drop what nobody reads any more in a later one.
+- **`APP_PORT`, `APP_ISOLATES` and the other settings that place and size the
+  server** ([above](#swapping-to-a-new-release)), and any change of the unit
+  file: they take `daemon-reload` and a restart. So does a new version of the
+  supervisor: it stays the one of the release the unit was started with, until
+  the next restart.
+- **`.env`** is one file for all releases here. The new processes read it as it
+  is then, and so does the release before when it comes back or when one of its
+  processes is started again: keep a value until no release needs it.
+- **A SQLite database in the directory of the release.** The next release has
+  another directory and would start with another file. Keep it in `storage/`, or
+  name it by an absolute path.
+- **What lives in the process**: open WebSockets are closed and connect again,
+  and a `process` cache store starts empty.
+- **A second application on the next port.** This one takes `APP_PORT` and
+  `APP_PORT + 1`: give the other one 8010, say.
+
+nginx without active health checks does not ask `/up/ready`. A release that does
+not start gets no request, but one that listens and does not get ready (its
+database is not reachable, say) takes about half of them until it is rolled
+back, after `SERVER_READY_TIMEOUT`. HAProxy and Caddy, which check it, send it
+none. The swap behind nginx was not measured.
+
+#### Two processes on one port
 
 With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
 listen on the port while the old one still serves: start it, wait until it

@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -11,6 +12,7 @@ import '../foundation/container.dart';
 import '../foundation/drain.dart';
 import 'request.dart';
 import 'response.dart';
+import 'sse_body.dart';
 import 'transport_handshake.dart';
 
 /// One server-sent event (Laravel's `StreamedEvent`): [event] defaults to
@@ -116,12 +118,13 @@ final class SseEvent {
 /// A publish from inside a subscriber's listener goes out once the
 /// current one has reached every subscriber, so all of them see the
 /// changes in the same order. Past 1,000 publishes in a row (a
-/// listener that always publishes again), the rest go out in a later
+/// listener that always publishes again, on what is published, on the
+/// snapshot or on what was held for it), the rest go out in a later
 /// event-loop turn, so other work can run. A publish of a name that
 /// waits joins what waits from there on into one batch, the latest change
-/// of each name: subscribers may skip states in between but never see one
-/// that was not, and at most a batch per name waits, however long a
-/// listener goes on.
+/// of each name: subscribers may skip states in between but, once all of a
+/// batch went out, never have one that was not, and at most a batch per
+/// name waits, however long a listener goes on.
 ///
 /// What subscribers and [snapshot] get is the data as it was published:
 /// a string or a number as it is, anything else as its JSON, decoded and
@@ -131,6 +134,14 @@ final class SseEvent {
 /// `Response.sse` with `maxBufferedBytes: null` does for a client that
 /// falls behind) is held one frame per event name, the latest: when it
 /// reads on it gets the state, not every change it missed.
+///
+/// A stream carries one event after the other, so a client that shows each
+/// as it comes shows a part of a batch until the last event of it is there.
+/// For what was held, and for the snapshot, that part can be a state that
+/// never was: the frames come in the order their names last changed (in the
+/// snapshot, first came), each the newest of its name, and only once all of
+/// them went out does the client have the state of the channel. What must
+/// never be seen apart belongs in one event.
 ///
 /// A channel lives in one isolate. With several isolates, publish the state
 /// through `Broadcast` and keep one channel per isolate fed from one
@@ -153,9 +164,11 @@ final class SseStateChannel {
   final Map<String, Object?> _sentKeys = <String, Object?>{};
   final Map<String, DateTime> _sentAt = <String, DateTime>{};
 
-  /// A throttled change, encoded when it was published, with its key.
-  final Map<String, (_EncodedSseEvent, Object?)> _waiting =
-      <String, (_EncodedSseEvent, Object?)>{};
+  /// A throttled change, encoded when it was published, with its key and
+  /// the mark of the timer that sends it: later changes of the name take
+  /// its place under the same mark until it is sent or void.
+  final Map<String, (_EncodedSseEvent, Object?, Object)> _waiting =
+      <String, (_EncodedSseEvent, Object?, Object)>{};
   final Map<String, Timer> _timers = <String, Timer>{};
   final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
 
@@ -182,6 +195,10 @@ final class SseStateChannel {
   /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
   bool _scheduled = false;
 
+  /// How much work was done since the channel last let the event loop turn,
+  /// over all drains (see [_handOnSoon]).
+  int _inARow = 0;
+
   /// The most publishes done in one go before the rest wait for a later
   /// event-loop turn.
   static const int _drainLimit = 1000;
@@ -202,9 +219,12 @@ final class SseStateChannel {
   /// period. Events have a name (`SseEvent.comment` is refused); a name
   /// given twice keeps the last. The whole batch is checked and encoded
   /// here, even when it goes out after the publish running: one that
-  /// throws, to this caller, changes nothing. A batch that waits and is
+  /// throws, to this caller, changes nothing. One with a change that has to
+  /// wait for its throttle throws where the zone cannot make a timer: sent
+  /// now, it would break the throttle. A batch that waits and is
   /// joined with others (see the class) is applied as one: a `changeKey`
-  /// whose `==` throws then fails every change joined with it.
+  /// whose `==` throws then fails every change joined with it. The error of
+  /// a batch that waited goes to the zone it was published in.
   void publish(Iterable<SseEvent> events) {
     if (_closing) {
       if (_running && !_closed) {
@@ -256,7 +276,8 @@ final class SseStateChannel {
   /// Does [work] now, or after the fan-out running (when a listener
   /// publishes) or a drain cut at [_drainLimit], in the order it came. An
   /// error of [work] is thrown to this caller when [work] runs now; one of
-  /// another caller's work goes to the zone, and the rest still runs.
+  /// another caller's work goes to the zone that queued it, and the rest
+  /// still runs.
   void _run(_Queued work) {
     if (_running || _scheduled) {
       _coalesce(work);
@@ -311,7 +332,7 @@ final class SseStateChannel {
           changes[change.name] = change;
         }
       } else {
-        _queue.add(queued); // a throttled change, sent as it was
+        _queue.add(queued); // a throttled change or held frames, as it was
       }
     }
     for (final change in work.changes) {
@@ -333,7 +354,7 @@ final class SseStateChannel {
         // Closing, the drain is not cut: no work is queued any more.
         if (done == _drainLimit && !_closing) {
           _scheduled = true;
-          Timer.run(() {
+          _nextTurn(() {
             _scheduled = false;
             if (!_running) {
               _drain();
@@ -341,6 +362,7 @@ final class SseStateChannel {
           });
           break;
         }
+        _inARow++;
         final next = _queue.removeFirst();
         for (final change in next.changes) {
           // Running: a change published from now on waits after it.
@@ -354,7 +376,7 @@ final class SseStateChannel {
           if (identical(next, own)) {
             failed = (error, stackTrace);
           } else {
-            Zone.current.handleUncaughtError(error, stackTrace);
+            next.zone.handleUncaughtError(error, stackTrace);
           }
         }
       }
@@ -369,15 +391,52 @@ final class SseStateChannel {
     }
   }
 
-  void _apply(List<_Change> changes) {
-    // First what can throw (a key's ==, a frame encoded late), for every
-    // event: a batch that throws records none of them, so the snapshot
-    // never holds what subscribers were not sent. Its names are distinct,
-    // so no event here changes what another one is compared with.
-    final frames = [
-      for (final change in changes)
-        _isSent(change.name, change.key) ? null : change.frame(),
-    ];
+  void _apply(_Queued work) {
+    final changes = work.changes;
+    // First what can throw (a key's ==, a frame encoded late, a timer that
+    // the zone does not make), for every event: a batch that throws records
+    // none of them, so the snapshot never holds what subscribers were not
+    // sent. Its names are distinct, so no event here changes what another
+    // one is compared with.
+    final frames = <_EncodedSseEvent?>[];
+    for (final change in changes) {
+      // Each in the zone it was published in, which gets the error: a batch
+      // may be joined from several.
+      work.zone = change.zone;
+      frames.add(
+        change.zone.run(
+          () => _isSent(change.name, change.key) ? null : change.frame(),
+        ),
+      );
+    }
+    // The throttled changes that wait, with the mark of their timer.
+    final marks = <String, Object>{};
+    final made = <String, Timer>{};
+    try {
+      for (final (i, _Change(:name, :zone)) in changes.indexed) {
+        final left = frames[i] == null ? null : _throttled(name);
+        if (left == null) {
+          continue;
+        }
+        final mark = marks[name] = _waiting[name]?.$3 ?? Object();
+        // Closing, a change within its period is dropped: no timer for it.
+        if (!_closing && !_timers.containsKey(name)) {
+          work.zone = zone;
+          made[name] = zone.run(
+            () => Timer(
+              left,
+              () => _run(_Queued(() => _sendWaiting(name, mark))),
+            ),
+          );
+        }
+      }
+    } on Object {
+      for (final timer in made.values) {
+        timer.cancel();
+      }
+      rethrow;
+    }
+    _timers.addAll(made);
     final changed = <_EncodedSseEvent>[];
     for (final (i, change) in changes.indexed) {
       final _Change(:name, :key) = change;
@@ -388,27 +447,30 @@ final class SseStateChannel {
         _timers.remove(name)?.cancel();
         continue;
       }
-      final period = _throttle[name];
-      // Set only while someone subscribes: nothing is throttled otherwise.
-      final last = _sentAt[name];
-      if (period != null && last != null) {
-        var elapsed = Clock.now().difference(last);
-        if (elapsed.isNegative) {
-          // The clock went back: wait one period at most.
-          elapsed = Duration.zero;
-        }
-        if (elapsed < period) {
-          _waiting[name] = (frame, key);
-          _timers[name] ??= Timer(
-            period - elapsed,
-            () => _run(_Queued(() => _sendWaiting(name))),
-          );
-          continue;
-        }
+      if (marks[name] case final mark?) {
+        _waiting[name] = (frame, key, mark);
+        continue;
       }
       changed.add(_record(name, frame, key));
     }
     _fanOut(changed);
+  }
+
+  /// How long a change of [name] has to wait for the end of its period, or
+  /// null when it goes out now.
+  Duration? _throttled(String name) {
+    final period = _throttle[name];
+    // Set only while someone subscribes: nothing is throttled otherwise.
+    final last = _sentAt[name];
+    if (period == null || last == null) {
+      return null;
+    }
+    var elapsed = Clock.now().difference(last);
+    if (elapsed.isNegative) {
+      // The clock went back: wait one period at most.
+      elapsed = Duration.zero;
+    }
+    return elapsed < period ? period - elapsed : null;
   }
 
   /// The events of this channel: the last frame of each name at once, then
@@ -417,7 +479,7 @@ final class SseStateChannel {
     late final _StateSubscriber subscriber;
     final controller = StreamController<SseEvent>(
       // Synchronous: publish hands every frame on without a task per
-      // subscriber, and the snapshot comes before any later change.
+      // subscriber.
       sync: true,
       onListen: () {
         if (_closed) {
@@ -425,13 +487,58 @@ final class SseStateChannel {
           return;
         }
         _subscribers.add(subscriber);
-        _sent.values.forEach(subscriber.controller.add);
+        // Held, not added: in the controller the frames would go out in
+        // tasks of its own, outside the drain, and a listener that pauses
+        // would have them there beside a later one of the same name.
+        _sent.values.forEach(subscriber.hold);
+        subscriber.snapshotWaits = subscriber.holds;
+        _handOnSoon(subscriber);
       },
-      onResume: () => subscriber.resume(),
+      onResume: () => _handOnSoon(subscriber),
       onCancel: () => _leave(subscriber),
     );
     subscriber = _StateSubscriber(controller);
     return controller.stream;
+  }
+
+  /// Hands on what is held for [subscriber], who listens now or reads on:
+  /// in a microtask, since inside `onListen` and `onResume` the controller
+  /// would queue every frame rather than see the listener pause again.
+  ///
+  /// It is work of the queue as a publish is, so what the listener publishes
+  /// meanwhile waits behind it and counts for [_drainLimit]. A listener that
+  /// is paused when it publishes (`await for` pauses while its body waits)
+  /// begins a drain for each event instead, one microtask after the other:
+  /// once that many were done, this waits for a later event-loop turn.
+  void _handOnSoon(_StateSubscriber subscriber) {
+    if (subscriber.handingOn || !subscriber.holds) {
+      return;
+    }
+    subscriber.handingOn = true;
+    void handOn() {
+      subscriber.handingOn = false;
+      if (!_closed) {
+        _run(_Queued(subscriber.handOn));
+      }
+    }
+
+    if (_inARow < _drainLimit) {
+      scheduleMicrotask(handOn);
+      return;
+    }
+    _inARow = 0;
+    _nextTurn(handOn);
+  }
+
+  /// Runs [work] in a later event-loop turn. Others wait for it, whose
+  /// publish has returned: where the current zone cannot make a timer, the
+  /// root zone does, rather than that nothing is delivered any more.
+  static void _nextTurn(void Function() work) {
+    try {
+      Timer.run(work);
+    } on Object {
+      Zone.root.run(() => Timer.run(work));
+    }
   }
 
   /// Ends every subscriber's stream and stops the throttle; [publish]
@@ -477,7 +584,7 @@ final class SseStateChannel {
     // would never arrive. A stream that fails to close is reported here.
     final done = _closeDone!;
     Future.wait([
-      for (final s in subscribers) (s..handOnHeld()).controller.close(),
+      for (final s in subscribers) (s..handOnAll()).controller.close(),
     ]).then(
       (_) => done.complete(),
       onError: (Object error, StackTrace stack) {
@@ -538,11 +645,12 @@ final class SseStateChannel {
     }
   }
 
-  void _sendWaiting(String name) {
-    _timers.remove(name);
-    final waiting = _waiting.remove(name);
-    if (waiting != null && !_closed) {
-      final (frame, key) = waiting;
+  /// Sends the change of [name] that waits for the timer of [mark]. One
+  /// that waits under another mark has a timer of its own: this one came
+  /// late, after its change was sent or void.
+  void _sendWaiting(String name, Object mark) {
+    if (_waiting[name] case (final frame, final key, final own)
+        when identical(own, mark) && !_closed) {
       _fanOut([_record(name, frame, key)]);
     }
   }
@@ -557,7 +665,7 @@ final class SseStateChannel {
     }
     _timers.clear();
     _sentAt.clear();
-    for (final MapEntry(key: name, value: (frame, key))
+    for (final MapEntry(key: name, value: (frame, key, _))
         in _waiting.entries.toList()) {
       _record(name, frame, key);
     }
@@ -565,19 +673,23 @@ final class SseStateChannel {
 }
 
 /// Work of a [SseStateChannel] waiting in its queue: a batch of changes
-/// to apply, or a throttled change to send.
+/// to apply, a throttled change to send, or what is held for a subscriber
+/// to hand on.
 final class _Queued {
   _Queued(this.run) : changes = const <_Change>[], isBatch = false;
 
   /// [changes] applied by [channel].
-  _Queued.batch(SseStateChannel channel, this.changes)
-    : run = (() => channel._apply(changes)),
-      isBatch = true;
+  _Queued.batch(SseStateChannel channel, this.changes) : isBatch = true {
+    run = () => channel._apply(this);
+  }
 
-  final void Function() run;
+  late final void Function() run;
+
+  /// The zone its error goes to when another caller's drain does it.
+  Zone zone = Zone.current;
   final List<_Change> changes;
 
-  /// A batch of changes, not a throttled change to send.
+  /// A batch of changes, not one of the other two.
   final bool isBatch;
 
   /// Its place in the order work was queued.
@@ -592,6 +704,9 @@ final class _Change {
   final String name;
   final Object? key;
   final SseEvent _event;
+
+  /// The zone it was published in.
+  final Zone zone = Zone.current;
 
   /// The frame's text and the data's JSON (null for a string or a
   /// number), or null for an event left unencoded as unchanged.
@@ -639,18 +754,29 @@ final class _Change {
   };
 }
 
-/// A stream of a [SseStateChannel]: while its listener has paused it, the
-/// latest frame of each event name waits here instead of every frame in
-/// the controller.
+/// A stream of a [SseStateChannel]: while its listener has paused it, and
+/// before it got the snapshot, the latest frame of each event name waits
+/// here instead of every frame in the controller.
 final class _StateSubscriber {
   _StateSubscriber(this.controller);
 
   final StreamController<SseEvent> controller;
   final Map<String, _EncodedSseEvent> _held = <String, _EncodedSseEvent>{};
 
+  /// [handOn] is on its way.
+  bool handingOn = false;
+
+  /// What is held is the snapshot, which nothing was handed on of yet.
+  bool snapshotWaits = false;
+
+  bool get holds => _held.isNotEmpty;
+
   void add(_EncodedSseEvent frame) {
     if (controller.isClosed) {
       return; // left during a fan-out
+    }
+    if (snapshotWaits && !controller.isPaused) {
+      handOn(); // published right after `listen`: the snapshot goes first
     }
     // While something is held, a new frame joins it: sent before what is
     // held, it would be overtaken by an older frame of its name.
@@ -658,6 +784,10 @@ final class _StateSubscriber {
       controller.add(frame);
       return;
     }
+    hold(frame);
+  }
+
+  void hold(_EncodedSseEvent frame) {
     final name = frame.event!;
     // Removed first: the names come back in the order they last changed.
     _held
@@ -665,12 +795,9 @@ final class _StateSubscriber {
       ..[name] = frame;
   }
 
-  /// Hands on what was held once the listener reads on: in a microtask,
-  /// since inside `onResume` the controller would queue every frame
-  /// rather than see the listener pause again.
-  void resume() => scheduleMicrotask(_flush);
-
-  void _flush() {
+  /// Hands on what is held, until the listener pauses again.
+  void handOn() {
+    snapshotWaits = false;
     while (_held.isNotEmpty && !controller.isPaused && !controller.isClosed) {
       final name = _held.keys.first;
       controller.add(_held.remove(name)!);
@@ -679,7 +806,7 @@ final class _StateSubscriber {
 
   /// Hands on all that is held, paused or not, before the stream ends: a
   /// paused listener gets it, then the end, when it reads on.
-  void handOnHeld() {
+  void handOnAll() {
     if (controller.isClosed) {
       return;
     }
@@ -748,12 +875,13 @@ final class SlowClients {
 /// second. Much for a moment (one event larger than the limit, or several
 /// at once) is no slow client: a write may end late, on a slow network and
 /// always on Windows, and until then the response takes nothing, so what
-/// waits becomes less by a whole event at a time. Past four
-/// times the limit the stream ends at once, which bounds the memory. A
-/// paused source would queue its events there instead, unbounded and
-/// unseen. With [maxBufferedBytes] null the source is paused while the
-/// client is behind (a generator that honours pause, with nothing queued
-/// behind it).
+/// waits becomes less by a whole event at a time. Past four times the limit
+/// the stream ends at once, which bounds the memory. What waits for a client
+/// that is cut off is dropped: it gets the rest of the event it is taking,
+/// then the `retry:` line. A paused source would queue its events there
+/// instead, unbounded and unseen. With [maxBufferedBytes] null the source is
+/// paused while the client is behind (a generator that honours pause, with
+/// nothing queued behind it).
 Stream<List<int>> sseStream(
   Stream<Object?> events, {
   Object? endStreamWith = '</stream>',
@@ -761,11 +889,22 @@ Stream<List<int>> sseStream(
   int? maxBufferedBytes = Response.defaultSseMaxBufferedBytes,
 }) {
   late final StreamController<List<int>> controller;
+  late final SseBody body;
   StreamSubscription<Object?>? subscription;
   Timer? timer;
   var closed = false;
-  // Bytes handed to the controller that the response has not taken yet.
+  // The chunks the response has not taken yet, and between them the errors of
+  // the source (an [AsyncError]). They wait here and not in the controller,
+  // which would keep them for a client that is cut off.
+  final waiting = ListQueue<Object>();
+  // The bytes of them.
   var queued = 0;
+  // What is left of a large chunk that the response is taking.
+  Uint8List? rest;
+  // Whether [handOn] is on its way, and whether the stream ends once nothing
+  // waits.
+  var handingOn = false;
+  var ending = false;
   // While more than the limit waits: the next look at whether the client
   // catches up, the most that waited since the last one, and how many in a
   // row found no less.
@@ -787,21 +926,69 @@ Stream<List<int>> sseStream(
     stopDraining = null;
   }
 
+  // Hands on what waits, for as long as the response takes it.
+  void handOn() {
+    handingOn = false;
+    while (!controller.isPaused) {
+      if (rest case final large?) {
+        // In pieces, which tell how far a client is that takes it slowly.
+        final isLast = large.length <= _ssePiece;
+        rest = isLast ? null : Uint8List.sublistView(large, _ssePiece);
+        body.taken++;
+        controller.add(
+          isLast ? large : Uint8List.sublistView(large, 0, _ssePiece),
+        );
+      } else if (waiting.isEmpty) {
+        break;
+      } else {
+        switch (waiting.removeFirst()) {
+          case AsyncError(:final error, :final stackTrace):
+            controller.addError(error, stackTrace);
+          case final List<int> bytes:
+            // The response took it: no longer waiting.
+            queued -= bytes.length;
+            if (bytes is Uint8List && bytes.length > _ssePiece) {
+              rest = bytes;
+            } else {
+              body.taken++;
+              controller.add(bytes);
+            }
+        }
+      }
+    }
+    if (ending && waiting.isEmpty && rest == null) {
+      unawaited(controller.close());
+    }
+  }
+
+  // In a microtask of its own, one for all that comes until then.
+  void handOnSoon() {
+    if (!handingOn && !controller.isPaused) {
+      handingOn = true;
+      scheduleMicrotask(handOn);
+    }
+  }
+
   void writeBytes(List<int> bytes) {
     queued += bytes.length;
-    controller.add(bytes);
+    waiting.add(bytes);
+    handOnSoon();
   }
 
   void write(String frame) => writeBytes(utf8.encode(frame));
 
   void slowClient() {
     stopListening();
-    // After what is queued: EventSource comes back in a second.
+    // It would take what is queued late or never. EventSource comes back in a
+    // second.
+    waiting.clear();
+    queued = 0;
     write('retry: ${_slowClientRetry.inMilliseconds}\n\n');
     final source = subscription;
     subscription = null;
     unawaited(source?.cancel());
-    unawaited(controller.close());
+    ending = true;
+    body.onCutOff?.call();
     try {
       Container.current.tryMake<SlowClients>()?.record(SlowClients.sse);
     } on StateError {
@@ -880,7 +1067,8 @@ Stream<List<int>> sseStream(
     }
     stopListening();
     await subscription?.cancel();
-    await controller.close();
+    ending = true;
+    handOnSoon();
   }
 
   void beat() {
@@ -909,6 +1097,7 @@ Stream<List<int>> sseStream(
   }
 
   controller = StreamController<List<int>>(
+    sync: true, // It is given nothing but by [handOn], in a microtask.
     onListen: () {
       // dart:io sends the headers with the first bytes: an empty comment
       // opens the stream at once (EventSource fires `open`).
@@ -918,8 +1107,10 @@ Stream<List<int>> sseStream(
           send(item is SseEvent ? item : SseEvent(item));
           beat();
         },
-        onError: (Object error, StackTrace stackTrace) =>
-            controller.addError(error, stackTrace),
+        onError: (Object error, StackTrace stackTrace) {
+          waiting.add(AsyncError(error, stackTrace));
+          handOnSoon();
+        },
         onDone: finish,
       );
       beat();
@@ -935,27 +1126,29 @@ Stream<List<int>> sseStream(
       });
     },
     onPause: maxBufferedBytes == null ? () => subscription?.pause() : null,
-    onResume: maxBufferedBytes == null
-        ? () {
-            subscription?.resume();
-            if (missedBeat) {
-              send(const SseEvent.comment('keep-alive'));
-              beat();
-            }
-          }
-        : null,
+    onResume: () {
+      handOnSoon();
+      if (maxBufferedBytes == null) {
+        subscription?.resume();
+        if (missedBeat) {
+          send(const SseEvent.comment('keep-alive'));
+          beat();
+        }
+      }
+    },
     onCancel: () async {
       // The client disconnected.
       stopListening();
+      waiting.clear();
+      rest = null;
       await subscription?.cancel();
     },
   );
-  return controller.stream.map((chunk) {
-    // The response took it: no longer waiting.
-    queued -= chunk.length;
-    return chunk;
-  });
+  return body = SseBody(controller.stream);
 }
+
+/// The most of a chunk that the response is given at once.
+const int _ssePiece = 64 << 10;
 
 /// Between two looks at a client that is more than the limit behind.
 const Duration _slowClientLook = Duration(milliseconds: 50);

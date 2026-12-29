@@ -51,13 +51,13 @@ It starts in about 14 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.35.0 brought paths, columns, validation rules and answers that are
-> closer to Laravel's, a database or Redis that has vanished noticed after about a minute, a
-> `dartisan db:transfer` that copies every value to its last digit, presence channels on several
-> servers that correct a wrong list of members, and MCP 2026-07-28, listed in the
-> [roadmap](#roadmap). To upgrade from 1.34, name `^1.35.0` for `daravel` and for every other Daravel
-> package the application uses, and read [Upgrading to 1.35](docs/guide/upgrading.md) first: more
-> answers change than usual, and it says how to find the places.
+> This README describes `main`. 1.36.0 brought a server of one process that goes over to a new release
+> without refusing a request, and a command that tells the deploy script how that went, encrypted
+> columns that Laravel reads too, policies that answer 404, a model's query as a subquery, character
+> sets and collations in migrations, and memory given back after large uploads, listed in the
+> [roadmap](#roadmap). To upgrade from 1.35, name `^1.36.0` for `daravel` and for every other Daravel
+> package the application uses, and read [Upgrading to 1.36](docs/guide/upgrading.md) first: it says
+> how to find the closures, hooks and subqueries that need a change.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -90,7 +90,7 @@ production, with no runtime to install.
 | **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
-> `<!-- release -->1.35.0<!-- /release -->`, published on
+> `<!-- release -->1.36.0<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. Daravel stays on `1.x`: a patch release never breaks code, and a
 > breaking change to the Dart API comes only in a minor release, with an upgrade note and a
@@ -742,7 +742,7 @@ created lib/app/http/resources/post_resource.dart
 | Stage | Scope | State |
 | :-- | :-- | :-- |
 | **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
-| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.35.0<!-- /release -->** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.36.0<!-- /release -->** | ✅ done |
 | **1.28** | Released in `1.28.0`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | ✅ done |
 | **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
 | **1.30** | Released in `1.30.0`: one HTTP isolate for each processor by default (at most 8; one with SQLite) and a cache they share, `SIGHUP` to swap a server of several processes to a new release, guests of an `auth` route sent to the login page, an error page with the source under `APP_DEBUG`, a limit in an eager load per parent, ES256 for JWTs, `TRUSTED_PROXIES`, schedules every few seconds, file uploads and streamed downloads in the HTTP client, `dartisan route:explain`, `schema:diff` and `doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, and Pulse data of every server in one database | ✅ done |
@@ -751,6 +751,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.33** | Released in `1.33.0`: less CPU for each request and for the database, a PostgreSQL client of Daravel's own (`DB_PGSQL_CLIENT`, `DB_REQUIRE_AUTH`), short reads that share a connection (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), `DB_SOCKET` for MySQL and MariaDB, singletons that take nothing of one request (`ScopeRequiredException`, found by `dartisan doctor`), `503` with `Retry-After` while the database is gone, `UnknownCommitException`, transactions across two connections, presence channels that survive the loss of a server, and an experimental native core of Daravel's own in `daravel_native` | ✅ done |
 | **1.34** | Released in `1.34.0`: a `DB.transaction` that its own SQL has rolled back or ended is no success, a line at each stop that accounts for every connection, kept statements that are prepared again after a minute, one plan for a plain write on PostgreSQL, errors of PgBouncer told apart from the server's, a stop that waits for the answers still being written, and new connections taken in up to about twice as fast on `dart:io` | ✅ done |
 | **1.35** | Released in `1.35.0`: paths, `Accept`, parameters that take several segments, resources, model events and validation rules as in Laravel, MySQL's `TINYINT(1)` and `BIT` read as numbers, `UUID` columns on MariaDB, connections to databases and Redis that the system watches, `db:transfer` by the whole primary key and to the last digit, presence channels that compare their members (`REVERB_SCALING_RECONCILE`), every frequency of Laravel's scheduler, images in mail (`embed`), Laravel's names of log channels, and MCP 2026-07-28 in `daravel_mcp` | ✅ done |
+| **1.36** | Released in `1.36.0`: a swap to a new release for a server of one process (`SERVER_SWAP`), `bin/server serve:swap`, whose exit code tells a deploy script which release serves, an exit code for a stop that cut work off (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` and `Cast.encryptedJson`, policies that answer 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` for UUIDs and ULIDs beside the key, a model's query as a subquery, `useCurrentOnUpdate()`, `charset()` and `collation()` in migrations, `async` closures in a query refused, dates of the 1904 system in Excel imports, and the memory of large uploads given back to the system | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

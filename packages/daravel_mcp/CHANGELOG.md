@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.36.0
+
+- Version aligned with Daravel 1.36.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/v1.36.0/CHANGELOG.md#1360).
+
 ## 1.35.0
 
 - MCP servers answer clients of the revision 2026-07-28, which has no `initialize` and no session, beside those of the four revisions before it, over Streamable HTTP and stdio; `McpTestClient(http, protocolVersion: '2026-07-28')` speaks it in tests. See the [guide](https://daravel.dev/mcp.html) and the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) of Daravel.

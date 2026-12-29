@@ -1,3 +1,6 @@
+@Timeout(Duration(minutes: 2))
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,8 +29,10 @@ void main() {
 
   /// Serves on a port of the system. [accept] may put a socket of its own
   /// before the one that was accepted.
+  /// [shutdownTimeout] ends an answer, so it is long unless a test is about
+  /// that: a busy machine takes many seconds for the reads below.
   Future<int> serve({
-    Duration shutdownTimeout = const Duration(seconds: 10),
+    Duration shutdownTimeout = const Duration(seconds: 60),
     Duration idleTimeout = const Duration(seconds: 60),
     Socket Function(Socket socket)? accept,
   }) async {

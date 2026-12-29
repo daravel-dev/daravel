@@ -117,6 +117,61 @@ void main() {
       ]);
     });
 
+    group('useCurrentOnUpdate()', () {
+      Blueprint updated() => Blueprint('t')
+        ..timestamp('a').useCurrent().useCurrentOnUpdate()
+        ..dateTime('b', precision: 3).useCurrent().useCurrentOnUpdate()
+        ..timestamp('c', precision: 6).nullable().useCurrentOnUpdate()
+        ..dateTime('d').useCurrentOnUpdate().comment('Seen')
+        ..date('e').useCurrentOnUpdate();
+
+      test('MySQL and MariaDB: ON UPDATE CURRENT_TIMESTAMP(p), of a date and '
+          'time or timestamp column only', () {
+        for (final grammar in [mysql, const MySqlSchemaGrammar(.mariadb)]) {
+          expect(
+            grammar.compileCreate(updated()).single,
+            'CREATE TABLE `t` ('
+            '`a` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP '
+            'ON UPDATE CURRENT_TIMESTAMP, '
+            '`b` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) '
+            'ON UPDATE CURRENT_TIMESTAMP(3), '
+            '`c` TIMESTAMP(6) NULL ON UPDATE CURRENT_TIMESTAMP(6), '
+            "`d` DATETIME NOT NULL ON UPDATE CURRENT_TIMESTAMP COMMENT 'Seen', "
+            '`e` DATE NOT NULL) '
+            'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
+          );
+        }
+      });
+
+      test('PostgreSQL and SQLite: ignored', () {
+        for (final grammar in const <SchemaGrammar>[postgres, sqlite]) {
+          final sql = grammar.compileCreate(updated()).join(';');
+          expect(sql, contains('DEFAULT CURRENT_TIMESTAMP'));
+          expect(sql, isNot(contains('ON UPDATE')));
+        }
+      });
+
+      test('a changed column has it only when it is named again', () {
+        List<String> change({required bool again}) {
+          final blueprint = Blueprint('t', alter: true);
+          final column = blueprint.timestamp('at', precision: 3).nullable();
+          if (again) {
+            column.useCurrentOnUpdate();
+          }
+          column.change();
+          return mysql.compileAlter(blueprint);
+        }
+
+        expect(change(again: true), [
+          'ALTER TABLE `t` MODIFY `at` TIMESTAMP(3) NULL '
+              'ON UPDATE CURRENT_TIMESTAMP(3)',
+        ]);
+        expect(change(again: false), [
+          'ALTER TABLE `t` MODIFY `at` TIMESTAMP(3) NULL',
+        ]);
+      });
+    });
+
     test('a precision outside 0 to 6 is an ArgumentError', () {
       for (final define in <void Function(Blueprint)>[
         (t) => t.timestamp('a', precision: 7),

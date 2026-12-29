@@ -170,11 +170,12 @@ abstract base class _AssignmentCommand extends DaravelCommand {
       );
   }
 
-  /// Applies the change; how many assignments it added or removed.
-  Future<int> apply(String type, Object id, Role role);
+  /// Applies the change, with `PERMISSION_TEAMS` on in [team] (the current
+  /// one when null); how many assignments it added or removed.
+  Future<int> apply(String type, Object id, Role role, {Object? team});
 
   /// What to say when [apply] changed nothing; null when that is fine.
-  String? unchanged(String type, Object id, Role role) => null;
+  String? unchanged(String type, Object id, Role role, {Object? team}) => null;
 
   @override
   Future<int> run() => withApp((app) async {
@@ -183,7 +184,9 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         : (throw UsageException('Expected <model-id> <role>.', usage));
     _team(this);
     final registrar = PermissionRegistrar.current;
-    if (registrar.teams && registrar.getPermissionsTeamId() == null) {
+    // Read once: the role is looked up and the change made in one team.
+    final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
+    if (registrar.teams && team == null) {
       stderr.writeln(
         'PERMISSION_TEAMS is on: give the team with --team. Nothing was '
         'changed.',
@@ -201,10 +204,10 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     }
     final type = argResults!['model'] as String;
     final model = int.tryParse(id) ?? id;
-    final changed = await apply(type, model, role);
+    final changed = await apply(type, model, role, team: team);
     await PermissionRegistrar.current.forgetCachedPermissions();
     if (changed == 0) {
-      if (unchanged(type, model, role) case final message?) {
+      if (unchanged(type, model, role, team: team) case final message?) {
         stderr.writeln(message);
         return 1;
       }
@@ -227,7 +230,7 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   String get description => 'Gives a role to a model (a user by default).';
 
   @override
-  Future<int> apply(String type, Object id, Role role) {
+  Future<int> apply(String type, Object id, Role role, {Object? team}) {
     final registrar = PermissionRegistrar.current;
     final stored = morphTypesOf(type).first;
     if (Relation.requiresMorphMap && Relation.morphedModel(stored) == null) {
@@ -237,7 +240,8 @@ final class PermissionAssignCommand extends _AssignmentCommand {
       'role_id': role.id,
       'model_type': stored,
       'model_id': id,
-      if (registrar.teams) registrar.teamsKey: registrar.assignmentTeam(),
+      if (registrar.teams)
+        registrar.teamsKey: team ?? registrar.assignmentTeam(),
     });
   }
 }
@@ -255,18 +259,18 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
   String get description => 'Takes a role away from a model.';
 
   @override
-  String? unchanged(String type, Object id, Role role) {
+  String? unchanged(String type, Object id, Role role, {Object? team}) {
     final registrar = PermissionRegistrar.current;
     final scope = role.teamId == null
         ? 'global role'
         : 'role of team ${role.teamId}';
     return 'Role `${role.name}` (id ${role.id}, $scope) is not assigned to '
-        '$type $id${registrar.teams ? ' in team ${registrar.getPermissionsTeamId()}' : ''}. '
+        '$type $id${registrar.teams ? ' in team ${team ?? registrar.getPermissionsTeamId()}' : ''}. '
         'Nothing was removed; name a role by its id with --id.';
   }
 
   @override
-  Future<int> apply(String type, Object id, Role role) {
+  Future<int> apply(String type, Object id, Role role, {Object? team}) {
     final registrar = PermissionRegistrar.current;
     final query = DB
         .table('model_has_roles')
@@ -274,7 +278,7 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
         .whereIn('model_type', morphTypesOf(type))
         .where('model_id', id);
     if (registrar.teams) {
-      query.where(registrar.teamsKey, registrar.assignmentTeam());
+      query.where(registrar.teamsKey, team ?? registrar.assignmentTeam());
     }
     return query.delete();
   }

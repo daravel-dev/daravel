@@ -750,14 +750,18 @@ void main() {
       addTearDown(channel.close);
       channel.publish([const SseEvent('0', event: 'n', id: 'touchy')]);
       final seen = collect(channel.subscribe());
-      channel.subscribe().listen((event) {
-        if (event.event == 'm') {
-          // Its key is compared with the one n has, which throws.
-          channel
-            ..publish([const SseEvent('1', event: 'n', id: 'x')])
-            ..publish([const SseEvent('ok', event: 'o', id: 'o')]);
-        }
-      });
+      final own = <Object>[];
+      runZonedGuarded(
+        () => channel.subscribe().listen((event) {
+          if (event.event == 'm') {
+            // Its key is compared with the one n has, which throws.
+            channel
+              ..publish([const SseEvent('1', event: 'n', id: 'x')])
+              ..publish([const SseEvent('ok', event: 'o', id: 'o')]);
+          }
+        }),
+        (error, _) => own.add(error),
+      );
       await pumpEventQueue();
       final errors = <Object>[];
       var threw = false;
@@ -768,9 +772,10 @@ void main() {
           threw = true;
         }
       }, (error, _) => errors.add(error));
-      // Not this publisher's error: to the zone, not to it.
+      // Not this publisher's error: to the zone of the listener.
       expect(threw, isFalse);
-      expect(errors.single, isA<StateError>());
+      expect(errors, isEmpty);
+      expect(own.single, isA<StateError>());
       expect(seen, ['n=0', 'm=go', 'o=ok']);
       // Its own item: to the caller.
       expect(
@@ -1047,22 +1052,22 @@ void main() {
       addTearDown(channel.close);
       channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
       final seen = collect(channel.subscribe());
-      channel.subscribe().listen((event) {
-        if (event.event == 'go') {
-          // Queued: b is valid, x's key is compared with touchy's, which
-          // throws.
-          channel.publish([
-            const SseEvent('good', event: 'b', id: 'b1'),
-            const SseEvent('1', event: 'x', id: 'y'),
-          ]);
-        }
-      });
-      await pumpEventQueue();
       final errors = <Object>[];
       runZonedGuarded(
-        () => channel.publish([const SseEvent('go', event: 'go', id: 'g')]),
+        () => channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            // Queued: b is valid, x's key is compared with touchy's, which
+            // throws.
+            channel.publish([
+              const SseEvent('good', event: 'b', id: 'b1'),
+              const SseEvent('1', event: 'x', id: 'y'),
+            ]);
+          }
+        }),
         (error, _) => errors.add(error),
       );
+      await pumpEventQueue();
+      channel.publish([const SseEvent('go', event: 'go', id: 'g')]);
       expect(errors.single, isA<StateError>());
       expect(seen, ['x=0', 'go=go']);
       expect([for (final e in channel.snapshot) e.event], ['x', 'go']);
@@ -1710,6 +1715,315 @@ void main() {
       }
       // Not empty, which any order would pass.
       expect(recorded, everyElement(greaterThanOrEqualTo(72)));
+    });
+  });
+
+  group('follow-ups (#966)', () {
+    /// Counts the turns of the event loop from now on, until the test ends.
+    int Function() countTurns() {
+      var turns = 0;
+      Timer? next;
+      void turn() => next = Timer(Duration.zero, () {
+        turns++;
+        turn();
+      });
+      turn();
+      addTearDown(() => next?.cancel());
+      return () => turns;
+    }
+
+    test('a subscriber that pauses at once is held the latest frame of each '
+        'name, not the snapshot beside it', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      channel.publish([
+        const SseEvent('1', event: 'a'),
+        const SseEvent('1', event: 'b'),
+      ]);
+      final seen = <String>[];
+      final stalled = channel.subscribe().listen(
+        (event) => seen.add('${event.event}=${event.data}'),
+      )..pause();
+      await pumpEventQueue();
+      channel.publish([const SseEvent('2', event: 'a')]);
+      stalled.resume();
+      await pumpEventQueue();
+      expect(seen, ['b=1', 'a=2']);
+      await stalled.cancel();
+    });
+
+    test('a throttle\'s timer that comes late does not send the change that '
+        'waits for the next one', () async {
+      Clock.fake(DateTime.utc(2026, 12, 29));
+      const period = Duration(seconds: 10);
+      // The callbacks of the timers, called by hand: as a zone may that
+      // hands them on later, also when the timer was cancelled meanwhile.
+      final due = <void Function()>[];
+      late final SseStateChannel channel;
+      final seen = <String>[];
+      runZoned(
+        () {
+          channel = SseStateChannel(throttle: {'a': period});
+          channel.subscribe().listen((event) => seen.add('${event.data}'));
+          channel
+            ..publish([const SseEvent('1', event: 'a')])
+            ..publish([const SseEvent('2', event: 'a')]);
+          Clock.travel(period);
+          // Its period is over: 3 goes out at once, and 4 waits for the next.
+          channel
+            ..publish([const SseEvent('3', event: 'a')])
+            ..publish([const SseEvent('4', event: 'a')]);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            due.add(callback);
+            return parent.createTimer(zone, const Duration(days: 1), () {});
+          },
+        ),
+      );
+      addTearDown(channel.close);
+      expect(seen, ['1', '3']);
+      expect(due, hasLength(2));
+      due.first();
+      expect(seen, ['1', '3'], reason: 'the timer of 2');
+      due.last();
+      expect(seen, ['1', '3', '4']);
+    });
+
+    group('errors of queued work go to the zone it was published in', () {
+      Object? key(SseEvent event) =>
+          event.id == 'touchy' ? const _Touchy() : event.id;
+
+      /// Publishes [events] in a zone whose errors go to [errors].
+      void publishIn(
+        List<Object> errors,
+        SseStateChannel channel,
+        List<SseEvent> events,
+      ) => runZonedGuarded(
+        () => channel.publish(events),
+        (error, _) => errors.add(error),
+      );
+
+      test('not to the one whose publish was running', () async {
+        final channel = SseStateChannel(changeKey: key);
+        addTearDown(channel.close);
+        channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
+        final a = <Object>[], b = <Object>[];
+        channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            // Compared with touchy's key when it runs, which throws.
+            publishIn(a, channel, [const SseEvent('1', event: 'x', id: '1')]);
+          }
+        });
+        await pumpEventQueue();
+        publishIn(b, channel, [const SseEvent('go', event: 'go', id: 'go')]);
+        expect((a: a.length, b: b.length), (a: 1, b: 0));
+      });
+
+      test('and of joined batches to the one whose change failed', () async {
+        final channel = SseStateChannel(changeKey: key);
+        addTearDown(channel.close);
+        channel.publish([const SseEvent('0', event: 'x', id: 'touchy')]);
+        final a = <Object>[], b = <Object>[], c = <Object>[];
+        channel.subscribe().listen((event) {
+          if (event.event == 'go') {
+            publishIn(a, channel, [
+              const SseEvent('1', event: 'x', id: '1'),
+              const SseEvent('1', event: 'y', id: '1'),
+            ]);
+            publishIn(c, channel, [const SseEvent('2', event: 'y', id: '2')]);
+          }
+        });
+        await pumpEventQueue();
+        publishIn(b, channel, [const SseEvent('go', event: 'go', id: 'go')]);
+        expect((a: a.length, b: b.length, c: c.length), (a: 1, b: 0, c: 0));
+      });
+    });
+
+    group('in a zone that cannot make a timer', () {
+      T withoutTimers<T>(T Function() body) => runZoned(
+        body,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, _, _, _, _) => throw StateError('no timers'),
+        ),
+      );
+
+      test('a publish that needs one for its throttle fails as a whole, and '
+          'can be repeated', () async {
+        Clock.fake(DateTime.utc(2026, 12, 29));
+        final channel = SseStateChannel(
+          throttle: {'t': const Duration(seconds: 10)},
+        );
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        List<SseEvent> state(int n) => [
+          SseEvent('$n', event: 'a'),
+          SseEvent('$n', event: 't'),
+          SseEvent('$n', event: 'z'),
+        ];
+        channel.publish(state(1));
+        expect(
+          () => withoutTimers(() => channel.publish(state(2))),
+          throwsStateError,
+        );
+        expect(seen, ['a=1', 't=1', 'z=1']);
+        expect([for (final e in channel.snapshot) e.data], ['1', '1', '1']);
+        // Nothing of it was kept: the next one sends all that changed.
+        channel.publish(state(2));
+        expect(seen.skip(3), ['a=2', 'z=2']);
+      });
+
+      test('a timer made for a batch that then fails is cancelled', () async {
+        Clock.fake(DateTime.utc(2026, 12, 29));
+        const period = Duration(milliseconds: 20);
+        final channel = SseStateChannel(throttle: {'t': period, 'u': period});
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        List<SseEvent> state(int n) => [
+          SseEvent('$n', event: 't'),
+          SseEvent('$n', event: 'u'),
+        ];
+        channel.publish(state(1));
+        final made = <Timer>[];
+        runZoned(
+          () => expect(() => channel.publish(state(2)), throwsStateError),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (made.isNotEmpty) {
+                throw StateError('no second timer');
+              }
+              final timer = parent.createTimer(zone, duration, callback);
+              made.add(timer);
+              return timer;
+            },
+          ),
+        );
+        expect(made.single.isActive, isFalse);
+        expect(seen, ['t=1', 'u=1']);
+      });
+
+      test(
+        'a drain that is cut goes on, and the channel still delivers',
+        () async {
+          final channel = SseStateChannel();
+          addTearDown(channel.close);
+          var n = -1;
+          final others = <Object?>[];
+          channel.subscribe().listen((event) {
+            if (event.event != 'n') {
+              others.add(event.data);
+              return;
+            }
+            n = event.data! as int;
+            if (n < 2500) {
+              channel.publish([SseEvent(n + 1, event: 'n')]);
+            }
+          });
+          withoutTimers(() => channel.publish([const SseEvent(0, event: 'n')]));
+          for (var i = 0; i < 20; i++) {
+            await Future<void>.delayed(Duration.zero);
+          }
+          channel.publish([const SseEvent('x', event: 'other')]);
+          expect(n, 2500);
+          expect(others, ['x']);
+        },
+      );
+
+      test('what is held is handed on', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        Future<void> read() async {
+          await for (final event in channel.subscribe()) {
+            n = event.data! as int;
+            await null;
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+            if (n == 2500) {
+              return;
+            }
+          }
+        }
+
+        final reading = withoutTimers(read);
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(n, 2500);
+        await reading;
+      });
+    });
+
+    group('the event loop turns while a listener publishes on each event', () {
+      const last = 5000;
+
+      /// Waits until [n] has reached [last], and expects the event loop to
+      /// have turned about once per 1,000 on the way there.
+      Future<void> expectTurns(int Function() n) async {
+        final turns = countTurns();
+        int? reachedAt;
+        for (var i = 0; i < 100 && reachedAt == null; i++) {
+          await Future<void>.delayed(Duration.zero);
+          if (n() >= last) {
+            reachedAt = turns();
+          }
+        }
+        expect(reachedAt, greaterThanOrEqualTo(4));
+      }
+
+      test('begun by the snapshot', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        channel.subscribe().listen((event) {
+          n = event.data! as int;
+          if (n < last) {
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+          }
+        });
+        await expectTurns(() => n);
+      });
+
+      test('by await for, paused while its body waits', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        Future<void> read() async {
+          await for (final event in channel.subscribe()) {
+            n = event.data! as int;
+            if (n == last) {
+              return;
+            }
+            await null;
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+          }
+        }
+
+        final reading = read();
+        await expectTurns(() => n);
+        await reading;
+      });
+
+      test('by subscribing anew on each snapshot', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        void follow() {
+          late final StreamSubscription<SseEvent> subscription;
+          subscription = channel.subscribe().listen((_) {
+            unawaited(subscription.cancel());
+            if (++n < last) {
+              follow();
+            }
+          });
+        }
+
+        follow();
+        await expectTurns(() => n);
+      });
     });
   });
 }

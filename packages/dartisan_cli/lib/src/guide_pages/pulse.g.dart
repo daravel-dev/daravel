@@ -131,10 +131,11 @@ slow requests, slow queries, exceptions and jobs in ten-minute buckets,
 grouped (at most 50 groups of a kind per bucket), for 24 hours. Memory stays
 bounded however busy the server is.
 
-With `APP_ISOLATES` above 1, an isolate that recorded something sends its
-report to the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`), and
-the isolate answering the dashboard merges every worker's latest report
-with its own. A worker that crashes takes its report with it. By default
+With `APP_ISOLATES` above 1, an isolate that recorded something sends it to
+the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`): only the ten
+minutes it recorded in, not the whole day. The isolate answering the
+dashboard merges what every worker sent, of the period shown, with its own
+report. A worker that crashes takes its report with it. By default
 data lives in the process: a restart starts from zero, and two servers
 behind a load balancer each show their own.
 

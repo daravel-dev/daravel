@@ -42,10 +42,10 @@ hit.
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `One` | 2,271,345 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1, asked 1 |
+| `One` | 2,276,420 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1, asked 1 |
 | `Three` | 6,957,180 | a pool of one; 3 reads and W; odd 1, error 1 |
-| `Two` | 3,437,150 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
-| `Live` | 164,796 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
+| `Two` | 3,483,375 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
+| `Live` | 165,598 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
 | `Kept` | 6,006,164 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
 
 `Three` takes longest: six and a half minutes with four workers, on a laptop that

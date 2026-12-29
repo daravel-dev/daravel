@@ -113,7 +113,10 @@ hanya menyimpan `old`, dan model dengan soft delete juga mencatat
 `restored`. Nilainya dibaca ulang dari database setelah perubahan
 (`fresh()` seperti Spatie), sehingga nilai default yang diisi database ikut
 tercatat; tanggal ditulis dengan format serialisasi Laravel
-(`2026-10-28T07:30:00.000000Z`), enum sesuai nilai yang disimpan.
+(`2026-10-28T07:30:00.000000Z`), enum sesuai nilai yang disimpan. Atribut
+terenkripsi dicatat dalam bentuk terdekripsi, dan yang tidak bisa didekripsi
+sebagai teks tersimpannya, sehingga tetap bisa diganti; keluarkan atribut
+seperti itu dengan `logExcept`.
 
 | `LogOptions` | Yang dicatat |
 | :-- | :-- |

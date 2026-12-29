@@ -721,6 +721,12 @@ void main() {
     await serve(auto);
     await closeLimit();
     expect(engine.handlersWaitingByPool, hasLength(1));
+    // Not in a short rest: the limit it has found stays for the next wave.
+    final rest = Stopwatch()..start();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    if (rest.elapsed < const Duration(milliseconds: 500)) {
+      expect(engine.handlerLimit, lessThan(65536));
+    }
     await waitFor(() => !engine.lagTimerActive);
     expect(engine.handlerLimit, 65536);
     expect(engine.handlersWaitingByPool, isEmpty, reason: 'nor its history');

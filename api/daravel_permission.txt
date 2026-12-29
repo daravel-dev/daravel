@@ -208,6 +208,7 @@ member PermissionAssignCommand.apply method -> Future<int>
 member PermissionAssignCommand.apply(0) required String
 member PermissionAssignCommand.apply(1) required Object
 member PermissionAssignCommand.apply(2) required Role
+member PermissionAssignCommand.apply(team:) optional Object?
 member PermissionAssignCommand.description getter -> String
 member PermissionAssignCommand.name getter -> String
 member PermissionAssignCommand.run method -> Future<int>
@@ -215,6 +216,7 @@ member PermissionAssignCommand.unchanged method -> String?
 member PermissionAssignCommand.unchanged(0) required String
 member PermissionAssignCommand.unchanged(1) required Object
 member PermissionAssignCommand.unchanged(2) required Role
+member PermissionAssignCommand.unchanged(team:) optional Object?
 member PermissionCacheResetCommand.description getter -> String
 member PermissionCacheResetCommand.name getter -> String
 member PermissionCacheResetCommand.run method -> Future<int>
@@ -280,6 +282,7 @@ member PermissionRevokeCommand.apply method -> Future<int>
 member PermissionRevokeCommand.apply(0) required String
 member PermissionRevokeCommand.apply(1) required Object
 member PermissionRevokeCommand.apply(2) required Role
+member PermissionRevokeCommand.apply(team:) optional Object?
 member PermissionRevokeCommand.description getter -> String
 member PermissionRevokeCommand.name getter -> String
 member PermissionRevokeCommand.run method -> Future<int>
@@ -287,6 +290,7 @@ member PermissionRevokeCommand.unchanged method -> String?
 member PermissionRevokeCommand.unchanged(0) required String
 member PermissionRevokeCommand.unchanged(1) required Object
 member PermissionRevokeCommand.unchanged(2) required Role
+member PermissionRevokeCommand.unchanged(team:) optional Object?
 member PermissionShowCommand.description getter -> String
 member PermissionShowCommand.name getter -> String
 member PermissionShowCommand.run method -> Future<int>

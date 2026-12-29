@@ -106,7 +106,10 @@ await exam.update({'score': 95, 'status': 'graded'});
 `old`, and a soft-deleting model also records `restored`. The values are
 read back from the database after the change (Spatie's `fresh()`), so
 defaults the database filled in are logged; dates are written as Laravel
-serializes them (`2026-10-28T07:30:00.000000Z`), enums as stored.
+serializes them (`2026-10-28T07:30:00.000000Z`), enums as stored. An
+encrypted attribute is logged decrypted, and one that cannot be decrypted as
+its stored text, so that it can still be replaced; leave such attributes out
+with `logExcept`.
 
 | `LogOptions` | Records |
 | :-- | :-- |

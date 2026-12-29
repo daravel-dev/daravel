@@ -42,6 +42,25 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
   static String _fraction(ColumnDefinition column) =>
       column.precision == null ? '' : '(${column.precision})';
 
+  static final RegExp _collationName = RegExp(
+    r'^[A-Za-z0-9_][A-Za-z0-9_.@ -]*$',
+  );
+
+  /// In quotes as Laravel's `PostgresGrammar::modifyCollate`, with the
+  /// letters that the names of `pg_collation` have beside those of [wrap]:
+  /// `nb_NO.utf8`, `und-x-icu`, `ca_ES@valencia`.
+  @override
+  String collateClause(ColumnDefinition column) {
+    final name = column.collationName;
+    if (name == null) {
+      return '';
+    }
+    if (!_collationName.hasMatch(name)) {
+      throw ArgumentError.value(name, 'collation', 'Invalid collation name');
+    }
+    return ' COLLATE "$name"';
+  }
+
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
       'CREATE INDEX ${wrap(index.nameFor(table))} ON ${wrap(table)} USING hnsw '
@@ -248,7 +267,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     final t = wrap(table);
     final c = wrap(column.name);
     return <String>[
-      'ALTER TABLE $t ALTER COLUMN $c TYPE ${typeFor(column)}',
+      'ALTER TABLE $t ALTER COLUMN $c TYPE ${typeFor(column)}${collateClause(column)}',
       'ALTER TABLE $t ALTER COLUMN $c ${column.isNullable ? 'DROP NOT NULL' : 'SET NOT NULL'}',
       if (column.hasDefault)
         'ALTER TABLE $t ALTER COLUMN $c SET${defaultClause(column)}'
@@ -365,6 +384,29 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   String get createSuffix =>
       ' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci';
 
+  /// What the blueprint names, in place of both of [createSuffix]: a
+  /// character set alone takes the collation the server has for it, and a
+  /// collation alone brings its character set. (Laravel adds the
+  /// connection's own other to it, which the server refuses when the two
+  /// do not belong together.)
+  @override
+  String tableOptions(Blueprint blueprint) {
+    final charset = blueprint.charsetName;
+    final collation = blueprint.collationName;
+    if (charset == null && collation == null) {
+      return createSuffix;
+    }
+    return '${charset == null ? '' : ' DEFAULT CHARACTER SET ${wrap(charset)}'}'
+        '${collation == null ? '' : ' COLLATE ${wrap(collation)}'}';
+  }
+
+  /// With `CHARACTER SET` in front, which is part of the type there.
+  @override
+  String collateClause(ColumnDefinition column) => switch (column.charsetName) {
+    null => super.collateClause(column),
+    final name => ' CHARACTER SET ${wrap(name)}${super.collateClause(column)}',
+  };
+
   @override
   String typeFor(ColumnDefinition column) => switch (column.type) {
     .increments => 'BIGINT',
@@ -469,6 +511,23 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     autoIncrement: '${row['extra']}'.contains('auto_increment'),
     primary: row['ckey'] == 'PRI',
     generation: _generation(row),
+    onUpdate: _onUpdate('${row['extra']}'),
+  );
+
+  /// MySQL has `on update CURRENT_TIMESTAMP(6)` in `extra`, between other
+  /// words (`DEFAULT_GENERATED`, `INVISIBLE`), and MariaDB
+  /// `on update current_timestamp(6)`, with `()` for no digits.
+  static String? _onUpdate(String extra) =>
+      switch (_updated.firstMatch(extra)) {
+        null => null,
+        final match when (int.tryParse(match[1] ?? '') ?? 0) > 0 =>
+          'CURRENT_TIMESTAMP(${match[1]})',
+        _ => 'CURRENT_TIMESTAMP',
+      };
+
+  static final RegExp _updated = RegExp(
+    r'\bon update current_timestamp(?:\((\d*)\))?',
+    caseSensitive: false,
   );
 
   /// MySQL marks an expression default `DEFAULT_GENERATED` in `extra` and
@@ -520,11 +579,20 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   String compileRename(String from, String to) =>
       'RENAME TABLE ${wrap(from)} TO ${wrap(to)}';
 
+  /// With `ON UPDATE CURRENT_TIMESTAMP(p)` for
+  /// [ColumnDefinition.useCurrentOnUpdate], of the types that Laravel's
+  /// `MySqlGrammar` gives it: `typeDateTime` and `typeTimestamp`.
   @override
   String compileColumn(ColumnDefinition column) {
-    final compiled = super.compileColumn(column);
-    final text = column.commentText;
-    return text == null ? compiled : '$compiled COMMENT ${literal(text)}';
+    final buffer = StringBuffer(super.compileColumn(column));
+    if (column.usesCurrentOnUpdate &&
+        (column.type == .dateTime || column.type == .timestamp)) {
+      buffer.write(' ON UPDATE CURRENT_TIMESTAMP${_fraction(column)}');
+    }
+    if (column.commentText case final text?) {
+      buffer.write(' COMMENT ${literal(text)}');
+    }
+    return buffer.toString();
   }
 
   @override

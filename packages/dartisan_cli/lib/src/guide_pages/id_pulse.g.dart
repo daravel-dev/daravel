@@ -134,10 +134,11 @@ menit, dikelompokkan (paling banyak 50 kelompok per jenis per bucket),
 selama 24 jam. Pemakaian memori tetap terbatas, seberapa pun sibuknya
 server.
 
-Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirim
-laporannya ke coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`),
-dan isolate yang menjawab dashboard menggabungkan laporan terakhir setiap
-worker dengan laporannya sendiri. Worker yang crash membawa laporannya
+Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirimnya ke
+coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`): hanya sepuluh
+menit tempat ia mencatat, bukan seluruh hari. Isolate yang menjawab dashboard
+menggabungkan kiriman setiap worker, untuk periode yang ditampilkan, dengan
+laporannya sendiri. Worker yang crash membawa laporannya
 pergi. Secara default data hidup di dalam proses: restart dimulai dari nol,
 dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.

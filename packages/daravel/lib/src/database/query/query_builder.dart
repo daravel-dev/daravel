@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
+import '../../foundation/exceptions.dart';
 import '../../foundation/shared_result.dart';
 import '../../http/response.dart' show Response;
 import '../../http/http_exceptions.dart';
@@ -14,6 +15,7 @@ import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import '../run_at_once.dart';
 import '../sqlite_driver.dart';
 import 'group_limit.dart';
 import 'paginator.dart';
@@ -55,6 +57,20 @@ class DaravelQueryException implements Exception {
   String toString() => 'DaravelQueryException: $message';
 }
 
+/// A query that another query can hold as a subquery: a [QueryBuilder], or
+/// a `ModelQuery`, which is held with its global scopes and without its soft
+/// deleted rows, as Laravel takes an Eloquent builder.
+///
+/// A query runs on one connection with all that is in it. A subquery on a
+/// connection to another database is an [ArgumentError], unless the server is
+/// the same and every table is named with its database (`reporting.reports`,
+/// MySQL and MariaDB).
+abstract interface class Subquery {
+  /// The query as it is now, for another query to keep.
+  @internal
+  QueryBuilder subqueryBuilder();
+}
+
 /// Fluent SQL builder (BLUEPRINT_V2 §7.5.3). Mutable like Laravel's; use
 /// [clone] to branch. Compiles through the grammar of the connection it runs
 /// on, so the same builder works on SQLite, PostgreSQL and MySQL.
@@ -63,7 +79,7 @@ class DaravelQueryException implements Exception {
 /// string checked when it is made), with the same SQL for both. Those typed
 /// `Object` also take a model's typed column (`User.cols.email`), which is
 /// a string at run time.
-final class QueryBuilder {
+final class QueryBuilder implements Subquery {
   /// A query on [table] through the database manager; `DB.table(...)` creates
   /// it, on the given connection or the default one.
   QueryBuilder(this._db, String table, {this._connection, QueryAst? ast})
@@ -91,6 +107,67 @@ final class QueryBuilder {
   /// to a builder, so copies share it.
   QueryBuilder clone() =>
       QueryBuilder(_db, _ast.table, connection: _connection, ast: _ast.clone());
+
+  @internal
+  @override
+  QueryBuilder subqueryBuilder() => clone();
+
+  /// [sub] as it is now, for this query to hold; refused when it was made for
+  /// another database, for it would read the tables of this one.
+  QueryAst _held(Subquery sub) {
+    final query = sub.subqueryBuilder();
+    if (!identical(query._db, _db) || query._connection != _connection) {
+      _refuseAnotherDatabase(query);
+    }
+    return query._ast;
+  }
+
+  void _refuseAnotherDatabase(QueryBuilder query) {
+    final own = _connection ?? _db.config.defaultConnection;
+    final other = query._connection ?? query._db.config.defaultConnection;
+    if (identical(query._db, _db) && other == own) {
+      return;
+    }
+    final theirs =
+        query._db.config.connections[other] ??
+        (throw ConfigException(
+          'Database connection [$other] is not configured.',
+        ));
+    final ours = _db.config.connections[own];
+    // Without ours the query itself says so when it runs.
+    if (ours == null || ours.readsTablesOf(theirs)) {
+      return;
+    }
+    final named = ours.readsTablesOf(theirs, qualified: true);
+    final tables = query._ast.tables.map(QueryAst.withoutAlias).toSet();
+    final bare = tables.where((table) => !table.contains('.')).toList();
+    if (named && bare.isEmpty) {
+      return;
+    }
+    String list(Iterable<String> tables) =>
+        tables.map((table) => '[$table]').join(', ');
+    final (space, reach) = dialect == .postgres
+        ? ('schema', 'in one database')
+        : ('database', 'on one server');
+    // Of a query that names some of them, the others may be anywhere, such as
+    // the pivot table of a relation.
+    final byName = !named
+        ? ''
+        : bare.length < tables.length
+        ? ' Or name ${list(bare)} with the $space too: both connections are '
+              '$reach.'
+        : dialect == .postgres
+        ? ' Or name each table with its schema: both are in one database.'
+        : ' Or name each table with its database '
+              '(${theirs.database}.${bare.first}): both are on one server.';
+    throw ArgumentError(
+      'A subquery on ${list(tables)} of '
+      'connection [$other] cannot be part of a query on connection [$own]: '
+      'all of a query runs on one connection, and there [$own] would answer '
+      'with tables of its own. Read the values first '
+      "(final ids = await subquery.pluck('id')) and give those.$byName",
+    );
+  }
 
   /// Creates a builder for a sub-query on [table] (same connection).
   QueryBuilder newQuery(String table) =>
@@ -122,11 +199,8 @@ final class QueryBuilder {
 
   /// Adds `(subquery) AS alias` to the select list (`selectSub`), or
   /// `EXISTS(subquery) AS alias` when [exists].
-  QueryBuilder selectSub(
-    QueryBuilder query,
-    String alias, {
-    bool exists = false,
-  }) => addSelect([SubSelect(query._ast.clone(), alias, exists: exists)]);
+  QueryBuilder selectSub(Subquery query, String alias, {bool exists = false}) =>
+      addSelect([SubSelect(_held(query), alias, exists: exists)]);
 
   /// Selects only distinct rows (`SELECT DISTINCT`).
   QueryBuilder distinct([bool value = true]) {
@@ -145,9 +219,9 @@ final class QueryBuilder {
 
   /// Queries the result of [sub] as a derived table named [alias]:
   /// `DB.table('x').fromSub(DB.table('orders').select([...]), 'o')`.
-  QueryBuilder fromSub(QueryBuilder sub, String alias) {
+  QueryBuilder fromSub(Subquery sub, String alias) {
     _ast
-      ..fromSubQuery = sub._ast.clone()
+      ..fromSubQuery = _held(sub)
       ..tableAlias = alias;
     return this;
   }
@@ -224,7 +298,14 @@ final class QueryBuilder {
       return this;
     }
     final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(whereClause(column, operator, actual, boolean: boolean));
+    return _add(
+      whereClause(
+        column,
+        operator,
+        actual is Subquery ? _held(actual) : actual,
+        boolean: boolean,
+      ),
+    );
   }
 
   // Of its own: a closure in [where] costs each call of it, not only this one.
@@ -336,7 +417,7 @@ final class QueryBuilder {
   }) {
     SqlTokens.boolean(boolean);
     final nested = QueryBuilder(_db, _ast.table, connection: _connection);
-    callback(nested);
+    refuseFuture(callback(nested) as Object?);
     if (nested._ast.wheres.isEmpty) {
       return this;
     }
@@ -359,21 +440,21 @@ final class QueryBuilder {
   QueryBuilder orWhereColumn(String first, String operator, String second) =>
       whereColumn(first, operator, second, 'OR');
 
-  /// `column IN (...)` for a list of [values], or for the rows of a
-  /// [QueryBuilder] subquery; [not] makes it `NOT IN`. An empty list matches
-  /// nothing, as in Laravel.
+  /// `column IN (...)` for a list of [values], or for the rows of a subquery,
+  /// a [QueryBuilder] or a model's query; [not] makes it `NOT IN`. An empty
+  /// list matches nothing, as in Laravel.
   QueryBuilder whereIn(
     String column,
     Object values, {
     bool not = false,
     String boolean = 'AND',
   }) {
-    if (values is QueryBuilder) {
+    if (values is Subquery) {
       return _add(
         InWhere(
           column,
           const [],
-          subQuery: values._ast.clone(),
+          subQuery: _held(values),
           not: not,
           boolean: boolean,
         ),
@@ -442,20 +523,19 @@ final class QueryBuilder {
 
   /// `EXISTS (subquery)`; [not] makes it `NOT EXISTS`.
   QueryBuilder whereExists(
-    QueryBuilder sub, {
+    Subquery sub, {
     bool not = false,
     String boolean = 'AND',
-  }) => _add(ExistsWhere(sub._ast.clone(), not: not, boolean: boolean));
+  }) => _add(ExistsWhere(_held(sub), not: not, boolean: boolean));
 
   /// `NOT EXISTS (subquery)`.
-  QueryBuilder whereNotExists(QueryBuilder sub) => whereExists(sub, not: true);
+  QueryBuilder whereNotExists(Subquery sub) => whereExists(sub, not: true);
 
   /// [whereExists] joined with `OR`.
-  QueryBuilder orWhereExists(QueryBuilder sub) =>
-      whereExists(sub, boolean: 'OR');
+  QueryBuilder orWhereExists(Subquery sub) => whereExists(sub, boolean: 'OR');
 
   /// [whereNotExists] joined with `OR`.
-  QueryBuilder orWhereNotExists(QueryBuilder sub) =>
+  QueryBuilder orWhereNotExists(Subquery sub) =>
       whereExists(sub, not: true, boolean: 'OR');
 
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
@@ -849,7 +929,7 @@ final class QueryBuilder {
       alias: _aliasOf(table),
     );
     if (first is void Function(JoinBuilder)) {
-      first(JoinBuilder(clause));
+      refuseFuture(first(JoinBuilder(clause)) as Object?);
     } else {
       clause.conditions.add(
         JoinCondition(
@@ -893,7 +973,7 @@ final class QueryBuilder {
 
   /// Joins the result of [sub] as [alias] on `first operator second`.
   QueryBuilder joinSub(
-    QueryBuilder sub,
+    Subquery sub,
     String alias,
     String first,
     String operator,
@@ -901,12 +981,7 @@ final class QueryBuilder {
     JoinType type = .inner,
   }) {
     final clause =
-        JoinClause(
-            type: type,
-            table: alias,
-            alias: alias,
-            subQuery: sub._ast.clone(),
-          )
+        JoinClause(type: type, table: alias, alias: alias, subQuery: _held(sub))
           ..conditions.add(
             JoinCondition(
               first: first,
@@ -1134,7 +1209,8 @@ final class QueryBuilder {
   ///
   /// As in Laravel, an order, a limit and an offset from before the first
   /// union are those of this query alone, and those after it of all rows.
-  QueryBuilder union(QueryBuilder other, {bool all = false}) {
+  QueryBuilder union(Subquery other, {bool all = false}) {
+    final query = _held(other);
     if (_ast.unions.isEmpty) {
       _ast
         ..firstOrders = <OrderClause>[..._ast.orders]
@@ -1144,12 +1220,12 @@ final class QueryBuilder {
         ..limit = null
         ..offset = null;
     }
-    _ast.unions.add(UnionClause(other._ast.clone(), all: all));
+    _ast.unions.add(UnionClause(query, all: all));
     return this;
   }
 
   /// Appends `UNION ALL` [other].
-  QueryBuilder unionAll(QueryBuilder other) => union(other, all: true);
+  QueryBuilder unionAll(Subquery other) => union(other, all: true);
 
   /// Applies [callback] only when [condition] is true (else [otherwise]).
   QueryBuilder when(
@@ -1158,9 +1234,9 @@ final class QueryBuilder {
     void Function(QueryBuilder query)? otherwise,
   ]) {
     if (condition) {
-      callback(this);
+      refuseFuture(callback(this) as Object?);
     } else if (otherwise != null) {
-      otherwise(this);
+      refuseFuture(otherwise(this) as Object?);
     }
     return this;
   }
@@ -1174,7 +1250,7 @@ final class QueryBuilder {
   /// Calls [callback] with the query and returns it, to reuse a set of
   /// conditions.
   QueryBuilder tap(void Function(QueryBuilder query) callback) {
-    callback(this);
+    refuseFuture(callback(this) as Object?);
     return this;
   }
 
@@ -2594,6 +2670,11 @@ final class QueryBuilder {
     ).firstMatch(table.trim());
     return match?.group(2);
   }
+
+  /// What the query calls its table instead of by its name, given to [from]
+  /// apart or in the name (`posts as p`); null when it does not.
+  @internal
+  String? get tableAlias => _ast.tableAlias ?? _aliasOf(_ast.table);
 }
 
 /// Fluent `ON` builder for closure joins.
