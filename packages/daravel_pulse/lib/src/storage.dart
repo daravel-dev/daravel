@@ -400,22 +400,19 @@ final class DatabasePulseStorage implements PulseStorage {
     // The newest [maxEntriesPerKind] of each card, by bucket (a catch-up
     // writes old buckets after new ones): every server's groups of a day
     // could be millions.
-    final entries = [
-      for (final kind in PulseRecorder.kinds)
-        ...(await _table('daravel_pulse_entries')
-                .where('kind', kind)
-                .where(
-                  'bucket_at',
-                  '>',
-                  start - PulseRecorder.bucket.inMilliseconds,
-                )
-                .orderBy('bucket_at', 'desc')
-                .orderBy('id', 'desc')
-                .limit(maxEntriesPerKind)
-                .get())
-            .reversed,
-    ];
-    for (final row in entries) {
+    // One statement for all the cards; each part reads the index by itself.
+    QueryBuilder newest(String kind) => _table('daravel_pulse_entries')
+        .select(['instance', 'bucket_at', 'kind', 'data'])
+        .where('kind', kind)
+        .where('bucket_at', '>', start - PulseRecorder.bucket.inMilliseconds)
+        .orderBy('bucket_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(maxEntriesPerKind);
+    final entries = await PulseRecorder.kinds
+        .map(newest)
+        .reduce((all, kind) => all.unionAll(kind))
+        .get();
+    for (final row in entries.reversed) {
       final instance = '${row['instance']}';
       of(instance);
       buckets

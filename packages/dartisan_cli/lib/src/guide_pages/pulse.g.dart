@@ -91,9 +91,10 @@ unchanged.
 - **Shadow parity drift.** Routes that answered differently from Laravel, with
   `withUpstream(shadowSampleRate:)`: the paths and kinds of the differences,
   never values.
-- **Exceptions.** Server errors grouped by class and by the first frame in
-  your code, with the latest message and stack trace. 4xx responses
-  (validation, not found, forbidden) are not exceptions here.
+- **Exceptions.** Server errors, and what jobs throw (each attempt), grouped by
+  class and by the first frame in your code, with the latest message and stack
+  trace. 4xx responses (validation, not found, forbidden) are not exceptions
+  here.
 - **Queues and jobs.** The pending jobs of each queue in `PULSE_QUEUES`, the
   `failed_jobs` rows of the period (from every worker process, as they come
   from the table), and the slow or failed jobs this server's isolates ran.
@@ -130,7 +131,9 @@ server shows its rows only with `PULSE_STORAGE_DRIVER=database`
 that process.
 
 Name the turn, not the loop: a scope that is open for more than an hour is not
-listed, nor what a queue worker or the scheduler itself asks the database.
+listed, and its queries count for the job, the task or the request around it, if
+there is one. Nor is what a queue worker or the scheduler itself asks the
+database.
 Without a scope of your own (`app.run` alone is `command`), nothing is counted.
 
 A query counts for the innermost of these. A `sync` job or a named scope in a
@@ -142,8 +145,9 @@ hide a page.
 Not every repeat is an N+1. A job that reads a table page by page, writes in
 batches or pushes many jobs runs one statement often, and is listed too. Look
 at the statement: a lookup of one row (`WHERE id = ?`) is the one to load for
-all rows at once. A worker can have a higher `PULSE_N_PLUS_ONE_THRESHOLD` in
-its own environment.
+all rows at once. Where jobs do so by design, set
+`PULSE_WORK_QUERY_THRESHOLD`: from this many queries on, a job, a task or a
+scope is listed, in place of the two thresholds, which stay those of requests.
 
 ## Settings
 
@@ -155,6 +159,7 @@ its own environment.
 | `PULSE_SLOW_QUERIES_THRESHOLD` | `1000` | Milliseconds from which a query is listed |
 | `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Repeats of one statement in a request, a job, a scheduled task or a named scope that are listed |
 | `PULSE_QUERY_STORM_THRESHOLD` | `25` | Queries in one of these that are listed, whatever they are |
+| `PULSE_WORK_QUERY_THRESHOLD` | the two above | Queries from which a job, a scheduled task or a named scope is listed, in place of the two above; Daravel's own |
 | `PULSE_POOL_WAIT_THRESHOLD` | `20` | Milliseconds of waiting for a connection that are listed |
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Drifts of one route in the period from which the Shadow parity drift card marks it; Daravel's own |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milliseconds from which a job is listed |
@@ -171,13 +176,17 @@ The threshold keys are Laravel Pulse's, so one `.env` serves both.
 Each isolate keeps a `PulseRecorder`: request counts by minute, and the
 slow requests, slow queries, exceptions and jobs in ten-minute buckets,
 grouped (at most 50 groups of a kind per bucket), for 24 hours. Memory stays
-bounded however busy the server is.
+bounded however busy the server is, and so does what a worker sends. The first
+50 keep their places, which need not be the slowest: a card says how many more
+there were.
 
 With `APP_ISOLATES` above 1, an isolate that recorded something sends it to
 the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`): only the ten
 minutes it recorded in, not the whole day. The isolate answering the
 dashboard merges what every worker sent, of the period shown, with its own
-report. A worker that crashes takes its report with it. By default
+report. A worker that crashes takes its report with it. Embedded
+workers ([deployment](deployment.md#one-process-embedded-queue-and-scheduler)) send theirs in the same way, also
+beside a server with one isolate. By default
 data lives in the process: a restart starts from zero, and two servers
 behind a load balancer each show their own.
 
@@ -269,7 +278,9 @@ or splitting one. The dashboard waits two seconds at most for its
 isolate's write, then reads what is stored (five seconds at most outside
 a transaction on the storage's connection, as above, else it shows its
 own server), at most 5,000 entries of a card, those of the
-newest buckets: past them, the card leaves the oldest out. Rows older than
+newest buckets: past them, the card leaves the oldest out. One query reads the
+entries of all cards, so a load of the page is five queries over any range (and
+those of the queue sizes and the failed jobs, when they are in the database). Rows older than
 a day are removed outside the writes, a few hundred at a time, by one
 isolate of the cluster at a time, which stops when another took its lease
 over or the lease ran out. Each delete checks again, in the statement,
