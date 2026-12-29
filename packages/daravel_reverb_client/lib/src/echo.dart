@@ -160,6 +160,17 @@ final class Echo {
   /// and how often in a row it did so without one confirmed.
   Timer? _againTimer;
   int _again = 0;
+
+  /// Whether the server refused a message since [_againTimer] last ran.
+  bool _refused = false;
+
+  /// The channels unsubscribed from lately, oldest first, each with when
+  /// ([_up]): no server confirms that, so any of them may be the message
+  /// that a refusal is about.
+  final Map<String, Duration> _left = {};
+
+  /// The one of [_left] that was sent again last.
+  String? _undoing;
   bool _closing = false;
 
   /// The connection's socket id once connected: the `X-Socket-ID` header
@@ -277,11 +288,21 @@ final class Echo {
     }
     _channels.remove(name);
     if (channel.subscribed) {
-      _send({
-        'event': 'pusher:unsubscribe',
-        'data': {'channel': name},
-      });
+      channel._subscribed = false;
+      _unsubscribe(name);
     }
+  }
+
+  void _unsubscribe(String name) {
+    final now = _up.elapsed;
+    // A refusal takes no longer than a pong.
+    _left
+      ..removeWhere((_, sent) => now - sent > pongTimeout)
+      ..[name] = now;
+    _send({
+      'event': 'pusher:unsubscribe',
+      'data': {'channel': name},
+    });
   }
 
   /// Leaves every channel.
@@ -490,6 +511,9 @@ final class Echo {
         .._pending = false
         .._sent = null;
     }
+    _left.clear();
+    _undoing = null;
+    _refused = false;
     if (auth case final ClosableEchoAuth closable) {
       closable.close(socketId);
     }
@@ -536,16 +560,32 @@ final class Echo {
 
   /// The server refused a message for its rate limit, without saying which:
   /// the subscriptions it has not confirmed are sent again after a pause, a
-  /// longer one each time that confirmed none, until it takes them.
+  /// longer one each time that confirmed none, until it takes them. So are
+  /// the unsubscribes, one with each pause: one that no refusal followed
+  /// has been taken.
   void _sendAgain() {
     if (_againTimer != null ||
-        !_channels.values.any((channel) => channel._sent != null)) {
+        (_left.isEmpty &&
+            !_channels.values.any((channel) => channel._sent != null))) {
       return;
     }
     _againTimer = Timer(_delay(_again++), () {
       _againTimer = null;
-      for (final channel in [..._channels.values]) {
-        channel._sendAgain();
+      final refused = _refused;
+      _refused = false;
+      if (!refused) {
+        _again = 0;
+        _left.remove(_undoing);
+      }
+      _undoing = _left.keys.firstOrNull;
+      if (refused) {
+        for (final channel in [..._channels.values]) {
+          channel._sendAgain();
+        }
+      }
+      if (_undoing case final name?) {
+        _unsubscribe(name);
+        _sendAgain();
       }
     });
   }
@@ -625,11 +665,18 @@ final class Echo {
           final code = data['code'];
           _abandon(code is int ? code : null);
         } else if (data['code'] == 4301) {
+          _refused = true;
           _sendAgain();
         }
       default:
-        if (channelName is String && event is String) {
-          _channels[channelName]?._receive(event, decoded['data']);
+        if (channelName is! String || event is! String) {
+          return;
+        }
+        if (_channels[channelName] case final channel?) {
+          channel._receive(event, decoded['data']);
+        } else if (event == 'pusher_internal:subscription_succeeded') {
+          // Left before the server said so: it has it, and nobody else does.
+          _unsubscribe(channelName);
         }
     }
   }
@@ -807,6 +854,7 @@ base class EchoChannel {
       _echo.leaveChannel(name);
       return;
     }
+    _echo._left.remove(name);
     _echo._send(
       _sent = {
         'event': 'pusher:subscribe',
@@ -816,7 +864,8 @@ base class EchoChannel {
   }
 
   /// Sends the subscription again when the server has not answered it; one
-  /// left meanwhile is undone, in case the server has it after all.
+  /// left meanwhile is undone, in case the server has it after all (when it
+  /// says so later, [Echo] undoes it once more).
   void _sendAgain() {
     final sent = _sent;
     if (sent == null) {
@@ -827,8 +876,10 @@ base class EchoChannel {
       return;
     }
     _pending = false;
-    _subscribed = true;
-    _echo.leaveChannel(name);
+    _sent = null;
+    _echo
+      .._channels.remove(name)
+      .._unsubscribe(name);
   }
 
   void _receive(String event, Object? raw) {
@@ -837,6 +888,10 @@ base class EchoChannel {
         _pending = false;
         _sent = null;
         _echo._again = 0;
+        if (_subscribed) {
+          // Sent twice ([_sendAgain]), and confirmed twice.
+          return;
+        }
         _subscribed = true;
         if (_cancelled) {
           // Left while subscribing: leave now, and tell no listener.

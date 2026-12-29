@@ -359,6 +359,137 @@ void main() {
       await until(() => client.channels['b']!.subscribed, 'joined after all');
     });
 
+    // The refusal, as the servers send it.
+    void refuse(WebSocket socket) => FakePusher.say(socket, {
+      'event': 'pusher:error',
+      'data': {'code': 4301, 'message': 'Rate limit exceeded'},
+    });
+    void confirm(WebSocket socket, String channel) => FakePusher.say(socket, {
+      'event': 'pusher_internal:subscription_succeeded',
+      'channel': channel,
+      'data': '{}',
+    });
+
+    test('a channel left before its confirmation is undone when that comes '
+        'late, also when the limit refuses that, too', () async {
+      // The server takes its time over `a`: an unsubscribe before that finds
+      // nothing. `b` it refuses, and then an unsubscribe twice.
+      final there = <Object>{};
+      var refusals = 0;
+      WebSocket? connection;
+      server.intercept = (frame, socket) {
+        connection = socket;
+        final channel = (frame['data']! as Map<String, Object?>)['channel']!;
+        if (frame['event'] == 'pusher:unsubscribe') {
+          if (refusals > 0) {
+            refusals--;
+            refuse(socket);
+          } else {
+            there.remove(channel);
+          }
+        } else if (channel == 'b') {
+          if (subscribes('b') > 1) {
+            return false;
+          }
+          refuse(socket);
+        }
+        return true;
+      };
+      final client = echo();
+      final left = client.channel('a');
+      client
+        ..channel('b')
+        ..connect();
+      await until(() => subscribes('b') == 1, 'b refused');
+      client.leave('a');
+      await until(() => client.channels['b']!.subscribed, 'b in the end');
+      expect(left.subscribed, isFalse, reason: 'never confirmed, and left');
+      await settle();
+      there.add('a');
+      refusals = 2;
+      confirm(connection!, 'a');
+      await until(() => there.isEmpty, 'a undone on the server');
+      expect(left.subscribed, isFalse);
+      // And then nothing more.
+      await settle();
+      final sent = server.received.length;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(server.received, hasLength(sent));
+    });
+
+    test('channels left at once are all undone in the end', () async {
+      final names = ['a', 'b', 'c', 'd', 'e'];
+      final client = echo()..connect();
+      for (final name in names) {
+        client.channel(name);
+      }
+      await until(
+        () => client.channels.values.every((c) => c.subscribed),
+        'subscribed',
+      );
+      limit(2, const Duration(milliseconds: 300));
+      final limited = server.intercept!;
+      final taken = <Object?>{};
+      server.intercept = (frame, socket) {
+        if (limited(frame, socket)) {
+          return true;
+        }
+        if (frame['event'] == 'pusher:unsubscribe') {
+          taken.add((frame['data']! as Map<String, Object?>)['channel']);
+        }
+        return false;
+      };
+      client
+        ..leaveAll()
+        // Joined again before that is through: it stays.
+        ..channel('e');
+      await until(
+        () => taken.containsAll(['a', 'b', 'c', 'd']),
+        'all of them, only $taken',
+      );
+      await until(() => client.channels['e']!.subscribed, 'e');
+      await settle();
+      final sent = server.received.length;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(server.received, hasLength(sent));
+      expect(
+        server.received.lastWhere(
+          (f) => (f['data']! as Map<String, Object?>)['channel'] == 'e',
+        )['event'],
+        'pusher:subscribe',
+      );
+    });
+
+    test('a channel that is confirmed twice is subscribed once', () async {
+      server
+        ..presence = {
+          '1': {'name': 'Ani'},
+        }
+        ..confirmDelay = const Duration(milliseconds: 300)
+        ..intercept = (frame, socket) {
+          if (subscribes('b') != 1 || frame['event'] != 'pusher:subscribe') {
+            return false;
+          }
+          refuse(socket);
+          return true;
+        };
+      final client = echo(
+        auth: EchoAuth.custom((_, _) => {'auth': 'key:signature'}),
+      );
+      var told = 0;
+      var here = 0;
+      client.join('room')
+        ..subscribedTo(() => told++)
+        ..here((_) => here++);
+      client.connect();
+      await until(() => subscribes('presence-room') == 1, 'sent');
+      client.channel('b');
+      await until(() => client.channels['b']!.subscribed, 'b in the end');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(subscribes('presence-room'), greaterThan(1));
+      expect((told, here), (1, 1));
+    });
+
     test(
       'authorized once: the frame is sent again, not the question',
       () async {
