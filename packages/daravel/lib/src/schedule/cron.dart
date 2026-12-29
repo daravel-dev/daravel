@@ -1,3 +1,5 @@
+import 'package:timezone/timezone.dart' as tz;
+
 import '../foundation/exceptions.dart';
 
 /// Raised for malformed cron expressions.
@@ -133,28 +135,49 @@ final class CronExpression {
       _dayMatches(time);
 
   /// The next matching minute strictly after [after] (within four years): in
-  /// UTC for a time in UTC, else in local time, where a time that the clock
-  /// skips comes later, and one that it repeats once.
+  /// UTC for a time in UTC, in its zone for a `TZDateTime`, else in local time.
+  /// There a time that the clock skips comes later, and one that it repeats
+  /// once.
   DateTime? next(DateTime after) {
-    var fields = _next(after);
     if (after.isUtc) {
-      return fields;
+      return _next(after);
     }
-    while (fields != null) {
-      final local = DateTime(
-        fields.year,
-        fields.month,
-        fields.day,
-        fields.hour,
-        fields.minute,
-      );
-      if (local.isAfter(after)) {
-        return local;
+    // Shortly after the clock went forward a time that it skipped is still to
+    // come. As in [ScheduledTask.isDue], by 3 hours at most.
+    final skipped =
+        after.timeZoneOffset -
+        after.subtract(const Duration(hours: 3)).timeZoneOffset;
+    var fields = _wall(after);
+    if (skipped > Duration.zero) {
+      fields = fields.subtract(skipped);
+    }
+    DateTime? best;
+    for (
+      var next = _next(fields);
+      // No time comes before the one its fields say.
+      next != null && (best == null || next.isBefore(_wall(best)));
+      next = _next(next)
+    ) {
+      final time = after is tz.TZDateTime
+          ? tz.TZDateTime(
+              after.location,
+              next.year,
+              next.month,
+              next.day,
+              next.hour,
+              next.minute,
+            )
+          : DateTime(next.year, next.month, next.day, next.hour, next.minute);
+      if (time.isAfter(after) && (best == null || time.isBefore(best))) {
+        best = time;
       }
-      fields = _next(fields);
     }
-    return null;
+    return best;
   }
+
+  /// The calendar and the clock of [time], as a UTC time.
+  static DateTime _wall(DateTime time) =>
+      DateTime.utc(time.year, time.month, time.day, time.hour, time.minute);
 
   /// [next] by the calendar and the clock alone, as a UTC time.
   DateTime? _next(DateTime after) {
