@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
+import '../foundation/directory_listing.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/file_mutex.dart';
@@ -482,7 +483,8 @@ final class LocalDisk implements Disk {
       return const <String>[];
     }
     final result = <String>[];
-    await for (final entity in dir.list(
+    await for (final entity in listDirectory(
+      dir,
       recursive: recursive,
       followLinks: false,
     )) {

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/directory_listing.dart';
 import '../foundation/file_mutex.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
@@ -1980,7 +1981,7 @@ final class FileStore
           return;
         }
         var deleted = false;
-        await for (final entity in dir.list(followLinks: false)) {
+        await for (final entity in listDirectory(dir, followLinks: false)) {
           final name = p.basename(entity.path);
           if (name == _locksName || name == _mutexName) {
             continue;
@@ -2010,7 +2011,7 @@ final class FileStore
     final first = isolateLocks;
     if (first != null && await dir.exists()) {
       try {
-        await for (final entry in dir.list()) {
+        await for (final entry in listDirectory(dir)) {
           if (entry is! File || !entry.path.endsWith('.lock')) {
             continue;
           }
@@ -2052,7 +2053,7 @@ final class FileStore
       if (!await dir.exists()) {
         return 0;
       }
-      top = await dir.list(followLinks: false).toList();
+      top = await listDirectory(dir, followLinks: false).toList();
     } on FileSystemException {
       return 0;
     }
@@ -2065,7 +2066,7 @@ final class FileStore
       final locks = name == _locksName;
       final List<FileSystemEntity> files;
       try {
-        files = await sub.list(followLinks: false).toList();
+        files = await listDirectory(sub, followLinks: false).toList();
       } on FileSystemException {
         continue;
       }

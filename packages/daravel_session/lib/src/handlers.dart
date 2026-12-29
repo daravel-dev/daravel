@@ -199,7 +199,7 @@ final class FileSessionHandler
     var reachedEnd = true;
     // Breaking out of `await for` cancels the listing, which releases the
     // directory handle (Windows refuses to delete a directory being read).
-    await for (final entry in dir.list(followLinks: false)) {
+    await for (final entry in listDirectory(dir, followLinks: false)) {
       if (skipped < _gcPosition) {
         skipped++;
         continue;

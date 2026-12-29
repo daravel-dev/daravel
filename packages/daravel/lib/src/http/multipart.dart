@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/directory_listing.dart';
 import '../foundation/env.dart';
 import 'body_chunks.dart';
 import 'http_exceptions.dart';
@@ -604,7 +605,7 @@ Future<void> sweepUploads() async {
   final before = DateTime.now().subtract(const Duration(days: 1));
   final temporary = Directory.systemTemp;
   try {
-    await for (final entry in temporary.list(followLinks: false)) {
+    await for (final entry in listDirectory(temporary, followLinks: false)) {
       final name = p.basename(entry.path);
       if (entry is Directory && name.startsWith(_ownDirectory)) {
         final empty = (await entry.stat()).modified.isBefore(before);
@@ -626,7 +627,7 @@ Future<void> sweepUploads() async {
 Future<bool> _sweep(Directory directory, DateTime before) async {
   var found = false;
   try {
-    await for (final entry in directory.list(followLinks: false)) {
+    await for (final entry in listDirectory(directory, followLinks: false)) {
       if (entry is! File || !_ownName.hasMatch(p.basename(entry.path))) {
         continue;
       }

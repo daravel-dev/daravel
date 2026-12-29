@@ -134,6 +134,27 @@ Iterable<(String, File)> _testFiles() sync* {
   }
 }
 
+/// The library files of every package with their path under `packages`,
+/// comment lines left empty.
+Iterable<(String, String)> _packageSources() sync* {
+  final root = p.normalize(p.join(Directory.current.path, '..'));
+  for (final package in Directory(root).listSync().whereType<Directory>()) {
+    final lib = p.join(package.path, 'lib');
+    if (!Directory(lib).existsSync()) {
+      continue;
+    }
+    for (final file in _dartFiles(lib)) {
+      yield (
+        p.relative(file.path, from: root).replaceAll(r'\', '/'),
+        [
+          for (final line in file.readAsLinesSync())
+            line.trimLeft().startsWith('//') ? '' : line,
+        ].join('\n'),
+      );
+    }
+  }
+}
+
 void main() {
   test('no test sets the working directory: dart test runs the files of a '
       'package as isolates of one process', () {
@@ -270,6 +291,30 @@ void main() {
     final gone = _knownFutureFields.keys.toSet().difference(found);
     expect(unknown, isEmpty, reason: 'new Future or Completer fields');
     expect(gone, isEmpty, reason: 'listed but no longer there');
+  });
+
+  test('no package lists a folder with Directory.list(): an isolate that '
+      'ends meanwhile takes the process with it', () {
+    // listDirectory (foundation/directory_listing.dart) gives the same
+    // stream, and listSync is safe too.
+    final lists = RegExp(
+      r'([\w)\]]+)\s*\.list\(\s*(?:\)|recursive:|followLinks:)',
+    );
+    // The validation rule.
+    const others = {'Rules', '_chain'};
+    final offenders = <String>[];
+    for (final (path, text) in _packageSources()) {
+      if (path == 'daravel/lib/src/foundation/directory_listing.dart') {
+        continue;
+      }
+      for (final match in lists.allMatches(text)) {
+        if (!others.contains(match.group(1))) {
+          final line = '\n'.allMatches(text.substring(0, match.end)).length + 1;
+          offenders.add('$path:$line');
+        }
+      }
+    }
+    expect(offenders, isEmpty);
   });
 
   test('periodic timers and stream listeners are detached or known', () {

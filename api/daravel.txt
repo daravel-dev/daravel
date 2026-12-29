@@ -4020,6 +4020,7 @@ lib daravel.dart jsonDate
 lib daravel.dart jsonTypeOf
 lib daravel.dart laravelErrorResponse
 lib daravel.dart laravelImplicitRules
+lib daravel.dart listDirectory
 lib daravel.dart listReplicaGenerations
 lib daravel.dart liveDoctorAccess
 lib daravel.dart looksPhpSerialized
@@ -4391,6 +4392,7 @@ lib foundation.dart escapeHtml
 lib foundation.dart inject
 lib foundation.dart isSensitiveKeyName
 lib foundation.dart jsonDate
+lib foundation.dart listDirectory
 lib foundation.dart looksPhpSerialized
 lib foundation.dart maybeInject
 lib foundation.dart normalizeKeyName
@@ -17352,6 +17354,10 @@ top link(classes:) optional String?
 top link(href:) required String
 top link(id:) optional String?
 top link(rel:) required String
+top listDirectory function -> Stream<FileSystemEntity>
+top listDirectory(0) required Directory
+top listDirectory(followLinks:) optional bool = true
+top listDirectory(recursive:) optional bool = false
 top listReplicaGenerations function -> Future<List<String>>
 top listReplicaGenerations(0) required Disk
 top listReplicaGenerations(1) required String

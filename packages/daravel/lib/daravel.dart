@@ -29,6 +29,7 @@ export 'src/foundation/cancellation.dart';
 export 'src/foundation/config.dart';
 export 'src/foundation/config_validator.dart';
 export 'src/foundation/container.dart';
+export 'src/foundation/directory_listing.dart' show listDirectory;
 export 'src/foundation/env.dart';
 export 'src/foundation/exceptions.dart';
 export 'src/foundation/ids.dart';
