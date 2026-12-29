@@ -38,7 +38,6 @@ void main() {
             })
             .withLogLevel(LogLevel.emergency)
             .withSession()
-            .withMigrations(const [CreateSessionsTable()])
             .withRouting(
               webMiddleware: const [],
               web: (router) {
@@ -59,23 +58,32 @@ void main() {
             .create();
         await app.boot();
         addTearDown(app.shutdown);
-        final handler = _FailingSweep();
+        // Not `sessions`: that of a server may be somebody's, and other tests
+        // write to it meanwhile.
+        final table = 'sweep_${pid}_${DateTime.now().microsecondsSinceEpoch}';
+        final handler = _FailingSweep(table);
         app.container.make<SessionManager>().extend('failing', (_) => handler);
-        await app.run(() async {
-          await App.make<Migrator>().run();
-          await DB.table('sessions').delete();
-        });
-        addTearDown(() => app.run(() => DB.table('sessions').delete()));
+        await app.run(
+          () => Schema.create(table, (t) {
+            t.string('id').primary();
+            t.unsignedBigInteger('user_id').nullable();
+            t.string('ip_address', length: 45).nullable();
+            t.text('user_agent').nullable();
+            t.longText('payload');
+            t.integer('last_activity');
+          }),
+        );
+        addTearDown(() => app.run(() => Schema.drop(table)));
 
         final inside = await TestClient(app).post('/in');
         expect(inside.status, 200);
         expect(handler.sweeps, 0);
-        expect(await app.run(() => DB.table('sessions').count()), 1);
+        expect(await app.run(() => DB.table(table).count()), 1);
 
         final outside = await TestClient(app).post('/out');
         expect(outside.status, 200);
         expect(handler.sweeps, 1);
-        expect(await app.run(() => DB.table('sessions').count()), 2);
+        expect(await app.run(() => DB.table(table).count()), 2);
       },
       tags: name == 'PostgreSQL' ? 'integration' : null,
     );
@@ -94,7 +102,13 @@ final class _InTransaction implements Middleware {
 
 /// The table, with a sweep that the database refuses.
 final class _FailingSweep implements SessionHandler {
-  final _table = DatabaseSessionHandler(lifetime: const Duration(hours: 1));
+  _FailingSweep(String table)
+    : _table = DatabaseSessionHandler(
+        table: table,
+        lifetime: const Duration(hours: 1),
+      );
+
+  final DatabaseSessionHandler _table;
   int sweeps = 0;
 
   @override
