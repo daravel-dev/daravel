@@ -59,13 +59,18 @@ void main() {
     final folder = Directory(p.join(store.directory, 'aa'))..createSync();
     final long = DateTime.now().subtract(const Duration(days: 9));
     final others = [
-      for (final name in ['old.json', 'settings-of-mine.json', 'export.tmp'])
+      for (final name in [
+        'old.json',
+        'settings-of-mine.json',
+        'export.tmp',
+        '${'a' * 40}.json.backup.tmp',
+      ])
         File(p.join(folder.path, name))
           ..writeAsStringSync('{"e":1,"v":"old"}')
           ..setLastModifiedSync(long),
     ];
     expect(await store.pruneExpired(), 1);
-    expect(others.where((file) => file.existsSync()), hasLength(3));
+    expect(others.where((file) => file.existsSync()), hasLength(4));
   });
 
   test('one that is not empty is a mutex all the same', () async {

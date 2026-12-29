@@ -85,6 +85,25 @@ void main() {
     expect(await a.forget('session'), isTrue);
   });
 
+  test('nor is one that can be looked for a moment later', () async {
+    for (final call in [
+      () => a.replace('session', 'extended'),
+      () => a.forget('session'),
+    ]) {
+      await a.put('session', 'active');
+      var looks = 0;
+      // As when the permission comes back between the look and the question why.
+      final there = IOOverrides.runZoned(
+        call,
+        fseGetType: (path, followLinks) async => looks++ == 0
+            ? FileSystemEntityType.notFound
+            : FileSystemEntityType.file,
+      );
+      expect(await there, isTrue);
+    }
+    expect(await a.get('session'), isNull);
+  });
+
   group('a write that takes longer than the lock lasts', () {
     const short = Duration(milliseconds: 100);
 

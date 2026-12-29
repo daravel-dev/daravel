@@ -1985,8 +1985,9 @@ final class FileStore
   /// What is at [path], a link itself and not what it leads to. The system
   /// calls everything not found that it cannot look at (a folder without
   /// permission, a share that is gone): that is an error here, and nothing is
-  /// there only where there is no such file or folder. One that Windows
-  /// refuses for the moment is looked at again, as [_delete] does.
+  /// there only where there is no such file or folder. One that can be opened
+  /// all the same is looked at again, and so is one that Windows refuses for
+  /// the moment, as in [_delete].
   static Future<FileSystemEntityType> _typeOf(String path) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
@@ -1997,7 +1998,10 @@ final class FileStore
       try {
         // Says why; [File.length] does not always, on Windows.
         await (await File(path).open()).close();
-        return type; // It has come since.
+        // It has come since, or could not be looked at before.
+        if (waited.elapsed > _replaceTimeout) {
+          return FileSystemEntityType.file;
+        }
       } on FileSystemException catch (error) {
         final code = error.osError?.errorCode;
         // No such file; no such path on Windows, not a directory elsewhere.
@@ -2176,9 +2180,10 @@ final class FileStore
   }
 
   /// The names of the files that this store makes for its entries and locks,
-  /// and while it writes them: whoever made another knows what it is for.
+  /// and while it writes them ([_tempSuffix]): whoever made another knows what
+  /// it is for.
   static final RegExp _ours = RegExp(
-    r'^[0-9a-f]{40}\.(json|lock)(\..+\.tmp)?$',
+    r'^[0-9a-f]{40}\.(json|lock)(\.\d+_[0-9a-f_]+\.tmp)?$',
   );
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of

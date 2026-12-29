@@ -68,6 +68,18 @@ final class TagSetCacheStore
   /// gives it its id, and the others read that.
   Future<String> _tagId(String name) async {
     final key = _tagKey(name);
+    return await _wholeId(key) ??
+        // Damaged, and of several that find it so one alone gives a new one.
+        await Lock(store, '$key:repair').block(
+          const Duration(seconds: 5),
+          () async => await _wholeId(key) ?? await _resetTag(name),
+          interval: const Duration(milliseconds: 10),
+        );
+  }
+
+  /// The id at [key], which gets one when there is none; null for one that is
+  /// damaged.
+  Future<String?> _wholeId(String key) async {
     var id = await _strict(store, key);
     if (id == null) {
       final first = _newId();
@@ -76,14 +88,7 @@ final class TagSetCacheStore
       }
       id = await _strict(store, key);
     }
-    if (id is String && id.isNotEmpty) {
-      return id;
-    }
-    // It is none, and of several that find it so one alone gives a new one.
-    return Lock(store, key).block(const Duration(seconds: 5), () async {
-      final id = await _strict(store, key);
-      return id is String && id.isNotEmpty ? id : _resetTag(name);
-    }, interval: const Duration(milliseconds: 10));
+    return id is String && id.isNotEmpty ? id : null;
   }
 
   static String _newId() => [
