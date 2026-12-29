@@ -362,7 +362,10 @@ Object? _sqliteDefault(ColumnInfo column) {
     final blob when blob.startsWith("X'") => (blob,),
     _ when text.startsWith("'") || text.startsWith('"') =>
       text.substring(1, text.length - 1).replaceAll(text[0] * 2, text[0]),
-    _ => num.tryParse(text) ?? text,
+    // Not all that Dart reads as a number: NaN is a word.
+    _ when _decimal.hasMatch(text) || _hexadecimal.hasMatch(text) =>
+      num.tryParse(text) ?? text,
+    _ => text,
   };
   final type = column.type.toUpperCase();
   if (!type.contains('INT')) {
@@ -415,6 +418,8 @@ final RegExp _fraction = RegExp(r'^[+-]?\d*\.\d*$');
 final RegExp _numberType = RegExp(
   r'^(?:smallint|integer|bigint|numeric|real|double)\b',
 );
+
+final RegExp _hexadecimal = RegExp(r'^[+-]?0[xX][0-9a-fA-F]+$');
 
 final RegExp _decimal = RegExp(
   r'^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$',

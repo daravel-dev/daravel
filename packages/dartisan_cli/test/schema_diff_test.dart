@@ -869,6 +869,10 @@ void main() {
         ("TEXT DEFAULT 'it''s \"x\"'", 'TEXT DEFAULT "it\'s ""x"""'),
         ('INTEGER DEFAULT 16', 'INTEGER DEFAULT 0x10'),
         ('INTEGER DEFAULT -16', 'INTEGER DEFAULT -0X10'),
+        // Words to SQLite, which Dart reads as numbers.
+        ('INTEGER DEFAULT NaN', 'INTEGER DEFAULT NaN'),
+        ('INTEGER DEFAULT NaN', "INTEGER DEFAULT 'NaN'"),
+        ("REAL DEFAULT 'Infinity'", 'REAL DEFAULT Infinity'),
         // As Laravel's `Grammar::getDefaultValue` writes a number and a
         // boolean, into a column that makes numbers of them.
         ('INTEGER DEFAULT 0', "integer DEFAULT '0'"),
