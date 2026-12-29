@@ -323,7 +323,9 @@ final class HorizonMaster {
   /// Starts every plan at `minProcesses` and its timers.
   Future<void> start() async {
     _reports.listen(_onReport);
-    _signalAt = DateTime.now().microsecondsSinceEpoch;
+    // Less one: a command of the same clock tick (a millisecond or more on
+    // Windows) is not from before.
+    _signalAt = DateTime.now().microsecondsSinceEpoch - 1;
     for (final plan in config.plans) {
       _pools[plan.name.value] = [];
       _states[plan.name.value] = const ScalingState();
