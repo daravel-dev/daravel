@@ -362,8 +362,16 @@ final class MetricsRegistry {
           for (final (labels, value) in collect()) _labelKey(labels): value,
       };
 
-  /// Sums several snapshots (counters, gauges and histogram buckets).
-  static Map<String, Object?> merge(Iterable<Map<String, Object?>> snapshots) {
+  /// Sums several snapshots (counters, gauges and histogram buckets). Of a
+  /// name that is of two types, the first stays and the other is left out.
+  static Map<String, Object?> merge(Iterable<Map<String, Object?>> snapshots) =>
+      _merge(snapshots);
+
+  /// As [merge]; tells [onConflict] the names that are of two types.
+  static Map<String, Object?> _merge(
+    Iterable<Map<String, Object?>> snapshots, {
+    void Function(String name)? onConflict,
+  }) {
     final result = <String, Map<String, Object?>>{};
     for (final snapshot in snapshots) {
       for (final entry in snapshot.entries) {
@@ -377,15 +385,24 @@ final class MetricsRegistry {
             'series': <String, Object?>{},
           },
         );
+        if (metric['type'] != target['type']) {
+          onConflict?.call(entry.key);
+          continue;
+        }
         final series = target['series']! as Map<String, Object?>;
+        final places = metric['type'] == 'histogram'
+            ? _placesOf(
+                target['buckets']! as List<Object?>,
+                metric['buckets']! as List<Object?>,
+              )
+            : const <int>[];
         for (final s in (metric['series']! as Map<String, Object?>).entries) {
           if (metric['type'] == 'histogram') {
             final incoming = s.value! as Map<String, Object?>;
-            final add = _countsAt(
-              target['buckets']! as List<Object?>,
-              metric['buckets']! as List<Object?>,
-              incoming['counts']! as List<Object?>,
-            );
+            final from = incoming['counts']! as List<Object?>;
+            final add = [
+              for (final at in places) at < 0 ? 0 : from[at]! as int,
+            ];
             final existing = series[s.key] as Map<String, Object?>?;
             if (existing == null) {
               series[s.key] = <String, Object?>{
@@ -412,24 +429,26 @@ final class MetricsRegistry {
     return result;
   }
 
-  /// The [counts] of a histogram with the buckets [from], at the bounds [to]
-  /// of another isolate's. They include what is below, so at a bound that
-  /// [from] lacks they are those of the next one below it: too few there
-  /// perhaps, never too many.
-  static List<int> _countsAt(
-    List<Object?> to,
-    List<Object?> from,
-    List<Object?> counts,
-  ) => [
-    for (var i = 0; i < to.length; i++)
-      if (i < from.length && from[i] == to[i])
-        counts[i]! as int
-      else
-        switch (from.lastIndexWhere((b) => (b! as num) <= (to[i]! as num))) {
-          -1 => 0,
-          final at => counts[at]! as int,
-        },
-  ];
+  /// For each of the bounds [to], where the counts of a histogram with the
+  /// buckets [from], another isolate's perhaps, have what is up to there. They
+  /// include what is below, so for a bound that [from] lacks that is the next
+  /// one below it: too few there perhaps, never too many. -1: none is below.
+  static List<int> _placesOf(List<Object?> to, List<Object?> from) {
+    final places = <int>[];
+    var at = -1;
+    for (var i = 0; i < to.length; i++) {
+      final bound = to[i]! as num;
+      if (i < from.length && from[i] == bound) {
+        at = i;
+      } else {
+        while (at + 1 < from.length && (from[at + 1]! as num) <= bound) {
+          at++;
+        }
+      }
+      places.add(at);
+    }
+    return places;
+  }
 
   /// Prometheus exposition format (text 0.0.4) of this registry.
   String render() => renderSnapshot(snapshot());
@@ -1112,6 +1131,22 @@ final class AppMetrics {
   late final String _worker =
       Isolate.current.debugName ?? '${Isolate.current.hashCode}';
 
+  /// Where a scrape says that it left something out.
+  @internal
+  void Function(String message)? onWarning;
+
+  final Set<String> _warnedOf = <String>{};
+
+  void _warnOfTypes(String name) {
+    if (_warnedOf.add(name)) {
+      onWarning?.call(
+        'The metric [$name] is of one type in one isolate and of another type '
+        'in another. /metrics shows the first and leaves the other out: give '
+        'one of them another name.',
+      );
+    }
+  }
+
   /// The label key of `{'worker': _worker}`, built once.
   late final String _workerKey = _labelKey({'worker': _worker});
 
@@ -1357,10 +1392,10 @@ final class AppMetrics {
       final own = registry.snapshot();
       return MetricsRegistry.renderSnapshot(<String, Object?>{
         if (service is MetricsService && service._snapshots.isNotEmpty)
-          ...MetricsRegistry.merge([
+          ...MetricsRegistry._merge([
             own,
             ...service._snapshots.values.map(_decodeSnapshot),
-          ])
+          ], onConflict: _warnOfTypes)
         else
           ...own,
         // Of the process, not a sum.
@@ -1386,8 +1421,9 @@ final class AppMetrics {
     // Merged here, on the worker being scraped, not on the coordinator,
     // whose event loop answers every worker's rate limits and locks.
     final result = <String, Object?>{
-      ...MetricsRegistry.merge(
+      ...MetricsRegistry._merge(
         (answer['snapshots']! as List<Object?>).map((s) => _decodeSnapshot(s!)),
+        onConflict: _warnOfTypes,
       ),
       ...answer['coordinator']! as Map<String, Object?>,
     };

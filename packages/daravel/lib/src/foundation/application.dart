@@ -1202,7 +1202,7 @@ final class Application {
     final metrics = AppMetrics(
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
-    );
+    )..onWarning = logger.warning;
     // dartisan doctor --live (#448): only when DOCTOR_LIVE_TOKEN is set.
     if (config.section<LiveDoctorConfig>().enabled) {
       final doctor = _liveDoctor = LiveDoctor(channel: channel);

@@ -749,7 +749,11 @@ gauge of your own that is not a total a `worker` label. Without one, a gauge
 that every isolate sets to 100 shows 300 with one isolate and two embedded
 workers, as it does with three workers. A histogram needs the same buckets
 in every isolate: where they differ, those of one of them are shown, and
-one that an isolate does not have may count too few.
+one that an isolate does not have may count too few. A worker that is
+started again, embedded or under a supervisor, begins to count anew, and what
+the last one had counted leaves the sum. Prometheus takes a sum that goes down
+for a reset, so `rate()` and `increase()` can show a peak that is none at that
+moment, or miss what was counted around it.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` reads
 these from a running server and says what to do: back the rate limiter

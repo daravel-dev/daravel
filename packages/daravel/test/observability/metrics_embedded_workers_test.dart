@@ -82,22 +82,30 @@ void main() {
         embedQueue: true,
         embedWorkers: const ['demo'],
       );
+      // Once, by whoever asks first: the end of the test, or, after a scrape
+      // that failed, the tear-down, before the database is deleted.
+      late final stopped = _server!.shutdown().then((_) => served);
+      addTearDown(() => stopped);
       final watch = Stopwatch()..start();
+      const limit = Duration(seconds: 30);
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
+      Future<String> scrape(int port) async {
+        final request = await client.get('127.0.0.1', port, '/metrics');
+        return utf8.decodeStream(await request.close());
+      }
+
       var text = '';
       // A worker publishes once a second.
       while (!text.contains('demo_total 1') ||
           !text.contains('queue_jobs_total{status="processed"} 1')) {
-        if (watch.elapsed > const Duration(seconds: 30)) break;
+        if (watch.elapsed > limit) break;
         await Future<void>.delayed(const Duration(milliseconds: 100));
         final port = _server?.engine?.port;
         if (port == null) continue;
-        final request = await client.get('127.0.0.1', port, '/metrics');
-        text = await utf8.decodeStream(await request.close());
+        text = await scrape(port).timeout(limit - watch.elapsed);
       }
-      await _server!.shutdown();
-      expect(await served, 0);
+      expect(await stopped, 0);
 
       expect(text, contains('\ndemo_total 1\n'));
       expect(text, contains('\nqueue_jobs_total{status="processed"} 1\n'));
@@ -195,6 +203,28 @@ void main() {
       expect(line(text, 'took_bucket{le="4"}'), '7');
       expect(line(text, 'took_bucket{le="+Inf"}'), '7');
       expect(line(text, 'took_count'), '7');
+    });
+
+    test('a name that is a gauge here and a histogram there: the first stays, '
+        'and the rest is shown', () async {
+      start(createStandardCoordinator());
+      final warned = <String>[];
+      metrics.onWarning = warned.add;
+      metrics.registry.gauge('work', 'W.').set(5);
+      final registry = MetricsRegistry();
+      registry.histogram('work', 'W.', buckets: [1, 2]).observe(1.5);
+      registry.counter('done_total', 'D.').inc();
+      await coordinator.handle(MetricsService.serviceName, 'publish', {
+        'worker': 'daravel-demo',
+        'snapshot': jsonEncode(registry.snapshot()),
+      });
+      for (var i = 0; i < 2; i++) {
+        final text = await metrics.render();
+        expect(line(text, 'work'), '5');
+        expect(text, isNot(contains('work_')));
+        expect(line(text, 'done_total'), '1');
+      }
+      expect(warned.single, contains('[work]'));
     });
 
     test('and no service for metrics on it: the server\'s own', () async {

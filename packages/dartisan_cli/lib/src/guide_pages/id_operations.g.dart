@@ -803,7 +803,11 @@ Tanpa label itu, gauge yang diisi 100 oleh setiap isolate menampilkan 300
 dengan satu isolate dan dua embedded worker, sama seperti dengan tiga
 worker. Histogram perlu bucket yang sama di setiap isolate: jika berbeda,
 yang ditampilkan adalah bucket milik salah satunya, dan bucket yang tidak ada di
-sebuah isolate bisa menghitung terlalu sedikit.
+sebuah isolate bisa menghitung terlalu sedikit. Worker yang dijalankan ulang,
+embedded maupun di bawah supervisor, mulai menghitung dari awal, dan yang sudah
+dihitung worker sebelumnya hilang dari jumlahnya. Prometheus menganggap jumlah
+yang turun sebagai reset, sehingga `rate()` dan `increase()` bisa menampilkan
+lonjakan semu pada saat itu, atau melewatkan hitungan di sekitarnya.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` membaca
 angka-angka ini dari server yang sedang berjalan dan memberi saran:
