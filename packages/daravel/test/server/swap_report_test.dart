@@ -182,6 +182,48 @@ void main() {
     });
   });
 
+  group('a release that asks, with another swap over before it looks,', () {
+    const one = '/srv/app/releases/1/bin/server';
+    const two = '/srv/app/releases/2/bin/server';
+    const three = '/srv/app/releases/3/bin/server';
+
+    /// Release 2 asks; its swap ends as [first], the one after as [second].
+    Future<SwapAnswer> outcome(
+      ({bool swapped, String runs}) first,
+      ({bool swapped, String runs}) second,
+    ) async {
+      final report = await launcher(program: one);
+      return ask(
+        program: two,
+        launcher: () {
+          for (final (:swapped, :runs) in [first, second]) {
+            report
+              ..swapping()
+              ..ended(swapped: swapped, message: 'Over.', program: runs);
+          }
+        },
+      );
+    }
+
+    test('gets 1 when that one put a third release there', () async {
+      final answer = await outcome(
+        (swapped: false, runs: one),
+        (swapped: true, runs: three),
+      );
+      expect(answer.code, 1);
+      expect(answer.message, allOf(contains(two), contains(three)));
+    });
+
+    test('gets 0 when that one was rolled back to it', () async {
+      final answer = await outcome(
+        (swapped: true, runs: two),
+        (swapped: false, runs: two),
+      );
+      expect(answer.code, 0);
+      expect(answer.message, contains(two));
+    });
+  });
+
   test('2 when the new release has taken over and does not listen any '
       'more', () async {
     final report = await launcher();

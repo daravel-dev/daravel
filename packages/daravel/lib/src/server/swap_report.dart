@@ -451,6 +451,23 @@ Future<SwapAnswer> requestSwap(
     }
     if (now != null && now.id == before.id && now.swaps > before.swaps) {
       if (now.program case final String runs
+          when program != null && now.swaps > before.swaps + 1) {
+        // Another swap was over before this looked, and the file tells of the
+        // last one only: what runs now tells the rest.
+        final serves = _isOfRelease(program, runs);
+        return (
+          code: !serves
+              ? 1
+              : now.down.isEmpty && now.left.isEmpty
+              ? 0
+              : 2,
+          message:
+              'Another swap came after the one asked for: '
+              '${serves ? 'the release that asks serves' : '$program does not serve'}'
+              ', the server runs $runs. ${now.message}',
+        );
+      }
+      if (now.program case final String runs
           when now.swapped &&
               program != null &&
               runs == before.program &&

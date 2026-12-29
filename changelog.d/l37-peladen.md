@@ -9,6 +9,7 @@
 - `APP_PROCESSES` and `SERVER_SWAP`: a server whose port another program has does not start: it waits up to 10 seconds for the port, with a warning, and fails then. It said that it listened, and stopped with exit code 1 some seconds later.
 - A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
 - `serve:swap` ends with 2, no longer with 0, when a process of the release before still runs two seconds after it was killed, and says which one.
+- `serve:swap`: when another swap was over before it looked, a deploy no longer gets the outcome of that one, but 0 when its own release serves and 1 when another does.
 
 ### Fixed
 
