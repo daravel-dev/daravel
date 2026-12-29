@@ -49,8 +49,12 @@ final class _HeldDriver implements QueueDriver {
 final class _HeldStore implements CacheStore {
   final Map<String, Object?> values = {};
   Completer<void>? hold;
+
+  /// Writes answer only once it completes.
+  Completer<void>? holdWrites;
   bool down = false;
   int reads = 0;
+  int writes = 0;
 
   @override
   StateScope get scope => StateScope.process;
@@ -66,7 +70,11 @@ final class _HeldStore implements CacheStore {
   }
 
   @override
-  Future<void> forever(String key, Object? value) async => values[key] = value;
+  Future<void> forever(String key, Object? value) async {
+    writes++;
+    await holdWrites?.future;
+    values[key] = value;
+  }
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async =>
@@ -219,6 +227,97 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(driver.waits, waits);
   });
+
+  /// A plan of one worker, started and ready, whose signals are [signals].
+  Future<HorizonMaster> running(
+    CacheStore signals, {
+    ApplicationFactory factory = timersApp,
+  }) async {
+    final master = HorizonMaster(
+      factory,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+            sleep: Duration(milliseconds: 50),
+          ),
+        ],
+        heartbeat: Duration(milliseconds: 500),
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+      signals: CacheRepository(signals),
+    );
+    await master.start();
+    await until(() => master.workers('s').every((w) => w.ready), 'the worker');
+    return master;
+  }
+
+  test('a stop tells the workers at once, and ends, while the signal store '
+      'does not answer', () async {
+    final signals = _HeldStore();
+    final master = await running(signals);
+    final worker = master.workers('s').single;
+    signals.holdWrites = Completer<void>();
+    final watch = Stopwatch()..start();
+    final stopping = master.stop(timeout: const Duration(seconds: 20));
+    await worker.exited.timeout(const Duration(seconds: 5));
+    await stopping.timeout(const Duration(seconds: 10));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    expect(master.workers('s'), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a worker that was still being started when the stop came is told to '
+      'stop too', () async {
+    const plan = SupervisorPlan(
+      name: SupervisorName('s'),
+      queues: [QueueName('a')],
+      balance: BalanceStrategy.auto,
+      minProcesses: 0,
+      maxProcesses: 1,
+      balanceCooldown: Duration(hours: 1),
+      sleep: Duration(milliseconds: 50),
+    );
+    HorizonMaster master() => HorizonMaster(
+      timersApp,
+      const HorizonConfig(plans: [plan], heartbeat: Duration(seconds: 1)),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    final first = master();
+    await first.start();
+    final scaling = first.balance(plan);
+    await until(() => first.workers('s').isNotEmpty, 'the spawn under way');
+    final worker = first.workers('s').single;
+    final watch = Stopwatch()..start();
+    await first.stop(timeout: const Duration(seconds: 20));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    await scaling;
+    await worker.exited.timeout(const Duration(seconds: 1));
+
+    // Its isolate is there, and has not said yet where it takes commands.
+    final third = master();
+    await third.start();
+    await third.balance(plan);
+    watch.reset();
+    await third.stop(timeout: const Duration(seconds: 20));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+
+    // With no time at all: the deadline passes before the isolate is there.
+    final second = master();
+    await second.start();
+    final scalingToo = second.balance(plan);
+    await until(() => second.workers('s').isNotEmpty, 'the spawn under way');
+    final late = second.workers('s').single;
+    await second.stop(timeout: Duration.zero);
+    await scalingToo;
+    await late.exited.timeout(const Duration(seconds: 1));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a balance slower than its cooldown does not overlap the next one: '
       'the pool never grows past maxProcesses', () async {

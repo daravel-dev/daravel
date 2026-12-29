@@ -758,8 +758,14 @@ final class HorizonMaster {
         _reports.sendPort,
         response: <Object>['gone', worker.name],
       )
-      ..addErrorListener(_reports.sendPort)
-      ..resume(isolate.pauseCapability!);
+      ..addErrorListener(_reports.sendPort);
+    if (worker.stopping) {
+      // Stopped while it was being started: [stop] may be past its deadline,
+      // and nobody would supervise it. It has run nothing yet.
+      isolate.kill(priority: Isolate.immediate);
+      return worker;
+    }
+    isolate.resume(isolate.pauseCapability!);
     worker._isolate = isolate;
     logger.info('Horizon worker ${worker.name} started on [$queues].');
     return worker;
@@ -784,6 +790,10 @@ final class HorizonMaster {
         w?._port = port;
         if (w != null && _isPaused(w)) {
           port.send(const Pause());
+        }
+        if (w != null && w.stopping) {
+          // Told before it could hear it.
+          port.send(const Stop());
         }
       case ['gone', final String name]:
         final w = _worker(name);
