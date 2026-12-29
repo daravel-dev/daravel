@@ -503,6 +503,26 @@ void contract(
     skip: onlyTcp,
   );
 
+  test('a port that is none: an error that says so, and nobody is '
+      'called', () async {
+    for (final port in [server.port + 65536, server.port - 65536, 65536, -1]) {
+      await expectLater(
+        () => connect(server.address, port),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Invalid port $port',
+          ),
+        ),
+      );
+    }
+    final (socket, _) = await pair();
+    // It would have been in the queue before this one.
+    if (!isUnix) expect(accepted.current.remotePort, socket.port);
+    await socket.close();
+  });
+
   test('a name that does not exist', () async {
     await expectLater(
       connect('nobody.invalid', 1),

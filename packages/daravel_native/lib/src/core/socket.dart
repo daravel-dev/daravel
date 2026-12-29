@@ -53,6 +53,9 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         otherwise =
         RawSocket.connect,
   }) async {
+    // In the words of `dart:io`. A record has room for the lower 16 bits, which
+    // are another port.
+    if (port < 0 || port > 0xFFFF) throw ArgumentError('Invalid port $port');
     if (host is InternetAddress && host.type == InternetAddressType.unix) {
       return offersUnixSockets && !_isForDartIo(host.address)
           ? _connectUnix(core, host, port, timeout)
