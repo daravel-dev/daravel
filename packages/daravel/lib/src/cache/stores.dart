@@ -2199,9 +2199,10 @@ final class FileStore
     Duration ttl,
   ) async {
     final from = ProcessClock.now;
+    final end = _now + ttl.inMilliseconds;
     final payload = jsonEncode({
       'o': owner,
-      'e': _now + ttl.inMilliseconds,
+      'e': end,
       // The name, so flushLocks can free the coordinator layer too.
       'n': name,
     });
@@ -2211,7 +2212,9 @@ final class FileStore
         await file.parent.create(recursive: true);
         await temp.writeAsString(payload);
         await _replace(temp, file);
-        return !ProcessStore._ranOut(ttl, from);
+        // The clock may have been set meanwhile, and the next caller goes by it.
+        return ttl <= Duration.zero ||
+            !ProcessStore._ranOut(ttl, from) && end > _now;
       } on FileSystemException {
         await _discard(temp);
         if (attempt >= _attempts) {
@@ -3193,7 +3196,7 @@ final class DatabaseStore
     await _lotteryPrune(lockTable);
     var sent = ProcessClock.now;
     var end = _lockEnd(ttl);
-    bool kept() => !ProcessStore._ranOut(ttl, sent);
+    bool kept() => _holds(ttl, sent, end);
 
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
@@ -3263,8 +3266,14 @@ final class DatabaseStore
             ) >
             0 ||
         await _afterWrite(held().where('expiration', expiration)) != null;
-    return refreshed && !ProcessStore._ranOut(ttl, sent);
+    return refreshed && _holds(ttl, sent, expiration);
   }
+
+  /// Whether a lock of [ttl] that was written with [end] by a statement that
+  /// went at [sent] is still one: by the time that has passed, and by the
+  /// clock that the next caller compares [end] with, which may have been set.
+  static bool _holds(Duration ttl, int sent, int end) =>
+      ttl <= Duration.zero || !ProcessStore._ranOut(ttl, sent) && end > _now;
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>

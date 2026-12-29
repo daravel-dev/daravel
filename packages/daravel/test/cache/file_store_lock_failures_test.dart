@@ -87,6 +87,24 @@ void main() {
       expect(await b.acquireLock('job', 'B', minute), isTrue);
     });
 
+    test('by the clock alone does not take or refresh it either', () async {
+      Clock.freeze();
+      addTearDown(Clock.restore);
+      final rename = FileStore.debugRenameFile;
+      addTearDown(() => FileStore.debugRenameFile = rename);
+      void jump() => FileStore.debugRenameFile = (file, path) async {
+        FileStore.debugRenameFile = rename;
+        await rename(file, path);
+        Clock.travel(const Duration(minutes: 2));
+      };
+      jump();
+      expect(await a.acquireLock('job', 'A', minute), isFalse);
+      expect(await a.acquireLock('job', 'A', minute), isTrue);
+      jump();
+      expect(await a.refreshLock('job', 'A', minute), isFalse);
+      expect(await b.acquireLock('job', 'B', minute), isTrue);
+    });
+
     test('takes one that is asked for no time, as ever', () async {
       slowRenames();
       expect(await a.acquireLock('job', 'A', Duration.zero), isTrue);

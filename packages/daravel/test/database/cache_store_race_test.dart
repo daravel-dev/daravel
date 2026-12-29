@@ -392,6 +392,26 @@ void main() {
       expect(await store.acquireLock('export', 'B', second), isFalse);
     });
 
+    test('by the clock alone is not held either', () async {
+      Clock.fake(DateTime.utc(2027, 1, 1, 8));
+      addTearDown(Clock.restore);
+      const ten = Duration(seconds: 10);
+      Future<void> jump([Object? _]) async =>
+          Clock.travel(const Duration(seconds: 15));
+      for (final (name, call) in [
+        ('taken', () => store.acquireLock('export', 'A', ten)),
+        ('taken over', () => store.acquireLock('export', 'A', ten)),
+      ]) {
+        _ChangedRows.afterWrite = jump;
+        expect(await call(), isFalse, reason: name);
+        expect(await store.lockOwner('export'), isNull, reason: name);
+      }
+      expect(await store.acquireLock('export', 'A', ten), isTrue);
+      _ChangedRows.afterWrite = jump;
+      expect(await store.refreshLock('export', 'A', ten), isFalse);
+      expect(await store.acquireLock('export', 'B', ten), isTrue);
+    });
+
     for (final (name, held) in [('taken', false), ('taken again', true)]) {
       test('leaves a newer one of its owner alone, $name', () async {
         if (held) {
