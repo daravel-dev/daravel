@@ -229,7 +229,8 @@ abstract final class HorizonSignals {
     await store?.store.forever(statusKey(name), jsonEncode(state));
   }
 
-  /// The last state of Horizon [name]; its `state` is `inactive` when the
+  /// The last state of Horizon [name]; its `state` is `inactive`, without
+  /// supervisors, when the
   /// master has not written for three intervals (it is gone), when it
   /// never ran, or when what the store holds cannot be read as a state
   /// (another writer, a corrupted value): the commands reading it then
@@ -249,6 +250,8 @@ abstract final class HorizonSignals {
     final age = DateTime.now().millisecondsSinceEpoch - at;
     if (age > statusEvery.inMilliseconds * 3) {
       state['state'] = 'inactive';
+      // Its workers went with it: they are isolates of its process.
+      state['supervisors'] = <String, Object?>{};
     }
     return state;
   }

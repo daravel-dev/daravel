@@ -17,6 +17,22 @@ Application timersApp() =>
         .withLogLevel(LogLevel.critical)
         .create();
 
+/// An application whose boot waits for something that never answers.
+Application hungApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withProviders([_HungProvider()])
+        .create();
+
+final class _HungProvider extends ServiceProvider {
+  @override
+  void register(Container container) {}
+
+  @override
+  Future<void> boot(Container container) => Completer<void>().future;
+}
+
 /// A queue whose sizes answer only once [hold] completes: an evaluation
 /// slower than the balance cooldown.
 final class _HeldDriver implements QueueDriver {
@@ -270,6 +286,63 @@ void main() {
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     expect(master.workers('s'), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the status is kept fresh while a stop waits for its workers: they '
+      'are not counted as gone', () async {
+    final signals = _HeldStore();
+    final master = HorizonMaster(
+      hungApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+          ),
+        ],
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+      signals: CacheRepository(signals),
+    );
+    await master.start();
+    final stopping = master.stop(timeout: const Duration(seconds: 7));
+    final asked = DateTime.now().millisecondsSinceEpoch;
+    await Future<void>.delayed(const Duration(seconds: 6));
+    final state = await HorizonSignals.status(
+      CacheRepository(signals),
+      'horizon',
+    );
+    expect(state['state'], 'inactive');
+    expect((state['supervisors']! as Map)['s'], hasLength(1));
+    expect(state['at'], greaterThan(asked + 3000));
+    await stopping;
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the status of a master that is gone lists no workers', () async {
+    final store = CacheRepository(MemoryStore());
+    Future<Map<String, Object?>> aged(int ms, String state) async {
+      await HorizonSignals.publishStatus(store, 'horizon', {
+        'state': state,
+        'at': DateTime.now().millisecondsSinceEpoch - ms,
+        'supervisors': {
+          'web': [
+            {'name': 'w1', 'busy': false},
+          ],
+        },
+      });
+      return HorizonSignals.status(store, 'horizon');
+    }
+
+    final gone = await aged(16000, 'running');
+    expect(gone['state'], 'inactive');
+    expect(gone['supervisors'], isEmpty);
+    // One that stops says so itself, and its workers are still there.
+    final stopping = await aged(1000, 'inactive');
+    expect(stopping['supervisors'], hasLength(1));
+  });
 
   test('a worker that was still being started when the stop came is told to '
       'stop too', () async {

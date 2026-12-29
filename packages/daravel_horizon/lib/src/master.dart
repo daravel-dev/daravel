@@ -1652,6 +1652,11 @@ final class HorizonMaster {
     }
     // Not waited for: a store that does not answer holds no stop up.
     _publish();
+    // Kept fresh while the workers finish: a status that ages is one of a
+    // master that is gone, whose workers do not count ([HorizonSignals.status]).
+    final fresh = signals == null
+        ? null
+        : Timer.periodic(HorizonSignals.statusEvery, (_) => _publish());
     await Future.wait([for (final w in all) w.exited])
         .timeout(timeout, onTimeout: () => const <void>[]);
     final killed = [
@@ -1698,6 +1703,7 @@ final class HorizonMaster {
     for (final pool in _pools.values) {
       pool.clear();
     }
+    fresh?.cancel();
     await _publishLast();
   }
 
