@@ -235,17 +235,25 @@ void main() {
           expiresIn: Duration.zero,
           refreshToken: '1//r',
         );
-        GoogleOAuth answering(Map<String, Object?> error) => GoogleOAuth(
-          clientId: 'id',
-          clientSecret: 'shh',
-          http: HttpClientFactory()..fake({'*': Http.response(error, 400)}),
-        );
+        GoogleOAuth answering(Map<String, Object?> error, [int status = 400]) =>
+            GoogleOAuth(
+              clientId: 'id',
+              clientSecret: 'shh',
+              http: HttpClientFactory()
+                ..fake({'*': Http.response(error, status)}),
+            );
         await answering({
           'error': 'invalid_token',
           'error_description': 'Token expired or revoked',
         }).revoke(token);
         await expectLater(
           answering({'error': 'invalid_request'}).revoke(token),
+          throwsA(isA<GoogleException>()),
+        );
+        // Google says it of a token with a 400: from a server that is in
+        // trouble it does not mean that the access is gone.
+        await expectLater(
+          answering({'error': 'invalid_token'}, 503).revoke(token),
           throwsA(isA<GoogleException>()),
         );
       },

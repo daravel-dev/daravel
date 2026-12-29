@@ -163,7 +163,7 @@ final class GoogleOAuth {
         );
     if (!response.successful) {
       final error = GoogleException.from('Revoke the token', response);
-      if (error.reason != 'invalid_token') {
+      if (error.status != 400 || error.reason != 'invalid_token') {
         throw error;
       }
     }
