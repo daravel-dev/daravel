@@ -79,6 +79,12 @@ await user.revokePermissionTo('posts.publish');
 ```
 <!-- /include -->
 
+`syncRoles` dan `syncPermissions` berjalan dalam transaksi yang lebih dulu
+mengunci baris model itu sendiri, jadi dari dua sync untuk satu model pada saat
+yang sama, yang belakangan menunggu lalu mengganti apa yang diberikan yang
+lain. Model yang tabelnya ada di koneksi lain daripada tabel permission tidak
+punya kunci itu: ia bisa tetap memegang pemberian keduanya.
+
 Seperti di Spatie, role atau permission harus ada sebelum diberikan:
 `assignRole` melempar `RoleDoesNotExist` dan `givePermissionTo` melempar
 `PermissionDoesNotExist` untuk nama yang tidak ada barisnya.
@@ -404,8 +410,9 @@ selesai. Yang mematikan team adalah `PERMISSION_TEAMS`: tanpa itu tidak ada
 yang membaca team, sehingga role yang diberikan di satu team berlaku di mana
 saja, dan role yang sama yang diberikan kepada satu model di dua team menjadi
 satu. Rollback itu mencatat peringatan yang menghitung keduanya bila role atau
-permission diberikan di lebih dari satu team; cabut yang tidak boleh berlaku
-sebelum Anda mematikan team.
+permission diberikan di lebih dari satu team (model yang tersimpan dengan dua
+tipe, alias morph dan class-nya, dihitung sebagai dua di sana); cabut yang
+tidak boleh berlaku sebelum Anda mematikan team.
 
 Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
 global bernama sama, karena SQL tidak menganggap dua null sama. Kedua
@@ -418,7 +425,7 @@ global) yang dicakup index itu. MariaDB menyembunyikannya dari
 `SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya, dan
 `$role->replicate()` di Laravel ikut menyalinnya, yang ditolak server saat
 insert: tulis `$role->replicate(['global_role'])` di sana (milik Daravel
-melewatkannya sendiri). Kolom
+melewatkannya sendiri selama `PERMISSION_TEAMS` menyala). Kolom
 `global_role` yang bukan kolom itu (milik aplikasi) ditolak sebelum ada
 yang diubah, tidak pernah diberi index. Kolom team bernama `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) ditolak di semua database, sebelum ada

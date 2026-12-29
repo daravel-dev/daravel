@@ -79,6 +79,11 @@ await user.revokePermissionTo('posts.publish');
 ```
 <!-- /include -->
 
+`syncRoles` and `syncPermissions` run in a transaction that locks the model's
+own row first, so of two for one model at the same moment the later one waits
+and replaces what the other gave. A model whose table is on another connection
+than the permission tables has no such lock: it may keep what both gave.
+
 As in Spatie, a role or a permission exists before it is given:
 `assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
 `PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
@@ -380,8 +385,9 @@ index below and every assignment stay, and the next `migrate` finds each step
 done. What turns teams off is `PERMISSION_TEAMS`: without it nobody reads the
 team, so a role given in one team holds everywhere, and the same role given to
 a model in two teams is one. The rollback logs a warning that counts both when
-roles or permissions are given in more than one team; take away what should
-not hold before you turn teams off.
+roles or permissions are given in more than one team (a model stored under two
+types, its morph alias and its class, is counted as two there); take away what
+should not hold before you turn teams off.
 
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
@@ -394,7 +400,7 @@ that the index covers. MariaDB keeps it out of `SELECT *`; on such an
 older MySQL a role has it among its attributes, and Laravel's
 `$role->replicate()` copies it, which the server refuses to insert: write
 `$role->replicate(['global_role'])` there (Daravel's leaves it out by
-itself). A `global_role` column
+itself while `PERMISSION_TEAMS` is on). A `global_role` column
 that is not that one (the application's) is refused before anything is
 changed, never indexed. A team column named `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
