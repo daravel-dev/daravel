@@ -186,6 +186,39 @@ void main() {
     });
   });
 
+  test('a worker that slept between the reservation and the start does not '
+      'run a job that another one has by now', () async {
+    await boot();
+    await app.run(() async {
+      late QueuedJob other;
+      onProcessing(() async {
+        other = (await Queue.connection().pop('default'))!;
+      });
+      await Queue.push(const _Only());
+      await workOne(
+        null,
+        WorkerOptions(onReserved: (_) => Clock.travel(91.seconds)),
+      );
+      expect(other.attempts, 2);
+      expect(_log, isEmpty);
+    });
+  });
+
+  test('it runs one that nobody took, and has it for another '
+      'retry_after', () async {
+    await boot();
+    await app.run(() async {
+      await Queue.push(const _Only());
+      _during = (_) async =>
+          _log.add('${await Queue.connection().pop('default')}');
+      await workOne(
+        null,
+        WorkerOptions(onReserved: (_) => Clock.travel(91.seconds)),
+      );
+      expect(_log, ['ran 1', 'null', 'processed 1']);
+    });
+  });
+
   for (final locks in ['memory', 'database']) {
     group('unique locks in $locks:', () {
       test('a job another worker took before its handler began is not run '

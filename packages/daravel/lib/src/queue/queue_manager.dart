@@ -1503,6 +1503,11 @@ final class _Reservation {
     final half = driver.retryAfter ~/ 2;
     final interval = every ?? half;
     _due = interval < half ? interval : half;
+    if (_job.reservedUntil case final until?) {
+      // Since the queue gave it, not since now: the process may have been
+      // suspended in between, or [WorkerOptions.onReserved] have taken long.
+      _confirmedAt = until.subtract(driver.retryAfter);
+    }
     if (interval > Duration.zero) {
       // A wall-clock timer: a frozen test clock must not stop it.
       _timer = Timer.periodic(interval, (_) => _tick());
