@@ -62,7 +62,12 @@ final class PulseRecorder {
     'work_storms',
     'pool_waits',
     'parity_drifts',
+    _leftOut,
   ];
+
+  /// The kind that counts, by kind, what came after the [maxGroups] different
+  /// ones of its ten minutes.
+  static const String _leftOut = 'left_out';
 
   /// What [recordStorm] is given in place of a request's method for the work
   /// that is none. These are a kind of their own (`work_storms`), and so have
@@ -375,7 +380,8 @@ final class PulseRecorder {
     final digest = sha256.convert(utf8.encode(key)).toString();
     var group = groups[digest];
     if (group == null) {
-      if (groups.length >= maxGroups) {
+      if (groups.length >= maxGroups && kind != _leftOut) {
+        _group(_leftOut, kind, now, duration, {'of': kind});
         return null;
       }
       group = groups[digest] = _Group(digest);
@@ -581,7 +587,18 @@ abstract final class PulseSnapshot {
         for (final kind in const ['storms', 'work_storms'])
           ..._top(groups[kind]!.values, kind, limit),
       ]..sort((a, b) => (b['max_ms']! as num).compareTo(a['max_ms']! as num)),
+      // How often something was too much for the places of its ten minutes.
+      'left_out': _leftOut(groups['left_out']!.values),
     };
+  }
+
+  static Map<String, int> _leftOut(Iterable<Map<String, Object?>> groups) {
+    final counts = <String, int>{};
+    for (final group in groups) {
+      final name = _output[group['of']] ?? 'query_storms';
+      counts[name] = (counts[name] ?? 0) + (group['count']! as int);
+    }
+    return counts;
   }
 
   static void _merge(

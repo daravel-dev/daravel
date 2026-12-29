@@ -1,3 +1,7 @@
+### Added
+
+- `daravel_pulse`: a card says how much it left out. Each isolate keeps at most 50 different slow queries (routes, exceptions, jobs and so on) of ten minutes, the first ones, so that what a worker sends stays small (69 KB for 2,000 different slow queries and routes); those after them vanished without a word. The page counts them now ("1,950 more not listed"), and its API has them by card as `left_out`.
+
 ### Upgrade notes
 
 - `daravel_pulse`: the *Exceptions* card also lists what jobs throw, once for each attempt, by class and place, as Laravel's worker reports it; before, it listed those of requests only, and a failed job was on the jobs card alone.

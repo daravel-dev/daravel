@@ -146,6 +146,7 @@ void main() {
         window: const Duration(hours: 1),
         now: Clock.now(),
       );
+      expect(snapshot['left_out'], {'slow_queries': 7});
       final jobs = snapshot['jobs']! as List<Object?>;
       expect(jobs.single, containsPair('count', 4));
       expect(jobs.single, containsPair('failed', 2));
@@ -158,6 +159,62 @@ void main() {
         ],
         ['daravel-worker-0', 'daravel-worker-1'],
       );
+    });
+
+    test('what found no place among the groups of its ten minutes is counted, '
+        'by card, over isolates and time', () {
+      Clock.fake(DateTime.utc(2026, 12, 29, 8));
+      final one = PulseRecorder(worker: 'daravel-worker-0');
+      final two = PulseRecorder(worker: 'daravel-worker-1');
+      Map<String, Object?> snapshot() => PulseSnapshot.build(
+        [one.report(), two.report()],
+        window: const Duration(hours: 1),
+        now: Clock.now(),
+      );
+      for (final recorder in [one, two]) {
+        for (var i = 0; i < recorder.maxGroups; i++) {
+          recorder.recordQuery('select $i', 'pgsql', Duration(seconds: 1));
+        }
+      }
+      expect(snapshot()['left_out'], isEmpty);
+      for (var i = 0; i < 2000; i++) {
+        one
+          ..recordQuery('select $i, 1', 'pgsql', Duration(seconds: 9))
+          ..recordRequest(
+            method: 'GET',
+            route: '/orders/$i',
+            status: 200,
+            duration: const Duration(seconds: 2),
+            slow: true,
+          );
+      }
+      Clock.travel(const Duration(minutes: 10));
+      for (final method in ['GET', 'JOB']) {
+        for (var i = 0; i < two.maxGroups + 1; i++) {
+          two.recordStorm(
+            method: method,
+            route: '/$i',
+            statement: 'select 1',
+            count: 9,
+            total: 9,
+            duration: Duration.zero,
+          );
+        }
+      }
+      // One that has its place does not lose it.
+      two.recordQuery('select 0', 'pgsql', Duration(seconds: 1));
+      expect(snapshot()['left_out'], {
+        'slow_requests': 1950,
+        'slow_queries': 2000,
+        'query_storms': 2,
+      });
+      expect(
+        jsonEncode(one.report()).length,
+        lessThan(100000),
+        reason: 'however many there were',
+      );
+      Clock.travel(const Duration(hours: 2));
+      expect(snapshot()['left_out'], isEmpty);
     });
 
     test('a report is unchanged after crossing the coordinator', () async {
