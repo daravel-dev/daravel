@@ -1010,9 +1010,18 @@ final class PaymentManager {
     if (record.starting) {
       return _reconcileStarting(record);
     }
-    final event = await this
-        .gateway(record.gateway)
-        .status(orderId, reference: record.reference);
+    final PaymentEvent event;
+    try {
+      event = await this
+          .gateway(record.gateway)
+          .status(orderId, reference: record.reference);
+    } on ArgumentError {
+      if (record.reference != null) {
+        rethrow;
+      }
+      // Given up, and the gateway needs the reference that nobody has.
+      return PaymentOutcome.unchanged;
+    }
     return apply(event);
   }
 

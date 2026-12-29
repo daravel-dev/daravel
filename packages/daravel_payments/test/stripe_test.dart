@@ -13,8 +13,10 @@ void main() {
   late Directory dir;
   late Application app;
   late HttpFake http;
+  var down = false;
 
   setUp(() async {
+    down = false;
     dir = Directory.systemTemp.createTempSync('daravel_payments_stripe_');
     app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -32,10 +34,12 @@ void main() {
     await app.run(() async {
       await App.make<Migrator>().run();
       http = Http.fake({
-        'api.stripe.com/v1/checkout/sessions': Http.response({
-          'id': 'cs_1',
-          'url': 'https://checkout.stripe.com/c/pay/cs_1',
-        }),
+        'api.stripe.com/v1/checkout/sessions': (ClientRequest request) => down
+            ? Http.response('', 503)
+            : Http.response({
+                'id': 'cs_1',
+                'url': 'https://checkout.stripe.com/c/pay/cs_1',
+              }),
       });
     });
   });
@@ -158,5 +162,28 @@ void main() {
     addTearDown(Clock.restore);
     await notify(completed(created: paid.millisecondsSinceEpoch ~/ 1000));
     expect((await record())!.paidAt, paid);
+  });
+
+  test('payment:check leaves a payment alone that was given up and that Stripe '
+      'cannot look up', () async {
+    await app.run(() async {
+      down = true;
+      await expectLater(
+        Payment.checkout(
+          const PaymentRequest(
+            orderId: 'ORDER-1',
+            amount: 19.99,
+            currency: 'USD',
+          ),
+        ),
+        throwsA(isA<PaymentGatewayException>()),
+      );
+      Clock.travel(const Duration(hours: 26));
+      addTearDown(Clock.restore);
+      final manager = Payment.manager;
+      expect(await manager.reconcile('ORDER-1'), PaymentOutcome.applied);
+      expect(await manager.reconcile('ORDER-1'), PaymentOutcome.unchanged);
+    });
+    expect((await record())!.status, PaymentStatus.failed);
   });
 }
