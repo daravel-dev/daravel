@@ -332,6 +332,50 @@ final class HorizonMaster {
     }
   }
 
+  /// Ends every deadline of [_answer] still running, for [stop].
+  final Set<void Function()> _deadlines = {};
+
+  /// What [asked] answers, given up after [answerTimeout], or when [stop] is
+  /// done: unlike that of `Future.timeout`, the timer goes then, which would
+  /// keep the process from ending.
+  Future<T> _answer<T>(Future<T> asked) {
+    final answer = Completer<T>();
+    void giveUp() {
+      if (!answer.isCompleted) {
+        answer.completeError(
+          TimeoutException('No answer', answerTimeout),
+          StackTrace.current,
+        );
+      }
+    }
+
+    final timer = Timer(answerTimeout, giveUp);
+    void end() {
+      timer.cancel();
+      giveUp();
+    }
+
+    _deadlines.add(end);
+    asked.then(
+      (value) {
+        if (!answer.isCompleted) {
+          answer.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!answer.isCompleted) {
+          answer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return answer.future.whenComplete(() {
+      if (timer.isActive) {
+        timer.cancel();
+      }
+      _deadlines.remove(end);
+    });
+  }
+
   /// The workers of [plan] now.
   List<HorizonWorker> workers(String plan) =>
       List.unmodifiable(_pools[plan] ?? const <HorizonWorker>[]);
@@ -436,10 +480,7 @@ final class HorizonMaster {
   /// cannot be read, every command later than [start] is its own.
   Future<void> _readBaseline() async {
     try {
-      final last = await HorizonSignals.read(
-        signals,
-        name,
-      ).timeout(answerTimeout);
+      final last = await _answer(HorizonSignals.read(signals, name));
       _signalAt = last?.$2 ?? 0;
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
@@ -449,13 +490,13 @@ final class HorizonMaster {
   Future<void> _poll() async {
     final List<(String, int)> commands;
     try {
-      commands = await HorizonSignals.readSince(
-        signals,
-        name,
-        _signalAt,
-      ).timeout(answerTimeout);
+      commands = await _answer(
+        HorizonSignals.readSince(signals, name, _signalAt),
+      );
     } on Object catch (e) {
-      logger.warning('Could not read the Horizon signal: $e');
+      if (!_stopped) {
+        logger.warning('Could not read the Horizon signal: $e');
+      }
       return;
     }
     for (final (command, at) in commands) {
@@ -558,11 +599,7 @@ final class HorizonMaster {
 
   Future<void> _publishStatus() async {
     try {
-      await HorizonSignals.publishStatus(
-        signals,
-        name,
-        status(),
-      ).timeout(answerTimeout);
+      await _answer(HorizonSignals.publishStatus(signals, name, status()));
     } on Object catch (e) {
       logger.warning('Could not publish the Horizon status: $e');
     }
@@ -662,9 +699,9 @@ final class HorizonMaster {
 
     for (final q in plan.queues) {
       running();
-      final size = await queue.size(q.value).timeout(answerTimeout);
+      final size = await _answer(queue.size(q.value));
       running();
-      final wait = await queue.oldestWait(q.value).timeout(answerTimeout);
+      final wait = await _answer(queue.oldestWait(q.value));
       running();
       final (arrival, service) = await _rates(q.value);
       loads.add(
@@ -735,7 +772,7 @@ final class HorizonMaster {
       return (null, null);
     }
     try {
-      final rates = await store.rates(queue).timeout(answerTimeout);
+      final rates = await _answer(store.rates(queue));
       final avg = rates['avg_ms'] as num?;
       return (
         (rates['per_second'] as num?)?.toDouble(),
@@ -1830,6 +1867,9 @@ final class HorizonMaster {
     }
     fresh?.cancel();
     await _publishLast();
+    for (final end in [..._deadlines]) {
+      end();
+    }
   }
 
   /// The least time [stop] gives [_settled].

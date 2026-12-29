@@ -186,6 +186,65 @@ final class _CountingChannel implements CoordinatorChannel {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// The timers made while [watch] runs, as a process sees them: a live one
+/// keeps it from ending.
+final class _Timers {
+  /// Those that will still fire.
+  final Set<Timer> live = {};
+
+  /// How many were cancelled after they had fired: kept for nothing.
+  int cancelledLate = 0;
+
+  R watch<R>(R Function() body) => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (_, parent, zone, duration, f) {
+        late final _Watched timer;
+        timer = _Watched(
+          this,
+          parent.createTimer(zone, duration, () {
+            live.remove(timer);
+            f();
+          }),
+        );
+        live.add(timer);
+        return timer;
+      },
+      createPeriodicTimer: (_, parent, zone, period, f) {
+        late final _Watched timer;
+        timer = _Watched(
+          this,
+          parent.createPeriodicTimer(zone, period, (_) => f(timer)),
+        );
+        live.add(timer);
+        return timer;
+      },
+    ),
+  );
+}
+
+final class _Watched implements Timer {
+  _Watched(this.timers, this.inner);
+
+  final _Timers timers;
+  final Timer inner;
+
+  @override
+  bool get isActive => inner.isActive;
+
+  @override
+  int get tick => inner.tick;
+
+  @override
+  void cancel() {
+    if (!inner.isActive) {
+      timers.cancelledLate++;
+    }
+    timers.live.remove(this);
+    inner.cancel();
+  }
+}
+
 Future<void> until(bool Function() done, String what) async {
   final deadline = DateTime.now().add(const Duration(seconds: 30));
   while (!done()) {
@@ -346,6 +405,45 @@ void main() {
     await stopping.timeout(const Duration(seconds: 10));
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     expect(master.workers('s'), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('what a store or the queue never answered leaves no timer behind a '
+      'stop: the process can end', () async {
+    final timers = _Timers();
+    final signals = _HeldStore();
+    final driver = _HeldDriver();
+    await timers.watch(() async {
+      final master = HorizonMaster(
+        timersApp,
+        const HorizonConfig(
+          plans: [
+            SupervisorPlan(
+              name: SupervisorName('s'),
+              queues: [QueueName('a')],
+              balance: BalanceStrategy.auto,
+              minProcesses: 0,
+              maxProcesses: 1,
+              balanceCooldown: Duration(milliseconds: 50),
+            ),
+          ],
+          heartbeat: Duration(seconds: 1),
+        ),
+        driver: (_) => driver,
+        logger: Logger(minimumLevel: LogLevel.critical),
+        store: _CountingChannel(),
+        signals: CacheRepository(signals),
+      );
+      driver.hold = Completer<void>();
+      await master.start();
+      await until(() => driver.sizes > 0, 'an evaluation');
+      signals
+        ..hold = Completer<void>()
+        ..holdWrites = Completer<void>();
+      final reads = signals.reads;
+      await until(() => signals.reads > reads, 'a poll');
+      await master.stop(timeout: const Duration(seconds: 5));
+    });
+    expect(timers.live, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('the status is kept fresh while a stop waits for its workers: they '
