@@ -34,6 +34,22 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
     return InternetAddress.loopbackIPv4;
   }
 
+  /// What the system tells of the connection: the bytes that arrived and those
+  /// that came, or `null` when it does not know the question.
+  ({int acked, int received})? told;
+
+  @override
+  Uint8List getRawOption(RawSocketOption option) {
+    final told = this.told;
+    if (told == null) {
+      throw const OSError('Protocol not available', 92);
+    }
+    ByteData.sublistView(option.value)
+      ..setUint64(120, told.acked, Endian.host)
+      ..setUint64(128, told.received, Endian.host);
+    return option.value;
+  }
+
   @override
   int get remotePort => 50123;
 
@@ -88,6 +104,8 @@ void tracked(String name, Future<void> Function() body) => test(
     ),
   ),
 );
+
+final String? _notLinux = Platform.isLinux ? null : 'only Linux tells';
 
 void main() {
   // A fake: nothing to close.
@@ -202,6 +220,45 @@ void main() {
       expect(asked(), before, reason: 'no more checks once it failed');
     });
   }
+
+  group('a client that takes nothing', skip: _notLinux, () {
+    /// Whether the connection ended while a write waited for six checks, with
+    /// a limit of two.
+    Future<bool> ended(({int acked, int received})? told) async {
+      inner = StallingSocket()..told = told;
+      socket = RequestFramingSocket(
+        inner,
+        stallCheck: check,
+        sendTimeout: check * 2,
+      );
+      final written = socket.flush().then(
+        (_) => false,
+        onError: (Object _) => true,
+      );
+      await after(6);
+      if (inner.destroyed == 0) {
+        inner.flushes.single.complete();
+      }
+      return written;
+    }
+
+    tracked('is given up', () async {
+      expect(await ended((acked: 5000, received: 80)), isTrue);
+    });
+
+    tracked('from the start is given up too', () async {
+      expect(await ended((acked: 0, received: 80)), isTrue);
+    });
+
+    tracked('is waited for where the system does not know', () async {
+      expect(await ended(null), isFalse);
+    });
+
+    tracked('is waited for where the system does not count', () async {
+      // It says that nothing came either, on a connection with a request.
+      expect(await ended((acked: 0, received: 0)), isFalse);
+    });
+  });
 
   tracked('the check asks the socket, not the peer read at accept', () async {
     final written = socket.flush();

@@ -1348,13 +1348,15 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// How many bytes have reached the client (`tcpi_bytes_acked`), and whether
   /// that is all once the server has closed its side. Only Linux tells, whose
-  /// own buffer takes megabytes that a slow client gets for seconds.
+  /// own buffer takes megabytes that a slow client gets for seconds; and not
+  /// one that says that nothing came either (`tcpi_bytes_received`), where a
+  /// request did: it does not count.
   ({int bytes, bool isAll})? get reached => switch (_info) {
-    final info? => (
+    final info? when info.getUint64(128, Endian.host) > 0 => (
       bytes: info.getUint64(120, Endian.host),
       isAll: info.getUint8(0) != _finWait1,
     ),
-    null => null,
+    _ => null,
   };
 
   ByteData? get _info {
