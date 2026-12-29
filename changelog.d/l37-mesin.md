@@ -8,7 +8,9 @@
 - `ServerEngine.start()` called again while the first call still binds throws the `StateError` it throws for a server that runs. Both bound a port, and a stop closed only the second.
 - A callback of the handler limit (`onHandlerLimit`) that throws is logged. It ended a stop with the port still open.
 - The answer to an upload that was not read says `Connection: close` when it is streamed too. The connection was closed behind it without a word.
+- A `ServerTransport` is given no body in any answer to a `HEAD`. One held in memory came with its bytes, also when the server answered itself (`503`, `431`, `400`); both engines of `daravel_native` left them out by themselves.
 
 ### Upgrade notes
 
 - `ServerEngine.stop(force: true)` no longer spreads the close of WebSockets: all clients of a server that is stopped so may connect elsewhere at the same moment. A stop without `force` spreads it as before.
+- A `ServerTransport` of your own: `ServerTransportResponse.bytes` is empty in every answer to a `HEAD`, and `contentLength` is the length to declare. One that counted the bytes for that declares 0 now.

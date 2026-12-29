@@ -474,7 +474,7 @@ extension _TransportServing on ServerEngine {
               'cache-control': 'no-store',
               ...headers,
             }),
-            bytes: body,
+            bytes: exchange.method == 'HEAD' ? const <int>[] : body,
             contentLength: body.length,
             close: close,
           ),

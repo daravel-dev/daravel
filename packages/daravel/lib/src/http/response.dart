@@ -913,7 +913,7 @@ final class Response {
       BytesBody(:final bytes) => ServerTransportResponse(
         status: status,
         headers: wireHeaders,
-        bytes: bytes,
+        bytes: head ? const <int>[] : bytes,
         contentLength: bytes.length,
         close: close,
       ),

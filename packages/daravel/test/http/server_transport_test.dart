@@ -370,6 +370,41 @@ void main() {
       expect(streamed.bytes, isEmpty);
     });
 
+    test('HEAD: what the engine answers itself has no body either', () async {
+      final (_, fake) = await serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          maxInFlight: 1,
+          maxHeaders: 5,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final busy = fake.send(_FakeExchange('GET', '/slow'));
+      final shed = await fake.send(_FakeExchange('HEAD', '/ok'));
+      release.complete();
+      await busy;
+      await pumpEventQueue();
+      final large = await fake.send(
+        _FakeExchange(
+          'HEAD',
+          '/ok',
+          headers: {for (var i = 0; i < 6; i++) 'x-$i': 'a'},
+        ),
+      );
+      for (final (response, status, message) in [
+        (shed, 503, 'Service Unavailable'),
+        (large, 431, 'Request Header Fields Too Large'),
+      ]) {
+        expect(response.status, status);
+        expect(response.contentLength, '{"message":"$message"}'.length);
+        expect(response.bytes, isEmpty);
+      }
+    });
+
     test('a status without a body declares no length', () async {
       final (_, fake) = await serve();
       final response = await fake.send(_FakeExchange('GET', '/none'));
