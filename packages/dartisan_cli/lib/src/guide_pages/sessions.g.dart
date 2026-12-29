@@ -240,6 +240,7 @@ final session = request.session;      // or Session.current
 
 session.put('cart.items', ['a']);     // dot keys nest, as in Laravel
 session.push('cart.items', 'b');
+session.put('cart.items.0', 'c');    // a number is a place in the list
 session.get<String>('name', 'guest');
 session.pull<int>('hits');
 session.increment('views');

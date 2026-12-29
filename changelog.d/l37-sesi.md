@@ -1,0 +1,7 @@
+### Upgrade notes
+
+- `daravel_session`: a number in a dotted session key is a place in a list, as in Laravel: `session.put('cart.0.qty', 2)` on a list changes its first item, where it put a map with that one entry in the place of the whole list.
+
+### Fixed
+
+- `daravel_session`: a dotted session key with a number in it reads, changes and forgets the item of a list (`session.get('cart.0.qty')`, `put('cart.0.qty', 2)`, `forget('cart.0')`), as Laravel's `Arr` does. `get` and `has` found nothing there, `forget` did nothing, and `put` threw the other items of the list away. A list whose item is taken out keeps the numbers of the others, as PHP's `unset` does.

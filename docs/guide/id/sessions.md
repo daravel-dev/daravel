@@ -252,13 +252,14 @@ gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
 bisa berjalan tanpa session tetap disajikan.
 
 ## Session
-<!-- sha256:8fcd8cfb108d -->
+<!-- sha256:3c67316ed1f2 -->
 
 ```dart
 final session = request.session;      // atau Session.current
 
 session.put('cart.items', ['a']);     // key bertitik bersarang, seperti di Laravel
 session.push('cart.items', 'b');
+session.put('cart.items.0', 'c');    // angka adalah tempat di dalam list
 session.get<String>('name', 'guest');
 session.pull<int>('hits');
 session.increment('views');

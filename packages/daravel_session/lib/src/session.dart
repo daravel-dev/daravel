@@ -827,15 +827,45 @@ final class Session implements SessionStore {
 
   (bool, Object?) _lookup(String key) {
     _check();
+    return _walk(key.split('.'));
+  }
+
+  (bool, Object?) _walk(Iterable<String> parts) {
     Object? node = _attributes;
-    for (final part in key.split('.')) {
-      if (node is! Map || !node.containsKey(part)) {
+    for (final part in parts) {
+      final (found, child) = _entry(node, part);
+      if (!found) {
         return (false, null);
       }
-      node = node[part];
+      node = child;
     }
     return (true, node);
   }
+
+  /// The entry [part] of [node]: of a list the item at that place, since a
+  /// PHP array with the keys 0, 1, 2, ... is one here.
+  static (bool, Object?) _entry(Object? node, String part) {
+    if (node is Map) {
+      return (node.containsKey(part), node[part]);
+    }
+    final at = _place(part);
+    return node is List && at != null && at < node.length
+        ? (true, node[at])
+        : (false, null);
+  }
+
+  /// The place in a list that [part] names: a number as PHP takes one for an
+  /// array key, so neither `01` nor `-1`.
+  static int? _place(String part) =>
+      _number.hasMatch(part) ? int.parse(part) : null;
+
+  static final RegExp _number = RegExp(r'^(0|[1-9][0-9]{0,8})$');
+
+  /// The entries of [list] by their numbers, without the one at [except].
+  static Map<String, Object?> _numbered(List<Object?> list, {int? except}) => {
+    for (var i = 0; i < list.length; i++)
+      if (i != except) '$i': list[i],
+  };
 
   void _set(String key, Object? value) {
     _writing("put('$key')");
@@ -843,39 +873,66 @@ final class Session implements SessionStore {
     if (_isLogin(parts.first)) {
       _loggedIn.add(parts.first);
     }
-    Map<Object?, Object?> node = _attributes;
-    for (final part in parts.take(parts.length - 1)) {
-      final child = node[part];
-      if (child is Map<Object?, Object?>) {
-        node = child;
-      } else {
-        final created = <String, Object?>{};
-        node[part] = created;
-        node = created;
+    _assign(parts, value);
+  }
+
+  void _assign(List<String> parts, Object? value) {
+    Object node = _attributes;
+    for (var i = 0; i < parts.length - 1; i++) {
+      final (_, child) = _entry(node, parts[i]);
+      final Object next = switch (child) {
+        final Map<Object?, Object?> map => map,
+        // A copy: the application may hold the list, or one that takes no
+        // change. A map once its keys are no longer 0, 1, 2, ...
+        final List<Object?> list => switch (_place(parts[i + 1])) {
+          final at? when at <= list.length => List<Object?>.of(list),
+          _ => _numbered(list),
+        },
+        _ => <String, Object?>{},
+      };
+      if (!identical(next, child)) {
+        _store(node, parts[i], next);
         _touched = true;
       }
+      node = next;
     }
-    if (!_isSame(node[parts.last], value) || !node.containsKey(parts.last)) {
-      node[parts.last] = value;
+    final (found, held) = _entry(node, parts.last);
+    if (!found || !_isSame(held, value)) {
+      _store(node, parts.last, value);
       _touched = true;
+    }
+  }
+
+  static void _store(Object node, String part, Object? value) {
+    if (node is List<Object?>) {
+      final at = _place(part)!;
+      at < node.length ? node[at] = value : node.add(value);
+    } else if (node is Map<Object?, Object?>) {
+      node[part] = value;
     }
   }
 
   void _remove(String key) {
     _writing("forget('$key')");
     final parts = key.split('.');
-    Map<Object?, Object?> node = _attributes;
-    for (final part in parts.take(parts.length - 1)) {
-      final child = node[part];
-      if (child is! Map<Object?, Object?>) {
-        return;
-      }
-      node = child;
+    final parent = parts.sublist(0, parts.length - 1);
+    final (_, node) = _walk(parent);
+    if (!_entry(node, parts.last).$1) {
+      return;
     }
-    if (node.containsKey(parts.last)) {
+    if (node is List<Object?>) {
+      final at = _place(parts.last)!;
+      // As in PHP, the items after it keep their numbers.
+      _assign(
+        parent,
+        at == node.length - 1
+            ? node.sublist(0, at)
+            : _numbered(node, except: at),
+      );
+    } else if (node is Map<Object?, Object?>) {
       node.remove(parts.last);
-      _touched = true;
     }
+    _touched = true;
   }
 }
 
