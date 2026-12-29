@@ -150,6 +150,8 @@ void main() {
     expect(toMinorUnits(10000.49, 'VND'), 10000);
     expect(toMinorUnits(-10000.499, 'JPY'), -10001);
     expect(toMinorUnits(10000, 'JPY'), 10000);
+    // Whole already: times 100 it is more than 64 bits hold.
+    expect(toMinorUnits(1 << 62, 'JPY'), 1 << 62);
   });
 
   test('minor units round like the decimal amount stored for the order', () {

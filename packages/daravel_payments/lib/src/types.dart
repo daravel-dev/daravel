@@ -333,8 +333,12 @@ const Set<String> _threeDecimalCurrencies = {'BHD', 'JOD', 'KWD', 'OMR', 'TND'};
 /// two.
 int toMinorUnits(num amount, String currency) {
   final code = currency.toUpperCase();
+  final whole = zeroDecimalCurrencies.contains(code);
+  if (whole && amount is int) {
+    return amount;
+  }
   final hundredths = _hundredths(amount);
-  if (zeroDecimalCurrencies.contains(code)) {
+  if (whole) {
     // The column's two decimals first, then none: what is sent and what is
     // read back from the order are the same.
     final units = (hundredths.abs() + 50) ~/ 100;
