@@ -1834,6 +1834,7 @@ final class FileStore
         return false;
       }
       // Not by [_write], which may wait for one that waits for this turn.
+      _maybePrune();
       await _writeFile(key, _payload(value, ttl));
       return true;
     }, sharing: true);

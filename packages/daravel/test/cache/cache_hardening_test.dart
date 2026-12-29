@@ -305,6 +305,19 @@ void main() {
     });
   });
 
+  test('a replace starts the background prune as a put does', () async {
+    final dir = Directory.systemTemp.createTempSync('replace_prunes_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(Clock.restore);
+    Clock.freeze();
+    final store = FileStore(dir.path);
+    await store.put('short', 1, ttl: const Duration(seconds: 1));
+    await store.put('kept', 1);
+    Clock.travel(const Duration(minutes: 61));
+    expect(await store.replace('kept', 2), isTrue);
+    expect(await store.pruning, 1);
+  });
+
   test('a ThrottleMiddleware built in code counts in the application '
       'limiter and finds its named limiters', () async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
