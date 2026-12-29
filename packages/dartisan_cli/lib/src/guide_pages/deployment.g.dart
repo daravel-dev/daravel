@@ -1915,10 +1915,12 @@ change the query, encoded as PHP's `http_build_query` does.
 
 Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the
-proxy's buffer, not one of the application's in-flight slots. Daravel
-itself does not limit a client that stops reading such a response yet;
-[server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
-have limits of their own.
+proxy's buffer, not one of the application's in-flight slots. Without such a
+proxy, a client that stops reading holds its response and its slot until
+[`HTTP_SEND_TIMEOUT`](configuration.md) disconnects it (60 seconds; with
+`dart:io` on Linux alone).
+[Server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
+have limits of their own besides.
 
 ## Secrets: encrypted environment files
 

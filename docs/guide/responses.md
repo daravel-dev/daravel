@@ -462,7 +462,8 @@ written against either backend works with both. On top of that:
   client gets the rest of the event it was taking, then `retry: 1000`. Where
   no event may be missed, give each an `id` and resume from `last-event-id`.
   A client that then takes nothing for 30 seconds loses its connection (with
-  the `core` of the native engine, for `HTTP_NATIVE_SEND_TIMEOUT`). One event
+  the `core` of the native engine, for `HTTP_NATIVE_SEND_TIMEOUT`, or without
+  that for `HTTP_SEND_TIMEOUT`, 60 seconds). One event
   larger than the limit still reaches a client that reads, and so do several
   sent at once; the stream goes on when each write ends within that quarter of
   a second, so send large data in several events. Past four times

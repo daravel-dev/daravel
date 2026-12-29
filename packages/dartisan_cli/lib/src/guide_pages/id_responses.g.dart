@@ -483,7 +483,8 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   boleh ada event yang terlewat, beri setiap event sebuah `id` dan lanjutkan
   dari `last-event-id`. Client yang setelah itu tidak mengambil apa pun selama
   30 detik kehilangan koneksinya (dengan `core` dari engine native, selama
-  `HTTP_NATIVE_SEND_TIMEOUT`). Satu event yang lebih besar dari batas itu
+  `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT`, 60
+  detik). Satu event yang lebih besar dari batas itu
   tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
   sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
   seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat

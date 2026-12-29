@@ -2042,10 +2042,11 @@ mengubah query, di-encode seperti
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
 berhenti membaca menahan buffer proxy, bukan salah satu slot in-flight
-aplikasi. Daravel sendiri belum membatasi klien yang berhenti membaca
-respons seperti itu;
-[server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
-punya batasnya sendiri.
+aplikasi. Tanpa proxy seperti itu, klien yang berhenti membaca menahan
+respons dan slotnya sampai [`HTTP_SEND_TIMEOUT`](configuration.md)
+memutusnya (60 detik; dengan `dart:io` hanya di Linux).
+[Server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
+juga punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
 
