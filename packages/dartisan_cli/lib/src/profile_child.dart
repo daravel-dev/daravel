@@ -11,10 +11,26 @@ import 'package:path/path.dart' as p;
 import 'profile_report.dart' show statementText;
 
 /// What the process that `dartisan profile` starts writes on a line of its
-/// own once it listens, before its port.
+/// own as soon as it runs, before its process id: `dart run` is not always
+/// that process, but may have started it.
+const String profileProcess = 'daravel-profile-process:';
+
+/// And once it listens, before its port.
 const String profileReady = 'daravel-profile-ready:';
 
-/// Gets the process ready for a route: `method`, `path` and `as`.
+/// And instead of that where a route that writes is not to be asked, before
+/// the `APP_ENV`.
+const String profileRefused = 'daravel-profile-refused:';
+
+/// The argument with which it says [profileRefused] outside
+/// `APP_ENV=local` and `testing`.
+const String profileOnlyLocal = '--only-local';
+
+/// The header with the secret of this run. No other request is answered, and
+/// the application does not see it.
+const String profileHeader = 'x-daravel-profile';
+
+/// Gets the process ready for a route: `method`, `path`, `as` and `secret`.
 const String profilePrepare = 'ext.daravel.profile.prepare';
 
 /// What was recorded since the last call; `trace` for where the queries that
@@ -32,14 +48,19 @@ import 'package:dartisan_cli/src/profile_child.dart';
 
 import '../../bootstrap/app.dart';
 
-Future<void> main() => serveProfiled(createApp);
+Future<void> main(List<String> arguments) =>
+    serveProfiled(createApp, arguments);
 ''';
 
 /// The process that `dartisan profile` asks: the application as `serve` runs
 /// it, on a free port of the loopback address, with a recorder around each
 /// request. It ends with its standard input, so it never outlives the
 /// command.
-Future<void> serveProfiled(Application Function() createApp) async {
+Future<void> serveProfiled(
+  Application Function() createApp,
+  List<String> arguments,
+) async {
+  stdout.writeln('$profileProcess$pid');
   _fineTimer();
   final app = createApp()
     ..overrideEnv(const {
@@ -48,8 +69,25 @@ Future<void> serveProfiled(Application Function() createApp) async {
       // ours: these are of this process, and forgotten before each request.
       'CACHE_LIMITER': 'process',
     });
+  // First of all, so that it ends too where the boot does not.
+  stdin.listen((_) {}, onDone: () => _end(app));
+  final onlyLocal = arguments.contains(profileOnlyLocal);
+  // Before a provider can ask the database anything.
+  app.container.extend<DatabaseManager>((database, container) {
+    if (onlyLocal) {
+      _checkLocal(container.make<ConfigRepository>());
+    }
+    return database;
+  });
   try {
     await app.boot();
+    if (onlyLocal) {
+      _checkLocal(app.config);
+    }
+  } on _NotLocal catch (refused) {
+    stdout.writeln('$profileRefused${refused.environment}');
+    await stdout.flush();
+    exit(1);
   } on Object catch (error) {
     stderr.writeln(error);
     await stderr.flush();
@@ -66,7 +104,6 @@ Future<void> serveProfiled(Application Function() createApp) async {
     (_, parameters) =>
         _answer(() => recorder.take(trace: parameters['trace'] == 'true')),
   );
-  stdin.listen((_) {}, onDone: () => _end(app));
   await app.serve(
     options: ServeOptions.fromEnv(
       app.env,
@@ -80,6 +117,19 @@ Future<void> serveProfiled(Application Function() createApp) async {
     ),
     onStarted: (engine) => stdout.writeln('$profileReady${engine.port}'),
   );
+}
+
+void _checkLocal(ConfigRepository config) {
+  final environment = config.section<AppConfig>().env;
+  if (!const {'local', 'testing'}.contains(environment)) {
+    throw _NotLocal(environment);
+  }
+}
+
+final class _NotLocal implements Exception {
+  _NotLocal(this.environment);
+
+  final String environment;
 }
 
 Future<void> _end(Application app) async {
@@ -104,8 +154,9 @@ Future<ServiceExtensionResponse> _answer(
   }
 }
 
-/// The first middleware of the application: it logs the user in, keeps the
-/// queries of each request and rolls back what a request wrote.
+/// The first middleware of the application: it lets only the command in, logs
+/// the user in, keeps the queries of each request and rolls back what a
+/// request wrote.
 final class _Recorder implements Middleware {
   _Recorder(this.app)
     : _database = app.container.bound<DatabaseManager>()
@@ -121,20 +172,24 @@ final class _Recorder implements Middleware {
   Duration _waited = Duration.zero;
   bool _trace = false;
   bool _rollBack = false;
+  String? _secret;
+  String? _path;
   ({String guard, Object id})? _login;
 
   Future<Map<String, Object?>> prepare(Map<String, String> parameters) async {
     final method = parameters['method']!;
-    final match = app.router.lookup(method, parameters['path']!);
+    final path = parameters['path']!;
+    final match = app.router.lookup(method, path);
     final writes = !const {'GET', 'HEAD', 'OPTIONS'}.contains(method);
-    String? unreachable;
-    if (writes) {
+    final connection = _database?.config.defaultConnection;
+    if (writes && _hasDatabase) {
       try {
-        await _database?.connection();
-        _rollBack = _database != null;
+        await _database!.connection();
       } on Object {
-        unreachable = 'the database cannot be reached';
+        // Without the transaction all that is written would stay.
+        return {'error': 'the database [$connection] cannot be reached'};
       }
+      _rollBack = true;
     }
     if (parameters['as'] case final id?) {
       final guards = [
@@ -144,20 +199,26 @@ final class _Recorder implements Middleware {
       final auth = app.container.make<AuthManager>();
       final login = _login = (
         guard: guards.firstOrNull ?? auth.defaultGuard,
-        id: int.tryParse(id) ?? id,
+        id: id,
       );
       if (await app.run(() => _user(login)) == null) {
         return {'error': 'the guard [${login.guard}] knows no user $id'};
       }
     }
-    return {
-      'environment': app.config.section<AppConfig>().env,
-      'route': match?.value.path,
-      'rolls_back': _rollBack,
-      if (writes && !_rollBack)
-        'why': unreachable ?? 'the application has no database',
-      'connection': _database?.config.defaultConnection,
-    };
+    _path = path;
+    _secret = parameters['secret'];
+    return {'rolls_back': _rollBack, 'connection': connection};
+  }
+
+  /// Whether the application has a database: `DB_CONNECTION` is `sqlite` when
+  /// nothing is set, whose file does not have to be there.
+  bool get _hasDatabase {
+    final config = _database?.config;
+    final connection = config?.connections[config.defaultConnection];
+    return connection != null &&
+        (connection.driver != 'sqlite' ||
+            const ['DB_CONNECTION', 'DB_DATABASE', 'DB_URL'].any(app.env.has) ||
+            File(connection.database).existsSync());
   }
 
   Future<Authenticatable?> _user(({String guard, Object id}) login) async => app
@@ -169,6 +230,18 @@ final class _Recorder implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    // Any program of this machine can ask here, and would be the user.
+    final given = request.headers.first(profileHeader);
+    request.headers.remove(profileHeader);
+    final secret = _secret;
+    if (secret == null ||
+        given == null ||
+        !constantTimeEquals(given, secret) ||
+        request.path != _path) {
+      return Response.json({
+        'message': 'Only `dartisan profile` is answered here.',
+      }, status: 403);
+    }
     await app.container.make<RateLimiter>().store.flush();
     if (_login case final login?) {
       // Read anew for each request, as a session or a token does: a model

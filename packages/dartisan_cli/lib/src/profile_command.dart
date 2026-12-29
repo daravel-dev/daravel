@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:daravel/daravel.dart' show redactUrl;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:vm_service/vm_service.dart' as vm;
-import 'package:vm_service/vm_service_io.dart' as vm_io;
 
 import '../dartisan_cli.dart';
 import 'console/runner_console.dart' show consoleOf;
@@ -59,6 +59,11 @@ final class ProfileCommand extends DaravelCommand {
   /// start it many times); null compiles [profileEntry] each time.
   @visibleForTesting
   static String? program;
+
+  /// How long an answer may take, or a question about what was measured;
+  /// after that the application is stopped.
+  @visibleForTesting
+  static Duration limit = const Duration(minutes: 1);
 
   static const Set<String> _methods = {
     'GET',
@@ -113,9 +118,20 @@ final class ProfileCommand extends DaravelCommand {
     final spinner = json || !console.terminal
         ? null
         : console.spinner('Profiling $method ${_shownPath(path)}');
+    final onlyLocal = !_reads.contains(method) && !(results['force'] as bool);
+    void fail(String message) {
+      spinner?.stop(success: false, message: message);
+      if (spinner == null) {
+        console.err.writeln(message);
+      }
+    }
+
     _Server? server;
     try {
-      server = await _Server.start(ProjectPaths.locate().root);
+      server = await _Server.start(
+        ProjectPaths.locate().root,
+        onlyLocal: onlyLocal,
+      );
       final report = await _measure(
         server,
         _Request(method, path, headers, body),
@@ -128,20 +144,28 @@ final class ProfileCommand extends DaravelCommand {
             : report.render(width: console.width),
       );
       return 0;
+    } on _NotLocal catch (refused) {
+      fail(
+        '$method ${_shownPath(path)} writes, and this is '
+        'APP_ENV=${refused.environment}: pass --force to send it all the '
+        'same.',
+      );
+      return 1;
     } on _Refused catch (refused) {
-      spinner?.stop(success: false, message: refused.message);
-      if (spinner == null) {
-        console.err.writeln(refused.message);
-      }
+      fail(refused.message);
+      return 1;
+    } on TimeoutException {
+      fail(
+        '$method ${_shownPath(path)} did not answer within '
+        '${limit.inSeconds} seconds, and the application was stopped.',
+      );
       return 1;
     } on vm.RPCError catch (error) {
-      final message =
-          'The application ended, or stopped answering, while it was '
-          'measured (${error.callingMethod}: ${error.message}). See what `dartisan serve` says to the same request.';
-      spinner?.stop(success: false, message: message);
-      if (spinner == null) {
-        console.err.writeln(message);
-      }
+      fail(
+        'The application ended, or stopped answering, while it was '
+        'measured (${error.callingMethod}: ${error.message}). See what '
+        '`dartisan serve` says to the same request.',
+      );
       return 1;
     } finally {
       await server?.stop();
@@ -183,22 +207,18 @@ final class ProfileCommand extends DaravelCommand {
   ) async {
     final shown = '${request.method} ${_shownPath(request.path)}';
     final writes = !_reads.contains(request.method);
+    final random = Random.secure();
+    final secret = base64Url.encode([
+      for (var i = 0; i < 24; i++) random.nextInt(256),
+    ]);
     final about = await server.call(profilePrepare, {
       'method': request.method,
-      'path': Uri.parse(request.path).path,
+      'path': request.uri(server.port).path,
       'as': ?argResults!['as'] as String?,
+      'secret': secret,
     });
     if (about['error'] case final Object error) {
       throw _Refused('$shown cannot be profiled: $error.');
-    }
-    final environment = about['environment'];
-    if (writes &&
-        !const {'local', 'testing'}.contains(environment) &&
-        !(argResults!['force'] as bool)) {
-      throw _Refused(
-        '$shown writes, and this is APP_ENV=$environment: pass --force to '
-        'send it all the same.',
-      );
     }
     final rollsBack = about['rolls_back'] == true;
     final once = writes && !rollsBack;
@@ -220,14 +240,17 @@ final class ProfileCommand extends DaravelCommand {
                   'back. What it does elsewhere stays done each time: mail, '
                   'jobs outside that database, files, calls to other services.'
             : '$shown runs $total time${total == 1 ? '' : 's'} now, and what it '
-                  'writes stays: ${about['why']}, so nothing is rolled back.',
+                  'writes stays: the application has no database, so nothing is '
+                  'rolled back.',
       );
     }
 
     final client = HttpClient()
+      // By default it would go through the proxy of the environment.
+      ..findProxy = ((_) => 'DIRECT')
       ..connectionTimeout = const Duration(seconds: 10);
     try {
-      Future<_Answer> ask() => request.send(client, server.port);
+      Future<_Answer> ask() => request.send(client, server.port, secret);
       Future<Map<String, Object?>> take({bool trace = false}) =>
           server.call(profileTake, {'trace': '$trace'});
 
@@ -384,6 +407,13 @@ final class _Refused implements Exception {
   final String message;
 }
 
+/// The application is not in `APP_ENV=local` or `testing`.
+final class _NotLocal implements Exception {
+  _NotLocal(this.environment);
+
+  final String environment;
+}
+
 typedef _Answer = ({int status, int micros, int bytes});
 
 final class _Request {
@@ -395,33 +425,40 @@ final class _Request {
   final Map<String, String> headers;
   final List<int>? body;
 
-  /// Sends it and reads the answer to its end; status 0 for none.
-  Future<_Answer> send(HttpClient client, int port) async {
-    final uri = Uri.parse('http://127.0.0.1:$port$path');
+  Uri uri(int port) => Uri.parse('http://127.0.0.1:$port$path');
+
+  /// Sends it with the [secret] of this run and reads the answer to its end;
+  /// status 0 for none.
+  Future<_Answer> send(HttpClient client, int port, String secret) async {
     final watch = Stopwatch()..start();
-    HttpClientRequest? request;
-    try {
-      request = await client.openUrl(method, uri);
-      request.followRedirects = false;
-      headers.forEach(request.headers.set);
+    void Function()? abort;
+    Future<_Answer> answer() async {
+      final sent = await client.openUrl(method, uri(port));
+      abort = sent.abort;
+      sent.followRedirects = false;
+      headers.forEach(sent.headers.set);
+      sent.headers.set(profileHeader, secret);
       if (body case final body?) {
-        request.contentLength = body.length;
-        request.add(body);
+        sent.contentLength = body.length;
+        sent.add(body);
       }
-      final response = await request.close().timeout(
-        const Duration(seconds: 60),
-      );
+      final response = await sent.close();
       var bytes = 0;
-      await response
-          .forEach((chunk) => bytes += chunk.length)
-          .timeout(const Duration(seconds: 60));
+      await response.forEach((chunk) => bytes += chunk.length);
       return (
         status: response.statusCode,
         micros: watch.elapsedMicroseconds,
         bytes: bytes,
       );
+    }
+
+    try {
+      return await answer().timeout(ProfileCommand.limit);
+    } on TimeoutException {
+      abort?.call();
+      rethrow;
     } on Object {
-      request?.abort();
+      abort?.call();
       return (status: 0, micros: watch.elapsedMicroseconds, bytes: 0);
     }
   }
@@ -429,10 +466,20 @@ final class _Request {
 
 /// The process of the application, and its VM service.
 final class _Server {
-  _Server._(this.root, this._process, this._service, this._isolate, this.port);
+  _Server._(
+    this.root,
+    this._process,
+    this._pid,
+    this._service,
+    this._isolate,
+    this.port,
+  );
 
   final String root;
   final Process _process;
+
+  /// The application's own: `dart run` may have started it as another.
+  final int _pid;
   final vm.VmService _service;
   final String _isolate;
 
@@ -442,7 +489,7 @@ final class _Server {
   /// How long the application has to compile and boot.
   static const Duration _startLimit = Duration(minutes: 3);
 
-  static Future<_Server> start(String root) async {
+  static Future<_Server> start(String root, {required bool onlyLocal}) async {
     // Not `bin/dartisan.dart`: without the commands, and what those need, the
     // application compiles in a fraction of the time.
     final entry = File(p.join(root, profileEntryPath))
@@ -455,15 +502,22 @@ final class _Server {
       '--enable-vm-service=0/127.0.0.1',
       '--no-dds',
       ProfileCommand.program ?? entry.path,
+      if (onlyLocal) profileOnlyLocal,
     ], workingDirectory: root);
     final uri = Completer<Uri>();
     final port = Completer<int>();
     final last = <String>[];
+    var own = process.pid;
+    String? refused;
     void read(Stream<List<int>> stream, {required bool errors}) => stream
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
-          if (line.startsWith(profileReady) && !port.isCompleted) {
+          if (line.startsWith(profileProcess)) {
+            own = int.parse(line.substring(profileProcess.length));
+          } else if (line.startsWith(profileRefused)) {
+            refused = line.substring(profileRefused.length);
+          } else if (line.startsWith(profileReady) && !port.isCompleted) {
             port.complete(int.parse(line.substring(profileReady.length)));
           } else if (_serviceLine.firstMatch(line) case final match?) {
             if (!uri.isCompleted) {
@@ -477,27 +531,25 @@ final class _Server {
     read(process.stderr, errors: true);
     final gone = process.exitCode.then<Never>((_) async {
       await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (refused case final environment?) {
+        throw _NotLocal(environment);
+      }
       throw _Refused(['The application did not start.', ...last].join('\n'));
     });
     gone.ignore();
     try {
-      final (service, bound) = await Future.any([
+      final (service, isolate, bound) = await Future.any([
         gone,
         () async {
-          final http = await uri.future;
-          final service = await vm_io.vmServiceConnectUri(
-            '${http.replace(scheme: 'ws', path: '${http.path}ws')}',
-            // The ping is for connections through others. This one ends with
-            // the process, which may be too busy to answer one in time.
-            pingInterval: null,
-          );
-          return (service, await port.future);
+          final service = await _connect(await uri.future);
+          final bound = await port.future;
+          final isolates = (await service.getVM()).isolates!;
+          return (service, isolates.first.id!, bound);
         }(),
       ]).timeout(_startLimit);
-      final isolate = (await service.getVM()).isolates!.first.id!;
-      return _Server._(root, process, service, isolate, bound);
+      return _Server._(root, process, own, service, isolate, bound);
     } on Object catch (error) {
-      await _end(process);
+      await _end(process, own);
       if (error is TimeoutException) {
         throw _Refused(
           'The application did not start within ${_startLimit.inMinutes} '
@@ -508,6 +560,38 @@ final class _Server {
     }
   }
 
+  /// `vmServiceConnectUri`, but never through a proxy, and without a ping:
+  /// that is for connections through others. This one ends with the process,
+  /// which may be too busy to answer one in time.
+  static Future<vm.VmService> _connect(Uri http) async {
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    final socket = await WebSocket.connect(
+      '${http.replace(scheme: 'ws', path: '${http.path}ws')}',
+      customClient: client,
+    );
+    final closed = Completer<void>();
+    final messages = StreamController<Object?>();
+    socket.listen(
+      messages.add,
+      onDone: () {
+        client.close();
+        unawaited(messages.close());
+        closed.complete();
+      },
+    );
+    return vm.VmService(
+      messages.stream,
+      socket.add,
+      disposeHandler: socket.close,
+      streamClosed: closed.future,
+    );
+  }
+
+  /// Every question has an end: an application that never lets go of the CPU
+  /// answers none.
+  static Future<T> _bounded<T>(Future<T> answer) =>
+      answer.timeout(ProfileCommand.limit);
+
   static final RegExp _serviceLine = RegExp(
     r'Dart VM service is listening on (http://\S+)',
   );
@@ -516,28 +600,30 @@ final class _Server {
     String extension,
     Map<String, String> parameters,
   ) async {
-    final response = await _service.callServiceExtension(
-      extension,
-      isolateId: _isolate,
-      args: parameters,
+    final response = await _bounded(
+      _service.callServiceExtension(
+        extension,
+        isolateId: _isolate,
+        args: parameters,
+      ),
     );
     return response.json!;
   }
 
   /// Forgets the samples so far, and takes them from now on.
   Future<void> startSampling() async {
-    await _service.setFlag('profiler', 'true');
-    await _service.clearCpuSamples(_isolate);
+    await _bounded(_service.setFlag('profiler', 'true'));
+    await _bounded(_service.clearCpuSamples(_isolate));
     await _others(_service.clearCpuSamples);
   }
 
   /// Runs [body] for each isolate beside the one that answers: passwords are
   /// hashed there. One may end at any time, and has nothing to say then.
   Future<void> _others(Future<void> Function(String isolate) body) async {
-    for (final isolate in (await _service.getVM()).isolates!) {
+    for (final isolate in (await _bounded(_service.getVM())).isolates!) {
       if (isolate.id != _isolate) {
         try {
-          await body(isolate.id!);
+          await _bounded(body(isolate.id!));
         } on vm.SentinelException {
           continue;
         } on vm.RPCError {
@@ -555,7 +641,7 @@ final class _Server {
   }
 
   Future<List<ProfileStack>> _samplesOf(String isolate) async {
-    final taken = await _service.getCpuSamples(isolate, 0, 1 << 52);
+    final taken = await _bounded(_service.getCpuSamples(isolate, 0, 1 << 52));
     final functions = [
       for (final function in taken.functions ?? const <vm.ProfileFunction>[])
         _frameOf(function),
@@ -603,19 +689,27 @@ final class _Server {
   }
 
   Future<void> stop() async {
-    await _service.dispose();
-    await _end(_process);
+    await _service.dispose().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {},
+    );
+    await _end(_process, _pid);
   }
 
-  static Future<void> _end(Process process) async {
+  /// Ends [process] and the application, [own], that it runs or started:
+  /// with its standard input, or by force when that is not enough.
+  static Future<void> _end(Process process, int own) async {
     try {
-      await process.stdin.close();
+      await process.stdin.close().timeout(const Duration(seconds: 1));
     } on Object {
       // It ended before.
     }
     await process.exitCode.timeout(
       const Duration(seconds: 8),
       onTimeout: () {
+        if (own != process.pid) {
+          Process.killPid(own, ProcessSignal.sigkill);
+        }
         process.kill(ProcessSignal.sigkill);
         return -1;
       },

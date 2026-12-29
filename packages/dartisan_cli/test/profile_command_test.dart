@@ -15,6 +15,9 @@ import 'package:test/test.dart';
 import '../../daravel/test/support/temp_directory.dart';
 
 const _app = r'''
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 
 import 'package:shop/work.dart';
@@ -25,14 +28,66 @@ final class Tables extends ServiceProvider {
   @override
   Future<void> boot(Container container) async {
     final database = container.make<DatabaseManager>();
-    await database.statement(
-      'create table if not exists notes (id integer primary key, body text)',
-    );
+    if (container.make<Env>().has('DB_DATABASE') &&
+        database.config.defaultConnection == 'sqlite') {
+      await database.statement(
+        'create table if not exists notes (id integer primary key, body text)',
+      );
+    }
   }
+}
+
+final class Person implements Authenticatable {
+  const Person(this.authIdentifier);
+
+  @override
+  final Object authIdentifier;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
+}
+
+/// Finds everybody, and takes its time.
+final class People implements UserProvider<Person> {
+  const People();
+
+  @override
+  Future<Person?> retrieveById(Object id) async {
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    return Person(id);
+  }
+
+  @override
+  String get morphClass => 'person';
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+var _asked = 0;
+
+/// Leaves in seen.json what the application sees of the request, and what
+/// somebody else on this machine is answered meanwhile.
+Future<Map<String, Object?>> me(Request request) async {
+  final client = HttpClient();
+  final asked = await client.getUrl(
+    Uri.parse('http://127.0.0.1:${request.uri.port}/api/who'),
+  );
+  final answer = await asked.close();
+  final stranger = await utf8.decodeStream(answer);
+  client.close();
+  final seen = {
+    'user': (await Auth.user())?.authIdentifier,
+    'headers': request.headers.names.toList(),
+    'stranger': [answer.statusCode, stranger.contains('12')],
+  };
+  File('seen.json').writeAsStringSync(jsonEncode(seen));
+  return seen;
 }
 
 Application createApp() => Application.configure()
     .withProviders(const [Tables()])
+    .withAuth((auth) => auth.token<Person>('token', const People()))
     .withRouting(
       api: (router) {
         router.get('/burn', (Request _) => {'sum': burn(5000000)});
@@ -46,6 +101,17 @@ Application createApp() => Application.configure()
           return {'notes': await DB.table('notes').count()};
         });
         router.get('/closed', (Request _) => abort(401));
+        router.get('/me', me);
+        router.get(
+          '/who',
+          (Request _) async => {'user': (await Auth.user())?.authIdentifier},
+        );
+        router.get('/hang', (Request _) {
+          File('hang.pid').writeAsStringSync('$pid');
+          while (_asked++ > 0) {}
+          return {'hangs': false};
+        });
+        router.post('/free', (Request _) => {'free': true});
       },
     )
     .create();
@@ -135,16 +201,18 @@ void main() {
   Future<({int code, String out, String err})> profile(
     List<String> arguments, {
     String environment = 'local',
+    String? database,
+    int? proxy,
   }) async {
+    final shop = p.join(project.path, 'shop.sqlite');
     File(p.join(project.path, '.env')).writeAsStringSync(
       'APP_ENV=$environment\n'
       'APP_KEY=$key\n'
-      'DB_CONNECTION=sqlite\n'
-      'DB_DATABASE=${p.join(project.path, 'shop.sqlite')}\n',
+      '${database ?? 'DB_CONNECTION=sqlite\nDB_DATABASE=$shop\n'}',
     );
     final out = StringBuffer();
     final err = StringBuffer();
-    final code = await IOOverrides.runZoned(
+    Future<int> run() => IOOverrides.runZoned(
       () => DartisanRunner(
         () => fail('the command does not boot the application itself'),
         console: Console(
@@ -158,6 +226,12 @@ void main() {
       ).execute(['profile', ...arguments]),
       getCurrentDirectory: () => project,
     );
+    final code = await (proxy == null
+        ? run()
+        : HttpOverrides.runZoned(
+            run,
+            findProxyFromEnvironment: (_, _) => 'PROXY 127.0.0.1:$proxy',
+          ));
     return (code: code, out: '$out', err: '$err');
   }
 
@@ -263,6 +337,88 @@ void main() {
       expect(err, contains('--as=<user id>'));
     },
   );
+
+  test('only the command itself is answered, as the user it names; the '
+      'application sees nothing of that', () async {
+    final (:code, out: _, :err) = await profile([
+      'GET',
+      '/api/me',
+      '--as=0012',
+      '--times=5',
+    ]);
+    expect(code, 0, reason: err);
+    final seen = jsonDecode(
+      File(p.join(project.path, 'seen.json')).readAsStringSync(),
+    ) as Map<String, Object?>;
+    expect(seen['stranger'], [403, false]);
+    expect(seen['user'], '0012');
+    expect(seen['headers'], isNot(contains(contains('profile'))));
+  });
+
+  test('no proxy of the environment sees a request', () async {
+    var asked = 0;
+    final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    proxy.listen((socket) {
+      asked++;
+      socket.destroy();
+    });
+    addTearDown(proxy.close);
+    final (:code, out: _, :err) = await profile([
+      'GET',
+      '/api/burn',
+      '--times=2',
+    ], proxy: proxy.port);
+    expect(asked, 0);
+    expect(code, 0, reason: err);
+  });
+
+  test('an application that hangs is stopped', () async {
+    ProfileCommand.limit = const Duration(seconds: 4);
+    addTearDown(() => ProfileCommand.limit = const Duration(minutes: 1));
+    bool stopIt() => Process.killPid(
+      int.parse(File(p.join(project.path, 'hang.pid')).readAsStringSync()),
+      ProcessSignal.sigkill,
+    );
+    addTearDown(stopIt);
+    final (:code, out: _, :err) = await profile(['GET', '/api/hang']);
+    expect(code, 1);
+    expect(err, contains('did not answer within 4 seconds'));
+    expect(stopIt(), isFalse, reason: 'it still ran');
+  }, timeout: const Timeout(Duration(seconds: 100)));
+
+  test('a refused route that writes opens no database', () async {
+    final untouched = p.join(project.path, 'untouched.sqlite');
+    final (:code, :out, :err) = await profile(
+      ['POST', '/api/notes', '--as=1'],
+      environment: 'production',
+      database: 'DB_CONNECTION=sqlite\nDB_DATABASE=$untouched\n',
+    );
+    expect(code, 1);
+    expect(out, isEmpty);
+    expect(err, contains('APP_ENV=production: pass --force'));
+    expect(File(untouched).existsSync(), isFalse);
+  });
+
+  test('a database that does not answer ends it; without one a route that '
+      'writes is asked once', () async {
+    final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = closed.port;
+    await closed.close();
+    final down = await profile(
+      ['POST', '/api/free', '--times=3'],
+      database:
+          'DB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_PORT=$port\n'
+          'DB_DATABASE=shop\n',
+    );
+    expect(down.code, 1);
+    expect(down.err, contains('the database [pgsql] cannot be reached'));
+    expect(down.err, isNot(contains('runs')));
+
+    final none = await profile(['POST', '/api/free'], database: '');
+    expect(none.code, 0, reason: none.err);
+    expect(none.err, contains('runs 1 time now, and what it writes stays'));
+    expect(none.out, contains('median of 1'));
+  });
 
   group('refuses before anything starts', () {
     Future<void> refused(List<String> arguments, Matcher message) =>
