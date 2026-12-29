@@ -1774,7 +1774,7 @@ final class ServerEngine {
   /// [ServerTransport].
   void _endOverdue() {
     final server = _server;
-    if (server != null && !_forced && !_isOverdue) {
+    if (server != null && !_forced && !_isOverdue && !_isCutOff) {
       _isOverdue = true;
       logger.warning(_timeoutReached);
       unawaited(_cutOff(server));
@@ -2214,7 +2214,7 @@ final class ServerEngine {
   /// sent away from the line, or its turn came when nothing [_isOver] starts.
   /// Nobody reads it where the connections are closed already.
   Response _notLetIn(Request request) {
-    if (!_forced && !_isOverdue) {
+    if (!_forced && !_isOverdue && !_isCutOff) {
       _countShed(request.method, request.path);
     }
     return _refusal();
@@ -2273,6 +2273,8 @@ final class ServerEngine {
         reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
       } else if (_forced) {
         reason = 'the stop is forced';
+      } else if (_isCutOff) {
+        reason = 'the server has stopped';
       } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else if (wasLate) {

@@ -78,6 +78,7 @@ extension _TransportServing on ServerEngine {
       return;
     }
     final drainWatch = _sinceStop;
+    var hasFailed = false;
     try {
       if (!force && !_forced) {
         await _untilForced(_drainDelay);
@@ -119,13 +120,18 @@ extension _TransportServing on ServerEngine {
         }
       }
     } catch (error, stackTrace) {
+      hasFailed = true;
       logger.error(
         'Error while closing server',
         error: error,
         stackTrace: stackTrace,
       );
     } finally {
-      _given.cutOff(inFlight: _inFlight, isEarly: _forced || _isOverdue);
+      _given.cutOff(
+        inFlight: _inFlight,
+        isEarly: _forced || _isOverdue || hasFailed,
+      );
+      _isCutOff = true;
       // Also at the end of the shutdown timeout: what it holds is released
       // only then.
       await _forceClose(listener);

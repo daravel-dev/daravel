@@ -996,6 +996,44 @@ void main() {
       },
     );
 
+    test('a transport whose close fails: who waits for a handler is not '
+        'started any more', () async {
+      final transport = _FakeTransport('fake-broken-line')
+        ..closeError = StateError('no such listener')
+        ..forceCloseHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-broken-line',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      final stopping = engine.stop();
+      while (!fake.listener.forced) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      release.complete();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+      await stopping;
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      // It cannot say how many it dropped.
+      expect(engine.stopCensus!.hasLosses, isTrue);
+    });
+
     test('a transport that tells of its failed close where it was bound ends '
         'the stop at once', () async {
       final transport = _FakeTransport('fake-zone')..closesWithBound = true;
