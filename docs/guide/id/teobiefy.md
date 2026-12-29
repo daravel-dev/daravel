@@ -474,7 +474,7 @@ ikut dikirim di request yang sama tidak melindungi apa pun yang belum
 dilindungi koneksi TLS.
 
 ## Profil payload
-<!-- sha256:817085038f02 -->
+<!-- sha256:304b8888a7b9 -->
 
 teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `withTeobiefyProfiles()` menambahkan profil dan middleware
@@ -494,7 +494,10 @@ tetap membaca yang pernah ditulisnya. Tanpa variabel itu response terenkripsi
 menjadi 500, dan pemeriksaan konfigurasi memperingatkannya. `signingKeys:` dan
 `TEOBIEFY_SIGNING_ACTIVE_KID` sama artinya untuk profil bertanda tangan. Satu
 key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
-tanpa `keys:`.
+tanpa `keys:`. Key ditulis sebagai base64 dari byte-nya, dengan atau tanpa
+`base64:` di depannya, atau sebagai teks itu sendiri: 32 byte untuk enkripsi,
+minimal 32 byte untuk tanda tangan. Hex tidak didekode. Pemeriksaan
+konfigurasi menyebut key yang panjangnya lain.
 
 Pola dicocokkan dengan nama atau path route, seperti `route_profiles` di
 `config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` pada route

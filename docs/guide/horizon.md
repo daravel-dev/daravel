@@ -331,6 +331,7 @@ limits.
 | What happened | The worker | Its job |
 | :-- | :-- | :-- |
 | The job ran past its limit (reason `timeout`) | Killed and replaced | As above; never counted towards `HORIZON_QUARANTINE_AFTER` |
+| A worker did not finish booting its application within a minute (reason `boot`) | Killed and replaced after the delay below | It had taken none |
 | An idle worker sent nothing for four heartbeats (reason `lease`) | Killed and replaced | It had reported none. A job it had reserved but not reported yet comes back after `retry_after` |
 | The worker went down on its own while it ran a job | Replaced | Available again at once. A job that did this `HORIZON_QUARANTINE_AFTER` times is moved to `failed_jobs` with a `JobQuarantinedException` and leaves its queue; `queue:retry` runs it again |
 | The process passed `HORIZON_MEMORY_LIMIT` | Told to stop, and replaced once it is gone | It finishes |
@@ -353,7 +354,8 @@ when the queue or the store takes longer than the rest of the shutdown
 timeout (two seconds at least).
 
 In a supervisor with `balance` `off` or `simple`, the replacement of a
-worker that was killed or went down starts after a delay: as many seconds
+worker that was killed, went down or could not boot its application starts
+after a delay: as many seconds
 as the supervisor lost workers that way in the last minute, and one minute
 after more than five. An `auto` supervisor does not wait for that delay:
 its next evaluation sizes the pool again from the workers it has left:

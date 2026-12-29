@@ -349,6 +349,7 @@ batasan yang diketahui.
 | Yang terjadi | Worker | Job-nya |
 | :-- | :-- | :-- |
 | Job berjalan melewati batasnya (alasan `timeout`) | Dibunuh dan diganti | Seperti di atas; tidak pernah dihitung untuk `HORIZON_QUARANTINE_AFTER` |
+| Worker tidak selesai mem-boot aplikasinya dalam satu menit (alasan `boot`) | Dibunuh dan diganti setelah jeda di bawah | Ia belum mengambil job |
 | Worker yang menganggur tidak mengirim apa pun selama empat heartbeat (alasan `lease`) | Dibunuh dan diganti | Ia belum melaporkan job. Job yang sudah di-reserve tetapi belum dilaporkan kembali setelah `retry_after` |
 | Worker jatuh sendiri saat menjalankan job | Diganti | Langsung tersedia lagi. Job yang melakukannya `HORIZON_QUARANTINE_AFTER` kali dipindahkan ke `failed_jobs` dengan `JobQuarantinedException` dan keluar dari queue-nya; `queue:retry` menjalankannya lagi |
 | Proses melewati `HORIZON_MEMORY_LIMIT` | Diminta berhenti, dan diganti setelah ia keluar | Diselesaikan |
@@ -372,7 +373,8 @@ berhenti juga menunggunya bila queue atau store perlu waktu lebih lama dari
 sisa batas waktu shutdown (paling sedikit dua detik).
 
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
-yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
+yang dibunuh, jatuh, atau tidak dapat mem-boot aplikasinya berjalan setelah
+jeda: sebanyak detik jumlah worker
 yang hilang dengan cara itu dari supervisor itu dalam satu menit terakhir,
 dan satu menit bila lebih dari lima. Supervisor `auto` tidak menunggu jeda
 itu: evaluasi berikutnya menentukan ukuran pool lagi dari worker yang
