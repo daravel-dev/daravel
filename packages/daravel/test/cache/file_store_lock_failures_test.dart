@@ -92,4 +92,44 @@ void main() {
       expect(await a.acquireLock('job', 'A', Duration.zero), isTrue);
     });
   });
+
+  group('a file the system does not delete', () {
+    setUp(() {
+      final delete = FileStore.debugDeleteFile;
+      addTearDown(() => FileStore.debugDeleteFile = delete);
+      FileStore.debugDeleteFile = (file) async => throw FileSystemException(
+        'Cannot delete file',
+        file.path,
+        const OSError('Input/output error', 1117),
+      );
+    });
+    final failure = throwsA(isA<FileSystemException>());
+
+    test('is a lock that was not released', () async {
+      await a.acquireLock('import', 'A', minute);
+      await expectLater(a.releaseLock('import', 'A'), failure);
+      await expectLater(a.forceReleaseLock('import'), failure);
+      expect(await b.lockOwner('import'), 'A');
+    });
+
+    test('is a value that was not forgotten', () async {
+      await a.put('session', 'active');
+      await expectLater(a.forget('session'), failure);
+      expect(await b.get('session'), 'active');
+    });
+
+    test('is an application still down', () async {
+      final mode = CacheBasedMaintenanceMode(CacheRepository(a));
+      await mode.activate({'status': 503});
+      await expectLater(mode.deactivate(), failure);
+      expect(await mode.active(), isTrue);
+    });
+
+    test('is not counted by a prune', () async {
+      await a.put('old', 1, ttl: Duration.zero);
+      await a.acquireLock('old', 'A', Duration.zero);
+      expect(await a.pruneExpired(), 0);
+      expect(await a.get('old'), isNull);
+    });
+  });
 }

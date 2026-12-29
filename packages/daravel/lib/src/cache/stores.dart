@@ -1335,7 +1335,7 @@ final class FileStore
         }
         return;
       } on FileSystemException {
-        await _delete(temp);
+        await _discard(temp);
         await _removeDirectory(file.path);
         if (attempt >= _attempts) {
           rethrow;
@@ -1512,7 +1512,9 @@ final class FileStore
   /// another handle has open (a reader in another isolate or process)
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
-  /// gone", it let `forget` answer true and leave the entry (#617).
+  /// gone", it let `forget` answer true and leave the entry (#617). So is any
+  /// other failure (a folder that has become read-only, a disk that fails),
+  /// at once: the file is still there, and with it a lock or a session.
   ///
   /// Whether this call deleted [file]. Of several at the same moment more
   /// than one can on Windows and macOS: [forget] makes them one at a time.
@@ -1522,16 +1524,25 @@ final class FileStore
       try {
         await debugDeleteFile(file);
         return true;
+      } on PathNotFoundException {
+        return false;
       } on FileSystemException catch (error) {
-        if (!_busy(error)) {
-          // Already gone, or an error that waiting does not change.
-          return false;
-        }
-        if (waited.elapsed > _replaceTimeout) {
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
           rethrow;
         }
       }
       await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  /// [_delete] of a temporary file whose write failed: one that cannot be
+  /// deleted either is left to [pruneExpired], and the caller sees why the
+  /// write did.
+  static Future<void> _discard(File temp) async {
+    try {
+      await _delete(temp);
+    } on FileSystemException {
+      // See above.
     }
   }
 
@@ -2167,7 +2178,7 @@ final class FileStore
         await _replace(temp, file);
         return !ProcessStore._ranOut(ttl, from);
       } on FileSystemException {
-        await _delete(temp);
+        await _discard(temp);
         if (attempt >= _attempts) {
           rethrow;
         }
