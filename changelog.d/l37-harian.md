@@ -3,6 +3,7 @@
 - `migrate:rollback` and `migrate:reset` leave the `notifications` table when it has rows, and say so with the statement that drops it. They dropped it with everything in it. `migrate:refresh` therefore keeps the notifications too; `migrate:fresh` drops every table, as before.
 - A mailable that is sent more than once keeps the recipients of `Mail.to(...).cc(...).bcc(...)`, or of the notification, only until it is sent again. So `hasTo`, also in `assertSent` of `Mail.fake()`, sees those of the last time; `Mail.fake().messages` has each message with its own. What `addRecipients` was given stays, as before.
 - The `to`, `cc`, `bcc`, `replyTo` and `attachments` of a `MailMessage` cannot be changed any more, as its `headers` could not: `message.to.add(...)` throws. Give the constructor all of them.
+- The lock of an `onOneServer()` task is kept for 23 hours from the minute it is for, where it was an hour. A task that is due every minute has up to 1 380 of them in the lock store instead of 60.
 
 ### Fixed
 
@@ -15,3 +16,4 @@
 - `ReadThroughDisk.get` wrote the text it had read to the primary disk, not the bytes of the file, so a file with a byte order mark lost it there, and had another size and checksum from then on.
 - A log call whose context held an endless iterable 32 levels deep never returned, and filled the memory: the values below the depth that is written did not count towards the 10 000 a call may have.
 - The daily log deleted newer files when it wrote a line of an earlier day (a clock set back, another process that is behind): with `LOG_DAILY_DAYS=1` all of them. It keeps the newest `LOG_DAILY_DAYS` files now, and the one it is writing.
+- An `onOneServer()` task ran twice when another server came to it more than an hour later, held up by a slow task before it: the lock of the first run had expired. It is kept until an hour before the same minute of the next day, which has the same lock. In Laravel it is an hour.

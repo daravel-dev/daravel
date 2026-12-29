@@ -1398,7 +1398,7 @@ final class Scheduler {
       if (task.singleServer && servers?[task] != true) {
         final server = store.lock(
           serverLockName(task, at),
-          ttl: const Duration(hours: 1),
+          ttl: _serverLockTtl(at),
         );
         final owned = servers?[task] != false && await server.acquire();
         servers?[task] = owned;
@@ -1476,6 +1476,17 @@ final class Scheduler {
     final t = at.toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     return 'schedule:$digest:${two(t.hour)}${two(t.minute)}';
+  }
+
+  /// How long that lock is kept: for as long as another server may still come
+  /// to the task in its own run of [at], held up by a slow one before it (an
+  /// hour in Laravel, after which it runs again). Not into the same minute of
+  /// the next day, which has the same name.
+  Duration _serverLockTtl(DateTime at) {
+    const least = Duration(hours: 1);
+    const most = Duration(hours: 23);
+    final left = at.add(most).difference(_clock());
+    return left < least || left > most ? least : left;
   }
 
   /// Dispatches a scheduler event; a listener that throws is logged and

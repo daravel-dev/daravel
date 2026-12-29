@@ -333,6 +333,60 @@ void main() {
       },
     );
 
+    test('a server that is hours late leaves what another one ran, and the '
+        'next day is nobody\'s yet', () async {
+      await app.run(() async {
+        var now = at;
+        // Two servers with the same tasks; the first one is held up on one.
+        Scheduler server({Future<void>? held}) {
+          final schedule = Schedule();
+          schedule.call(() => held).everyMinute().named('before');
+          schedule
+              .call(() => ran.add('charge'))
+              .dailyAt('03:00')
+              .onOneServer()
+              .named('charge');
+          return Scheduler(
+            schedule,
+            environment: 'testing',
+            lockStore: Cache.store('database'),
+            clock: () => now,
+          );
+        }
+
+        Clock.fake(at);
+        addTearDown(Clock.restore);
+        void later(Duration time) {
+          Clock.travel(time);
+          now = now.add(time);
+        }
+
+        for (final late in const [Duration(minutes: 61), Duration(hours: 9)]) {
+          ran.clear();
+          final day = now;
+          final gate = Completer<void>();
+          final slow = server(held: gate.future).run(day);
+          expect((await server().run(day)).last.ran, isTrue);
+          later(late);
+          gate.complete();
+          expect((await slow).last.skipped, 'another server');
+          expect(ran, ['charge']);
+          later(const Duration(days: 1) - late);
+        }
+
+        // One that comes first, but late, holds the minute no longer.
+        ran.clear();
+        final gate = Completer<void>();
+        final slow = server(held: gate.future).run(now);
+        later(const Duration(hours: 9));
+        gate.complete();
+        expect((await slow).last.ran, isTrue);
+        later(const Duration(hours: 15));
+        expect((await server().run(now)).last.ran, isTrue);
+        expect(ran, ['charge', 'charge']);
+      });
+    });
+
     test('unnamed jobs of one class are told apart', () async {
       await app.run(() async {
         final schedule = App.make<Schedule>();
