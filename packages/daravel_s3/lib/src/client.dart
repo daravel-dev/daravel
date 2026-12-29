@@ -403,11 +403,12 @@ final class S3Client {
     String what,
     String error, {
     int status = 200,
+    String? requestId,
   }) => S3Exception(
     'S3 $what: ${xmlValue(error, 'Message') ?? xmlValue(error, 'Code') ?? 'HTTP $status'}',
     status: status,
     code: xmlValue(error, 'Code'),
-    requestId: xmlValue(error, 'RequestId'),
+    requestId: xmlValue(error, 'RequestId') ?? requestId,
   );
 
   /// Uploads an object.
@@ -692,6 +693,7 @@ final class S3Client {
         'multipart upload of $key',
         xml,
         status: response.statusCode,
+        requestId: response.headers.value('x-amz-request-id'),
       );
     }
     _ensureWhole(

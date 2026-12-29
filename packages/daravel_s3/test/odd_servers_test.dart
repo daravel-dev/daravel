@@ -322,6 +322,7 @@ void main() {
         }
         response
           ..statusCode = status
+          ..headers.set('x-amz-request-id', 'ABC123')
           ..write(none);
       }
     }, retries: 1);
@@ -357,6 +358,15 @@ void main() {
         });
       }
     }
+
+    test('has the id of the request in its error', () async {
+      await expectLater(
+        upload(await losing(stored: false)),
+        throwsA(
+          isA<S3Exception>().having((e) => e.requestId, 'requestId', 'ABC123'),
+        ),
+      );
+    });
 
     test('has failed when it is not', () async {
       await expectLater(upload(await losing(stored: false)), s3Error());
