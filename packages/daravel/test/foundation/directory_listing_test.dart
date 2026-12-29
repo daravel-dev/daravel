@@ -105,14 +105,21 @@ void main() {
 
   test('a folder that begins with a byte order mark is no other', () async {
     file('folder/file');
+    file('loop/file');
     Directory(p.join(dir.path, '\ufeffdata')).createSync();
     Link(p.join(dir.path, '\ufeffdata', 'link')).createSync('../folder');
+    Link(p.join(dir.path, '\ufeffloop')).createSync('\ufeffloop');
     // Only from the folder above does the path begin with it.
-    final result = await Process.run(Platform.resolvedExecutable, [
-      p.absolute('test', 'foundation', 'fixtures', 'listing_here.dart'),
-      '\ufeffdata',
-    ], workingDirectory: dir.path);
-    expect(result.stdout, 'directory\n', reason: '${result.stderr}');
+    for (final (name, said) in [
+      ('\ufeffdata', 'directory\n'),
+      ('\ufeffloop', 'error\n'),
+    ]) {
+      final result = await Process.run(Platform.resolvedExecutable, [
+        p.absolute('test', 'foundation', 'fixtures', 'listing_here.dart'),
+        name,
+      ], workingDirectory: dir.path);
+      expect(result.stdout, said, reason: '${result.stderr}');
+    }
   }, testOn: '!windows');
 
   test('a name that is no UTF-8 can be opened all the same', () async {

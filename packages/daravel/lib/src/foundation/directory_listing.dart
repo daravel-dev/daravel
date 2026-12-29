@@ -183,15 +183,23 @@ final class _Listing {
     return isLink() ? _link : type;
   }
 
-  /// [path] as the text that stands for it and no other: null when it is no
-  /// UTF-8, or begins with a byte order mark, which decoding drops.
+  /// [path] as text, null when it is no UTF-8.
   static String? _nameOf(Uint8List path) {
     try {
-      final name = utf8.decode(path);
-      return utf8.encode(name).length == path.length ? name : null;
+      return _textOf(path);
     } on FormatException {
       return null;
     }
+  }
+
+  /// [path] as text, with a byte order mark in front of it, which decoding
+  /// drops.
+  static String _textOf(Uint8List path, {bool allowMalformed = false}) {
+    final text = utf8.decode(path, allowMalformed: allowMalformed);
+    if (path case [0xef, 0xbb, 0xbf, ...]) {
+      return '\ufeff$text';
+    }
+    return text;
   }
 
   /// The system's own answers, as those of the raw paths: the
@@ -210,7 +218,7 @@ final class _Listing {
   /// own error, or its [entries] when the trouble has passed.
   void _askDartIo(Uint8List path, List<Object> found, {required bool entries}) {
     try {
-      final all = Directory(utf8.decode(path, allowMalformed: true))
+      final all = Directory(_textOf(path, allowMalformed: true))
           .listSync(recursive: recursive && entries, followLinks: followLinks);
       if (entries) {
         found.addAll(all);
