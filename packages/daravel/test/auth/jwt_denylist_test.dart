@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/auth/es256.dart';
 import 'package:test/test.dart';
 
 import 'auth_test.dart' show CreateUsers, TestUser;
@@ -258,6 +260,132 @@ void main() {
     );
     await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
     expect(list.told, {'a': DateTime.utc(9999, 12, 31, 23, 59, 59)});
+  });
+
+  test('a token without a jti is revoked as well', () async {
+    final app = await worker(
+      LocalCoordinatorChannel(createStandardCoordinator()),
+    );
+    await app.run(() => App.make<Migrator>().run());
+    final (named, current, other) = await app.run(() async {
+      final user = await TestUser.definition.query().create({
+        'name': 'Cy',
+        'email': 'cy@x.io',
+        'password': 'x',
+      });
+      final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
+      Future<String> issued(int seconds) => Auth.jwtGuard().codec.sign({
+        'sub': '${user.authIdentifier}',
+        'iat': now - seconds,
+        'exp': now + 300,
+      });
+      return (await issued(0), await issued(1), await issued(2));
+    });
+    for (final token in [named, current, other]) {
+      expect(await accepted(app, token), isTrue);
+    }
+
+    await app.run(() => Auth.jwtGuard().invalidate(named));
+    await app.run(
+      () => Container.current.runScoped('request', (scope) {
+        scope.put<Request>(
+          Request.fake(headers: {'authorization': 'Bearer $current'}),
+        );
+        return Auth.jwtGuard().invalidate();
+      }),
+    );
+
+    expect(await accepted(app, named), isFalse);
+    expect(await accepted(app, current), isFalse);
+    expect(await accepted(app, other), isTrue);
+  });
+
+  test('a token without a jti is revoked whichever of its signatures it '
+      'comes with', () async {
+    // An ECDSA signature (r, s) has a twin for the same text, (r, n - s).
+    final order = BigInt.parse(
+      'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551',
+      radix: 16,
+    );
+    String twin(String token) {
+      final [header, payload, signature] = token.split('.');
+      final bytes = base64Url.decode(base64Url.normalize(signature));
+      final s = bytes
+          .skip(32)
+          .fold(BigInt.zero, (sum, byte) => (sum << 8) | BigInt.from(byte));
+      final other = (order - s).toRadixString(16).padLeft(64, '0');
+      return [
+        header,
+        payload,
+        base64Url
+            .encode([
+              ...bytes.take(32),
+              for (var i = 0; i < 64; i += 2)
+                int.parse(other.substring(i, i + 2), radix: 16),
+            ])
+            .replaceAll('=', ''),
+      ].join('.');
+    }
+
+    final app = await worker(
+      LocalCoordinatorChannel(createStandardCoordinator()),
+    );
+    await app.run(() => App.make<Migrator>().run());
+    await app.run(() async {
+      final user = await TestUser.definition.query().create({
+        'name': 'Cy',
+        'email': 'cy@x.io',
+        'password': 'x',
+      });
+      final scalar = List<int>.filled(32, 7);
+      final guard = JwtGuard<TestUser>(
+        name: 'es256',
+        provider: ModelUserProvider<TestUser>(TestUser.definition),
+        codec: JwtCodec(
+          keys: [
+            Es256JwtKey(
+              publicKey: es256PublicKeyOf(scalar),
+              privateKey: scalar,
+            ),
+          ],
+        ),
+        denylist: Auth.jwtGuard().denylist,
+      );
+      Future<bool> accepted(String token) =>
+          Container.current.runScoped('request', (scope) async {
+            scope.put<Request>(
+              Request.fake(headers: {'authorization': 'Bearer $token'}),
+            );
+            return await guard.user() != null;
+          });
+      final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
+      final token = await guard.codec.sign({
+        'sub': '${user.authIdentifier}',
+        'iat': now,
+        'exp': now + 300,
+      });
+      final other = twin(token);
+      expect(other, isNot(token));
+      expect(await accepted(token), isTrue);
+      expect(await accepted(other), isTrue);
+
+      await guard.invalidate(token);
+      expect(await accepted(token), isFalse);
+      expect(await accepted(other), isFalse);
+    });
+  });
+
+  test('claims that came with no token and no jti cannot be revoked', () async {
+    final app = await worker(
+      LocalCoordinatorChannel(createStandardCoordinator()),
+    );
+    await app.run(() async {
+      final guard = Auth.jwtGuard();
+      final user = TestUser()..forceFill({'id': 1});
+      guard.setUser(user);
+      AuthScope.state().setToken(guard.name, const JwtClaims({'sub': '1'}));
+      await expectLater(guard.invalidate(), throwsA(isA<JwtException>()));
+    });
   });
 
   test(
