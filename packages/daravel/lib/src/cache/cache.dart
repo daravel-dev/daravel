@@ -1948,8 +1948,9 @@ final class CacheManager {
   }
 }
 
-/// Creates Laravel's `cache` and `cache_locks` tables (same schema and
-/// migration name as Laravel 11's default).
+/// Creates Laravel's `cache` and `cache_locks` tables (the schema and the
+/// migration name of its own `cache.stub`, `expiration` a big integer since
+/// Laravel 12.55).
 final class CreateCacheTable extends Migration {
   /// The migration creating `cache` and `cache_locks`, as Laravel's.
   const CreateCacheTable();
@@ -1962,12 +1963,12 @@ final class CreateCacheTable extends Migration {
     await schema.create('cache', (table) {
       table.string('key').primary();
       table.mediumText('value');
-      table.integer('expiration').index();
+      table.bigInteger('expiration').index();
     });
     await schema.create('cache_locks', (table) {
       table.string('key').primary();
       table.string('owner');
-      table.integer('expiration').index();
+      table.bigInteger('expiration').index();
     });
   }
 

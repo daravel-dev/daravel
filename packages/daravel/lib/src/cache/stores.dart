@@ -2469,13 +2469,13 @@ final class DatabaseStore
   final String? connection;
 
   /// Laravel's `DatabaseStore::forever` puts the value for ten years
-  /// (315 360 000 s): a relative time that fits the `integer` column of its
-  /// `cache` table on MySQL and MariaDB, where a far-future constant would
-  /// overflow (2038).
+  /// (315 360 000 s): a relative time that fits the `integer` column its
+  /// `cache` table had before 12.55 on MySQL and MariaDB, where a far-future
+  /// constant would overflow (2038).
   static const int foreverTtlSeconds = 315360000;
 
   /// The `expiration` written by [forever] right now: ten years from now,
-  /// or the last second the column holds (2038-01-19), which is nearer from
+  /// or the last second a 32-bit column holds (2038-01-19), which is nearer from
   /// 2028-01-22 on. Once that second has come it would be an entry expired
   /// already: ten years again then, which only a wider column holds, and
   /// a narrow one refuses.
