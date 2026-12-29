@@ -382,10 +382,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   middleware does not begin any more. Middleware around a handler past its
   timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
   to clean up. The attempt stays one that ran out of time when a middleware
-  catches it: only `ctx.delete()` there drops the job.
+  catches it, or throws something else: only `ctx.delete()` there drops the
+  job.
 - The listeners of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` and
   `JobFailed`, and `failed()`, come on top of that: each event, and the hook,
-  is waited for as long as the job's `timeout`, and a minute at least. Then the
+  is waited for as long as the job's `timeout` (that of `--timeout`, when the
+  worker has one), and a minute at least. Then the
   worker logs an error and goes on without them, as it does when one throws.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
@@ -507,7 +509,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   worker has taken since: the call does nothing, and the worker logs one
   warning per job ("ran past retry_after"). It does not start such a job
   either, sends no `JobProcessed` for it, and leaves its unique lock to the
-  worker that has the job. When the other worker has finished by then, the job
+  worker that has the job. On Redis that goes for a job, too, that was only put
+  back into the queue meanwhile. The try is used up: a job with `tries: 1` then
+  fails with `MaxAttemptsExceededException` without having run. When the other
+  worker has finished by then, the job
   is not in the queue any more, as after a `queue:clear`, and both send
   `JobProcessed` (also when the other worker failed it). When the job of such a
   worker fails, it announces nothing (`failed()`, `JobFailed`): that is for the
@@ -594,8 +599,9 @@ does not stop:
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
 - `queue:clear` on the `database` queue gives back the unique locks of the jobs
-  that waited; a job that a worker has keeps its lock until it is done. On Redis
-  they stay until `uniqueFor` ends, as in Laravel.
+  that waited; a job that a worker has keeps its lock until it is done, and one
+  that is pushed meanwhile stays, with its lock. On Redis the locks stay until
+  `uniqueFor` ends, as in Laravel.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the

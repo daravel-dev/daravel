@@ -332,7 +332,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:75154159e650 -->
+<!-- sha256:9c6876a83887 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -406,10 +406,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   sekeliling handler yang melewati timeout menerima
   `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
   bersih-bersih. Percobaan itu tetap percobaan yang kehabisan waktu bila
-  middleware menangkapnya: hanya `ctx.delete()` di sana yang membuang job.
+  middleware menangkapnya, atau melempar exception lain: hanya `ctx.delete()`
+  di sana yang membuang job.
 - Listener `JobProcessing`, `JobProcessed`, `JobExceptionOccurred`, dan
   `JobFailed`, serta `failed()`, mendapat waktu di luar itu: setiap event, dan
-  hook tersebut, ditunggu selama `timeout` job, dan paling sedikit satu menit.
+  hook tersebut, ditunggu selama `timeout` job (atau `--timeout`, bila worker
+  memakainya), dan paling sedikit satu menit.
   Setelah itu worker mencatat error dan melanjutkan tanpa menunggunya, seperti
   ketika salah satunya melempar exception.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
@@ -564,7 +566,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   berbuat apa-apa, dan worker mencatat satu peringatan per job ("ran past
   retry_after"). Worker itu juga tidak memulai job seperti ini, tidak mengirim
   `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
-  memegang job itu. Bila saat itu worker lain tersebut sudah selesai, job-nya
+  memegang job itu. Di Redis hal ini berlaku pula untuk job yang sementara itu
+  baru dikembalikan ke antrean. Percobaannya sudah terpakai: job dengan
+  `tries: 1` lalu gagal dengan `MaxAttemptsExceededException` tanpa pernah
+  berjalan. Bila saat itu worker lain tersebut sudah selesai, job-nya
   sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
   mengirim `JobProcessed` (juga bila worker lain itu menggagalkannya). Bila job
   worker seperti ini gagal, ia tidak mengumumkan apa-apa (`failed()`,
@@ -657,7 +662,8 @@ berhenti:
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
   masih menunggu; job yang sedang dipegang worker menyimpan kuncinya sampai
-  selesai. Di Redis kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
+  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya. Di
+  Redis kunci-kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
   Laravel.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
