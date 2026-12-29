@@ -405,6 +405,48 @@ void main() {
     });
   });
 
+  group('PULSE_WORK_QUERY_THRESHOLD', () {
+    Future<void> set(String queries) async {
+      await app.shutdown();
+      app = await boot(env: {'PULSE_WORK_QUERY_THRESHOLD': queries});
+    }
+
+    test('lists a job, a task and a scope from that many queries on, '
+        'repeated or not', () async {
+      await set('7');
+      await app.run(() async {
+        await Queue.push(const _Lookups(6));
+        await Queue.push(const _Lookups(7));
+        await work();
+        await app.scheduler().run(); // six
+      });
+      await app.run(() => _repeat(6), scope: 'small');
+      await app.run(() async {
+        for (var i = 0; i < 7; i++) {
+          await DB.select('SELECT $i AS "c$i"');
+        }
+      }, scope: 'different');
+      expect(
+        rows(),
+        unorderedEquals(['JOB lookups 7/7 x1', 'SCOPE different 1/7 x1']),
+      );
+    });
+
+    test('leaves requests to the thresholds of theirs', () async {
+      await set('100');
+      await TestClient(app).get('/many');
+      await TestClient(app).get('/pushes/1/30');
+      expect(
+        rows(),
+        unorderedEquals([
+          'GET /many 6/6 x1',
+          'GET /pushes/{jobs}/{times} 33/33 x1',
+        ]),
+        reason: 'a job below its own counts for the request that ran it',
+      );
+    });
+  });
+
   group('a scope open for longer than an hour, inside a unit', () {
     /// Runs [turns] in a scope inside the task, with a query of its own.
     Future<void> task(Future<void> Function(int turn) turns) async {

@@ -21,6 +21,7 @@ ctor PulseConfig.new(slowRequestThreshold:) optional Duration = const Duration(s
 ctor PulseConfig.new(storage:) optional String = 'process'
 ctor PulseConfig.new(storageAllowSqlite:) optional bool = false
 ctor PulseConfig.new(storageConnection:) optional String?
+ctor PulseConfig.new(workQueryThreshold:) optional int?
 ctor PulseMiddleware.new const generative
 ctor PulseMiddleware.new(0) required PulseRecorder
 ctor PulseMiddleware.new(1) required PulseConfig
@@ -94,6 +95,7 @@ member PulseConfig.storageAllowSqlite field final bool
 member PulseConfig.storageConnection field final String?
 member PulseConfig.storageDrivers field static const List<String>
 member PulseConfig.toMap method -> Map<String, Object?>
+member PulseConfig.workQueryThreshold field final int?
 member PulseMiddleware.config field final PulseConfig
 member PulseMiddleware.except field final String
 member PulseMiddleware.handle method -> Future<Response>

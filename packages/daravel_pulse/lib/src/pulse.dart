@@ -769,12 +769,14 @@ final class QueryTally {
   }
 
   /// Ends the unit, named [route] and of the kind [method], and lists it when
-  /// it is past a threshold of [config]; whether it did.
+  /// it is past a threshold of [config], or has [threshold] queries when that
+  /// is given; whether it did.
   bool _end(
     PulseRecorder recorder,
     PulseConfig config, {
     required String method,
     required String route,
+    int? threshold,
   }) {
     final open = identical(_counting, this);
     _closed = true;
@@ -784,8 +786,10 @@ final class QueryTally {
     }
     final worst = this.worst;
     if (worst == null ||
-        (worst.$2 < config.nPlusOneThreshold &&
-            total < config.queryStormThreshold)) {
+        (threshold != null
+            ? total < threshold
+            : worst.$2 < config.nPlusOneThreshold &&
+                  total < config.queryStormThreshold)) {
       return false;
     }
     recorder.recordStorm(
@@ -962,6 +966,7 @@ final class _WorkTallies {
             ? 'TASK'
             : 'JOB',
         route: work ?? scope.name,
+        threshold: config.workQueryThreshold,
       );
       if (!listed) {
         around?._take(tally);
