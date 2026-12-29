@@ -308,7 +308,8 @@ Future<void> _refuseOtherGlobalRoleColumn(String team) async {
 ///
 /// It creates nothing when `permissions` exists already: a Laravel
 /// application that ran Spatie's own migration (under its own timestamped
-/// name) owns the tables. Tables made without teams get them from
+/// name) owns the tables. When some of the others are missing it throws,
+/// instead of being recorded as run. Tables made without teams get them from
 /// [AddPermissionTeamFields].
 final class CreatePermissionTables extends Migration {
   /// The migration creating the permission tables, as Spatie's.
@@ -320,6 +321,24 @@ final class CreatePermissionTables extends Migration {
   @override
   Future<void> up(SchemaBuilder schema) async {
     if (await schema.hasTable('permissions')) {
+      final missing = [
+        for (final table in [
+          'roles',
+          'model_has_permissions',
+          'model_has_roles',
+          'role_has_permissions',
+        ])
+          if (!await schema.hasTable(table)) table,
+      ];
+      if (missing.isNotEmpty) {
+        throw StateError(
+          'There is a table permissions without ${missing.join(', ')}: a run '
+          'that stopped before its end (MySQL and MariaDB keep each table it '
+          'made), or a table of the application by that name. Drop what the '
+          'stopped run made, when it holds nothing you need, and run it '
+          'again. Nothing was changed.',
+        );
+      }
       return;
     }
     final config = _config();

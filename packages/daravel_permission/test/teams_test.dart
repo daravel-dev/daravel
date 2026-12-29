@@ -2807,6 +2807,26 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('tables that a stopped run left half made are not taken for made: '
+      'MySQL commits each CREATE TABLE', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.drop('role_has_permissions');
+      await schema.drop('model_has_roles');
+      await expectLater(
+        const CreatePermissionTables().up(schema),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('without model_has_roles, role_has_permissions'),
+          ),
+        ),
+      );
+    });
+  });
+
   test('an index of the global role names with another collation than the '
       'columns is made again (SQLite)', () async {
     // What the index takes for two names has to be two names to the
