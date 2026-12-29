@@ -4,6 +4,8 @@
 /// isolates by reference. A worker's `SendPort` travels on its own, first.
 library;
 
+import 'package:meta/meta.dart';
+
 /// A message from the master to a worker.
 sealed class WorkerCommand {}
 
@@ -159,11 +161,17 @@ final class Heartbeat implements WorkerReport {
 }
 
 /// The worker ended on its own with exit [code] (0, 1 for a restart the
-/// worker asked for, 12 past the memory limit).
+/// worker asked for, 12 past the memory limit, [failed] when it could not
+/// run).
 @pragma('vm:deeply-immutable')
 final class Exited implements WorkerReport {
   /// [worker] exited with [code].
   const Exited(this.worker, this.code);
+
+  /// The code of a worker that could not run (its application did not
+  /// build or boot, or its loop threw): EX_SOFTWARE.
+  @internal
+  static const int failed = 70;
 
   /// The worker's name.
   final String worker;

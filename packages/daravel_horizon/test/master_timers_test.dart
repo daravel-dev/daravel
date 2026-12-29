@@ -25,6 +25,9 @@ Application hungApp() =>
         .withProviders([_HungProvider()])
         .create();
 
+/// An application that cannot be built.
+Application brokenApp() => throw StateError('no such setting');
+
 final class _HungProvider extends ServiceProvider {
   @override
   void register(Container container) {}
@@ -531,6 +534,35 @@ void main() {
     signals.down = false;
     await HorizonSignals.send(repository, 'horizon', 'snapshot');
     await until(() => channel.snapshots == 1, 'the snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('workers whose application cannot be built are replaced after the '
+      'delay of a crash, not one after the other, and the error is '
+      'logged', () async {
+    final log = StringBuffer();
+    final master = HorizonMaster(
+      brokenApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+          ),
+        ],
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+      store: _CountingChannel(),
+      crashDelay: (_) => const Duration(seconds: 30),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    await until(() => master.workers('s').isEmpty, 'the worker gone');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect('started on ['.allMatches('$log'), hasLength(1));
+    expect('$log', contains('no such setting'));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('two snapshot commands read together run one after the other', () async {

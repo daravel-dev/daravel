@@ -351,13 +351,18 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
     // The last word before Exited: what it processed in all.
     report();
   } catch (error, stackTrace) {
-    code = 70; // EX_SOFTWARE: it could not run.
+    code = Exited.failed;
     try {
-      app?.logger.error(
-        'Horizon worker ${start.name} failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      if (app == null) {
+        // No application, so no logger: the master logs it.
+        start.master.send(<Object?>['$error', '$stackTrace']);
+      } else {
+        app.logger.error(
+          'Horizon worker ${start.name} failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
     } catch (_) {
       stderr.writeln('Horizon worker ${start.name} failed: $error');
     }

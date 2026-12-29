@@ -31,6 +31,9 @@ final class HorizonWorker {
   /// Whether it said [Exited] before it went (a clean exit).
   bool _saidExited = false;
 
+  /// Whether it said that it could not run ([Exited.failed]).
+  bool _failed = false;
+
   /// The queues it was last assigned, comma separated.
   String queues = '';
 
@@ -831,8 +834,9 @@ final class HorizonMaster {
           _checkGrace(w);
         }
       case final Exited exited:
-        final w = _worker(exited.worker);
-        w?._saidExited = true;
+        _worker(exited.worker)
+          ?.._saidExited = true
+          .._failed = exited.code == Exited.failed;
     }
   }
 
@@ -1535,7 +1539,7 @@ final class HorizonMaster {
       return;
     }
     final plan = w.plan;
-    if (!crashed) {
+    if (!crashed && !w._failed) {
       // It ended on its own (max jobs, max time, a restart): replace it.
       _replace(plan, w.queues);
       return;
@@ -1546,7 +1550,8 @@ final class HorizonMaster {
       ..add(now);
     final delay = _crashDelay(recent.length);
     logger.error(
-      'Horizon worker ${w.name} crashed; starting another in '
+      'Horizon worker ${w.name} ${w._failed ? 'could not run' : 'crashed'}; '
+      'starting another in '
       '${delay.inMilliseconds} ms.',
     );
     _timers.add(
