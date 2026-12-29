@@ -1560,22 +1560,30 @@ final class MySqlDriver
       }
     }
 
+    // What the server answers at once; past this it is gone, and the migration
+    // would wait for it for ever. The connection is closed then.
+    Future<T> inTime<T>(Future<T> Function() work) =>
+        work().timeout(connectTimeout + probeGrace);
+
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
-      // As the pool's connections: a `USE` moves the migrations to another
-      // database, and DATABASE() of the lock's name with them.
-      for (final command in initCommands) {
-        await connection.execute(command);
-      }
-      // Silent between two checks: longer than a short setting of the server,
-      // and shorter than its default of 8 hours, for a host that vanished.
-      await connection.execute(
-        'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
-      );
-      final current = await connection.execute('SELECT DATABASE() AS name');
-      lockName = _lockName(name, current.rows.first.colByName('name'));
+      lockName = await inTime(() async {
+        // As the pool's connections: a `USE` moves the migrations to another
+        // database, and DATABASE() of the lock's name with them.
+        for (final command in initCommands) {
+          await connection.execute(command);
+        }
+        // Silent between two checks: longer than a short setting of the
+        // server, and shorter than its default of 8 hours, for a host that
+        // vanished.
+        await connection.execute(
+          'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+        );
+        final current = await connection.execute('SELECT DATABASE() AS name');
+        return _lockName(name, current.rows.first.colByName('name'));
+      });
       final taken = await AdvisoryLock.poll(
-        () => isOne("GET_LOCK('$lockName', 0)"),
+        () => inTime(() => isOne("GET_LOCK('$lockName', 0)")),
         wait: wait,
         onWait: onWait,
       );
@@ -1597,7 +1605,7 @@ final class MySqlDriver
         if ('${rows.single['taken']}' != '1') {
           return false;
         }
-        _joined = work;
+        _joined.add(work);
         return true;
       },
       release: end,
@@ -1615,25 +1623,27 @@ final class MySqlDriver
     return 'daravel:$name:$hash';
   }
 
-  /// The lock [AdvisoryLock.join] took on the session of a transaction that
-  /// is under way: unlike a row lock it outlives the implicit commits of DDL,
-  /// and the transaction's end too, so [transaction] gives it back.
-  String? _joined;
+  /// The locks [AdvisoryLock.join] took on the sessions of transactions that
+  /// are under way: unlike a row lock they outlive the implicit commits of DDL,
+  /// and the transaction's end too, so [transaction] gives them back.
+  final Set<String> _joined = {};
 
-  /// Gives [_joined] back when it is [connection]'s.
+  /// Gives those of [_joined] back that are [connection]'s.
   Future<void> _leave(my.MySQLConnection connection) async {
-    final lock = _joined;
-    if (lock == null) {
-      return;
-    }
     try {
-      final result = await connection.execute(
-        "SELECT RELEASE_LOCK('$lock') AS answer",
-      );
-      // 0 when another session has it: this was another transaction, and the
-      // one that took it is still under way. Null when nobody has.
-      if ('${result.rows.first.colByName('answer')}' != '0') {
-        _joined = null;
+      for (final lock in _joined.toList()) {
+        // The transaction has ended, and its caller waits for this.
+        final result = await connection.executeClosingAfter(
+          "SELECT RELEASE_LOCK('$lock') AS answer",
+          null,
+          probeGrace,
+          () => TimeoutException('No answer to RELEASE_LOCK', probeGrace),
+        );
+        // 0 when another session has it: this was another transaction, and the
+        // one that took it is still under way. Null when nobody has.
+        if ('${result.rows.first.colByName('answer')}' != '0') {
+          _joined.remove(lock);
+        }
       }
     } on Object {
       // Broken or busy: its session ends, and the lock with it if it had it.
@@ -2762,7 +2772,7 @@ final class MySqlDriver
             limit: _silenceLimit,
           );
         } finally {
-          if (_joined != null) {
+          if (_joined.isNotEmpty) {
             await _leave(connection);
           }
         }
