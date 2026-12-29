@@ -93,7 +93,7 @@ when it runs through the place:
   git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
   ```
 - **Move a `Gate.after` hook that allows something to `Gate.before`**
-  (`git grep -nE "([gG]ate|\.)\.after\(" -- '*.dart'`). One that returns `true` no longer
+  (`git grep -nE "\.after\(" -- '*.dart'`). One that returns `true` no longer
   opens what a policy, an ability or a `before` hook refused, as in Laravel; what it
   returned replaced every answer. In `before`, return `true` for those it opens for and
   `null` for all others, since a `false` there refuses them everything. An `after` hook
@@ -143,8 +143,8 @@ when it runs through the place:
   before. SQLite, and PostgreSQL with the `C` collation, sort the new ids after the old
   ones, which is their order by age, but not while workers of 1.35 or a Laravel
   application write to the same table. Look also at patterns that take capitals only, in
-  the clients too, and at code that compares with `Str.ulid()`, which stays in upper case
-  ([ORM](orm.md#uuids-and-ulids)):
+  the clients too: a route with one answers `404` for every new key. And at code that
+  compares with `Str.ulid()`, which stays in upper case ([ORM](orm.md#uuids-and-ulids)):
 
   ```bash
   git grep -nE "keyType: .*\.ulid|HJKMNP"
@@ -153,10 +153,17 @@ when it runs through the place:
   none** (`git grep -nw "creating" -- '*.dart'`). A new model with a `.uuid` or `.ulid`
   key has it there already, as in Laravel; it was `null`, so `post.id ??= ...` no longer
   sets yours.
-- **Ask the answer of `Gate.allows` where a policy throws an `AuthorizationException`**
-  (`git grep -nw "AuthorizationException" -- '*.dart'`). `Gate.allows`, `denies`, `check`,
-  `any`, `none` and `inspect` say that it is denied, as in Laravel; they let the exception
-  through, so a `catch` around them no longer runs. `Gate.authorize` throws as before.
+- **Look at what follows `Gate.any`, `none` and `denies` where a policy or an ability
+  throws an `AuthorizationException`, or calls `Gate.authorize` itself**
+  (`git grep -nE "AuthorizationException|\.authorize\(" -- '*.dart'`). They say that it is
+  denied, as in Laravel, and so do `Gate.allows`, `check` and `inspect`. They let the
+  exception through, which ended the request with a `403`; now the request goes on:
+  `Gate.any(['update', 'view'])` asks `view` too, and `Gate.none(['banned'])` and
+  `Gate.denies('banned')` are `true`. A `catch` around them no longer runs.
+  `Gate.authorize` throws as before.
+- **Compare with `true` where you call a method of a policy yourself, without the Gate**
+  (`git grep -nE "Policy\(\)\." -- '*.dart'`). A method of `Policy` that yours does not
+  write returns `null`; it returned `false`. The Gate refuses both.
 - **`daravel_excel`: take out the 1,462 days that an import adds itself**
   (`git grep -nE "ExcelDate\.|date1904|1462" -- '*.dart'`). In an import of a workbook that
   counts its days from 1904, an option of Excel for Mac, `ExcelDate.toDateTime` and

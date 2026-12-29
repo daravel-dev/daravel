@@ -2399,7 +2399,9 @@ now, before `current` moves. Leave out the last line where the queue and the
 scheduler are embedded in the server.
 
 **The way back** is the same script with the name of the release before: it
-swaps to that one, and nothing is built. Migrations are not undone.
+swaps to that one, and nothing is built. Migrations are not undone. A release
+built with Daravel 1.35 or older takes a restart instead
+([Upgrading](upgrading.md#back-to-135)).
 
 What does not go with a swap:
 

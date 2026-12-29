@@ -2477,7 +2477,7 @@ native. Cara yang sama dengan Caddy ada di
 [Berganti ke rilis baru](#berganti-ke-rilis-baru); yang itu tidak diukur.
 
 #### Satu server di belakang nginx
-<!-- sha256:96e9679c06da -->
+<!-- sha256:d17f7da1dc8c -->
 
 Satu proses dengan isolate-isolatenya tidak perlu proses kedua supaya bisa
 di-swap, dan tidak perlu store bersama: `SERVER_SWAP=true`
@@ -2593,6 +2593,8 @@ Hilangkan baris terakhir bila queue dan scheduler tertanam di server.
 
 **Jalan kembali** adalah script yang sama dengan nama rilis sebelumnya: server
 di-swap ke rilis itu, dan tidak ada yang di-build. Migrasi tidak dibatalkan.
+Rilis yang di-build dengan Daravel 1.35 atau yang lebih lama memerlukan restart
+([Upgrade](upgrading.md#kembali-ke-135)).
 
 Yang tidak bisa dilakukan dengan swap:
 

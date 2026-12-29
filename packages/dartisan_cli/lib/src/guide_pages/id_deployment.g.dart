@@ -2557,6 +2557,8 @@ Hilangkan baris terakhir bila queue dan scheduler tertanam di server.
 
 **Jalan kembali** adalah script yang sama dengan nama rilis sebelumnya: server
 di-swap ke rilis itu, dan tidak ada yang di-build. Migrasi tidak dibatalkan.
+Rilis yang di-build dengan Daravel 1.35 atau yang lebih lama memerlukan restart
+([Upgrade](upgrading.md#kembali-ke-135)).
 
 Yang tidak bisa dilakukan dengan swap:
 

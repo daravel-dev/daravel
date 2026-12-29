@@ -100,7 +100,7 @@ pun.
   git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
   ```
 - **Pindahkan hook `Gate.after` yang mengizinkan sesuatu ke `Gate.before`**
-  (`git grep -nE "([gG]ate|\.)\.after\(" -- '*.dart'`). Hook yang mengembalikan `true`
+  (`git grep -nE "\.after\(" -- '*.dart'`). Hook yang mengembalikan `true`
   tidak lagi membuka apa yang ditolak policy, ability, atau hook `before`, seperti di
   Laravel; dulu apa yang dikembalikannya menggantikan jawaban apa pun. Di `before`,
   kembalikan `true` untuk user yang diizinkan dan `null` untuk semua yang lain, karena
@@ -152,8 +152,9 @@ pun.
   ditemukan dengan id-nya. SQLite, dan PostgreSQL dengan collation `C`, mengurutkan id baru
   sesudah id lama, jadi urutannya tetap menurut umur, tetapi tidak selama worker 1.35 atau
   aplikasi Laravel menulis ke tabel yang sama. Periksa juga pola yang hanya menerima huruf
-  besar, di klien juga, dan kode yang membandingkan dengan `Str.ulid()`, yang tetap memakai
-  huruf besar ([ORM](orm.md#uuid-dan-ulid)):
+  besar, di klien juga: route dengan pola itu menjawab `404` untuk setiap key baru. Periksa
+  pula kode yang membandingkan dengan `Str.ulid()`, yang tetap memakai huruf besar
+  ([ORM](orm.md#uuid-dan-ulid)):
 
   ```bash
   git grep -nE "keyType: .*\.ulid|HJKMNP"
@@ -162,11 +163,17 @@ pun.
   (`git grep -nw "creating" -- '*.dart'`). Model baru dengan key `.uuid` atau `.ulid` sudah
   memilikinya di sana, seperti di Laravel; dulu `null`, jadi `post.id ??= ...` tidak lagi
   mengisi key Anda.
-- **Baca jawaban `Gate.allows` bila sebuah policy melempar `AuthorizationException`**
-  (`git grep -nw "AuthorizationException" -- '*.dart'`). `Gate.allows`, `denies`, `check`,
-  `any`, `none`, dan `inspect` menjawab bahwa aksinya ditolak, seperti di Laravel; dulu
-  exception itu diteruskan, jadi `catch` di sekitarnya tidak lagi berjalan. `Gate.authorize`
-  tetap melemparnya.
+- **Periksa apa yang terjadi sesudah `Gate.any`, `none`, dan `denies` bila sebuah policy
+  atau ability melempar `AuthorizationException`, atau memanggil `Gate.authorize` sendiri**
+  (`git grep -nE "AuthorizationException|\.authorize\(" -- '*.dart'`). Ketiganya menjawab
+  bahwa aksinya ditolak, seperti di Laravel, begitu pula `Gate.allows`, `check`, dan
+  `inspect`. Dulu exception itu diteruskan dan mengakhiri request dengan `403`; kini
+  request-nya berlanjut: `Gate.any(['update', 'view'])` juga menanyakan `view`, sedangkan
+  `Gate.none(['banned'])` dan `Gate.denies('banned')` bernilai `true`. `catch` di
+  sekitarnya tidak lagi berjalan. `Gate.authorize` tetap melemparnya.
+- **Bandingkan dengan `true` bila Anda memanggil method sebuah policy sendiri, tanpa Gate**
+  (`git grep -nE "Policy\(\)\." -- '*.dart'`). Method `Policy` yang tidak Anda tulis
+  mengembalikan `null`; dulu `false`. Gate menolak keduanya.
 - **`daravel_excel`: hapus 1.462 hari yang ditambahkan sendiri oleh sebuah impor**
   (`git grep -nE "ExcelDate\.|date1904|1462" -- '*.dart'`). Di dalam impor workbook yang
   menghitung harinya sejak 1904, sebuah opsi di Excel untuk Mac, `ExcelDate.toDateTime` dan

@@ -10,6 +10,6 @@
 
 ### Upgrade notes
 
-- Breaking: a `keyType: .ulid` key, the id of a new access token with a ULID key included, is written in lower case. Rows with the upper-case ids of before are found by them as before, and both may stand in one table. Where the database compares bytes (SQLite, PostgreSQL with the `C` collation) the new ids sort after the old ones. That is their order by age, except while both spellings are written to one table: by workers of the version before, or by a Laravel application, whose ids were in lower case all along. Order such a table by `created_at`.
+- Breaking: a `keyType: .ulid` key, the id of a new access token with a ULID key included, is written in lower case. Rows with the upper-case ids of before are found by them as before, and both may stand in one table. Where the database compares bytes (SQLite, PostgreSQL with the `C` collation) the new ids sort after the old ones. That is their order by age, except while both spellings are written to one table: by workers of the version before, or by a Laravel application, whose ids were in lower case all along. Order such a table by `created_at`. A pattern of your own that takes capitals only, in a route, a rule or a client, refuses every new key, and `KeyGenerator.ulid()` gives lower case too.
 - Breaking: a model with `keyType: .uuid` or `.ulid` whose table holds keys of another shape is no longer found by them in a route: give it `keyType: .string` and set the keys.
 - New public name: `ModelDefinition.uniqueIds`.

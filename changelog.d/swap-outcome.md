@@ -8,4 +8,4 @@
 
 ### Upgrade notes
 
-- `ServeSwapCommand` is a new public name of `package:dartisan_cli`. A server with `APP_PROCESSES` above 1 writes `server-<port>.json` and `server-<port>.lock` to `storage/framework`; one that cannot runs as before, with a warning in the log. A server that was started by an earlier version has no such file, so the first deploy of 1.36.0 takes a restart.
+- `ServeSwapCommand` is a new public name of `package:dartisan_cli`. A server with `APP_PROCESSES` above 1 or `SERVER_SWAP=true` writes `server-<port>.json` and `server-<port>.lock` to `storage/framework`; one that cannot runs as before, with a warning in the log. A server that was started by an earlier version has no such file, so the first deploy of 1.36.0 takes a restart.
