@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
@@ -652,6 +653,10 @@ void twirpRetryTests() {
 }
 
 void webhookReplayTests() {
+  var failing = false;
+  late String payload;
+  late Map<String, String> signed;
+
   /// An application whose `/hook` takes webhooks, and what sends it the same
   /// signed one.
   Future<(Application, Future<Response> Function())> receiving([
@@ -667,10 +672,14 @@ void webhookReplayTests() {
           ...env,
         })
         .withLivekit()
+        .withMigrations(const [CreateCacheTable()])
         .withRouting(
           apiPrefix: '',
           api: (router) => router.post('/hook', (request) async {
             final event = await Livekit.webhook(request);
+            if (failing) {
+              throw StateError('The database is down.');
+            }
             return {'id': event.id};
           }),
         )
@@ -687,15 +696,17 @@ void webhookReplayTests() {
       ttl: const Duration(minutes: 5),
       sha256: base64.encode(sha256.convert(body).bytes),
     ).toJwt();
+    payload = utf8.decode(body);
+    signed = {
+      'authorization': 'Bearer $token',
+      'content-type': 'application/json',
+    };
     Future<Response> deliver() => app.handle(
       Request.fake(
         method: 'POST',
         path: '/hook',
-        body: utf8.decode(body),
-        headers: {
-          'authorization': 'Bearer $token',
-          'content-type': 'application/json',
-        },
+        body: payload,
+        headers: signed,
       ),
     );
     return (app, deliver);
@@ -710,6 +721,49 @@ void webhookReplayTests() {
     final again = await deliver();
     expect(again.status, 401);
     expect(await again.bodyText(), contains('already received'));
+  });
+
+  test('an event whose handler failed is taken when LiveKit sends it again '
+      '(through a socket, with ids in the database)', () async {
+    // LiveKit sends one again that it got a 5xx for, with the same id.
+    failing = true;
+    final (app, deliver) = await receiving({'CACHE_STORE': 'database'});
+    await app.run(() => App.make<Migrator>().run());
+    final engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(handlers: []),
+    );
+    await engine.start();
+    final client = HttpClient();
+    addTearDown(() async {
+      client.close(force: true);
+      await engine.stop();
+    });
+    Future<int> post() async {
+      final request = await client.post('127.0.0.1', engine.port!, '/hook');
+      signed.forEach(request.headers.set);
+      request.write(payload);
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    expect(await post(), 500);
+    failing = false;
+    expect(await post(), 200);
+    expect(await post(), 401, reason: 'taken now: a replay');
+    expect((await deliver()).status, 401);
+  });
+
+  test('an event whose handler failed is taken again (test client)', () async {
+    failing = true;
+    final (_, deliver) = await receiving();
+    expect((await deliver()).status, 500);
+    failing = false;
+    expect((await deliver()).status, 200);
+    expect((await deliver()).status, 401, reason: 'taken now: a replay');
   });
 
   test('another isolate refuses it too with CACHE_STORE=memory, a store each '

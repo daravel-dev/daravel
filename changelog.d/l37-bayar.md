@@ -2,6 +2,7 @@
 
 - `daravel_payments`: `toMinorUnits` and `fromMinorUnits` count Uganda's shilling (UGX) in hundredths and BHD, JOD, KWD, OMR and TND in thousandths, as Stripe does, and `UGX` is no longer in `zeroDecimalCurrencies`. A Stripe checkout in one of these six that was started before the upgrade and is paid after it asked the customer for too little: its notification is an `amountMismatch`, where the order was marked paid.
 - `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` when the `items` do not add up to the `amount`. Give a shipping cost, a tax or a rounding a line of its own, or leave `items` out.
+- `daravel_livekit`: an event whose route answered with an error reaches the handler again when LiveKit sends it again. A handler that had done half of its work before it failed does that half twice, unless it checks.
 
 ### Fixed
 
@@ -12,3 +13,4 @@
 - `daravel_payments`: `paid_at` of a Stripe payment is when Stripe says it was paid (`created` of the event), and no longer when the notification arrived, which is up to three days later when the application was down.
 - `daravel_payments`: a Midtrans item name longer than 50 characters whose 50th was an emoji was sent with half of that character.
 - `daravel_payments`: `dartisan payment:check` ended with an `Invalid argument(s)` for a Stripe order whose checkout was given up after a day without an answer; it says `unchanged`.
+- `daravel_livekit`: an event whose handler failed was lost. LiveKit sends one again that it got a 5xx for, and `Livekit.webhook` refused it as already received (401), so a `room_finished` that met a database that was down for a moment never came through. The id is forgotten when the request is answered with an error.

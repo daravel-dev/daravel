@@ -1993,6 +1993,12 @@ final class Request {
   /// the client.
   void defer(FutureOr<void> Function() callback) => _deferred.add(callback);
 
+  /// The status this request was answered with, once the kernel has the
+  /// answer: for what ends with the request ([Scope.onDispose]) and has to
+  /// know whether it failed.
+  @internal
+  int? answeredStatus;
+
   /// Whether [defer] was called, and its callbacks not taken yet.
   @internal
   bool get hasDeferred => _deferred.isNotEmpty;

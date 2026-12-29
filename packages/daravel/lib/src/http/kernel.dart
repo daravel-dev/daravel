@@ -232,6 +232,7 @@ final class HttpKernel {
 
   static Response _finish(Request request, Response answer) {
     var response = answer;
+    request.answeredStatus = response.status;
     // Last, after every middleware (compression, cache headers) has seen the
     // body a GET would get: HEAD answers the same headers without it. The
     // method on the wire decides, as it does for the socket: a request

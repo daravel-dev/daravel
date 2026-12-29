@@ -152,7 +152,10 @@ selain itu dijawab 401 dengan `LivekitWebhookException`. `LIVEKIT_API_KEY`
 atau `LIVEKIT_API_SECRET` yang kosong adalah kesalahan konfigurasi (500), dan
 identity token tidak boleh memuat karakter kendali. Tidak ada opsi untuk
 melewati pengecekan itu: route webhook yang menerima event tanpa tanda tangan
-membuat siapa pun bisa menandai sebuah rapat sudah selesai. Id-id itu disimpan
+membuat siapa pun bisa menandai sebuah rapat sudah selesai. Bila route Anda
+menjawab dengan error (400 ke atas), id-nya dilupakan: LiveKit mengirim ulang event
+yang dijawab 5xx, dan handler Anda menerimanya lagi, jadi handler itu harus aman
+dijalankan dua kali. Id-id itu disimpan
 di store cache default, atau di store `process` bila store default terpisah
 untuk tiap isolate (`memory`); beberapa server membutuhkan store bersama,
 misalnya Redis.

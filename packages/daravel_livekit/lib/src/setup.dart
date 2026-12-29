@@ -139,9 +139,11 @@ abstract final class Livekit {
   /// each isolate has the default one for itself, for as long as an event is
   /// accepted ([LivekitWebhookReceiver.acceptance]: [maxAge] plus twice
   /// the skew), so a captured webhook replayed inside the window is
-  /// refused too (LiveKit retries a webhook it got no 2xx for under the
-  /// same id, so a handler that failed sees it again only if it answered
-  /// an error). Several servers need a store they share, such as Redis.
+  /// refused too. LiveKit sends a webhook again, under the same id, when it
+  /// got a 5xx for it, so the id is forgotten when [request] is answered with
+  /// an error (400 or more): the handler sees the event again, and should do
+  /// no harm when it had done half of its work. Several servers need a store
+  /// they share, such as Redis.
   static Future<LivekitWebhookEvent> webhook(
     Request request, {
     Duration? maxAge = const Duration(minutes: 5),
@@ -158,8 +160,9 @@ abstract final class Livekit {
       final seen = store.store.scope == StateScope.isolate
           ? Cache.store('process')
           : store;
+      final key = 'livekit:webhook:${event.id}';
       final fresh = await seen.add(
-        'livekit:webhook:${event.id}',
+        key,
         1,
         ttl: LivekitWebhookReceiver.acceptance(maxAge),
       );
@@ -168,6 +171,13 @@ abstract final class Livekit {
           'Webhook ${event.id} was already received (a replay?).',
         );
       }
+      // An event that was not taken comes again under the same id.
+      Container.current.currentScope?.onDispose(() async {
+        // ignore: invalid_use_of_internal_member (asked for webhooks)
+        if ((request.answeredStatus ?? 200) >= 400) {
+          await seen.forget(key);
+        }
+      });
     }
     return event;
   }

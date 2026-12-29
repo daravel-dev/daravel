@@ -146,7 +146,10 @@ else is a 401 `LivekitWebhookException`. An empty `LIVEKIT_API_KEY` or
 `LIVEKIT_API_SECRET` is a configuration error (500), and a token's identity
 may not hold control characters. There is no switch to skip that check: a
 webhook route that accepts unsigned events lets anyone mark a meeting as
-finished. The ids are kept in the default cache store, or in the `process`
+finished. When your route answers with an error (400 or more), the id is
+forgotten: LiveKit sends an event again that it got a 5xx for, and your handler
+sees it again, so it should do no harm twice.
+The ids are kept in the default cache store, or in the `process`
 store when each isolate has the default one for itself (`memory`); several
 servers need a store they share, such as Redis.
 
