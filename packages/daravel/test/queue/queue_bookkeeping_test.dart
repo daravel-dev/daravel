@@ -226,6 +226,9 @@ final class Unreliable implements WakeableQueueDriver {
 /// and whose `LISTEN` connection can drop.
 final class FakeNotifying implements NotifyingDriver {
   bool down = false;
+
+  /// Until when the server takes no connection, and says nothing.
+  Completer<void>? silent;
   final List<StreamController<String>> listens = [];
 
   @override
@@ -239,6 +242,7 @@ final class FakeNotifying implements NotifyingDriver {
     if (down) {
       throw const SocketException('Connection refused');
     }
+    await silent?.future;
   }
 
   @override
@@ -1534,6 +1538,47 @@ void main() {
       expect(driver.listens, hasLength(1));
       driver.listens.single.add('default');
       await waiting;
+    });
+
+    test(
+      'a server that does not answer does not make the wait longer',
+      () async {
+        final queue = DatabaseQueue(db);
+        final silent = driver.silent = Completer();
+        await queue
+            .waitForWork(['default'], const Duration(milliseconds: 50))
+            .timeout(const Duration(seconds: 5));
+
+        // The next wait has the connection, once it is there.
+        final waiting = queue.waitForWork([
+          'default',
+        ], const Duration(hours: 1));
+        silent.complete();
+        await pumpEventQueue();
+        driver.listens.single.add('default');
+        await waiting.timeout(const Duration(seconds: 5));
+        await queue.stopWaiting();
+        expect(driver.listens.single.hasListener, isFalse);
+      },
+    );
+
+    test('nor does it leave a LISTEN to a worker that has stopped', () async {
+      final queue = DatabaseQueue(db);
+      final silent = driver.silent = Completer();
+      final waiting = queue.waitForWork([
+        'default',
+      ], const Duration(milliseconds: 50));
+      await queue.stopWaiting();
+      silent.complete();
+      await waiting;
+      await pumpEventQueue();
+      expect(driver.listens.where((listen) => listen.hasListener), isEmpty);
+
+      // A worker that starts again listens again.
+      unawaited(queue.waitForWork(['default'], Duration.zero));
+      await pumpEventQueue();
+      expect(driver.listens.last.hasListener, isTrue);
+      await queue.stopWaiting();
     });
 
     test('a dropped LISTEN is opened again after listenRetry', () async {

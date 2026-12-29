@@ -1084,6 +1084,9 @@ final class DatabaseQueue
   /// The subscription being opened, shared by concurrent waits.
   Future<void>? _subscribing;
 
+  /// Counts [stopWaiting]: what was being opened before the last is not used.
+  int _stops = 0;
+
   /// No `LISTEN` before this (wall clock): set after one failed or dropped.
   DateTime? _listenAfter;
 
@@ -1093,23 +1096,37 @@ final class DatabaseQueue
   /// is tried again after [listenRetry]; meanwhile the wait is a sleep.
   @override
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
-    await (_subscribing ??= _subscribe().whenComplete(
-      () => _subscribing = null,
-    ));
-    if (_notifications == null) {
-      return Future<void>.delayed(maxWait);
-    }
+    // From here on: the server may take long to answer, or never do so.
+    final over = Completer<void>();
+    final timer = Timer(maxWait, over.complete);
     final waiter = Completer<void>();
-    for (final queue in queues) {
-      (_waiting[queue] ??= []).add(waiter);
-    }
-    await _within(waiter.future, maxWait);
-    for (final queue in queues) {
-      _waiting[queue]?.remove(waiter);
+    try {
+      final stops = _stops;
+      await Future.any([
+        _subscribing ??= _subscribe().whenComplete(() {
+          if (stops == _stops) {
+            _subscribing = null;
+          }
+        }),
+        over.future,
+      ]);
+      if (_notifications == null) {
+        return await over.future;
+      }
+      for (final queue in queues) {
+        (_waiting[queue] ??= []).add(waiter);
+      }
+      await Future.any([waiter.future, over.future]);
+    } finally {
+      timer.cancel();
+      for (final queue in queues) {
+        _waiting[queue]?.remove(waiter);
+      }
     }
   }
 
   Future<void> _subscribe() async {
+    final stops = _stops;
     final after = _listenAfter;
     if (_notifications != null ||
         !_notifiable ||
@@ -1120,8 +1137,13 @@ final class DatabaseQueue
     try {
       stream = await db.notifications(_channel, connection: connection);
     } on Object {
-      _listenAfter = DateTime.now().add(listenRetry);
+      if (stops == _stops) {
+        _listenAfter = DateTime.now().add(listenRetry);
+      }
       return;
+    }
+    if (stops != _stops) {
+      return; // Nobody waits any more, and nobody would close it.
     }
     if (stream == null) {
       _notifiable = false;
@@ -1154,6 +1176,8 @@ final class DatabaseQueue
 
   @override
   Future<void> stopWaiting() async {
+    _stops++;
+    _subscribing = null;
     _listenAfter = null;
     _notifiable = true;
     await _dropNotifications();
