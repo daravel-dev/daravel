@@ -57,4 +57,27 @@ void main() {
     );
     expect(runs, 1);
   });
+
+  test('a stream of several statements fails with the error of a later one, '
+      'when the first gave no rows', () async {
+    final connection = await connect();
+    const more = 2 | 8; // Autocommit, and another result follows.
+    server.other = (_, text) => switch (text) {
+      'DO 1; DO 2; DO 3' => [
+        ...MySqlReply.ok(1, more, 1),
+        ...MySqlReply.ok(2, more),
+        ...MySqlReply.error(1062, 'Duplicate entry', 3),
+      ],
+      'DO 1; DO 2' => [...MySqlReply.ok(1, more, 1), ...MySqlReply.ok(2, 2, 5)],
+      _ => null,
+    };
+    await expectLater(
+      connection.execute('DO 1; DO 2; DO 3', null, true),
+      throwsA(isA<MySQLServerException>()),
+    );
+    final result = await connection.execute('DO 1; DO 2', null, true);
+    expect(result.affectedRows, BigInt.one);
+    final one = await connection.execute('DO 4', null, true);
+    expect(one.affectedRows, BigInt.zero);
+  });
 }

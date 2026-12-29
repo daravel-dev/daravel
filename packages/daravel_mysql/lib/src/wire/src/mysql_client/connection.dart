@@ -1694,6 +1694,10 @@ class MySQLConnection {
     var discardResults = false;
     var streamClosed = false;
 
+    // Daravel: the first result when it has no rows and others follow, one of
+    // which may be an error: told once all are there.
+    EmptyResultSet? first;
+
     void closeStream() {
       if (sink != null && !streamClosed) {
         streamClosed = true;
@@ -1725,6 +1729,7 @@ class MySQLConnection {
       }
       state = 4;
       _markConnectionEstablished();
+      if (first case final result?) completer.complete(result);
       closeStream();
     }
 
@@ -1796,9 +1801,7 @@ class MySQLConnection {
             if (type == MySQLGenericPacketType.ok) {
               final ok = MySQLPacket.decodeGenericPacket(data).payload
                   as MySQLPacketOK;
-              if (!discardResults) {
-                completer.complete(EmptyResultSet(okPacket: ok));
-              }
+              if (!discardResults) first = EmptyResultSet(okPacket: ok);
               endResult(ok.statusFlags);
               return;
             }
