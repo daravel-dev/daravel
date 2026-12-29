@@ -236,6 +236,13 @@ final class CursorPostFilter extends QueryFilter<Post> {
 }
 
 /// A multi-column search over no column: its group is empty.
+final class CreatedPostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => {
+    'created': Filter.dateRange('created_at', 'start_date', 'end_date'),
+  };
+}
+
 final class NoColumnsPostFilter extends QueryFilter<Post> {
   @override
   Map<String, Filter> get filters => {'q': Filter.multiLike(const [])};
@@ -454,6 +461,23 @@ void teorionTests({String? databaseUrl}) {
     expect(await titles('ids[]=2'), ['Laravel notes']);
     expect(await titles('has_comments=1'), ['Dart tips']);
     expect(await titles('has_comments=0'), ['Daravel launch', 'Laravel notes']);
+  });
+
+  test('dateRange: an end that is a date is the start of that day; with its '
+      'time, the whole day is in it', () async {
+    await app.run(
+      () => DB.table('posts').update({'created_at': '2026-12-31 15:30:00'}),
+    );
+    Future<int> found(String query) async => ((await list(
+      query,
+      CreatedPostFilter(),
+    )) as ModelCollection<Post>).length;
+    const start = 'start_date=2026-12-01';
+    expect(await found('$start&end_date=2026-12-31'), 0);
+    expect(await found('$start&end_date=2026-12-31%2023:59:59'), 3);
+    // Alone, each is a day.
+    expect(await found('end_date=2026-12-31'), 3);
+    expect(await found('start_date=2026-12-31'), 3);
   });
 
   test('multiLike over no column adds no condition', () async {

@@ -138,7 +138,7 @@ Map<String, List<String>> get allowedWithColumns => {
 ```
 
 ## Filter
-<!-- sha256:49dd7005eca3 -->
+<!-- sha256:70b4eadbac2f -->
 
 | Filter | SQL |
 | :-- | :-- |
@@ -161,6 +161,10 @@ Map<String, List<String>> get allowedWithColumns => {
 Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
 `.required()`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
 keyword Dart.
+
+Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
+terakhir, seperti `BETWEEN`: agar seluruh hari itu ikut, kirim batas akhir
+beserta jamnya (`end_date=2026-12-31 23:59:59`).
 
 ### Scope dan sort di model
 <!-- sha256:a0dd5e4a857b -->

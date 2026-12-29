@@ -152,6 +152,10 @@ Map<String, List<String>> get allowedWithColumns => {
 Each takes `.alias('q')`, `.withDefault(value)` and `.required()`. The
 names with an underscore (`enum_`, `in_`, `null_`) avoid Dart keywords.
 
+With both ends, `Filter.dateRange()` compares with the start of the last day,
+as `BETWEEN` does: to take in the whole of it, send the end with its time
+(`end_date=2026-12-31 23:59:59`).
+
 ### Scopes and sorts in the model
 
 To keep the listing queries in the model, as Laravel scopes that take their

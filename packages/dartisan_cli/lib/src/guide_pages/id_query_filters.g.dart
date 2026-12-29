@@ -162,6 +162,10 @@ Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
 `.required()`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
 keyword Dart.
 
+Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
+terakhir, seperti `BETWEEN`: agar seluruh hari itu ikut, kirim batas akhir
+beserta jamnya (`end_date=2026-12-31 23:59:59`).
+
 ### Scope dan sort di model
 
 Agar query listing tetap berada di model, sebagai scope Laravel yang
