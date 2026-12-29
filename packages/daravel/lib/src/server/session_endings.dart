@@ -126,9 +126,10 @@ final class SessionEndings {
             try {
               // Asked by the driver right before it ends the session: an
               // ending that outlives the wait below ends nothing once the
-              // stop is over ([finish]) or its connection name was given up ([_markReassigned]). A terminator that
-              // throws before it returns its future fails that future, so
-              // every failure takes the path below.
+              // stop is over ([finish]) or its connection name was given up
+              // ([_markReassigned]). A terminator that throws before it
+              // returns its future fails that future, so every failure takes
+              // the path below.
               final ending = Future<bool>.sync(
                 () => terminate(
                   connection,
@@ -210,7 +211,8 @@ final class SessionEndings {
 
   /// The connection names on which a session changed hands
   /// ([SessionReassignedException]): a pooler is in between, and no
-  /// session of theirs is ended from then on. So is a name whose ending never answered ([_settleCap]).
+  /// session of theirs is ended from then on. So is a name whose ending never
+  /// answered ([_settleCap]).
   final Set<String> _reassigned;
 
   /// Ends nothing more on [connection], with one warning, [message],

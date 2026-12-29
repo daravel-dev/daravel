@@ -124,5 +124,6 @@ packages/daravel/lib/src/server/supervisor.dart
   9fc974fde443 Supervisor.stop: Stop.stop Stop.deadline Stop.finish
   bb27e63ad766 Supervisor._killAllowance: Stop.finish
   1a19ac4295e1 Supervisor._checkAllStopped: Stop.finish
-  e7d7655b048e Supervisor._finish: Stop.finish
-  ae0085a8c5e1 Supervisor._completeDone: Stop.completeDone
+  0fa7bb974963 Supervisor._finish: Stop.finish
+packages/daravel/lib/src/server/session_endings.dart
+  4b071ead3006 SessionEndings.finish: Stop.completeDone
