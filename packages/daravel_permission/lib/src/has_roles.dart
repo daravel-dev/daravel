@@ -4,6 +4,7 @@ import 'exceptions.dart';
 import 'models.dart';
 import 'morph_types.dart';
 import 'registrar.dart';
+import 'sync.dart';
 
 /// Roles and permissions for a model (spatie/laravel-permission's
 /// `HasRoles`), stored in `model_has_roles` and `model_has_permissions`
@@ -94,16 +95,6 @@ base mixin HasRoles on Model {
   QueryBuilder _ofGuard(String table) =>
       DB.table(table).where('guard_name', guardName).select(['id']);
 
-  /// Deletes the rows of [held] there are now, not those a read before the
-  /// sync's transaction found: another sync may have ended since. No delete
-  /// without a row: on MySQL it would lock the gap that the insert of
-  /// another model's first sync needs.
-  static Future<void> _takeAll(QueryBuilder held) async {
-    if (await held.exists()) {
-      await held.delete();
-    }
-  }
-
   // ---------------------------------------------------------------------
   // Roles.
 
@@ -169,22 +160,19 @@ base mixin HasRoles on Model {
     final team = _changeTeam();
     final resolved = await _roles(roles, team);
     final type = _newType;
-    await CancellationToken.unbroken(
-      () => DB.transaction(() async {
-        // Of this guard only.
-        await _takeAll(
-          _inTeam(
-            DB
-                .table('model_has_roles')
-                .whereIn('model_type', _types)
-                .where('model_id', _id)
-                .whereIn('role_id', _ofGuard('roles')),
-            'model_has_roles',
-            team,
-          ),
-        );
-        await _assign(resolved, team, type);
-      }),
+    await replaceHeld(
+      this,
+      // Of this guard only.
+      held: () => _inTeam(
+        DB
+            .table('model_has_roles')
+            .whereIn('model_type', _types)
+            .where('model_id', _id)
+            .whereIn('role_id', _ofGuard('roles')),
+        'model_has_roles',
+        team,
+      ),
+      give: () => _assign(resolved, team, type),
     );
   }
 
@@ -322,22 +310,19 @@ base mixin HasRoles on Model {
     final team = _changeTeam();
     final resolved = await Permission.resolve(permissions, guardName);
     final type = _newType;
-    await CancellationToken.unbroken(
-      () => DB.transaction(() async {
-        // Of this guard only: a direct permission of another guard stays.
-        await _takeAll(
-          _inTeam(
-            DB
-                .table('model_has_permissions')
-                .whereIn('model_type', _types)
-                .where('model_id', _id)
-                .whereIn('permission_id', _ofGuard('permissions')),
-            'model_has_permissions',
-            team,
-          ),
-        );
-        await _give(resolved, team, type);
-      }),
+    await replaceHeld(
+      this,
+      // Of this guard only: a direct permission of another guard stays.
+      held: () => _inTeam(
+        DB
+            .table('model_has_permissions')
+            .whereIn('model_type', _types)
+            .where('model_id', _id)
+            .whereIn('permission_id', _ofGuard('permissions')),
+        'model_has_permissions',
+        team,
+      ),
+      give: () => _give(resolved, team, type),
     );
   }
 

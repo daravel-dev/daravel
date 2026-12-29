@@ -16,6 +16,19 @@ final class Person extends Model with HasRoles {
   ModelDefinition<Person> get modelDefinition => Person.definition;
 }
 
+final class Guest extends Model with HasRoles {
+  static final ModelDefinition<Guest> definition = ModelDefinition<Guest>(
+    table: 'guests',
+    connection: 'people',
+    factory: Guest.new,
+    fillable: ['name'],
+    morphClass: r'App\Models\Guest',
+  );
+
+  @override
+  ModelDefinition<Guest> get modelDefinition => Guest.definition;
+}
+
 final class CreateUsers extends Migration {
   const CreateUsers();
 
@@ -47,6 +60,13 @@ void main() {
           'APP_ENV': 'testing',
           'DB_DATABASE': '${dir.path}/app.sqlite',
         })
+        .withDatabaseConnection(
+          'people',
+          (env) => ConnectionConfig(
+            driver: 'sqlite',
+            database: '${dir.path}/people.sqlite',
+          ),
+        )
         .withMigrations(const [CreateUsers(), CreatePermissionTables()])
         .create();
     await app.boot();
@@ -94,17 +114,20 @@ void main() {
     },
   );
 
-  // detachRoles() takes away what is there, not what was there before.
-  test('syncs at the same moment leave what one of them asked for', () async {
+  // Two syncs at the same moment: teams_test.dart, on a server.
+  test('a model whose table is on another connection syncs too', () async {
     await app.run(() async {
-      await Future.wait([
-        for (final (role, permission) in [
-          ('editor', 'posts.delete'),
-          ('admin', 'posts.edit'),
-        ]) ...[ana.syncRoles(role), ana.syncPermissions(permission)],
-      ]);
-      expect(await DB.table('model_has_roles').count(), 1);
-      expect(await DB.table('model_has_permissions').count(), 1);
+      await (await Schema.builder('people')).create('guests', (table) {
+        table.id();
+        table.string('name');
+        table.timestamps();
+      });
+      final guest = await Guest.definition.query().create({'name': 'Guest'});
+      await guest.assignRole('admin');
+      await guest.syncRoles('editor');
+      expect(await guest.getRoleNames(), ['editor']);
+      await guest.syncPermissions('posts.edit');
+      expect(await guest.hasDirectPermission('posts.edit'), isTrue);
     });
   });
 

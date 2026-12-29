@@ -2093,6 +2093,112 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
   }
 
+  group('two requests that sync, each on a connection of its own:', () {
+    // Ours has written and not committed yet when theirs begins; it commits
+    // once theirs has ended or waited for a second.
+    Future<bool> overlap(
+      Application other,
+      Future<void> Function() ours,
+      Future<void> Function() theirs,
+    ) async {
+      final begun = Completer<void>();
+      var ended = false;
+      late Future<void> their;
+      late bool endedFirst;
+      await DB.transaction(() async {
+        await ours();
+        their = Zone.root
+            .run(
+              () => other.run(() async {
+                begun.complete();
+                await theirs();
+              }),
+            )
+            .whenComplete(() => ended = true);
+        await begun.future;
+        await Future.any([
+          their,
+          Future<void>.delayed(const Duration(seconds: 1)),
+        ]);
+        endedFirst = ended;
+      });
+      await their;
+      return endedFirst;
+    }
+
+    Future<Member> ana() async =>
+        (await Member.definition.query().where('name', 'Ana').first())!;
+
+    for (final (what, pivot, key, sync) in [
+      (
+        'syncRoles',
+        'model_has_roles',
+        'role_id',
+        (String name) async => (await ana()).syncRoles(name),
+      ),
+      (
+        'syncPermissions',
+        'model_has_permissions',
+        'permission_id',
+        (String name) async => (await ana()).syncPermissions(name),
+      ),
+      (
+        'syncPermissions of a role',
+        'role_has_permissions',
+        'permission_id',
+        (String name) async =>
+            (await Role.findByName('first')).syncPermissions(name),
+      ),
+    ]) {
+      for (final holds in [false, true]) {
+        test('$what of ${holds ? 'one that holds some' : 'one without any'} '
+            'waits for the other, and holds', () async {
+          final app = await migrated(env: const {});
+          final other = await boot(env: const {});
+          await app.run(() async {
+            await member('Ana');
+            for (final name in ['first', 'second', 'third']) {
+              await Role.create(name);
+              await Permission.create(name);
+            }
+            if (holds) {
+              await sync('first');
+            }
+            final endedFirst = await overlap(
+              other,
+              () => sync('second'),
+              () => sync('third'),
+            );
+            // Made in one order, both kinds have the ids 1, 2 and 3.
+            expect(
+              [for (final row in await DB.table(pivot).get()) row[key]],
+              [3],
+            );
+            expect(endedFirst, isFalse);
+          });
+        });
+      }
+    }
+
+    test('a role that has none keeps no other role waiting', () async {
+      final app = await migrated(env: const {});
+      final other = await boot(env: const {});
+      await app.run(() async {
+        final first = await Role.create('first');
+        await Role.create('second');
+        await Permission.create('posts.edit');
+        final endedFirst = await overlap(
+          other,
+          () => first.syncPermissions(const <String>[]),
+          () async =>
+              (await Role.findByName('second')).syncPermissions('posts.edit'),
+        );
+        expect(await DB.table('role_has_permissions').count(), 1);
+        expect(endedFirst, isTrue);
+      });
+    });
+  }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
+
   test('a row refused by another unique index is not reported as a role that '
       'exists', () async {
     final app = await migrated();

@@ -3,6 +3,7 @@ import 'package:meta/meta.dart';
 
 import 'exceptions.dart';
 import 'registrar.dart';
+import 'sync.dart';
 
 /// A role (`roles`, spatie/laravel-permission's table).
 final class Role extends Model {
@@ -299,11 +300,10 @@ final class Role extends Model {
   /// Replaces this role's permissions with [permissions].
   Future<void> syncPermissions(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
-    await CancellationToken.unbroken(
-      () => DB.transaction(() async {
-        await DB.table('role_has_permissions').where('role_id', id).delete();
-        await _give(resolved);
-      }),
+    await replaceHeld(
+      this,
+      held: () => DB.table('role_has_permissions').where('role_id', id),
+      give: () => _give(resolved),
     );
   }
 
