@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpClient;
 
@@ -654,6 +655,7 @@ void twirpRetryTests() {
 
 void webhookReplayTests() {
   var failing = false;
+  Future<void>? waiting;
   late String payload;
   late Map<String, String> signed;
 
@@ -677,6 +679,7 @@ void webhookReplayTests() {
           apiPrefix: '',
           api: (router) => router.post('/hook', (request) async {
             final event = await Livekit.webhook(request);
+            await waiting;
             if (failing) {
               throw StateError('The database is down.');
             }
@@ -780,6 +783,33 @@ void webhookReplayTests() {
     expect(read(const {'LIVEKIT_URL': ''}).url, 'http://127.0.0.1:7880');
     // Only whitespace is a mistake that the boot tells of.
     expect(read(const {'LIVEKIT_API_SECRET': '  '}).apiSecret, '  ');
+  });
+
+  test('a handler that fails late does not give back what another delivery '
+      'holds', () async {
+    final (app, deliver) = await receiving();
+    final late = Completer<void>();
+    waiting = late.future;
+    failing = true;
+    final first = deliver();
+    await pumpEventQueue();
+    // Its entry is gone (evicted, or its time ran out), and the event comes
+    // again and is taken.
+    await app.run(() async {
+      await Cache.store().flush();
+      final store = Cache.store().store;
+      if (store is LockFlushingCacheStore) {
+        await store.flushLocks();
+      }
+    });
+    waiting = null;
+    failing = false;
+    expect((await deliver()).status, 200);
+    failing = true;
+    late.complete();
+    expect((await first).status, 500);
+    failing = false;
+    expect((await deliver()).status, 401, reason: 'taken by the second');
   });
 
   test('another isolate refuses it too with CACHE_STORE=memory, a store each '

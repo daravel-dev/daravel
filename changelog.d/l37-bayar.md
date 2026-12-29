@@ -6,6 +6,7 @@
 - `daravel_payments`: `payment_type` of a Stripe payment is null when the session takes more than one payment method, where it was the first of them. The PaymentIntent has the one that was used.
 - `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` for a fraction of a shilling (UGX) or a króna (ISK), in the `amount` or the price of an item. Stripe charges whole ones only.
 - `daravel_payments`: a payment gateway of your own whose `status` cannot do without the reference says so with `ArgumentError.notNull('reference')`. `PaymentManager.reconcile` and `dartisan payment:check` took any `ArgumentError` for that, of a payment without an answer; every other one now reaches you.
+- `daravel_livekit`: `Livekit.webhook` keeps the id of an event as a lock of the cache store. With `CACHE_STORE=database` that is the `cache_locks` table, which `CreateCacheTable` and Laravel's own migration make beside `cache`.
 
 ### Fixed
 
@@ -16,7 +17,7 @@
 - `daravel_payments`: `paid_at` of a Stripe payment is when Stripe says it was paid (`created` of the event), and no longer when the notification arrived, which is up to three days later when the application was down.
 - `daravel_payments`: a Midtrans item name longer than 50 characters whose 50th was an emoji was sent with half of that character.
 - `daravel_payments`: `dartisan payment:check` ended with an `Invalid argument(s)` for a Stripe order whose checkout was given up after a day without an answer; it says `unchanged`.
-- `daravel_livekit`: an event whose handler failed was lost. LiveKit sends one again that it got a 5xx for, and `Livekit.webhook` refused it as already received (401), so a `room_finished` that met a database that was down for a moment never came through. The id is forgotten when the request is answered with an error.
+- `daravel_livekit`: an event whose handler failed was lost. LiveKit sends one again that it got a 5xx for, and `Livekit.webhook` refused it as already received (401), so a `room_finished` that met a database that was down for a moment never came through. The id is given back when the request is answered with an error, and only by the request that holds it: one that fails late does not touch that of a delivery that came after it.
 - `daravel_google`: guests read from an event and sent back (`patch` with `[...event.attendees!, newGuest]`) lost their answers: `EventAttendee.toJson` left the `responseStatus` out, and Google set everybody back to `needsAction`.
 - `daravel_google`: one guest without an `email` in Google's answer, which gives it "if available", ended the whole `GoogleCalendar.list` (and `get`) with a null check error. Such a guest has an empty `email`.
 - `daravel_google`, `daravel_livekit`: a setting that is there without a value counts as not set. `GOOGLE_CALENDAR_IMPERSONATE=` asked Google for a token for nobody and was refused, `GOOGLE_CALENDAR_ID=` called a calendar without an id instead of `primary`, and `LIVEKIT_URL=` or `LIVEKIT_API_SECRET=` hid `LIVEKIT_HOST` or `LIVEKIT_SECRET_KEY`.

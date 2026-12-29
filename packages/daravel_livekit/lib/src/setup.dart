@@ -142,8 +142,8 @@ abstract final class Livekit {
   /// The verified webhook of [request]; [LivekitWebhookException] (401)
   /// when it is not LiveKit's, older than [maxAge], without an id or a
   /// readable `created_at`, or already received: each event id is
-  /// remembered in the default cache store, or in the `process` store when
-  /// each isolate has the default one for itself, for as long as an event is
+  /// remembered as a lock of the default cache store, or of the `process`
+  /// store when each isolate has the default one for itself, while an event is
   /// accepted ([LivekitWebhookReceiver.acceptance]: [maxAge] plus twice
   /// the skew), so a captured webhook replayed inside the window is
   /// refused too. LiveKit sends a webhook again, under the same id, when it
@@ -168,12 +168,13 @@ abstract final class Livekit {
           ? Cache.store('process')
           : store;
       final key = 'livekit:webhook:${event.id}';
-      final fresh = await seen.add(
+      // A lock, since it has an owner: what this request gives back below is
+      // its own claim, never that of another delivery that came after it.
+      final claim = seen.lock(
         key,
-        1,
         ttl: LivekitWebhookReceiver.acceptance(maxAge),
       );
-      if (!fresh) {
+      if (!await claim.acquire()) {
         throw LivekitWebhookException(
           'Webhook ${event.id} was already received (a replay?).',
         );
@@ -182,7 +183,7 @@ abstract final class Livekit {
       Container.current.currentScope?.onDispose(() async {
         // ignore: invalid_use_of_internal_member (asked for webhooks)
         if ((request.answeredStatus ?? 200) >= 400) {
-          await seen.forget(key);
+          await claim.release();
         }
       });
     }
