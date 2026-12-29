@@ -86,7 +86,7 @@ final class ProcessSupervisor {
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
        _startedIn = _currentDirectory(),
-       _startedFrom = _withoutLinks(executable),
+       _startedFrom = withoutLinks(executable),
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
        _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _crashes = CrashWindow(maxCrashesPerMinute, elapsed: elapsed),
@@ -115,31 +115,21 @@ final class ProcessSupervisor {
   /// symlinks, so that a symlink moved to a new release starts that
   /// release. Found on the `PATH`, there is no path to follow: [resolved]
   /// again, with a warning on [logger].
-  ///
-  /// After `cd /srv/app/current && ./bin/server` the system names the
-  /// directory without its links, the release that `current` led to then. The
-  /// shell names the way it went, in `PWD`. Windows keeps that way itself.
   static String launcherPath({
     required String launchedAs,
     required String resolved,
     required Logger logger,
-    @visibleForTesting String? workingDirectory,
-    @visibleForTesting String? shellDirectory,
   }) {
     if (launchedAs.contains(Platform.pathSeparator) ||
         (Platform.isWindows && launchedAs.contains('/'))) {
-      if (p.isAbsolute(launchedAs)) {
-        return launchedAs;
-      }
-      final here = workingDirectory ?? Directory.current.path;
-      final shell =
-          shellDirectory ??
-          (Platform.isWindows ? null : Platform.environment['PWD']);
-      final isThere =
-          shell != null &&
-          p.isAbsolute(shell) &&
-          _withoutLinks(shell) == _withoutLinks(here);
-      return p.join(isThere ? shell : here, launchedAs);
+      return p.isAbsolute(launchedAs)
+          ? launchedAs
+          : launchPath(
+              launchedAs,
+              here: Directory.current.path,
+              // Windows keeps the way through a link itself.
+              shell: Platform.isWindows ? null : Platform.environment['PWD'],
+            );
     }
     logger.warning(
       'The server was started from the PATH ($launchedAs): a swap (SIGHUP) '
@@ -236,14 +226,6 @@ final class ProcessSupervisor {
       return Directory.current.path;
     } on FileSystemException {
       return null;
-    }
-  }
-
-  static String _withoutLinks(String path) {
-    try {
-      return File(path).resolveSymbolicLinksSync();
-    } on FileSystemException {
-      return path;
     }
   }
 

@@ -547,7 +547,7 @@ release next to the old one, move the symlink, send `SIGHUP` with
 [`bin/server serve:swap`](#waiting-for-the-outcome), which tells how it
 ended. Not on Windows.
 
-Start the server through that symlink: by its whole path, or after
+Start the server through that symlink: by its whole path, or in a shell after
 `cd /srv/app/current` as `./bin/server` (since 1.36.0). One that was started by
 the path of its release, or found on the `PATH`, starts that release again at
 every swap.

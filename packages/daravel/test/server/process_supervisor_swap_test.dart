@@ -1433,51 +1433,6 @@ void main() {
     );
     expect(log.hasLogged(LogLevel.warning, 'PATH'), isTrue);
   });
-
-  test(
-    'started in a directory that a shell reached through a symlink, the next '
-    'executable is found through it: cd current && ./bin/server',
-    () {
-      final root = Directory.systemTemp
-          .createTempSync('daravel_launcher_')
-          .resolveSymbolicLinksSync();
-      addTearDown(() => deleteTempDirectory(Directory(root)));
-      for (final name in ['release-1', 'release-2']) {
-        Directory(p.join(root, name, 'bin')).createSync(recursive: true);
-        File(p.join(root, name, 'bin', 'server')).createSync();
-      }
-      final current = Link(p.join(root, 'current'))
-        ..createSync(p.join(root, 'release-1'));
-      final here = p.join(root, 'release-1');
-      String next(String launchedAs, String? shell) =>
-          ProcessSupervisor.launcherPath(
-            launchedAs: launchedAs,
-            resolved: p.join(here, 'bin', 'server'),
-            logger: Logger(minimumLevel: .critical),
-            workingDirectory: here,
-            shellDirectory: shell,
-          );
-      final through = [
-        for (final launchedAs in ['./bin/server', 'bin/server'])
-          next(launchedAs, current.path),
-      ];
-      // What the shell says of another place counts for nothing.
-      final direct = [
-        next('bin/server', here),
-        next('bin/server', p.join(root, 'release-2')),
-        next('bin/server', p.join(root, 'gone')),
-        next('bin/server', 'current'),
-        next(p.join(here, 'bin', 'server'), current.path),
-      ];
-      current.updateSync(p.join(root, 'release-2'));
-      String release(String path) => p.basename(
-        p.dirname(p.dirname(File(path).resolveSymbolicLinksSync())),
-      );
-      expect(through.map(release).toSet(), {'release-2'});
-      expect(direct.map(release).toSet(), {'release-1'});
-    },
-    testOn: '!windows',
-  );
 }
 
 /// Waits until [done]. Long enough for Windows, which does not refuse a

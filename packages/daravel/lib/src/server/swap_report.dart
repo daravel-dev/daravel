@@ -263,6 +263,13 @@ final class _Reported {
   };
 }
 
+/// Whether [asks] belongs to the release that the program [runs]: it is that
+/// one, or the `dartisan` beside it. Two releases may lie in one directory.
+bool _isOfRelease(String asks, String runs) =>
+    asks == runs ||
+    (p.basenameWithoutExtension(asks) == 'dartisan' &&
+        p.dirname(asks) == p.dirname(runs));
+
 /// Whether a launcher holds [lock]. Beside others that ask: one that took it
 /// for itself would look like a launcher to them.
 Future<bool> _isHeld(File lock) async {
@@ -434,7 +441,7 @@ Future<SwapAnswer> requestSwap(
           when now.swapped &&
               program != null &&
               runs == before.program &&
-              p.dirname(runs) != p.dirname(program)) {
+              !_isOfRelease(program, runs)) {
         return (
           code: 1,
           message:

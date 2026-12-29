@@ -504,7 +504,7 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 ### Berganti ke rilis baru
-<!-- sha256:84b0f9529b20 -->
+<!-- sha256:98c66ee0d0f6 -->
 
 Dengan `APP_PROCESSES` di atas 1, atau dengan
 [`SERVER_SWAP=true`](#satu-proses-yang-bisa-swap), `SIGHUP` ke supervisor
@@ -594,7 +594,7 @@ rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP` dengan
 [`bin/server serve:swap`](#menunggu-hasilnya), yang memberi tahu hasilnya.
 Tidak tersedia di Windows.
 
-Jalankan server lewat symlink itu: dengan path lengkapnya, atau setelah
+Jalankan server lewat symlink itu: dengan path lengkapnya, atau di shell setelah
 `cd /srv/app/current` sebagai `./bin/server` (sejak 1.36.0). Server yang
 dijalankan dengan path rilisnya, atau yang ditemukan lewat `PATH`, menjalankan
 rilis yang sama lagi di setiap swap.

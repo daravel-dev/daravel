@@ -582,7 +582,7 @@ rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP` dengan
 [`bin/server serve:swap`](#menunggu-hasilnya), yang memberi tahu hasilnya.
 Tidak tersedia di Windows.
 
-Jalankan server lewat symlink itu: dengan path lengkapnya, atau setelah
+Jalankan server lewat symlink itu: dengan path lengkapnya, atau di shell setelah
 `cd /srv/app/current` sebagai `./bin/server` (sejak 1.36.0). Server yang
 dijalankan dengan path rilisnya, atau yang ditemukan lewat `PATH`, menjalankan
 rilis yang sama lagi di setiap swap.

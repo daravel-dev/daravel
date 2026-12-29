@@ -139,6 +139,17 @@ void main() {
       });
     }
 
+    test('learns the same when both lie in one directory', () async {
+      const before = '/srv/app/bin/server-1';
+      final answer = await outcome(
+        program: '/srv/app/bin/server-2',
+        before: before,
+        now: before,
+      );
+      expect(answer.code, 1);
+      expect(answer.message, contains('/srv/app/bin/server-2'));
+    });
+
     for (final (program, before, now, what) in [
       (two, one, two, 'serves now'),
       (two, two, two, 'served before too, and reads its .env anew'),
