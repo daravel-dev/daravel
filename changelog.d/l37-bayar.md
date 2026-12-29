@@ -4,6 +4,7 @@
 - `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` when the `items` do not add up to the `amount`. Give a shipping cost, a tax or a rounding a line of its own, or leave `items` out.
 - `daravel_livekit`: an event whose route answered with an error reaches the handler again when LiveKit sends it again. A handler that had done half of its work before it failed does that half twice, unless it checks.
 - `daravel_payments`: `payment_type` of a Stripe payment is null when the session takes more than one payment method, where it was the first of them. The PaymentIntent has the one that was used.
+- `daravel_payments`: `Payment.checkout` with Stripe throws an `ArgumentError` for a fraction of a shilling (UGX) or a króna (ISK), in the `amount` or the price of an item. Stripe charges whole ones only.
 
 ### Fixed
 

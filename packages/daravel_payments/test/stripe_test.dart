@@ -235,4 +235,36 @@ void main() {
     expect(outcome, PaymentOutcome.unchanged);
     expect((await record())!.status, PaymentStatus.pending);
   });
+
+  test('a fraction of a shilling or a krona is refused before Stripe is '
+      'asked', () async {
+    // docs.stripe.com/currencies, special cases: sent in hundredths that are
+    // always 00. "You can't charge fractions of ISK", nor of UGX.
+    PaymentRequest order(String currency, num amount, [num? price]) =>
+        PaymentRequest(
+          orderId: 'ORDER-1',
+          amount: amount,
+          currency: currency,
+          items: [
+            if (price != null)
+              PaymentItem(name: 'Half', price: price, quantity: 2),
+          ],
+        );
+    for (final currency in ['UGX', 'isk']) {
+      for (final refused in [
+        order(currency, 5000.5),
+        order(currency, 5001, 2500.5),
+      ]) {
+        await app.run(
+          () => expectLater(Payment.checkout(refused), throwsArgumentError),
+        );
+      }
+    }
+    expect(http.recorded, isEmpty);
+    expect(await record(), isNull);
+
+    await app.run(() => Payment.checkout(order('ISK', 5000)));
+    final form = Uri.splitQueryString(http.recorded.single.body);
+    expect(form['line_items[0][price_data][unit_amount]'], '500000');
+  });
 }

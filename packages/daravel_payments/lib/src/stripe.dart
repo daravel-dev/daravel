@@ -39,6 +39,20 @@ final class StripeGateway implements PaymentGateway {
 
   PendingRequest get _http => Http.withToken(secretKey).acceptJson().asForm();
 
+  /// [amount] as Stripe takes it. Shillings of Uganda and krónur are sent in
+  /// hundredths and have none: Stripe charges no fraction of them.
+  static int _units(num amount, String currency) {
+    final units = toMinorUnits(amount, currency);
+    if (const {'ugx', 'isk'}.contains(currency) && units % 100 != 0) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Stripe takes whole ${currency.toUpperCase()}',
+      );
+    }
+    return units;
+  }
+
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
     final currency = request.currency.toLowerCase();
@@ -50,12 +64,13 @@ final class StripeGateway implements PaymentGateway {
               price: request.amount,
             ),
           ];
+    final prices = [for (final item in items) _units(item.price, currency)];
     // Stripe charges the sum of the lines, whatever the order's amount is.
-    final sum = items.fold<int>(
-      0,
-      (sum, item) => sum + toMinorUnits(item.price, currency) * item.quantity,
-    );
-    if (sum != toMinorUnits(request.amount, currency)) {
+    var sum = 0;
+    for (final (i, item) in items.indexed) {
+      sum += prices[i] * item.quantity;
+    }
+    if (sum != _units(request.amount, currency)) {
       throw ArgumentError.value(
         request.amount,
         'amount',
@@ -74,8 +89,7 @@ final class StripeGateway implements PaymentGateway {
       for (final (i, item) in items.indexed) ...{
         'line_items[$i][quantity]': '${item.quantity}',
         'line_items[$i][price_data][currency]': currency,
-        'line_items[$i][price_data][unit_amount]':
-            '${toMinorUnits(item.price, currency)}',
+        'line_items[$i][price_data][unit_amount]': '${prices[i]}',
         'line_items[$i][price_data][product_data][name]': item.name,
       },
       for (final (i, method) in request.methods.indexed)
