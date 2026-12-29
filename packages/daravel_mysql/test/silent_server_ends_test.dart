@@ -241,4 +241,28 @@ void main() {
       }
     }, timeout: const Timeout(Duration(seconds: 40)));
   });
+
+  test('a SELECT behind a comment in a transaction ends as one without does, '
+      'when the server says nothing more', () async {
+    final db = await open(
+      queryTimeout: const Duration(seconds: 1),
+      mode: StatementTimeoutMode.server,
+    );
+    addTearDown(db.close);
+    for (final comment in ['/* list */ ', '-- list\n', '# list\n ( ']) {
+      server.mutes = (_, text) => text.contains('SELECT 42');
+      expect(
+        await _end(
+          db.transaction(
+            (tx) => tx.select(
+              '${comment}SELECT 42${comment.endsWith('( ') ? ')' : ''}',
+            ),
+          ),
+        ),
+        isA<StatementTimeoutException>(),
+        reason: comment,
+      );
+      server.mutes = (_, _) => false;
+    }
+  }, timeout: const Timeout(Duration(seconds: 40)));
 }

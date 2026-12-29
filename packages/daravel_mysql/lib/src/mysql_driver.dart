@@ -3762,7 +3762,10 @@ final class _MySqlExecutor
   /// what it wrote is undone. Of another statement nobody knows, a `CALL` or
   /// an `ALTER TABLE`, nor of one with a hint, which may give it a time of its
   /// own.
-  static bool _isEndedByServer(String sql) => _read.hasMatch(sql);
+  static bool _isEndedByServer(String sql) {
+    final start = _skipIgnored(sql, 0);
+    return _read.hasMatch(start == 0 ? sql : sql.substring(start));
+  }
 
   static final RegExp _read = RegExp(
     r'^[\s(]*select\b(?!\s*/\*\+)',
