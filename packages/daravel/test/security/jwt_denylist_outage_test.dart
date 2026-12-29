@@ -130,6 +130,15 @@ final class _FailsOpen implements StrictReadCacheStore {
   Future<void> forever(String key, Object? value) async => values[key] = value;
 
   @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    if (values.containsKey(key)) {
+      return false;
+    }
+    values[key] = value;
+    return true;
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
