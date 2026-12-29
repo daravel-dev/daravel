@@ -309,7 +309,7 @@ setelan yang belum ada: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
 .env.`
 
 ## Rekonsiliasi
-<!-- sha256:60a793020db5 -->
+<!-- sha256:915b292fd9b2 -->
 
 Notifikasi bisa saja hilang. `dartisan payment:check ORDER-42` menanyakan
 status pembayaran ke gateway lalu menerapkannya dengan cara yang sama.
@@ -317,8 +317,14 @@ status pembayaran ke gateway lalu menerapkannya dengan cara yang sama.
 Midtrans baru membuat transaksi setelah pelanggan memilih metode pembayaran di
 halaman Snap. Tentang pelanggan yang pergi sebelum itu Midtrans tidak tahu apa pun:
 tidak ada notifikasi, `payment:check` tidak menemukan perubahan, dan pembayarannya
-tetap `pending`. Jangan menunggu `PaymentExpired` untuk mengembalikan stok: akhiri
-sendiri order yang `pending` lebih dari sehari.
+tetap `pending`. `PaymentExpired` tidak akan datang, jadi kembalikan stoknya
+sendiri, tetapi baru setelah tidak ada lagi yang bisa membayar: lama halaman itu
+bisa dibayar adalah pengaturan akun Midtrans Anda, dan metode yang dipilih pada
+menit terakhir masih punya batas waktunya sendiri setelah itu. Pembayaran bisa juga
+`pending` karena sebab lain, misalnya notifikasi yang hilang: jalankan dulu
+`payment:check` untuk order itu. Bila akhirnya tetap dibayar, `PaymentPaid` datang
+untuk order yang sudah Anda akhiri: periksa order itu di listener-nya, dan
+kembalikan uang untuk yang tidak bisa Anda kirim.
 
 Dengan Midtrans, order dicari lewat id-nya dan, bila Midtrans tidak
 mengenalnya, lewat referensi yang tersimpan: untuk order Snap yang belum

@@ -294,9 +294,14 @@ gateway for the payment's status and applies it the same way.
 
 Midtrans makes a transaction only when the customer has chosen a payment method
 on the Snap page. Of one who left before that it knows nothing: no notification
-comes, `payment:check` finds no change, and the payment stays `pending`. Do not
-wait for `PaymentExpired` there to give stock back: end orders that are `pending`
-for more than a day yourself.
+comes, `payment:check` finds no change, and the payment stays `pending`.
+`PaymentExpired` does not come there, so give the stock back yourself, but only
+when nobody can pay any more: how long the page can be paid is a setting of your
+Midtrans account, and a method chosen in its last minute has a time of its own
+after that. A payment can be `pending` for another reason, such as a lost
+notification: run `payment:check` for the order first. Should one be paid after
+all, `PaymentPaid` comes for an order that you have ended: look at the order in
+its listener, and refund what you cannot deliver.
 
 With
 Midtrans, the order is looked up by its id and, when Midtrans does not know
