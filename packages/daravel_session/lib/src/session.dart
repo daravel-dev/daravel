@@ -607,9 +607,9 @@ final class Session implements SessionStore {
   /// Subtracts [amount] from the integer at [key] and returns it.
   int decrement(String key, [int amount = 1]) => increment(key, -amount);
 
-  /// Puts [key] only when it is missing.
+  /// The value of [key], or [value]'s, put there, when it is missing or null.
   T remember<T>(String key, T Function() value) {
-    if (exists(key)) {
+    if (has(key)) {
       return get<T>(key) as T;
     }
     final created = value();

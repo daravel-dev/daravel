@@ -164,4 +164,10 @@ void main() {
     expect(session.old<String>('a.b'), 'its own name');
     expect(session.old<String>('user.mail', 'none'), 'none');
   });
+
+  test('remember() takes a null for nothing', () async {
+    final session = await after((session) => session.put('visits', null));
+    expect(session.remember<int>('visits', () => 1), 1);
+    expect(session.get<int>('visits'), 1);
+  });
 }
