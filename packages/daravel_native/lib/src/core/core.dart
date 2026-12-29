@@ -754,7 +754,14 @@ final class NativeCore implements Finalizable {
         ? 54
         : 104;
     for (final events in sockets) {
-      events._isOpen ? events.ended(reset) : events.opened(reset, Uint8List(0));
+      try {
+        events._isOpen
+            ? events.ended(reset)
+            : events.opened(reset, Uint8List(0));
+      } on Object catch (error, stackTrace) {
+        // One listener's error is not another's.
+        Zone.current.handleUncaughtError(error, stackTrace);
+      }
     }
   }
 

@@ -175,6 +175,8 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     SocketException? first;
     Timer? headStart;
     var next = 0;
+    // The core may have closed, which is what ended the last attempt.
+    bool mayTry() => next < addresses.length && !core.isClosed;
     void tryNext() {
       headStart?.cancel();
       late final int id;
@@ -190,14 +192,18 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
           return;
         }
         first ??= error;
-        if (next < addresses.length) {
+        if (mayTry()) {
           tryNext();
         } else if (trying.isEmpty) {
           done.completeError(first!, StackTrace.current);
         }
       });
       trying.add(id);
-      if (next < addresses.length) headStart = Timer(_headStart, tryNext);
+      if (next < addresses.length) {
+        headStart = Timer(_headStart, () {
+          if (mayTry()) tryNext();
+        });
+      }
     }
 
     tryNext();

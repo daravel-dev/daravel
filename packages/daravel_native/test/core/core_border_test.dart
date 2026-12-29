@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/core.dart' show CoreSocketEvents;
 import 'package:daravel_native/src/core/stream_socket.dart';
 import 'package:test/test.dart';
 
@@ -216,6 +217,58 @@ void main() {
       CoreSocket.connect(own, '127.0.0.1', 1).timeout(_soon),
       closed,
     );
+  });
+
+  test('a core that closes while a name of two addresses connects ends that '
+      'once, and tells its other sockets', () async {
+    await serve((_) {}); // Has the isolate's core, so the next is another.
+    final own = NativeCore.forServer()!;
+    final peer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(peer.close);
+    peer.listen((socket) => socket.listen(null, onError: (Object _) {}));
+    final open = await CoreSocket.connect(own, '127.0.0.1', peer.port);
+    final heard = open.drain<void>().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    final here = InternetAddress.loopbackIPv4;
+    final pending = CoreSocket.connectAny(own, [here, here], peer.port, _soon);
+    final ended = expectLater(
+      pending.timeout(_soon),
+      throwsA(isA<SocketException>()),
+    );
+    expect(own.close, returnsNormally);
+    await ended;
+    expect(await heard.timeout(_soon), isA<SocketException>());
+  });
+
+  test('a listener that throws as its core closes keeps no other from hearing '
+      'of it', () async {
+    await serve((_) {});
+    final own = NativeCore.forServer()!;
+    final told = <int>[];
+    final errors = <Object>[];
+    runZonedGuarded(() {
+      for (var i = 0; i < 3; i++) {
+        own.connectSocket(
+          InternetAddress.loopbackIPv4,
+          1,
+          _soon,
+          CoreSocketEvents(
+            opened: (error, _) {
+              told.add(error);
+              throw StateError('$i');
+            },
+            data: (_) {},
+            ended: (_) {},
+            written: () {},
+          ),
+        );
+      }
+      own.close();
+    }, (error, _) => errors.add(error));
+    expect(told, [for (var i = 0; i < 3; i++) isNot(0)]);
+    expect(errors, hasLength(3));
   });
 
   for (final how in ['close', 'close, then forceClose', 'forceClose']) {
