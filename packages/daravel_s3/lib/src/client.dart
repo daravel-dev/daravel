@@ -358,29 +358,42 @@ final class S3Client {
     return _text(builder.takeBytes(), allowMalformed: true);
   }
 
-  /// The XML of an answer. `dart:io` offers gzip with every request, and some
+  /// The XML of an answer, its names without their prefixes. `dart:io` offers
+  /// gzip with every request, and some
   /// servers (MinIO) then compress what they say themselves; XML never starts
   /// with these two bytes. Only here, and not by asking for no compression:
   /// an object that is gzip itself has to come back as it is stored.
   static String _text(List<int> body, {bool allowMalformed = false}) =>
-      utf8.decode(
-        body.length > 2 && body[0] == 0x1f && body[1] == 0x8b
-            ? gzip.decode(body)
-            : body,
-        allowMalformed: allowMalformed,
+      xmlWithoutPrefixes(
+        utf8.decode(
+          body.length > 2 && body[0] == 0x1f && body[1] == 0x8b
+              ? gzip.decode(body)
+              : body,
+          allowMalformed: allowMalformed,
+        ),
       );
 
-  /// The `<Error>` in the body of a 200, also one without its end, and null
-  /// when there is none.
-  static String? _errorIn(List<int> body) {
-    final text = _text(body, allowMalformed: true);
-    final at = text.indexOf(RegExp(r'<Error[\s>]'));
-    return at < 0 ? null : text.substring(at);
+  /// Fails unless [xml], the body of a 200, is a [root] to its end: S3 can
+  /// fail after it has sent the 200, and then says `<Error>` in the body; and
+  /// what a cut off answer lacks, or the page of a proxy, would pass for
+  /// success.
+  static void _ensureWhole(String xml, String root, String what) {
+    final found = xmlRoot(xml);
+    if (found?.name == 'Error') {
+      throw _failed(what, xml);
+    }
+    if (found?.name != root || !found!.isWhole) {
+      throw S3Exception('S3 $what: the answer is no whole $root.', status: 200);
+    }
   }
 
-  static S3Exception _failed(String what, String error) => S3Exception(
-    'S3 $what: ${xmlValue(error, 'Message') ?? xmlValue(error, 'Code') ?? 'failed'}',
-    status: 200,
+  static S3Exception _failed(
+    String what,
+    String error, {
+    int status = 200,
+  }) => S3Exception(
+    'S3 $what: ${xmlValue(error, 'Message') ?? xmlValue(error, 'Code') ?? 'HTTP $status'}',
+    status: status,
     code: xmlValue(error, 'Code'),
     requestId: xmlValue(error, 'RequestId'),
   );
@@ -444,11 +457,12 @@ final class S3Client {
         'x-amz-copy-source': '/$bucket/${awsUriEncode(from, keepSlash: true)}',
       },
     );
-    // A copy can fail after the 200 has been sent: S3 then answers with an
-    // <Error> body.
-    if (_errorIn(result.body) case final error?) {
-      throw _failed('copy $from → $to', error);
-    }
+    // A move deletes the source next.
+    _ensureWhole(
+      _text(result.body, allowMalformed: true),
+      'CopyObjectResult',
+      'copy $from → $to',
+    );
   }
 
   /// Deletes one object (S3 answers 204 whether it existed or not).
@@ -481,7 +495,12 @@ final class S3Client {
         },
         body: body,
       );
-      for (final error in xmlBlocks(_text(result.body), 'Error')) {
+      final xml = _text(result.body);
+      // Quiet: some servers say nothing at all when every key is gone.
+      if (xml.trim().isNotEmpty) {
+        _ensureWhole(xml, 'DeleteResult', 'delete');
+      }
+      for (final error in xmlBlocks(xml, 'Error')) {
         final key = xmlValue(error, 'Key');
         if (key == null) {
           // Not of one object: of the whole call.
@@ -501,6 +520,7 @@ final class S3Client {
     final keys = <String>[];
     final prefixes = <String>[];
     String? token;
+    final seen = <String>{};
     while (true) {
       final result = await send(
         'GET',
@@ -513,12 +533,7 @@ final class S3Client {
         },
       );
       final xml = _text(result.body);
-      if (!xml.contains('<ListBucketResult')) {
-        throw S3Exception(
-          'S3 listing of $bucket: the answer is no listing.',
-          status: result.response.statusCode,
-        );
-      }
+      _ensureWhole(xml, 'ListBucketResult', 'listing of $bucket');
       for (final block in xmlBlocks(xml, 'Contents')) {
         if (xmlValue(block, 'Key') case final String key) {
           keys.add(key);
@@ -533,7 +548,7 @@ final class S3Client {
         break;
       }
       final next = xmlValue(xml, 'NextContinuationToken');
-      if (next == null || next == token) {
+      if (next == null || !seen.add(next)) {
         // What is there would pass for all there is.
         throw S3Exception(
           'S3 listing of $bucket: it goes on, without a new '
@@ -619,9 +634,11 @@ final class S3Client {
       rethrow;
     }
     // Like a copy, completion reports late failures in a 200 body.
-    if (_errorIn(answer) case final error?) {
-      throw _failed('multipart upload of $key', error);
-    }
+    _ensureWhole(
+      _text(answer, allowMalformed: true),
+      'CompleteMultipartUploadResult',
+      'multipart upload of $key',
+    );
   }
 
   /// Whether the object [key] is the one of the parts [etags]: S3 gives it the

@@ -89,6 +89,56 @@ void main() {
       expect(asked, hasLength(2));
     });
 
+    test('that names places in a circle ends', () async {
+      final s3 = await disk((request, _) {
+        final at = request.uri.queryParameters['continuation-token'];
+        request.response.write(
+          page(
+            ['a'],
+            more:
+                '<IsTruncated>true</IsTruncated><NextContinuationToken>'
+                '${at == 'A' ? 'B' : 'A'}</NextContinuationToken>',
+          ),
+        );
+      });
+      await expectLater(
+        s3.allFiles().timeout(const Duration(seconds: 5)),
+        s3Error('NextContinuationToken'),
+      );
+      expect(asked, hasLength(3));
+    });
+
+    for (final (name, answer) in const [
+      (
+        'in a name',
+        '<ListBucketResult><Contents><Key>a</Key></Contents><Contents><Key>b',
+      ),
+      (
+        'before its end',
+        '<?xml version="1.0"?>\n<ListBucketResult xmlns="http://s3/">'
+            '<Contents><Key>a</Key></Contents>',
+      ),
+    ]) {
+      test('that is cut off $name is an error, and nothing is '
+          'deleted', () async {
+        final s3 = await disk((request, _) => request.response.write(answer));
+        await expectLater(s3.allFiles(), s3Error());
+        await expectLater(s3.deleteDirectory('old'), s3Error());
+        expect(asked, everyElement(startsWith('GET ')));
+      });
+    }
+
+    test('with a prefix on its names is read as any other', () async {
+      final s3 = await disk(
+        (request, _) => request.response.write(
+          '<s3:ListBucketResult xmlns:s3="http://s3.amazonaws.com/doc/">'
+          '<s3:Contents><s3:Key>a</s3:Key></s3:Contents>'
+          '</s3:ListBucketResult>',
+        ),
+      );
+      expect(await s3.allFiles(), ['a']);
+    });
+
     test('that is a page of something else is not an empty one', () async {
       final s3 = await disk(
         (request, _) => request.response.write('<html>Please log in</html>'),
@@ -116,6 +166,61 @@ void main() {
       final s3 = await disk((request, _) => request.response.write(failed));
       await expectLater(s3.move('a', 'c'), s3Error('We failed.'));
       expect(asked, ['PUT /b/c']);
+    });
+
+    test('is one with a prefix on its names too', () async {
+      final s3 = await disk(
+        (request, _) => request.response.write(
+          '<s3:Error xmlns:s3="http://s3.amazonaws.com/doc/">'
+          '<s3:Code>InternalError</s3:Code>'
+          '<s3:Message>We failed.</s3:Message></s3:Error>',
+        ),
+      );
+      await expectLater(s3.move('a', 'c'), s3Error('We failed.'));
+      await expectLater(s3.delete('a'), s3Error('We failed.'));
+      expect(asked, ['PUT /b/c', 'HEAD /b/a', 'POST /b?delete=']);
+    });
+
+    // A move deletes the file for no less than a whole answer that the copy
+    // is there.
+    for (final (name, answer) in const [
+      ('nothing', ''),
+      ('the page of a proxy', '<html>Please log in</html>'),
+      ('a result that is cut off', '<CopyObjectResult><ETag>&quot;a'),
+      ('an error that is cut off', '<?xml version="1.0"?><s3:Error'),
+    ]) {
+      test('or $name for a copy: a move keeps the file', () async {
+        final s3 = await disk((request, _) => request.response.write(answer));
+        await expectLater(s3.move('a', 'c'), s3Error());
+        expect(asked, ['PUT /b/c']);
+      });
+    }
+
+    test('and a whole result, after the blanks of a server that is long '
+        'at it, moves the file', () async {
+      final s3 = await disk((request, _) {
+        if (request.method == 'PUT') {
+          request.response.write(
+            '<?xml version="1.0" encoding="UTF-8"?>\n   \n'
+            '<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/">'
+            '<ETag>&quot;a&quot;</ETag></CopyObjectResult>\n',
+          );
+        }
+      });
+      await s3.move('a', 'c');
+      expect(asked, ['PUT /b/c', 'DELETE /b/a']);
+    });
+
+    test('of the names that could not be deleted, cut off, is an '
+        'error', () async {
+      final s3 = await disk((request, _) {
+        if (request.method == 'GET') {
+          request.response.write(page(['old/a', 'old/b']));
+        } else {
+          request.response.write('<DeleteResult><Error><Key>old/a</Key>');
+        }
+      });
+      await expectLater(s3.deleteDirectory('old'), s3Error());
     });
   });
 

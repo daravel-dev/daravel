@@ -42,6 +42,35 @@ Iterable<String> _blocks(String xml, String tag) sync* {
   }
 }
 
+/// [xml] with every element under its local name: a server may write
+/// `<s3:Error xmlns:s3="...">` for `<Error xmlns="...">`.
+String xmlWithoutPrefixes(String xml) => xml.replaceAllMapped(
+  RegExp(r'<(/?)[\w.-]+:'),
+  (match) => '<${match.group(1)}',
+);
+
+/// The name of the root element of [xml], and whether [xml] goes on to the end
+/// of that element; `null` when it starts with none.
+({String name, bool isWhole})? xmlRoot(String xml) {
+  final start = _root.firstMatch(xml);
+  if (start == null) {
+    return null;
+  }
+  final name = start.group(1)!;
+  return (
+    name: name,
+    isWhole: start.group(2) == '/'
+        ? xml.substring(start.end).trim().isEmpty
+        : xml.trimRight().endsWith('</$name>'),
+  );
+}
+
+/// The start tag of the root, behind the declaration, comments and blanks.
+final RegExp _root = RegExp(
+  r'^\s*(?:<\?.*?\?>\s*|<!--.*?-->\s*)*<([\w.-]+)(?:\s[^>]*?)?(/?)>',
+  dotAll: true,
+);
+
 /// Escapes text for an element body.
 String xmlEscape(String text) => text
     .replaceAll('&', '&amp;')
