@@ -166,7 +166,7 @@ Future<bool> _isGlobalRoleUnique(
   _Index index,
 ) async {
   const names = ['name', 'guard_name'];
-  if (!index.unique || !index.usable) {
+  if (!index.unique || !index.usable || index.prefixed) {
     return false;
   }
   final dialect = schema.grammar.dialect;
@@ -722,6 +722,8 @@ final class AddPermissionTeamFields extends Migration {
           'x.indexprs IS NOT NULL AS has_expressions, '
           'x.indnkeyatts AS key_count, x.indnatts AS attribute_count, '
           'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
+          // From 0, and null for an INCLUDE column.
+          'x.indcollation[k.pos - 1] <> a.attcollation AS is_collated, '
           'a.attname AS column_name '
           'FROM pg_index x '
           'JOIN pg_class i ON i.oid = x.indexrelid '
@@ -737,6 +739,7 @@ final class AddPermissionTeamFields extends Migration {
         rows = await DB.select(
           'SELECT INDEX_NAME AS name, NON_UNIQUE = 0 AS is_unique, '
           "INDEX_NAME = 'PRIMARY' AS is_constraint, "
+          'SUB_PART IS NOT NULL AS is_prefix, '
           'COLUMN_NAME AS column_name FROM information_schema.STATISTICS '
           'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
           'ORDER BY INDEX_NAME, SEQ_IN_INDEX',
@@ -762,6 +765,8 @@ final class AddPermissionTeamFields extends Migration {
         columns: [],
       );
       index.columns.add(row['column_name'] as String?);
+      index.prefixed |= _true(row['is_prefix']);
+      index.collated |= _true(row['is_collated']);
     }
     return [...byName.values];
   }
@@ -959,16 +964,21 @@ final class AddPermissionTeamFields extends Migration {
     }
     // Checked again here, for what was written since the check in [up].
     await _refuseUnsure(schema, pivot, team, underWay: true);
-    if (!await schema.hasTable(pivot)) {
-      await schema.create(
-        pivot,
-        (table) => shape(table, team: team, teamDefault: 1),
-      );
-    }
-    await _ensureIndexes(schema, pivot, team);
     final g = schema.grammar;
+    if (!await schema.hasTable(pivot)) {
+      await schema.create(pivot, (table) {
+        shape(table, team: team, teamDefault: 1);
+        if (g.dialect != .sqlite) {
+          // Made by _ensureIndexes, once its column has the type of the
+          // one it references again.
+          table.foreignKeys.clear();
+        }
+      });
+    }
     final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
     final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    await _keepColumns(schema, pivot, before, [key, 'model_type', 'model_id']);
+    await _ensureIndexes(schema, pivot, team);
     // The rows are copied and the old table emptied in one transaction: a
     // stop between them leaves both as they were. A row whose role or
     // permission was deleted since (the foreign key was dropped with the
@@ -996,6 +1006,65 @@ final class AddPermissionTeamFields extends Migration {
       await DB.table(before).delete();
     });
     await schema.drop(before);
+  }
+
+  /// Gives [columns] of the new, still empty [pivot] the type and the
+  /// collation they have in [before]: Spatie's migration changes the table
+  /// in place and leaves them so. On the columns of a new table the primary
+  /// key takes two model types for one that the old key kept apart, and a
+  /// longer type, or a model key that is no number, does not fit. Not on
+  /// SQLite, whose columns take any value.
+  static Future<void> _keepColumns(
+    SchemaBuilder schema,
+    String pivot,
+    String before,
+    List<String> columns,
+  ) async {
+    final g = schema.grammar;
+    if (g.dialect == .sqlite || await DB.table(pivot).exists()) {
+      return;
+    }
+    Future<Map<String, String>> kinds(String table) async => {
+      for (final row
+          in g.dialect == .postgres
+              ? await DB.select(
+                  'SELECT a.attname AS name, '
+                  'format_type(a.atttypid, a.atttypmod) AS type, '
+                  'CASE WHEN a.attcollation <> t.typcollation THEN '
+                  "quote_ident(n.nspname) || '.' || quote_ident(c.collname) "
+                  'END AS collation '
+                  'FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid '
+                  'LEFT JOIN pg_collation c ON c.oid = a.attcollation '
+                  'LEFT JOIN pg_namespace n ON n.oid = c.collnamespace '
+                  'WHERE a.attrelid = ?::regclass AND a.attnum > 0 '
+                  'AND NOT a.attisdropped',
+                  [g.wrap(table)],
+                )
+              : await DB.select(
+                  'SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, '
+                  'COLLATION_NAME AS collation FROM information_schema.COLUMNS '
+                  'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+                  [table],
+                ))
+        // A collation names its character set too (MySQL and MariaDB).
+        '${row['name']}'.toLowerCase(): [
+          row['type'],
+          if (row['collation'] case final collation?) 'COLLATE $collation',
+        ].join(' '),
+    };
+    final had = await kinds(before);
+    final has = await kinds(pivot);
+    for (final column in columns) {
+      final kind = had[column];
+      if (kind == null || kind == has[column]) {
+        continue;
+      }
+      final name = g.wrap(column);
+      await DB.statement(
+        'ALTER TABLE ${g.wrap(pivot)} '
+        '${g.dialect == .postgres ? 'ALTER COLUMN $name TYPE $kind USING NULL' : 'MODIFY $name $kind NOT NULL'}',
+      );
+    }
   }
 
   /// Gives [pivot] the indexes and the foreign key of its teams shape
@@ -1160,10 +1229,14 @@ final class _Index {
   /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
   final bool partial;
 
-  /// Names a collation for a key part (read on SQLite only). Without one a
-  /// part compares as its column does, so an index that names one may take
-  /// two names for different that the queries take for one.
-  final bool collated;
+  /// Has a collation of its own for a key part (SQLite, PostgreSQL). Without
+  /// one a part compares as its column does, so an index that has one may
+  /// take two names for different that the queries take for one.
+  bool collated;
+
+  /// Has the beginning of a column only for a part (`name(100)`, MySQL and
+  /// MariaDB): a unique one refuses two names that begin alike.
+  bool prefixed = false;
 
   /// The `WHERE` of a partial index, as the database writes it back.
   final String? predicate;

@@ -2895,6 +2895,33 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('an index of the global role names with another collation than a '
+      'column that takes Admin for admin is made again (PostgreSQL)', () async {
+    final after = await upgradeAfter(() async {
+      await DB.statement(
+        'CREATE COLLATION IF NOT EXISTS daravel_any_case '
+        "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+      );
+      await dropGlobalUnique();
+      await DB.statement(
+        'ALTER TABLE roles '
+        'ALTER COLUMN name TYPE VARCHAR(255) COLLATE daravel_any_case',
+      );
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(name COLLATE "C", guard_name) WHERE team_id IS NULL',
+      );
+    });
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin');
+      await expectLater(
+        insertRole('Admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+  }, skip: postgres ? null : 'PostgreSQL only');
+
   test('--team with teams off changes nothing and says so: the role would '
       'hold everywhere', () async {
     final app = await migrated(env: const {});
@@ -2922,6 +2949,184 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       expect(await DB.table('model_has_roles').count(), 1);
     });
   });
+
+  group('the add-teams migration keeps the columns of a pivot as they are:', () {
+    // Its primary key compares model_type as the column does. One made on a
+    // column of the default kind instead is stricter than the rows it takes.
+    Future<void> alter(String mysql, String postgres) async => DB.statement(
+      'ALTER TABLE model_has_roles '
+      '${(await Schema.builder()).grammar.dialect == SqlDialect.postgres ? postgres : mysql}',
+    );
+
+    Future<Application> givenTo(
+      List<(String, Object)> models,
+      String mysql,
+      String postgres,
+    ) => upgradeAfter(beforeEnv: const {}, () async {
+      await alter(mysql, postgres);
+      await insertGlobal('admin');
+      for (final (type, id) in models) {
+        await DB.table('model_has_roles').insert({
+          'role_id': 1,
+          'model_type': type,
+          'model_id': id,
+        });
+      }
+    });
+
+    Future<Set<(String, String)>> held() async => {
+      for (final row in await DB.table('model_has_roles').get())
+        ('${row['model_type']}', '${row['model_id']}'),
+    };
+
+    for (final (what, models, mysql, postgres) in [
+      (
+        'its collation',
+        [('Shop', 1), ('shop', 1)],
+        'MODIFY model_type VARCHAR(255) CHARACTER SET utf8mb4 '
+            'COLLATE utf8mb4_bin NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(255) COLLATE "C"',
+      ),
+      (
+        'its length',
+        [('A' * 300, 1), ('${'A' * 299}B', 1)],
+        'MODIFY model_type VARCHAR(400) NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(400)',
+      ),
+      (
+        'the type of the model key',
+        [
+          ('User', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'),
+          ('User', '9c1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'),
+        ],
+        'MODIFY model_id CHAR(36) NOT NULL',
+        'ALTER COLUMN model_id TYPE uuid USING NULL',
+      ),
+    ]) {
+      test(
+        what,
+        () async {
+          final after = await givenTo(models, mysql, postgres);
+          await after.run(() async {
+            await App.make<Migrator>().run();
+            expect(await held(), {
+              for (final (type, id) in models) (type, '$id'),
+            });
+            expect(
+              await DB.table('model_has_roles').where('team_id', 1).count(),
+              2,
+            );
+            expect(
+              await indexNames('model_has_roles'),
+              containsAll([
+                'model_has_roles_model_id_model_type_index',
+                'model_has_roles_team_foreign_key_index',
+              ]),
+            );
+          });
+        },
+        skip: databaseUrl == null
+            ? 'SQLite keeps what a column is given'
+            : null,
+      );
+    }
+
+    test(
+      'an empty new pivot left with the default columns gets them',
+      () async {
+        // As 1.36.0 left it on MySQL: the copy refused, the old rows kept.
+        final after = await givenTo(
+          [('Shop', 1), ('shop', 1)],
+          'MODIFY model_type VARCHAR(255) CHARACTER SET utf8mb4 '
+              'COLLATE utf8mb4_bin NOT NULL',
+          'ALTER COLUMN model_type TYPE VARCHAR(255) COLLATE "C"',
+        );
+        await after.run(() async {
+          final schema = await Schema.builder();
+          await schema.table('model_has_roles', (table) {
+            table.dropForeign('model_has_roles_role_id_foreign');
+            table.dropIndex('model_has_roles_model_id_model_type_index');
+          });
+          await schema.rename(
+            'model_has_roles',
+            'model_has_roles_before_teams',
+          );
+          await schema.create(
+            'model_has_roles',
+            (table) => CreatePermissionTables.modelHasRoles(
+              table,
+              team: 'team_id',
+              teamDefault: 1,
+            ),
+          );
+          await App.make<Migrator>().run();
+          expect(await held(), {('Shop', '1'), ('shop', '1')});
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL commits each step' : null,
+    );
+
+    test(
+      'the type of the role key, which its foreign key has to share',
+      () async {
+        // `increments('id')`, as Laravel and Spatie made it before `id()`.
+        final after = await upgradeAfter(beforeEnv: const {}, () async {
+          for (final table in ['role_has_permissions', 'model_has_roles']) {
+            await DB.statement(
+              'ALTER TABLE $table DROP FOREIGN KEY ${table}_role_id_foreign',
+            );
+            await DB.statement(
+              'ALTER TABLE $table MODIFY role_id INT UNSIGNED NOT NULL',
+            );
+          }
+          await DB.statement(
+            'ALTER TABLE roles MODIFY id INT UNSIGNED NOT NULL AUTO_INCREMENT',
+          );
+          for (final table in ['role_has_permissions', 'model_has_roles']) {
+            await DB.statement(
+              'ALTER TABLE $table ADD CONSTRAINT ${table}_role_id_foreign '
+              'FOREIGN KEY (role_id) REFERENCES roles (id) ON DELETE CASCADE',
+            );
+          }
+          await insertGlobal('admin');
+          await DB.table('model_has_roles').insert({
+            'role_id': 1,
+            'model_type': 'User',
+            'model_id': 7,
+          });
+        });
+        await after.run(() async {
+          await App.make<Migrator>().run();
+          expect(await held(), {('User', '7')});
+          await DB.table('roles').where('id', 1).delete();
+          expect(await held(), isEmpty, reason: 'the foreign key is there');
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null,
+    );
+  });
+
+  test('a global role names index over the beginning of a name only is made '
+      'again: it refused two names that begin alike', () async {
+    final after = await upgradeAfter(() async {
+      final expression = expressionKeys(await serverVersion());
+      await DB.statement('DROP INDEX $globalIndex ON roles');
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(${expression ? '(CASE WHEN team_id IS NULL THEN 1 END)' : 'global_role'}, '
+        'name(5), guard_name)',
+      );
+    });
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin-a');
+      await insertRole('admin-b');
+      await expectLater(
+        insertRole('admin-b'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+  }, skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null);
 
   test('an index of the global role names with another collation than the '
       'columns is made again (SQLite)', () async {
