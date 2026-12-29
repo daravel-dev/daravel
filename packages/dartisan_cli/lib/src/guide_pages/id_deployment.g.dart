@@ -450,7 +450,10 @@ menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
 menjalankannya dari awal. Selama program lain memakai port milik proses yang
 berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
-percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu.
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Saat
+server mulai dijalankan pun tidak ada proses yang dijalankan selama program lain
+memakai salah satu port-nya: sebuah peringatan menyebut port itu, dan start gagal
+bila port itu masih dipakai setelah 10 detik.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
 tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
 aplikasi yang menunggu database di boot-nya sendiri (service provider yang

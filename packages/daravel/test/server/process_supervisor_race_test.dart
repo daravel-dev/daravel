@@ -45,6 +45,14 @@ void main() {
     },
   );
 
+  /// Waits for the first of [starts], which comes after a look at the ports.
+  Future<void> firstStart(List<(int, Completer<Process>)> starts) async {
+    final watch = Stopwatch()..start();
+    while (starts.isEmpty && watch.elapsed < const Duration(seconds: 30)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
   group('stop() while a child is starting', () {
     for (final firstExitsAtOnce in [true, false]) {
       test(
@@ -61,7 +69,7 @@ void main() {
             (_) {},
             onError: (Object error) => startError = error,
           );
-          await pumpEventQueue();
+          await firstStart(starts);
           expect(starts.map((s) => s.$1), [0]);
           starts[0].$2.complete(first);
           await pumpEventQueue();
@@ -117,7 +125,7 @@ void main() {
         final manager = supervisor(1, starts, reportForcedStop: report);
         final child = _FakeChild(301, exitOnSignal: false);
         final starting = manager.start().then<void>((_) {}, onError: (_) {});
-        await pumpEventQueue();
+        await firstStart(starts);
         starts.single.$2.complete(child);
         await pumpEventQueue();
         final stopping = manager.stop();
@@ -141,7 +149,7 @@ void main() {
         );
         final child = _FakeChild(302, exitOnSignal: false);
         final starting = manager.start().then<void>((_) {}, onError: (_) {});
-        await pumpEventQueue();
+        await firstStart(starts);
         starts.single.$2.complete(child);
         await pumpEventQueue();
         await manager.stop();
@@ -160,7 +168,7 @@ void main() {
         (_) {},
         onError: (Object error) => startError = error,
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       starts[0].$2.complete(_FakeChild(201));
       await pumpEventQueue();
       expect(starts.map((s) => s.$1), [0, 1]);
@@ -192,7 +200,7 @@ void main() {
         (_) {},
         onError: (Object error) => startError = error,
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       expect(starts.map((s) => s.$1), [0]);
 
       var stopped = false;
@@ -220,7 +228,7 @@ void main() {
         (_) {},
         onError: (Object error) => startError = error,
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       final stopping = manager.stop();
       starts[0].$2.completeError(const ProcessException('unused', []));
       await stopping.timeout(const Duration(seconds: 10));
@@ -243,7 +251,7 @@ void main() {
           runError = error;
         },
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       starts[0].$2.complete(first);
       await pumpEventQueue();
       expect(starts.map((s) => s.$1), [0, 1]);
@@ -272,7 +280,7 @@ void main() {
         (_) {},
         onError: (Object error) => startError = error,
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       expect(starts.map((s) => s.$1), [0]);
       // Nothing to wait for but the start: stop() gives up after the
       // timeout and its two extra seconds.
@@ -295,7 +303,7 @@ void main() {
         (_) {},
         onError: (Object error) => startError = error,
       );
-      await pumpEventQueue();
+      await firstStart(starts);
       starts[0].$2.complete(first);
       await pumpEventQueue();
       expect(starts.map((s) => s.$1), [0, 1]);
@@ -332,7 +340,7 @@ void main() {
       },
     );
     for (var i = 0; i < children.length; i++) {
-      await pumpEventQueue();
+      await firstStart(starts);
       starts[i].$2.complete(children[i]);
     }
     await running.timeout(const Duration(seconds: 10));
@@ -356,7 +364,7 @@ void main() {
     final starts = <(int, Completer<Process>)>[];
     final manager = supervisor(2, starts);
     final running = manager.run();
-    await pumpEventQueue();
+    await firstStart(starts);
     starts[0].$2.completeError(const ProcessException('unused', []));
     // Nothing was started, so the stop has nothing to wait for: well
     // within the shutdown timeout of five minutes.
@@ -373,7 +381,7 @@ void main() {
     var doneCompleted = false;
     unawaited(manager.done.then((_) => doneCompleted = true));
     final starting = manager.start();
-    await pumpEventQueue();
+    await firstStart(starts);
     starts[0].$2.completeError(const ProcessException('unused', []));
     await expectLater(starting, throwsA(isA<ProcessException>()));
     await pumpEventQueue();

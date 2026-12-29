@@ -428,6 +428,7 @@ final class ProcessSupervisor {
     if (handleSignals) {
       _installSignalHandlers();
     }
+    await _waitForPorts();
     for (var i = 0; i < processes && !_stopping; i++) {
       await _spawn(i);
     }
@@ -459,6 +460,41 @@ final class ProcessSupervisor {
     await done;
     return exitCode;
   }
+
+  /// Waits until nobody listens on the ports of the first generation: what
+  /// accepts there before a child runs is another program, which [_waitReady]
+  /// would take for the child. One that is stopping may still let go of them;
+  /// a [StateError] when it does not within [_portsAllowance].
+  Future<void> _waitForPorts() async {
+    final allowed = _atMost(_portsAllowance, options.readyTimeout);
+    final watch = Stopwatch()..start();
+    var told = false;
+    while (!_stopping) {
+      final taken = await Future.wait([
+        for (final port in ports)
+          _accepts(port, within: const Duration(milliseconds: 500)),
+      ]);
+      final index = taken.indexOf(true);
+      if (index < 0) {
+        return;
+      }
+      final why = 'another program listens on port ${portOf(index)}';
+      if (watch.elapsed >= allowed) {
+        throw StateError('Process $index could not be started: $why.');
+      }
+      if (!told) {
+        told = true;
+        logger.warning(
+          'Process $index is not started yet: $why. Waiting up to '
+          '${readyTimeoutText(allowed)} for it to end.',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// How long a server that ends may take to let go of its ports.
+  static const Duration _portsAllowance = Duration(seconds: 10);
 
   /// An nginx `upstream` block (Caddy: `reverse_proxy` with the same
   /// addresses) that balances over the children of both banks: one bank

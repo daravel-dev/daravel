@@ -410,6 +410,37 @@ void main() {
     expect(await manager.swap(), isA<Swapped>());
   });
 
+  group('another program on a port of the first start', () {
+    test('is not taken for the child: the start fails and says so', () async {
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1));
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('another program listens on port ${port + 1}'),
+          ),
+        ),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('that lets go of it in time is waited for', () async {
+      final other = await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 5));
+      addTearDown(manager.stop);
+      final starting = manager.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(children, isEmpty);
+      await other.close(force: true);
+      await starting;
+      expect(children, hasLength(2));
+    });
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',
