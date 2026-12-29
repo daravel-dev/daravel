@@ -30,6 +30,10 @@ mixin ConnectionTables on Migration {
   /// The tables, those that refer to others last.
   List<String> get connectionTables;
 
+  /// Whether a table that [up] finds may be one that Laravel made, on the
+  /// connection of the migrations too: [down] then leaves it when it has rows.
+  bool get laravelTables => false;
+
   /// Makes [connectionTables] on [schema], only those not there yet: on a connection of
   /// their own, `migrate:fresh` (which empties the default connection) leaves
   /// them, and runs this again.
@@ -52,15 +56,18 @@ mixin ConnectionTables on Migration {
   Future<void> up(SchemaBuilder schema) async =>
       createTables(await _schema(schema));
 
-  /// Drops [connectionTables]. On a connection of their own only those that are empty:
-  /// that database may be another application's too (Laravel's audit log),
-  /// and `up` keeps a table it finds, so the rows need not be this one's.
+  /// Drops [connectionTables]. Of [laravelTables], and on a connection of their
+  /// own of any, only those that are empty: that database may be another
+  /// application's too (Laravel's audit log), and [up] keeps a table it finds,
+  /// so the rows need not be this one's.
   @override
   Future<void> down(SchemaBuilder schema) async {
     final on = await _schema(schema);
     for (final table in connectionTables.reversed) {
-      if (identical(on, schema) || await _isEmpty(on, table)) {
+      if (identical(on, schema) && !laravelTables) {
         await on.dropIfExists(table);
+      } else if (identical(on, schema) || await _isEmpty(on, table)) {
+        await on.dropUnlessFilled(table);
       }
     }
   }

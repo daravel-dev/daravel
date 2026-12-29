@@ -36,6 +36,10 @@ final class CreateActivityLogTable extends Migration with ConnectionTables {
 
   @internal
   @override
+  bool get laravelTables => true;
+
+  @internal
+  @override
   Future<void> createTables(SchemaBuilder schema) async {
     final table = ActivityLog.config.tableName;
     if (await schema.hasTable(table)) {

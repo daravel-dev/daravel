@@ -66,6 +66,21 @@ void main() {
     });
   });
 
+  test('a rollback on the default connection leaves a table with rows, which '
+      'may be Laravel\'s', () async {
+    await within(const {}, (logs) async {
+      await App.make<Migrator>().run();
+      await activity().log('hello');
+      await App.make<Migrator>().rollback();
+      expect(await Activity.query().count(), 1);
+
+      await App.make<Migrator>().run();
+      await Activity.query().delete();
+      await App.make<Migrator>().rollback();
+      expect(await tableOn(null), isFalse);
+    });
+  });
+
   test('a table an earlier release made on the default connection stays, and '
       'the log says what to run', () async {
     await within(const {}, (_) => App.make<Migrator>().run());
