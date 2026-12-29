@@ -203,6 +203,7 @@ final class _SmtpSession {
   Future<({int code, List<String> lines})> _reply({
     bool ofMessage = false,
   }) async {
+    final limit = _config.timeout + (ofMessage ? _patience : Duration.zero);
     final started = Stopwatch()..start();
     final lines = <String>[];
     while (true) {
@@ -218,16 +219,18 @@ final class _SmtpSession {
         }
         final waiting = _waiting = Completer<void>();
         await waiting.future.timeout(
-          _config.timeout +
-              (ofMessage ? _patience : Duration.zero) -
-              started.elapsed,
+          limit - started.elapsed,
           onTimeout: () {
             _unanswered = true;
+            final milliseconds = limit.inMilliseconds;
+            final seconds = milliseconds % 1000 == 0
+                ? limit.inSeconds
+                : milliseconds / 1000;
             throw SmtpException(
               'No complete reply from ${_config.host}:${_config.port} within '
-              '${_config.timeout.inSeconds}s.'
-              '${ofMessage ? ' It has the whole message and may have accepted '
-                        'it.' : ''}',
+              '${seconds}s.'
+              '${ofMessage ? ' The server may have accepted the message or '
+                        'not.' : ''}',
             );
           },
         );

@@ -110,7 +110,10 @@ void main() {
             'message',
             allOf(
               startsWith('No complete reply'),
+              // The 400 ms and the two seconds more.
+              contains(' within 2.4s.'),
               contains('may have accepted'),
+              isNot(contains('has the whole message')),
             ),
           ),
         ),
