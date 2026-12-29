@@ -25,6 +25,7 @@ sebuah command.
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, port, engine HTTP ("Native"), dan apakah ada singleton yang [mengambil milik satu request](architecture.md#service-container), di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
 | `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
+| `profile <METHOD> <path> [--times] [--header] [--as] [--json-body] [--json] [--force]` | Ke mana waktu satu route habis: query, CPU per fungsi, waktu menunggu, lihat [Performa](performance.md#ke-mana-waktu-satu-route-habis) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |

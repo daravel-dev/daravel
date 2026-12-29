@@ -41,6 +41,82 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 [bench/README.md](https://github.com/daravel-dev/daravel/blob/main/bench/README.md)
 untuk metodologinya.
 
+## Ke mana waktu satu route habis
+<!-- sha256:a381e728ff63 -->
+
+"Halaman ini butuh 180 ms, habisnya di mana?" Di meja kerja Anda, `dartisan
+profile` menjawabnya untuk satu route:
+
+```bash
+dartisan profile GET /api/v1/chirps
+```
+
+```text
+GET /api/v1/chirps takes 7.9 ms: 2.8 ms of it is the same query 25 times.
+
+  median of 200, slowest 22.5 ms; answered 200, 253 bytes
+  CPU 7.9 ms, waiting 0.0 ms
+
+What stands out
+  - The same query 25 times (2.8 ms): eager load `author` (lib/app/http/controllers/chirp_controller.dart:12).
+
+Queries: 26 in one request, 3.1 ms
+    2.8 ms    25 x  SELECT * FROM "authors" WHERE "id" = ? LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:12
+   0.30 ms     1 x  SELECT * FROM "chirps" LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:11
+
+CPU by function of your code, with what it calls
+    3.9 ms   50%  ChirpController.index  lib/app/http/controllers/chirp_controller.dart:9
+
+CPU by owner
+    3.9 ms   50%  Daravel
+    2.5 ms   32%  database client
+   0.88 ms   11%  Dart (sockets, timers, event loop)
+   0.51 ms    6%  other packages
+   0.04 ms    0%  your code
+   0.03 ms    0%  JSON
+```
+
+Perintah ini menjalankan aplikasi Anda di prosesnya sendiri, di port kosong mesin
+ini, memanaskan route itu, memintanya 200 kali satu per satu (`--times`), lalu
+membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: apa
+yang paling mahal, atau pembagian CPU dan menunggu (*waiting*) bila tidak ada yang
+menonjol. *CPU* adalah CPU seluruh proses, termasuk password yang di-hash di
+isolate lain. *Waiting* adalah waktu ketika tidak ada kode request yang berjalan:
+query ke server database, panggilan HTTP, timer. Sisanya, *outside the
+application*, adalah perjalanan ke aplikasi dan kembali, atau mesin yang sedang
+sibuk dengan hal lain: tutup program lain yang berjalan, lalu ulangi.
+
+| Opsi | Fungsinya |
+|---|---|
+| `--times=200` | Berapa kali route diminta |
+| `--header="Name: value"` | Satu header request (bisa diulang) |
+| `--as=<user id>` | Meminta sebagai user ini, login di guard milik route |
+| `--json-body='{"title": "Hi"}'` | Body request |
+| `--json` | Laporan sebagai JSON, dengan semua query dan fungsi |
+| `--force` | Meminta route yang menulis di luar `APP_ENV=local` dan `testing` |
+
+Route yang menulis (`POST`, `PUT`, `PATCH`, `DELETE`) dijalankan sesering route
+lain, dan perintah ini menyebutkan berapa kali sebelum request pertama. Setiap
+request berjalan di dalam transaksi koneksi default yang di-rollback. Yang
+dilakukannya di tempat lain tetap terjadi setiap kali: mail, job di luar database
+itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database hanya
+mendapat satu request, kecuali `--times` meminta lebih.
+
+- Jawaban berupa error (`401`, `404`, `419`, `422`, `500`) tidak diprofil; perintah
+  ini menyebutkan apa yang mungkin kurang. Route di belakang pengecekan CSRF
+  membutuhkan cookie sebuah session dan `X-XSRF-TOKEN` sebagai header.
+- Rate limit tidak berlaku: proses itu menyimpan hitungannya sendiri dan
+  melupakannya sebelum setiap request.
+- Nilai header, binding query, serta teks dan angka yang ditulis di dalam sebuah
+  statement tidak pernah ditampilkan.
+- Angkanya adalah angka Dart VM, seperti pada `serve --watch`, dengan database di
+  `.env` Anda; angka server hasil kompilasi lain lagi. Untuk throughput dan
+  latensi di bawah beban, ukur server hasil kompilasi itu, seperti di bawah ini.
+- Git Bash di Windows mengubah `/api/chirps` menjadi path Windows: tulis
+  `api/chirps` di sana.
+
 ## Aplikasi Anda di bawah beban
 <!-- sha256:d47fc7c11707 -->
 

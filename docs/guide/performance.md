@@ -37,6 +37,81 @@ request, and four isolates give at least three times the throughput of one on a 
 [bench/README.md](https://github.com/daravel-dev/daravel/blob/main/bench/README.md)
 for the methodology.
 
+## Where the time of one route goes
+
+"This page takes 180 ms, where does it go?" At your desk, `dartisan profile`
+answers that for one route:
+
+```bash
+dartisan profile GET /api/v1/chirps
+```
+
+```text
+GET /api/v1/chirps takes 7.9 ms: 2.8 ms of it is the same query 25 times.
+
+  median of 200, slowest 22.5 ms; answered 200, 253 bytes
+  CPU 7.9 ms, waiting 0.0 ms
+
+What stands out
+  - The same query 25 times (2.8 ms): eager load `author` (lib/app/http/controllers/chirp_controller.dart:12).
+
+Queries: 26 in one request, 3.1 ms
+    2.8 ms    25 x  SELECT * FROM "authors" WHERE "id" = ? LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:12
+   0.30 ms     1 x  SELECT * FROM "chirps" LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:11
+
+CPU by function of your code, with what it calls
+    3.9 ms   50%  ChirpController.index  lib/app/http/controllers/chirp_controller.dart:9
+
+CPU by owner
+    3.9 ms   50%  Daravel
+    2.5 ms   32%  database client
+   0.88 ms   11%  Dart (sockets, timers, event loop)
+   0.51 ms    6%  other packages
+   0.04 ms    0%  your code
+   0.03 ms    0%  JSON
+```
+
+It starts your application in a process of its own, on a free port of this
+machine, warms the route up, asks it 200 times one request after the other
+(`--times`) and reads what the CPU did from the Dart VM. The first line is the
+answer: what costs most, or the split into CPU and waiting when nothing stands
+out. *CPU* is that of the whole process, a password hashed in another isolate
+included. *Waiting* is the time in which no code of the request ran: a query to a
+database server, an HTTP call, a timer. What is left, *outside the application*,
+is the way to it and back, or a machine that is busy with something else: close
+what else is running and ask again.
+
+| Option | What it does |
+|---|---|
+| `--times=200` | How often the route is asked |
+| `--header="Name: value"` | A header of the request (repeatable) |
+| `--as=<user id>` | Asks as this user, logged in on the guard of the route |
+| `--json-body='{"title": "Hi"}'` | The body of the request |
+| `--json` | The report as JSON, with every query and function |
+| `--force` | Asks a route that writes outside `APP_ENV=local` and `testing` |
+
+A route that writes (`POST`, `PUT`, `PATCH`, `DELETE`) runs as often as any other,
+and the command says how often before the first request. Each request runs in a
+transaction of the default connection that is rolled back. What it does elsewhere
+stays done each time: mail, jobs outside that database, files, another
+connection, calls to other services. An application without a database gets one
+request, unless `--times` asks for more.
+
+- An answer that is an error (`401`, `404`, `419`, `422`, `500`) is not profiled;
+  the command says what may be missing. A route behind the CSRF check needs the
+  cookies of a session and `X-XSRF-TOKEN` as headers.
+- Rate limits do not count: the process keeps its own counters and forgets them
+  before each request.
+- The values of headers, the bindings of queries and the texts and numbers
+  written into a statement are never shown.
+- The numbers are those of the Dart VM, as with `serve --watch`, on the database
+  of your `.env`; those of the compiled server are others. For throughput and
+  latency under load, measure that one, as below.
+- Git Bash on Windows turns `/api/chirps` into a path of Windows: write
+  `api/chirps` there.
+
 ## Your application under load
 
 `bench/` measures the framework. `dartisan test:stress` measures your

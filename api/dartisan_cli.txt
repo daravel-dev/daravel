@@ -249,6 +249,8 @@ ctor ProbeResponse.new const generative
 ctor ProbeResponse.new(0) required int
 ctor ProbeResponse.new(1) required Map<String, List<String>>
 ctor ProbeResponse.new(2) required String
+ctor ProfileCommand.new generative
+ctor ProfileCommand.new(0) required Application Function()
 ctor ProjectPaths.locate factory
 ctor ProjectPaths.locate(0) optional String?
 ctor ProjectPaths.new generative
@@ -498,6 +500,7 @@ lib dartisan_cli.dart PathSource
 lib dartisan_cli.dart ProbeResponse
 lib dartisan_cli.dart ProbeTransport
 lib dartisan_cli.dart ProcessStarter
+lib dartisan_cli.dart ProfileCommand
 lib dartisan_cli.dart ProjectPaths
 lib dartisan_cli.dart Prompter
 lib dartisan_cli.dart PubAddCommand
@@ -1296,6 +1299,11 @@ member ProbeResponse.header method -> String?
 member ProbeResponse.header(0) required String
 member ProbeResponse.headers field final Map<String, List<String>>
 member ProbeResponse.status field final int
+member ProfileCommand.defaultTimes field static const int
+member ProfileCommand.description getter -> String
+member ProfileCommand.invocation getter -> String
+member ProfileCommand.name getter -> String
+member ProfileCommand.run method -> Future<int>
 member ProjectPaths.commands getter -> String
 member ProjectPaths.commandsRegistry getter -> String
 member ProjectPaths.controllers getter -> String
@@ -2275,6 +2283,7 @@ type PathSource final class extends FrameworkSource
 type ProbeResponse final class
 type ProbeTransport typedef Future<ProbeResponse> Function(String, String, {List<int>? body, Map<String, String> headers})
 type ProcessStarter typedef Future<Process> Function(String, List<String>)
+type ProfileCommand final class extends DaravelCommand
 type ProjectPaths final class
 type Prompter abstract interface class
 type PubAddCommand final class extends Command<int>
