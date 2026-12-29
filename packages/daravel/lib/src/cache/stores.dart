@@ -3022,10 +3022,11 @@ final class DatabaseStore
   static final RegExp _digits = RegExp(r'^\s*[+-]?\d+\s*$');
 
   /// One upsert per hit: the row holds the hits as plain digits and the end
-  /// of the window as its expiration. A blocked hit turns `max` into `-max`
-  /// (saturated), so the statement's result alone says whether this hit
+  /// of the window as its expiration. A blocked hit makes the hits negative,
+  /// so the statement's result alone says whether this hit
   /// counted; `RETURNING` reads it back in the same statement (MySQL, which
   /// has none, reads it in the same transaction, where the row stays locked).
+  /// The hits stay what they are, whatever [maxHits] the next call has.
   @override
   Future<({bool allowed, int hits, DateTime resetAt})> hitWindow(
     String key,
@@ -3050,7 +3051,7 @@ final class DatabaseStore
     final e = grammar.wrap('expiration');
     final oldValue = grammar.wrap('$table.value');
     final oldEnd = grammar.wrap('$table.expiration');
-    final hits = 'CAST($oldValue AS $number)';
+    final hits = 'ABS(CAST($oldValue AS $number))';
     // SQLite casts any text (to 0, or its leading digits), where the others
     // refuse the statement: what is no number starts over, as an ended row.
     final ended = dialect == .sqlite
@@ -3060,7 +3061,6 @@ final class DatabaseStore
     // before the expiration is assigned, as in the other dialects.
     final sets =
         "$v = CASE WHEN $ended THEN '1' "
-        'WHEN $hits < 0 THEN $oldValue '
         'WHEN $hits < ? THEN CAST($hits + 1 AS $text) '
         'ELSE CAST(-$hits AS $text) END, '
         '$e = CASE WHEN $ended THEN ? ELSE $oldEnd END';
@@ -3088,7 +3088,7 @@ final class DatabaseStore
     final count = int.parse('${rows.single['value']}');
     return (
       allowed: count > 0,
-      hits: count.abs(),
+      hits: min(count.abs(), maxHits),
       resetAt: _time((rows.single['expiration']! as num).toInt()),
     );
   }

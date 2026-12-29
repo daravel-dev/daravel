@@ -139,6 +139,27 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     },
   );
 
+  test('a limit that changes counts from the hits there were', () async {
+    Future<(bool, int)> hit(int most) async {
+      final (:allowed, :hits, resetAt: _) = await store.hitWindow(
+        'client',
+        most,
+        const Duration(hours: 1),
+      );
+      return (allowed, hits);
+    }
+
+    expect(await hit(1), (true, 1));
+    expect(await hit(1), (false, 1));
+    expect(await hit(1), (false, 1));
+    expect(await hit(3), (true, 2), reason: 'the first was the only one');
+    expect(await hit(3), (true, 3));
+    expect(await hit(3), (false, 3));
+    expect(await hit(2), (false, 2), reason: 'never more than the limit');
+    expect((await store.currentWindow('client'))?.hits, 3);
+    expect(await hit(4), (true, 4));
+  });
+
   test('a refresh that waited longer than the lock lasts is none', () async {
     expect(await store.acquireLock('export', 'A', minute), isTrue);
     final refreshed = await behind(
