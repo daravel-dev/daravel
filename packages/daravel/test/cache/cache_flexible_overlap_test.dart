@@ -3,6 +3,26 @@ import 'dart:async';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// Locks that are taken when [gate] opens.
+final class _SlowLocks implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+  Completer<void> gate = Completer<void>()..complete();
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    await gate.future;
+    return _inner.acquireLock(name, owner, ttl);
+  }
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _inner.releaseLock(name, owner);
+  @override
+  StateScope get scope => StateScope.isolate;
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `Cache.flexible` whose background refresh is overtaken: what it computed
 /// is older than what happened to the key meanwhile.
 void main() {
@@ -54,6 +74,35 @@ void main() {
     await cache.forget('prices');
     await refreshed(2);
     expect(await cache.has('prices'), isFalse);
+  });
+
+  test('a key that is forgotten or written before the refresh begins stays '
+      'so', () async {
+    final locks = _SlowLocks();
+    cache = CacheRepository(MemoryStore(), lockStore: locks);
+    for (final then in <Future<void> Function()>[
+      () => cache.forget('prices'),
+      () => cache.put('prices', <String, Object?>{'v': 5, 'c': 0}),
+    ]) {
+      await cache.flexible('prices', window, () => 1);
+      Clock.travel(const Duration(seconds: 11));
+      var ran = false;
+      locks.gate = Completer<void>();
+      expect(
+        await cache.flexible('prices', window, () {
+          ran = true;
+          return 2;
+        }),
+        1,
+      );
+      await then();
+      final before = await cache.get<Object?>('prices');
+      locks.gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ran, isFalse);
+      expect(await cache.get<Object?>('prices'), before);
+      await cache.forget('prices');
+    }
   });
 
   test('a value put there by hand stays', () async {

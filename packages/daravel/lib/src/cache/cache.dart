@@ -1451,7 +1451,7 @@ final class CacheRepository {
     final age = _flexibleAge<T>(raw);
     if (age != null && age < stale) {
       if (age >= fresh) {
-        _scheduleRefresh(key, window, compute);
+        _scheduleRefresh(key, window, compute, _madeAt(raw));
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
@@ -1519,10 +1519,12 @@ final class CacheRepository {
   static Object? _madeAt(Object? raw) =>
       raw is Map<String, Object?> ? raw['c'] : null;
 
+  /// Refreshes the entry that was made at [made].
   void _scheduleRefresh<T>(
     String key,
     (Duration fresh, Duration stale) window,
     FutureOr<T> Function() compute,
+    Object? made,
   ) {
     final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final refreshing = _refreshing[store] ??= <String, Stopwatch>{};
@@ -1541,12 +1543,13 @@ final class CacheRepository {
     // order: the zone outside the transaction has the caller's token again.
     DatabaseManager.outsideTransactions.run(
       () => unawaited(
-        CancellationToken.uncancellable(() => _refresh(key, window, compute))
-            .whenComplete(() {
-              if (identical(refreshing[full], mine)) {
-                refreshing.remove(full);
-              }
-            }),
+        CancellationToken.uncancellable(
+          () => _refresh(key, window.$2, compute, made),
+        ).whenComplete(() {
+          if (identical(refreshing[full], mine)) {
+            refreshing.remove(full);
+          }
+        }),
       ),
     );
   }
@@ -1554,10 +1557,10 @@ final class CacheRepository {
   /// Never throws: every error goes to [onRefreshError].
   Future<void> _refresh<T>(
     String key,
-    (Duration fresh, Duration stale) window,
+    Duration stale,
     FutureOr<T> Function() compute,
+    Object? made,
   ) async {
-    final (fresh, stale) = window;
     final guard = lock('flexible:$key', ttl: _refreshLock);
     try {
       if (!await guard.acquire()) {
@@ -1570,18 +1573,18 @@ final class CacheRepository {
     final extending = _extend(guard);
     var failed = false;
     try {
-      // Refreshed elsewhere between the caller's read and the lock.
+      // Refreshed, written or forgotten between the caller's read and the
+      // lock, or it ran out: then it is for the next caller, as in Laravel.
       final before = await store.get(_key(key));
-      final age = _flexibleAge<T>(before);
-      if (age != null && age < fresh) {
+      if (_madeAt(before) != made) {
         return;
       }
       final value = await compute();
       final now = await store.get(_key(key));
       final mayStore = now == null
           // Not there: it has run out, or somebody has forgotten it.
-          ? before == null || (_flexibleAge<T>(before) ?? stale) >= stale
-          : before != null && _madeAt(now) == _madeAt(before);
+          ? (_flexibleAge<T>(before) ?? stale) >= stale
+          : _madeAt(now) == made;
       if (!mayStore) {
         return;
       }
