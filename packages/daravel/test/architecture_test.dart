@@ -502,8 +502,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'application shuts down',
   ),
   'foundation/start_stop.dart': (
-    1,
-    'the signals while a server starts, before it serves; cancelled then',
+    2,
+    'the signals while a server starts, before it serves, cancelled then; '
+        'and SIGTERM in an isolate of its own, until the process ends',
   ),
   'http/buffered_web_socket.dart': (
     3,
@@ -579,9 +580,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'stops, in the main isolate',
   ),
   'server/process_supervisor.dart': (
-    6,
+    7,
     'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
-        '(a swap), the parent watch',
+        '(a swap or a stop), the parent watch',
   ),
   'server/supervisor.dart': (
     9,
@@ -646,6 +647,12 @@ const Map<String, String> _knownFutureFields = {
   'database/postgres/pg_connection.dart:settled': 'completed with no error',
   'database/postgres/pg_connection.dart:stopping':
       'never fails (a cancel for others keeps its error); awaited with a limit',
+  'database/postgres/pg_client.dart:isBack':
+      'completed with no error: what went wrong is its value',
+  'database/postgres/pg_client.dart:over':
+      'awaited only in the zone that made it, by the one that lends',
+  'database/postgres/pg_client.dart:turn':
+      'awaited only by the one who waits for a connection',
   'database/postgres/pg_pool.dart:turn':
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
@@ -657,6 +664,9 @@ const Map<String, String> _knownFutureFields = {
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'queue/queue_manager.dart:settled': 'completed with no error',
   'server/supervisor.dart:releasing': 'in one zone; it never fails',
+  'foundation/embedded_workers.dart:booted':
+      'completed with no error, also when the isolate ends first',
+  'foundation/start_stop.dart:_takenOver': 'completed with no error',
   'foundation/container.dart:made':
       'heard once, in the zone that made it; who asks in another error zone '
       'gets one of _given',

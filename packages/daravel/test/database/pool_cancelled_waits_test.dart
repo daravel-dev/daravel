@@ -45,6 +45,11 @@ Future<void> _turns([int count = 5]) async {
 Future<Object?> _end(Future<Object?> work) =>
     work.then<Object?>((value) => value, onError: (Object error) => error);
 
+/// How [work] ended, run as the server runs a request: in an error zone of its
+/// own. An error that nothing catches in it fails the test.
+Future<Object?> _request(Future<Object?> Function() work) =>
+    runZonedGuarded(() => _end(work()), Zone.current.handleUncaughtError)!;
+
 void main() {
   for (final MapEntry(key: client, value: make) in _clients.entries) {
     group('DB_PGSQL_CLIENT=$client:', () {
@@ -180,6 +185,31 @@ void main() {
         leave();
         expect(await waits, 'served');
         expect(token.listenerCount, 0);
+      });
+
+      test('one that gets what another request queued for hears of the error '
+          'of its own work', () async {
+        final pool = await open(1);
+        final leave = await takeAll(pool, 1);
+        final token = CancellationToken();
+        final gone = _request(
+          () => token.run(() => pool.withConnection((_) async => 'first')),
+        );
+        final next = _request(
+          () => pool.withConnection((_) async => throw StateError('its own')),
+        );
+        await _turns();
+        token.cancel();
+        expect(await gone, isA<OperationCancelledException>());
+        leave();
+        expect(
+          await next.timeout(
+            const Duration(seconds: 1),
+            onTimeout: () => 'waits for ever',
+          ),
+          isStateError,
+        );
+        expect(await pool.withConnection((_) async => 'served'), 'served');
       });
 
       test(
@@ -319,7 +349,7 @@ Future<void> _randomRound(
       }
       return id;
     });
-    work.add(_end(token == null ? ask() : token.run(ask)));
+    work.add(_request(() => token == null ? ask() : token.run(ask)));
   }
   final ends = await Future.wait(work).timeout(
     const Duration(seconds: 3),

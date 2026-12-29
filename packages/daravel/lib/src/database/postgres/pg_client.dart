@@ -339,19 +339,23 @@ final class PackagePool implements PgPool {
     } finally {
       listener?.remove();
     }
+    final T result;
     try {
-      final result = await body(_connectionOf(loan.connection));
-      loan.over.complete();
-      await loan.isBack.future;
-      return result;
+      result = await body(_connectionOf(loan.connection));
     } catch (error, stack) {
-      if (!loan.over.isCompleted) {
-        // [_pool] judges by it whether the connection is still good.
-        loan.over.completeError(error, stack);
-        await loan.isBack.future;
-      }
+      // [_pool] judges by it whether the connection is still good.
+      loan.over.completeError(error, stack);
+      await loan.isBack.future;
       rethrow;
     }
+    loan.over.complete();
+    if (await loan.isBack.future case AsyncError(
+      :final error,
+      :final stackTrace,
+    )) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+    return result;
   }
 
   PackageConnection _connectionOf(pg.Connection connection) =>
@@ -378,7 +382,7 @@ final class PackagePool implements PgPool {
       loan?.isBack.complete();
     } catch (error, stack) {
       if (loan case final lent?) {
-        lent.isBack.completeError(error, stack);
+        lent.isBack.complete(AsyncError(error, stack));
       } else if (_waiters.remove(own)) {
         own.turn.completeError(error, stack);
       }
@@ -399,17 +403,18 @@ final class _PackageWaiter {
 
 /// The use of a connection of a [PackagePool].
 final class _PackageLoan {
-  _PackageLoan(this.connection) {
-    isBack.future.ignore();
-  }
+  _PackageLoan(this.connection);
 
   final pg.Connection connection;
 
   /// Completes when the borrower is through, with its error if it failed.
+  /// Awaited where the loan was made.
   final Completer<void> over = Completer<void>();
 
-  /// Completes when the pool has the connection back, or has closed it.
-  final Completer<void> isBack = Completer<void>();
+  /// Completes when the pool has the connection back, or has closed it, with
+  /// what went wrong. Never with an error: the borrower may run in another
+  /// error zone than the one that queued for it, and would wait for ever.
+  final Completer<AsyncError?> isBack = Completer<AsyncError?>();
 }
 
 /// `PostgresDriver.dateText`.
