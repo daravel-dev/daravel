@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -549,6 +550,45 @@ void main() {
     await second.stop(timeout: Duration.zero);
     await scalingToo;
     await late.exited.timeout(const Duration(seconds: 1));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a stop while the master starts ends the start: no timer is left, and '
+      'no other supervisor begins', () async {
+    SupervisorPlan plan(String name) => SupervisorPlan(
+      name: SupervisorName(name),
+      queues: const [QueueName('a')],
+      balance: BalanceStrategy.auto,
+      minProcesses: 1,
+      maxProcesses: 1,
+    );
+    final timers = _Timers();
+    final signals = _HeldStore();
+    late HorizonMaster master;
+    await timers.watch(() async {
+      master = HorizonMaster(
+        timersApp,
+        HorizonConfig(
+          plans: [plan('one'), plan('two')],
+          heartbeat: const Duration(seconds: 1),
+          memoryLimit: 100000,
+        ),
+        driver: (_) => _HeldDriver(),
+        logger: Logger(minimumLevel: LogLevel.critical),
+        store: _CountingChannel(),
+        signals: CacheRepository(signals),
+      );
+      final starting = master.start();
+      await until(() => master.workers('one').isNotEmpty, 'the first spawn');
+      await master.stop(timeout: const Duration(seconds: 5));
+      await starting;
+    });
+    expect(timers.live, isEmpty);
+    expect(master.workers('two'), isEmpty);
+    expect(jsonDecode('${signals.values.values.single}'), {
+      'state': 'inactive',
+      'at': isA<int>(),
+      'supervisors': {'one': isEmpty},
+    });
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a master whose start fails keeps no worker of the plans it had '

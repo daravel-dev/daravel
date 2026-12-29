@@ -404,6 +404,9 @@ final class HorizonMaster {
       _pools[plan.name.value] = [];
       _states[plan.name.value] = const ScalingState();
       await _resize(plan, plan.minProcesses, _spreadAll(plan));
+      if (_stopping) {
+        return; // Stopped meanwhile: nobody would cancel a timer made now.
+      }
       if (plan.balance == BalanceStrategy.auto) {
         _timers.add(
           Timer.periodic(
@@ -413,11 +416,17 @@ final class HorizonMaster {
         );
       } else {
         await balance(plan);
+        if (_stopping) {
+          return;
+        }
       }
     }
     _timers.add(Timer.periodic(config.heartbeat, (_) => _checkLeases()));
     if (signals != null) {
       await _readBaseline();
+      if (_stopping) {
+        return;
+      }
       _timers.add(
         Timer.periodic(const Duration(seconds: 1), (_) {
           // A read slower than a second must not let a second poll read the
@@ -432,6 +441,9 @@ final class HorizonMaster {
       // Its state, for `horizon:status` and `horizon:list` in any process
       // that shares the store.
       await _publishStatus();
+      if (_stopping) {
+        return;
+      }
       _timers.add(
         Timer.periodic(HorizonSignals.statusEvery, (_) => _publish()),
       );
