@@ -313,6 +313,7 @@ final class HorizonMaster {
   /// Starts every plan at `minProcesses` and its timers.
   Future<void> start() async {
     _reports.listen(_onReport);
+    _signalAt = DateTime.now().microsecondsSinceEpoch;
     for (final plan in config.plans) {
       _pools[plan.name.value] = [];
       _states[plan.name.value] = const ScalingState();
@@ -356,9 +357,9 @@ final class HorizonMaster {
 
   // -- Commands from other processes (HorizonSignals) --------------------
 
-  /// The moment of the last command seen; null until the store could be
-  /// read once.
-  int? _signalAt;
+  /// The moment of the last command seen; that of [start] while the store
+  /// could not be read ([_readBaseline]).
+  int _signalAt = 0;
 
   /// Whether a poll of the signal store is under way.
   bool _polling = false;
@@ -390,7 +391,7 @@ final class HorizonMaster {
 
   /// Commands sent before this master started are not its own: the last of
   /// them, a `horizon:terminate` often, still is in the store. While that
-  /// cannot be read, the next poll tries again.
+  /// cannot be read, every command later than [start] is its own.
   Future<void> _readBaseline() async {
     try {
       _signalAt = (await HorizonSignals.read(signals, name))?.$2 ?? 0;
@@ -400,13 +401,9 @@ final class HorizonMaster {
   }
 
   Future<void> _poll() async {
-    final after = _signalAt;
-    if (after == null) {
-      return _readBaseline();
-    }
     final List<(String, int)> commands;
     try {
-      commands = await HorizonSignals.readSince(signals, name, after);
+      commands = await HorizonSignals.readSince(signals, name, _signalAt);
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
       return;
@@ -414,7 +411,7 @@ final class HorizonMaster {
     for (final (command, at) in commands) {
       // Another reading, begun while this one waited for the store, may
       // have taken it.
-      if (at > (_signalAt ?? after) && !_stopping) {
+      if (at > _signalAt && !_stopping) {
         _signalAt = at;
         _obey(command);
       }

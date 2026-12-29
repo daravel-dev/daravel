@@ -519,6 +519,20 @@ void main() {
     await until(() => channel.snapshots == 1, 'the snapshot');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a command sent while the master could not read the signals yet is '
+      'done once it can', () async {
+    final signals = _HeldStore();
+    final repository = CacheRepository(signals);
+    final channel = _CountingChannel();
+    final master = idle(signals, channel);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    signals.down = true;
+    await master.start();
+    signals.down = false;
+    await HorizonSignals.send(repository, 'horizon', 'snapshot');
+    await until(() => channel.snapshots == 1, 'the snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('two snapshot commands read together run one after the other', () async {
     final signals = MemoryStore();
     final repository = CacheRepository(signals);
