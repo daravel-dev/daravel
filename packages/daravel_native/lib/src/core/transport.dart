@@ -283,7 +283,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     } on Object catch (error) {
       // The core failed in there once more, and that has seen to it.
       if (attempt != _tries) return;
-      _core.log(
+      _core.tell(
         'The server cannot listen on port $port again ($error). It takes no '
         'connection until it can: the next try is in a second.',
       );

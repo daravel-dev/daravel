@@ -119,6 +119,26 @@ void main() {
     expect(core.openRequests, 0);
   });
 
+  test('a log that throws holds up nothing of it', () async {
+    core.log = (_) => throw StateError('no log');
+    final (server, _) = await serve();
+    final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(echo.close);
+    echo.listen((peer) => peer.listen(null, onError: (Object _) {}));
+    final client = await CoreSocket.connect(core, '127.0.0.1', echo.port);
+    final heard = client.drain<void>().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    core.fail();
+    expect(
+      await heard.timeout(const Duration(seconds: 2)),
+      isA<SocketException>(),
+    );
+    expect(await get(server.port, '/'), endsWith('\r\n\r\nhello'));
+    await server.forceClose();
+  });
+
   test('a stopping server does not listen again', () async {
     final (server, held) = await serve();
     final cut = get(server.port, '/held');

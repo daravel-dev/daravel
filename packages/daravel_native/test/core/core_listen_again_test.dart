@@ -48,11 +48,12 @@ void main() {
   }
 
   /// Another core, which listens on [port] as soon as this one has lost it.
-  NativeCore takeWhenLost(int port) {
+  /// With [throws], the log takes the first message only.
+  NativeCore takeWhenLost(int port, {bool throws = false}) {
     final other = NativeCore.forServer()!;
     core.log = (message) {
       logged.add(message);
-      if (logged.length > 1) return;
+      if (logged.length > 1) return throws ? throw StateError('no log') : null;
       other.listen(
         InternetAddress.loopbackIPv4,
         port,
@@ -70,37 +71,40 @@ void main() {
     return other;
   }
 
-  test('a server that cannot listen again says so, and tries on', () async {
-    final server = await serve();
-    final port = server.port;
-    final other = takeWhenLost(port);
-    core.fail();
-    while (logged.length < 2) {
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    expect(logged.last, contains('cannot listen on port $port again'));
-    // The core has its turns all the same.
-    final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final client = await CoreSocket.connect(core, '127.0.0.1', echo.port);
-    await client.close();
-    await echo.close();
-
-    other
-      ..end()
-      ..close();
-    final clock = Stopwatch()..start();
-    for (;;) {
-      try {
-        expect(await get(port), endsWith('\r\n\r\nhello'));
-        break;
-      } on SocketException {
-        if (clock.elapsed > const Duration(seconds: 10)) rethrow;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+  for (final throws in [false, true]) {
+    test('a server that cannot listen again says so, and tries on'
+        '${throws ? ', also when its log throws' : ''}', () async {
+      final server = await serve();
+      final port = server.port;
+      final other = takeWhenLost(port, throws: throws);
+      core.fail();
+      while (logged.length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
       }
-    }
-    await server.close();
-    await server.forceClose();
-  });
+      expect(logged.last, contains('cannot listen on port $port again'));
+      // The core has its turns all the same.
+      final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final client = await CoreSocket.connect(core, '127.0.0.1', echo.port);
+      await client.close();
+      await echo.close();
+
+      other
+        ..end()
+        ..close();
+      final clock = Stopwatch()..start();
+      for (;;) {
+        try {
+          expect(await get(port), endsWith('\r\n\r\nhello'));
+          break;
+        } on SocketException {
+          if (clock.elapsed > const Duration(seconds: 10)) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      await server.close();
+      await server.forceClose();
+    });
+  }
 
   test('a server that stops tries no more to listen', () async {
     final server = await serve();
