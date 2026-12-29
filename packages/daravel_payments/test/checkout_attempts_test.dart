@@ -559,6 +559,37 @@ void _tests(Map<String, String> env) {
     expect(await notify(PaymentStatus.paid), PaymentOutcome.applied);
   });
 
+  test('payment:check: an answer of Midtrans that cannot be read does not end '
+      'a payment', () async {
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    await app.run(() async {
+      Payment.manager.register(MidtransGateway(serverKey: 'SB-Mid-server-x'));
+      Http.fake({
+        'app.sandbox.midtrans.com/*': Http.response(<String, Object?>{}, 500),
+        'api.sandbox.midtrans.com/*': Http.response({
+          'status_code': '200',
+          'order_id': 'ORDER-1',
+          'transaction_id': 'trx-1',
+          'transaction_status': 'settlement',
+          'gross_amount': '50000.00',
+          'fraud_status': 1,
+        }),
+      });
+      await expectLater(checkout(gateway: 'midtrans'), throwsA(anything));
+      Clock.travel(const Duration(hours: 26));
+      await expectLater(
+        reconcile(),
+        throwsA(
+          isA<PaymentGatewayException>()
+              .having((e) => e.status, 'status', 200)
+              .having((e) => e.message, 'message', contains('fraud_status')),
+        ),
+      );
+      expect((await find())!.status, PaymentStatus.pending);
+      expect(events, isEmpty);
+    });
+  });
+
   test('PostgreSQL: payment:check does not end an attempt that began while '
       'it judged the one before', () async {
     Clock.fake(DateTime.utc(2026, 12, 23, 8));

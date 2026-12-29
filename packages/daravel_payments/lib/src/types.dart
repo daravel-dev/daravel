@@ -252,12 +252,13 @@ final class InvalidPaymentSignatureException extends HttpException {
   ]) : super(401, message);
 }
 
-/// A gateway refused a request or could not be reached.
+/// A gateway refused a request, or its answer cannot be used.
 final class PaymentGatewayException extends DaravelException {
   /// The gateway refused a call: [status] and [body].
   const PaymentGatewayException(super.message, {this.status, this.body});
 
-  /// The HTTP status.
+  /// The HTTP status of the answer. Null from [PaymentGateway.status] says that
+  /// the gateway knows no such payment.
   final int? status;
 
   /// The response body.
@@ -276,7 +277,13 @@ abstract interface class PaymentGateway {
   /// [reference] is the [PaymentCheckout.reference] when the gateway needs
   /// it rather than the order id. One that cannot do without says so with
   /// `ArgumentError.notNull('reference')`: a payment that has none is then
-  /// left as it is. Any other error reaches who asked.
+  /// left as it is.
+  ///
+  /// A [PaymentGatewayException] without a [PaymentGatewayException.status],
+  /// or with 404, says that the gateway knows no such payment: one that is
+  /// still `PaymentRecord.starting` is `failed` after a day and an hour of
+  /// that. Any other error reaches who asked, so give an answer that cannot be
+  /// read its status, and let the error of a connection through.
   Future<PaymentEvent> status(String orderId, {String? reference});
 
   /// Verifies a webhook ([InvalidPaymentSignatureException] when it is

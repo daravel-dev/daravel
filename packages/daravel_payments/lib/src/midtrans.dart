@@ -215,7 +215,7 @@ final class MidtransGateway implements PaymentGateway {
         body: response.body,
       );
     }
-    final event = _event(body, prefix: eventPrefix);
+    final event = _event(response, body, prefix: eventPrefix);
     final amount = event.amount;
     if (event.status == PaymentStatus.paid &&
         (amount == null || !amount.isFinite)) {
@@ -425,14 +425,21 @@ final class MidtransGateway implements PaymentGateway {
   );
 
   /// Builds an event from a status API answer. Incorrect field types
-  /// become a [PaymentGatewayException].
-  PaymentEvent _event(Map<String, Object?> body, {String prefix = ''}) {
+  /// become a [PaymentGatewayException] with the status of [response]: without
+  /// one it would say that Midtrans does not know the payment.
+  PaymentEvent _event(
+    ClientResponse response,
+    Map<String, Object?> body, {
+    String prefix = '',
+  }) {
     String? text(String key) {
       try {
         return notificationText(body, key);
       } on BadRequestHttpException {
         throw PaymentGatewayException(
           'Midtrans status answered a $key that is not text.',
+          status: response.status,
+          body: response.body,
         );
       }
     }
