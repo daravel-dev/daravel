@@ -336,10 +336,15 @@ final class PgWirePool implements PgPool {
 
   void _leaveQueue(_Waiter waiter) {
     if (_waiters.remove(waiter) || _readers.remove(waiter)) {
-      // As in [_waitedTooLong].
-      _promised = min(_promised, _waiters.length);
-      _reserve();
+      _someLeft();
     }
+  }
+
+  /// Some that waited do not any more, and have no connection either.
+  void _someLeft() {
+    // Whoever a place was promised to may have been one of them.
+    _promised = min(_promised, _waiters.length);
+    _reserve();
   }
 
   /// Has the next one take [connection], or the place to open one, when
@@ -348,10 +353,10 @@ final class PgWirePool implements PgPool {
     if (asker == null || !asker.hasLeft) {
       return;
     }
-    if (connection == null) {
-      _giveUpPlace();
-    } else {
+    if (connection != null) {
       giveBack(connection, pgNow(), null)?.ignore();
+    } else {
+      _giveUpPlace();
     }
     asker.ensureWaits();
   }
@@ -543,9 +548,7 @@ final class PgWirePool implements PgPool {
         next = min(next, waiting.first.deadline);
       }
     }
-    // Whoever a place was promised to may have been one of them.
-    _promised = min(_promised, _waiters.length);
-    _reserve();
+    _someLeft();
     return next;
   }
 

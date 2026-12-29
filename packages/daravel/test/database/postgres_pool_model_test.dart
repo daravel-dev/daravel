@@ -31,6 +31,13 @@ const Map<String, (String, String)> finds = {
   'refused-has-room': ('full', 'wait while there is a connection or a place'),
   'grows-for-the-next': ('full', 'wait while there is a connection or a place'),
   'asks-no-more': ('full', 'wait, and nobody asks the server again'),
+  'leaver-stays': ('leavers', 'one that waits no more stands in the queue'),
+  'leaver-keeps': ('leavers-turns', '1 places are taken by 0 connections'),
+  'late-is-lost': ('leavers', 'close() never ends'),
+  'waits-for-a-leaver': (
+    'leavers-full',
+    'one that waits no more stands in the queue',
+  ),
   'promised-to-nobody': ('one-line', '1 places are promised to 0 callers'),
   'promise-stays': ('one-line', '1 places are promised to 0 callers'),
 };
@@ -65,7 +72,7 @@ void main() {
       ).allMatches('${result.stdout}'))
         line[1]!: int.parse(line[2]!),
     };
-    expect(states, hasLength(16), reason: '${result.stdout}');
+    expect(states, hasLength(21), reason: '${result.stdout}');
     expect(states.values, everyElement(greaterThan(300)));
   }, timeout: const Timeout(Duration(minutes: 5)));
 

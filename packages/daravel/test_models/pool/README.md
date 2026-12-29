@@ -4,7 +4,7 @@ Runs `lib/src/database/postgres/pg_pool.dart` through every order of events, for
 
 It runs the code itself, so a change of the pool is in the model at once. The other models (`coordinator` and `broadcasting` here, `queue` in daravel_redis) are drawings in TLA+, made by hand: they have a `stamps.txt`, which says when the code they were drawn from has changed.
 
-`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. A connect may also end with the server having no connection left; that the pause after it is over is an event, too, and that the pool then asks again for those that wait (twice at most in one order). Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
+`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. A connect may also end with the server having no connection left; that the pause after it is over is an event, too, and that the pool then asks again for those that wait (twice at most in one order). Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In five scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
 
 After each event:
 
@@ -12,7 +12,8 @@ After each event:
 - the pool counts as many places as it has connections, and not more than it may;
 - nobody waits while a connection or a place is free, and a read not while there is room for it;
 - of the lines that reads share, as many are kept as callers wait for a connection of their own, and none when nobody waits; and as many of those that move, after somebody came to wait, a line began or a read left others behind;
-- no place is promised to nobody.
+- no place is promised to nobody;
+- who gave up (its token was cancelled) waits no more, stands in no queue, and gets nothing.
 
 And from there, once with everything ending well and once with nothing answering until every deadline is over:
 

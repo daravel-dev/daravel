@@ -54,8 +54,10 @@ packages/daravel/lib/src/database/postgres/pg_connection.dart
 
 packages/daravel/lib/src/database/postgres/pg_pool.dart
   1e3709a10d07 PgWirePool.takeReady: Recovery.Checkout
-  227b04d858dd PgWirePool.acquire: Recovery.Checkout
-  a03a6b3b05a6 PgWirePool._madeReady: Recovery.Checkout
+  a11cda561c6d PgWirePool.acquire: Recovery.Checkout
+  e5f3ed05eb5f PgWirePool._acquire: Recovery.Checkout
+  11e7d409d0e1 PgWirePool._whileWanted: Recovery.Checkout
+  bfdab29cd531 PgWirePool._madeReady: Recovery.Checkout
   48af4831d8e8 PgWirePool.giveBack: Recovery.Back Reads.End
   92497a629a2f PgWirePool._mayStay: Recovery.Back Reads.End
   9ff2536ee8aa PgWirePool.leave: Reads.End

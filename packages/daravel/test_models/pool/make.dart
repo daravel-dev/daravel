@@ -190,6 +190,28 @@ const Map<String, (String, String)> faults = {
     '          _recovery.by(_growsAt);\n',
     '          if (_taken < 0) _recovery.by(_growsAt);\n',
   ),
+  // Who gives up stays in the queue, or keeps what it was given in the same
+  // turn, or what was being opened for it; or the pool goes on for it after the
+  // server refused a connection.
+  'leaver-stays': (
+    '    if (_waiters.remove(waiter) || _readers.remove(waiter)) {\n',
+    '    if (_waiters.isEmpty && _readers.isEmpty) {\n',
+  ),
+  'leaver-keeps': (
+    '''
+    if (connection != null) {
+      giveBack(connection, pgNow(), null)?.ignore();
+    } else {
+      _giveUpPlace();
+    }
+''',
+    '',
+  ),
+  'late-is-lost': ('          giveBack(got);\n', ''),
+  'waits-for-a-leaver': (
+    '    asker?.ensureWaits(); // Its place is given up already.\n',
+    '',
+  ),
   // Two that the pool had.
   'promised-to-nobody': (
     'if (line._isReserved && _promised < _waiters.length) {',
