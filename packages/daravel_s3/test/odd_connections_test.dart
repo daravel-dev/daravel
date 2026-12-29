@@ -65,7 +65,8 @@ void main() {
         got += latin1.decode(bytes);
         // The whole request, with the one byte of its body: with some of it
         // unread the connection is reset, and the client may see no 503.
-        if (got.indexOf('\r\n\r\n') != got.length - 5) {
+        final end = got.indexOf('\r\n\r\n');
+        if (end < 0 || got.length < end + 5) {
           return;
         }
         socket.write(
