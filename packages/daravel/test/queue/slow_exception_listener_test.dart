@@ -5,6 +5,29 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 final List<String> _log = [];
+int? _maxExceptions;
+
+/// Counts exceptions, slowly; its locks are never asked for.
+final class _SlowCounter implements CacheStore {
+  final MemoryStore inner = MemoryStore();
+
+  @override
+  StateScope get scope => inner.scope;
+  @override
+  Future<Object?> get(String key) => inner.get(key);
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      inner.put(key, value, ttl: ttl);
+  @override
+  Future<int> increment(String key, [int by = 1]) async {
+    await Future<void>.delayed(const Duration(milliseconds: 4500));
+    return inner.increment(key, by);
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
 
 final class _Payment extends Job {
   const _Payment(this.rejected);
@@ -16,6 +39,9 @@ final class _Payment extends Job {
 
   @override
   int get tries => 3;
+
+  @override
+  int? get maxExceptions => _maxExceptions;
 
   @override
   List<Duration> get backoff => const [Duration(hours: 1)];
@@ -46,6 +72,7 @@ void main() {
 
   setUp(() async {
     _log.clear();
+    _maxExceptions = null;
     final dir = Directory.systemTemp.createTempSync('daravel_slow_listener_');
     app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -54,10 +81,11 @@ void main() {
           'DB_DATABASE': '${dir.path}${Platform.pathSeparator}app.sqlite',
           'QUEUE_CONNECTION': 'database',
           'QUEUE_RETRY_AFTER': '4',
-          'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+          'QUEUE_UNIQUE_LOCK_STORE': 'slow',
           'QUEUE_SIGNAL_STORE': 'memory',
         })
         .withLogLevel(LogLevel.emergency)
+        .withCacheStore('slow', (_) => _SlowCounter())
         .withJobs([
           JobDefinition(
             'payment',
@@ -97,6 +125,21 @@ void main() {
     await QueueWorker(Queue.manager)
         .runNextJob(Queue.connection(), const WorkerOptions());
   }
+
+  test('the time of the listener begins with it, not before the exceptions '
+      'are counted', () async {
+    await app.run(() async {
+      _maxExceptions = 3;
+      Queue.manager.processor.listenerPatience = const Duration(
+        milliseconds: 5700,
+      );
+      await work(rejected: false);
+      expect(_log, ['ran 1']);
+      final row = (await DB.table('jobs').first())!;
+      expect(row['attempts'], 1);
+      expect(row['reserved_at'], isNull);
+    });
+  });
 
   test('a job that failed is not taken by another worker', () async {
     await app.run(() async {

@@ -824,6 +824,8 @@ final class JobProcessor {
                 failsAfterTimeout(payload, queued.attempts, tries: maxTries),
               )
             : !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
+    // Their time begins now: what came before, a slow store, had its own.
+    reservation.handled(_patienceOf(payload));
     await _announce(
       payload,
       JobExceptionOccurred(
@@ -1657,8 +1659,9 @@ final class _Reservation {
     };
   }
 
-  /// The handler has ended, and the listeners of its error, which have
-  /// [patience], come before the queue hears of it.
+  /// The handler has ended. The count of its exceptions and then the listeners
+  /// of its error, for which this is called again, come before the queue hears
+  /// of it, and have [patience] each.
   void handled(Duration patience) {
     _begun = false;
     _patience = patience;
