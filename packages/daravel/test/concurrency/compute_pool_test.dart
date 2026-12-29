@@ -93,6 +93,40 @@ void main() {
       expect(await busy, 0);
     });
 
+    test('fewer workers allowed than there are: the surplus goes, idle or as '
+        'its task ends', () async {
+      var limit = 4;
+      final pool = ComputePool(() => limit);
+      addTearDown(pool.shutdown);
+      final warm = [for (var i = 0; i < 4; i++) pool.run(holder(gate))];
+      await pumpUntil(() => pool.size == 4);
+      limit = 2;
+      final queued = [for (var i = 0; i < 6; i++) pool.run(number(i))];
+      release();
+      expect(await Future.wait(warm), [0, 0, 0, 0]);
+      expect(await Future.wait(queued), [0, 1, 2, 3, 4, 5]);
+      expect(pool.size, 2);
+
+      // Both idle now.
+      limit = 1;
+      File(gate).deleteSync();
+      final busy = pool.run(holder(gate));
+      await expectLater(
+        pool.run(() => 1, queueTimeout: Duration.zero),
+        throwsA(isA<ComputePoolSaturatedError>()),
+      );
+      expect(pool.size, 1);
+      release();
+      expect(await busy, 0);
+
+      limit = 3;
+      File(gate).deleteSync();
+      final again = [for (var i = 0; i < 3; i++) pool.run(holder(gate))];
+      await pumpUntil(() => pool.size == 3);
+      release();
+      expect(await Future.wait(again), [0, 0, 0]);
+    });
+
     test('a failed spawn does not strand the tasks queued behind it', () async {
       var spawns = 0;
       final pool = ComputePool(

@@ -34,7 +34,9 @@ final class ComputePool {
 
   static int? _unbounded() => null;
 
-  /// Read at each spawn, so it can change between runs.
+  /// Read for each task, so it can change between runs: with fewer allowed
+  /// than there are, an idle worker ends at the next task, a busy one with its
+  /// own.
   final int Function() maxWorkers;
 
   /// Read at each queued task: the most tasks waiting for a worker, or null
@@ -149,8 +151,12 @@ final class ComputePool {
     Duration? queueTimeout,
     CancellationToken? token,
   ) async {
-    if (_idle.isNotEmpty) {
-      return _idle.removeLast();
+    while (_idle.isNotEmpty) {
+      final worker = _idle.removeLast();
+      if (!_isSurplus) {
+        return worker;
+      }
+      _retire(worker);
     }
     final starts = _workers.length + _spawning < math.max(1, maxWorkers());
     // Without a wait, a worker this call starts is still waited for: timing
@@ -219,10 +225,25 @@ final class ComputePool {
     _idle.remove(worker);
   }
 
+  /// Whether there are more workers than [maxWorkers] allows by now.
+  bool get _isSurplus =>
+      _workers.length + _spawning > math.max(1, maxWorkers());
+
+  /// Ends [worker], which has no task and is not idle. The tasks that wait
+  /// are for the workers that are left, as many as are allowed.
+  void _retire(_Worker worker) {
+    _workers.remove(worker);
+    unawaited(worker.stop());
+  }
+
   void _release(_Worker worker) {
     if (!worker.alive) {
       _forget(worker);
       _serveWaiters();
+      return;
+    }
+    if (_isSurplus) {
+      _retire(worker);
       return;
     }
     if (_waiters.isNotEmpty) {
