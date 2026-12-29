@@ -833,10 +833,10 @@ final class NativeCore implements Finalizable {
     // most as long, so a turn that only pushes to sockets that left HTTP does
     // not wait: there may be thousands a second, and nothing comes of them.
     var budget = 0;
-    if (_length > _pushed && _waiting > 0 && openRequests <= _waiting) {
+    if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
       if (_resting > 0) {
         _resting--;
-      } else {
+      } else if (_length > _pushed) {
         budget = _budgetUs;
         waits++;
       }

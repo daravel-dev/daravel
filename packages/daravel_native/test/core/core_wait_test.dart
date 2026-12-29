@@ -166,11 +166,13 @@ void main() {
     expect(core.waits - before, 1);
     peer.write('1');
     await until(() => heard.text == '1');
-    // Nothing is outstanding: neither a request that is answered waits,
-    // nor what a WebSocket is sent.
-    await ask();
-    answer(held.ids.last);
-    await turn();
+    // Nothing is outstanding, so no answer to a request waits: neither the
+    // first, whose turn would rest after a wait in vain, nor the second.
+    for (var i = 0; i < 2; i++) {
+      await ask();
+      answer(held.ids.last);
+      await turn();
+    }
     expect(core.waits - before, 1);
   });
 
@@ -199,6 +201,24 @@ void main() {
     await turn();
     expect(core.waits - before, 1);
   });
+
+  test(
+    'a push is a turn that rests after a wait in vain, as any other',
+    () async {
+      final (push, _, _) = await upgraded();
+      final (one, _, _) = await plain();
+      final (other, _, _) = await plain();
+      final before = core.waits;
+      say(one, 'select 1');
+      await turn();
+      say(push, 'tick');
+      await turn();
+      expect(core.waits - before, 1);
+      say(other, 'select 1');
+      await turn();
+      expect(core.waits - before, 2);
+    },
+  );
 
   for (final size in [8 << 10, 70 << 10]) {
     test('pushes of $size bytes while a statement is outstanding: the socket '
