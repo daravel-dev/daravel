@@ -90,23 +90,123 @@ void main() {
     }, skip: core == null ? 'No library of the core in this build.' : false);
   }, testOn: 'linux');
 
+  /// A listener whose queue is full: it answers no handshake.
+  Future<RawServerSocket> silence() async {
+    final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
+    final waiting = <ConnectionTask<RawSocket>>[];
+    addTearDown(() async {
+      for (final task in waiting) {
+        task.cancel();
+      }
+      await silent.close();
+    });
+    for (var i = 0; i < 8; i++) {
+      final task = await RawSocket.startConnect('127.0.0.2', silent.port);
+      task.socket.then((socket) => socket.close()).ignore();
+      waiting.add(task);
+    }
+    await settle();
+    return silent;
+  }
+
+  group(
+    'the time to connect',
+    () {
+      final timedOut = throwsA(
+        isA<SocketException>().having((e) => e.osError?.errorCode, 'code', 110),
+      );
+
+      test('is over: no other address of the name is tried', () async {
+        final silent = await silence();
+        final server = await ServerSocket.bind('127.0.0.3', silent.port);
+        addTearDown(server.close);
+        var came = 0;
+        server.listen((peer) {
+          came++;
+          peer.destroy();
+        });
+        await expectLater(
+          CoreSocket.connect(
+            core!,
+            'both',
+            silent.port,
+            timeout: const Duration(milliseconds: 100),
+            lookup: (_) async => [silent.address, server.address],
+          ),
+          timedOut,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(came, 0);
+      });
+
+      test('is over: a full Unix socket is not asked again', () async {
+        final server = await RawServerSocket.bind(unixAddress(), 0, backlog: 1);
+        addTearDown(server.close);
+        final sockets = [
+          for (var i = 0; i < 2; i++)
+            await RawSocket.connect(server.address, 0),
+        ];
+        final ended = expectLater(
+          CoreSocket.connect(
+            core!,
+            server.address,
+            0,
+            timeout: const Duration(milliseconds: 150),
+          ),
+          timedOut,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // There is room before the connect looks again, and it is too late then.
+        server.listen(sockets.add);
+        sleep(const Duration(milliseconds: 300));
+        await ended;
+        for (final socket in sockets) {
+          await socket.close();
+        }
+      });
+
+      test('runs from the call, also while the isolate is busy', () async {
+        final silent = await silence();
+        final watch = Stopwatch()..start();
+        final ended = expectLater(
+          CoreSocket.connect(
+            core!,
+            silent.address,
+            silent.port,
+            timeout: const Duration(seconds: 1),
+          ),
+          timedOut,
+        );
+        sleep(const Duration(milliseconds: 1200));
+        await ended;
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      });
+
+      test(
+        'ran out while the isolate was busy, and the connection is there: it '
+        'is given out',
+        () async {
+          final server = await ServerSocket.bind('127.0.0.1', 0);
+          addTearDown(server.close);
+          final socket = CoreSocket.connect(
+            core!,
+            server.address,
+            server.port,
+            timeout: const Duration(milliseconds: 50),
+          );
+          sleep(const Duration(milliseconds: 150));
+          await (await socket).close();
+        },
+      );
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
   test(
     'a name whose first address is silent is there soon',
     () async {
-      // A listener whose queue is full answers no handshake.
-      final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
-      final waiting = <ConnectionTask<RawSocket>>[];
-      addTearDown(() async {
-        for (final task in waiting) {
-          task.cancel();
-        }
-        await silent.close();
-      });
-      for (var i = 0; i < 8; i++) {
-        final task = await RawSocket.startConnect('127.0.0.2', silent.port);
-        task.socket.then((socket) => socket.close()).ignore();
-        waiting.add(task);
-      }
+      final silent = await silence();
       final server = await ServerSocket.bind('127.0.0.3', silent.port);
       addTearDown(server.close);
       final watch = Stopwatch()..start();

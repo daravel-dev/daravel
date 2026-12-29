@@ -817,6 +817,9 @@ final class NativeCore implements Finalizable {
     if (_cross(0, 0) == _broken) _failed();
   }
 
+  /// What was said takes effect now, and is heard of in the next turn.
+  void handOver() => _say();
+
   int _cross(int capacity, int budget) {
     final said = _length;
     _pushed = 0;
