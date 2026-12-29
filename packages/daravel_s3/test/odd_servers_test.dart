@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
@@ -117,5 +116,20 @@ void main() {
       await expectLater(s3.move('a', 'c'), s3Error('We failed.'));
       expect(asked, ['PUT /b/c']);
     });
+  });
+
+  test('a redirect is an error, not the page it leads to', () async {
+    final s3 = await disk((request, _) {
+      if (request.uri.path == '/login') {
+        request.response.write('<html>Please log in</html>');
+      } else {
+        request.response
+          ..statusCode = 302
+          ..headers.set('location', '/login');
+      }
+    });
+    await expectLater(s3.get('a.txt'), s3Error('302'));
+    await expectLater(s3.exists('a.txt'), s3Error('302'));
+    expect(asked, ['GET /b/a.txt', 'HEAD /b/a.txt']);
   });
 }

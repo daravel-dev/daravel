@@ -1,11 +1,13 @@
 ### Upgrade notes
 
+- `daravel_s3`: a redirect in answer to a `GET` or `HEAD` is an `S3Exception` with its status. Point `AWS_ENDPOINT` at the address itself (`https://`, the region of the bucket).
 - `daravel_session`: without `SESSION_COOKIE`, the session cookie of an application whose `APP_NAME` has an accent or a sign other than a space, `-` or `_` has another name now, and its visitors log in once more: `joes_shop_session` for `Joe's Shop`, `shoptest_session` for `shop.test`. `SESSION_COOKIE=joe_s_shop_session` keeps the old one.
 - `daravel_session`: `session.previousUrl` has the query string of the page now (`https://shop.test/search?page=2`); code that compares it with a path should take `Uri.parse(url).path`.
 - `daravel_session`: a number in a dotted session key is a place in a list, as in Laravel: `session.put('cart.0.qty', 2)` on a list changes its first item, where it put a map with that one entry in the place of the whole list.
 
 ### Fixed
 
+- `daravel_s3`: a redirect is an error, as for a `PUT` before. `get` and `readStream` followed one and gave the page it led to, such as the login page of a proxy or the `https` address without a valid signature, as the content of the file, and `exists` was true for every name.
 - `daravel_s3`: an `<Error>` in the body of a `200` counts however it is written. `delete` and `deleteDirectory` said that all was gone when the server answered with an error of the whole call, and `copy` took an `<Error xmlns="...">` for a copy: a `move` then deleted the only one there was.
 - `daravel_s3`: a listing (`files`, `allFiles`, `directories`, `deleteDirectory`) that the server cuts at 1,000 names without saying where it goes on, as one does that only knows the first version of the call, is an `S3Exception`; it passed for the whole. So is an answer that is no listing (the page of a proxy), which passed for an empty directory, and a server that names the same place again no longer keeps the caller in a loop for ever.
 - `daravel_session`: the name of the session cookie is `Str::slug(APP_NAME, '_')` as Laravel makes it, so that the two applications share the visitor's session: `Joe's Shop` gives `joes_shop_session`, where it gave `joe_s_shop_session`, and `Café` gives `cafe_session`, where it gave `caf_session`.

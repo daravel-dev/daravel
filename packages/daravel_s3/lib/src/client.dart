@@ -164,6 +164,9 @@ final class S3Client {
       try {
         request = await opening.timeout(timeout);
         opened = true;
+        // A signature is for one address, so what a redirect leads to is not
+        // the object: a page to log in at was the content of the file.
+        request.followRedirects = false;
         for (final MapEntry(:key, :value) in signed.entries) {
           if (key != 'host') {
             request.headers.set(key, value, preserveHeaderCase: true);
