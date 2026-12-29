@@ -62,6 +62,8 @@ Stream<FileSystemEntity> _list(
   }
 }
 
+final class _System extends IOOverrides {}
+
 /// The folders that a listing has open, the innermost last, as
 /// `runtime/bin/directory.cc` of the SDK keeps them.
 final class _Listing {
@@ -147,8 +149,11 @@ final class _Listing {
   /// what somebody puts in its place meanwhile is seen as the one or the other.
   static int? _typeAt(Uint8List path, {required bool followLinks}) {
     try {
-      final name = utf8.decode(path);
-      switch (FileSystemEntity.typeSync(name, followLinks: followLinks)) {
+      final name = _nameOf(path);
+      if (name == null) {
+        return _typeOfRaw(path, followLinks: followLinks);
+      }
+      switch (_system.fseGetTypeSync(name, followLinks)) {
         case FileSystemEntityType.directory:
           return _directory;
         case FileSystemEntityType.link:
@@ -159,17 +164,39 @@ final class _Listing {
         default:
           return _file;
       }
-    } on FormatException {
-      // `typeSync` takes no such name. The link last: what became one since is
-      // not gone into.
-      final type = File.fromRawPath(path).existsSync()
-          ? _file
-          : (Directory.fromRawPath(path).existsSync() ? _directory : null);
-      return !followLinks && Link.fromRawPath(path).existsSync() ? _link : type;
     } on FileSystemException {
       return null; // No permission to look.
     }
   }
+
+  /// [_typeAt] of a path that is no name. A link is looked for first, for
+  /// where it goes may not answer, and once more last: what has become one
+  /// since is not gone into.
+  static int? _typeOfRaw(Uint8List path, {required bool followLinks}) {
+    bool isLink() => !followLinks && Link.fromRawPath(path).existsSync();
+    if (isLink()) {
+      return _link;
+    }
+    final type = File.fromRawPath(path).existsSync()
+        ? _file
+        : (Directory.fromRawPath(path).existsSync() ? _directory : null);
+    return isLink() ? _link : type;
+  }
+
+  /// [path] as the text that stands for it and no other: null when it is no
+  /// UTF-8, or begins with a byte order mark, which decoding drops.
+  static String? _nameOf(Uint8List path) {
+    try {
+      final name = utf8.decode(path);
+      return utf8.encode(name).length == path.length ? name : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// The system's own answers, as those of the raw paths: the
+  /// [IOOverrides] of a zone say nothing of what is listed here.
+  static final IOOverrides _system = _System();
 
   void _enter(Uint8List path, List<String> links, List<Object> found) {
     if (_OpenDirectory.open(path, links) case final folder?) {

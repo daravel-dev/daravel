@@ -92,6 +92,29 @@ void main() {
     expect(all, contains('link ${dir.path}/a/b/up/a/b/up'));
   }, testOn: '!windows');
 
+  test('where a link leads is asked of the system, whatever a zone makes of '
+      'it', () async {
+    file('folder/file');
+    Link(p.join(dir.path, 'link')).createSync('folder');
+    final all = await IOOverrides.runZoned(
+      () => said(listDirectory(dir)),
+      fseGetTypeSync: (path, followLinks) => FileSystemEntityType.notFound,
+    );
+    expect(all, contains('directory ${dir.path}/link'));
+  }, testOn: '!windows');
+
+  test('a folder that begins with a byte order mark is no other', () async {
+    file('folder/file');
+    Directory(p.join(dir.path, '\ufeffdata')).createSync();
+    Link(p.join(dir.path, '\ufeffdata', 'link')).createSync('../folder');
+    // Only from the folder above does the path begin with it.
+    final result = await Process.run(Platform.resolvedExecutable, [
+      p.absolute('test', 'foundation', 'fixtures', 'listing_here.dart'),
+      '\ufeffdata',
+    ], workingDirectory: dir.path);
+    expect(result.stdout, 'directory\n', reason: '${result.stderr}');
+  }, testOn: '!windows');
+
   test('a name that is no UTF-8 can be opened all the same', () async {
     final raw = Uint8List.fromList([...utf8.encode('${dir.path}/x'), 0xff]);
     File.fromRawPath(raw).writeAsStringSync('here');
