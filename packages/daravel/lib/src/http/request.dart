@@ -1724,9 +1724,9 @@ final class Request {
   /// lacks on a request whose body was not read yet fails loudly, because
   /// the body would be skipped without a word.
   T? inputSync<T>(String key, [T? fallback]) {
-    final value = _dig(_ofBody.input ?? queryInput, key);
+    final value = _dig(_bodyOrNull?.input ?? queryInput, key);
     assert(
-      _ofBody.input != null || value != null || !_mayHaveBody,
+      _bodyOrNull?.input != null || value != null || !_mayHaveBody,
       'Request.inputSync("$key") ran before the body was read: await '
       'request.all() or validate() first.',
     );
@@ -1986,7 +1986,7 @@ final class Request {
   /// (Laravel's `defer()` helper); errors are reported, never surfaced to
   /// the client.
   void defer(FutureOr<void> Function() callback) =>
-      _rare.deferred.add(callback);
+      (_rare.deferred ??= []).add(callback);
 
   /// The status this request was answered with, once the kernel has the
   /// answer: for what ends with the request ([Scope.onDispose]) and has to
@@ -1996,7 +1996,7 @@ final class Request {
 
   /// Whether [defer] was called, and its callbacks not taken yet.
   @internal
-  bool get hasDeferred => _rareOrNull?.deferred.isNotEmpty ?? false;
+  bool get hasDeferred => _rareOrNull?.deferred?.isNotEmpty ?? false;
 
   /// Deferred callbacks registered with [defer]. Consumed by the kernel.
   List<FutureOr<void> Function()> takeDeferred() {
@@ -2107,7 +2107,7 @@ final class _Rare {
   String? cspNonce;
   CancellationToken? cancellation;
   bool Function(Object error)? lostWithRefusal;
-  late final List<FutureOr<void> Function()> deferred = [];
+  List<FutureOr<void> Function()>? deferred;
   late final Map<String, Object?> bindings = <String, Object?>{};
 }
 
