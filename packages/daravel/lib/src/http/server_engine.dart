@@ -1325,7 +1325,8 @@ final class ServerEngine {
 
   /// Responses that could not be written whole: a body that did not match
   /// its declared length, a source that failed, a response that could not
-  /// be ended. Each is logged (`Failed to write response`), its request is
+  /// be ended, a client given up after [ServeOptions.sendTimeout] on
+  /// `dart:io`. Each is logged (`Failed to write response`), its request is
   /// terminated as any other and its connection is closed.
   int get writeFailures => _writeFailures;
 
@@ -3209,6 +3210,19 @@ final class ServerEngine {
     );
   }
 
+  /// Throws when the client of [httpRequest], whose answer is written as far
+  /// as `dart:io` tells, was given up ([RequestFramingSocket.isGivenUp]): then
+  /// it was not.
+  void _checkTaken(HttpRequest httpRequest, RequestFramingSocket? connection) {
+    if ((connection ?? RequestFramingSocket.of(httpRequest))?.isGivenUp ??
+        false) {
+      throw const SocketException(
+        'the client took nothing of its answer for as long as '
+        'HTTP_SEND_TIMEOUT allows',
+      );
+    }
+  }
+
   /// Writes [response] with its streamed [body] to [httpRequest]; it counts
   /// as [_streams] tells meanwhile.
   ///
@@ -3579,6 +3593,9 @@ final class ServerEngine {
                       raw!.response.persistentConnection = false;
                     }
                     await _write(response, raw!, connection);
+                    if (RequestFramingSocket.givenUp > 0) {
+                      _checkTaken(raw!, connection);
+                    }
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
                     if (refused) {

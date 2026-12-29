@@ -66,6 +66,8 @@ void main() {
     Duration sendTimeout = limit,
     Duration shutdownTimeout = const Duration(seconds: 30),
     int? maxInFlight,
+    Logger? logger,
+    void Function()? onWriteFailure,
   }) async {
     engine = ServerEngine(
       app,
@@ -78,7 +80,8 @@ void main() {
         maxInFlight: maxInFlight,
       ),
       kernel: app.kernel,
-      logger: Logger(minimumLevel: LogLevel.critical),
+      logger: logger ?? Logger(minimumLevel: LogLevel.critical),
+      onWriteFailure: onWriteFailure,
     );
     await engine.start();
   }
@@ -196,6 +199,31 @@ void main() {
       await events.close();
       expect(await until(() => engine.inFlight == 0, soon), isTrue);
       expect(await until(() => engine.openConnections == 0, soon), isTrue);
+    });
+
+    test('and that is counted as a failed write, and logged', () async {
+      final log = MemoryHandler();
+      var failures = 0;
+      await serve(
+        logger: Logger(handlers: [log], minimumLevel: LogLevel.warning),
+        onWriteFailure: () => failures++,
+      );
+      await ask('/api/bytes');
+      await underWay();
+      expect(await until(() => engine.inFlight == 0, soon), isTrue);
+      expect(engine.writeFailures, 1);
+      expect(failures, 1);
+      expect(log.records, hasLength(1));
+      expect(
+        log.records.single.message,
+        allOf(
+          startsWith('Failed to write response for request '),
+          contains('took nothing of its answer'),
+        ),
+      );
+      // The next client that is served well adds none.
+      expect((await exchange(engine.port!, 'GET /api/small')).status, 200);
+      expect(engine.writeFailures, 1);
     });
 
     test('and its place is free for the next', () async {

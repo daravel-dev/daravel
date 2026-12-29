@@ -1682,6 +1682,16 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// for it is gone, megabytes that may take it longer than any limit.
   final Duration? _sendTimeout;
 
+  /// Whether it was ended because the client took nothing for [_sendTimeout].
+  /// `dart:io` keeps the failure of that write to itself.
+  bool get isGivenUp => _isGivenUp;
+  bool _isGivenUp = false;
+
+  /// How many were, of all connections of this isolate: while none was, no
+  /// answer has to ask its connection.
+  static int get givenUp => _givenUp;
+  static int _givenUp = 0;
+
   /// Whether the connection is a WebSocket now, which has limits of its own.
   bool _isUpgraded = false;
 
@@ -1723,7 +1733,12 @@ final class RequestFramingSocket extends Stream<Uint8List>
       return false;
     }
     _stillChecks++;
-    return stallCheck * _stillChecks >= limit;
+    if (stallCheck * _stillChecks < limit) {
+      return false;
+    }
+    _isGivenUp = true;
+    _givenUp++;
+    return true;
   }
 
   /// Whether the socket has closed while `dart:io` still holds it: it can
