@@ -58,8 +58,15 @@ final class _Paused implements Disk {
     yield await _after(_disk.getBytes(path));
   }
 
+  /// Runs before an answer whether a file exists: a slow disk.
+  Future<void> Function() beforeExists = () async {};
+
   @override
-  Future<bool> exists(String path) => _disk.exists(path);
+  Future<bool> exists(String path) async {
+    final exists = await _disk.exists(path);
+    await beforeExists();
+    return exists;
+  }
 
   @override
   Future<bool> delete(Object paths) => _disk.delete(paths);
@@ -218,6 +225,15 @@ void main() {
         expect(await disk.exists('old.txt'), isFalse);
       });
     }
+    test('what is written while the fallback is asked again stays', () async {
+      paused.goOn.complete();
+      for (final MapEntry(key: name, value: read) in reads.entries) {
+        await primary.delete('old.txt');
+        paused.beforeExists = () => primary.put('old.txt', 'new');
+        await read();
+        expect(await primary.get('old.txt'), 'new', reason: name);
+      }
+    });
 
     test('an append and a copy take what is written meanwhile', () async {
       final appending = disk.append('old.txt', 'line');

@@ -14,8 +14,11 @@ import 'write_options.dart';
 /// [DiskWriteOptions] reach the primary when it stores them.
 ///
 /// A file that is written or deleted while a read copies it to [primary] stays
-/// so: the copy is given up. The disks have no write that asks first, so only
-/// a change in the moment in which the copy is put in its place is lost.
+/// so: right before the copy is put in its place, [fallback] and then [primary]
+/// are asked, and the copy is given up. The disks have no write that asks
+/// first, so a file written after the answer of [primary] is still lost, for as
+/// long as it takes to put the copy there (with [get] and [getBytes] to write
+/// it), and one deleted after that of [fallback] comes back.
 final class ReadThroughDisk implements WriteOptionsDisk {
   /// Reads from [primary], then from [fallback]; [promote] copies a file
   /// found only in the fallback into the primary.
@@ -48,9 +51,10 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   /// Whether [path], read from [fallback] to be copied to [primary], was
   /// written or deleted meanwhile, by this process or another: the copy would
   /// replace the new file, or bring the deleted one back. A [delete] reaches
-  /// [fallback] first.
+  /// [fallback] first. The primary is asked last, for a new file is the worse
+  /// loss, and the fallback may be slow to answer.
   Future<bool> _isOutdated(String path) async =>
-      await primary.exists(path) || !await fallback.exists(path);
+      !await fallback.exists(path) || await primary.exists(path);
 
   /// The file at [path] on [fallback], as a stream to write to [primary]. It
   /// fails with [_Outdated] in place of its end, so that nothing is written,
