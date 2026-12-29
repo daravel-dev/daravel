@@ -397,9 +397,10 @@ final class HorizonMaster {
 
   Future<void> _start() async {
     _reports.listen(_onReport);
-    // Less one: a command of the same clock tick (a millisecond or more on
-    // Windows) is not from before.
-    _signalAt = DateTime.now().microsecondsSinceEpoch - 1;
+    _startedAt = DateTime.now().microsecondsSinceEpoch;
+    // Asked at once: the sooner it answers, the less a command of before the
+    // start can look like a later one ([_readBaseline]).
+    final baseline = signals == null ? null : _readBaseline();
     for (final plan in config.plans) {
       _pools[plan.name.value] = [];
       _states[plan.name.value] = const ScalingState();
@@ -422,8 +423,8 @@ final class HorizonMaster {
       }
     }
     _timers.add(Timer.periodic(config.heartbeat, (_) => _checkLeases()));
-    if (signals != null) {
-      await _readBaseline();
+    if (baseline != null) {
+      await baseline;
       if (_stopping) {
         return;
       }
@@ -455,9 +456,12 @@ final class HorizonMaster {
 
   // -- Commands from other processes (HorizonSignals) --------------------
 
-  /// The moment of the last command seen; that of [start] while the store
-  /// could not be read ([_readBaseline]).
-  int _signalAt = 0;
+  /// The moment of the last command seen; null while the store could not be
+  /// read since the start ([_readBaseline]).
+  int? _signalAt;
+
+  /// The moment of [start], as [HorizonSignals.send] writes one.
+  int _startedAt = 0;
 
   /// Whether a poll of the signal store is under way.
   bool _polling = false;
@@ -488,23 +492,36 @@ final class HorizonMaster {
   }
 
   /// Commands sent before this master started are not its own: the last of
-  /// them, a `horizon:terminate` often, still is in the store. While that
-  /// cannot be read, every command later than [start] is its own.
+  /// them, a `horizon:terminate` often, still is in the store. The first
+  /// reading that succeeds, whenever that is, leaves out what is not later
+  /// than [start], and what is later than now: it comes from a machine whose
+  /// clock is ahead, and says nothing of the start. In doubt a command is an
+  /// old one, also one of the clock tick of the start: to send it again is
+  /// less than a master that stops itself.
   Future<void> _readBaseline() async {
     try {
       final last = await _answer(HorizonSignals.read(signals, name));
-      _signalAt = last?.$2 ?? 0;
+      final at = last?.$2 ?? 0;
+      final now = DateTime.now().microsecondsSinceEpoch;
+      _signalAt = at > _startedAt && at <= now ? _startedAt : at;
     } on Object catch (e) {
-      logger.warning('Could not read the Horizon signal: $e');
+      if (!_stopped) {
+        logger.warning('Could not read the Horizon signal: $e');
+      }
     }
   }
 
   Future<void> _poll() async {
+    if (_signalAt == null) {
+      await _readBaseline();
+    }
+    final since = _signalAt;
+    if (since == null) {
+      return;
+    }
     final List<(String, int)> commands;
     try {
-      commands = await _answer(
-        HorizonSignals.readSince(signals, name, _signalAt),
-      );
+      commands = await _answer(HorizonSignals.readSince(signals, name, since));
     } on Object catch (e) {
       if (!_stopped) {
         logger.warning('Could not read the Horizon signal: $e');
@@ -514,7 +531,7 @@ final class HorizonMaster {
     for (final (command, at) in commands) {
       // Another reading, begun while this one waited for the store, may
       // have taken it.
-      if (at > _signalAt && !_stopping) {
+      if (at > _signalAt! && !_stopping) {
         _signalAt = at;
         _obey(command);
       }

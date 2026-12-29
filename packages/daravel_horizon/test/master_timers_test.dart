@@ -898,6 +898,15 @@ void main() {
     expect(master.workers('s'), hasLength(3), reason: 'works again');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  /// Returns once the clock shows another moment than now: that of Windows
+  /// stands still between its ticks.
+  Future<void> nextTick() async {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    while (DateTime.now().microsecondsSinceEpoch <= now) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
   HorizonMaster idle(
     CacheStore signals,
     CoordinatorChannel channel, [
@@ -952,8 +961,67 @@ void main() {
     signals.down = true;
     await master.start();
     signals.down = false;
+    await nextTick();
     await HorizonSignals.send(repository, 'horizon', 'snapshot');
     await until(() => channel.snapshots == 1, 'the snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a command sent while the master starts is done, though its first '
+      'reading of the signals already gives it', () async {
+    final signals = _HeldStore()..hold = Completer<void>();
+    final repository = CacheRepository(MemoryStore());
+    final channel = _CountingChannel();
+    final master = idle(signals, channel);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    final starting = master.start();
+    await nextTick();
+    await HorizonSignals.send(repository, 'horizon', 'snapshot');
+    for (final key in ['command', 'commands']) {
+      await signals.forever(
+        'horizon:horizon:$key',
+        (await repository.store.get('horizon:horizon:$key'))!,
+      );
+    }
+    signals.hold!.complete();
+    signals.hold = null;
+    await starting;
+    await until(() => channel.snapshots == 1, 'the snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a terminate of the very moment of the start is one of before it: a '
+      'master does not stop itself for that of its predecessor', () async {
+    final signals = _HeldStore();
+    var terminated = false;
+    final master = idle(signals, _CountingChannel(), () => terminated = true);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    // Where the clock has ticks, the start falls in the same one.
+    await nextTick();
+    final at = DateTime.now().microsecondsSinceEpoch;
+    unawaited(signals.forever(HorizonSignals.key('horizon'), 'terminate|$at'));
+    signals.down = true;
+    await master.start();
+    signals.down = false;
+    final reads = signals.reads;
+    await until(() => signals.reads > reads + 1, 'two polls');
+    expect(terminated, isFalse);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a command from a machine whose clock is ahead, sent before the start, '
+      'is not one of the new master', () async {
+    final signals = _HeldStore();
+    var terminated = false;
+    final ahead = DateTime.now()
+        .add(const Duration(minutes: 3))
+        .microsecondsSinceEpoch;
+    await signals.forever(HorizonSignals.key('horizon'), 'terminate|$ahead');
+    final master = idle(signals, _CountingChannel(), () => terminated = true);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    signals.down = true;
+    await master.start();
+    signals.down = false;
+    final reads = signals.reads;
+    await until(() => signals.reads > reads + 1, 'two polls');
+    expect(terminated, isFalse);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('workers whose application cannot be built are replaced after the '
