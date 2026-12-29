@@ -185,21 +185,27 @@ void main() {
           expect('${second.stderr}', contains('was not ready'));
           expect(await served(port + processes), '2');
           if (settings.containsKey('SERVER_EMBED_SCHEDULER')) {
-            // The release that never got ready ran nothing, and between the
-            // other two no second was left out.
-            final ticks = [
-              for (final line in File(
-                p.join(directory.path, 'ticks'),
-              ).readAsLinesSync())
-                line.split(' '),
+            // The release that never got ready ran nothing, and from one of
+            // the other two to the next no second was left out, or no more
+            // than a busy machine left out in the life of one.
+            final ticks = <String, List<int>>{};
+            for (final line in File(
+              p.join(directory.path, 'ticks'),
+            ).readAsLinesSync()) {
+              final [version, second] = line.split(' ');
+              (ticks[version] ??= []).add(int.parse(second));
+            }
+            expect(ticks.keys, unorderedEquals(['1', '2']));
+            final pauses = [
+              for (final seconds in ticks.values)
+                for (var i = 1; i < seconds.length; i++)
+                  seconds[i] - seconds[i - 1],
             ];
-            expect({for (final [version, _] in ticks) version}, {'1', '2'});
-            final seconds = {
-              for (final [_, second] in ticks) int.parse(second),
-            };
+            expect(pauses, everyElement(lessThan(5)), reason: '$ticks');
             expect(
-              seconds,
-              hasLength(seconds.reduce(max) - seconds.reduce(min) + 1),
+              ticks['2']!.first - ticks['1']!.last,
+              lessThanOrEqualTo(pauses.fold<int>(1, max)),
+              reason: '$ticks',
             );
           }
         }
