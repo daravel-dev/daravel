@@ -116,14 +116,15 @@ final class _Listing {
     if (type == _unknown || type == _link && followLinks) {
       // Some file systems do not say what an entry is, and no folder says
       // where a link goes.
-      final name = utf8.decode(path, allowMalformed: true);
       if (type == _unknown) {
-        type = _typeAt(name, followLinks: false) ?? _file;
+        type = Link.fromRawPath(path).existsSync()
+            ? _link
+            : _typeAt(path) ?? _file;
       }
       if (type == _link && followLinks) {
-        type = _typeAt(name, followLinks: true) ?? _link;
+        type = _typeAt(path) ?? _link;
         if (type == _directory && recursive) {
-          final link = _realPath(name);
+          final link = _OpenDirectory.realPath(path);
           // On the way down for the second time: a loop, which ends here.
           type = links.contains(link) ? _link : _directory;
           links = [...links, link];
@@ -143,23 +144,16 @@ final class _Listing {
     }
   }
 
-  /// Null when there is nothing: gone meanwhile, or a link to nowhere.
-  static int? _typeAt(String path, {required bool followLinks}) =>
-      switch (FileSystemEntity.typeSync(path, followLinks: followLinks)) {
-        FileSystemEntityType.directory => _directory,
-        FileSystemEntityType.link => _link,
-        FileSystemEntityType.notFound => null,
-        _ => _file,
-      };
-
-  /// Where the link at [path] itself is, however one came to it.
-  static String _realPath(String path) {
-    final name = path.lastIndexOf('/') + 1;
+  /// What is at [path] or where a link there goes; null when there is nothing:
+  /// gone meanwhile, or a link to nowhere. Not `typeSync`, which takes no name
+  /// that is no UTF-8, and finds no device.
+  static int? _typeAt(Uint8List path) {
     try {
-      final folder = Directory(path.substring(0, name));
-      return '${folder.resolveSymbolicLinksSync()}/${path.substring(name)}';
+      return File.fromRawPath(path).existsSync()
+          ? _file
+          : (Directory.fromRawPath(path).existsSync() ? _directory : null);
     } on FileSystemException {
-      return path; // Gone meanwhile.
+      return null; // No permission to look.
     }
   }
 
@@ -196,17 +190,53 @@ final class _OpenDirectory implements Finalizable {
   /// Opens the folder at [path], which ends in a slash; null when the system
   /// refuses it.
   static _OpenDirectory? open(Uint8List path, List<String> links) {
+    final handle = _withName(path, _opendir);
+    return handle == nullptr ? null : _OpenDirectory._(handle, path, links);
+  }
+
+  /// Where the link at [path] itself is, however one came to it: one string
+  /// for each place, a character for each byte.
+  static String realPath(Uint8List path) {
+    final name = path.lastIndexOf(_slash) + 1;
+    final real = malloc<Uint8>(_longestPath);
+    try {
+      final folder = Uint8List.sublistView(path, 0, name);
+      if (_withName(folder, (text) => _realpath(text, real)) == nullptr) {
+        return String.fromCharCodes(path); // Gone meanwhile.
+      }
+      final length = _lengthOf(real);
+      return String.fromCharCodes([
+        ...real.asTypedList(length),
+        _slash,
+        ...path.skip(name),
+      ]);
+    } finally {
+      malloc.free(real);
+    }
+  }
+
+  static R _withName<R>(Uint8List path, R Function(Pointer<Uint8>) body) {
     final name = malloc<Uint8>(path.length + 1);
     try {
       name.asTypedList(path.length + 1)
         ..setAll(0, path)
         ..last = 0;
-      final handle = _opendir(name);
-      return handle == nullptr ? null : _OpenDirectory._(handle, path, links);
+      return body(name);
     } finally {
       malloc.free(name);
     }
   }
+
+  static int _lengthOf(Pointer<Uint8> text) {
+    var length = 0;
+    while (text[length] != 0) {
+      length++;
+    }
+    return length;
+  }
+
+  /// `PATH_MAX` of Linux; the one of macOS is smaller.
+  static const int _longestPath = 4096;
 
   final Pointer<Void> _handle;
   final Uint8List path;
@@ -228,10 +258,7 @@ final class _OpenDirectory implements Finalizable {
         return null;
       }
       final name = entry + layout.name;
-      var length = 0;
-      while (name[length] != 0) {
-        length++;
-      }
+      final length = _lengthOf(name);
       if (name[0] == _dot && (length == 1 || length == 2 && name[1] == _dot)) {
         continue; // The folder itself, and the one it is in.
       }
@@ -266,6 +293,11 @@ final class _OpenDirectory implements Finalizable {
       .lookupFunction<Int Function(Pointer<Void>), int Function(Pointer<Void>)>(
         'closedir',
       );
+  static final _realpath = _libc
+      .lookupFunction<
+        Pointer<Uint8> Function(Pointer<Uint8>, Pointer<Uint8>),
+        Pointer<Uint8> Function(Pointer<Uint8>, Pointer<Uint8>)
+      >('realpath');
   static final _errno = _libc
       .lookupFunction<Pointer<Int> Function(), Pointer<Int> Function()>(
         Platform.isMacOS ? '__error' : '__errno_location',

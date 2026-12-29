@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/directory_listing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -99,6 +99,41 @@ void main() {
     expect(await (entry as File).readAsString(), 'here');
   }, testOn: 'linux');
 
+  test(
+    'what a link leads to does not depend on the names on the way',
+    () async {
+      Uint8List raw(String name) => Uint8List.fromList([
+        ...utf8.encode('${dir.path}/'),
+        // `?` stands for a byte that is no UTF-8.
+        for (final byte in utf8.encode(name)) byte == 0x3f ? 0xff : byte,
+      ]);
+      void link(String name, String target) =>
+          Link.fromRawPath(raw(name)).createSync(target);
+      file('folder/file');
+      Directory.fromRawPath(raw('x?')).createSync();
+      link('device', '/dev/null');
+      link('to-folder?', 'folder');
+      link('to-file?', 'folder/file');
+      link('to-nothing?', 'gone');
+      link('x?/up', '..');
+      link('x?/to-folder', '../folder');
+      // Its own name is UTF-8, where it leads is not.
+      // Link takes no such target.
+      await Process.run('sh', [
+        '-c',
+        r"ln -s $(printf 'x\377') to-x",
+      ], workingDirectory: dir.path);
+      final all = await same(dir.path);
+      expect(all, contains('file ${dir.path}/device'));
+      expect(all, contains('file ${dir.path}/to-folder\u{fffd}/file'));
+      expect(all, contains('link ${dir.path}/to-nothing\u{fffd}'));
+      expect(all, contains('file ${dir.path}/x\u{fffd}/to-folder/file'));
+      expect(all, contains('link ${dir.path}/x\u{fffd}/up/x\u{fffd}/up'));
+      expect(all, contains('file ${dir.path}/to-x/to-folder/file'));
+    },
+    testOn: 'linux',
+  );
+
   test('a folder that is gone, and one that is a file, are the errors of '
       'dart:io', () async {
     file('file');
@@ -127,24 +162,29 @@ void main() {
     skip: _isRoot ? 'root may read everything' : null,
   );
 
-  test('a listing that is left early closes its folders', () async {
-    for (var i = 0; i < 400; i++) {
-      file('a/b/$i');
-    }
-    int open() => [
-      for (final entry in Directory('/proc/self/fd').listSync())
-        if (entry is Link || entry is File || entry is Directory)
-          if (_target(entry.path).startsWith(dir.path)) entry,
-    ].length;
-    var seen = 0;
-    await for (final _ in listDirectory(dir, recursive: true)) {
-      if (++seen == 10) {
-        expect(open(), 3);
-        break;
+  test(
+    'a listing that is left early closes its folders',
+    () async {
+      for (var i = 0; i < 400; i++) {
+        file('a/b/$i');
       }
-    }
-    expect(open(), 0);
-  }, testOn: 'linux');
+      int open() => [
+        for (final entry in Directory('/proc/self/fd').listSync())
+          if (entry is Link || entry is File || entry is Directory)
+            if (_target(entry.path).startsWith(dir.path)) entry,
+      ].length;
+      var seen = 0;
+      await for (final _ in listDirectory(dir, recursive: true)) {
+        if (++seen == 10) {
+          expect(open(), 3);
+          break;
+        }
+      }
+      expect(open(), 0);
+    },
+    testOn: 'linux',
+    skip: listsUnsafely ? null : 'the listing is of dart:io',
+  );
 
   test('the event loop runs between the parts', () async {
     for (var i = 0; i < 1000; i++) {
