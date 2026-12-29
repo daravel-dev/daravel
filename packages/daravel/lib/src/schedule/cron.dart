@@ -132,8 +132,32 @@ final class CronExpression {
       _months.contains(time.month) &&
       _dayMatches(time);
 
-  /// The next matching minute strictly after [after] (within four years).
+  /// The next matching minute strictly after [after] (within four years): in
+  /// UTC for a time in UTC, else in local time, where a time that the clock
+  /// skips comes later, and one that it repeats once.
   DateTime? next(DateTime after) {
+    var fields = _next(after);
+    if (after.isUtc) {
+      return fields;
+    }
+    while (fields != null) {
+      final local = DateTime(
+        fields.year,
+        fields.month,
+        fields.day,
+        fields.hour,
+        fields.minute,
+      );
+      if (local.isAfter(after)) {
+        return local;
+      }
+      fields = _next(fields);
+    }
+    return null;
+  }
+
+  /// [next] by the calendar and the clock alone, as a UTC time.
+  DateTime? _next(DateTime after) {
     var candidate = DateTime.utc(
       after.year,
       after.month,

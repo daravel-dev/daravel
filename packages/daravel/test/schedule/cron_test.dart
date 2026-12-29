@@ -207,4 +207,25 @@ void dayFieldTests() {
       );
     }
   });
+
+  test('next of a local time is a local time after it', () {
+    final everyMinute = CronExpression.parse('* * * * *');
+    final after = DateTime(2026, 1, 15, 10, 0, 20);
+    expect(everyMinute.next(after), DateTime(2026, 1, 15, 10, 1));
+    expect(everyMinute.next(after)!.isUtc, isFalse);
+    // Every hour of a year, over the changes of the clock where there are
+    // some: never back, and never the same again.
+    final half = CronExpression.parse('30 * * * *');
+    for (var hour = 0; hour < 366 * 24; hour++) {
+      final time = DateTime(2026)
+          .add(Duration(hours: hour, minutes: 30, seconds: 5));
+      final next = half.next(time)!;
+      expect(next.isAfter(time), isTrue, reason: '$time');
+      expect(
+        next.difference(time),
+        lessThanOrEqualTo(const Duration(hours: 2)),
+        reason: '$time',
+      );
+    }
+  });
 }
