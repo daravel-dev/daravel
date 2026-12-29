@@ -600,11 +600,15 @@ final class ProcessSupervisor {
 
   void _onExit(int index, Process process, int code) {
     // A child says so only when it was asked to, by the `.env` of its
-    // release. One that a signal ended says nothing: the system out of
-    // memory, a second signal.
+    // release. One that crashed or that a signal ended (the system out of
+    // memory, a second signal) says nothing. One that a swap is starting
+    // counts too: the proxy may have sent it requests.
     if (_stopping &&
         (code == ServeOptions.forcedStopExitCode ||
-            options.reportForcedStop && code < 0 && !_endedHere(code))) {
+            options.reportForcedStop &&
+                code != 0 &&
+                code != MemoryThresholds.exitCode &&
+                !_endedHere(code))) {
       _forced();
     }
     if (_outgoing.remove(process)) {
@@ -655,7 +659,8 @@ final class ProcessSupervisor {
   /// `TerminateProcess` is given -1. A crash is below 0 there too.
   static bool _endedHere(int code) => Platform.isWindows && code == -1;
 
-  /// The stop cut requests or jobs of a child off. A crash says more.
+  /// The stop cut requests or jobs of a child off. The crash of one that is
+  /// not replaced says more.
   void _forced() {
     if (_exitCode == 0) {
       _exitCode = ServeOptions.forcedStopExitCode;

@@ -70,6 +70,8 @@ void main() {
       }
     }
 
+    // Both, in any order: an embedded worker starts before the port listens.
+    await says('listening on');
     await says(ready);
     final client = HttpClient();
     addTearDown(() => client.close(force: true));

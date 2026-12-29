@@ -1294,13 +1294,14 @@ Dengan `SHUTDOWN_REPORT_FORCED=true` (bawaannya mati, sejak 1.36.0) nilainya 13
 bila ada request atau job yang diputus karena `SHUTDOWN_TIMEOUT` habis: koneksi
 yang di baris di bawah dihitung hilang pada penghentian yang kehabisan waktu,
 worker, worker tertanam, atau proses yang terpaksa di-kill, proses yang diakhiri
-pihak lain dengan sinyal (sistem yang kehabisan memori), atau task terjadwal
-yang ditinggalkan scheduler. Dengan `APP_PROCESSES` atau `SERVER_SWAP`, itulah
-kode supervisor bila salah satu prosesnya berakhir begitu saat server
-dihentikan. Penghentian yang bersih tetap 0, crash tetap 1, dan batas memori
-tetap 12; sinyal kedua mengakhiri server seperti sebelumnya, dan drain sebuah
-swap tidak dihitung, karena servernya terus berjalan. Job yang diakhiri Horizon
-sendiri pada batas waktunya tidak terlihat di sini.
+pihak lain dengan sinyal (sistem yang kehabisan memori), proses yang sedang
+digantikan sebuah swap lalu crash, atau task terjadwal yang ditinggalkan
+scheduler. Dengan `APP_PROCESSES` atau `SERVER_SWAP`, itulah kode supervisor
+bila salah satu prosesnya berakhir begitu saat server dihentikan. Penghentian
+yang bersih tetap 0, crash tetap 1, dan batas memori tetap 12; sinyal kedua
+mengakhiri server seperti sebelumnya, dan drain sebuah swap tidak dihitung,
+karena servernya terus berjalan. Job yang diakhiri Horizon sendiri pada batas
+waktunya tidak terlihat di sini.
 
 systemd juga menganggap 13 sebagai kegagalan: unit tampil sebagai failed setelah
 dihentikan, dan `Restart=on-failure` menjalankan lagi server yang dihentikan

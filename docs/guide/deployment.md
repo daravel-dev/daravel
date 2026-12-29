@@ -1211,12 +1211,13 @@ With `SHUTDOWN_REPORT_FORCED=true` (off by default, since 1.36.0) the code is 13
 when requests or jobs were cut off because `SHUTDOWN_TIMEOUT` was over:
 connections the line below counts as lost in a stop that timed out, a worker, an
 embedded worker or a process that had to be killed, a process that something
-else ended by a signal (the system out of memory), or a scheduled task that the
-scheduler gave up. With `APP_PROCESSES` or `SERVER_SWAP` it is the code of the
-supervisor when one of its processes ended so in the stop. A clean stop stays 0,
-a crash 1 and the memory limit 12; a second signal ends the server as before,
-and the drain of a swap does not count, since the server goes on. A job that
-Horizon itself ended at its own time limit is not seen.
+else ended by a signal (the system out of memory), one that a swap was replacing
+and that crashed, or a scheduled task that the scheduler gave up. With
+`APP_PROCESSES` or `SERVER_SWAP` it is the code of the supervisor when one of
+its processes ended so in the stop. A clean stop stays 0, a crash 1 and the
+memory limit 12; a second signal ends the server as before, and the drain of a
+swap does not count, since the server goes on. A job that Horizon itself ended
+at its own time limit is not seen.
 
 systemd takes 13 for a failure as well: the unit is shown as failed after a
 stop, and `Restart=on-failure` starts a server again that something other than

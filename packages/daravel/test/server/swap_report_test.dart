@@ -367,9 +367,16 @@ void main() {
 
   test('2 when another launcher has started in its place', () async {
     final report = await launcher();
+    late final Future<void> replaced;
     final answer = await ask(
-      launcher: () => unawaited(report.close().then((_) => launcher())),
+      timeout: const Duration(seconds: 10),
+      // Between its first look and the next one.
+      launcher: () => replaced = Future.delayed(
+        const Duration(milliseconds: 30),
+        () => report.close().then((_) => launcher()),
+      ),
     );
+    await replaced;
     expect(answer.code, 2);
     expect(answer.message, contains('ended'));
   });

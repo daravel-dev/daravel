@@ -173,6 +173,7 @@ void main() {
     bool terminal = false,
     bool Function()? hasTerminal,
     Duration Function()? elapsed,
+    bool reportForcedStop = false,
   }) => ProcessSupervisor(
     executable: executable,
     arguments: const ['serve'],
@@ -181,6 +182,7 @@ void main() {
       port: port,
       readyTimeout: readyTimeout,
       shutdownTimeout: const Duration(seconds: 2),
+      reportForcedStop: reportForcedStop,
     ),
     processes: 2,
     maxCrashesPerMinute: maxCrashesPerMinute,
@@ -223,6 +225,7 @@ void main() {
     bool terminal = false,
     bool Function()? hasTerminal,
     Duration Function()? elapsed,
+    bool reportForcedStop = false,
   }) async {
     final manager = supervisor(
       readyTimeout: readyTimeout,
@@ -235,6 +238,7 @@ void main() {
       terminal: terminal,
       hasTerminal: hasTerminal,
       elapsed: elapsed,
+      reportForcedStop: reportForcedStop,
     );
     addTearDown(manager.stop);
     await manager.start();
@@ -1268,6 +1272,52 @@ void main() {
     }
     await outcome;
   }, timeout: const Timeout(Duration(seconds: 30)));
+
+  // The steps Retire and Cut of test_models/supervisor.
+  for (final (code, report, expected, what) in [
+    (255, true, 13, 'crashes'),
+    (255, false, 0, 'crashes, which nobody asked to be told,'),
+    (-9, true, 13, 'is killed'),
+    (13, false, 13, 'cuts requests off, and was asked to tell,'),
+    (0, true, 0, 'has drained'),
+    (MemoryThresholds.exitCode, true, 0, 'ends for its memory'),
+  ]) {
+    test('a process of the release before that $what while the server stops: '
+        'exit code $expected', () async {
+      final manager = await started(reportForcedStop: report);
+      children[0].stubborn = children[1].stubborn = true;
+      final outcome = manager.swap();
+      await pumpUntil(() => children[1].signals.isNotEmpty);
+      final stopping = manager.stop();
+      children[0].exit(code);
+      children[1].exit(0);
+      await stopping;
+      await outcome;
+      expect(manager.exitCode, expected);
+    }, skip: Platform.isWindows ? 'it is killed at once there' : false);
+  }
+
+  test('a process of the next release that has to be killed counts too, since '
+      'the proxy may have sent it requests: exit code 13', () async {
+    for (final (report, expected) in [(true, 13), (false, 0)]) {
+      final manager = await started(
+        readyTimeout: const Duration(seconds: 30),
+        reportForcedStop: report,
+      );
+      final before = children.length;
+      ready[port + 2] = -1;
+      stubborn = true;
+      final outcome = manager.swap();
+      await pumpUntil(() => children.length > before && hits[port + 2] != null);
+      await manager.stop();
+      expect(children[before].signals.last, ProcessSignal.sigkill);
+      expect(await outcome, isA<SwapRolledBack>());
+      expect(manager.exitCode, expected);
+      stubborn = false;
+      ready.clear();
+      hits.clear();
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('a swap starts the release a symlink points to then, and restarts '
       'of that generation stay on it when the symlink moves', () async {

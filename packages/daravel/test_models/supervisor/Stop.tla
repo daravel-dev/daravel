@@ -1,16 +1,18 @@
 -------------------------- MODULE Stop --------------------------
 EXTENDS Integers
 VARIABLES kind, phase, worker, swap, moved, request, signals, reason, code,
-          crash, late
-vars == <<kind,phase,worker,swap,moved,request,signals,reason,code,crash,late>>
-parent == <<kind,phase,signals,reason>>
-result == <<code,crash>>
+          crash, late, tells, lost, rough
+vars == <<kind,phase,worker,swap,moved,request,signals,reason,code,crash,late,
+          tells,lost,rough>>
+parent == <<kind,phase,signals,reason,tells>>
+result == <<code,crash,lost,rough>>
 Open == phase = "open"
 Stopping == phase \in {"grace","wait","kill"}
 Init ==
     /\ kind \in {"process","isolate"} /\ phase = "open"
     /\ worker = "up" /\ swap = "idle" /\ moved = FALSE /\ request = "none"
     /\ signals = 0 /\ reason = "" /\ code = 0 /\ crash = FALSE /\ late = FALSE
+    /\ tells \in BOOLEAN /\ lost = FALSE /\ rough = FALSE
 
 \* The ways to end without having drained. A process has a status: above 0
 \* after a crash, below 0 when a signal ended it, as the kill of one whose
@@ -20,16 +22,27 @@ Ways == CASE kind = "process" -> {"crash","signal"}
           [] phase = "kill"   -> {"killed"}
           [] OTHER            -> {"crash"}
 
+\* 13 says that the stop cut work off, where SHUTDOWN_REPORT_FORCED asks for
+\* it (tells). A crash says more: 1 stays.
+CutOff(c) == IF tells /\ c = 0 THEN 13 ELSE c
+
 \* What a stop makes of a worker that ended in one of these ways. It serves
 \* when no swap has replaced it, and the new one of a swap from the switch
-\* on. [crash] is what happened, [code] what _onExit (process) and
+\* on. [crash] is that such a one crashed, [code] what _onExit (process) and
 \* _onWorkerExit (isolate) make of it. After the stop the code is given.
-Ended(serves, way) ==
+\* One that a swap has replaced, or has not switched to yet, may have
+\* requests as well: the proxy lists both ports. [lost] is that the stop cost
+\* the request that this follows, [rough] that some worker did not end by
+\* draining.
+Ended(serves, way, held) ==
     /\ crash' = (crash \/ (Stopping /\ serves /\ way = "crash"))
-    /\ code' = IF Stopping /\ (IF kind = "process"
-                                 THEN serves /\ way # "signal"
-                                 ELSE way # "killed")
-                 THEN 1 ELSE code
+    /\ lost' = (lost \/ (Stopping /\ held))
+    /\ rough' = (rough \/ Stopping)
+    /\ code' = IF ~Stopping THEN code
+               ELSE IF (IF kind = "process"
+                          THEN serves /\ way # "signal"
+                          ELSE way # "killed")
+                 THEN 1 ELSE CutOff(code)
 
 \* ProcessSupervisor.swap -> _swap yields at executable and port checks.
 Swap ==
@@ -62,11 +75,11 @@ Resolve ==
     /\ UNCHANGED <<parent,result,request,late>>
 
 \* ProcessSupervisor._retire and _onExit; the other child may also hang.
-\* It drains, or ends as Exit does: that counts in a stop once it serves.
+\* It drains, or ends as Exit does.
 Retire ==
     /\ swap = "retiring" /\ swap' = "gone"
     /\ \/ UNCHANGED result
-       \/ \E way \in Ways : Ended(moved, way)
+       \/ \E way \in Ways : Ended(moved, way, FALSE)
     /\ UNCHANGED <<parent,worker,moved,request,late>>
 
 \* ServerEngine request admission and release after writing the answer.
@@ -87,7 +100,7 @@ Exit ==
        THEN worker' \in (IF swap \in {"idle","gone"} THEN {"backoff","loop"}
                          ELSE {"backoff"})
        ELSE worker' = "gone"
-    /\ \E way \in Ways : Ended(~moved, way)
+    /\ \E way \in Ways : Ended(~moved, way, request = "held")
     /\ UNCHANGED <<parent,swap,moved,late>>
 
 \* _respawn checks stopping again after a port probe (process), or
@@ -115,7 +128,7 @@ StopNow ==
                    [] worker \in {"loop","backoff"} -> "gone"
                    [] OTHER -> worker
     /\ swap' = IF swap = "serving" THEN "retiring" ELSE swap
-    /\ UNCHANGED <<kind,moved,request,crash,late>>
+    /\ UNCHANGED <<kind,moved,request,crash,late,tells,lost,rough>>
 
 \* _onSignal again while still watched (idempotent), or the operating
 \* system ends the process after stop cancels the signal subscriptions.
@@ -124,39 +137,65 @@ Second ==
     /\ \/ /\ phase' = "forced"
           /\ request' = IF request = "held" THEN "forced" ELSE request
        \/ UNCHANGED <<phase,request>>
-    /\ UNCHANGED <<kind,result,worker,swap,moved,reason,late>>
+    /\ UNCHANGED <<kind,result,worker,swap,moved,reason,late,tells>>
 
 \* ServerEngine._drain waits for _idle. A silent worker need never take
-\* this transition. Shutdown expiry is separately represented by Tick.
+\* this transition. Shutdown expiry is separately represented by Tick, and
+\* one that is told to die then ends as Exit has it.
 Drained ==
     /\ worker = "draining" /\ request # "held" /\ worker' = "gone"
+    /\ request # "timeout"
     /\ request' = IF request = "held" THEN "dropped" ELSE request
     /\ UNCHANGED <<parent,result,swap,moved,late>>
 
+\* ServerEngine._drain gives up what is still in progress at the limit of its
+\* own drain, and the worker ends by itself: a process with 13 where that is
+\* asked for, an isolate with a census that says so. The drain of one that a
+\* swap has replaced began at the swap, so its limit can come at any time.
+Cut ==
+    /\ worker = "draining" /\ request = "held"
+    /\ moved \/ phase \in {"wait","kill"}
+    /\ worker' = "gone" /\ request' = "timeout"
+    /\ lost' = (lost \/ Stopping) /\ rough' = (rough \/ Stopping)
+    /\ code' = IF Stopping THEN CutOff(code) ELSE code
+    /\ UNCHANGED <<parent,crash,swap,moved,late>>
+
 \* stop deadline stages: through grace, through shutdown + 2s, and
-\* Supervisor's additional 2s waiting for the killed isolate to exit.
+\* Supervisor's additional 2s waiting for the killed isolate to exit. What is
+\* still there at the end was killed, whether its end was seen or not.
+Left == worker = "draining" \/ swap \in {"probe","retiring"}
 Tick ==
     /\ Stopping
     /\ phase' = CASE phase = "grace" -> "wait"
                   [] phase = "wait" /\ kind = "isolate" -> "kill"
                   [] OTHER -> "done"
     /\ request' = IF phase # "grace" /\ request = "held" THEN "timeout" ELSE request
-    /\ UNCHANGED <<kind,result,worker,swap,moved,signals,reason,late>>
+    /\ lost' = (lost \/ request' # request)
+    /\ rough' = (rough \/ (phase' = "done" /\ worker = "draining")
+                       \/ (phase' = "done" /\ swap = "retiring")
+                       \/ (phase' = "done" /\ swap = "probe"))
+    /\ code' = IF phase' = "done" /\ Left THEN CutOff(code) ELSE code
+    /\ UNCHANGED <<kind,crash,worker,swap,moved,signals,reason,late,tells>>
 
 \* Supervisor._checkAllStopped or ProcessSupervisor._finishIfStopped.
 \* No process is tracked during preflight.
 Finish ==
     /\ Stopping /\ worker = "gone" /\ swap \in {"idle","checking","gone"}
     /\ phase' = "done"
-    /\ UNCHANGED <<kind,result,worker,swap,moved,request,signals,reason,late>>
+    /\ UNCHANGED <<kind,result,worker,swap,moved,request,signals,reason,late,tells>>
 
 Next == phase # "forced" /\
     (Swap \/ Launch \/ Registered \/ Resolve \/ Retire \/ Accept \/ Answer
-     \/ Exit \/ Respawn \/ Started \/ StopNow \/ Second \/ Drained \/ Tick \/ Finish)
+     \/ Exit \/ Respawn \/ Started \/ StopNow \/ Second \/ Drained \/ Cut \/ Tick
+     \/ Finish)
 Spec == Init /\ [][Next]_vars
 NoLateStart == ~late
 Kept == request # "dropped" /\ (phase = "done" => request # "held")
 ExitCode == (code = 1) = (reason = "loop" \/ crash)
+\* 13 only where it is asked for, and not when all drained; and there a stop
+\* that cost a request, or that not all drained in, does not end with 0.
+Told == /\ code = 13 => tells /\ rough
+        /\ (phase = "done" /\ tells /\ (lost \/ rough)) => code # 0
 LiveSpec == Spec /\ WF_vars(Tick)
 Stops == Stopping ~> (phase \in {"done","forced"})
 =================================================================
