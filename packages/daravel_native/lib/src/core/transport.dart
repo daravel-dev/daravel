@@ -612,19 +612,27 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     // After the body, which may be a list of an application's making: nothing
     // of it runs from here until the core has the answer.
     final headers = response.headers;
-    if (!close && (headers.valuesOf('connection')?.any(_saysClose) ?? false)) {
-      close = true;
+    // The core alone says whether the connection goes on: it also closes one
+    // that the application would keep, as while the server stops.
+    var ownConnection = close;
+    String? connection;
+    if (!close) {
+      if (headers.valuesOf('connection') case final values?) {
+        ownConnection = true;
+        close = values.any(_saysClose);
+        if (!close) connection = _withoutKeepAlive(values);
+      }
     }
     final CoreFields fields;
     if (headers.isChecked) {
-      fields = CoreFields.of(headers, close: close);
+      fields = CoreFields.of(headers, close: ownConnection);
     } else {
       // An application may have changed the lists in it since.
       fields = CoreFields();
       headers.forEachList((name, values) {
         if (name == 'content-length' ||
             name == 'transfer-encoding' ||
-            (close && name == 'connection')) {
+            (ownConnection && name == 'connection')) {
           return;
         }
         for (final value in values) {
@@ -632,6 +640,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         }
       });
     }
+    if (connection != null) fields.add('connection', connection);
     if (!whole ||
         (response.stream == null && (declared == null || declared == length))) {
       if (!_isGone) {
@@ -709,6 +718,18 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
 
   static bool _saysClose(String value) =>
       value.toLowerCase().split(',').any((word) => word.trim() == 'close');
+
+  /// What else is in the `connection` fields [values], such as `upgrade`.
+  static String? _withoutKeepAlive(List<String> values) {
+    final words = [
+      for (final value in values)
+        for (final word in value.split(','))
+          if (word.trim() case final word
+              when word.isNotEmpty && word.toLowerCase() != 'keep-alive')
+            word,
+    ];
+    return words.isEmpty ? null : words.join(', ');
+  }
 
   /// Ends a stream that nobody will read, so that what it holds is freed.
   static void _letGo(Stream<List<int>> stream) {

@@ -5,3 +5,4 @@
 - `daravel_native`: when the native core failed and the log threw as it was told, the isolate did not recover: its connections were never ended, and its server did not listen again. The message goes to stderr then, and the recovery goes on.
 - `daravel_native`: a database port over 65535 connected to another port, that of its lower 16 bits (95536 to 30000). It is an error now, as on `dart:io`.
 - `daravel_native`: a server that shares its port with another process says so as it starts. When the logger could not be made at that moment, the start failed, though the server went on taking connections that nobody answered. It says so on stderr then, and serves.
+- `daravel_native`: an answer with a `Connection: keep-alive` of the application carried a `connection: close` beside it when the server was stopping. The engine alone says now whether the connection stays open: `keep-alive` in that field is left out, and other words, such as `Upgrade`, stay.

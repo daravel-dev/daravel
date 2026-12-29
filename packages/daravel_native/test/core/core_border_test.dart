@@ -870,6 +870,42 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  group('an answer says one thing of the connection, also when the core '
+      'closes it for a stop, though the application says', () {
+    for (final isChecked in [true, false]) {
+      for (final (said, other) in [
+        ('keep-alive', null),
+        ('Keep-Alive, Upgrade', 'Upgrade'),
+        ('upgrade', 'upgrade'),
+        ('close', null),
+      ]) {
+        test('$said${isChecked ? '' : ', in a list it may change'}', () async {
+          final held = Completer<ServerTransportExchange>();
+          final server = await serve(held.complete);
+          final got = say(server.port, get);
+          final exchange = await held.future;
+          final closed = server.close();
+          final headers = Headers()..add('connection', said);
+          if (!isChecked) headers.entries;
+          await exchange.respond(
+            ServerTransportResponse(
+              status: 200,
+              headers: headers,
+              bytes: utf8.encode('here'),
+            ),
+          );
+          final fields = [
+            for (final line in (await got).split('\r\n'))
+              if (line.toLowerCase().startsWith('connection: '))
+                line.substring(12),
+          ];
+          expect(fields, ['close', ?other]);
+          await closed;
+        });
+      }
+    }
+  });
+
   group('requests that came with the one that ends it all are not served', () {
     /// [clients] requests in one batch.
     Future<void> together(int port, int clients) async {

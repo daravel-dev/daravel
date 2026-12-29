@@ -72,7 +72,7 @@ final class CoreFields {
 
   /// Those of [headers], which are written as they are, without a list in
   /// between, but for the length and the framing, which the core writes, and
-  /// `connection` when the answer is to [close]. Only for headers that are
+  /// with [close] for `connection`, which it writes too. Only for headers that are
   /// `isChecked`: the lists in them are the framework's then, so nothing of
   /// an application runs while they are read.
   CoreFields.of(Headers headers, {required this._close})
