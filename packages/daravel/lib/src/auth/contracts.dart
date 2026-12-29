@@ -2,8 +2,10 @@ import 'dart:async';
 
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
+import '../database/orm/model_query.dart';
 import '../database/orm/relations.dart';
 import '../foundation/container.dart';
+import '../foundation/plain_spelling.dart';
 import '../http/expected_answer.dart';
 import '../http/http_exceptions.dart';
 import '../http/middleware.dart' show guestRedirectFor;
@@ -128,27 +130,134 @@ final class ModelUserProvider<T extends Authenticatable>
   /// [passwordKey] and, as in Laravel, those whose name contains
   /// `password`; a list is matched with `whereIn`. Null without any other
   /// credential.
+  ///
+  /// A text finds the user who is stored with it, whatever its case, its
+  /// accents and the blanks around it when the database looks past them, as
+  /// MySQL does: every spelling that a rate limiter counts as the same one
+  /// (`RateLimiter.storeKey`). A date is found in the forms that begin with
+  /// its year too (`1990-05-07`, `1990/5/7`, with a time as
+  /// [DateTime.toIso8601String] writes it or as the database does), and a
+  /// number in a column of decimals without the zeros behind the point. By
+  /// any other text that the database takes for the stored one there is no
+  /// user (a UUID without its hyphens, say). The user is asked for once, and
+  /// once more for each credential in a column that the user's row does not
+  /// show, such as one of a table that a global scope joins.
   @override
   Future<T?> retrieveByCredentials(Map<String, Object?> credentials) async {
-    final query = definition.query();
-    var constrained = false;
-    for (final entry in credentials.entries) {
-      if (entry.key == passwordKey || entry.key.contains('password')) {
-        continue;
-      }
-      final value = entry.value;
-      if (value is List<Object?>) {
-        query.whereIn(entry.key, value);
-      } else {
-        query.where(entry.key, value);
-      }
-      constrained = true;
-    }
-    if (!constrained) {
+    final asked = <String, Object?>{
+      for (final MapEntry(:key, :value) in credentials.entries)
+        if (key != passwordKey && !key.contains('password')) key: value,
+    };
+    if (asked.isEmpty) {
       return null;
     }
-    return await query.first() as T?;
+    final user = await _found(asked).first();
+    return user != null && await _isStoredWith(asked, user) ? user as T : null;
   }
+
+  /// Whom the database finds by [credentials].
+  ModelQuery<Model> _found(Map<String, Object?> credentials) {
+    final query = definition.query();
+    for (final MapEntry(:key, :value) in credentials.entries) {
+      if (value is List<Object?>) {
+        query.whereIn(key, value);
+      } else {
+        query.where(key, value);
+      }
+    }
+    return query;
+  }
+
+  /// Whether [user], whom the database found by [credentials], is stored
+  /// with them, but for what a plain spelling leaves out.
+  Future<bool> _isStoredWith(
+    Map<String, Object?> credentials,
+    Model user,
+  ) async {
+    for (final MapEntry(:key, :value) in credentials.entries) {
+      final typed = value is List<Object?> ? value : [value];
+      bool isIt(Object? stored) =>
+          typed.any((typed) => _sameSpelling(typed, stored));
+      if (isIt(user.original[key.substring(key.lastIndexOf('.') + 1)])) {
+        continue;
+      }
+      // What the query compared need not be what the user has under that
+      // name: a column of a table that a scope joins, one that it selects
+      // under another name, a value inside of a JSON column.
+      final compared = await _found(credentials)
+          .whereKey(user.keyForSaveQuery)
+          .prepared()
+          .reorder()
+          .pluck(key);
+      if (!(compared as List<Object?>).any(isIt)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether [typed] is [stored], but for what a plain spelling leaves out;
+  /// what is neither a text nor a number is what the database says.
+  static bool _sameSpelling(Object? typed, Object? stored) {
+    final a = _spelling(typed);
+    if (a == null) {
+      return true;
+    }
+    final b = _spelling(stored);
+    if (b == null) {
+      return stored != null;
+    }
+    return a == b || a == _withoutZeros(b) || _isSameTime(a, b);
+  }
+
+  static final RegExp _decimal = RegExp(r'^-?[0-9]+\.[0-9]+$');
+
+  /// [number] without the zeros that a column of decimals has behind the
+  /// point.
+  static String _withoutZeros(String number) {
+    if (!_decimal.hasMatch(number)) {
+      return number;
+    }
+    var end = number.length;
+    while (number.codeUnitAt(end - 1) == 0x30) {
+      end--;
+    }
+    return number.substring(0, number[end - 1] == '.' ? end - 1 : end);
+  }
+
+  /// A day in the forms that clients send, from the year on, alone or with a
+  /// time, as a database writes that or ISO 8601; in plain spelling.
+  static final RegExp _time = RegExp(
+    r'^([0-9]{4})([-/.]?)([0-9]{1,2})\2([0-9]{1,2})'
+    r'(?:[t ]([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.([0-9]{1,9}))?)?'
+    r'(?:z|\+0{1,2}:0{1,2})?)?$',
+  );
+
+  static bool _isSameTime(String typed, String stored) {
+    final one = _time.firstMatch(typed);
+    final other = one == null ? null : _time.firstMatch(stored);
+    // A database writes a day with its hyphens. Six to eight digits alone are
+    // a number, which it finds by anything that begins with them.
+    if (one == null || other == null || other[2] != '-') {
+      return false;
+    }
+    int part(RegExpMatch time, int group) => int.parse(
+      group == 8 ? (time[8] ?? '').padRight(9, '0') : time[group] ?? '0',
+    );
+    return const [
+      1, 3, 4, 5, 6, 7, 8, //
+    ].every((group) => part(one, group) == part(other, group));
+  }
+
+  /// The plain spelling of a text or a number; null for any other value.
+  static String? _spelling(Object? value) => switch (value) {
+    final String text => plainSpelling(text),
+    final double number
+        when number.isFinite && number == number.truncateToDouble() =>
+      '${number.toInt()}',
+    num() || BigInt() => plainSpelling('$value'),
+    _ => null,
+  };
 
   /// Whether the credential named by [passwordKey] is the user's password.
   /// Every answer costs one password check: without a password to check, or
