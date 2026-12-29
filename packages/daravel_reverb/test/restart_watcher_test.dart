@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -100,6 +101,33 @@ void main() {
     await polls();
     expect(app.restartRequested, isTrue);
   });
+
+  for (final (what, hangs) in [('the first', 0), ('a later', 3)]) {
+    test('$what read that never ends is given up: a request after it is '
+        'seen', () async {
+      await request(1);
+      final hanging = _Hanging(signals, at: hangs);
+      final app = await booted();
+      final watcher = ReverbRestartWatcher(
+        app,
+        hanging,
+        poll: const Duration(milliseconds: 2),
+        spread: Duration.zero,
+      )..start();
+      addTearDown(watcher.stop);
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      bool late() => DateTime.now().isAfter(deadline);
+      while (hanging.reads < hangs + 3 && !late()) {
+        await polls(1);
+      }
+      expect(app.restartRequested, isFalse);
+      await request(2);
+      while (!app.restartRequested && !late()) {
+        await polls(1);
+      }
+      expect(app.restartRequested, isTrue);
+    });
+  }
 
   group('stop() during the spread wait', () {
     for (final withCallback in [false, true]) {
@@ -218,4 +246,16 @@ final class _Flaky implements CacheStore {
 
   @override
   Future<String?> lockOwner(String name) => inner.lockOwner(name);
+}
+
+/// [inner], whose read number [at] (from 0) never ends.
+final class _Hanging extends _Flaky {
+  _Hanging(super.inner, {required this.at}) : super(failures: 0);
+
+  final int at;
+  int reads = 0;
+
+  @override
+  Future<Object?> get(String key) =>
+      reads++ == at ? Completer<Object?>().future : super.get(key);
 }

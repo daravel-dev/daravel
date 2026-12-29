@@ -110,11 +110,16 @@ final class ReverbRestartWatcher {
     }
   }
 
+  /// The key's value. A read that takes longer than ten polls has failed: a
+  /// store on a line that is dead without a word may never answer it, and
+  /// no poll reads while one does.
+  Future<Object?> _get() => signals.get(reverbRestartKey).timeout(poll * 10);
+
   /// The key's value (null when never set), or null when it cannot be
   /// read.
   Future<({Object? value})?> _read() async {
     try {
-      return (value: await signals.get(reverbRestartKey));
+      return (value: await _get());
     } on Object catch (error) {
       app.logger.debug('reverb:restart signal not readable: $error');
       return null;
@@ -151,7 +156,7 @@ final class ReverbRestartWatcher {
       final before = start.value;
       final Object? requested;
       try {
-        requested = await signals.get(reverbRestartKey);
+        requested = await _get();
       } on Object catch (error) {
         // The store is down: try again at the next poll.
         app.logger.debug('reverb:restart signal not readable: $error');
