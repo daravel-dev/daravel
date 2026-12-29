@@ -108,10 +108,8 @@ server checks (`foreign_key_checks`, `unique_checks`,
 `check_constraint_checks`, `sql_mode`) the driver does it: when a
 `DB.transaction` sets one, its connection is closed at the end, whether it
 commits, fails, times out or is cancelled, and the next query gets another
-one with the usual settings. A `USE` of another database in a
-`DB.transaction` ends with it in the same way. A setting changed inside a
-stored procedure or by `PREPARE` and `EXECUTE` is not seen: put it back
-yourself.
+one with the usual settings. A setting changed inside a stored procedure or
+by `PREPARE` and `EXECUTE` is not seen: put it back yourself.
 
 ```dart
 await DB.transaction(() async {
@@ -121,15 +119,7 @@ await DB.transaction(() async {
 ```
 
 The server does not check afterwards what was written meanwhile, and a
-`SET` outside `DB.transaction` stays on its connection as before, but for
-`time_zone` (see [Session time zone](#session-time-zone)).
-
-A `USE` outside `DB.transaction` holds for that one connection of the pool
-only, and can be gone at any time: the next query may get another connection,
-and the pool closes one that is old, was lost, or on which a `SET` or a script
-named `time_zone`, if only to read it or in a comment. Another request may get
-it as well. Do not build on it: name the database in the query (`other.table`),
-or configure a connection for it.
+`SET` outside `DB.transaction` stays on its connection as before.
 
 ### Session time zone
 
@@ -149,11 +139,6 @@ until something else reads them: a client in another session time zone, a
 report, a server moved to another zone. A `TIMESTAMP` the server fills
 itself (`CURRENT_TIMESTAMP`) holds the real instant, and Daravel reads it
 shifted by the offset.
-
-A query that sets `time_zone` itself does so for its `DB.transaction`, or for
-its `DB.unprepared` script. Its connection is closed after that instead of
-going back to the pool, so no other request gets the zone. Outside both, such
-a `SET` has no effect on the queries that follow, and the log says so once.
 
 `dartisan doctor` shows a session that is not at UTC as a notice, whatever
 `DB_TIMEZONE` is. The driver writes a warning to standard error, once when
@@ -708,34 +693,10 @@ and column by column. It reports:
   keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
   a literal string is compared as the database stores it, so `'true'`
   and `'TRUE'` differ. A migration gives a column its `ON UPDATE` with
-  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database);
-- per table, since 1.37.0, primary keys, unique keys, indexes, foreign keys
-  and checks that only one side has, by what they are and not by their name:
-  `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
-  CASCADE`. One that is different on the two sides is on two lines. The
-  condition of a partial index and the expression of a functional one count,
-  and on MySQL and MariaDB the length of a prefix. SQLite keeps such an index
-  as it was written, and so it is compared: `WHERE` and `where`, or `sku` and
-  `"sku"`, are a difference there. An `enum` of PostgreSQL is a check, as in
-  Laravel.
+  [`useCurrentOnUpdate()`](#column-modifiers-that-depend-on-the-database).
 
-What it does not compare, and says so in its output and its help: the names of
-keys and indexes, whether a unique key of PostgreSQL is a constraint or an
-index alone (`ON CONFLICT ON CONSTRAINT` needs the constraint), character sets
-and collations, comments, views, triggers, functions, types and domains made
-with `CREATE`, sequences ([below](#postgresql-sequences-at-a-cutover)), rights,
-and the storage of a table (engine, partitions); on SQLite, checks, whether a
-foreign key is deferred (`DEFERRABLE INITIALLY DEFERRED`) and what a key does
-on a conflict (`UNIQUE ON CONFLICT IGNORE`). Look at those yourself (`SHOW
-CREATE TABLE` on MySQL and MariaDB, `pg_dump --schema-only` on PostgreSQL).
-Triggers above all: a database that Laravel and Daravel share keeps them, one
-that the migrations build has none.
-
-Some differences are expected with a database that Laravel 12 made: its
-`json()` is `json` on PostgreSQL, where a migration here makes `jsonb`; its
-newer `cache` tables have `expiration` as a `bigint`, where the migration of
-the framework makes an `integer`; and it leaves a generated column nullable
-on SQLite, MySQL and MariaDB.
+The character set and the collation of a column or a table are not compared:
+look at those yourself (`SHOW CREATE TABLE` on MySQL and MariaDB).
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
@@ -776,11 +737,7 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   directory. A database that stays locked by a writer for more than 5
   seconds, or that a read-only connection cannot read (a journal left by
   a crashed process), exits 2, as does a snapshot that fails (a full
-  disk). The copy takes 25,600 pages at a time (100 MB of SQLite's usual
-  ones): Ctrl-C ends it between two steps, and so does a lock that lets
-  nothing be copied for 5 seconds (since 1.37.0). While it goes on it may
-  take as long as it needs, and unless the database is in WAL mode its
-  writers wait for it. A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
+  disk). A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
   command, so what its providers do at boot (a query on the default
   connection) has happened before the command starts; the promise covers
   what `schema:diff` does.
@@ -853,29 +810,17 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   it for a CI check against a production-like server.
 - **`--tables`** limits the comparison, repeated per table. The
   `migrations` ledger is never compared.
-- **On SQLite, types compare without case and length**: a table Laravel
-  built says `varchar`, the same one built by Daravel `VARCHAR(255)`, and
-  SQLite takes no notice of the length (only `tinyint(1)`, a boolean to
-  `model:sync`, is not `tinyint`). A primary key that looks like the rowid and
-  is not (`INTEGER(8) PRIMARY KEY`, `INTEGER PRIMARY KEY DESC`, a table
-  `WITHOUT ROWID`), so that SQLite does not number the rows itself, is told as
-  a key of its own: `PRIMARY KEY (id) (not the rowid)`. The keywords of a
-  default
-  (`current_timestamp` and `CURRENT_TIMESTAMP`) match in any case too; a
-  quoted string keeps its case. A default is compared as its value and whether
-  it is an expression, not as the text shown. SQLite reports a default as
-  the `CREATE TABLE` has it, so a literal is compared as the value that the
-  column takes from it (since 1.37.0): `draft` and `'draft'`, `0x10` and
-  `16`, no default and `NULL` are the same, and so are Laravel's `'0'` and
-  a migration's `0` in an integer column.
-- **A string is shown in quotes** where the database reports it without
-  them (MySQL), so `none` is no default and `'none'` is that string.
+- **On SQLite, types compare without case**: a table Laravel built says
+  `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
+  of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
+  string keeps its case. A default is compared as its value and whether
+  it is an expression, not as the text shown.
 
-The type is compared as `Schema.getColumns` reports it, but on PostgreSQL
-(since 1.37.0) as `format_type` writes it, with its length:
-`character varying(100)` is not `character varying(255)`, nor `text[]`
-`integer[]`. With `APP_ENV=production`, `mcp:serve` does not open the
-command (it creates a database); run it in a terminal.
+The type is compared as `Schema.getColumns` reports it. On PostgreSQL
+that is `information_schema`'s `data_type`, without a length:
+`varchar(100)` and `varchar(255)` both read `character varying`. Indexes
+and foreign keys are not compared. With `APP_ENV=production`, `mcp:serve`
+does not open the command (it creates a database); run it in a terminal.
 
 ### Copying data between databases
 
@@ -923,13 +868,8 @@ databases.
   lowest id. Ids before the sequence's range (an explicit id below its
   `MINVALUE`) leave it at its start too. The sequences move with
   `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
-  the rows; the role of `--to` must own them
-  ([below](#postgresql-sequences-at-a-cutover)). Copied ids that reach the end
-  of a sequence (its `MAXVALUE`) leave it no next id: the transfer stops and
-  changes nothing. One thing a failed transfer does not give back: the numbers
-  that a `serial` or identity column took for the copied rows because the
-  source has no such column. PostgreSQL never takes a number back, so the next
-  row gets a higher one.
+  the rows. Copied ids that reach the end of a sequence (its `MAXVALUE`)
+  leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), each behind the
@@ -938,61 +878,6 @@ databases.
   and each chunk takes longer than the last; so is one whose key has a column
   that SQLite lets be `NULL`, or that is not a whole number, a text or a UUID
   on another database. `--tables=users,posts` limits the copy.
-
-### PostgreSQL sequences at a cutover
-
-A `serial` or identity column takes its numbers from a sequence, a thing of
-its own beside the table, with a position, an owner and rights. What a cutover
-must do with it depends on where the rows are:
-
-- **The same database**, Laravel and Daravel side by side or one after the
-  other: nothing to move. Both take the next number from the same sequence. If
-  Daravel connects as another role than Laravel, that role needs rights beside
-  those on the tables: `USAGE` on the sequence of a `serial` column, which
-  Laravel's `id()` makes (an insert fails without it with "permission denied
-  for sequence"); an identity column needs none.
-
-  ```sql
-  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app;
-  -- and for the tables that role laravel makes later:
-  ALTER DEFAULT PRIVILEGES FOR ROLE laravel IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO app;
-  ```
-
-- **Copied with `db:transfer`**: it moves each sequence behind the highest
-  copied id. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
-  for the owner of the sequence; `UPDATE` on it, enough for `setval`, is not
-  enough here ("must be owner of sequence", and nothing is copied). Run the
-  transfer as the role that owns the tables, or as a member of it
-  (`GRANT laravel TO app`). The sequence of a `serial` or identity column
-  always has the owner of its table: `ALTER TABLE users OWNER TO app` takes it
-  along, and `ALTER SEQUENCE` alone cannot change it.
-- **Copied by other means** (`COPY`, `INSERT ... SELECT`, logical
-  replication): the rows arrive with their ids and the sequence stays where it
-  was, so the first inserts collide with them. Move each one after the last
-  row has come and before the first insert, which needs `UPDATE` on the
-  sequence:
-
-  ```sql
-  SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
-  ```
-
-  On an empty table that changes nothing. For a sequence that counts down
-  (`INCREMENT BY -1`) it is `min(id)`. Where every copied id is below the
-  minimum of the sequence (0 or less, as a rule), `setval` refuses it ("value
-  0 is out of bounds"): leave the sequence where it is, its numbers are free.
-- **A sequence that no column owns** (`DEFAULT nextval('users_seq')` written by
-  hand, in an older schema) is not found by `pg_get_serial_sequence`, and
-  `db:transfer` leaves it where it is. Give it to its column first:
-  `ALTER SEQUENCE users_seq OWNED BY users.id`.
-
-`schema:diff` tells whether a column counts, and shows the name of its
-sequence where the default differs, but not where the sequence stands or whose
-it is. Look at that before the cutover:
-
-```sql
-SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
-```
 
 ### Statement timeouts on MySQL and MariaDB
 
@@ -2290,7 +2175,10 @@ that body, including a nested `DB.transaction` (its savepoints end with the
 level that timed out, so they never write into the transaction around it or
 outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
-database's own lock timeout.
+database's own lock timeout. A body that kept the isolate busy past the
+time is rolled back when it ends. SQLite runs one transaction at a time on its
+connection: there the timeout, and the cancel of the request or job, also end
+the wait for those before it.
 
 Query builders are mutable, as Laravel's are: each `where…` or `orderBy…`
 call on `DB.table(...)`, `Model.query()` or `Model.where(...)` changes the
@@ -2779,7 +2667,8 @@ only: indexes and distance queries are not supported.
 with or without bindings, on every driver. SQL holding a second statement
 (`SELECT 1; DROP TABLE users`) is refused with a `QueryException` and
 nothing runs, so a value that slipped into the SQL text cannot add a
-statement of its own. A trailing `;` or comment is fine.
+statement of its own. A trailing `;` or comment is fine. `DB.insertGetId` gives
+`null` when its SQL writes no row (`INSERT OR IGNORE`).
 
 A script of several statements, or a statement the server cannot prepare,
 goes through `DB.unprepared`, as Laravel's `DB::unprepared`:
@@ -2800,12 +2689,10 @@ same call; `DB.transaction` is the way to spread one over several. Outside
 open fails, and the transaction is rolled back: its connection is closed
 instead of going back to the pool. On MySQL and MariaDB a query that only
 turns autocommit off succeeds, but its connection is closed too, and the log
-says so once. On a connection that opens with autocommit off, as
-`init_commands` can ask, each call outside `DB.transaction` is a transaction
-of its own: a `COMMIT` follows a call that succeeds, and what a call wrote that
-fails is rolled back. A connection where a query has turned autocommit on is
-closed after it. SQLite has one connection, where the transaction stays open
-for the queries that follow.
+says so once. The exception is a connection that opens with autocommit off,
+as `init_commands` can ask. SQLite has one connection, where the transaction
+stays open for the queries that follow, those of other requests too, unless the
+script that began it fails: then it is rolled back.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
@@ -3014,7 +2901,11 @@ script of `DB.unprepared`, has ended the transaction itself. Then
   that names the statement, and the `DB.afterRollback` callbacks run, for what is
   gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
   `ROLLBACK; COMMIT` counts as the `ROLLBACK`. So does `COMMIT; ROLLBACK`,
-  although its `COMMIT` has saved.
+  although its `COMMIT` has saved,
+- a `ROLLBACK` takes the callbacks registered before it along, whatever comes
+  after: of `ROLLBACK; BEGIN; ...; COMMIT` the call is a success, but for what was
+  registered before the script the `DB.afterRollback` callbacks run, and the
+  `DB.afterCommit` callbacks do not.
 
 On MySQL and MariaDB a `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like has saved
 what came before it, so a `ROLLBACK` behind it finds nothing to take back and is
@@ -3092,12 +2983,7 @@ On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
 1020 on MariaDB 11.6 or newer, for a row changed since the transaction first
 read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
-in the body fails, and so does the commit. A lock wait timeout (1205) undoes
-only its statement, unless the server runs with `innodb_rollback_on_timeout`:
-then it is as with a deadlock. Behind a proxy that does not pass on whether a
-transaction is open, Daravel cannot know that the server has undone it, and what
-a body that caught the 1205 writes after it can be saved without the rest: with
-that setting, and such a proxy, catch it around `DB.transaction` too.
+in the body fails, and so does the commit.
 
 ### When nobody knows whether it committed
 
@@ -3254,20 +3140,6 @@ Supervisor(
 
 Without it, it logs a warning.
 
-The embedded workers (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
-`withEmbeddedWorker`) report their sessions too, since 1.37.0: the server ends
-those of one that it kills at the stop, that crashes, or that ends without
-having closed them, also with one HTTP isolate. An `EmbeddedWorkers` you build
-yourself takes the same `terminateSession`; its `stop()` waits for the endings,
-past its timeout for up to 20 seconds when the database does not answer. What
-such a worker opens while its application is released at the end is known only
-once that release is over.
-
-All of this is about the connections of the application's own `DatabaseManager`,
-the one behind `DB`. A worker that makes another one (`DatabaseManager(config)`,
-`db.forConnection(...)`) reports nothing of it: its sessions stay until the
-process exits.
-
 `DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
 Set it when a pooler stands between the application and the database and
 may hand a server session to another client between two statements:
@@ -3311,9 +3183,9 @@ Without listeners, queries are neither timed nor reported. Register
 listeners once, in a service provider's `boot`: each runs for every query of
 the isolate. `DB.listen`, `DB.listenTransactions` and
 `DB.whenQueryingForLongerThan` return a function that removes the listener.
-An error thrown by a `DB.listen` listener is the error of the query, as in
-Laravel, although the database has done its work by then: catch inside the
-listener what must not fail an `INSERT` that is already written.
+What a `DB.listen` listener throws comes out of the query as it is, not as a
+`QueryException`, as in Laravel, although the database has done its work by then:
+catch inside the listener what must not fail an `INSERT` that is already written.
 
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on

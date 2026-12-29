@@ -33,7 +33,9 @@
   `DB.inTransaction` and
   `DB.transactionLevel()` count that transaction, as in Laravel;
   `DB.inApplicationTransaction` and `DB.applicationTransactionLevel()` do
-  not ([Database](database.md#querying)).
+  not ([Database](database.md#querying)). A test that ends that transaction with
+  SQL of its own (`COMMIT`, also in a script; on MySQL and MariaDB a
+  `CREATE TABLE` too) fails with a `StateError`, for its rows would stay.
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
   `assertDispatched`, `assertPushed`, ...
 - Outages: `Storm` takes Redis, the database or an upstream away for a test

@@ -37,7 +37,9 @@ const String pageIdTesting = r'''# Testing
   `assertDatabaseCount`. `DB.inTransaction` dan
   `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
   `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
-  tidak ([Database](database.md#query)).
+  tidak ([Database](database.md#query)). Test yang mengakhiri transaksi itu dengan
+  SQL-nya sendiri (`COMMIT`, juga di dalam skrip; di MySQL dan MariaDB juga
+  `CREATE TABLE`) gagal dengan `StateError`, sebab barisnya akan tertinggal.
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
 - Gangguan: `Storm` membuat Redis, database, atau upstream gagal selama satu

@@ -2286,7 +2286,10 @@ that body, including a nested `DB.transaction` (its savepoints end with the
 level that timed out, so they never write into the transaction around it or
 outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
-database's own lock timeout.
+database's own lock timeout. A body that kept the isolate busy past the
+time is rolled back when it ends. SQLite runs one transaction at a time on its
+connection: there the timeout, and the cancel of the request or job, also end
+the wait for those before it.
 
 Query builders are mutable, as Laravel's are: each `where…` or `orderBy…`
 call on `DB.table(...)`, `Model.query()` or `Model.where(...)` changes the
@@ -2775,7 +2778,8 @@ only: indexes and distance queries are not supported.
 with or without bindings, on every driver. SQL holding a second statement
 (`SELECT 1; DROP TABLE users`) is refused with a `QueryException` and
 nothing runs, so a value that slipped into the SQL text cannot add a
-statement of its own. A trailing `;` or comment is fine.
+statement of its own. A trailing `;` or comment is fine. `DB.insertGetId` gives
+`null` when its SQL writes no row (`INSERT OR IGNORE`).
 
 A script of several statements, or a statement the server cannot prepare,
 goes through `DB.unprepared`, as Laravel's `DB::unprepared`:
@@ -2801,7 +2805,8 @@ says so once. On a connection that opens with autocommit off, as
 of its own: a `COMMIT` follows a call that succeeds, and what a call wrote that
 fails is rolled back. A connection where a query has turned autocommit on is
 closed after it. SQLite has one connection, where the transaction stays open
-for the queries that follow.
+for the queries that follow, those of other requests too, unless the script that
+began it fails: then it is rolled back.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
@@ -3010,7 +3015,11 @@ script of `DB.unprepared`, has ended the transaction itself. Then
   that names the statement, and the `DB.afterRollback` callbacks run, for what is
   gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
   `ROLLBACK; COMMIT` counts as the `ROLLBACK`. So does `COMMIT; ROLLBACK`,
-  although its `COMMIT` has saved.
+  although its `COMMIT` has saved,
+- a `ROLLBACK` takes the callbacks registered before it along, whatever comes
+  after: of `ROLLBACK; BEGIN; ...; COMMIT` the call is a success, but for what was
+  registered before the script the `DB.afterRollback` callbacks run, and the
+  `DB.afterCommit` callbacks do not.
 
 On MySQL and MariaDB a `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like has saved
 what came before it, so a `ROLLBACK` behind it finds nothing to take back and is
@@ -3307,9 +3316,9 @@ Without listeners, queries are neither timed nor reported. Register
 listeners once, in a service provider's `boot`: each runs for every query of
 the isolate. `DB.listen`, `DB.listenTransactions` and
 `DB.whenQueryingForLongerThan` return a function that removes the listener.
-An error thrown by a `DB.listen` listener is the error of the query, as in
-Laravel, although the database has done its work by then: catch inside the
-listener what must not fail an `INSERT` that is already written.
+What a `DB.listen` listener throws comes out of the query as it is, not as a
+`QueryException`, as in Laravel, although the database has done its work by then:
+catch inside the listener what must not fail an `INSERT` that is already written.
 
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on

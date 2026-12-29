@@ -2317,7 +2317,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:6a205f712981 -->
+<!-- sha256:d6ca008f759c -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -2467,7 +2467,10 @@ termasuk `DB.transaction` bersarang (savepoint-nya berakhir bersama level
 yang timeout, sehingga tidak pernah menulis ke transaksi di sekitarnya atau
 di luar transaksi). Query yang sudah menunggu di dalam database (misalnya pada row lock) baru
 selesai saat database melepaskannya, jadi pasangkan dengan lock timeout
-dari database itu sendiri.
+dari database itu sendiri. Body yang membuat isolate sibuk melewati waktu itu
+di-rollback saat selesai. SQLite menjalankan satu transaksi pada satu waktu di
+koneksinya: di sana timeout itu, dan pembatalan request atau job, juga
+mengakhiri penantian terhadap transaksi yang lebih dulu.
 
 Query builder bersifat mutable, seperti di Laravel: setiap pemanggilan
 `where…` atau `orderBy…` pada `DB.table(...)`, `Model.query()`, atau
@@ -2990,7 +2993,8 @@ statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
 statement kedua (`SELECT 1; DROP TABLE users`) ditolak dengan
 `QueryException` dan tidak ada yang dijalankan, sehingga nilai yang
 terselip ke teks SQL tidak bisa menambahkan statement sendiri. `;` atau
-komentar di akhir tetap boleh.
+komentar di akhir tetap boleh. `DB.insertGetId` memberi `null` bila SQL-nya tidak
+menulis baris apa pun (`INSERT OR IGNORE`).
 
 Skrip berisi beberapa statement, atau statement yang tidak bisa di-prepare
 server, dijalankan lewat `DB.unprepared`, seperti `DB::unprepared` di
@@ -3018,7 +3022,9 @@ autocommit-nya mati, misalnya lewat `init_commands`, setiap panggilan di luar
 `DB.transaction` adalah transaksi sendiri: panggilan yang berhasil diikuti
 `COMMIT`, dan yang ditulis panggilan yang gagal di-rollback. Koneksi yang
 autocommit-nya dinyalakan oleh sebuah query ditutup sesudahnya. SQLite punya satu
-koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya, juga
+query dari request lain, kecuali bila skrip yang memulainya gagal: saat itu
+transaksinya di-rollback.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
@@ -3210,7 +3216,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:3796f3b1df18 -->
+<!-- sha256:ffc1e5c7a1af -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -3238,7 +3244,11 @@ itu
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
   dihitung sebagai `ROLLBACK`. Begitu pula `COMMIT; ROLLBACK`, walaupun
-  `COMMIT`-nya sudah menyimpan.
+  `COMMIT`-nya sudah menyimpan,
+- `ROLLBACK` membawa serta callback yang didaftarkan sebelumnya, apa pun yang
+  menyusul: `ROLLBACK; BEGIN; ...; COMMIT` dilaporkan berhasil, tetapi untuk yang
+  didaftarkan sebelum skrip itu, callback `DB.afterRollback` yang berjalan, dan
+  callback `DB.afterCommit` tidak.
 
 Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
 menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan
@@ -3541,7 +3551,7 @@ crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
-<!-- sha256:97c9c215a774 -->
+<!-- sha256:aa7eeb0a59e3 -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -3562,10 +3572,10 @@ Tanpa listener, query tidak diukur waktunya dan tidak dilaporkan. Daftarkan
 listener sekali saja, di `boot` sebuah service provider: setiap listener
 berjalan untuk setiap query di isolate itu. `DB.listen`,
 `DB.listenTransactions`, dan `DB.whenQueryingForLongerThan` mengembalikan
-fungsi yang menghapus listener tersebut. Error yang dilempar listener
-`DB.listen` menjadi error query itu, seperti di Laravel, padahal database
-sudah selesai mengerjakannya: tangkap di dalam listener apa pun yang tidak
-boleh menggagalkan `INSERT` yang sudah tertulis.
+fungsi yang menghapus listener tersebut. Yang dilempar listener `DB.listen`
+keluar dari query itu apa adanya, bukan sebagai `QueryException`, seperti di
+Laravel, padahal database sudah selesai mengerjakannya: tangkap di dalam listener
+apa pun yang tidak boleh menggagalkan `INSERT` yang sudah tertulis.
 
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)
