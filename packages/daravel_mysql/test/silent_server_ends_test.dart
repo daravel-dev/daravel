@@ -99,4 +99,24 @@ void main() {
     expect(await transaction, isA<Exception>());
     await untilOpen(0);
   });
+
+  test('those that have given up waiting for a connection are not kept until '
+      'one is free', () async {
+    server = await FakeMySql.start();
+    addTearDown(server.close);
+    final pool = wire();
+    addTearDown(pool.close);
+    final held = await pool.lend();
+    for (var i = 0; i < 100; i++) {
+      var isOver = false;
+      unawaited(pool.lend(isOver: () => isOver));
+      await Future<void>.delayed(Duration.zero);
+      isOver = true;
+    }
+    expect(pool.waitingQty, lessThanOrEqualTo(1));
+    final next = pool.lend();
+    await pool.giveBack(held);
+    await pool.giveBack(await next);
+    expect(pool.waitingQty, 0);
+  });
 }

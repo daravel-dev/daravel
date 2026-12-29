@@ -223,6 +223,9 @@ class MySQLConnectionPool {
   /// Idle are connections which are currently not interacting with the database and ready to be used
   int get idleConnectionsQty => _idleConnections.length;
 
+  /// Daravel: the tasks that wait for a connection, and some that did.
+  int get waitingQty => _waiters.length;
+
   /// Active + Idle connections
   int get allConnectionsQty => activeConnectionsQty + idleConnectionsQty;
 
@@ -431,6 +434,11 @@ class MySQLConnectionPool {
   /// Daravel: lets [waiter] wait where it would stand had it waited from the
   /// start.
   void _queue(_Waiter waiter) {
+    // Those that wait no more do not stay until a connection is free: while a
+    // long transaction has the last, each task that gives up would leave one.
+    while (_waiters.isNotEmpty && (_waiters.first.isOver?.call() ?? false)) {
+      _waiters.removeFirst();
+    }
     final later = <_Waiter>[];
     while (_waiters.isNotEmpty && _waiters.last.order > waiter.order) {
       later.add(_waiters.removeLast());
