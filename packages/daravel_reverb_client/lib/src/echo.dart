@@ -249,13 +249,17 @@ final class Echo {
   /// cancelled, and left (`pusher:unsubscribe`) once the server confirms
   /// it, as pusher-js does: an unsubscribe sent earlier could reach a
   /// server still subscribing, and the subscription would stay there.
+  /// Its listeners are gone at once: joined again meanwhile, it has only
+  /// those of whoever joined it then.
   void leaveChannel(String name) {
     final channel = _channels[name];
     if (channel == null) {
       return;
     }
     if (channel._pending) {
-      channel._cancelled = true;
+      channel
+        .._cancelled = true
+        .._forget();
       return;
     }
     _channels.remove(name);
@@ -671,6 +675,14 @@ base class EchoChannel {
     return this;
   }
 
+  /// Drops every listener: the channel was left.
+  void _forget() {
+    _listeners.clear();
+    _all.clear();
+    _onSubscribed.clear();
+    _onError.clear();
+  }
+
   Future<Map<String, Object?>> _authorization() async =>
       const <String, Object?>{};
 
@@ -949,6 +961,14 @@ final class EchoPresenceChannel extends EchoPrivateChannel {
   EchoPresenceChannel leaving(EchoMemberListener callback) {
     _leaving.add(callback);
     return this;
+  }
+
+  @override
+  void _forget() {
+    super._forget();
+    _here.clear();
+    _joining.clear();
+    _leaving.clear();
   }
 
   @override

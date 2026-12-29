@@ -220,4 +220,68 @@ void main() {
     expect(thrown, isEmpty);
     expect(subscribes('private-orders.7'), 1);
   });
+
+  for (final reconnects in [true, false]) {
+    test(
+      'a screen left while its channel was on its way hears nothing when '
+      'the next one joins it ${reconnects ? 'after a reconnect' : 'at once'}',
+      () async {
+        server
+          ..presence = {
+            '1': {'name': 'Ani'},
+          }
+          ..confirmDelay = const Duration(milliseconds: 100)
+          ..intercept = (frame, _) =>
+              reconnects &&
+              frame['event'] == 'pusher:subscribe' &&
+              server.connections.length == 1;
+        final client = echo(
+          auth: EchoAuth.custom((_, _) => {'auth': 'key:signature'}),
+        )..connect();
+        await until(() => client.socketId != null, 'connected');
+
+        final heard = <String>[];
+        void open(String screen) => client.join('room')
+          ..here((_) => heard.add('$screen here'))
+          ..joining((_) => heard.add('$screen joining'))
+          ..leaving((_) => heard.add('$screen leaving'))
+          ..subscribedTo(() => heard.add('$screen subscribed'))
+          ..error((_) => heard.add('$screen error'))
+          ..listen('.said', (_) => heard.add('$screen said'))
+          ..listenToAll((_, _) => heard.add('$screen all'));
+        open('old');
+        await until(() => subscribes('presence-room') == 1, 'sent');
+        client.leave('room');
+        if (reconnects) {
+          await server.drop();
+          await until(
+            () => client.connectionState == EchoConnectionState.unavailable,
+            'lost',
+          );
+        }
+        open('new');
+        await until(() => heard.contains('new subscribed'), 'subscribed');
+        server
+          ..event('presence-room', 'pusher_internal:member_added', {
+            'user_id': '2',
+            'user_info': {'name': 'Budi'},
+          })
+          ..event('presence-room', 'pusher_internal:member_removed', {
+            'user_id': '2',
+          })
+          ..event('presence-room', 'said', {'n': 1})
+          ..event('presence-room', 'pusher:subscription_error', {});
+        await until(() => heard.contains('new error'), 'everything');
+        expect(heard, [
+          'new here',
+          'new subscribed',
+          'new joining',
+          'new leaving',
+          'new said',
+          'new all',
+          'new error',
+        ]);
+      },
+    );
+  }
 }
