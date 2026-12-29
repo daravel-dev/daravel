@@ -298,11 +298,29 @@ final class ModelUserProvider<T extends Authenticatable>
     if (!force && !hasher.needsRehash(hashed)) {
       return;
     }
-    final model = user as Model;
-    model.forceFill(<String, Object?>{
+    final hash = <String, Object?>{
       user.authPasswordName: await hasher.make(plain),
-    });
-    await model.save();
+    };
+    final model = user as Model;
+    if (!model.exists) {
+      model.forceFill(hash);
+      await model.save();
+      return;
+    }
+    // Hashing took a while, and the user may have got another password
+    // meanwhile, which this one must not replace: their row is held while it
+    // is compared and written. As with every save, without the scopes of the
+    // model, whose joins could not be held.
+    final row = definition.query().withoutGlobalScopes().whereKey(
+      model.keyForSaveQuery,
+    );
+    await row.database.transaction(() async {
+      final stored = await row.lockForUpdate().first() as T?;
+      if (stored?.authPassword == hashed && user.authPassword == hashed) {
+        model.forceFill(hash);
+        await model.save();
+      }
+    }, connection: definition.connection);
   }
 }
 
