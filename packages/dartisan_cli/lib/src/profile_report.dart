@@ -34,13 +34,16 @@ final class ProfileFrame {
 /// A stack the CPU was seen in, innermost frame first.
 final class ProfileStack {
   /// [frames], seen [samples] times.
-  const ProfileStack(this.frames, this.samples);
+  const ProfileStack(this.frames, this.samples, {this.elsewhere = false});
 
   /// The functions, innermost first.
   final List<ProfileFrame> frames;
 
   /// How often the CPU was there.
   final int samples;
+
+  /// Whether another isolate than the one that answers was seen there.
+  final bool elsewhere;
 }
 
 /// A statement, with what it costs one request.
@@ -207,12 +210,23 @@ final class ProfileReport {
     return total == 0 ? 0 : medianMs * (us / total).clamp(0, 1);
   }
 
-  /// How much of [medianMs] was CPU of the process, in any of its isolates.
-  late final double cpuMs = _part(data.cpuUs);
-
   /// How much of [medianMs] the answer waited for something else than this
-  /// process: a password that another isolate hashes is CPU.
-  late final double waitingMs = math.min(_part(data.waitUs), medianMs - cpuMs);
+  /// process: what another isolate computes for it (a password's hash) is
+  /// CPU.
+  late final double waitingMs = () {
+    final elsewhere = data.stacks
+        .where((stack) => stack.elsewhere)
+        .fold(0, (sum, stack) => sum + stack.samples);
+    final computed = samples == 0
+        ? 0.0
+        : _part(data.cpuUs) * elsewhere / samples;
+    return math.max(0.0, _part(data.waitUs) - computed);
+  }();
+
+  /// How much of [medianMs] was CPU of the process: not more than waiting
+  /// leaves, since the compiler and the garbage collector of the VM work
+  /// meanwhile.
+  late final double cpuMs = math.min(_part(data.cpuUs), medianMs - waitingMs);
 
   /// The rest: the way to the application and back, and a machine that is
   /// busy with something else.

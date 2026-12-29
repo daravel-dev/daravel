@@ -129,16 +129,17 @@ void main() {
             cpuUs: 39000,
             waitUs: 38000,
             stacks: const [
-              ProfileStack([_bcrypt], 9),
+              ProfileStack([_bcrypt], 9, elsewhere: true),
               ProfileStack([_kernel], 1),
             ],
           ),
         );
-        expect(report.cpuMs, 9.75);
-        expect(report.waitingMs, .25);
+        // 9.5 ms of waiting, 8.775 of which the other isolate computed.
+        expect(report.waitingMs, closeTo(.725, .001));
+        expect(report.cpuMs, closeTo(9.275, .001));
         expect(
           _first(report),
-          'GET /orders takes 10.0 ms: 8.8 ms of it is hashing a password.',
+          'GET /orders takes 10.0 ms: 8.3 ms of it is hashing a password.',
         );
         expect(
           report.findings.single.sentence,
@@ -146,6 +147,21 @@ void main() {
         );
       },
     );
+
+    test('the compiler and the collector of the VM work while an answer '
+        'waits for its database, which is waiting all the same', () {
+      final report = ProfileReport(
+        _data(
+          cpuUs: 40000,
+          waitUs: 12000,
+          stacks: const [
+            ProfileStack([_kernel], 1),
+          ],
+        ),
+      );
+      expect(report.waitingMs, 3);
+      expect(report.cpuMs, 7);
+    });
 
     test('a machine that is busy with something else is not a route that '
         'waits', () {

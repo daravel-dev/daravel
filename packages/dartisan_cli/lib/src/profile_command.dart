@@ -568,7 +568,11 @@ final class _Server {
     }
     return [
       for (final (stack, count) in counts.values)
-        ProfileStack([for (final index in stack) functions[index]], count),
+        ProfileStack(
+          [for (final index in stack) functions[index]],
+          count,
+          elsewhere: isolate != _isolate,
+        ),
     ];
   }
 
