@@ -145,6 +145,32 @@ void main() {
       expect(await provider.byKey('key-new'), isNull);
     });
 
+    test('what a lookup read before forget() is not kept after it, a refusal '
+        'neither', () async {
+      await app.run(
+        () => DB.table('reverb_apps').insert({
+          'app_id': '8',
+          'key': 'key-bad',
+          'secret': secret,
+          'rate_limiting': 'no json',
+        }),
+      );
+      for (final key in ['key-b', 'key-bad', 'key-none']) {
+        // On its way as the row changes and the application says so.
+        final before = Future.sync(() => provider.byKey(key));
+        provider.forget();
+        try {
+          await before;
+        } on BroadcastAppRefused catch (_) {}
+        expect(provider.cached, 0, reason: key);
+      }
+      // One that began after it is, also when an older one ends later.
+      final older = Future.sync(() => provider.byKey('key-b'));
+      provider.forget();
+      await Future.wait([older, Future.sync(() => provider.byKey('key-b'))]);
+      expect(provider.cached, 1);
+    });
+
     test('a key no application can have costs no query and no entry', () async {
       var queries = 0;
       final stop = app.container.make<DatabaseManager>().listen(
