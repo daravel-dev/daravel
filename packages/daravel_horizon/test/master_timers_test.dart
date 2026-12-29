@@ -565,6 +565,44 @@ void main() {
     expect('$log', contains('no such setting'));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a worker whose application hangs while it boots is killed and '
+      'replaced', () async {
+    final events = <(String, Map<String, Object?>)>[];
+    final master = HorizonMaster(
+      hungApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+          ),
+        ],
+        heartbeat: Duration(milliseconds: 250),
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+      crashDelay: (_) => const Duration(milliseconds: 50),
+      onEvent: (event, data) => events.add((event, data)),
+    )..bootTimeout = const Duration(seconds: 2);
+    addTearDown(() => master.stop(timeout: Duration.zero));
+    await master.start();
+    final first = master.workers('s').single;
+    await until(
+      () => master.workers('s').any((w) => w.name != first.name),
+      'another worker',
+    );
+    expect(
+      [
+        for (final (event, data) in events)
+          if (event == 'WorkerKilled') data['reason'],
+      ],
+      ['boot'],
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('two snapshot commands read together run one after the other', () async {
     final signals = MemoryStore();
     final repository = CacheRepository(signals);

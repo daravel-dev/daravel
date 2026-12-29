@@ -2,6 +2,8 @@
 
 - Horizon: the status of a Horizon that has not written it for 15 seconds lists no supervisors and no workers. One that stops keeps writing it while its workers finish their jobs; one of 1.36 or before does not, so the `horizon:terminate --wait` of this version, run against it, returns after 15 seconds although a job may still run: use the old binary to stop the old Horizon.
 
+- Horizon: an application that takes longer than a minute to boot in a worker isolate no longer runs under Horizon: the worker is killed and started again.
+
 ### Fixed
 
 - Horizon: a job is no longer failed for the timeout of the job its worker ran before it. A master that was held up judged a worker by a report that was no longer true, killed it, and marked the job it had begun meanwhile (`failOnTimeout`, or the last try) to fail. It now reads every report that has arrived first, and a kill that still hits the next job makes that one available again at once.
@@ -11,3 +13,4 @@
 - Horizon: `horizon:terminate --wait` returns once a Horizon that was killed counts as gone (15 seconds after its last status) instead of waiting ten minutes for workers that went with it, and `horizon:list` and the dashboard do not show them any more.
 - Horizon: a command sent while a starting Horizon could not read the signal store is obeyed once it can. The first reading that worked took it for one of the time before the start, so a `horizon:terminate`, `horizon:pause` or `horizon:snapshot` that said it was sent did nothing.
 - Horizon: workers that cannot build or boot their application are started again after the delay of a crash (one second, two, up to a minute). They were replaced at once, in a loop that kept the CPU busy, and an error of the application factory itself was logged nowhere.
+- Horizon: a worker whose application hangs while it boots (it waits for a service that does not answer) is killed after a minute and replaced (`WorkerKilled`, reason `boot`). It kept its place in the pool for ever, and with one worker no job ran any more.

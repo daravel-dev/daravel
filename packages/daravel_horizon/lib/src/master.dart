@@ -201,6 +201,13 @@ final class HorizonMaster {
   @internal
   Duration shutdownTimeout = const Duration(seconds: 30);
 
+  /// How long a worker may take from its start until it is ready, its
+  /// application built and booted, before it is killed (reason `boot`) and
+  /// replaced. Nothing shows sooner that it hangs: it sends no heartbeat
+  /// while it boots.
+  @internal
+  Duration bootTimeout = const Duration(minutes: 1);
+
   /// Why a kill needs a fresh process, or null when it does not: `sqlite_lock`
   /// for a SQLite file queue ([HorizonConfig.onSqliteFile]), whose write
   /// lock a killed worker keeps, or `sessions_not_terminable` for a
@@ -1002,7 +1009,7 @@ final class HorizonMaster {
   }
 
   /// Idle workers silent longer than [idleLease] are killed (reason
-  /// `lease`). A job is reclaimed only when the worker reported it (a
+  /// `lease`), and those not ready after [bootTimeout] (reason `boot`). A job is reclaimed only when the worker reported it (a
   /// worker reports a job the moment it reserves it); one reserved but not
   /// reported yet comes back after `retry_after`. Workers running a job
   /// are left to [_checkGrace], every round.
@@ -1036,7 +1043,14 @@ final class HorizonMaster {
     }
     for (final pool in _pools.values) {
       for (final w in [...pool]) {
-        if (w._isolate == null || !w.ready || w._exited.isCompleted) {
+        if (w._isolate == null || w._exited.isCompleted) {
+          continue;
+        }
+        if (!w.ready) {
+          // [HorizonWorker.lastSeen] is when it was started.
+          if (!defer && now.difference(w.lastSeen) > bootTimeout) {
+            _kill(w, 'boot', reclaim: false);
+          }
           continue;
         }
         if (_checkGrace(w)) {
