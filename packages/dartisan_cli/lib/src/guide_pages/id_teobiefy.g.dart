@@ -489,8 +489,12 @@ menjadi 500, dan pemeriksaan konfigurasi memperingatkannya. `signingKeys:` dan
 key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
 tanpa `keys:`. Key ditulis sebagai base64 dari byte-nya, dengan atau tanpa
 `base64:` di depannya, atau sebagai teks itu sendiri: 32 byte untuk enkripsi,
-minimal 32 byte untuk tanda tangan. Hex tidak didekode. Pemeriksaan
-konfigurasi menyebut key yang panjangnya lain.
+minimal 32 byte untuk tanda tangan. Hex tidak didekode. Teks yang juga
+merupakan base64 sah dari 32 byte atau lebih dibaca sebagai base64: 64 digit
+hex sebagai key tanda tangan menjadi 48 byte hasil dekodenya, bukan ke-64
+karakternya. Bila pihak lain menandatangani dengan karakternya, tulis
+`base64:` diikuti base64 dari karakter itu. Pemeriksaan konfigurasi menyebut
+key yang panjangnya lain.
 
 Pola dicocokkan dengan nama atau path route, seperti `route_profiles` di
 `config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` pada route

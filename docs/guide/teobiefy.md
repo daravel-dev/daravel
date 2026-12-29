@@ -458,8 +458,11 @@ check warns. `signingKeys:` and `TEOBIEFY_SIGNING_ACTIVE_KID` are the same for
 the signed profiles. One key without an id is `TEOBIEFY_ENCRYPTION_KEY`
 (`TEOBIEFY_SIGNING_KEY`), with no `keys:`. A key is base64 of its bytes, with
 or without `base64:` before it, or the text itself: 32 bytes for encryption,
-at least 32 for signing. Hex is not decoded. The config check names a key of
-another length.
+at least 32 for signing. Hex is not decoded. Text that is also valid base64
+of 32 bytes or more is read as base64: 64 hex digits as a signing key are the
+48 bytes they decode to, not the 64 characters. If the other side signs with
+the characters, write `base64:` and the base64 of them. The config check names
+a key of another length.
 
 Patterns match a route name or path, as `route_profiles` in
 `config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` on a route sets
