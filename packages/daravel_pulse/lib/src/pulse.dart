@@ -719,16 +719,24 @@ final class QueryTally {
   /// When the unit has lasted too long to be one, if there is such a time.
   DateTime? _until;
 
-  /// Whether queries still count here. Past [_until], the tally ends and
-  /// forgets what it counted.
-  bool get _open {
+  /// The unit around one with an [_until].
+  QueryTally? _around;
+
+  /// [_around], from [_until] to the end of this unit: all of its queries
+  /// count there.
+  QueryTally? _heir;
+
+  /// The tally in which the queries of this unit count now; null when they
+  /// count for nobody.
+  QueryTally? get _counting {
     if (_until case final until? when !_closed && Clock.now().isAfter(until)) {
       _closed = true;
+      _heir = _around?.._take(this);
       _counts.clear();
       total = 0;
       time = Duration.zero;
     }
-    return !_closed;
+    return _closed ? _heir?._counting : this;
   }
 
   /// The queries of the current request.
@@ -743,12 +751,14 @@ final class QueryTally {
 
   /// Counts a query.
   void add(String sql, Duration duration) {
-    if (!_open) {
+    final tally = _counting;
+    if (tally == null) {
       return;
     }
-    total++;
-    time += duration;
-    _count(fingerprint(sql), 1);
+    tally
+      ..total += 1
+      ..time += duration
+      .._count(fingerprint(sql), 1);
   }
 
   void _count(String statement, int times) {
@@ -766,10 +776,12 @@ final class QueryTally {
     required String method,
     required String route,
   }) {
-    if (!_open) {
+    final open = identical(_counting, this);
+    _closed = true;
+    _heir = null;
+    if (!open) {
       return false;
     }
-    _closed = true;
     final worst = this.worst;
     if (worst == null ||
         (worst.$2 < config.nPlusOneThreshold &&
@@ -789,12 +801,14 @@ final class QueryTally {
 
   /// Counts the queries of [inner], a unit that ran inside this one.
   void _take(QueryTally inner) {
-    if (!_open) {
+    final tally = _counting;
+    if (tally == null) {
       return;
     }
-    total += inner.total;
-    time += inner.time;
-    inner._counts.forEach(_count);
+    tally
+      ..total += inner.total
+      ..time += inner.time;
+    inner._counts.forEach(tally._count);
   }
 
   /// The statement run most often, and how often.
@@ -873,7 +887,8 @@ final class _WorkTallies {
   };
 
   /// A scope of the application that is open for longer is a loop rather than
-  /// one turn of it: neither counted on nor listed. (A job and a task end.)
+  /// one turn of it: not listed, and its queries count for the unit around it,
+  /// if there is one. (A job and a task end.)
   static const Duration _longestScope = Duration(hours: 1);
 
   /// Stands for no unit, so that each scope looks for its own only once.
@@ -933,7 +948,9 @@ final class _WorkTallies {
   QueryTally _begin(Scope scope, String? work, QueryTally? around) {
     final tally = QueryTally();
     if (work == null) {
-      tally._until = Clock.now().add(_longestScope);
+      tally
+        .._until = Clock.now().add(_longestScope)
+        .._around = around;
     }
     scope.onDispose(() {
       final listed = tally._end(

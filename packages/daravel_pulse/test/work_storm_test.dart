@@ -405,6 +405,44 @@ void main() {
     });
   });
 
+  group('a scope open for longer than an hour, inside a unit', () {
+    /// Runs [turns] in a scope inside the task, with a query of its own.
+    Future<void> task(Future<void> Function(int turn) turns) async {
+      Clock.fake(DateTime.utc(2026, 12, 29, 12));
+      await app.shutdown();
+      app = await boot(
+        schedule: (schedule) => schedule
+            .call(() async {
+              await _repeat(1);
+              await app.run(() async {
+                for (var turn = 0; turn < 6; turn++) {
+                  await turns(turn);
+                  Clock.travel(const Duration(minutes: 20));
+                }
+              }, scope: 'import');
+            })
+            .everyMinute()
+            .named('nightly'),
+      );
+      await app.run(() => app.scheduler().run());
+    }
+
+    test('is no turn, so its queries are those of the unit', () async {
+      await task((_) => _repeat(1));
+      expect(rows(), ['TASK nightly 7/7 x1']);
+    });
+
+    test('and so are those of the small units in it', () async {
+      await task((_) => app.run(() => _repeat(1), scope: 'row'));
+      expect(rows(), ['TASK nightly 7/7 x1']);
+    });
+
+    test('also when it asks nothing after the hour', () async {
+      await task((turn) => _repeat(turn == 0 ? 6 : 0));
+      expect(rows(), ['TASK nightly 7/7 x1']);
+    });
+  });
+
   test('a tally keeps a bounded number of statements, and counts every '
       'query', () {
     // Values written into the SQL: a new text each time.
