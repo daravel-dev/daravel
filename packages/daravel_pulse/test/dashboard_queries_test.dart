@@ -26,6 +26,21 @@ void _tests({String? databaseUrl}) {
   late Directory dir;
   late Application app;
 
+  /// Makes the tables of Pulse anew.
+  Future<void> remake() => app.run(() async {
+    final schema = await Schema.builder();
+    for (final table in CreatePulseTables.tables) {
+      await schema.dropIfExists(table);
+    }
+    if (await schema.hasTable('migrations')) {
+      await DB
+          .table('migrations')
+          .where('migration', const CreatePulseTables().name)
+          .delete();
+    }
+    await App.make<Migrator>().run();
+  });
+
   setUp(() async {
     dir = Directory.systemTemp.createTempSync('daravel_pulse_page_');
     Pulse.auth((_) => true);
@@ -48,22 +63,26 @@ void _tests({String? databaseUrl}) {
         .withMigrations(const [CreatePulseTables()])
         .create();
     await app.boot();
-    await app.run(() async {
-      final schema = await Schema.builder();
-      for (final table in CreatePulseTables.tables) {
-        await schema.dropIfExists(table);
-      }
-      if (await schema.hasTable('migrations')) {
-        await DB.table('migrations').delete();
-      }
-      await App.make<Migrator>().run();
-    });
+    await remake();
   });
   tearDown(() async {
     Pulse.auth(null);
     await app.shutdown();
     Container.setRoot(null);
     dir.deleteSync(recursive: true);
+  });
+
+  test('this file leaves the migrations of others alone', () async {
+    const other = '2020_01_01_000000_create_orders_table';
+    await app.run(
+      () => DB.table('migrations').insert({'migration': other, 'batch': 1}),
+    );
+    await remake();
+    await app.run(() async {
+      final records = DB.table('migrations').where('migration', other);
+      expect(await records.count(), 1);
+      await records.delete();
+    });
   });
 
   /// What one load of the page asks, but for the first, which also removes
@@ -98,6 +117,8 @@ void _tests({String? databaseUrl}) {
   }
 
   test('what had no place in its ten minutes is counted on the page', () async {
+    Clock.fake(DateTime.utc(2026, 12, 29, 12, 5));
+    addTearDown(Clock.restore);
     final recorder = app.container.make<PulseRecorder>();
     for (var i = 0; i < recorder.maxGroups + 10; i++) {
       recorder.recordQuery('select $i', 'pgsql', const Duration(seconds: 2));

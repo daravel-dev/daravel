@@ -314,7 +314,10 @@ void storageTests({String? databaseUrl}) {
           await schema.dropIfExists(table);
         }
         if (await schema.hasTable('migrations')) {
-          await DB.table('migrations').delete();
+          await DB
+              .table('migrations')
+              .where('migration', const CreatePulseTables().name)
+              .delete();
         }
         await App.make<Migrator>().run();
       });
@@ -1038,7 +1041,10 @@ void storageTests({String? databaseUrl}) {
     for (final table in CreatePulseTables.tables) {
       await schema.dropIfExists(table);
     }
-    await DB.table('migrations').delete();
+    await DB
+        .table('migrations')
+        .where('migration', const CreatePulseTables().name)
+        .delete();
     await App.make<Migrator>().run();
   });
 
