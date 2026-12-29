@@ -72,6 +72,16 @@ final class FakePusher {
 
   int _ids = 0;
 
+  /// Sends [frame] to the client of [socket]; nothing when it is gone (as a
+  /// test ends, say), which its state does not always tell yet.
+  static void say(WebSocket socket, Map<String, Object?> frame) {
+    try {
+      socket.add(jsonEncode(frame));
+    } on StateError {
+      // Closed.
+    }
+  }
+
   /// Sends [frame] to every client.
   void broadcast(Map<String, Object?> frame) {
     final text = jsonEncode(frame);
@@ -168,23 +178,21 @@ final class FakePusher {
         if (confirmDelay > Duration.zero) {
           await Future<void>.delayed(confirmDelay);
         }
-        socket.add(
-          jsonEncode({
-            'event': 'pusher_internal:subscription_succeeded',
-            'channel': channel,
-            'data': jsonEncode(
-              channel.startsWith('presence-')
-                  ? {
-                      'presence': {
-                        'ids': presence.keys.toList(),
-                        'hash': presence,
-                        'count': presence.length,
-                      },
-                    }
-                  : <String, Object?>{},
-            ),
-          }),
-        );
+        say(socket, {
+          'event': 'pusher_internal:subscription_succeeded',
+          'channel': channel,
+          'data': jsonEncode(
+            channel.startsWith('presence-')
+                ? {
+                    'presence': {
+                      'ids': presence.keys.toList(),
+                      'hash': presence,
+                      'count': presence.length,
+                    },
+                  }
+                : <String, Object?>{},
+          ),
+        });
       }
     }, onDone: () => sockets.remove(socket));
   }

@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:3293858efb54 -->
+<!-- sha256:9bb48d694d71 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_reverb_client

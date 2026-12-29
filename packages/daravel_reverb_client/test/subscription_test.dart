@@ -2,7 +2,6 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -305,15 +304,10 @@ void main() {
           windows[socket] = (count + 1, ends);
           return false;
         }
-        if (socket.readyState != WebSocket.open) {
-          return true;
-        }
-        socket.add(
-          jsonEncode({
-            'event': 'pusher:error',
-            'data': '{"code":4301,"message":"Rate limit exceeded"}',
-          }),
-        );
+        FakePusher.say(socket, {
+          'event': 'pusher:error',
+          'data': '{"code":4301,"message":"Rate limit exceeded"}',
+        });
         if (terminate) {
           unawaited(socket.close(4301));
         }
@@ -356,6 +350,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 600));
       expect(subscribes('b'), 1);
       expect(client.channels.keys, ['a']);
+      // In case it was only late, and is there after all.
+      expect(
+        server.received.map((f) => f['event']),
+        contains('pusher:unsubscribe'),
+      );
       client.channel('b');
       await until(() => client.channels['b']!.subscribed, 'joined after all');
     });
@@ -376,6 +375,71 @@ void main() {
         expect(asked, 2);
       },
     );
+
+    test('the pauses before a subscription is sent again grow, until one is '
+        'confirmed', () async {
+      final watch = Stopwatch()..start();
+      final sent = <int>[];
+      server.intercept = (frame, socket) {
+        if ((frame['data']! as Map<String, Object?>)['channel'] != 'b') {
+          return false;
+        }
+        sent.add(watch.elapsedMilliseconds);
+        FakePusher.say(socket, {
+          'event': 'pusher:error',
+          'data': {'code': 4301, 'message': 'Rate limit exceeded'},
+        });
+        return true;
+      };
+      final client =
+          echo(
+              base: const Duration(milliseconds: 100),
+              max: const Duration(seconds: 10),
+              random: const _Longest(),
+            )
+            ..channel('b')
+            ..connect();
+      int pause(int n) => sent[n] - sent[n - 1];
+      await until(() => sent.length == 4, 'three times more');
+      expect(pause(1), greaterThanOrEqualTo(95));
+      expect(pause(2), greaterThanOrEqualTo(195));
+      expect(pause(3), greaterThanOrEqualTo(395));
+      // The next one waits for 800 ms already; those after it start anew.
+      client.channel('a');
+      await until(() => client.channels['a']!.subscribed, 'one confirmed');
+      await until(() => sent.length == 6, 'twice more');
+      expect(pause(4), greaterThanOrEqualTo(795));
+      expect(pause(5), lessThan(1000), reason: '1600 without a new start');
+    });
+
+    test('closed for it (4301) after a while: the first pause again', () async {
+      final client = echo(
+        base: const Duration(milliseconds: 100),
+        max: const Duration(milliseconds: 600),
+        random: const _Longest(),
+      );
+      final watch = Stopwatch();
+      final pauses = <int>[];
+      client.onConnectionStateChange.listen((state) {
+        if (state == EchoConnectionState.unavailable) {
+          watch
+            ..reset()
+            ..start();
+        } else if (state == EchoConnectionState.connecting && watch.isRunning) {
+          pauses.add(watch.elapsedMilliseconds);
+        }
+      });
+      client.connect();
+      for (final lasts in [0, 0, 0, 900]) {
+        final before = pauses.length;
+        await until(() => client.socketId != null, 'connected');
+        await Future<void>.delayed(Duration(milliseconds: lasts));
+        await server.drop(4301);
+        await until(() => pauses.length > before, 'the next try');
+      }
+      expect(pauses[2], greaterThanOrEqualTo(395));
+      expect(pauses[3], lessThan(395), reason: '600 without a new start');
+    });
 
     test('closed for it (4301), the tries grow apart', () async {
       limit(1, const Duration(seconds: 60), terminate: true);
