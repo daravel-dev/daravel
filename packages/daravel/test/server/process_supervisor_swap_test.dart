@@ -441,6 +441,49 @@ void main() {
     });
   });
 
+  group('a new child whose start hangs', () {
+    test('rolls the swap back once its time is up, and is stopped when it '
+        'starts after all', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 1));
+      heldStarts.add(port + 3);
+      expect(
+        await manager.swap().timeout(const Duration(seconds: 8)),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('process 1 could not be started within 1s'),
+        ),
+      );
+      expect(manager.generation, 0);
+      expect(children, hasLength(3));
+      holdStart.complete();
+      await pumpUntil(() => children.length == 4 && children[3].exited);
+      expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+      heldStarts.clear();
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
+    test('does not hold back the end of a swap whose other child '
+        'exits', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 30));
+      heldStarts.add(port + 3);
+      silent.add(port + 2);
+      final swapping = manager.swap();
+      await pumpUntil(() => children.length == 3);
+      children[2].exit(1);
+      expect(
+        await swapping.timeout(const Duration(seconds: 8)),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('process 0 of generation 1 exited (1)'),
+        ),
+      );
+      holdStart.complete();
+      await pumpUntil(() => children.length == 4 && children[3].exited);
+    });
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',

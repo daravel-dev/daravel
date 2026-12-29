@@ -1162,14 +1162,14 @@ final class ProcessSupervisor {
     }
     final token = _newToken();
     final failed = _incomingFailed = Completer<String>();
+    final since = Stopwatch()..start();
     try {
       for (var i = 0; i < processes; i++) {
-        final process = await _launch(
+        final process = await _launched(
+          _launch(i, generation, executable, token, takesOver: true),
           i,
-          generation,
-          executable,
-          token,
-          takesOver: true,
+          failed,
+          since,
         );
         _incoming[i] = process;
         unawaited(process.exitCode.then((code) => _onExit(i, process, code)));
@@ -1182,7 +1182,7 @@ final class ProcessSupervisor {
       }
       final ready = Future.wait([
         for (var i = 0; i < processes; i++)
-          _waitAnswering(portOf(i, bank: bank), i, token, failed),
+          _waitAnswering(portOf(i, bank: bank), i, token, failed, since),
       ]);
       // A new child that exits, or a stop, completes [failed]: the waits
       // end at their next try, and one for an answer is not waited for,
@@ -1235,6 +1235,35 @@ final class ProcessSupervisor {
     _moveLogs(executable);
     await _retire(old);
     return Swapped(generation, watch.elapsed);
+  }
+
+  /// The child [index] that [launching] starts for a swap; an error once
+  /// [failed], or when it has not started within the ready timeout [since]
+  /// the first one was asked for. One that starts after that is stopped.
+  Future<Process> _launched(
+    Future<Process> launching,
+    int index,
+    Completer<String> failed,
+    Stopwatch since,
+  ) async {
+    final left = options.readyTimeout - since.elapsed;
+    final process = await Future.any<Process?>([
+      launching,
+      failed.future.then((_) => null),
+    ]).timeout(_atMost(options.readyTimeout, left), onTimeout: () => null);
+    if (process != null) {
+      return process;
+    }
+    launching.then((late) {
+      unawaited(late.exitCode.then((code) => _onExit(index, late, code)));
+      return _retire([late]);
+    }).ignore();
+    throw failed.isCompleted
+        ? StateError(await failed.future)
+        : TimeoutException(
+            'process $index could not be started within '
+            '${readyTimeoutText(options.readyTimeout)} (SERVER_READY_TIMEOUT)',
+          );
   }
 
   /// Stops [children], which no longer count as this server's, and waits
@@ -1320,16 +1349,17 @@ final class ProcessSupervisor {
 
   /// Waits until [port] answers [readinessPath] with 200 and the
   /// generation's [token] (or accepts a connection, without a path),
-  /// within [ServeOptions.readyTimeout]. The timeout names what it last
-  /// answered. It gives up once the generation has [failed].
+  /// within [ServeOptions.readyTimeout] [since] the first child was asked
+  /// for. The timeout names what it last answered. It gives up once the
+  /// generation has [failed].
   Future<void> _waitAnswering(
     int port,
     int index,
     String token,
     Completer<String> failed,
+    Stopwatch since,
   ) async {
-    final watch = Stopwatch()..start();
-    Duration left() => options.readyTimeout - watch.elapsed;
+    Duration left() => options.readyTimeout - since.elapsed;
     final path = readinessPath;
     String? last;
     final client = _probe();
