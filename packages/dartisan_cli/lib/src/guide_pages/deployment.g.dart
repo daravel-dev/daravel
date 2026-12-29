@@ -1728,10 +1728,12 @@ isolate for itself. What it does otherwise, on purpose:
   or after a chunk that makes no sense, a handler has once more as long to
   answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`,
-  or without that for `HTTP_SEND_TIMEOUT` (300 seconds), is disconnected; one
-  that reads slowly is not. `dart:io` does the same after `HTTP_SEND_TIMEOUT`
-  on Linux, by the bytes that arrived, and waits for such a client elsewhere,
-  where the system does not tell. It closes the connection of a client of
+  or without that for `HTTP_SEND_TIMEOUT` (300 seconds), is disconnected. A
+  system may confirm megabytes at a time, so with 300 seconds that can also be
+  a client that takes [less than about 7 KB a second](configuration.md).
+  `dart:io` does the same after `HTTP_SEND_TIMEOUT` on Linux, by the bytes
+  that arrived, and waits for such a client elsewhere, where the system does
+  not tell. It closes the connection of a client of
   `Response.sse` that was [cut off for being slow](responses.md) after 30
   seconds.
 - **After a `413` the connection closes**, always.
