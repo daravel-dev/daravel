@@ -225,9 +225,9 @@ final class ComputePool {
     _idle.remove(worker);
   }
 
-  /// Whether there are more workers than [maxWorkers] allows by now.
-  bool get _isSurplus =>
-      _workers.length + _spawning > math.max(1, maxWorkers());
+  /// Whether there are more workers than [maxWorkers] allows by now. Those
+  /// that start do not count: until one is there, the others are needed.
+  bool get _isSurplus => _workers.length > math.max(1, maxWorkers());
 
   /// Ends [worker], which has no task and is not idle. The tasks that wait
   /// are for the workers that are left, as many as are allowed.
@@ -286,6 +286,10 @@ final class ComputePool {
     } else if (waiter.completer.isCompleted) {
       // It gave up or was served meanwhile: the worker serves the next one.
       _release(worker);
+    } else if (_isSurplus) {
+      // Fewer are allowed than when it started: as many others are there.
+      _retire(worker);
+      _waiters.addFirst(waiter);
     } else {
       waiter.complete(worker);
     }

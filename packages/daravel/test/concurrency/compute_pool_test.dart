@@ -203,6 +203,55 @@ void main() {
       expect((spawns, pool.size), (2, 1));
     });
 
+    test('a start that has brought no worker makes none surplus', () async {
+      var limit = 2;
+      final starts = [Completer<void>()..complete(), Completer<void>()];
+      final pool = ComputePool(
+        () => limit,
+        beforeSpawn: () => starts.removeAt(0).future,
+      );
+      addTearDown(pool.shutdown);
+      final slow = starts.last;
+      final busy = pool.run(holder(gate));
+      await pumpUntil(() => pool.size == 1);
+      final starting = pool.run(number(1));
+      final queued = pool.run(number(2));
+      limit = 1;
+      release();
+      expect(await busy, 0);
+      const soon = Duration(seconds: 10);
+      expect(await queued.timeout(soon), 2);
+      expect(await starting.timeout(soon), 1);
+      expect(await pool.run(number(3), queueTimeout: Duration.zero), 3);
+      slow.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(pool.size, 1, reason: 'the late one is above the limit');
+      expect(await pool.run(number(4)), 4);
+    });
+
+    test('a start above the limit leaves its task to the others', () async {
+      var limit = 2;
+      final starts = [Completer<void>()..complete(), Completer<void>()];
+      final pool = ComputePool(
+        () => limit,
+        beforeSpawn: () => starts.removeAt(0).future,
+      );
+      addTearDown(pool.shutdown);
+      final slow = starts.last;
+      final busy = pool.run(holder(gate));
+      await pumpUntil(() => pool.size == 1);
+      var ran = false;
+      final starting = pool.run(number(1)).whenComplete(() => ran = true);
+      limit = 1;
+      slow.complete();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(ran, isFalse, reason: 'one at a time is allowed');
+      expect(pool.size, 1);
+      release();
+      expect(await busy, 0);
+      expect(await starting, 1);
+    });
+
     test('timeout covers the start, and costs no worker', () async {
       final pool = slowPool();
       await expectLater(
