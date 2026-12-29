@@ -2981,6 +2981,45 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  group('a role given once teams are turned off names no team: on a pivot', () {
+    // The guide says what becomes of it.
+    Future<Object?> givenWithoutTeams() async {
+      final off = await boot(env: const {});
+      return off.run(() async {
+        final ana = await member('Ana');
+        try {
+          await ana.assignRole('admin');
+        } on QueryException {
+          return 'refused';
+        }
+        final row = await DB.table('model_has_roles').first();
+        return row == null ? 'left out' : row['team_id'];
+      });
+    }
+
+    test("made with teams on, as Laravel's: no default", () async {
+      final app = await migrated();
+      final dialect = await app.run(() async {
+        await Role.create('admin', global: true);
+        return (await Schema.builder()).grammar.dialect;
+      });
+      expect(await givenWithoutTeams(), switch (dialect) {
+        SqlDialect.sqlite => 'left out',
+        SqlDialect.postgres => 'refused',
+        _ => 0,
+      });
+    });
+
+    test("upgraded: the default of Spatie's migration", () async {
+      final app = await upgradeAfter(
+        beforeEnv: const {},
+        () => insertGlobal('admin'),
+      );
+      await app.run(() => App.make<Migrator>().run());
+      expect(await givenWithoutTeams(), 1);
+    });
+  });
+
   test("a role is replicated with an application's own column global_role "
       'while teams are off', () async {
     final app = await migrated(env: const {});

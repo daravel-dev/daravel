@@ -383,7 +383,12 @@ team, so a role given in one team holds everywhere, and the same role given to
 a model in two teams is one. The rollback logs a warning that counts both when
 roles or permissions are given in more than one team (a model stored under two
 types, its morph alias and its class, is counted as two there); take away what
-should not hold before you turn teams off.
+should not hold before you turn teams off. What is given from then on names no
+team. On pivots that `AddPermissionTeamFields` upgraded it goes to team `1`,
+the default of their team column. On pivots made with teams on, by Laravel or
+by Daravel, that column has no default: PostgreSQL refuses the row, MySQL and
+MariaDB write it with team `0`, and SQLite leaves it out without an error. Give
+the team column of both pivots a default first.
 
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
