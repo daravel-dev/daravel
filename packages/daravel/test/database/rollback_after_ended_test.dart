@@ -42,6 +42,32 @@ void rollbackAfterEndedTests(DatabaseOpener open) {
     expect(await db.table('ra_items').count(), 1);
   });
 
+  test('also when a ROLLBACK comes after what has saved', () async {
+    for (final sqls in [
+      ['COMMIT', 'BEGIN', 'ROLLBACK'],
+      ['COMMIT; BEGIN; ROLLBACK'],
+    ]) {
+      await db.table('ra_items').delete();
+      await expectLater(
+        db.rollbackAfter(() async {
+          await insert();
+          for (final sql in sqls) {
+            await db.unprepared(sql);
+          }
+        }),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('with a statement that saves, before its ROLLBACK'),
+          ),
+        ),
+        reason: '$sqls',
+      );
+      expect(await db.table('ra_items').count(), 1);
+    }
+  });
+
   test('not after a ROLLBACK, which left nothing', () async {
     await db.rollbackAfter(() async {
       await insert();

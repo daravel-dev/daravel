@@ -2295,11 +2295,12 @@ final class DatabaseManager {
               scope.traffic.see(driver.ends);
             }
             // After a ROLLBACK of its own nothing is left to take back.
-            if (scope.hasEnded && scope.traffic._end != BodyEnd.rolledBack) {
+            final isUndone = scope.traffic._end == BodyEnd.rolledBack;
+            if (scope.hasEnded && (scope._hasSaved || !isUndone)) {
               throw StateError(
                 'What ran in DB.rollbackAfter (a test of refreshDatabase) '
                 'ended its transaction itself, with '
-                '${scope.traffic._reason ?? 'a statement of its own'}, so '
+                '${isUndone ? 'a statement that saves, before its ROLLBACK' : scope.traffic._reason ?? 'a statement of its own'}, so '
                 'what it wrote may be saved and is not rolled back. Look what '
                 'is left in the database. Run such a test outside that '
                 'transaction, on a database of its own.',
@@ -3093,9 +3094,13 @@ final class _TransactionScope implements GivenUpLevel {
   /// also when what it did after that is saved.
   final _undone = <FutureOr<void> Function()>[];
 
+  /// Whether the body has saved something with SQL of its own.
+  bool _hasSaved = false;
+
   /// The body has ended the transaction with SQL, and with it the work whose
   /// callbacks were registered since the end before.
   void workEnded({required bool isSaved}) {
+    _hasSaved = _hasSaved || isSaved;
     if (outcome != null) {
       return;
     }
