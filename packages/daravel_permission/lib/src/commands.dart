@@ -32,9 +32,18 @@ const String _teamHelp =
 /// Sets the team `--team` names for the rest of the command: a key in
 /// decimal digits, as the team columns hold (not `0x7`, `+7` or `7-west`,
 /// which a database might read as another team).
-void _team(DaravelCommand command) {
+/// False, once it has said so, with teams off: the command is to change nothing.
+bool _team(DaravelCommand command) {
   final team = command.argResults?['team'] as String?;
   if (team != null) {
+    if (!PermissionRegistrar.current.teams) {
+      stderr.writeln(
+        'PERMISSION_TEAMS is off: --team has no effect, and what is given or '
+        'made holds everywhere. Turn teams on, or leave --team out. Nothing '
+        'was changed.',
+      );
+      return false;
+    }
     if (!RegExp(r'^[0-9]{1,18}$').hasMatch(team)) {
       command.usageException(
         '--team takes a team key in decimal digits; got "$team".',
@@ -42,6 +51,7 @@ void _team(DaravelCommand command) {
     }
     PermissionRegistrar.current.setPermissionsTeamId(int.parse(team));
   }
+  return true;
 }
 
 /// `permission:create-role <name> [--guard] [--permissions=a,b] [--team]`
@@ -75,7 +85,9 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       stderr.writeln('Usage: dartisan permission:create-role <name>');
       return 64;
     }
-    _team(this);
+    if (!_team(this)) {
+      return 1;
+    }
     final registrar = PermissionRegistrar.current;
     final guard = _guard(this) ?? registrar.config.guard;
     final Role role;
@@ -182,7 +194,9 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     final [id, roleName] = argResults!.rest.length == 2
         ? argResults!.rest
         : (throw UsageException('Expected <model-id> <role>.', usage));
-    _team(this);
+    if (!_team(this)) {
+      return 1;
+    }
     final registrar = PermissionRegistrar.current;
     // Read once: the role is looked up and the change made in one team.
     final team = registrar.teams ? registrar.getPermissionsTeamId() : null;

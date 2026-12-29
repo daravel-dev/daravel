@@ -2827,6 +2827,34 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('--team with teams off changes nothing and says so: the role would '
+      'hold everywhere', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await member('Ana');
+      await Role.create('agent');
+    });
+    Future<int?> run(List<String> args) => DartisanRunner(
+      () => builder(
+        {'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    ).run(args);
+
+    expect(await run(['permission:assign', '1', 'agent', '--team=5']), 1);
+    expect(await run(['permission:create-role', 'boss', '--team=5']), 1);
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 0);
+      expect(await DB.table('roles').where('name', 'boss').count(), 0);
+    });
+    expect(await run(['permission:assign', '1', 'agent']), 0);
+    expect(await run(['permission:revoke', '1', 'agent', '--team=5']), 1);
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 1);
+    });
+  });
+
   test('an index of the global role names with another collation than the '
       'columns is made again (SQLite)', () async {
     // What the index takes for two names has to be two names to the
