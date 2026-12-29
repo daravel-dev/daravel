@@ -47,6 +47,24 @@ void main() {
       expect(stats()['channels'], 0);
     });
 
+    test('a subscription that waits while the application closes opens no '
+        'port after it', () async {
+      final channel = _FakeChannel(coordinator);
+      final closing = Broadcaster(channel);
+      final first = await closing.subscribe('room');
+      final gate = channel.holdUnsubscribe = Completer<void>();
+      final cancelling = first.cancel();
+      await pumpEventQueue();
+      final joining = closing.subscribe('room');
+      final refused = expectLater(joining, throwsStateError);
+      await closing.close();
+      gate.complete();
+      await cancelling;
+      await refused;
+      expect(stats()['channels'], 0);
+      await expectLater(closing.subscribe('late'), throwsStateError);
+    });
+
     test('delivers to subscribers of the channel only', () async {
       final orders = await broadcaster.subscribe('orders.7');
       final other = await broadcaster.subscribe('orders.8');
