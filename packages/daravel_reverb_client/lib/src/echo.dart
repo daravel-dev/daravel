@@ -675,10 +675,13 @@ final class Echo {
         // its code says what to do next (pusher-js processHandshake):
         // Laravel Reverb closes such a connection without a code. A
         // listener may have closed it.
-        if (refused && socket != null && identical(_socket, socket)) {
-          final code = data['code'];
-          _abandon(code is int ? code : null);
-        } else if (data['code'] == 4301) {
+        // Without a code it is the close that says it, or connectTimeout.
+        final code = data['code'];
+        if (refused) {
+          if (code is int && socket != null && identical(_socket, socket)) {
+            _abandon(code);
+          }
+        } else if (code == 4301) {
           _refused = true;
           _sendAgain();
         }

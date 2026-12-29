@@ -275,6 +275,41 @@ void main() {
       await until(() => client.socketId != null, 'connected');
     });
 
+    for (final (what, code, state) in [
+      ('that of the close', 4009, EchoConnectionState.disconnected),
+      ('none, and no close either', null, EchoConnectionState.unavailable),
+    ]) {
+      test('an error without a code: what counts is $what', () async {
+        server.greeting = (_) {
+          if (code != null) {
+            Timer(
+              const Duration(milliseconds: 100),
+              () => server.sockets.last.close(code),
+            );
+          }
+          return {
+            'event': 'pusher:error',
+            'data': {'message': 'Forbidden'},
+          };
+        };
+        final client = echo(connect: const Duration(milliseconds: 500));
+        final states = <EchoConnectionState>[];
+        final errors = <Map<String, Object?>>[];
+        client.onConnectionStateChange.listen(states.add);
+        client.onError.listen(errors.add);
+        client.connect();
+        await until(() => states.length == 2, 'the end of the try');
+        expect(states.last, state);
+        expect(errors, [
+          {'message': 'Forbidden'},
+        ]);
+        if (code != null) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(server.connections, hasLength(1));
+        }
+      });
+    }
+
     test('another code is tried again', () async {
       refuse(4100);
       echo().connect();
@@ -286,26 +321,31 @@ void main() {
     'a pong that does not come is no loss while other messages do',
     () async {
       // The server is busy, or its rate limit counts the ping, too.
-      server.intercept = (frame, _) => frame['event'] == 'pusher:ping';
+      final watch = Stopwatch();
+      var pings = 0;
+      server.intercept = (frame, _) {
+        if (frame['event'] != 'pusher:ping') {
+          return false;
+        }
+        pings++;
+        watch.start();
+        return true;
+      };
+      // The pong is due long before the next ping would start its wait anew.
       final client = echo(
-        activity: const Duration(milliseconds: 150),
-        pong: const Duration(seconds: 1),
+        activity: const Duration(milliseconds: 1500),
+        pong: const Duration(milliseconds: 500),
       )..connect();
       var heard = 0;
       int subscribes() =>
           server.received.where((f) => f['event'] == 'pusher:subscribe').length;
       client.channel('news').listen('.tick', (_) => heard++);
       await until(() => client.channels['news']!.subscribed, 'subscribed');
-      for (var i = 0; i < 10; i++) {
-        await until(
-          () =>
-              server.received.where((f) => f['event'] == 'pusher:ping').length >
-              i,
-          'ping ${i + 1}',
-        );
-        server.event('news', 'tick', {'n': i});
-      }
-      expect(heard, greaterThan(8));
+      await until(() => pings == 1, 'a ping');
+      server.event('news', 'tick', {'n': 1});
+      await until(() => heard == 1, 'the event');
+      await until(() => watch.elapsedMilliseconds > 900, 'the pong overdue');
+      expect(pings, 1);
       expect(client.connectionState, EchoConnectionState.connected);
       expect(server.connections, hasLength(1));
       // Silence is one.
