@@ -1,23 +1,24 @@
-# Upgrading to 1.35
+# Upgrading to 1.36
 
-This page is for an application that runs on Daravel 1.34.x and moves to
-1.35. It names every breaking change of 1.35. Each item begins with what to
+This page is for an application that runs on Daravel 1.35.x and moves to
+1.36. It names every breaking change of 1.36. Each item begins with what to
 do or what is so now, and concerns you only when you use what it names. The
 complete list is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.35 requires Dart 3.14 or later, as 1.34 does. An application still on 1.33
-does [Upgrading to 1.34](#upgrading-to-134) below first; you can then move to
-1.35 in one step, once you have gone through both.
+1.36 requires Dart 3.14 or later, as 1.35 does. An application still on 1.34
+does [Upgrading to 1.35](#upgrading-to-135) below first; you can then move to
+1.36 in one step, once you have gone through both.
 
-Look at two things first. No compiler, test or start reports them:
+Look at two things first. No compiler and no start reports them, and a test only
+when it runs through the place:
 
-- **Clients that join a base URL and a path.** `https://api.example.com/` and
-  `/posts` make `//posts`, which is a `404` now
-  ([below](#135-what-fails-while-it-runs)).
-- **`TINYINT(1)` and `BIT` columns on MySQL and MariaDB.** They read as the number
-  they hold ([below](#135-what-gives-another-result-without-an-error)).
+- **`async` closures that build a query.** They are refused now. Until now a
+  condition after their first `await` was missing from the query
+  ([below](#136-what-fails-while-it-runs)).
+- **A `Gate.after` hook that returns `true`.** It no longer opens what a policy
+  refused, so its users get a `403` ([below](#136-what-fails-while-it-runs)).
 
-1.35 has no setting that you must change, and `dart fix` has nothing to do for it.
+1.36 has no setting that you must change, and `dart fix` has nothing to do for it.
 
 ## The steps
 
@@ -33,7 +34,7 @@ Look at two things first. No compiler, test or start reports them:
    dartisan doctor
    ```
 
-   By hand, name `^1.35.0` in `pubspec.yaml` for `daravel` and for every other
+   By hand, name `^1.36.0` in `pubspec.yaml` for `daravel` and for every other
    Daravel package, all of them together, and run `dart pub upgrade`.
 2. Repair what these commands name. `doctor` makes every singleton of the
    application, so run it where the database and Redis of your `.env` answer.
@@ -43,9 +44,233 @@ Look at two things first. No compiler, test or start reports them:
 4. If your project has an `AGENTS.md` made by Daravel, run
    `dartisan mcp:install` again: the file names the version the project uses.
 5. Run `dartisan doctor --production` with the settings of the server before the
-   deploy. 1.35 has no migration of its own.
+   deploy. 1.36 has no migration of its own.
+6. Restart the server with the first deploy of 1.36, also where a deploy swaps it
+   otherwise (`SIGHUP`, `systemctl reload`):
 
-## What changes in 1.35
+   ```bash
+   sudo systemctl daemon-reload     # when the unit file has changed
+   sudo systemctl restart api api-queue api-schedule
+   ```
+
+   A swap replaces the processes of the server and not their supervisor, and one of
+   1.35 cannot tell `bin/server serve:swap` how the swap ended. From the next deploy
+   on you can use that command, once `bin/server.dart` hands its arguments on
+   (`Application.serveWith(createApp, arguments: args)`)
+   ([Deployment](deployment.md#waiting-for-the-outcome)).
+
+## What changes in 1.36
+
+### 1.36: what can stop the start
+
+- **Give a `switch` over all kinds of `Cast`, or over `SchemaDifferenceKind` of
+  `dartisan_cli`, a case for the new one**: `EncryptedCast()`, or
+  `SchemaDifferenceKind.onUpdate`
+  (`git grep -nwE "JsonCast|missingTable" -- '*.dart'`). Without that or a default it
+  no longer compiles; `dart analyze` names it.
+
+### 1.36: what fails while it runs
+
+- **Get a value before the query, not in an `async` closure that builds the query.** A
+  closure that builds a query or a table and gives a `Future` is an `ArgumentError`
+  before its query runs. It was taken, but nothing waited for it: what it added after
+  its first `await` was missing, so a `SELECT` gave rows of others and a `DELETE` took
+  too many. Look at what such a place has done until now, too. This holds for the groups
+  of `where` and `whereNot`, `when`, `unless`, `tap`, joins, scopes, `whereHas`,
+  `withCount` and the other aggregates, eager loads, `Schema.create` and `Schema.table`
+  (`migrate` stops there), the `where` of `Rules.unique` and `Rules.exists`, `constrain`
+  of `daravel_scout` and `customSorts` of `daravel_teorion`. An `async` closure without
+  an `await` is refused too, and so is one that returns the `Future` of a query, such as
+  `tap((q) => q.count())`. Closures that are awaited stay as they are: `chunk`,
+  `chunkById`, `DB.transaction` ([Database](database.md#nested-conditions)). The search
+  knows the usual names of the parameter; add yours:
+
+  ```bash
+  git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
+  ```
+- **Move a `Gate.after` hook that allows something to `Gate.before`**
+  (`git grep -nE "([gG]ate|\.)\.after\(" -- '*.dart'`). One that returns `true` no longer
+  opens what a policy, an ability or a `before` hook refused, as in Laravel; what it
+  returned replaced every answer. In `before`, return `true` for those it opens for and
+  `null` for all others, since a `false` there refuses them everything. An `after` hook
+  still allows where nothing else answered (the ability is not defined, or its callback
+  or policy method returned `null` or is not written), and still refuses what was
+  allowed ([Authorization](auth.md#authorization)).
+- **Read the values first where a subquery is on another database**:
+  `final ids = await reports.pluck('id')`, then `whereIn('id', ids)`. A subquery made
+  for another database is an `ArgumentError`, also the one that `whereHas`, `withCount`
+  and the other aggregates make for a model with a `connection` of its own. It read a
+  table of that name on the connection of the query, or failed because there is none.
+  Look at subqueries and relations with one of the connections that this finds:
+
+  ```bash
+  git grep -nE "\bconnection: |ACTIVITY_LOGGER_DB_CONNECTION"
+  ```
+
+  Look for `ACTIVITY_LOGGER_DB_CONNECTION` in the `.env` of the server too: with it,
+  `whereHasMorph('causer', ...)` of the activity log is such a query. Two connections to
+  one server and database are fine; a replica under a host name of its own counts as
+  another server, so write the subquery on the connection of the query. In a test, two
+  `:memory:` databases are two, and a connection that is not configured is a
+  `ConfigException` ([Database](database.md#querying)).
+- **Give a model `keyType: .string` if its table holds keys that are no UUID or ULID**,
+  and set the keys yourself (`git grep -nE "keyType: .*\.(uuid|ulid)" -- '*.dart'`). A
+  route that binds a model by a `.uuid` or `.ulid` key answers `404` for any other value,
+  or calls the route's `missing`, without asking the database, as in Laravel. It found
+  such a row, for example one that a seeder wrote with the id `admin`.
+- **Name `useCurrentOnUpdate()` in the migration where Laravel made the column with it**
+  (`git grep -niE "schema:diff|on update current_timestamp"`):
+  `table.timestamp('seen_at').useCurrent().useCurrentOnUpdate()`. On MySQL and MariaDB
+  `dartisan schema:diff` now reports `on update` for a column that has it in only one of
+  the two databases, or with another precision, and ends with 1; it saw no difference. A
+  database that Daravel builds without it keeps the old time at an update. A
+  `defaultRaw('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')` goes on working: use one
+  of the two, not both ([Database](database.md#column-modifiers-that-depend-on-the-database)).
+- **`daravel_excel`: a damaged workbook can be a `ZipFormatException`**
+  (`git grep -nE "Excel\.(import|toArray)\(|XlsxReader" -- '*.dart'`): one with an element
+  of an extension that is not closed, or with more than 64 prefixes for its own elements.
+  It was read. Catch the exception where a user uploads the file.
+
+### 1.36: what gives another result, without an error
+
+- **Order a table with `.ulid` keys by `created_at` if both spellings are written to
+  it.** A new key, that of an access token included, is in lower case, as Laravel's
+  `HasUlids` writes it; it was in upper case. Rows with the old ids are found by them as
+  before. SQLite, and PostgreSQL with the `C` collation, sort the new ids after the old
+  ones, which is their order by age, but not while workers of 1.35 or a Laravel
+  application write to the same table. Look also at patterns that take capitals only, in
+  the clients too, and at code that compares with `Str.ulid()`, which stays in upper case
+  ([ORM](orm.md#uuids-and-ulids)):
+
+  ```bash
+  git grep -nE "keyType: .*\.ulid|HJKMNP"
+  ```
+- **Set a key of your own in a `creating` observer always, not only where there is
+  none** (`git grep -nw "creating" -- '*.dart'`). A new model with a `.uuid` or `.ulid`
+  key has it there already, as in Laravel; it was `null`, so `post.id ??= ...` no longer
+  sets yours.
+- **Ask the answer of `Gate.allows` where a policy throws an `AuthorizationException`**
+  (`git grep -nw "AuthorizationException" -- '*.dart'`). `Gate.allows`, `denies`, `check`,
+  `any`, `none` and `inspect` say that it is denied, as in Laravel; they let the exception
+  through, so a `catch` around them no longer runs. `Gate.authorize` throws as before.
+- **`daravel_excel`: take out the 1,462 days that an import adds itself**
+  (`git grep -nE "ExcelDate\.|date1904|1462" -- '*.dart'`). In an import of a workbook that
+  counts its days from 1904, an option of Excel for Mac, `ExcelDate.toDateTime` and
+  `ExcelDate.fromDateTime` use that system now, as in Laravel Excel. The dates were four
+  years and a day early, and stay so in rows that are stored already. Write
+  `date1904: false` in two places of such an import: for a date of another workbook that
+  it reads with `Excel.toArray` (`date1904: await Excel.date1904(other)` if that one may
+  be of either system), and for a number that it makes of a date and gives to an export or
+  an `XlsxWriter`, unless you give the `DateTime` itself. An explicit `date1904:` counts as
+  before, and jobs that the import dispatches are not changed ([Excel](excel.md)).
+- **`daravel_excel`: a cell no longer holds how its text is spoken**, such as the furigana
+  of a Japanese name; `XlsxReader` added that to an inline text. So an import that looks
+  a row up by such a text does not find the one that an earlier import stored. What Excel
+  writes for its extensions is left out too: because of it `XlsxReader.date1904` was as a
+  rule `false` for a workbook of the 1904 system from Excel 2013 or later.
+- **Add what describes a whole queue worker to `Context` before the worker begins**
+  (`git grep -nE "Job(Processing|Processed|Failed)|QueueWorker\(" -- '*.dart'`). What a
+  listener of these events adds goes with the job, as in Laravel; it stayed for the next
+  jobs and in the log entries of the worker. `schedule:work` does the same each minute for
+  the conditions of its tasks. Give each of two `QueueWorker`s that you run yourself a
+  scope, `app.run(() => worker.run(...))`: in one scope the end of a job of the one takes
+  away what the listeners of the other have added ([Context](background.md#context)).
+- **`JwksVerifier`: look at how often your provider lets you fetch its keys**
+  (`git grep -nE "JwksVerifier|refetchInterval" -- '*.dart'`). Tokens with a `kid` that is
+  not known can bring about 6 fetches a minute for each isolate and application container;
+  it was one. A new key of the provider is refused for about 10 seconds at most, no longer
+  for up to a minute. With `refetchInterval: const Duration(minutes: 6)` it is one fetch a
+  minute again ([JWKS](auth.md#tokens-of-an-identity-provider-rs256-jwks)).
+- **`SseStateChannel`: catch the error of a `publish` in the zone that calls it**
+  (`git grep -n "SseStateChannel" -- '*.dart'`), so for a `publish` from a listener in the
+  zone of the `listen`. That is where the error of one that waited behind another goes; it
+  went to the zone of the `publish` that ran before it.
+- **With `APP_PROCESSES` above 1, link one `storage/` into every release**
+  (`git grep -n "APP_PROCESSES"`, and in the settings of the server). The server now keeps
+  `server-<port>.json` and `server-<port>.lock` in `storage/framework`, for `serve:swap`
+  and `doctor --live`; one that cannot write them runs as before, with a warning in the
+  log. The embedded queue and scheduler (`SERVER_EMBED_*`) of a release that a swap starts
+  begin once it has taken over; they began beside those of the release that served
+  ([Deployment](deployment.md#waiting-for-the-outcome)).
+- **Take the `MALLOC_` settings out of the unit or the container** (`git grep -n "MALLOC_"`,
+  and on the server), if you have them from an earlier version of this guide. On Linux with
+  glibc the server, `queue:work`, `schedule:work` and `horizon` now give the memory of
+  large uploads and downloads back by themselves; without the settings they kept it. What
+  the environment sets still counts, and `MEMORY_GIVE_BACK=false` leaves glibc as it is
+  ([Deployment](deployment.md#vps-with-systemd-and-caddy)).
+
+### 1.36: new names
+
+- **`Subquery`, `EncryptedCast` and `StringEncrypter`** are new in `package:daravel`, and
+  `ServeSwapCommand` in `package:dartisan_cli`. Rename yours, or hide the package's name in
+  the import, where `dart analyze` reports a clash.
+- **An `extension` of your own that added what a class has now gives way to it**, and
+  nothing reports that: `useCurrentOnUpdate()`, `charset()` and `collation()` of a column,
+  `charset()` and `collation()` of a table, or `encryptStringSync()` of the `Encrypter`.
+  Delete yours
+  (`git grep -nE "extension (.* )?on (ColumnDefinition|Blueprint|Encrypter)" -- '*.dart'`).
+
+## Back to 1.35
+
+Your code goes back together with the packages, since code that uses something new, such
+as `Cast.encrypted`, `uniqueIds` or `useCurrentOnUpdate()`, does not compile with 1.35,
+and `ExcelDate` without `date1904: true` reads an import of the 1904 system there as one
+of 1900 again.
+
+- **On the server**, point `current` at the previous release and restart the server, the
+  workers and the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)). Do
+  not swap to it, neither with `serve:swap` nor with the deploy script that goes back by a
+  swap: the supervisor would stay the one of 1.36, and the `bin/server` of 1.35 does not
+  know `serve:swap`.
+- **In the unit file**, put `ExecReload=/bin/kill -HUP $MAINPID` back where you swap
+  with `APP_PROCESSES` above 1. Take `ExecReload` out for a server of one process, which a
+  `SIGHUP` stops in 1.35. Put the `MALLOC_` settings back if you had them. Then run
+  `sudo systemctl daemon-reload` before the restart.
+- **In `.env`** nothing has to go: 1.35 passes over `SERVER_SWAP`,
+  `SHUTDOWN_REPORT_FORCED` and `MEMORY_GIVE_BACK`. It runs a server with `SERVER_SWAP=true`
+  as one process on `APP_PORT`, so the proxy must still list that port.
+- **In the project**, put back the revision from before the upgrade, with its
+  `pubspec.yaml` and `pubspec.lock`, and run `dart pub get --enforce-lockfile`. A
+  bundle built with 1.36 must not be deployed any more: build again.
+
+1.36 has no migration of its own, so there is none to roll back. Servers and workers of
+both versions can run side by side on one database and one Redis while you change over,
+and while you go back. Know what they do not share:
+
+- **Columns with `Cast.encrypted` or `Cast.encryptedJson`.** 1.35 has no such cast. A model
+  there gives the encrypted text as it is stored, and writes plain text, which 1.36 then
+  cannot decrypt (`DecryptException` when the attribute is read). Begin to use the casts
+  once every process runs 1.36. After the way back, read such a column with
+  `await Crypt.decryptString(...)` and write it with `await Crypt.encryptString(...)`, which
+  1.35 has.
+- **Columns of `uniqueIds`.** 1.35 does not fill them. An insert fails where the column
+  must not be null: set the id in a `creating` observer there.
+- **ULID keys.** 1.35 writes them in upper case again and finds those in lower case. On
+  SQLite, and on PostgreSQL with the `C` collation, its new rows then sort before those of
+  1.36: order by `created_at`.
+- **`storage/framework/server-<port>.json`.** 1.35 neither writes nor reads it. A file or a
+  `.lock` that 1.36 left there does no harm.
+
+## Upgrading to 1.35
+
+This part is for an application that runs on Daravel 1.34.x, whether it stops at
+1.35 or goes on to a later one. It names every breaking change of 1.35. Each item
+begins with what to do or what is so now, and concerns you only when you use what it
+names. 1.35 requires Dart 3.14 or later, as 1.34 does. An application still on 1.33
+does [Upgrading to 1.34](#upgrading-to-134) below first.
+
+The steps are [those above](#the-steps). To stop at 1.35, name
+`">=1.35.0 <1.36.0"` for every Daravel package by hand and run `dart pub upgrade`:
+`^1.35.0` takes the later ones too. 1.35 has no migration of its own, and no setting
+that you must change.
+
+Look at two things first. No compiler, test or start reports them:
+
+- **Clients that join a base URL and a path.** `https://api.example.com/` and
+  `/posts` make `//posts`, which is a `404` now
+  ([below](#135-what-fails-while-it-runs)).
+- **`TINYINT(1)` and `BIT` columns on MySQL and MariaDB.** They read as the number
+  they hold ([below](#135-what-gives-another-result-without-an-error)).
 
 ### 1.35: what can stop the start
 
@@ -371,11 +596,11 @@ Look at two things first. No compiler, test or start reports them:
   they were told before. A relay whose connection can be lost implements
   `ReconnectingRelay`.
 
-## Back to 1.34
+### Back to 1.34
 
 Your code goes back together with the packages, since code that uses something new,
 such as `model.isForceDeleting` or `float(precision:)`, does not compile with 1.34, and
-some of what this page asks for means something else there: `givePermissionTo(3)` is a
+some of what this part asks for means something else there: `givePermissionTo(3)` is a
 name again, and the parameters of `uuid:4` are ignored.
 
 - **On the server**, point `current` at the previous release and restart the

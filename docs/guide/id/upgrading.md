@@ -1,30 +1,32 @@
 <!-- source: upgrading.md -->
-<!-- sha256:7952ac4e15f7 -->
-# Upgrade ke 1.35
+<!-- sha256:41b412630407 -->
+# Upgrade ke 1.36
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.34.x dan akan pindah
-ke 1.35. Semua perubahan yang tidak kompatibel di 1.35 disebutkan di sini.
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.35.x dan akan pindah
+ke 1.36. Semua perubahan yang tidak kompatibel di 1.36 disebutkan di sini.
 Setiap butir diawali dengan apa yang harus dikerjakan atau apa yang kini berlaku,
 dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya. Daftar
 lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.35 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.34. Aplikasi yang
-masih di 1.33 mengerjakan [Upgrade ke 1.34](#upgrade-ke-134) di bawah lebih dulu;
-sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.35 dalam satu langkah.
+1.36 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.35. Aplikasi yang
+masih di 1.34 mengerjakan [Upgrade ke 1.35](#upgrade-ke-135) di bawah lebih dulu;
+sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.36 dalam satu langkah.
 
-Periksa dua hal lebih dulu. Compiler, test, dan start tidak melaporkannya:
+Periksa dua hal lebih dulu. Compiler dan start tidak melaporkannya, dan test hanya
+melaporkannya bila melewati tempatnya:
 
-- **Klien yang menggabungkan base URL dengan path.** `https://api.example.com/` dan
-  `/posts` menjadi `//posts`, yang kini dijawab `404`
-  ([di bawah](#135-yang-gagal-saat-berjalan)).
-- **Kolom `TINYINT(1)` dan `BIT` di MySQL dan MariaDB.** Kini yang terbaca adalah angka
-  yang disimpannya ([di bawah](#135-yang-memberi-hasil-lain-tanpa-error)).
+- **Closure `async` yang membangun query.** Kini ditolak. Sebelumnya, kondisi yang
+  ditambahkan setelah `await` pertamanya tidak ikut ke dalam query
+  ([di bawah](#136-yang-gagal-saat-berjalan)).
+- **Hook `Gate.after` yang mengembalikan `true`.** Hook itu tidak lagi membuka apa yang
+  ditolak policy, jadi user yang mengandalkannya mendapat `403`
+  ([di bawah](#136-yang-gagal-saat-berjalan)).
 
-Di 1.35 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
+Di 1.36 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
 pun.
 
 ## Langkah-langkahnya
-<!-- sha256:6b44b092cfc7 -->
+<!-- sha256:59bf882eca8c -->
 
 1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang
    bisa ditemukan:
@@ -39,7 +41,7 @@ pun.
    dartisan doctor
    ```
 
-   Bila dikerjakan sendiri, tulis `^1.35.0` di `pubspec.yaml` untuk `daravel` dan
+   Bila dikerjakan sendiri, tulis `^1.36.0` di `pubspec.yaml` untuk `daravel` dan
    semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
    `dart pub upgrade`.
 2. Perbaiki apa yang disebut perintah-perintah itu. `doctor` membuat setiap singleton
@@ -51,10 +53,249 @@ pun.
 4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
    `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
 5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy.
-   1.35 tidak membawa migration sendiri.
+   1.36 tidak membawa migration sendiri.
+6. Restart server pada deploy pertama 1.36, juga bila deploy Anda biasanya memakai swap
+   (`SIGHUP`, `systemctl reload`):
 
-## Yang berubah di 1.35
-<!-- sha256:a44a8fa3a399 -->
+   ```bash
+   sudo systemctl daemon-reload     # when the unit file has changed
+   sudo systemctl restart api api-queue api-schedule
+   ```
+
+   Swap mengganti proses-proses server, bukan supervisor-nya, dan supervisor dari 1.35
+   tidak bisa memberi tahu `bin/server serve:swap` bagaimana swap itu berakhir. Mulai
+   deploy berikutnya perintah itu bisa Anda pakai, asalkan `bin/server.dart` meneruskan
+   argumennya (`Application.serveWith(createApp, arguments: args)`)
+   ([Deployment](deployment.md#menunggu-hasilnya)).
+
+## Yang berubah di 1.36
+<!-- sha256:7a3e519db81b -->
+
+### 1.36: yang bisa menghentikan start
+<!-- sha256:90e6d44ab8e2 -->
+
+- **Tambahkan case untuk nilai baru di `switch` atas semua jenis `Cast`, atau atas
+  `SchemaDifferenceKind` milik `dartisan_cli`**: `EncryptedCast()`, atau
+  `SchemaDifferenceKind.onUpdate`
+  (`git grep -nwE "JsonCast|missingTable" -- '*.dart'`). Tanpa case itu atau default,
+  `switch`-nya tidak lagi bisa dikompilasi; `dart analyze` menyebutkannya.
+
+### 1.36: yang gagal saat berjalan
+<!-- sha256:797d30dc6e46 -->
+
+- **Ambil nilainya sebelum query, bukan di dalam closure `async` yang membangun query
+  itu.** Closure yang membangun query atau tabel dan menghasilkan `Future` menjadi
+  `ArgumentError` sebelum query-nya berjalan. Dulu diterima, tetapi tidak ada yang
+  menunggunya: apa yang ditambahkannya setelah `await` pertama hilang, sehingga `SELECT`
+  memberi baris milik orang lain dan `DELETE` menghapus terlalu banyak. Periksa juga apa
+  yang selama ini dikerjakan tempat seperti itu. Ini berlaku untuk grup `where` dan
+  `whereNot`, `when`, `unless`, `tap`, join, scope, `whereHas`, `withCount` dan agregat
+  lainnya, eager load, `Schema.create` dan `Schema.table` (`migrate` berhenti di sana),
+  `where` milik `Rules.unique` dan `Rules.exists`, `constrain` milik `daravel_scout`, dan
+  `customSorts` milik `daravel_teorion`. Closure `async` tanpa `await` juga ditolak,
+  begitu pula yang mengembalikan `Future` dari sebuah query, misalnya
+  `tap((q) => q.count())`. Closure yang memang ditunggu tetap seperti semula: `chunk`,
+  `chunkById`, `DB.transaction` ([Database](database.md#kondisi-bersarang)). Pencarian ini
+  mengenal nama parameter yang lazim; tambahkan nama yang Anda pakai:
+
+  ```bash
+  git grep -nE "\((q|query|sub|join|table|(QueryBuilder|JoinBuilder|Blueprint|ModelQuery<[A-Za-z]+>) [a-z]+)(, *[a-z_]+)?\) (async|=>.*\.(count|exists|first|get|pluck|update|delete|insert)\()" -- '*.dart'
+  ```
+- **Pindahkan hook `Gate.after` yang mengizinkan sesuatu ke `Gate.before`**
+  (`git grep -nE "([gG]ate|\.)\.after\(" -- '*.dart'`). Hook yang mengembalikan `true`
+  tidak lagi membuka apa yang ditolak policy, ability, atau hook `before`, seperti di
+  Laravel; dulu apa yang dikembalikannya menggantikan jawaban apa pun. Di `before`,
+  kembalikan `true` untuk user yang diizinkan dan `null` untuk semua yang lain, karena
+  `false` di sana menolak segalanya bagi mereka. Hook `after` masih mengizinkan bila tidak
+  ada yang menjawab (ability-nya tidak didefinisikan, atau callback atau method policy-nya
+  mengembalikan `null` atau tidak ditulis), dan masih bisa menolak yang tadinya diizinkan
+  ([Otorisasi](auth.md#otorisasi)).
+- **Baca nilainya lebih dulu bila subquery-nya ada di database lain**:
+  `final ids = await reports.pluck('id')`, lalu `whereIn('id', ids)`. Subquery yang dibuat
+  untuk database lain menjadi `ArgumentError`, juga yang dibuat `whereHas`, `withCount`, dan
+  agregat lainnya untuk model yang punya `connection` sendiri. Dulu yang dibaca adalah tabel
+  bernama sama di koneksi query itu, atau query-nya gagal karena tabelnya tidak ada. Periksa
+  subquery dan relasi yang memakai salah satu koneksi yang ditemukan ini:
+
+  ```bash
+  git grep -nE "\bconnection: |ACTIVITY_LOGGER_DB_CONNECTION"
+  ```
+
+  Cari `ACTIVITY_LOGGER_DB_CONNECTION` juga di `.env` server: dengan pengaturan itu,
+  `whereHasMorph('causer', ...)` pada activity log termasuk query seperti ini. Dua koneksi
+  ke satu server dan satu database tidak bermasalah; replika dengan nama host sendiri
+  dianggap server lain, jadi tulis subquery-nya di koneksi query itu. Di test, dua database
+  `:memory:` dihitung dua, dan koneksi yang tidak dikonfigurasi menjadi `ConfigException`
+  ([Database](database.md#query)).
+- **Beri model `keyType: .string` bila tabelnya berisi key yang bukan UUID atau ULID**, lalu
+  isi sendiri key-nya (`git grep -nE "keyType: .*\.(uuid|ulid)" -- '*.dart'`). Route yang
+  mengikat model dengan key `.uuid` atau `.ulid` menjawab `404` untuk nilai lain, atau
+  memanggil `missing` milik route itu, tanpa bertanya ke database, seperti di Laravel. Dulu
+  baris seperti itu ditemukan, misalnya yang ditulis seeder dengan id `admin`.
+- **Sebutkan `useCurrentOnUpdate()` di migration bila Laravel membuat kolomnya dengan itu**
+  (`git grep -niE "schema:diff|on update current_timestamp"`):
+  `table.timestamp('seen_at').useCurrent().useCurrentOnUpdate()`. Di MySQL dan MariaDB,
+  `dartisan schema:diff` kini melaporkan `on update` untuk kolom yang memilikinya hanya di
+  salah satu dari kedua database, atau dengan presisi lain, dan berakhir dengan 1; dulu
+  bedanya tidak terlihat. Database yang dibangun Daravel tanpa itu mempertahankan waktu lama
+  saat ada update. `defaultRaw('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')` tetap
+  berjalan: pakai salah satu, jangan keduanya
+  ([Database](database.md#modifier-kolom-yang-bergantung-pada-database)).
+- **`daravel_excel`: workbook yang rusak bisa menjadi `ZipFormatException`**
+  (`git grep -nE "Excel\.(import|toArray)\(|XlsxReader" -- '*.dart'`): yang berisi elemen
+  ekstensi yang tidak ditutup, atau lebih dari 64 prefix untuk elemennya sendiri. Dulu
+  workbook seperti itu dibaca. Tangkap exception itu di tempat user mengunggah file.
+
+### 1.36: yang memberi hasil lain, tanpa error
+<!-- sha256:5159cee6f361 -->
+
+- **Urutkan tabel dengan key `.ulid` menurut `created_at` bila kedua ejaan ditulis ke
+  sana.** Key baru, termasuk milik access token, ditulis dengan huruf kecil, seperti yang
+  ditulis `HasUlids` di Laravel; dulu dengan huruf besar. Baris dengan id lama tetap
+  ditemukan dengan id-nya. SQLite, dan PostgreSQL dengan collation `C`, mengurutkan id baru
+  sesudah id lama, jadi urutannya tetap menurut umur, tetapi tidak selama worker 1.35 atau
+  aplikasi Laravel menulis ke tabel yang sama. Periksa juga pola yang hanya menerima huruf
+  besar, di klien juga, dan kode yang membandingkan dengan `Str.ulid()`, yang tetap memakai
+  huruf besar ([ORM](orm.md#uuid-dan-ulid)):
+
+  ```bash
+  git grep -nE "keyType: .*\.ulid|HJKMNP"
+  ```
+- **Di observer `creating`, isi key Anda sendiri selalu, bukan hanya bila belum ada**
+  (`git grep -nw "creating" -- '*.dart'`). Model baru dengan key `.uuid` atau `.ulid` sudah
+  memilikinya di sana, seperti di Laravel; dulu `null`, jadi `post.id ??= ...` tidak lagi
+  mengisi key Anda.
+- **Baca jawaban `Gate.allows` bila sebuah policy melempar `AuthorizationException`**
+  (`git grep -nw "AuthorizationException" -- '*.dart'`). `Gate.allows`, `denies`, `check`,
+  `any`, `none`, dan `inspect` menjawab bahwa aksinya ditolak, seperti di Laravel; dulu
+  exception itu diteruskan, jadi `catch` di sekitarnya tidak lagi berjalan. `Gate.authorize`
+  tetap melemparnya.
+- **`daravel_excel`: hapus 1.462 hari yang ditambahkan sendiri oleh sebuah impor**
+  (`git grep -nE "ExcelDate\.|date1904|1462" -- '*.dart'`). Di dalam impor workbook yang
+  menghitung harinya sejak 1904, sebuah opsi di Excel untuk Mac, `ExcelDate.toDateTime` dan
+  `ExcelDate.fromDateTime` kini memakai sistem itu, seperti di Laravel Excel. Dulu tanggalnya
+  terlalu awal empat tahun satu hari, dan tetap begitu di baris yang sudah tersimpan. Tulis
+  `date1904: false` di dua tempat dalam impor seperti itu: untuk tanggal dari workbook lain
+  yang dibacanya dengan `Excel.toArray` (`date1904: await Excel.date1904(other)` bila sistem
+  workbook itu bisa yang mana saja), dan untuk angka yang dibuatnya dari sebuah tanggal lalu
+  diberikan ke ekspor atau `XlsxWriter`, kecuali Anda memberikan `DateTime`-nya sendiri.
+  `date1904:` yang ditulis eksplisit tetap berlaku, dan job yang dikirim impor itu tidak
+  berubah ([Excel](excel.md)).
+- **`daravel_excel`: sel tidak lagi memuat cara membaca teksnya**, misalnya furigana pada nama
+  Jepang; dulu `XlsxReader` menambahkannya ke teks inline. Jadi impor yang mencari baris
+  dengan teks seperti itu tidak menemukan baris yang disimpan impor sebelumnya. Apa yang
+  ditulis Excel untuk ekstensinya juga dilewati: karena itulah `XlsxReader.date1904` dulu
+  umumnya `false` untuk workbook bersistem 1904 dari Excel 2013 atau lebih baru.
+- **Isi `Context` dengan apa yang berlaku untuk seluruh queue worker sebelum worker itu
+  mulai** (`git grep -nE "Job(Processing|Processed|Failed)|QueueWorker\(" -- '*.dart'`). Apa
+  yang ditambahkan listener event-event ini hilang bersama job-nya, seperti di Laravel; dulu
+  tetap ada untuk job berikutnya dan di entri log worker. `schedule:work` melakukan hal yang
+  sama setiap menit untuk kondisi task-nya. Beri masing-masing dari dua `QueueWorker` yang
+  Anda jalankan sendiri sebuah scope, `app.run(() => worker.run(...))`: di satu scope, akhir
+  job yang satu menghapus apa yang ditambahkan listener yang lain
+  ([Context](background.md#context)).
+- **`JwksVerifier`: periksa seberapa sering provider Anda mengizinkan kuncinya diambil**
+  (`git grep -nE "JwksVerifier|refetchInterval" -- '*.dart'`). Token dengan `kid` yang tidak
+  dikenal bisa menyebabkan 6 pengambilan per menit untuk setiap isolate dan container
+  aplikasi; dulu satu. Kunci baru milik provider ditolak paling lama sekitar 10 detik, bukan
+  lagi sampai satu menit. Dengan `refetchInterval: const Duration(minutes: 6)` kembali
+  menjadi satu pengambilan per menit
+  ([JWKS](auth.md#token-dari-identity-provider-rs256-jwks)).
+- **`SseStateChannel`: tangkap error sebuah `publish` di zone yang memanggilnya**
+  (`git grep -n "SseStateChannel" -- '*.dart'`), jadi untuk `publish` dari sebuah listener, di
+  zone tempat `listen` dipanggil. Ke sanalah perginya error dari `publish` yang menunggu
+  giliran; dulu ke zone milik `publish` yang berjalan sebelumnya.
+- **Dengan `APP_PROCESSES` di atas 1, tautkan satu `storage/` ke setiap rilis**
+  (`git grep -n "APP_PROCESSES"`, dan di pengaturan server). Server kini menyimpan
+  `server-<port>.json` dan `server-<port>.lock` di `storage/framework`, untuk `serve:swap`
+  dan `doctor --live`; server yang tidak bisa menulisnya tetap berjalan seperti semula, dengan
+  peringatan di log. Queue dan scheduler tertanam (`SERVER_EMBED_*`) dari rilis yang dimulai
+  sebuah swap baru bekerja setelah rilis itu mengambil alih; dulu sudah bekerja di samping
+  milik rilis yang masih melayani ([Deployment](deployment.md#menunggu-hasilnya)).
+- **Hapus pengaturan `MALLOC_` dari unit atau container** (`git grep -n "MALLOC_"`, dan di
+  server), bila Anda mengambilnya dari versi panduan ini yang lebih lama. Di Linux dengan
+  glibc, server, `queue:work`, `schedule:work`, dan `horizon` kini mengembalikan sendiri
+  memori bekas unggahan dan unduhan besar; dulu, tanpa pengaturan itu, memorinya tetap
+  dipegang. Apa yang diatur di environment tetap berlaku, dan `MEMORY_GIVE_BACK=false`
+  membiarkan glibc apa adanya ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
+
+### 1.36: nama baru
+<!-- sha256:031ee447f98f -->
+
+- **`Subquery`, `EncryptedCast`, dan `StringEncrypter`** baru di `package:daravel`, dan
+  `ServeSwapCommand` di `package:dartisan_cli`. Ganti nama milik Anda, atau sembunyikan nama
+  dari package di import-nya, bila `dart analyze` melaporkan bentrok.
+- **`extension` buatan sendiri yang menambahkan apa yang kini dimiliki class-nya tidak dipakai
+  lagi**, dan tidak ada yang melaporkannya: `useCurrentOnUpdate()`, `charset()`, dan
+  `collation()` pada kolom, `charset()` dan `collation()` pada tabel, atau
+  `encryptStringSync()` pada `Encrypter`. Hapus milik Anda
+  (`git grep -nE "extension (.* )?on (ColumnDefinition|Blueprint|Encrypter)" -- '*.dart'`).
+
+## Kembali ke 1.35
+<!-- sha256:33c942453525 -->
+
+Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru, misalnya
+`Cast.encrypted`, `uniqueIds`, atau `useCurrentOnUpdate()`, tidak bisa dikompilasi dengan 1.35,
+dan `ExcelDate` tanpa `date1904: true` di sana kembali membaca impor bersistem 1904 sebagai
+sistem 1900.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server, worker, dan
+  scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)). Jangan memakai swap
+  untuk itu, baik dengan `serve:swap` maupun dengan skrip deploy yang kembali lewat swap:
+  supervisor-nya akan tetap milik 1.36, dan `bin/server` dari 1.35 tidak mengenal
+  `serve:swap`.
+- **Di file unit**, kembalikan `ExecReload=/bin/kill -HUP $MAINPID` bila Anda memakai swap
+  dengan `APP_PROCESSES` di atas 1. Hapus `ExecReload` untuk server satu proses, yang di 1.35
+  berhenti karena `SIGHUP`. Kembalikan pengaturan `MALLOC_` bila dulu ada. Lalu jalankan
+  `sudo systemctl daemon-reload` sebelum restart.
+- **Di `.env`** tidak ada yang perlu dihapus: 1.35 mengabaikan `SERVER_SWAP`,
+  `SHUTDOWN_REPORT_FORCED`, dan `MEMORY_GIVE_BACK`. Server dengan `SERVER_SWAP=true`
+  dijalankannya sebagai satu proses di `APP_PORT`, jadi proxy harus tetap mencantumkan port
+  itu.
+- **Di project**, kembalikan revisi dari sebelum upgrade beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang dibangun
+  dengan 1.36 tidak boleh di-deploy lagi: build ulang.
+
+1.36 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan worker
+dari kedua versi bisa berjalan berdampingan di satu database dan satu Redis selama Anda
+berpindah, dan selama Anda kembali. Ketahui apa yang tidak mereka bagi:
+
+- **Kolom dengan `Cast.encrypted` atau `Cast.encryptedJson`.** 1.35 tidak punya cast itu. Model
+  di sana memberi teks terenkripsi seperti yang tersimpan, dan menulis teks biasa, yang
+  kemudian tidak bisa didekripsi 1.36 (`DecryptException` saat atributnya dibaca). Mulailah
+  memakai cast ini setelah semua proses menjalankan 1.36. Setelah kembali, baca kolom seperti
+  itu dengan `await Crypt.decryptString(...)` dan tulis dengan
+  `await Crypt.encryptString(...)`, yang sudah ada di 1.35.
+- **Kolom `uniqueIds`.** 1.35 tidak mengisinya. Insert gagal bila kolomnya tidak boleh null: isi
+  id-nya di observer `creating` di sana.
+- **Key ULID.** 1.35 kembali menulisnya dengan huruf besar, dan tetap menemukan yang berhuruf
+  kecil. Di SQLite, dan di PostgreSQL dengan collation `C`, baris barunya lalu terurut sebelum
+  baris dari 1.36: urutkan menurut `created_at`.
+- **`storage/framework/server-<port>.json`.** 1.35 tidak menulis dan tidak membacanya. File itu
+  atau `.lock` yang ditinggalkan 1.36 di sana tidak mengganggu.
+
+## Upgrade ke 1.35
+<!-- sha256:88d47022cdc2 -->
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.34.x, baik yang berhenti di 1.35
+maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak kompatibel di 1.35
+disebutkan di sini. Setiap butir diawali dengan apa yang harus dikerjakan atau apa yang
+kini berlaku, dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya. 1.35
+mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.34. Aplikasi yang masih di 1.33
+mengerjakan [Upgrade ke 1.34](#upgrade-ke-134) di bawah lebih dulu.
+
+Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
+1.35, tulis sendiri `">=1.35.0 <1.36.0"` untuk semua package Daravel, lalu jalankan
+`dart pub upgrade`: `^1.35.0` juga mengambil versi sesudahnya. 1.35 tidak membawa
+migration sendiri, dan tidak ada pengaturan yang harus diubah.
+
+Periksa dua hal lebih dulu. Compiler, test, dan start tidak melaporkannya:
+
+- **Klien yang menggabungkan base URL dengan path.** `https://api.example.com/` dan
+  `/posts` menjadi `//posts`, yang kini dijawab `404`
+  ([di bawah](#135-yang-gagal-saat-berjalan)).
+- **Kolom `TINYINT(1)` dan `BIT` di MySQL dan MariaDB.** Kini yang terbaca adalah angka
+  yang disimpannya ([di bawah](#135-yang-memberi-hasil-lain-tanpa-error)).
 
 ### 1.35: yang bisa menghentikan start
 <!-- sha256:68bdcf0f565f -->
@@ -399,12 +640,12 @@ pun.
   yang juga diberitahukan sebelumnya. Relay yang koneksinya bisa terputus mengimplementasikan
   `ReconnectingRelay`.
 
-## Kembali ke 1.34
-<!-- sha256:e3140235fe1d -->
+### Kembali ke 1.34
+<!-- sha256:5752e500179b -->
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru, misalnya
 `model.isForceDeleting` atau `float(precision:)`, tidak bisa dikompilasi dengan 1.34, dan
-sebagian dari yang diminta halaman ini berarti lain di sana: `givePermissionTo(3)` kembali
+sebagian dari yang diminta bagian ini berarti lain di sana: `givePermissionTo(3)` kembali
 berarti sebuah nama, dan parameter `uuid:4` diabaikan.
 
 - **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
