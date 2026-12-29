@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/buffered_web_socket.dart';
 import 'package:daravel/src/http/sse_body.dart';
 import 'package:test/test.dart';
 
@@ -169,7 +170,24 @@ void main() {
     late StreamController<Object?> source;
     late SseBody body;
 
+    /// What a test waits instead of [BufferedWebSocket.closeGraceCap], once it
+    /// says so, and how often that was.
+    Duration? grace;
+    var graces = 0;
+    final hurried = ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        if (grace case final shorter?
+            when duration == BufferedWebSocket.closeGraceCap) {
+          graces++;
+          return parent.createTimer(zone, shorter, callback);
+        }
+        return parent.createTimer(zone, duration, callback);
+      },
+    );
+
     setUp(() async {
+      grace = null;
+      graces = 0;
       source = StreamController<Object?>();
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -192,7 +210,7 @@ void main() {
         kernel: app.kernel,
         logger: Logger(minimumLevel: LogLevel.critical),
       );
-      await engine.start();
+      await runZoned(engine.start, zoneSpecification: hurried);
     });
 
     tearDown(() async {
@@ -260,32 +278,28 @@ void main() {
       return engine.inFlight == 0;
     }
 
-    test(
-      'a client that never reads loses its connection a second after it '
-      'was cut off',
-      () async {
-        final socket = await ask(); // ignore: close_sinks
-        await standStill();
-        expect(engine.inFlight, 1);
-        // Not at once: it may come back to life.
-        expect(await answered(const Duration(milliseconds: 700)), isFalse);
-        expect(
-          await answered(const Duration(seconds: 5)),
-          isTrue,
-          reason: 'its connection has ended',
-        );
-        // It finds out as soon as it reads.
-        final rest = await socket
-            .fold<int>(0, (sum, bytes) => sum + bytes.length)
-            .then<Object>((sum) => sum, onError: (Object error) => error)
-            .timeout(const Duration(seconds: 5));
-        expect(rest, anyOf(isA<int>(), isA<SocketException>()));
-        expect(app.container.make<SlowClients>().count(SlowClients.sse), 1);
-      },
-      skip: Platform.isLinux
-          ? false
-          : 'Only Linux tells which bytes arrived: elsewhere it has longer.',
-    );
+    test('a client that never reads loses its connection 30 seconds after it '
+        'was cut off', () async {
+      final socket = await ask(); // ignore: close_sinks
+      grace = const Duration(seconds: 1);
+      await standStill();
+      expect(engine.inFlight, 1);
+      // Not at once: it may come back to life.
+      expect(await answered(const Duration(milliseconds: 700)), isFalse);
+      expect(graces, greaterThan(0));
+      expect(
+        await answered(const Duration(seconds: 5)),
+        isTrue,
+        reason: 'its connection has ended',
+      );
+      // It finds out as soon as it reads.
+      final rest = await socket
+          .fold<int>(0, (sum, bytes) => sum + bytes.length)
+          .then<Object>((sum) => sum, onError: (Object error) => error)
+          .timeout(const Duration(seconds: 5));
+      expect(rest, anyOf(isA<int>(), isA<SocketException>()));
+      expect(app.container.make<SlowClients>().count(SlowClients.sse), 1);
+    });
 
     test('a client that comes back to life in time gets whole events, then '
         'the reconnect delay, and none of what was queued', () async {
@@ -317,6 +331,10 @@ void main() {
     test('a client that reads slowly but steadily is not cut in the middle '
         'of an event, however long that takes', () async {
       final socket = await ask(); // ignore: close_sinks
+      if (Platform.isLinux) {
+        // It tells which bytes arrived, so at this speed a second is enough.
+        grace = const Duration(seconds: 1);
+      }
       final large = await standStill();
       final watch = Stopwatch()..start();
       final got = BytesBuilder();

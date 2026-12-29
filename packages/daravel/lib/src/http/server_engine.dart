@@ -3175,12 +3175,12 @@ final class ServerEngine {
   /// [_streams] tells meanwhile.
   ///
   /// A client that was cut off for being slow ([SseBody]) has
-  /// [BufferedWebSocket.slowClientGrace] from the last byte it took, then its
-  /// connection ends: `dart:io` would wait for it for as long as it keeps
-  /// that open. Where the system does not tell which bytes arrived
-  /// ([RequestFramingSocket.reached]) it has
-  /// [BufferedWebSocket.closeGraceCap] from the last chunk: what the system
-  /// has taken and not sent yet may be megabytes.
+  /// [BufferedWebSocket.closeGraceCap] from the last byte that arrived, or
+  /// from the last chunk where the system does not tell that
+  /// ([RequestFramingSocket.reached]). Then its connection ends: `dart:io`
+  /// would wait for it for as long as it keeps that open. Not sooner: the
+  /// system of a client that reads steadily, but slowly, makes room in steps
+  /// of hundreds of kilobytes, and nothing arrives between two of them.
   Future<void> _write(
     Response response,
     HttpRequest httpRequest,
@@ -3196,10 +3196,7 @@ final class ServerEngine {
         (int, int?) taken() => (events.taken, socket?.reached?.bytes);
         void wait() {
           final before = taken();
-          final grace = before.$2 == null
-              ? BufferedWebSocket.closeGraceCap
-              : BufferedWebSocket.slowClientGrace;
-          giveUp = Timer(grace, () {
+          giveUp = Timer(BufferedWebSocket.closeGraceCap, () {
             if (taken() == before) {
               httpRequest.response.deadline = Duration.zero;
             } else {

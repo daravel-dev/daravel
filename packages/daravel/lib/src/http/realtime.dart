@@ -875,13 +875,13 @@ final class SlowClients {
 /// second. Much for a moment (one event larger than the limit, or several
 /// at once) is no slow client: a write may end late, on a slow network and
 /// always on Windows, and until then the response takes nothing, so what
-/// waits becomes less by a whole event at a time. Past four
-/// times the limit the stream ends at once, which bounds the memory. What
-/// waits for a client that is cut off is dropped: it gets the rest of the
-/// event it is taking, then the `retry:` line. A paused source would queue its events there instead, unbounded and
-/// unseen. With [maxBufferedBytes] null the source is paused while the
-/// client is behind (a generator that honours pause, with nothing queued
-/// behind it).
+/// waits becomes less by a whole event at a time. Past four times the limit
+/// the stream ends at once, which bounds the memory. What waits for a client
+/// that is cut off is dropped: it gets the rest of the event it is taking,
+/// then the `retry:` line. A paused source would queue its events there
+/// instead, unbounded and unseen. With [maxBufferedBytes] null the source is
+/// paused while the client is behind (a generator that honours pause, with
+/// nothing queued behind it).
 Stream<List<int>> sseStream(
   Stream<Object?> events, {
   Object? endStreamWith = '</stream>',

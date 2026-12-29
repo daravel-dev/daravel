@@ -432,8 +432,8 @@ final class Response {
   /// nothing on an idle connection), which then cancels [events]. A client
   /// that stays more than [maxBufferedBytes] behind gets a `retry:` line and
   /// the end of the stream instead of what was queued, so it reconnects and
-  /// the server does not queue for it ([defaultSseMaxBufferedBytes]; null pauses [events] instead, see
-  /// [sseStream]).
+  /// the server does not queue for it ([defaultSseMaxBufferedBytes]; null
+  /// pauses [events] instead, see [sseStream]).
   factory Response.sse(
     Stream<Object?> events, {
     Object? endStreamWith = '</stream>',

@@ -482,8 +482,7 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   menerima sisa event yang sedang diambilnya, lalu `retry: 1000`. Kalau tidak
   boleh ada event yang terlewat, beri setiap event sebuah `id` dan lanjutkan
   dari `last-event-id`. Client yang setelah itu tidak mengambil apa pun selama
-  sedetik lagi kehilangan koneksinya (30 detik di sistem selain Linux, yang
-  tidak memberi tahu apa yang sudah sampai; di engine native,
+  30 detik kehilangan koneksinya (dengan `core` dari engine native, selama
   `HTTP_NATIVE_SEND_TIMEOUT`). Satu event yang lebih besar dari batas itu
   tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
   sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
