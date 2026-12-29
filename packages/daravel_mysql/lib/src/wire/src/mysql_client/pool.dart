@@ -271,6 +271,9 @@ class MySQLConnectionPool {
       try {
         await pooled.connection.close();
       } catch (_) {}
+      // Daravel: close() refuses one that waits for an answer, which may never
+      // come: this fails its statement.
+      pooled.connection.getSocket().destroy();
     }
     _idleConnections.clear();
     _activeConnections.clear();
@@ -278,8 +281,15 @@ class MySQLConnectionPool {
 
   /// Daravel: [close], and nothing is opened again: a task that waited longer
   /// than that would leave its connection behind in a pool that nobody closes.
+  /// Those that wait for a connection now are told.
   Future<void> closeForGood() {
     _isOver = true;
+    final waiting = _waiters.toList();
+    _waiters.clear();
+    for (final waiter in waiting) {
+      waiter.turn.completeError(
+          MySQLClientException('Connection closed'), StackTrace.current);
+    }
     return close();
   }
 
@@ -593,7 +603,7 @@ class MySQLConnectionPool {
 
     _activeConnections.remove(pooled);
 
-    if (_shouldRecycle(pooled, pooled.lastUsed)) {
+    if (_isOver || _shouldRecycle(pooled, pooled.lastUsed)) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
