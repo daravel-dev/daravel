@@ -425,6 +425,12 @@ void main() {
     // least quadratically).
     final strict = Platform.environment['DARAVEL_STRICT_TIMING'] == '1';
 
+    // For these the pattern engine keeps a stack that grows with the text.
+    // Once a server has started in the process (NativeMemory.giveBack), Linux
+    // gives a stack of more than 128 KB as fresh memory each time: that of
+    // the larger text, not that of the smaller. 45 times was seen on GitHub.
+    const stacked = {'alpha', 'alpha_num', 'alpha_dash'};
+
     // The fastest of several runs: GC pauses and scheduling only ever add
     // time, so the minimum is the least noisy estimate on shared CI runners.
     Future<int> fastestMicros(String input, String rule) async {
@@ -444,8 +450,10 @@ void main() {
       test('$rule scales linearly on 100 KB input', () async {
         for (final MapEntry(key: label, value: shape) in shapes.entries) {
           const within = Duration(milliseconds: 250);
+          final limit = growthLimit * (stacked.contains(rule) ? 2 : 1);
           final (:ratio, :large, :spans) = await measureGrowth(
             100000,
+            limit: limit,
             within: within,
             (n) {
               final data = {'v': shape(n)};
@@ -457,11 +465,7 @@ void main() {
             lessThan(within.inMicroseconds),
             reason: '$rule on $label: $spans',
           );
-          expect(
-            ratio,
-            lessThan(growthLimit),
-            reason: '$rule on $label: $spans',
-          );
+          expect(ratio, lessThan(limit), reason: '$rule on $label: $spans');
           if (strict) {
             expect(
               await fastestMicros(shape(100000), rule),
