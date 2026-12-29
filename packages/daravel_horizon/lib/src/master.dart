@@ -832,10 +832,15 @@ final class HorizonMaster {
     }
     // Counted again on each spawn: a worker joins the pool before its
     // spawn is awaited, and a resize the caller did not wait for may run
-    // beside this one.
-    int running() => pool.where((w) => !w.stopping).length;
-    while (running() < total && !_stopping && !_scalingPaused(plan)) {
-      await _spawn(plan, queuesFor(running()));
+    // beside this one. A worker that went down waits for its delay
+    // ([_replaceLater]), and its place is taken: the resize would start the
+    // next at once, over and over. An evaluation of an `auto` pool fills
+    // the places that were vacant before it.
+    final vacant = plan.balance == BalanceStrategy.auto ? _vacancies(plan) : 0;
+    int taken() =>
+        pool.where((w) => !w.stopping).length + _vacancies(plan) - vacant;
+    while (taken() < total && !_stopping && !_scalingPaused(plan)) {
+      await _spawn(plan, queuesFor(taken()));
     }
   }
 
@@ -843,6 +848,10 @@ final class HorizonMaster {
   bool _scalingPaused(SupervisorPlan plan) =>
       plan.balance == BalanceStrategy.auto &&
       (_paused || _pausedPlans.contains(plan.name.value));
+
+  /// How many workers of [plan] are gone and wait to be replaced.
+  int _vacancies(SupervisorPlan plan) => _vacant[plan.name.value] ?? 0;
+  final Map<String, int> _vacant = {};
 
   Future<HorizonWorker> _spawn(SupervisorPlan plan, String queues) async {
     final planName = plan.name.value;
@@ -1718,13 +1727,16 @@ final class HorizonMaster {
       ..add(now);
     final delay = _crashDelay(recent.length);
     logger.error('$what; starting another in ${delay.inMilliseconds} ms.');
-    _timers.add(
-      Timer(delay, () {
-        if (!_stopping) {
-          _replace(plan, queues);
-        }
-      }),
-    );
+    _vacant[plan.name.value] = _vacancies(plan) + 1;
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _timers.remove(timer);
+      _vacant[plan.name.value] = _vacancies(plan) - 1;
+      if (!_stopping) {
+        _replace(plan, queues);
+      }
+    });
+    _timers.add(timer);
   }
 
   /// Starts a worker on [queues] in place of one that is gone, unless the

@@ -651,6 +651,71 @@ void main() {
     expect([for (final w in master.workers('s')) w.queues], ['a', 'b']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a pool of workers that cannot run is not filled over and over while '
+      'it starts: a vacancy that waits for its delay is taken', () async {
+    final log = StringBuffer();
+    final master = HorizonMaster(
+      brokenApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 4,
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+      store: _CountingChannel(),
+      crashDelay: (_) => const Duration(seconds: 5),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    unawaited(master.start());
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect('started on [a]'.allMatches('$log').length, 4);
+    // Each vacancy is filled after its delay.
+    await until(
+      () => 'started on [a]'.allMatches('$log').length >= 8,
+      'the workers in their place',
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a timer that started another worker is not kept', () async {
+    final timers = _Timers();
+    await timers.watch(() async {
+      final log = StringBuffer();
+      final master = HorizonMaster(
+        brokenApp,
+        const HorizonConfig(
+          plans: [
+            SupervisorPlan(
+              name: SupervisorName('s'),
+              queues: [QueueName('a')],
+              balance: BalanceStrategy.off,
+              maxProcesses: 1,
+            ),
+          ],
+          heartbeat: Duration(seconds: 1),
+        ),
+        driver: (_) => _HeldDriver(),
+        logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+        store: _CountingChannel(),
+        crashDelay: (_) => const Duration(milliseconds: 20),
+      );
+      await master.start();
+      await until(
+        () => 'started on [a]'.allMatches('$log').length > 3,
+        'three workers in place of others',
+      );
+      await master.stop(timeout: const Duration(seconds: 5));
+    });
+    expect(timers.cancelledLate, 0);
+    expect(timers.live, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a master whose start fails keeps no worker of the plans it had '
       'started', () async {
     final driver = _DownDriver();
