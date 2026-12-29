@@ -101,7 +101,8 @@ final class ScalingDecision {
   /// Workers polling every queue in priority order.
   final int shared;
 
-  /// Why: `off`, `simple`, `scale-up`, `scale-down`, `hold`, `wait-calm`.
+  /// Why: `off`, `simple`, `scale-up`, `scale-down`, `hold`, `wait-calm`, or
+  /// `paused` (not scaled).
   final String reason;
 
   /// The state for the next evaluation.

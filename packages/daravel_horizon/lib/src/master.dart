@@ -674,15 +674,26 @@ final class HorizonMaster {
       service: _states[name]?.service ?? const {},
       calm: _states[name]?.calm ?? 0,
     );
-    final decision = decide(
-      ScalingInput(
-        plan: plan,
-        queues: loads,
-        alpha: config.ewmaAlpha,
-        jobsPerProcess: config.jobsPerProcess,
-      ),
-      previous,
-    );
+    // Paused, the queue grows because nobody works it, and more workers
+    // would not either: not scaled until it goes on, as in Laravel.
+    final paused = _paused || _pausedPlans.contains(name);
+    final decision = paused
+        ? ScalingDecision(
+            total: previous.workers,
+            perQueue: const {},
+            shared: previous.workers,
+            reason: 'paused',
+            state: previous,
+          )
+        : decide(
+            ScalingInput(
+              plan: plan,
+              queues: loads,
+              alpha: config.ewmaAlpha,
+              jobsPerProcess: config.jobsPerProcess,
+            ),
+            previous,
+          );
     _states[name] = decision.state;
     final assignments = <String>[
       for (final MapEntry(key: q, value: n) in decision.perQueue.entries)
@@ -690,7 +701,7 @@ final class HorizonMaster {
       for (var i = 0; i < decision.shared; i++)
         [for (final q in plan.queues) q.value].join(','),
     ];
-    if (!_stopping) {
+    if (!_stopping && !paused) {
       await _resize(plan, decision.total, assignments);
     }
     onEvent?.call('SupervisorLooped', {

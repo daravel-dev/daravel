@@ -559,6 +559,41 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a paused supervisor is not scaled: its queue grows because nobody '
+      'works it, and more workers would not either', () async {
+    const plan = SupervisorPlan(
+      name: SupervisorName('s'),
+      queues: [QueueName('a')],
+      balance: BalanceStrategy.auto,
+      minProcesses: 1,
+      maxProcesses: 3,
+      balanceMaxShift: 3,
+      // No periodic evaluation during the test: only those below.
+      balanceCooldown: Duration(hours: 1),
+      sleep: Duration(milliseconds: 50),
+    );
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(plans: [plan], heartbeat: Duration(seconds: 1)),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    master.pause();
+    await master.balance(plan);
+    expect(master.workers('s'), hasLength(1), reason: 'horizon:pause');
+    master
+      ..pauseSupervisor('s')
+      ..resume();
+    await master.balance(plan);
+    expect(master.workers('s'), hasLength(1), reason: 'pause-supervisor');
+    master.resumeSupervisor('s');
+    await master.balance(plan);
+    expect(master.workers('s'), hasLength(3), reason: 'works again');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   HorizonMaster idle(
     CacheStore signals,
     CoordinatorChannel channel, [
