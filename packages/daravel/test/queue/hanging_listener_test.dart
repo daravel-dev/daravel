@@ -153,6 +153,25 @@ void main() {
     });
   }
 
+  test('also for a job that a supervisor has failed before it ran', () {
+    return app.run(() async {
+      _hook = () async {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        _log.add('slow');
+      };
+      await Queue.push(const _Mail());
+      await QueueWorker(Queue.manager).runNextJob(
+        Queue.connection(),
+        WorkerOptions(
+          timeout: const Duration(seconds: 5),
+          failBeforeRun: (_) => StateError('its worker was killed'),
+        ),
+      );
+      expect(_log, ['failed()', 'slow', 'told']);
+      expect(processor.abandonedHandlers, 0);
+    });
+  });
+
   test('one that is slower than the job may be is waited for', () async {
     await app.run(() async {
       _throws = true;
