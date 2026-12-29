@@ -855,9 +855,11 @@ logged, and the task runs all the same. As in Laravel,
 `onOneServer` locks name the task's expression and name and the minute the
 run started, so a slow task before it cannot carry it into the next minute
 on one server. The lock is kept for 23 hours from that minute (an hour in
-Laravel), so a server that comes to the task hours late does not run it again;
-unnamed jobs of one class are told apart by their data, and
-an unnamed closure needs `named(...)`.
+Laravel), so a server that comes to the task hours late does not run it again.
+One that comes more than 23 hours late leaves the task out, and the log says
+so: nothing tells it any more whether another server ran it. Unnamed jobs of
+one class are told apart by their data, and an unnamed closure needs
+`named(...)`.
 
 Cron expressions are read in `SCHEDULE_TIMEZONE` (Laravel's
 `app.schedule_timezone`), or in UTC when it is not set, unless a task names

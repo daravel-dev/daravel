@@ -945,7 +945,9 @@ berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
 nama task serta menit saat run dimulai, sehingga task lambat sebelumnya
 tidak bisa menggesernya ke menit berikutnya di satu server. Lock itu disimpan 23 jam sejak menit
 tersebut (di Laravel satu jam), jadi server yang baru sampai ke task itu
-berjam-jam kemudian tidak menjalankannya lagi; job tanpa nama
+berjam-jam kemudian tidak menjalankannya lagi. Server yang terlambat lebih
+dari 23 jam melewatkan task itu dan mencatatnya di log, sebab tidak ada lagi
+yang memberi tahu apakah server lain sudah menjalankannya. Job tanpa nama
 dari class yang sama dibedakan lewat datanya, dan closure tanpa nama
 membutuhkan `named(...)`.
 

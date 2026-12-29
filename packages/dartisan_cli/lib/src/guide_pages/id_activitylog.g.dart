@@ -36,10 +36,10 @@ tanpa `batch_uuid`); paket ini mengikuti v4 (4.x), yang didukung Laravel
 12 bersama v5.
 
 Dengan `ACTIVITY_LOGGER_DB_CONNECTION`, tabelnya dibuat di koneksi itu; tabel
-`migrations` tetap di koneksi default. Rollback menghapus tabel di sana hanya
-bila kosong. Tabel yang berisi baris dibiarkan, karena database itu mungkin
-juga dipakai aplikasi lain, dan log menyebut nama tabel, koneksinya, dan
-perintah untuk menghapusnya. Aplikasi yang menjalankan migration ini sebelum
+`migrations` tetap di koneksi default. Rollback menghapus tabelnya hanya bila
+kosong, di koneksi mana pun. Tabel yang berisi baris dibiarkan, karena baris itu
+mungkin milik aplikasi lain, dan keluarannya (atau log, untuk koneksi
+tersendiri) menyebut perintah untuk menghapusnya. Aplikasi yang menjalankan migration ini sebelum
 memilih koneksi tersebut punya tabelnya di koneksi default dan migration-nya
 sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: mencatat
 aktivitas lalu gagal, dan log menyebut apa yang harus dijalankan. Jalankan

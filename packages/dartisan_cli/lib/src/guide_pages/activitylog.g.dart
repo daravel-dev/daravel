@@ -36,9 +36,9 @@ follows v4 (4.x), which Laravel 12 supports alongside v5.
 
 With `ACTIVITY_LOGGER_DB_CONNECTION` the table is made on that connection; the
 `migrations` table stays on the default connection. A rollback drops the table
-there only when it is empty. One with rows stays, since that database may be
-another application's too, and the log names it, the connection and the
-statement that drops it. An application that ran the migration before it chose
+only when it is empty, on either connection. One with rows stays, since they may
+be another application's, and the output, or the log for a connection of its own,
+has the statement that drops it. An application that ran the migration before it chose
 the connection has the table on the default one and the migration recorded as
 run, so `migrate` has nothing to do: logging an activity then fails, and the
 log says what to run. Run `delete from migrations where migration =

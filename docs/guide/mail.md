@@ -236,7 +236,9 @@ Laravel's `make:notifications-table` table (`id` UUID, `type`,
 `notifiable_type`/`notifiable_id`, `data`, `read_at`, timestamps), and it
 is created only when missing, so a database Laravel already migrated works
 as it is. A rollback drops it only when it is empty: one with rows stays, since
-they may be Laravel's, and the output has the statement that drops it. Rows are
+they may be Laravel's, and the output has the statement that drops it. PostgreSQL
+locks the table before it looks; on MySQL and MariaDB stop the application first,
+for a row written between the look and the drop goes with the table. Rows are
 written as Laravel writes them:
 
 - `type` is `App\Notifications\InvoicePaid` (override `databaseType`);

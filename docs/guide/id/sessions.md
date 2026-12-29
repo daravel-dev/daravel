@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:243252775746 -->
+<!-- sha256:e9b6f5e560ab -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -128,10 +128,10 @@ Dengan beberapa isolate atau server, pakai `database` atau `redis` (atau
 driver `file` di satu mesin): driver `array` hanya memori satu isolate.
 `CreateSessionsTable` membuat tabel Laravel dan tidak berbuat apa-apa bila
 tabelnya sudah ada. Dengan driver `database`, tabelnya dibuat di
-`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Bila itu
-koneksi lain, rollback menghapus tabelnya hanya bila kosong. Bila berisi
-baris, tabelnya dibiarkan, dan log menyebut nama tabel, koneksinya, dan
-perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
+`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Rollback
+menghapus tabelnya hanya bila kosong, di koneksi mana pun. Bila berisi baris,
+tabelnya dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya (atau
+log, untuk koneksi tersendiri) menyebut perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
 memilih koneksi tersebut punya tabelnya di koneksi default dan migrasinya
 sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: request lalu
 gagal, dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from
