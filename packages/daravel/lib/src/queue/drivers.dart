@@ -1610,51 +1610,80 @@ final class DatabaseQueue
         : Duration(seconds: now - (oldest as num).toInt());
   }
 
-  /// Deletes every row of [queue], as Laravel's; those that wait and have a
-  /// unique lock first, a page at a time ([onCleared]). The lock of a job that
-  /// a worker has is given back by that worker, when it is done.
+  /// Deletes the rows that [queue] has now, as Laravel's; those that wait and
+  /// may have a unique lock a page at a time ([onCleared]). The lock of a job
+  /// that a worker has is given back by that worker, when it is done.
+  ///
+  /// A job pushed meanwhile stays: its lock was never looked at.
   @override
   Future<int> clear(String queue) async {
+    final last = await _query().where('queue', queue).max('id');
+    if (last == null) {
+      return 0;
+    }
+    QueryBuilder rows() =>
+        _query().where('queue', queue).where('id', '<=', last);
+    if (onCleared == null) {
+      return rows().delete();
+    }
     var cleared = 0;
-    final last = onCleared == null
-        ? null
-        : await _query().where('queue', queue).max('id');
-    for (Object? after; last != null;) {
+    do {
+      for (int page; (page = await _clearWaiting(rows)) > 0;) {
+        cleared += page;
+      }
       final stale = _now - retryAfter.inSeconds;
-      QueryBuilder waiting() => _query()
-          .where('queue', queue)
+      cleared += await rows()
+          .where(
+            (QueryBuilder q) => q
+                .where('payload', 'not like', _uniquePayload)
+                .orWhere('reserved_at', '>', stale),
+          )
+          .delete();
+      // What a worker released in between waits again, with its lock. The rows
+      // as they are now: in a transaction of the caller, MySQL would show the
+      // ones that others have deleted since it began, for ever.
+    } while (await rows().select(['id']).lockForUpdate().first() != null);
+    return cleared;
+  }
+
+  /// Which payloads may name the owner of a unique lock, whoever wrote them
+  /// and with whatever white space; the decoded one says whether it does.
+  static const String _uniquePayload = '%"uniqueOwner"%';
+
+  /// Deletes the first page of [rows] that wait and may have a unique lock,
+  /// and gives those locks back; how many rows there were. They are held from
+  /// the read on: no worker takes one, and no other clear deletes it, that
+  /// this one gives the lock of back.
+  Future<int> _clearWaiting(QueryBuilder Function() rows) => db.transaction(
+    () async {
+      final stale = _now - retryAfter.inSeconds;
+      final page = await rows()
+          .select(['id', 'payload'])
+          .where('payload', 'like', _uniquePayload)
           .where(
             (QueryBuilder q) =>
                 q.whereNull('reserved_at').orWhere('reserved_at', '<=', stale),
-          );
-      final page = waiting()
-          .select(['id', 'payload'])
-          .where('id', '<=', last)
-          .where('payload', 'like', '%"uniqueOwner":"%');
-      if (after != null) {
-        page.where('id', '>', after);
+          )
+          .orderBy('id')
+          .limit(_maxPollBatch)
+          .lockForUpdate()
+          .get();
+      if (page.isEmpty) {
+        return 0;
       }
-      final rows = await page.orderBy('id').limit(_maxPollBatch).get();
-      if (rows.isNotEmpty) {
-        final ids = [for (final row in rows) row['id']];
-        cleared += await waiting().whereIn('id', ids).delete();
-        // A worker took them in between.
-        final left = {...await _query().whereIn('id', ids).pluck('id') as List};
-        await db.afterCommitOn(connection, () async {
-          for (final row in rows) {
-            if (!left.contains(row['id'])) {
-              await _giveBackLock(row['payload']! as String);
-            }
-          }
-        });
-      }
-      if (rows.length < _maxPollBatch) {
-        break;
-      }
-      after = rows.last['id'];
-    }
-    return cleared + await _query().where('queue', queue).delete();
-  }
+      await _query().whereIn('id', [
+        for (final row in page) row['id'],
+      ]).delete();
+      await db.afterCommitOn(connection, () async {
+        for (final row in page) {
+          await _giveBackLock(row['payload']! as String);
+        }
+      });
+      return page.length;
+    },
+    connection: connection,
+    attempts: 3,
+  );
 
   Future<void> _giveBackLock(String raw) async {
     final JobPayload payload;
