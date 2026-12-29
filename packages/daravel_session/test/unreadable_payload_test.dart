@@ -72,6 +72,31 @@ void main() {
     });
   });
 
+  // JSON says no length, and this PHP says three bytes, as many as U+FFFD has.
+  for (final (name, before, bytes, after) in const [
+    ('JSON', '{"_token":"t","title":"ca', [0xc3], '"}'),
+    (
+      'PHP, an emoji without its last byte',
+      'a:2:{s:6:"_token";s:1:"t";s:5:"title";s:3:"',
+      [0xf0, 0x9f, 0x98],
+      '";}',
+    ),
+  ]) {
+    test(
+      'that would pass with another character in its place: $name',
+      () async {
+        File(p.join(base.path, id)).writeAsBytesSync([
+          ...utf8.encode(before),
+          ...bytes,
+          ...utf8.encode(after),
+        ]);
+        await startsEmpty(
+          FileSessionHandler(base.path, lifetime: const Duration(hours: 1)),
+        );
+      },
+    );
+  }
+
   test('in a file', () async {
     File(p.join(base.path, id)).writeAsBytesSync(payload);
     await startsEmpty(

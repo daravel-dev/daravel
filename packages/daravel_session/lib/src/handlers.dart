@@ -80,7 +80,14 @@ abstract interface class SweepsInRounds implements SessionHandler {}
 /// The text of a stored session. PHP keeps bytes, and one that cut a character
 /// in half stores them: the session is none that can be read then, and starts
 /// empty, rather than an error on every request of its visitor.
-String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+String _text(List<int> bytes) {
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    // Not with another character in its place, which nobody has put there.
+    return '';
+  }
+}
 
 /// One file per session under `storage/framework/sessions`, named by the
 /// id and holding the `serialize()` payload: Laravel's `file` driver, so
