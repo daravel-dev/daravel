@@ -591,6 +591,66 @@ void main() {
     });
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a supervisor paused while it grows grows no further', () async {
+    const plan = SupervisorPlan(
+      name: SupervisorName('s'),
+      queues: [QueueName('a')],
+      balance: BalanceStrategy.auto,
+      minProcesses: 1,
+      maxProcesses: 4,
+      balanceMaxShift: 4,
+      balanceCooldown: Duration(hours: 1),
+      sleep: Duration(milliseconds: 50),
+    );
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(plans: [plan], heartbeat: Duration(seconds: 1)),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    final scaling = master.balance(plan);
+    // At once: a spawn takes a few milliseconds.
+    while (master.workers('s').length < 2) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    master.pauseSupervisor('s');
+    await scaling;
+    expect(master.workers('s'), hasLength(2));
+    master.resumeSupervisor('s');
+    await master.balance(plan);
+    expect(master.workers('s'), hasLength(4));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a fixed supervisor paused before it starts has all its workers, each '
+      'on its queue', () async {
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a'), QueueName('b')],
+            balance: BalanceStrategy.simple,
+            minProcesses: 1,
+            maxProcesses: 2,
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    master.pause();
+    await master.start();
+    master.resume();
+    expect([for (final w in master.workers('s')) w.queues], ['a', 'b']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a master whose start fails keeps no worker of the plans it had '
       'started', () async {
     final driver = _DownDriver();

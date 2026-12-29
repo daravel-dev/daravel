@@ -737,8 +737,9 @@ final class HorizonMaster {
       calm: _states[name]?.calm ?? 0,
     );
     // Paused, the queue grows because nobody works it, and more workers
-    // would not either: not scaled until it goes on, as in Laravel.
-    final paused = _paused || _pausedPlans.contains(name);
+    // would not either: not scaled until it goes on, as in Laravel. A fixed
+    // pool has one evaluation only, which gives it its workers.
+    final paused = _scalingPaused(plan);
     final decision = paused
         ? ScalingDecision(
             total: previous.workers,
@@ -833,10 +834,15 @@ final class HorizonMaster {
     // spawn is awaited, and a resize the caller did not wait for may run
     // beside this one.
     int running() => pool.where((w) => !w.stopping).length;
-    while (running() < total && !_stopping) {
+    while (running() < total && !_stopping && !_scalingPaused(plan)) {
       await _spawn(plan, queuesFor(running()));
     }
   }
+
+  /// Whether [plan] is not scaled now: an `auto` one that is paused.
+  bool _scalingPaused(SupervisorPlan plan) =>
+      plan.balance == BalanceStrategy.auto &&
+      (_paused || _pausedPlans.contains(plan.name.value));
 
   Future<HorizonWorker> _spawn(SupervisorPlan plan, String queues) async {
     final planName = plan.name.value;
