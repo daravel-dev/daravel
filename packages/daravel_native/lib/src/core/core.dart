@@ -464,7 +464,7 @@ final class NativeCore implements Finalizable {
   /// Accepts no new connection from now on, and closes the idle ones.
   void stop() {
     _end(_begin(4, 8));
-    _now();
+    _say();
   }
 
   /// Ends the server: every connection closes, answered or not. The sockets
@@ -474,7 +474,7 @@ final class NativeCore implements Finalizable {
     _end(_begin(12, 8));
     _listening = false;
     _keepAlive();
-    _now();
+    _say();
   }
 
   // ---- plain sockets ----
@@ -868,12 +868,9 @@ final class NativeCore implements Finalizable {
     }),
   );
 
-  /// What was said takes effect before this returns. In answer to a batch,
-  /// whose buffer a turn would write over, nothing is fetched.
-  void _now() => _dispatching ? _say() : _turn();
-
-  /// Hands over what was said and fetches nothing, so no listener hears of
-  /// anything meanwhile: what is ready waits for the turn that is scheduled.
+  /// Hands over what was said, which takes effect before this returns, and
+  /// fetches nothing, so no listener hears of anything meanwhile: what is
+  /// ready, and a batch that is held, wait for the turn that is scheduled.
   void _say() {
     if (_closed || _length == 0) return;
     if (_cross(0, 0) == _broken) _failed();
@@ -910,6 +907,10 @@ final class NativeCore implements Finalizable {
   /// the server they are for.
   int _held = 0;
   CoreHttpEvents? _heldFor;
+
+  /// Whether a batch was fetched and waits to be handed out.
+  @visibleForTesting
+  bool get holdsBatch => _held != 0;
 
   /// The turn after a batch whose requests are all answered: now, for nobody
   /// else has anything to say. What it brings is handed out through the event

@@ -30,6 +30,8 @@ void main() {
       'connection begins, and a timer has its turn', () async {
     const requests = 20;
     final said = <String>[];
+    final core = NativeCore.instance!;
+    var held = 0;
     final server = await CoreTransport().bind(
       const ServeOptions(host: '127.0.0.1', port: 0),
       (exchange) {
@@ -38,6 +40,9 @@ void main() {
         unawaited(exchange.respond(_whole(n)));
         Timer.run(() => said.add('$n timer'));
         unawaited(() async {
+          await null;
+          // The turn after the answer brought the next one already.
+          if (core.holdsBatch) held++;
           for (var i = 0; i < 50; i++) {
             await null;
           }
@@ -65,13 +70,18 @@ void main() {
     expect(work, [
       for (var n = 1; n <= requests; n++) ...['$n begins', '$n ends'],
     ]);
+    expect(held, greaterThan(0), reason: 'no turn came at once');
     // Not one turn after the other until no request is left.
-    expect(said.indexOf('1 timer'), lessThan(said.indexOf('$requests begins')));
+    expect(
+      said.sublist(0, said.indexOf('$requests begins')),
+      contains('1 timer'),
+    );
   }, skip: skip);
 
   test('a server that ends with requests fetched and not handed out hands '
       'them to nobody, and the next one serves', () async {
     final heard = <String>[];
+    final core = NativeCore.instance!;
     late ServerTransportListener first;
     final ended = Completer<void>();
     first = await CoreTransport().bind(
@@ -81,7 +91,10 @@ void main() {
         unawaited(exchange.respond(_whole('first')));
         // After the turn that follows the answer, and before what it brought
         // is handed out.
-        scheduleMicrotask(() => ended.complete(first.forceClose()));
+        scheduleMicrotask(() {
+          heard.add(core.holdsBatch ? 'held' : 'nothing held');
+          ended.complete(first.forceClose());
+        });
       },
     );
     final client = await Socket.connect('127.0.0.1', first.port);
@@ -105,6 +118,42 @@ void main() {
         .timeout(const Duration(seconds: 10));
 
     expect(answer, endsWith('second'));
-    expect(heard, ['first /1', 'second /4']);
+    expect(heard, ['first /1', 'held', 'second /4']);
+  }, skip: skip);
+
+  test('a server that stops hands out nothing it holds before the work of the '
+      'request before has ended', () async {
+    final said = <String>[];
+    final core = NativeCore.instance!;
+    late ServerTransportListener server;
+    final stopped = Completer<void>();
+    server = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) {
+        final path = exchange.target.path;
+        said.add('$path begins');
+        unawaited(exchange.respond(_whole(path)));
+        if (path != '/1') return;
+        scheduleMicrotask(() {
+          said.add(
+            core.holdsBatch ? 'stops, holds /2' : 'stops, holds nothing',
+          );
+          stopped.complete(server.close());
+        });
+        scheduleMicrotask(() => said.add('/1 ends'));
+      },
+    );
+    addTearDown(() => server.forceClose());
+    final client = await Socket.connect('127.0.0.1', server.port);
+    addTearDown(client.destroy);
+    client.add(utf8.encode(_get(1) + _get(2)));
+    final answers = await utf8
+        .decodeStream(client)
+        .timeout(const Duration(seconds: 10));
+    await stopped.future.timeout(const Duration(seconds: 10));
+
+    expect(said, ['/1 begins', 'stops, holds /2', '/1 ends', '/2 begins']);
+    // It was fetched before the server stopped, so it is served.
+    expect('HTTP/1.1 200'.allMatches(answers), hasLength(2));
   }, skip: skip);
 }
