@@ -6,10 +6,10 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_reverb/daravel_reverb.dart';
 import 'package:test/test.dart';
 
-Future<Application> booted() async {
+Future<Application> booted([LogLevel level = LogLevel.critical]) async {
   final app = Application.configure(basePath: Directory.systemTemp.path)
       .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-      .withLogLevel(LogLevel.critical)
+      .withLogLevel(level)
       .create();
   await app.boot();
   addTearDown(app.shutdown);
@@ -128,6 +128,40 @@ void main() {
       expect(app.restartRequested, isTrue);
     });
   }
+
+  test('a store that answers no read: three wait at most, one word in the '
+      'log, and a request is seen once one of them ends', () async {
+    await request(1);
+    final hanging = _Hanging(signals, from: 1);
+    final log = MemoryHandler();
+    final app = await booted(LogLevel.warning);
+    app.logger.addHandler(log);
+    final watcher = ReverbRestartWatcher(
+      app,
+      hanging,
+      poll: const Duration(milliseconds: 2),
+      spread: Duration.zero,
+    )..start();
+    addTearDown(watcher.stop);
+    // Each is given up after 20 ms.
+    await polls(60);
+    expect(hanging.waiting, hasLength(3));
+    // One that ends makes place for one.
+    hanging.waiting.removeAt(0).completeError(const SocketException('gone'));
+    await polls(40);
+    expect(hanging.waiting, hasLength(3));
+    expect(log.matching(LogLevel.warning, 'reverb:restart'), hasLength(1));
+    expect(app.restartRequested, isFalse);
+    // The line is there again.
+    await request(2);
+    hanging.from = null;
+    hanging.waiting.removeAt(0).complete(1);
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!app.restartRequested && DateTime.now().isBefore(deadline)) {
+      await polls(1);
+    }
+    expect(app.restartRequested, isTrue);
+  });
 
   group('stop() during the spread wait', () {
     for (final withCallback in [false, true]) {
@@ -248,14 +282,25 @@ final class _Flaky implements CacheStore {
   Future<String?> lockOwner(String name) => inner.lockOwner(name);
 }
 
-/// [inner], whose read number [at] (from 0) never ends.
+/// [inner], whose read number [at] (from 0), or each [from] a number on,
+/// does not end.
 final class _Hanging extends _Flaky {
-  _Hanging(super.inner, {required this.at}) : super(failures: 0);
+  _Hanging(super.inner, {this.at, this.from}) : super(failures: 0);
 
-  final int at;
+  final int? at;
+  int? from;
   int reads = 0;
 
+  /// The reads that have not ended.
+  final List<Completer<Object?>> waiting = [];
+
   @override
-  Future<Object?> get(String key) =>
-      reads++ == at ? Completer<Object?>().future : super.get(key);
+  Future<Object?> get(String key) {
+    final read = reads++;
+    if (read != at && (from == null || read < from!)) {
+      return super.get(key);
+    }
+    waiting.add(Completer());
+    return waiting.last.future;
+  }
 }

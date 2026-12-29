@@ -110,10 +110,39 @@ final class ReverbRestartWatcher {
     }
   }
 
+  /// The most reads that are given up and have not ended: each may keep a
+  /// connection of the store.
+  static const int _mostHanging = 3;
+  int _hanging = 0;
+
+  /// Whether the log has it that no more reads are made; until one succeeds.
+  bool _told = false;
+
   /// The key's value. A read that takes longer than ten polls has failed: a
   /// store on a line that is dead without a word may never answer it, and
-  /// no poll reads while one does.
-  Future<Object?> _get() => signals.get(reverbRestartKey).timeout(poll * 10);
+  /// no poll reads while one does. With [_mostHanging] of them, none does
+  /// until one of those ends.
+  Future<Object?> _get() async {
+    final read = signals.get(reverbRestartKey);
+    final value = await read.timeout(
+      poll * 10,
+      onTimeout: () {
+        _hanging++;
+        read.whenComplete(() => _hanging--).ignore();
+        if (_hanging == _mostHanging && !_told) {
+          _told = true;
+          app.logger.warning(
+            'reverb:restart signal not readable: $_mostHanging reads have no '
+            'answer. The next one waits until one of them ends; until then '
+            'reverb:restart does nothing here.',
+          );
+        }
+        throw TimeoutException('No answer', poll * 10);
+      },
+    );
+    _told = false;
+    return value;
+  }
 
   /// The key's value (null when never set), or null when it cannot be
   /// read.
@@ -138,7 +167,7 @@ final class ReverbRestartWatcher {
   }
 
   Future<void> _check() async {
-    if (_reading) {
+    if (_reading || _hanging >= _mostHanging) {
       return;
     }
     _reading = true;
