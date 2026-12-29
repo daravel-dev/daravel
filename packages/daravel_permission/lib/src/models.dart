@@ -2,6 +2,7 @@ import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
 
 import 'exceptions.dart';
+import 'model_ids.dart';
 import 'registrar.dart';
 
 /// A role (`roles`, spatie/laravel-permission's table).
@@ -272,7 +273,7 @@ final class Role extends Model {
 
   Future<void> _give(List<Permission> permissions) async {
     for (final permission in permissions) {
-      await DB.table('role_has_permissions').insertOrIgnore({
+      await insertPivot('role_has_permissions', {
         'permission_id': permission.id,
         'role_id': id,
       });
