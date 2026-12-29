@@ -401,9 +401,16 @@ final class JobProcessor {
   static const Duration _unwindPatience = Duration(seconds: 5);
 
   /// How many handlers, or middleware before them, were given up past the
-  /// timeout, whatever became of their jobs. Any of them may still run, and
-  /// keep this process alive.
+  /// timeout, whatever became of their jobs, and how many listeners past
+  /// [listenerPatience]. Any of them may still run, and keep this process
+  /// alive.
   int abandonedHandlers = 0;
+
+  /// How long the listeners of a job's event, and its `failed()`, have at
+  /// least; one of a job with a longer timeout has that. Then the worker goes
+  /// on without them, or one that never returns would hold it for ever.
+  @internal
+  Duration listenerPatience = const Duration(minutes: 1);
 
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
   /// own values when the worker was started with `--tries/--backoff`.
@@ -548,6 +555,7 @@ final class JobProcessor {
       maxTries: maxTries == 0 ? null : maxTries,
     );
     await _announce(
+      payload,
       JobProcessing(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -713,7 +721,7 @@ final class JobProcessor {
       ctx.cancellation
         ..unfollow()
         ..disarm();
-      reservation.handled();
+      reservation.handled(_patienceOf(payload));
     }
     final strayError = stray;
     if (error == null && strayError != null) {
@@ -748,6 +756,7 @@ final class JobProcessor {
         return .released; // Another worker runs it, and announces it.
       }
       await _announce(
+        payload,
         JobProcessed(
           connection: _nameOf(driver),
           queue: queued.queue,
@@ -806,6 +815,7 @@ final class JobProcessor {
               )
             : !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
+      payload,
       JobExceptionOccurred(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -998,10 +1008,11 @@ final class JobProcessor {
 
   /// Dispatches a job lifecycle event. A listener that throws is logged:
   /// it must not skip the bookkeeping around it (a job left reserved, a
-  /// release or a failure not recorded, a unique lock never released).
-  Future<void> _announce<E extends Object>(E event) async {
+  /// release or a failure not recorded, a unique lock never released). Nor
+  /// must one that does not return ([_whilePatient]).
+  Future<void> _announce<E extends Object>(JobPayload payload, E event) async {
     try {
-      await events.dispatch(event);
+      await _whilePatient(payload, 'A $E listener', events.dispatch(event));
     } on Object catch (error, stackTrace) {
       logger?.error(
         'A $E listener threw; the job goes on',
@@ -1009,6 +1020,30 @@ final class JobProcessor {
         stackTrace: stackTrace,
       );
     }
+  }
+
+  Duration _patienceOf(JobPayload payload) =>
+      payload.timeout > listenerPatience ? payload.timeout : listenerPatience;
+
+  /// Waits for [work] of the application around a job for as long as it has
+  /// ([listenerPatience]). [who] did not return by then is logged, and counts
+  /// as a handler that was given up: it may still run.
+  Future<void> _whilePatient(
+    JobPayload payload,
+    String who,
+    Future<void> work,
+  ) {
+    final limit = _patienceOf(payload);
+    return work.timeout(
+      limit,
+      onTimeout: () {
+        abandonedHandlers++;
+        logger?.error(
+          '$who of the job ${payload.displayName} has not returned within '
+          '${limit.inSeconds} seconds; the worker goes on without it',
+        );
+      },
+    );
   }
 
   bool _exhausted(JobPayload payload, int attempts, int maxTries) {
@@ -1456,7 +1491,13 @@ final class JobProcessor {
       context: <String, Object?>{'job_id': queued.id, 'queue': queued.queue},
     );
     try {
-      await job?.failed(error, stackTrace);
+      if (job != null) {
+        await _whilePatient(
+          queued.payload,
+          'failed()',
+          job.failed(error, stackTrace),
+        );
+      }
     } catch (hookError, hookTrace) {
       logger?.error(
         'failed() hook of ${queued.payload.displayName} threw',
@@ -1465,6 +1506,7 @@ final class JobProcessor {
       );
     }
     await _announce(
+      queued.payload,
       JobFailed(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -1605,13 +1647,11 @@ final class _Reservation {
     };
   }
 
-  /// The handler has ended, and the listeners of its error come before the
-  /// queue hears of it: they get as long as the job, and a minute at least.
-  void handled() {
+  /// The handler has ended, and the listeners of its error, which have
+  /// [patience], come before the queue hears of it.
+  void handled(Duration patience) {
     _begun = false;
-    if (_patience < const Duration(minutes: 1)) {
-      _patience = const Duration(minutes: 1);
-    }
+    _patience = patience;
     _held.reset();
   }
 

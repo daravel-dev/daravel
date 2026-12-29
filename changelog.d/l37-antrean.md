@@ -2,6 +2,7 @@
 
 - A job of the `sync` queue with a `retryUntil` that throws, or runs out of time, now fails at once, as in Laravel: `failed_jobs`, `failed()`, `JobFailed`, and `JobExceptionOccurred` with `willRetry: false`. An application that dispatches such jobs on `sync` sees failures it did not hear of before.
 - A job that ran out of time stays one when its middleware catches the `TimeoutExceededException`: it fails or is tried again, and the worker ends for a fresh one, where it counted as done. A middleware that wants to drop such a job calls `ctx.delete()`; a `ctx.release(delay)` there no longer counts, the job's `backoff` does.
+- A listener of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` or `JobFailed`, and `failed()` of a job, are waited for as long as the job's `timeout`, and for a minute at least; then the worker logs an error and goes on without them, where it waited for ever. Work of a listener that takes longer (a large upload in `failed()`) belongs in a job of its own.
 
 ### Fixed
 
@@ -14,3 +15,4 @@
 - `queue:retry`, `queue:forget` and Horizon's retry of a failed job deleted a second record of `failed_jobs`, without retrying it, when its `uuid` was written like the row id of the first (`1`). A row id names one record now, and a text that is the `uuid` of one record and the row id of another is the `uuid`, as in Laravel.
 - `queue:clear` and `horizon:clear` on the `database` queue (and `memory`) left the unique locks of the jobs they deleted: every dispatch of those ids was skipped until the lock ended, by default a year later. The lock of each job that waited is given back; that of a job a worker is running stays until it is done, and so does one that a later dispatch holds. Laravel leaves them as well.
 - A job whose payload has a `pushedAt` beyond what a `DateTime` can hold (microseconds where seconds belong) never ran and never failed: the worker threw before it looked at the job, again after every `QUEUE_RETRY_AFTER`, and Horizon's lists of pending jobs threw as well. Such a time counts as missing now, and the job runs.
+- A listener of a job's events, or a `failed()`, that never returned held its worker for ever, also one told to stop, and then each worker that took the job after it: the job's `timeout` covers only the handler and its middleware. They have as long as the `timeout`, and a minute at least; after that the failure is recorded or the job goes on, as when a listener throws. Laravel's alarm ends the process there.
