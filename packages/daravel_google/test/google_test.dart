@@ -851,6 +851,14 @@ void main() {
       );
       expect(timed.start!.allDay, isFalse);
       expect(timed.end!.allDay, isFalse);
+      expect(event, {
+        'id': 'evt1',
+        'start': {
+          'dateTime': '2026-10-28T07:30:00',
+          'timeZone': 'Asia/Makassar',
+        },
+        'end': {'dateTime': '2026-10-28T09:00:00', 'timeZone': 'Asia/Makassar'},
+      });
 
       final whole = await merging.patch(
         'evt1',
@@ -861,6 +869,12 @@ void main() {
       );
       expect(whole.start!.allDay, isTrue);
       expect(whole.end!.allDay, isTrue);
+      // The time zone is what the merge leaves of the time.
+      expect(event, {
+        'id': 'evt1',
+        'start': {'date': '2026-10-28', 'timeZone': 'Asia/Makassar'},
+        'end': {'date': '2026-10-29', 'timeZone': 'Asia/Makassar'},
+      });
     });
 
     test('lists every page in order of start', () async {
