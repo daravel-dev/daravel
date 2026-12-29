@@ -195,7 +195,7 @@ final class SchemaBuilder {
         ? [
             for (final row in await sqliteTableColumns(
               _executor,
-              g.wrap(table),
+              g.wrapExisting(table),
             ))
               if (row['hidden'] != 1) row,
           ]
@@ -279,12 +279,14 @@ final class SchemaBuilder {
       );
       for (final key in keys) {
         await _executor.execute(
-          grammar.compileDropForeign('${key['tbl']}', '${key['name']}'),
+          'ALTER TABLE ${grammar.wrapExisting('${key['tbl']}')} '
+          'DROP FOREIGN KEY ${grammar.wrapExisting('${key['name']}')}',
         );
       }
       if (tables.isNotEmpty) {
         await _executor.execute(
-          'DROP TABLE IF EXISTS ${tables.map(grammar.wrap).join(', ')}',
+          'DROP TABLE IF EXISTS '
+          '${tables.map(grammar.wrapExisting).join(', ')}',
         );
       }
       return;
@@ -294,7 +296,10 @@ final class SchemaBuilder {
     }
     try {
       for (final table in tables) {
-        await dropIfExists(table);
+        await _executor.execute(
+          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}'
+          '${grammar.dialect == .postgres ? ' CASCADE' : ''}',
+        );
       }
     } finally {
       if (grammar is SqliteSchemaGrammar) {

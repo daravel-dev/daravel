@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '../query_executor.dart';
 import 'schema_grammars.dart';
 import 'sqlite_schema.dart';
@@ -1040,6 +1042,12 @@ abstract class SchemaGrammar {
     }
     return '$quoteOpen$identifier$quoteClose';
   }
+
+  /// Quotes [name], which the database itself gave for a table or a key,
+  /// whatever characters it has: another tool may have made it.
+  @internal
+  String wrapExisting(String name) =>
+      '$quoteOpen${name.replaceAll(quoteClose, quoteClose * 2)}$quoteClose';
 
   /// Picks the grammar for [dialect].
   static SchemaGrammar forDialect(SqlDialect dialect) => switch (dialect) {

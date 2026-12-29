@@ -2436,6 +2436,49 @@ void main() {
   );
 
   for (final (variable, label) in [
+    (null, 'SQLite'),
+    ('DARAVEL_TEST_PG', 'PostgreSQL'),
+    ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),
+  ]) {
+    final url = variable == null ? '' : Platform.environment[variable];
+    test('$label: tables of any name are read, and dropped', () async {
+      final config = variable == null
+          ? const ConnectionConfig(driver: 'sqlite', database: 'unused')
+          : ConnectionConfig.fromUrl(url!);
+      final server = manager(config);
+      addTearDown(server.closeAll);
+      final (own, _) = await testDatabase(server, config);
+      final db = manager(own);
+      addTearDown(db.closeAll);
+      final schema = SchemaBuilder(await db.executor());
+      // As the database quotes them, not `wrap`, which refuses them.
+      final q = schema.grammar.quoteOpen;
+      final (parent, child) = ('${q}old-users$q', '${q}old $q${q}posts$q');
+      await db.statement(
+        'CREATE TABLE $parent (${q}user-id$q INTEGER NOT NULL PRIMARY KEY)',
+      );
+      await db.statement(
+        'CREATE TABLE $child (id INTEGER, ${q}user-id$q INTEGER, '
+        'CONSTRAINT ${q}posts-users$q FOREIGN KEY (${q}user-id$q) '
+        'REFERENCES $parent (${q}user-id$q))',
+      );
+      final read = await readSchema(db);
+      expect(
+        {
+          for (final MapEntry(:key, :value) in read.entries)
+            key: [for (final column in value) column.name],
+        },
+        {
+          'old ${q}posts': ['id', 'user-id'],
+          'old-users': ['user-id'],
+        },
+      );
+      await schema.dropAllTables();
+      expect(await schema.getTables(), isEmpty);
+    }, skip: url == null ? '$variable not set' : false);
+  }
+
+  for (final (variable, label) in [
     ('DARAVEL_TEST_PG', 'PostgreSQL'),
     ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),
   ]) {
