@@ -448,7 +448,7 @@ guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
 melempar error untuk secret yang kosong atau seluruhnya byte nol.
 
 ### Token dari identity provider (RS256, JWKS)
-<!-- sha256:7876941870b9 -->
+<!-- sha256:83a628bece4e -->
 
 Google, Firebase Authentication, Auth0, Okta, Keycloak dan sejenisnya
 menandatangani token dengan RS256 dan menerbitkan kunci publiknya sebagai
@@ -523,7 +523,7 @@ dinonaktifkan setelah login tetap lolos sampai `exp`.
 
 **Kuncinya** diambil saat pertama dipakai dan disimpan selama sisa
 `Cache-Control: max-age`-nya atau, bila tidak ada, sampai `Expires`-nya
-(dikurangi `Age`), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
+(dikurangi umurnya: `Age`, atau waktu sejak `Date`-nya bila itu lebih besar), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
 Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
 provider merotasi kunci, tetapi paling cepat 10 detik setelah pengambilan
 terakhir (seperenam `refetchInterval`), siapa pun pengirimnya. Jadi nama

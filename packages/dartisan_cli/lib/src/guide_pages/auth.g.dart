@@ -491,8 +491,8 @@ the key set, and `JwksVerifier` does not read it. Nor does it ask the
 provider about a token, so a user disabled after sign-in passes until `exp`.
 
 **The keys** are fetched on first use and kept for the rest of their
-`Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
-a day at most, or for a minute (`refetchInterval`) with `no-store` or
+`Cache-Control: max-age` or, without one, until their `Expires` (less their age:
+`Age`, or the time since their `Date` when that is more), a day at most, or for a minute (`refetchInterval`) with `no-store` or
 `no-cache`. A token whose `kid` is
 unknown fetches them again, since providers rotate keys, but not sooner than
 10 seconds after the last fetch (a sixth of `refetchInterval`), whoever sent

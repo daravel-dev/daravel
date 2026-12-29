@@ -9,3 +9,4 @@
 - `dartisan env:encrypt --readable` reads a quoted value to its closing quote, as the `.env` reader does: a quote behind it, in a comment (`A="x" # "`), or an escaped backslash in front of it (`A="C:\\"`) no longer makes the next variable a part of this one, which lost a line of a value that spans several.
 - `Crypt.decryptString` gives a text back with the byte order mark (U+FEFF) it began with, as Laravel does; so does the decryption of a whole `.env` file.
 - `TokenGuard.pruneExpired()` finds the tokens that ended by the global lifetime, and not only those whose own `expires_at` has passed.
+- `JwksVerifier` counts the time since the `Date` of a key set as its age when that is more than its `Age`, or when it has none (RFC 9111 §4.2.3): a set from a cache that does not say how old it is was kept as if it were new, up to a day too long. On a machine whose clock is ahead the keys are fetched more often, once per `refetchInterval` at most.
