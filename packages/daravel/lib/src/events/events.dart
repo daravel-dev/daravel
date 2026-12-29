@@ -279,7 +279,9 @@ final class EventDispatcher {
     }
     for (final listener in matched) {
       if (listener.once) {
-        _listeners.remove(listener);
+        if (!_listeners.remove(listener)) {
+          continue; // An event dispatched meanwhile was its one.
+        }
         _revision++;
       }
       await listener.invoke(event);
