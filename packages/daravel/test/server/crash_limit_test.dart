@@ -108,15 +108,23 @@ void main() {
 
     /// Whether the executable is gone.
     late bool gone;
+    late int free;
     late ServerSocket listener;
+
+    /// How the first child of an index comes to listen. Not before it is
+    /// started: what listens then is another program.
+    late Future<void> Function(int index) listens;
     setUp(() async {
       log = MemoryHandler();
       children = [];
       timers = [];
       gone = false;
-      listener = await ServerSocket.bind('127.0.0.1', 0);
-      addTearDown(listener.close);
-      listener.listen((socket) => socket.destroy());
+      free = await freePort();
+      listens = (_) async {
+        listener = await ServerSocket.bind('127.0.0.1', free);
+        addTearDown(listener.close);
+        listener.listen((socket) => socket.destroy());
+      };
     });
 
     ProcessSupervisor supervisor({
@@ -127,7 +135,7 @@ void main() {
       final made = ProcessSupervisor(
         executable: 'unused',
         arguments: const [],
-        options: ServeOptions(host: '127.0.0.1', port: port ?? listener.port),
+        options: ServeOptions(host: '127.0.0.1', port: port ?? free),
         processes: processes,
         elapsed: elapsed,
         logger: Logger(handlers: [log]),
@@ -137,8 +145,12 @@ void main() {
               if (gone) {
                 throw const ProcessException('unused', [], 'no such file');
               }
-              children.add(_FakeChild());
-              return children.last;
+              final child = _FakeChild();
+              children.add(child);
+              if (children.length <= processes) {
+                await listens(children.length - 1);
+              }
+              return child;
             },
       );
       addTearDown(made.stop);
@@ -254,8 +266,7 @@ void main() {
         now = Duration.zero;
         listeners = List.filled(4, null);
         port = await freePort();
-        await listen(0);
-        await listen(1);
+        listens = listen;
         final server = supervisor(processes: 2, port: port, elapsed: () => now);
         await server.start();
         timers.clear();
@@ -621,14 +632,13 @@ final class _Isolates implements _Crashing {
 final class _Processes implements _Crashing {
   static Future<_Processes> start(int limit) async {
     final server = _Processes();
-    await server._listen(0);
-    addTearDown(() => server._listener.close());
+    final port = await freePort();
     final supervisor = server.supervisor = ProcessSupervisor(
       executable: 'unused',
       arguments: const [],
       options: ServeOptions(
         host: '127.0.0.1',
-        port: server._listener.port,
+        port: port,
         shutdownTimeout: const Duration(seconds: 5),
       ),
       processes: 1,
@@ -637,9 +647,7 @@ final class _Processes implements _Crashing {
       handleSignals: false,
       startProcess:
           (executable, arguments, {workingDirectory, environment}) async {
-            if (server.children.isNotEmpty) {
-              await server._listen(server._listener.port);
-            }
+            await server._listen(port);
             final child = _FakeChild();
             server.children.add(child);
             return child;
@@ -658,8 +666,9 @@ final class _Processes implements _Crashing {
   late ServerSocket _listener;
 
   Future<void> _listen(int port) async {
-    _listener = await ServerSocket.bind('127.0.0.1', port);
-    _listener.listen((socket) => socket.destroy());
+    final listener = _listener = await ServerSocket.bind('127.0.0.1', port);
+    addTearDown(listener.close);
+    listener.listen((socket) => socket.destroy());
   }
 
   @override
@@ -704,8 +713,13 @@ final class _FakeChild implements Process {
   @override
   Stream<List<int>> get stderr => const Stream<List<int>>.empty();
 
+  // ignore: close_sinks
+  final StreamController<List<int>> _stdin = StreamController()
+    ..stream.listen((_) {});
+
   @override
-  IOSink get stdin => throw UnsupportedError('no stdin in a fake child');
+  // ignore: close_sinks
+  late final IOSink stdin = IOSink(_stdin);
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
