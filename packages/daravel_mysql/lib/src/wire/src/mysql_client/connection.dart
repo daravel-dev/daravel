@@ -1294,9 +1294,11 @@ class MySQLConnection {
     }
     Future<IResultSet> run() => _execute(query, params, false, null,
         numbers: numbers, rows: rows, isScript: isScript);
-    return _inOwnTransaction
-        ? _serialized(() => closingAfter(run(), limit, late))
-        : closingAfter(_serialized(run), limit, late);
+    if (_inOwnTransaction) {
+      return _serialized(() => closingAfter(run(), limit, late));
+    }
+    final waits = _commandTail != null || _transactionGate != null;
+    return closingAfter(_serialized(run), limit, late, waits: waits);
   }
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
@@ -2544,17 +2546,21 @@ class MySQLConnection {
   /// Daravel: [running], what a command of this connection gives. Once
   /// [limit] has passed since this call, the socket is closed instead, and
   /// the future fails with what [late] gives.
+  ///
+  /// With [waits] it is behind other commands, whose limits come and go on
+  /// [_timeLimit] before it is sent.
   Future<T> closingAfter<T>(
     Future<T> running,
     Duration limit,
-    Object Function() late,
-  ) {
+    Object Function() late, {
+    bool waits = false,
+  }) {
     Future<Never> stop() async {
       _socket.destroy();
       throw late();
     }
 
-    return _timeLimit.isRunning
+    return waits || _timeLimit.isRunning
         // Behind another command, whose time counts first.
         ? running.timeout(limit, onTimeout: stop)
         : _limited(running, limit, stop);

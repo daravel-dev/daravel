@@ -80,4 +80,29 @@ void main() {
     final one = await connection.execute('DO 4', null, true);
     expect(one.affectedRows, BigInt.zero);
   });
+
+  test('a write whose time went by in the queue is not sent, though others '
+      'with a limit ran before it', () async {
+    final connection = await connect();
+    server.beforeText = (text) =>
+        Future.delayed(Duration(milliseconds: text == 'DO 1' ? 20 : 200));
+    final before = [
+      connection.execute('DO 1'),
+      connection.execute('DO 2', null, false, const Duration(seconds: 1)),
+    ];
+    for (final it in before) {
+      it.ignore();
+    }
+    await expectLater(
+      connection.executeClosingAfter(
+        'DO 3',
+        null,
+        const Duration(milliseconds: 80),
+        () => TimeoutException('late'),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(server.texts, isNot(contains('DO 3')));
+  });
 }
