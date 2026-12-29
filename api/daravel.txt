@@ -784,6 +784,7 @@ ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <Str
 ctor EmbeddedWorkers.new(logger:) required Logger
 ctor EmbeddedWorkers.new(queueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
+ctor EmbeddedWorkers.new(terminateSession:) optional Future<bool> Function(String, String, bool Function())?
 ctor EmptyBody.new const generative
 ctor EncodingRule.new const generative
 ctor EncodingRule.new(0) required String
@@ -7956,6 +7957,7 @@ member EmbeddedWorkers.send(1) required Object?
 member EmbeddedWorkers.start method -> Future<void>
 member EmbeddedWorkers.stop method -> Future<void>
 member EmbeddedWorkers.stop(timeout:) optional Duration = const Duration(seconds: 30)
+member EmbeddedWorkers.terminateSession field final Future<bool> Function(String, String, bool Function())?
 member EncodingRule.encoding field final String
 member EncodingRule.knownToPhp field static const Set<String>
 member EncodingRule.name getter -> String

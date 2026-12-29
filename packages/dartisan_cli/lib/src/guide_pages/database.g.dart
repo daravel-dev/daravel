@@ -3131,6 +3131,12 @@ Supervisor(
 
 Without it, it logs a warning.
 
+The embedded workers (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
+`withEmbeddedWorker`) report their sessions too, since 1.37.0: the server ends
+those of one that it kills at the stop, that crashes, or that ends without
+having closed them, also with one HTTP isolate. An `EmbeddedWorkers` you build
+yourself takes the same `terminateSession`; its `stop()` waits for the endings.
+
 `DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
 Set it when a pooler stands between the application and the database and
 may hand a server session to another client between two statements:

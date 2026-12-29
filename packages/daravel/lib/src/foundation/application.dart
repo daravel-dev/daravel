@@ -100,6 +100,7 @@ import '../server/coordinator.dart';
 import '../server/exit_backstop.dart';
 import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
+import '../server/session_endings.dart';
 import '../server/supervisor.dart';
 import '../server/swap_report.dart';
 import '../validation/auth_rules.dart';
@@ -3594,7 +3595,7 @@ final class Application {
           : code;
     }
 
-    // Ends the database sessions of a worker the supervisor kills (#207):
+    // Ends the database sessions of a worker that is killed or dies (#207):
     // a manager of this isolate's own, opened when first needed. Off with
     // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
     final sessionEnder =
@@ -3634,6 +3635,7 @@ final class Application {
           logger: probe.logger,
           commandRunner: commandRunner,
           coordinator: coordinator?.listen(),
+          terminateSession: sessionEnder?.terminate,
           // As the HTTP workers get them: what the server runs, also
           // when `serve` flags rather than the environment said it.
           environment: {
@@ -3836,20 +3838,20 @@ final class Application {
         );
       }
       try {
-        await sessionEnder?.close();
+        await stopEmbedded();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
-          'Closing the connections that end killed workers\' sessions '
-          'failed',
+          'Stopping the embedded workers failed',
           error: error,
           stackTrace: stackTrace,
         );
       }
       try {
-        await stopEmbedded();
+        await sessionEnder?.close();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
-          'Stopping the embedded workers failed',
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
           error: error,
           stackTrace: stackTrace,
         );

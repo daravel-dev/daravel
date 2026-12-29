@@ -3335,6 +3335,13 @@ Supervisor(
 
 Tanpanya, ia mencatat peringatan.
 
+Embedded worker (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
+`withEmbeddedWorker`) juga melaporkan sesinya, sejak 1.37.0: server mengakhiri
+sesi milik worker yang dibunuhnya saat berhenti, yang crash, atau yang berakhir
+tanpa menutupnya, juga dengan satu isolate HTTP. `EmbeddedWorkers` yang Anda
+buat sendiri menerima `terminateSession` yang sama; `stop()`-nya menunggu
+pengakhiran itu selesai.
+
 `DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
 Atur ini bila ada pooler di antara aplikasi dan database yang bisa
 menyerahkan sesi server kepada klien lain di antara dua statement: ProxySQL,

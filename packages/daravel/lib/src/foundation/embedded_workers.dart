@@ -45,6 +45,7 @@ final class EmbeddedWorkers {
     required this.logger,
     this.commandRunner,
     this.coordinator,
+    this.terminateSession,
     this.crashDelay = defaultCrashDelay,
     this.environment = const <String, String>{},
   }) : roles = List.unmodifiable(roles),
@@ -100,6 +101,34 @@ final class EmbeddedWorkers {
   /// limit a scheduled task raises holds for the next request. Without it
   /// each isolate has a coordinator of its own.
   final SendPort? coordinator;
+
+  /// Ends a server session of a database connection, as
+  /// [Supervisor.terminateSession]: those that an isolate leaves open when it
+  /// is killed by [stop], when it dies, or when it ends without having closed
+  /// them. Without it they are left, with a warning. [stop] waits for the
+  /// endings, also past its timeout: up to 5 seconds a session, and 10 more
+  /// for a database that does not answer.
+  final Future<bool> Function(
+    String connection,
+    String id,
+    bool Function() proceed,
+  )?
+  terminateSession;
+  late final SessionEndings _endings = SessionEndings(logger, terminateSession);
+
+  /// Ends what [embedded] last reported open, once.
+  void _endSessions(String name, _EmbeddedIsolate? embedded, String why) {
+    final open = embedded?.open;
+    embedded?.open = null;
+    if (open != null) {
+      _endings.endLater(
+        'the embedded $name isolate',
+        why,
+        sessions: open.sessions,
+        sqliteFiles: open.sqliteFiles,
+      );
+    }
+  }
 
   /// The wait before starting a role again after its isolate crashed, given
   /// how many times it crashed in the last minute ([defaultCrashDelay]).
@@ -298,13 +327,19 @@ final class EmbeddedWorkers {
         if (_stopping || !_held) {
           _letIn(!_stopping);
         }
+      } else if (message is _EmbeddedSessions) {
+        _running[name]?.open = message;
       } else if (message is int) {
         _wasForced = _wasForced || (_stopping && message > 0);
       } else if (message is String) {
         outcome = _EmbeddedOutcome.values.byName(message);
       } else if (message == null) {
         control.close();
-        _running.remove(name);
+        _endSessions(
+          name,
+          _running.remove(name),
+          outcome == _EmbeddedOutcome.crashed ? 'crashed' : 'ended',
+        );
         _gates.remove(name);
         done.complete();
         if (!booted.isCompleted) {
@@ -464,11 +499,15 @@ final class EmbeddedWorkers {
             'Embedded $name isolate did not stop in time; killing it.',
           );
           embedded.isolate.kill(priority: Isolate.immediate);
+          // An application that goes on after stop() (a test, a host
+          // embedding the server) would otherwise keep its sessions (#207).
+          _endSessions(name, embedded, 'killed at the stop');
         }
         return const <void>[];
       },
     );
     _late = true;
+    await _endings.finish();
   }
 }
 
@@ -483,6 +522,9 @@ enum _EmbeddedOutcome {
 
 final class _EmbeddedIsolate {
   _EmbeddedIsolate(this.isolate, this.inbox, this.done, this.booted);
+
+  /// What it last said that it has open.
+  _EmbeddedSessions? open;
 
   final Isolate isolate;
   final Future<SendPort> inbox;
@@ -537,6 +579,14 @@ final class _EmbeddedMessage {
   final Object? payload;
 }
 
+/// What an isolate has open ([SessionReporter]), when that changes.
+final class _EmbeddedSessions {
+  const _EmbeddedSessions(this.sessions, this.sqliteFiles);
+
+  final Map<String, List<String>> sessions;
+  final List<String> sqliteFiles;
+}
+
 /// What an isolate that waits to begin sends: where to tell it.
 final class _EmbeddedGate {
   const _EmbeddedGate(this.port);
@@ -586,6 +636,7 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
   start.control.send(inbox.sendPort);
   var outcome = _EmbeddedOutcome.stopped;
   Application? app;
+  SessionReporter? reporting;
   Scheduler? running;
   try {
     app = start.factory();
@@ -596,6 +647,11 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
       app.coordinator = RemoteCoordinatorChannel(port, worker: start.name);
     }
     final booted = app;
+    reporting = SessionReporter(
+      booted.container,
+      (sessions, sqliteFiles) =>
+          start.control.send(_EmbeddedSessions(sessions, sqliteFiles)),
+    )..start();
     await booted.boot();
     // A fire-and-forget error (a listener, a background task, a lock
     // release) is logged; it used to end the isolate in the middle of a
@@ -728,6 +784,8 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
     // nothing is left in it, and is started again.
     letGo();
     inbox.close();
+    // Its timer would hold the isolate too.
+    reporting?.cancel();
     try {
       final shutdown = app?.shutdown();
       // A job waits for the end of this isolate, and of the handler in it.
@@ -737,6 +795,8 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
     } catch (_) {
       // Already reported, or nothing to release.
     }
+    // What is open now stays open: the exit closes nothing.
+    reporting?.report();
   }
   Isolate.exit(start.control, outcome.name);
 }

@@ -6,6 +6,12 @@
 
 - The boot names the command for an `APP_KEY` that cannot be used: `dartisan key:generate --force`, since `key:generate` alone keeps the key that is there.
 
+### Upgrade notes
+
+- `EmbeddedWorkers` has a new named argument, `terminateSession`. `Application.serveWith` gives it one, so a server with one HTTP isolate and embedded workers now ends sessions too: set `DB_TERMINATE_ORPHANED_SESSIONS=false` behind ProxySQL, MaxScale or PgBouncer in transaction or statement mode, as with several isolates.
+
 ### Fixed
+
+- An embedded worker (queue, scheduler, `withEmbeddedWorker`) that is killed at the stop, that crashes, or that ends without having closed its connections no longer leaves its database sessions open, with their transactions and locks, for as long as the process lives: the server ends them, as those of an HTTP worker (#207). A SQLite file left open is named in a warning.
 
 - `daravel_pulse`: a dashboard read of a storage, queue or failed-job wrapper of the application is a savepoint in the open transactions of every `DatabaseManager`, also of one that only the wrapper knows (`db.forConnection(…)`), where it saw those of the container's manager only: a failed read left its writes in such a transaction, and one that ended it (a MySQL deadlock) was answered as a failure of the dashboard alone, so the callbacks of `afterCommit` ran (#990).

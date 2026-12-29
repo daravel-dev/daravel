@@ -584,10 +584,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
         '(a swap or a stop), the parent watch',
   ),
-  'server/supervisor.dart': (
-    9,
-    'the isolate supervisor; a worker\'s session reports until it drains',
+  'server/session_endings.dart': (
+    1,
+    'a worker isolate\'s session reports until it drains',
   ),
+  'server/supervisor.dart': (8, 'the isolate supervisor'),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
@@ -756,11 +757,11 @@ const Map<String, String> _knownFutureFields = {
       'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
   'server/supervisor.dart:_finishing': 'the last worker has ended: completed with no error, waited for by stop()',
-  'server/supervisor.dart:_cleanups':
+  'server/session_endings.dart:_cleanups':
       'session endings: catchError logs every error, never fails',
-  'server/supervisor.dart:_terminations':
+  'server/session_endings.dart:_terminations':
       'settled futures (errors handled), waited for by done',
-  'server/supervisor.dart:_endings':
+  'server/session_endings.dart:_endings':
       'per connection name, the queue\'s tail: errors are caught, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',

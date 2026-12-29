@@ -249,6 +249,41 @@ Application servedWithoutEndingApp() => _base()
     })
     .create();
 
+/// As [servedApp], with embedded workers: one that holds the connection in a
+/// transaction and does not hear that it is to stop, one that opens it and
+/// dies, and one that ends when it is told to.
+Application embeddingApp() => _base()
+    .withEnv(const {'APP_ENV': 'testing', 'SHUTDOWN_TIMEOUT': '1500ms'})
+    .withSupervisorHook((_, supervisor) {
+      hooked = supervisor;
+      return null;
+    })
+    .withEmbeddedWorker('holder', (app, _) async {
+      await app.container.make<DatabaseManager>().connection();
+      _HeldDriver.current!.hold();
+      return Completer<int>().future;
+    })
+    .withEmbeddedWorker('crasher', (app, _) async {
+      await app.container.make<DatabaseManager>().connection();
+      await Future<void>.delayed(
+        Supervisor.sessionReportInterval + const Duration(milliseconds: 300),
+      );
+      Isolate.current.kill(priority: Isolate.immediate);
+      return Completer<int>().future;
+    })
+    .withEmbeddedWorker('closer', (app, control) async {
+      await app.container.make<DatabaseManager>().connection();
+      await control.stopping;
+      return 0;
+    })
+    // Ends at once, and its connection fails to close.
+    .withEmbeddedWorker('stuck', (app, _) async {
+      await app.container.make<DatabaseManager>().connection();
+      _HeldDriver.current!.stick();
+      return 0;
+    })
+    .create();
+
 /// Opens the connection while it boots and holds it: the worker is ready,
 /// and is killed at the stop.
 final class _HoldingBoot extends ServiceProvider {
@@ -463,6 +498,81 @@ void main() {
     await hooked!.stop();
     expect(await served, 0);
   }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('serveWith ends the sessions of an embedded worker that is killed at '
+      'the stop, before it returns', () async {
+    hooked = null;
+    _HeldDriver.terminated.clear();
+    final served = Application.serveWith(
+      embeddingApp,
+      host: '127.0.0.1',
+      port: port,
+      isolates: 2,
+      embedWorkers: ['holder'],
+    );
+    await until(() => hooked != null, 'the supervisor');
+    await reported();
+    await hooked!.stop();
+    expect(await served, 0);
+    expect(_HeldDriver.terminated, [startsWith('held session-')]);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  /// The embedded worker [name] of [embeddingApp], started.
+  Future<EmbeddedWorkers> embed(String name, {bool terminates = true}) async {
+    final embedded = EmbeddedWorkers(
+      embeddingApp,
+      roles: const [],
+      custom: [name],
+      logger: Logger(handlers: [log]),
+      terminateSession: terminates ? endSession : null,
+      crashDelay: (_) => const Duration(minutes: 1),
+    );
+    addTearDown(() => embedded.stop(timeout: Duration.zero));
+    await embedded.start();
+    return embedded;
+  }
+
+  test('an embedded worker that dies while the server runs has its session '
+      'ended', () async {
+    await embed('crasher');
+    await until(() => ended.isNotEmpty, 'the session ended');
+    expect(ended, [startsWith('held session-')]);
+  });
+
+  test('so has one that ends by itself without having closed its '
+      'connection', () async {
+    await embed('stuck');
+    // It is started again each time.
+    await until(() => ended.length > 1, 'the sessions of two runs ended');
+    expect(ended, everyElement(startsWith('held session-')));
+    expect(ended.toSet(), hasLength(ended.length), reason: 'each once');
+  });
+
+  test('an embedded worker that closed its connections at the stop has none '
+      'of its sessions ended', () async {
+    final embedded = await embed('closer');
+    await reported();
+    await embedded.stop();
+    expect(embedded.wasForced, isFalse);
+    expect(ended, isEmpty);
+    expect(log.records.where((r) => r.message.contains('session')), isEmpty);
+  });
+
+  test('without terminateSession the sessions of a killed embedded worker are '
+      'named in a warning', () async {
+    final embedded = await embed('holder', terminates: false);
+    await reported();
+    await embedded.stop(timeout: const Duration(milliseconds: 500));
+    expect(
+      log.records.map((r) => r.message),
+      contains(
+        startsWith(
+          'The embedded holder isolate killed at the stop with 1 database '
+          'session(s) open; nothing ends them',
+        ),
+      ),
+    );
+  });
 
   test('a worker that drained in time and ended on its own has none of its '
       'sessions ended', () async {
