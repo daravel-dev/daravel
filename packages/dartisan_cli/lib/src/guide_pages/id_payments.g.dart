@@ -72,7 +72,10 @@ void checkoutRoutes(Router router) {
 
 `amount` ditulis dalam satuan utama mata uangnya; setiap gateway
 mengonversinya sesuai API-nya (unit terkecil untuk Stripe, rupiah bulat
-untuk Midtrans). Jumlah semua `items` harus sama dengannya, termasuk ongkos
+untuk Midtrans). Tidak ada yang dibulatkan: `amount` atau harga item dengan
+desimal lebih banyak daripada yang diterima mata uang atau gateway-nya menjadi
+`ArgumentError` yang menyebut namanya (dua desimal, tanpa desimal untuk mata
+uang seperti JPY, dan rupiah bulat di Midtrans). Jumlah semua `items` harus sama dengannya, termasuk ongkos
 kirim: Stripe menagih jumlah `items`, sehingga `amount` yang lain menjadi
 `ArgumentError` sebelum Stripe ditanya (tanpa `items`, seluruh `amount` menjadi satu
 baris), dan Midtrans menolaknya. Pembayaran dicatat sebagai

@@ -69,7 +69,10 @@ void checkoutRoutes(Router router) {
 <!-- /include -->
 
 `amount` is in the currency's main unit; each gateway converts it as its
-API expects (Stripe's minor units, Midtrans' whole rupiah). The `items` have to
+API expects (Stripe's minor units, Midtrans' whole rupiah). None is rounded:
+an `amount`, or the price of an item, with more decimals than the currency or
+the gateway takes is an `ArgumentError` that names it (two decimals, none for a
+currency like JPY, and whole rupiah at Midtrans). The `items` have to
 add up to it, a shipping cost included: Stripe charges the sum of
 the items, so another `amount` is an `ArgumentError` before Stripe is asked
 (leave `items` out for one line of the whole amount), and Midtrans refuses it. The payment is

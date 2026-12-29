@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'amounts.dart';
 import 'secrets.dart';
 import 'types.dart';
 import 'webhook_checks.dart';
@@ -42,9 +43,15 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
 
   /// [amount] with the decimals the order's column has: 100000 * 1.11 is
   /// 111000.00000000001 as a double.
-  static num _decimal(num amount, String currency) => amount is int
-      ? amount
-      : fromMinorUnits(toMinorUnits(amount, currency), currency);
+  static num _decimal(num amount, String currency, String what) {
+    final units = exactMinorUnits(
+      amount,
+      currency,
+      gateway: 'Xendit',
+      what: what,
+    );
+    return amount is int ? amount : fromMinorUnits(units, currency);
+  }
 
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
@@ -53,7 +60,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
       '$baseUrl/v2/invoices',
       json: {
         'external_id': request.orderId,
-        'amount': _decimal(request.amount, request.currency),
+        'amount': _decimal(request.amount, request.currency, 'amount'),
         'currency': request.currency.toUpperCase(),
         'description': ?request.description,
         'payer_email': ?customer?.email,
@@ -69,7 +76,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
               {
                 'name': item.name,
                 'quantity': item.quantity,
-                'price': _decimal(item.price, request.currency),
+                'price': _decimal(item.price, request.currency, priceOf(item)),
               },
           ],
         if (request.methods.isNotEmpty) 'payment_methods': request.methods,

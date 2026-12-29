@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'amounts.dart';
 import 'secrets.dart';
 import 'types.dart';
 import 'webhook_checks.dart';
@@ -40,19 +41,15 @@ final class MidtransGateway implements PaymentGateway {
   PendingRequest get _http =>
       Http.withBasicAuth(serverKey, '').acceptJson().asJson();
 
-  static int _rupiah(num amount) {
-    // In cents, as the order's column has it: 100000 * 1.11 is
-    // 111000.00000000001 as a double.
-    final cents = amount.isFinite ? toMinorUnits(amount, 'IDR') : 1;
-    if (cents % 100 != 0) {
-      throw ArgumentError.value(
+  static int _rupiah(num amount, String what) =>
+      exactMinorUnits(
         amount,
-        'amount',
-        'Midtrans takes whole rupiah',
-      );
-    }
-    return cents ~/ 100;
-  }
+        'IDR',
+        gateway: 'Midtrans',
+        what: what,
+        whole: true,
+      ) ~/
+      100;
 
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
@@ -69,7 +66,7 @@ final class MidtransGateway implements PaymentGateway {
       json: {
         'transaction_details': {
           'order_id': request.orderId,
-          'gross_amount': _rupiah(request.amount),
+          'gross_amount': _rupiah(request.amount, 'amount'),
         },
         if (request.items.isNotEmpty)
           'item_details': [
@@ -78,7 +75,7 @@ final class MidtransGateway implements PaymentGateway {
                 'id': item.id ?? '${i + 1}',
                 // Of characters: half of one is no text that JSON can hold.
                 'name': String.fromCharCodes(item.name.runes.take(50)),
-                'price': _rupiah(item.price),
+                'price': _rupiah(item.price, priceOf(item)),
                 'quantity': item.quantity,
               },
           ],

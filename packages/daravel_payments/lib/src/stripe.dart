@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'amounts.dart';
 import 'secrets.dart';
 import 'types.dart';
 import 'webhook_checks.dart';
@@ -41,21 +42,19 @@ final class StripeGateway implements PaymentGateway {
 
   /// [amount] as Stripe takes it. Shillings of Uganda and krónur are sent in
   /// hundredths and have none: Stripe charges no fraction of them.
-  static int _units(num amount, String currency) {
-    final units = toMinorUnits(amount, currency);
-    if (const {'ugx', 'isk'}.contains(currency) && units % 100 != 0) {
-      throw ArgumentError.value(
+  static int _units(num amount, String currency, String what) =>
+      exactMinorUnits(
         amount,
-        'amount',
-        'Stripe takes whole ${currency.toUpperCase()}',
+        currency,
+        gateway: 'Stripe',
+        what: what,
+        whole: const {'ugx', 'isk'}.contains(currency),
       );
-    }
-    return units;
-  }
 
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
     final currency = request.currency.toLowerCase();
+    final amount = _units(request.amount, currency, 'amount');
     final items = request.items.isNotEmpty
         ? request.items
         : [
@@ -64,13 +63,15 @@ final class StripeGateway implements PaymentGateway {
               price: request.amount,
             ),
           ];
-    final prices = [for (final item in items) _units(item.price, currency)];
+    final prices = [
+      for (final item in items) _units(item.price, currency, priceOf(item)),
+    ];
     // Stripe charges the sum of the lines, whatever the order's amount is.
     var sum = 0;
     for (final (i, item) in items.indexed) {
       sum += prices[i] * item.quantity;
     }
-    if (sum != _units(request.amount, currency)) {
+    if (sum != amount) {
       throw ArgumentError.value(
         request.amount,
         'amount',
