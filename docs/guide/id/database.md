@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:f6e18d72bf5b -->
+<!-- sha256:1fb963f56169 -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -747,8 +747,10 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
   CASCADE`. Yang berbeda di kedua sisi muncul di dua baris. Kondisi partial
   index dan ekspresi functional index ikut dihitung, begitu juga panjang
-  prefix di MySQL dan MariaDB. `enum` di PostgreSQL adalah sebuah check,
-  seperti di Laravel.
+  prefix di MySQL dan MariaDB. SQLite menyimpan index seperti itu persis
+  seperti ditulis, dan begitu pula ia dibandingkan: `WHERE` dan `where`, atau
+  `sku` dan `"sku"`, adalah perbedaan di sana. `enum` di PostgreSQL adalah
+  sebuah check, seperti di Laravel.
 
 Yang tidak dibandingkan, dan disebut di output serta help-nya: nama key dan
 index, character set dan collation, comment, view, trigger, function, type

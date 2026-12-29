@@ -695,8 +695,10 @@ and column by column. It reports:
   `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
   CASCADE`. One that is different on the two sides is on two lines. The
   condition of a partial index and the expression of a functional one count,
-  and on MySQL and MariaDB the length of a prefix. An `enum` of PostgreSQL is
-  a check, as in Laravel.
+  and on MySQL and MariaDB the length of a prefix. SQLite keeps such an index
+  as it was written, and so it is compared: `WHERE` and `where`, or `sku` and
+  `"sku"`, are a difference there. An `enum` of PostgreSQL is a check, as in
+  Laravel.
 
 What it does not compare, and says so in its output and its help: the names
 of keys and indexes, character sets and collations, comments, views,

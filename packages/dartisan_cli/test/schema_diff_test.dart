@@ -1201,6 +1201,7 @@ void main() {
         expect(line, contains(what));
       }
       expect(line, contains('checks'), reason: 'SQLite keeps them in its SQL');
+      expect(line, contains('compared as it is written'));
       final command = SchemaDiffCommand(createApp);
       CommandRunner<int>('dartisan', 'test').addCommand(command);
       final help = command.usage;

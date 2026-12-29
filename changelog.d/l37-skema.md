@@ -1,6 +1,6 @@
 ### Added
 
-- `dartisan schema:diff` compares primary keys, unique keys, indexes (with the condition, the expressions and the prefix lengths), foreign keys with their actions, and checks (not on SQLite), each by what it is and not by its name (#967): `SchemaDifferenceKind.missingKey` and `SchemaDifferenceKind.extraKey`. Its output and its help name what it does not look at, such as triggers and collations, also when it finds no difference.
+- `dartisan schema:diff` compares primary keys, unique keys, indexes (with the condition and the expressions, on SQLite as they are written, and the prefix lengths), foreign keys with their actions, and checks (not on SQLite), each by what it is and not by its name (#967): `SchemaDifferenceKind.missingKey` and `SchemaDifferenceKind.extraKey`. Its output and its help name what it does not look at, such as triggers and collations, also when it finds no difference.
 
 ### Upgrade notes
 

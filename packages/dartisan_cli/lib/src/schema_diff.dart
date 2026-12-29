@@ -874,8 +874,7 @@ final class SchemaDiffCommand extends DaravelCommand {
       'difference, 2 when it could not run).';
 
   @override
-  String get usageFooter =>
-      '\n$_notCompared On SQLite, checks are not compared either.';
+  String get usageFooter => '\n$_notCompared $_onSqlite';
 
   /// What [run] does not look at, so that a match is not taken for more.
   static const String _notCompared =
@@ -883,6 +882,11 @@ final class SchemaDiffCommand extends DaravelCommand {
       'sets, comments, views, triggers, functions, types and domains made '
       'with CREATE, sequences, rights, and the storage of a table (engine, '
       'partitions).';
+
+  static const String _onSqlite =
+      'On SQLite, checks are not compared either, and an index with a '
+      'condition or an expression is compared as it is written: WHERE and '
+      'where are two.';
 
   /// Exit 2 also when the application cannot be made or booted (a
   /// provider that throws): CI reads 1 as a difference.
@@ -1188,7 +1192,7 @@ final class SchemaDiffCommand extends DaravelCommand {
         code = 1;
       }
       stdout.writeln(
-        '$_notCompared${to.driver == 'sqlite' ? ' On SQLite, checks are not compared either.' : ''}',
+        '$_notCompared${to.driver == 'sqlite' ? ' $_onSqlite' : ''}',
       );
     } on StateError catch (error) {
       stderr.writeln('$name: ${error.message}');
