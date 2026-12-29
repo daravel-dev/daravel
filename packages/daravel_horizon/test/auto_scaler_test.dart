@@ -53,6 +53,38 @@ void main() {
     expect(d.shared, 0);
   });
 
+  test('jobs so fast that they took no measurable time still need a worker: '
+      'a pool at zero starts again', () {
+    // The first evaluation of a master whose store has the last minute.
+    final d = decide(
+      ScalingInput(
+        plan: plan(min: 0, queues: const [low]),
+        queues: const [
+          QueueLoad(
+            queue: low,
+            size: 1000,
+            oldestWait: Duration(minutes: 5),
+            arrivalRate: 2,
+            serviceTime: Duration.zero,
+          ),
+        ],
+      ),
+      const ScalingState(),
+    );
+    expect((d.total, d.reason), (1, 'scale-up'));
+    // Nothing waits: nothing is needed.
+    final idle = decide(
+      ScalingInput(
+        plan: plan(min: 0, queues: const [low]),
+        queues: const [
+          QueueLoad(queue: low, size: 0, serviceTime: Duration.zero),
+        ],
+      ),
+      const ScalingState(),
+    );
+    expect(idle.total, 0);
+  });
+
   group('auto (time)', () {
     test("Little's law: backlog over the target plus arrivals", () {
       // high: 120 jobs × 1 s / 60 s = 2, plus 3 jobs/s × 1 s = 3 → 5.
