@@ -2807,6 +2807,46 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a rollback of the add-teams migration says what holds everywhere once '
+      'teams are turned off, and that the same role of two teams is one '
+      'then', () async {
+    final app = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await migrate(app);
+    await app.run(() async {
+      final admin = await Role.create('admin');
+      final edit = await Permission.create('posts.edit');
+      final ana = await member('Ana');
+      final ben = await member('Ben');
+      final down = const AddPermissionTeamFields().down;
+      Future<List<String>> said() async {
+        final spy = Log.spy();
+        await down(await Schema.builder());
+        return [for (final record in spy.records) record.message];
+      }
+
+      setPermissionsTeamId(1);
+      await ana.assignRole(admin);
+      await ben.givePermissionTo(edit);
+      expect(await said(), isEmpty, reason: 'one team: nothing is joined');
+
+      setPermissionsTeamId(2);
+      await ana.assignRole(admin);
+      await ben.assignRole(admin);
+      final held = await DB.table('model_has_roles').count();
+      expect(await said(), [
+        allOf(
+          contains('in 2 teams'),
+          contains('3 in model_has_roles, 1 in model_has_permissions'),
+          contains('and 1 of them'),
+          contains('PERMISSION_TEAMS'),
+        ),
+      ]);
+      expect(await DB.table('model_has_roles').count(), held);
+    });
+  });
+
   test('a role is replicated without the generated column that MySQL before '
       '8.0.13 shows among its attributes', () async {
     final app = await migrated();

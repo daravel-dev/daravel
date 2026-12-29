@@ -492,8 +492,10 @@ final class CreatePermissionTables extends Migration {
 /// assignments made since, is never dropped.
 ///
 /// A rollback leaves the tables as they are, as that of Spatie's migration
-/// does: without the team column an assignment of one team would hold in
-/// every other. The next `migrate` finds each step done.
+/// does: it cannot know whether it made the team columns, and without them
+/// an assignment of one team would hold in every other. That is so with
+/// `PERMISSION_TEAMS` off too, so it warns when roles and permissions are
+/// given in more than one team. The next `migrate` finds each step done.
 final class AddPermissionTeamFields extends Migration {
   /// The migration adding the team column, as Spatie's.
   const AddPermissionTeamFields();
@@ -1088,9 +1090,50 @@ final class AddPermissionTeamFields extends Migration {
     }
   }
 
-  /// Changes nothing (see the class).
+  /// Changes nothing (see the class), and says what turning teams off
+  /// would join.
   @override
-  Future<void> down(SchemaBuilder schema) async {}
+  Future<void> down(SchemaBuilder schema) async {
+    final team = _config().teamForeignKey;
+    final g = schema.grammar;
+    final column = g.wrap(team);
+    final given = <String, int>{};
+    final teams = <String>{};
+    var joined = 0;
+    for (final (pivot, key) in [
+      ('model_has_roles', 'role_id'),
+      ('model_has_permissions', 'permission_id'),
+    ]) {
+      if (!await schema.hasTable(pivot) ||
+          !await schema.hasColumn(pivot, team)) {
+        return;
+      }
+      given[pivot] = await DB.table(pivot).count();
+      final table = g.wrap(pivot);
+      for (final row in await DB.select(
+        'SELECT DISTINCT $column AS team FROM $table',
+      )) {
+        teams.add('${row['team']}');
+      }
+      final keys = [key, 'model_type', 'model_id'].map(g.wrap).join(', ');
+      for (final row in await DB.select(
+        'SELECT COUNT(*) AS n FROM (SELECT 1 AS one FROM $table '
+        'GROUP BY $keys HAVING COUNT(*) > 1) twice',
+      )) {
+        joined += int.parse('${row['n']}');
+      }
+    }
+    if (teams.length < 2) {
+      return;
+    }
+    Log.warning(
+      'AddPermissionTeamFields: the rollback changes no table. Roles and '
+      'permissions are given in ${teams.length} teams (${[for (final MapEntry(:key, :value) in given.entries) '$value in $key'].join(', ')}): '
+      'with PERMISSION_TEAMS off each of them holds everywhere, and $joined '
+      'of them, given to the same model in more than one team, are one. '
+      'Take away what should not hold before you turn teams off.',
+    );
+  }
 }
 
 /// An index of a table, as [AddPermissionTeamFields] reads it.
