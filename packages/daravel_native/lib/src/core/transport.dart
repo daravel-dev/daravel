@@ -503,7 +503,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     p += methodLength;
     final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
-    final headers = daravel.Headers.unread(b, from: p, count: count);
+    final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
     p += headers.unreadLength;
     return _Exchange._(
       server,

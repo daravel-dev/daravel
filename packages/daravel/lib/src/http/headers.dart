@@ -63,14 +63,24 @@ final class Headers implements Loggable {
   /// any case and the value, a byte a character. Who wrote them down has
   /// checked both: the name is a token, and the value holds no control
   /// character but tabs. They are copied, so [bytes] may be written over.
+  /// [data] is [bytes] once more, for who has that already.
   ///
   /// A field that is asked for by its name becomes a string then; all of
   /// them only for who goes through them or changes one. A browser sends
   /// over a dozen, and an application reads two or three.
   @internal
-  Headers.unread(Uint8List bytes, {required int from, required int count})
-    : _unread = _Unread(bytes, from, count),
-      _sharesLists = false;
+  Headers.unread(
+    Uint8List bytes, {
+    required int from,
+    required int count,
+    ByteData? data,
+  }) : _unread = _Unread(
+         bytes,
+         data ?? ByteData.sublistView(bytes),
+         from,
+         count,
+       ),
+       _sharesLists = false;
 
   /// The fields of a request until [_values] is made of them.
   _Unread? _unread;
@@ -441,8 +451,7 @@ final class Headers implements Loggable {
 
 /// The fields of a request as [Headers.unread] describes them.
 final class _Unread {
-  factory _Unread(Uint8List bytes, int from, int count) {
-    final data = ByteData.sublistView(bytes);
+  factory _Unread(Uint8List bytes, ByteData data, int from, int count) {
     var at = from;
     var size = 0;
     var largest = 0;
@@ -460,7 +469,7 @@ final class _Unread {
     final fields = Uint8List(at - from)..setRange(0, at - from, bytes, from);
     return _Unread._(
       fields,
-      ByteData.sublistView(fields),
+      fields.buffer.asByteData(),
       count,
       size,
       largest,
