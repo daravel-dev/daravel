@@ -975,6 +975,29 @@ final class Scope {
     }
   }
 
+  /// The job or the scheduled task that runs in the scope, by its name: what
+  /// [name] (`job`, `schedule`) does not say. Null in every other scope, that
+  /// of a worker around its jobs, also named `job`, included.
+  @internal
+  String? work;
+
+  /// How many loops that may never end (a queue worker, the scheduler) run in
+  /// the scope itself: until they do, its work is no unit of anything.
+  @internal
+  int loops = 0;
+
+  /// Runs [body], such a loop, counted in [loops] of the current scope.
+  @internal
+  static Future<T> loop<T>(Future<T> Function() body) async {
+    final scope = current;
+    scope?.loops++;
+    try {
+      return await body();
+    } finally {
+      scope?.loops--;
+    }
+  }
+
   /// The last opened of the waits the scope's work has open.
   @internal
   WaitMark? lastWait;

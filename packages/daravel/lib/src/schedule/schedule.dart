@@ -1511,7 +1511,10 @@ final class Scheduler {
         Object? disposeError;
         final taskError = await container.runScoped<Object?>(
           'schedule',
-          (_) => _executeInScope(task),
+          (scope) {
+            scope.work = task.name;
+            return _executeInScope(task);
+          },
           onUncaughtError: (uncaught, stackTrace) {
             if (uncaught is! ScopeDisposeException) {
               outer.handleUncaughtError(uncaught, stackTrace);
@@ -1656,7 +1659,9 @@ final class Scheduler {
   /// included, for the drain [stop] was given; tasks still running then
   /// have their overlap locks released (the process is about to end them)
   /// rather than holding them until they expire.
-  Future<void> work({Duration? tick}) async {
+  Future<void> work({Duration? tick}) => Scope.loop(() => _work(tick));
+
+  Future<void> _work(Duration? tick) async {
     _stop = false;
     // A frozen clock starts many schedulers in one minute: a test, not a
     // restart.

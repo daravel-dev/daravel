@@ -105,11 +105,12 @@ final class PulseConfig implements ConfigSection {
   /// (`PULSE_QUEUES`, comma separated).
   final List<String> queues;
 
-  /// One statement this often in a request is listed as an N+1
+  /// One statement this often in a request, a job, a scheduled task or a
+  /// scope that the application names is listed as an N+1
   /// (`PULSE_N_PLUS_ONE_THRESHOLD`).
   final int nPlusOneThreshold;
 
-  /// This many queries in a request are listed as a storm, whatever they are
+  /// This many queries in one of these are listed as a storm, whatever they are
   /// (`PULSE_QUERY_STORM_THRESHOLD`).
   final int queryStormThreshold;
 

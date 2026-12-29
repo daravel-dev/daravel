@@ -71,7 +71,7 @@ tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
 utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
-<!-- sha256:8cb778f6632b -->
+<!-- sha256:80efa6050fa4 -->
 
 - **Request.** Jumlah, server error (5xx), request lambat, dan waktu
   rata-rata, dengan grafik sepanjang periode. Polling dashboard sendiri
@@ -86,10 +86,12 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 - **Exception.** Server error dikelompokkan per class dan per frame pertama
   di kode Anda, dengan pesan dan stack trace terakhir. Response 4xx
   (validasi, not found, forbidden) tidak dihitung sebagai exception di sini.
-- **N+1 dan query storm.** Request yang menjalankan satu statement sebanyak
-  `PULSE_N_PLUS_ONE_THRESHOLD` kali, atau total `PULSE_QUERY_STORM_THRESHOLD`
-  query, beserta statement dan route-nya. Query cepat pun bisa menumpuk, jadi
-  ambang query lambat tidak akan menangkapnya.
+- **N+1 dan query storm.** Request, job, task terjadwal, atau scope yang Anda
+  beri nama ([di bawah](#n1-di-job-task-dan-command)) yang menjalankan satu
+  statement sebanyak `PULSE_N_PLUS_ONE_THRESHOLD` kali, atau total
+  `PULSE_QUERY_STORM_THRESHOLD` query, beserta statement dan route atau
+  namanya. Query cepat pun bisa menumpuk, jadi ambang query lambat tidak akan
+  menangkapnya.
 - **Tunggu koneksi.** Query yang menunggu koneksi bebas selama
   `PULSE_POOL_WAIT_THRESHOLD`, per koneksi. Artinya pool terlalu kecil, bukan
   database yang lambat. Transaksi dihitung sekali, saat mengambil koneksinya,
@@ -105,8 +107,41 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   tipe channel, pesan masuk dan keluar sejak laporan sebelumnya, dan p95
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
+### N+1 di job, task, dan command
+<!-- sha256:4e6b840c88f7 -->
+
+Kartu ini menampilkan request sebagai `GET /orders`, dan pekerjaan lain dengan
+jenis dan namanya:
+
+- `JOB`: sebuah job, di worker atau di driver `sync`, dengan nama yang sama
+  seperti di job lambat. Setiap percobaan dihitung, juga yang gagal.
+- `TASK`: sebuah task terjadwal, dengan namanya (`named`), termasuk command
+  yang dijadwalkan.
+- `SCOPE`: sebuah scope yang Anda buka dengan nama Anda sendiri.
+
+Command itu sendiri tidak ditampilkan, karena bisa berjalan berminggu-minggu.
+Beri nama setiap putaran loop-nya, maka putaran itulah yang ditampilkan:
+
+```dart
+while (true) {
+  await app.run(() => importNewOrders(), scope: 'poll');
+  await Future<void>.delayed(const Duration(seconds: 5));
+}
+```
+
+Beri nama putarannya, bukan loop-nya: scope yang terbuka lebih dari satu jam
+tidak ditampilkan, begitu juga query yang dijalankan queue worker atau
+scheduler itu sendiri. Tanpa scope bernama (`app.run` saja berarti `command`),
+tidak ada yang dihitung.
+
+Sebuah query dihitung untuk yang paling dalam. Job `sync` di dalam request yang
+melewati ambang ditampilkan sebagai job, dan query-nya tidak dihitung untuk
+request itu; query dari job di bawah ambang tetap dihitung. Request dan
+pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi batch besar
+tidak menutupi sebuah halaman.
+
 ## Pengaturan
-<!-- sha256:36d97e5bca33 -->
+<!-- sha256:f2ccb8ee8a1e -->
 
 | Key | Default | Arti |
 |---|---|---|
@@ -114,8 +149,8 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 | `PULSE_PATH` | `/pulse` | Path dashboard |
 | `PULSE_SLOW_REQUESTS_THRESHOLD` | `1000` | Milidetik mulai sebuah request dicatat |
 | `PULSE_SLOW_QUERIES_THRESHOLD` | `1000` | Milidetik mulai sebuah query dicatat |
-| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Jumlah pengulangan satu statement dalam satu request yang dicatat |
-| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Jumlah query dalam satu request yang dicatat, apa pun isinya |
+| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Jumlah pengulangan satu statement dalam satu request, job, task terjadwal, atau scope bernama yang dicatat |
+| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Jumlah query dalam salah satunya yang dicatat, apa pun isinya |
 | `PULSE_POOL_WAIT_THRESHOLD` | `20` | Milidetik menunggu koneksi yang dicatat |
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Jumlah drift satu route dalam periode, mulai dari mana kartu Shadow parity drift menandainya; khusus Daravel |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milidetik mulai sebuah job dicatat |

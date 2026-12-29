@@ -79,10 +79,11 @@ unchanged.
   path), with their count and the slowest.
 - **Slow queries.** Grouped by SQL and connection. The bindings are never
   kept, so the values in a `where` do not reach the page.
-- **N+1 and query storms.** A request that ran one statement
+- **N+1 and query storms.** A request, a job, a scheduled task or a scope that
+  you name ([below](#n1-in-jobs-tasks-and-commands)) that ran one statement
   `PULSE_N_PLUS_ONE_THRESHOLD` times, or `PULSE_QUERY_STORM_THRESHOLD` queries
-  in all, with the statement and the route. Fast queries add up, so no slow
-  query threshold would catch these.
+  in all, with the statement and the route or the name. Fast queries add up, so
+  no slow query threshold would catch these.
 - **Connection waits.** Queries that waited `PULSE_POOL_WAIT_THRESHOLD` for a
   free connection, by connection. These mean the pool is too small, not that
   the database is slow. A transaction counts once, when it takes its connection,
@@ -103,6 +104,35 @@ unchanged.
   channel type, messages in and out since the report before, and the fan-out
   p95. Hidden when no isolate serves Pusher clients.
 
+### N+1 in jobs, tasks and commands
+
+The card shows a request as `GET /orders`, and other work by its kind and its
+name:
+
+- `JOB`: a job, on a worker or on the `sync` driver, by the name that the slow
+  jobs have. Each attempt counts, also one that fails.
+- `TASK`: a scheduled task, by its name (`named`), a scheduled command included.
+- `SCOPE`: a scope that you open with a name of your own.
+
+A command is not listed by itself, for it can run for weeks. Name each turn of
+its loop, and the turns are:
+
+```dart
+while (true) {
+  await app.run(() => importNewOrders(), scope: 'poll');
+  await Future<void>.delayed(const Duration(seconds: 5));
+}
+```
+
+Name the turn, not the loop: a scope that is open for more than an hour is not
+listed, nor what a queue worker or the scheduler itself asks the database.
+Without a scope of your own (`app.run` alone is `command`), nothing is counted.
+
+A query counts for the innermost of these. A `sync` job in a request that is
+past a threshold is listed as the job, and its queries do not count for the
+request; the queries of one below the thresholds do. Requests and other work
+have ten places each on the card, so that a large batch does not hide a page.
+
 ## Settings
 
 | Key | Default | Meaning |
@@ -111,8 +141,8 @@ unchanged.
 | `PULSE_PATH` | `/pulse` | The dashboard's path |
 | `PULSE_SLOW_REQUESTS_THRESHOLD` | `1000` | Milliseconds from which a request is listed |
 | `PULSE_SLOW_QUERIES_THRESHOLD` | `1000` | Milliseconds from which a query is listed |
-| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Repeats of one statement in a request that are listed |
-| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Queries in a request that are listed, whatever they are |
+| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Repeats of one statement in a request, a job, a scheduled task or a named scope that are listed |
+| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Queries in one of these that are listed, whatever they are |
 | `PULSE_POOL_WAIT_THRESHOLD` | `20` | Milliseconds of waiting for a connection that are listed |
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Drifts of one route in the period from which the Shadow parity drift card marks it; Daravel's own |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milliseconds from which a job is listed |

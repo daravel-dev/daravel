@@ -59,9 +59,17 @@ final class PulseRecorder {
     'exceptions',
     'jobs',
     'storms',
+    'work_storms',
     'pool_waits',
     'parity_drifts',
   ];
+
+  /// What [recordStorm] is given in place of a request's method for the work
+  /// that is none. These are a kind of their own (`work_storms`), and so have
+  /// their own groups, their own entries of a [PulseStorage] and their own
+  /// places on the card: a batch of jobs takes none from the requests. A
+  /// server of 1.36 on the same storage does not read that kind.
+  static const Set<String> _work = {'JOB', 'TASK', 'SCOPE'};
 
   /// The most groups per card.
   final int maxGroups;
@@ -142,6 +150,8 @@ final class PulseRecorder {
   /// Lists a slow query under its SQL (bindings are never kept).
   /// Lists a request that ran [statement] [count] times, or [total] queries
   /// in all; fast queries add up, so no threshold of time would catch it.
+  /// Other work than a request has `JOB`, `TASK` or `SCOPE` as its [method],
+  /// and its name as its [route].
   void recordStorm({
     required String method,
     required String route,
@@ -152,7 +162,8 @@ final class PulseRecorder {
   }) {
     final now = Clock.now();
     final text = _clip(statement, 1000);
-    _group('storms', '$method $route|$statement', now, duration, {
+    final kind = _work.contains(method) ? 'work_storms' : 'storms';
+    _group(kind, '$method $route|$statement', now, duration, {
       'method': method,
       'route': route,
       'sql': text,
@@ -471,13 +482,13 @@ abstract final class PulseSnapshot {
     '24h': Duration(hours: 24),
   };
 
-  /// The snapshot key of each kind of group.
+  /// The snapshot key of each kind of group, but for the two that share the
+  /// `query_storms`.
   static const Map<String, String> _output = {
     'requests': 'slow_requests',
     'queries': 'slow_queries',
     'exceptions': 'exceptions',
     'jobs': 'jobs',
-    'storms': 'query_storms',
     'pool_waits': 'pool_waits',
     'parity_drifts': 'parity_drifts',
   };
@@ -563,8 +574,13 @@ abstract final class PulseSnapshot {
         'avg_ms': requests == 0 ? 0 : micros / requests / 1000,
         'series': series,
       },
-      for (final kind in PulseRecorder.kinds)
-        _output[kind]!: _top(groups[kind]!.values, kind, limit),
+      for (final MapEntry(key: kind, value: name) in _output.entries)
+        name: _top(groups[kind]!.values, kind, limit),
+      // One card, with places of their own for the requests and for the rest.
+      'query_storms': [
+        for (final kind in const ['storms', 'work_storms'])
+          ..._top(groups[kind]!.values, kind, limit),
+      ]..sort((a, b) => (b['max_ms']! as num).compareTo(a['max_ms']! as num)),
     };
   }
 

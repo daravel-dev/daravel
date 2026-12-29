@@ -623,7 +623,8 @@ final class JobProcessor {
           zoneValues: {retryableJobKey: driver is! SyncQueue},
           () => container.runScoped<void>(
             'job',
-            (_) async {
+            (scope) async {
+              scope.work = payload.jobName;
               Context.current.hydrate(payload.context);
               // The time limit is that of the attempt, middleware included:
               // one that waits for ever would keep the job reserved, and the
@@ -2902,7 +2903,9 @@ final class QueueWorker {
   /// [WorkerOptions.memory]. Errors of the database or the cache (a worker
   /// started during an outage, a signal store that fails) are logged and
   /// retried with a growing wait; they do not end it.
-  Future<int> run(WorkerOptions options) async {
+  Future<int> run(WorkerOptions options) => Scope.loop(() => _run(options));
+
+  Future<int> _run(WorkerOptions options) async {
     if (options.extendEvery case final every? when every <= Duration.zero) {
       throw ArgumentError.value(every, 'extendEvery', 'must be above zero');
     }

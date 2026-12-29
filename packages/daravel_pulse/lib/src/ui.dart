@@ -98,7 +98,7 @@ chart(r.series);
 const th=d.thresholds;for(const k of ['requests','queries','jobs','pool'])document.getElementById('t-'+k).textContent='≥ '+ms(th[k+'_ms']);
 table('requests',[{label:'Route',cell:x=>two(x.route,x.method+' · last '+ago(x.last_at),true)},{label:'Count',n:1,cell:x=>fmt(x.count)},{label:'Slowest',n:1,cell:x=>ms(x.max_ms)}],d.slow_requests,'No slow requests.');
 table('queries',[{label:'Query',cell:x=>two(x.sql,x.connection+' · last '+ago(x.last_at),true)},{label:'Count',n:1,cell:x=>fmt(x.count)},{label:'Slowest',n:1,cell:x=>ms(x.max_ms)}],d.slow_queries,'No slow queries.');
-table('storms',[{label:'Statement',cell:x=>two(x.sql,x.method+' '+x.route+' · '+x.queries+' queries · last '+ago(x.last_at),true)},{label:'Repeats',n:1,cell:x=>fmt(x.repeats)},{label:'Requests',n:1,cell:x=>fmt(x.count)}],d.query_storms,'No N+1 queries.');
+table('storms',[{label:'Statement',cell:x=>two(x.sql,x.method+' '+x.route+' · '+x.queries+' queries · last '+ago(x.last_at),true)},{label:'Repeats',n:1,cell:x=>fmt(x.repeats)},{label:'Times',n:1,cell:x=>fmt(x.count)}],d.query_storms,'No N+1 queries.');
 table('pool',[{label:'Connection',cell:x=>two(x.connection,'last '+ago(x.last_at),true)},{label:'Count',n:1,cell:x=>fmt(x.count)},{label:'Longest',n:1,cell:x=>ms(x.max_ms)}],d.pool_waits,'No waits for a connection.');
 const lim=th.parity_drifts;document.getElementById('t-parity').textContent='≥ '+lim+' drifts';
 table('parity',[{label:'Route',cell:x=>{const r=two(x.method+' '+x.path,x.drifts+' · last '+ago(x.last_at),true);if(x.count>=lim)r.firstChild.append(el('span','badge err','breached'));return r;}},{label:'Count',n:1,cell:x=>fmt(x.count)}],d.parity_drifts,'No drift in this period.');
