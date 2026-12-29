@@ -511,7 +511,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       method,
       target,
       headers,
-      _peer(b, at),
+      _peer(b, d, at),
       d.getUint32(at + 32, Endian.little),
       b[at + 16] == 0 ? '1.0' : '1.1',
       streams
@@ -529,18 +529,23 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     );
   }
 
-  static final Uint8List _lastIp = Uint8List(17);
+  // The peer of the last request, as two halves of its 16 bytes and its family.
+  static int _lastHigh = 0;
+  static int _lastLow = 0;
+  static int _lastFamily = 0;
   static String _last = '';
 
-  static String _peer(Uint8List b, int at) {
-    var same = _last.isNotEmpty && _lastIp[16] == b[at + 17];
-    for (var i = 0; same && i < 16; i++) {
-      same = _lastIp[i] == b[at + 36 + i];
-    }
-    if (!same) {
-      _lastIp
-        ..setRange(0, 16, b, at + 36)
-        ..[16] = b[at + 17];
+  static String _peer(Uint8List b, ByteData d, int at) {
+    final high = d.getUint64(at + 36);
+    final low = d.getUint64(at + 44);
+    final family = b[at + 17];
+    if (high != _lastHigh ||
+        low != _lastLow ||
+        family != _lastFamily ||
+        _last.isEmpty) {
+      _lastHigh = high;
+      _lastLow = low;
+      _lastFamily = family;
       _last = InternetAddress.fromRawAddress(
         Uint8List.fromList(
           Uint8List.sublistView(b, at + 36, at + (b[at + 17] == 1 ? 52 : 40)),
