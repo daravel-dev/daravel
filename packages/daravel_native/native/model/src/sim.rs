@@ -491,7 +491,7 @@ pub mod mio {
             fn takes(&self, b: &[u8]) -> io::Result<usize> {
                 self.on(|s| {
                     if s.shut || s.reset || s.local && s.fin {
-                        return Err(ErrorKind::BrokenPipe.into());
+                        return Err(io::Error::from_raw_os_error(32));
                     }
                     let n = if s.stage == Stage::Up { s.room.min(b.len()) } else { 0 };
                     s.full |= n < b.len();
