@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel_native/src/core/core.dart';
+import 'package:daravel_native/src/core/socket.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -185,6 +186,51 @@ void main() {
     }
     expect(core.waits - before, 0);
   });
+
+  test('a statement after many pushes', () async {
+    final (push, _, _) = await upgraded();
+    final (statement, _, _) = await plain();
+    for (var i = 0; i < 100; i++) {
+      say(push, 'tick');
+      await turn();
+    }
+    final before = core.waits;
+    say(statement, 'select 1');
+    await turn();
+    expect(core.waits - before, 1);
+  });
+
+  for (final size in [8 << 10, 70 << 10]) {
+    test('pushes of $size bytes while a statement is outstanding: the socket '
+        'asks after each 64 KB whether they are sent', () async {
+      // Destroyed by the tear-down of [ask].
+      // ignore: close_sinks
+      final client = await ask();
+      var got = 0;
+      client.listen((bytes) => got += bytes.length, onError: (Object _) {});
+      core.openRequests--;
+      final push = CoreSocket.detached(
+        core,
+        held.ids.last,
+        const [],
+        address: InternetAddress.loopbackIPv4,
+        port: port,
+        remoteAddress: InternetAddress.loopbackIPv4,
+        remotePort: client.port,
+      );
+      final (statement, _, _) = await plain();
+      say(statement, 'select 1');
+      await turn();
+      final before = core.waits;
+      final bytes = Uint8List(size);
+      for (var i = 0; i < 50; i++) {
+        final sent = got + size;
+        expect(push.write(bytes), size);
+        await until(() => got >= sent);
+      }
+      expect(core.waits - before, 0);
+    });
+  }
 
   test('a statement in one turn with a push', () async {
     final (push, _, _) = await upgraded();

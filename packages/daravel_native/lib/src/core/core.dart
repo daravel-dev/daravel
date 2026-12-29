@@ -466,7 +466,7 @@ final class NativeCore implements Finalizable {
   /// answers, and would count until its client says something of its own.
   int _waiting = 0;
 
-  /// How much of what is to go over are writes to sockets that left HTTP.
+  /// How much of what is to go over is for pushes to sockets that left HTTP.
   int _pushed = 0;
 
   int connectSocket(
@@ -549,7 +549,12 @@ final class NativeCore implements Finalizable {
   void shutdownSocket(int id) => _id(9, id);
 
   /// Asks for [CoreSocketEvents.written].
-  void tellSocket(int id) => _id(10, id);
+  void tellSocket(int id) {
+    final at = _length;
+    _id(10, id);
+    // Part of a push: the core says it once all is sent, to the port.
+    if (_sockets[id]?._isUpgraded ?? false) _pushed += _length - at;
+  }
 
   void pauseSocket(int id, {required bool paused}) =>
       _number(8, id, paused ? 1 : 0);
