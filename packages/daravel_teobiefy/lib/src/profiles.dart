@@ -120,13 +120,19 @@ final class TeobiefyKeyRing {
   /// The id of the key used for new bodies.
   final String? activeKid;
 
-  /// Decodes base64 or hex key material.
+  /// Decodes key material: base64 (after `base64:`, or when it reads as
+  /// such), else the text itself. Text of at least 32 bytes that would be
+  /// a shorter key as base64, too short for every use, is the key itself.
   static Uint8List decodeMaterial(String material) {
-    final text = material.startsWith('base64:')
-        ? material.substring('base64:'.length)
-        : material;
-    return TeobiefyCrypto.strictBase64(text) ??
-        Uint8List.fromList(utf8.encode(text));
+    final marked = material.startsWith('base64:');
+    final text = marked ? material.substring('base64:'.length) : material;
+    final raw = Uint8List.fromList(utf8.encode(text));
+    final decoded = TeobiefyCrypto.strictBase64(text);
+    if (decoded == null ||
+        (!marked && decoded.length < 32 && raw.length >= 32)) {
+      return raw;
+    }
+    return decoded;
   }
 
   /// The key for new payloads and its id, `null` in single-key mode.

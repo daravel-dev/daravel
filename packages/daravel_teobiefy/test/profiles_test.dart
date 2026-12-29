@@ -114,6 +114,26 @@ void main() {
       expect(envelope['compression'], 'none');
     });
 
+    test('a key of 32 letters and digits is raw text, although it could be '
+        'base64 of 24 bytes', () async {
+      final text = 'k3y' * 10 + 'ab';
+      for (final (given, expected) in [
+        (text, utf8.encode(text)),
+        (_php.key, base64.decode(_php.key)),
+        ('base64:${_php.key}', base64.decode(_php.key)),
+        // Long enough either way: base64, as before.
+        ('ab' * 32, base64.decode('ab' * 32)),
+        // Said to be base64.
+        ('base64:$text', base64.decode(text)),
+      ]) {
+        expect(
+          TeobiefyKeyRing(legacyKey: given).active().$2,
+          expected,
+          reason: given,
+        );
+      }
+    });
+
     test('kid only with a named key', () async {
       final named = await _profiles(
         keys: {'v2': _php.key},
@@ -413,6 +433,30 @@ void main() {
           contains('v1, v2'),
         ),
       );
+    });
+
+    test('a key of a length no cipher or signature takes is named, by its '
+        'id and never by its value', () async {
+      final hex = 'ab' * 32;
+      final found = await issues(
+        (b) => b.withTeobiefyProfiles(
+          keys: {...keys, 'v3': hex},
+          signingKeys: {'s1': 'too short', 's2': hex},
+        ),
+        {
+          'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          'TEOBIEFY_SIGNING_ACTIVE_KID': 's2',
+          'TEOBIEFY_ENCRYPTION_KEY': 'short as well',
+        },
+      );
+      expect(found.map((i) => i.message), [
+        allOf(contains('TEOBIEFY_ENCRYPTION_KEY, keys v3'), contains('32')),
+        contains('signingKeys s1'),
+      ]);
+      expect({for (final i in found) i.level}, {ConfigIssueLevel.warning});
+      for (final secret in [hex, 'too short', 'short as well']) {
+        expect('$found', isNot(contains(secret)));
+      }
     });
 
     test('nothing to say: an id of a key, the single key, no keys', () async {
