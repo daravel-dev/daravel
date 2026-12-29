@@ -315,18 +315,30 @@ String sha512Hex(String text) => sha512.convert(utf8.encode(text)).toString();
 String hmacSha256Hex(String key, String message) =>
     Hmac(sha256, utf8.encode(key)).convert(utf8.encode(message)).toString();
 
-/// Currencies without minor units, as Stripe lists them: their amounts
-/// are sent as they are; others are multiplied by 100.
+/// Currencies without minor units, as Stripe takes them: their amounts
+/// are sent as they are. Uganda's shilling (UGX) has none either, but Stripe
+/// takes it in hundredths; so are all others, save the five with thousandths
+/// (BHD, JOD, KWD, OMR and TND).
 const Set<String> zeroDecimalCurrencies = {
   'BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', //
-  'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+  'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
 };
 
-/// [amount] in the smallest unit of [currency].
+const Set<String> _threeDecimalCurrencies = {'BHD', 'JOD', 'KWD', 'OMR', 'TND'};
+
+/// [amount] in the smallest unit of [currency], as Stripe takes it. Of three
+/// decimals the last is 0: Stripe asks for that, and the order's column has
+/// two.
 int toMinorUnits(num amount, String currency) {
-  if (zeroDecimalCurrencies.contains(currency.toUpperCase())) {
+  final code = currency.toUpperCase();
+  if (zeroDecimalCurrencies.contains(code)) {
     return amount.round();
   }
+  final hundredths = _hundredths(amount);
+  return _threeDecimalCurrencies.contains(code) ? hundredths * 10 : hundredths;
+}
+
+int _hundredths(num amount) {
   // Round the decimal sent to the order's DECIMAL(15,2) column. Scaling
   // the binary value first can turn 1.005 into 100.49999999999999.
   if (amount is double && amount.abs() >= 0.001 && amount.abs() < 1e13) {
@@ -340,7 +352,9 @@ int toMinorUnits(num amount, String currency) {
 }
 
 /// [minor] back in the main unit of [currency].
-num fromMinorUnits(int minor, String currency) =>
-    zeroDecimalCurrencies.contains(currency.toUpperCase())
-    ? minor
-    : minor / 100;
+num fromMinorUnits(int minor, String currency) {
+  final code = currency.toUpperCase();
+  return zeroDecimalCurrencies.contains(code)
+      ? minor
+      : minor / (_threeDecimalCurrencies.contains(code) ? 1000 : 100);
+}

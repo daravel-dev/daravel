@@ -127,6 +127,20 @@ void main() {
     });
   });
 
+  test('Stripe takes shillings of Uganda in hundredths, and the currencies '
+      'with three decimals in thousandths', () {
+    // docs.stripe.com/currencies: 500 charges 5 UGX, 5500 charges 5.500 KWD.
+    expect(toMinorUnits(5000, 'UGX'), 500000);
+    expect(fromMinorUnits(500000, 'UGX'), 5000);
+    for (final currency in ['BHD', 'jod', 'KWD', 'OMR', 'TND']) {
+      expect(toMinorUnits(5.5, currency), 5500, reason: currency);
+      expect(fromMinorUnits(5500, currency), 5.5, reason: currency);
+    }
+    // The last digit has to be 0, and the order's column has two decimals.
+    expect(toMinorUnits(5.125, 'KWD'), 5130);
+    expect(toMinorUnits(500, 'JPY'), 500);
+  });
+
   test('minor units round like the decimal amount stored for the order', () {
     expect(toMinorUnits(1.005, 'USD'), 101);
     expect(toMinorUnits(-0.145, 'usd'), -15);
