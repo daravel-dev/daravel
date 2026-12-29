@@ -532,10 +532,24 @@ final class Coordinator {
   Future<Object?> handleTyped(String service, Object message) =>
       _handleHere(service, '', message);
 
-  Future<Object?> _handleHere(String service, String op, Object args) {
+  Future<Object?> _handleHere(
+    String service,
+    String op,
+    Object args, [
+    Duration? timeout,
+  ]) {
     try {
       final result = _invoke(service, op, args);
-      return result is Future<Object?> ? result : Future<Object?>.value(result);
+      if (result is! Future<Object?>) {
+        return Future<Object?>.value(result);
+      }
+      return timeout == null
+          ? result
+          : result.timeout(
+              timeout,
+              onTimeout: () =>
+                  throw CoordinatorTimeoutException(service, timeout),
+            );
     } on Object catch (error, stackTrace) {
       return Future<Object?>.error(error, stackTrace);
     }
@@ -1263,14 +1277,14 @@ final class LocalCoordinatorChannel implements TypedCoordinatorChannel {
     String op,
     Map<String, Object?> args, {
     Duration timeout = const Duration(seconds: 1),
-  }) => coordinator.handle(service, op, args);
+  }) => coordinator._handleHere(service, op, args, timeout);
 
   @override
   Future<Object?> callTyped(
     String service,
     Object message, {
     Duration timeout = const Duration(seconds: 1),
-  }) => coordinator.handleTyped(service, message);
+  }) => coordinator._handleHere(service, '', message, timeout);
 }
 
 /// Request/response over [SendPort] with correlation ids and timeouts.

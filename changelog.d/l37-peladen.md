@@ -10,6 +10,7 @@
 - A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
 - `serve:swap` ends with 2, no longer with 0, when a process of the release before still runs two seconds after it was killed, and says which one.
 - `serve:swap`: when another swap was over before it looked, a deploy no longer gets the outcome of that one, but 0 when its own release serves and 1 when another does.
+- With one isolate (`APP_ISOLATES=1`) a call to an asynchronous service of the coordinator ends with a `CoordinatorTimeoutException` after its `timeout` (one second unless told otherwise), as with several isolates. It waited for as long as the service took. Give a call that needs longer a longer `timeout`. The services of the framework answer at once and are not concerned.
 
 ### Fixed
 

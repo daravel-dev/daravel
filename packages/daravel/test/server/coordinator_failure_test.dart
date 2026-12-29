@@ -296,6 +296,18 @@ void main() {
       );
       expect(coordinator.stats()['rejected'], 1);
     });
+
+    test('is waited for no longer than the timeout in one isolate '
+        'either', () async {
+      final channel = LocalCoordinatorChannel(coordinator);
+      await expectLater(
+        channel
+            .call('hanging', 'read', {}, timeout: soon)
+            .timeout(const Duration(seconds: 2)),
+        throwsA(isA<CoordinatorTimeoutException>()),
+      );
+      expect(await channel.call('echo', 'get', {}, timeout: soon), 'get');
+    });
   });
 
   group('a hook of the channel that throws', () {
