@@ -27,3 +27,4 @@
 - `daravel_reverb`: a server of `reverb:start` that was waiting for a read of the signal store which never ended (a database behind a line that died without a word) did not see `reverb:restart` any more. A read is given up after ten polls (10 seconds), and the next poll reads again.
 - `daravel_reverb`: `DatabaseAppProvider.forget()` did not count for a lookup that was on its way: what it had read before the row changed was kept afterwards, for up to a minute (`ttl`), as if `forget()` had not been called.
 - `daravel_reverb`: the dashboard gave each part of an answer from `REVERB_METRICS_URL` two seconds, and could wait for almost six. Connecting, the head and the body have two seconds together, as the guide says.
+- `daravel_reverb`: the live dashboard wrote "Live" and the time over its own "Metrics unreachable" at once, each second, beside figures that were old. The message stays until the metrics are there again.

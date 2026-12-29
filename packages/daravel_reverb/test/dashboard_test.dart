@@ -684,6 +684,19 @@ void main() {
     expect(watch.elapsed, lessThan(const Duration(milliseconds: 3200)));
   });
 
+  test('the live page keeps "Metrics unreachable" on show: an update with an '
+      'error does not say "Live"', () async {
+    final app = await booted(appWith());
+    final page = (await TestClient(app).get('/reverb')).body;
+    final update = RegExp(r"addEventListener\('update',e=>\{(.*?)\}\);")
+        .firstMatch(page)!
+        .group(1)!;
+    // render() shows the error in the same place.
+    expect(page, contains('if(s.error){status(s.error);return;}'));
+    expect(update, contains('render(d.stats,d.at);'));
+    expect(update, contains("if(!d.stats.error)status('Live '"));
+  });
+
   test('REVERB_METRICS_URL is http(s) only', () {
     final env = Env.fromMap({'REVERB_METRICS_URL': 'file:///etc/passwd'});
     final config = ConfigRepository()
