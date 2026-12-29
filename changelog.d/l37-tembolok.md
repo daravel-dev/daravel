@@ -13,6 +13,7 @@
 - The `file` store: a `touch`, `increment`, `decrement` or rate limit hit that has read a value no longer writes it back after a `forget` of the same key has deleted it, so a session that was ended, or a limit that was cleared, does not return.
 - The `database` store: `add` and `acquire` succeed when the expired row they found is deleted by a prune before they take it over, and `acquire` when the lock is released in that moment. They answered `false` for a key that nobody held: a nonce taken for a used one, a scheduled task that no server ran. `add` asks no more statements than before for a key that is taken, and one more for an expired one.
 - Rate limits in the `database` store (`CACHE_LIMITER=database`): a limit that is raised while its window is open and used up lets the difference through at once, as in the other stores, and one that is lowered never reports more hits than it allows. A window that had refused a hit stayed closed until its end before.
+- When the work under `Lock.get` or `Lock.block` fails and the release after it as well (a database that is gone fails both), the caller gets the error of the work; it was that of the release. `Cache.remember` and `Cache.flexible` give the value they computed when only the release of their own lock fails, and give the lock back later; a request failed with the value in hand before.
 
 ### Upgrade notes
 

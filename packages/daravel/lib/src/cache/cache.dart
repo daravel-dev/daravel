@@ -267,15 +267,29 @@ final class Lock {
     if (!await acquire()) {
       return false;
     }
-    if (callback == null) {
-      return true;
-    }
-    try {
-      await callback();
-    } finally {
-      await release();
+    if (callback != null) {
+      await _releasedAfter(callback);
     }
     return true;
+  }
+
+  /// Runs [callback] under the lock, and releases that. When both fail it is
+  /// the error of [callback] that the caller gets: a store that is gone is
+  /// often why, and the lock ends with its [ttl].
+  Future<T> _releasedAfter<T>(FutureOr<T> Function() callback) async {
+    final T result;
+    try {
+      result = await callback();
+    } on Object {
+      try {
+        await release();
+      } on Object {
+        // See above.
+      }
+      rethrow;
+    }
+    await release();
+    return result;
   }
 
   /// Waits up to [timeout] (polling every [interval], and a last time as
@@ -299,11 +313,7 @@ final class Lock {
     } finally {
       mark?.leave();
     }
-    try {
-      return await callback();
-    } finally {
-      await release();
-    }
+    return _releasedAfter(callback);
   }
 
   /// The wait of [block]: returns once the lock is held.
@@ -1306,7 +1316,8 @@ final class CacheRepository {
           extending?.cancel();
           try {
             await guard.release();
-          } on CacheUnreachableException {
+          } on Exception {
+            // The value is there, or its own error: neither is this one.
             unawaited(_releaseLater(guard));
           }
         }
