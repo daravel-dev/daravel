@@ -681,8 +681,9 @@ final class S3Client {
     // Also what a server says of an upload that is complete: the answer to
     // the first of two of these calls was lost, and the object is there. To
     // the first call it means what it says, whatever object is there.
-    if (xmlValue(xml, 'Code') == 'NoSuchUpload' &&
-        (_answerLost[response] ?? false) &&
+    if ((_answerLost[response] ?? false) &&
+        xmlRoot(xml) == (name: 'Error', isWhole: true) &&
+        xmlValue(xml, 'Code') == 'NoSuchUpload' &&
         await _isMadeOf(key, etags)) {
       return;
     }

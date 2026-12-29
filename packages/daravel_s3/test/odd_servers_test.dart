@@ -291,6 +291,7 @@ void main() {
       required bool stored,
       int? first,
       int status = 404,
+      String none = '<Error><Code>NoSuchUpload</Code></Error>',
     }) => disk((request, body) async {
       // ignore: close_sinks (disk() closes it)
       final response = request.response;
@@ -321,7 +322,7 @@ void main() {
         }
         response
           ..statusCode = status
-          ..write('<Error><Code>NoSuchUpload</Code></Error>');
+          ..write(none);
       }
     }, retries: 1);
 
@@ -344,6 +345,18 @@ void main() {
     test('is done when a gateway lost the answer', () async {
       await upload(await losing(stored: true, first: 504));
     });
+
+    for (final none in const [
+      '<html><Code>NoSuchUpload</Code></html>',
+      '<Error><Code>NoSuchUpload</Code><Mess',
+    ]) {
+      for (final status in const [200, 404]) {
+        test('has failed when the server says $status and $none', () async {
+          final s3 = await losing(stored: true, status: status, none: none);
+          await expectLater(upload(s3), s3Error());
+        });
+      }
+    }
 
     test('has failed when it is not', () async {
       await expectLater(upload(await losing(stored: false)), s3Error());
