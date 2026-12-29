@@ -115,6 +115,44 @@ void main() {
     }
   });
 
+  test('a forget does not take what was added after it', () async {
+    await a.put('k', 'old', ttl: minute);
+    final delete = FileStore.debugDeleteFile;
+    late final Future<bool> added;
+    FileStore.debugDeleteFile = (file) async {
+      FileStore.debugDeleteFile = delete;
+      await delete(file);
+      added = b.add('k', 'new', ttl: minute);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    };
+    expect(await a.forget('k'), isTrue);
+    expect(await added, isTrue);
+    expect(await b.get('k'), 'new');
+  });
+
+  test('nor does a prune take a put that began without an entry', () async {
+    final delete = FileStore.debugDeleteFile;
+    final rename = FileStore.debugRenameFile;
+    late final Future<int> pruned;
+    // The put finds nothing, and is about to rename its file.
+    FileStore.debugRenameFile = (file, path) async {
+      FileStore.debugRenameFile = rename;
+      // That of another process, which ended as soon as it was there.
+      File(path).writeAsStringSync('{"e":1,"v":"old"}');
+      // The prune has read that one when it waits to delete it.
+      FileStore.debugDeleteFile = (file) async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await delete(file);
+      };
+      pruned = b.pruneExpired();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await rename(file, path);
+    };
+    await a.put('k', 'new');
+    await pruned;
+    expect(await b.get('k'), 'new');
+  });
+
   test('all of them at once come to an end', () async {
     for (var round = 0; round < 15; round++) {
       await Future.wait<Object?>([

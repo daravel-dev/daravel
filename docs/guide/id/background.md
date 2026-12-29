@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:76eae240c665 -->
+<!-- sha256:56776a7a9647 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -266,10 +266,9 @@ dibaca; key yang ditulis sekali dan jarang dibaca lagi (jendela rate limit,
 id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (jadwalkan setiap jam), oleh lotre pada 2 dari 100 penulisan database
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
-file store paling sering sekali per jam. Store `file` menyimpan satu file
-kosong di `mutex/` untuk setiap key yang pernah di-`add`, dihitung, atau
-dikunci; proses yang sama menghapus file yang berumur lebih dari satu jam dan
-tidak sedang dipakai.
+file store paling sering sekali per jam. File kosong di `mutex/` milik store
+`file` adalah lock-nya: paling banyak 1.025, berapa pun jumlah key-nya, dan
+tidak pernah dihapus.
 
 Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
 proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah

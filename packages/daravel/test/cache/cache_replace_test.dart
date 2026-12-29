@@ -71,11 +71,11 @@ void main() {
     final base = Directory.systemTemp.createTempSync('daravel_replace');
     addTearDown(() => base.deleteSync(recursive: true));
     final cache = CacheRepository(FileStore(base.path));
-    // There is one file for the order of all keys.
+    // The lock files are a fixed set for all keys.
     int files() => base
         .listSync(recursive: true)
         .whereType<File>()
-        .where((file) => p.basename(file.path) != 'forget.lock')
+        .where((file) => p.basename(file.parent.path) != 'mutex')
         .length;
     for (var i = 0; i < 20; i++) {
       await cache.put('session-$i', 'a');
@@ -129,7 +129,10 @@ void main() {
       addTearDown(() => base.deleteSync(recursive: true));
       final cache = CacheRepository(FileStore(base.path));
       await cache.put('k', 1);
-      final entry = base.listSync(recursive: true).whereType<File>().single;
+      final entry = base
+          .listSync(recursive: true)
+          .whereType<File>()
+          .singleWhere((file) => file.path.endsWith('.json'));
       final reader = entry.openSync();
       final forgotten = cache.forget('k');
       await Future<void>.delayed(const Duration(milliseconds: 100));

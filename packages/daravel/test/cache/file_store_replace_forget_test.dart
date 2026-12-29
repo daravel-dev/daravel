@@ -36,8 +36,10 @@ void main() {
         for (final entity in Directory(cache).listSync(recursive: true))
           if (entity is File) p.relative(entity.path, from: cache),
       ],
-      [p.join('mutex', 'forget.lock')],
-      reason: 'one file for all keys, and none of a key',
+      everyElement(
+        matches(RegExp(r'^mutex[/\\](forget|[0-3][0-9a-f]{2})\.lock$')),
+      ),
+      reason: 'lock files for all keys, and none of a key',
     );
   }
 

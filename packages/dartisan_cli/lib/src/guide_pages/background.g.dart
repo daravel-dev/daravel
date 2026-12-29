@@ -239,9 +239,9 @@ an expired entry when it is read; keys written once and rarely read again
 (rate-limit windows, revoked token ids) are deleted by `dartisan
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
 database writes (as Laravel prunes `cache_locks`) and by a background pass
-of the file store at most once an hour. The `file` store keeps an empty file in
-`mutex/` for each key that was added, counted or locked; the same passes delete
-those that are older than an hour and not in use.
+of the file store at most once an hour. The empty files in `mutex/` of the
+`file` store are its locks: at most 1,025, however many keys there are, and
+never deleted.
 
 The `file` store writes an entry to a temporary file and renames it, so a
 crash of the process or a full disk leaves the old entry, never half of a new

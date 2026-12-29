@@ -1316,23 +1316,17 @@ final class FileStore
   /// The write running per key in this isolate (see [_write]).
   final Map<String, _KeyWrites> _writing = <String, _KeyWrites>{};
 
-  /// Over an entry that is there, in the turn of its key ([_inTurn]): who
-  /// deletes an expired one has read the file before, and must not take this
-  /// one for it. A key without a file has nobody that deletes it, and costs no
-  /// lock.
+  /// In the turn of its key ([_inTurn]): who deletes an expired entry has read
+  /// the file before, and must not take this one for it.
   Future<void> _writePayload(
     String key,
     String payload, {
     required bool durable,
-  }) =>
-      FileSystemEntity.typeSync(_path(key), followLinks: false) ==
-          FileSystemEntityType.notFound
-      ? _writeFile(key, payload, durable: durable)
-      : _inTurn(
-          _hash(key),
-          () => _writeFile(key, payload, durable: durable),
-          sharing: true,
-        );
+  }) => _inTurn(
+    _hash(key),
+    () => _writeFile(key, payload, durable: durable),
+    sharing: true,
+  );
 
   Future<void> _writeFile(
     String key,
@@ -1438,13 +1432,21 @@ final class FileStore
   /// `<directory>/mutex` keeps the other isolates of this process and other
   /// processes out, with or without a coordinator, and the system gives it up
   /// when its holder dies. The calls of this isolate queue before it, so one
-  /// of them at a time polls for the lock.
+  /// of them at a time polls for the lock. A [body] must not take another
+  /// mutex.
   Future<T> _exclusive<T>(String key, Future<T> Function() body) =>
       _exclusiveHash(_hash(key), body);
 
   /// [_exclusive] by the mutex name: the sha1 of a key, or `l` and the sha1
   /// of a lock name.
-  Future<T> _exclusiveHash<T>(String hash, Future<T> Function() body) async {
+  ///
+  /// Where the system gives no mutex (see [oneAtATime]) this is an error, or
+  /// with [orWithout] runs [body] all the same.
+  Future<T> _exclusiveHash<T>(
+    String hash,
+    Future<T> Function() body, {
+    bool orWithout = false,
+  }) async {
     final previous = _queued[hash];
     final call = _MutexCall(previous?.turn ?? Stopwatch());
     _queued[hash] = call;
@@ -1452,7 +1454,7 @@ final class FileStore
       if (previous != null) {
         await previous.done.future;
       }
-      return await _locked(hash, body, call.turn);
+      return await _locked(hash, body, call.turn, orWithout: orWithout);
     } finally {
       call.done.complete();
       if (identical(_queued[hash], call)) {
@@ -1467,51 +1469,51 @@ final class FileStore
   /// other before they let those of other isolates and processes have it.
   static const Duration _turn = Duration(milliseconds: 5);
 
-  String _mutexPath(String hash) => p.join(directory, _mutexName, '$hash.lock');
+  /// How many files hold the mutexes: a fixed set, each made when it is first
+  /// needed and never deleted, since a process that has a deleted one open
+  /// would hold a mutex that nobody else sees. One file would do ([FileMutex]
+  /// gives each key bytes of its own in it), but where the system locks whole
+  /// files only, all keys would wait for one another.
+  static const int _mutexFiles = 1024;
+
+  File _mutexFile(int slot) {
+    final name = (slot % _mutexFiles).toRadixString(16).padLeft(3, '0');
+    return File(p.join(directory, _mutexName, '$name.lock'));
+  }
 
   Future<T> _locked<T>(
     String hash,
     Future<T> Function() body,
-    Stopwatch turn,
-  ) async {
-    final file = File(_mutexPath(hash));
-    while (true) {
-      final mutex = await _openMutex(file);
+    Stopwatch turn, {
+    required bool orWithout,
+  }) async {
+    final slot = FileMutex.slotOf(hash);
+    final file = _mutexFile(slot);
+    FileMutex? mutex;
+    try {
+      var held = false;
       try {
+        mutex = await FileMutex.open(file, slot: slot);
         if (!turn.isRunning || turn.elapsed > _turn || !await mutex.tryLock()) {
-          if (!await mutex.lock(_lockTimeout)) {
-            throw FileSystemException(
-              'The lock file was held for ${_lockTimeout.inSeconds} seconds',
-              file.path,
-            );
-          }
+          held = !await mutex.lock(_lockTimeout);
           turn
             ..reset()
             ..start();
         }
-        if (mutex.isRemoved) {
-          continue; // [pruneExpired] was between the two: the next is new.
-        }
-        return await body();
-      } finally {
-        await mutex.close();
-      }
-    }
-  }
-
-  /// Opens the mutex in [file]; again, as in [_delete], while Windows refuses
-  /// it because [pruneExpired] is deleting that file.
-  static Future<FileMutex> _openMutex(File file) async {
-    final waited = Stopwatch()..start();
-    for (var wait = 1; ; wait = min(wait * 2, 20)) {
-      try {
-        return await FileMutex.open(file);
-      } on FileSystemException catch (error) {
-        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+      } on FileSystemException {
+        if (!orWithout) {
           rethrow;
         }
       }
-      await Future<void>.delayed(Duration(milliseconds: wait));
+      if (held) {
+        throw FileSystemException(
+          'The lock file was held for ${_lockTimeout.inSeconds} seconds',
+          file.path,
+        );
+      }
+      return await body();
+    } finally {
+      await mutex?.close();
     }
   }
 
@@ -1716,10 +1718,9 @@ final class FileStore
   /// nothing deletes it.
   ///
   /// All keys share one lock file, in which each has bytes of its own
-  /// ([FileMutex.slotOf]: the start of its sha1): the file that the mutex of a
-  /// key ([_exclusive]) needs stays until a prune, and a session is a key. Who
-  /// needs both takes the mutex first. The system gives a turn up when its
-  /// process ends; what was being written then is a temporary file that
+  /// ([FileMutex.slotOf]: the start of its sha1). Who needs the mutex of the
+  /// key ([_exclusive]) too takes that first. The system gives a turn up when
+  /// its process ends; what was being written then is a temporary file that
   /// [pruneExpired] takes.
   Future<T> _inTurn<T>(
     String hash,
@@ -1939,7 +1940,8 @@ final class FileStore
   /// Of several at the same moment one alone answers true ([_inTurn]). A
   /// [touch], an [increment], an [add] or a [hitWindow] that has read the
   /// value writes it before it is deleted, not after: they hold the mutex of
-  /// the key ([_exclusive]), and this takes it too where the key has one.
+  /// the key ([_exclusive]), and so does this, where there is one to be had: a
+  /// logout must not fail for want of it.
   @override
   Future<bool> forget(String key) async {
     final path = _path(key);
@@ -1957,19 +1959,11 @@ final class FileStore
         }
       default:
         final hash = _hash(key);
-        final mutex = File(_mutexPath(hash));
-        Future<bool> delete() => _inTurn(hash, () => _delete(File(path)));
-        final guarded = await mutex.exists();
-        final deleted = await (guarded
-            ? _exclusiveHash(hash, delete)
-            : delete());
-        // The first that needs the mutex makes it before it reads the value:
-        // one that had it from before the delete is seen here.
-        final again =
-            !guarded &&
-            await mutex.exists() &&
-            await _exclusiveHash(hash, delete);
-        return again || deleted;
+        return _exclusiveHash(
+          hash,
+          () => _inTurn(hash, () => _delete(File(path))),
+          orWithout: true,
+        );
     }
     return true;
   }
@@ -2049,8 +2043,7 @@ final class FileStore
   /// Deletes the expired entries (a damaged one too when its file still
   /// tells that it ended), the expired (or abandoned) lock files and
   /// the temporary files of writes that died more than an hour ago; returns
-  /// how many files it deleted. The mutex files of an hour ago that nobody
-  /// uses at that moment go as well, and are not counted.
+  /// how many files it deleted. The mutex files stay ([_mutexFiles]).
   @override
   Future<int> pruneExpired() async {
     final dir = Directory(directory);
@@ -2067,7 +2060,6 @@ final class FileStore
     for (final sub in top.whereType<Directory>()) {
       final name = p.basename(sub.path);
       if (name == _mutexName) {
-        await _pruneMutexes(sub);
         continue;
       }
       final locks = name == _locksName;
@@ -2102,24 +2094,6 @@ final class FileStore
       }
     }
     return pruned;
-  }
-
-  /// Deletes the mutex files in [directory] that were made more than an hour
-  /// ago and that nobody uses at this moment: one for each key that was ever
-  /// added, counted or locked. A key in use has a new one with its next call.
-  /// The hour is for a [forget], which looks for one made beside it.
-  static Future<void> _pruneMutexes(Directory directory) async {
-    try {
-      await for (final file in directory.list(followLinks: false)) {
-        if (file is File &&
-            p.basename(file.path) != _turnsName &&
-            await _olderThan(file, const Duration(hours: 1))) {
-          await FileMutex.remove(file);
-        }
-      }
-    } on FileSystemException {
-      // The next prune goes on.
-    }
   }
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of
