@@ -716,6 +716,29 @@ void main() {
       });
     });
 
+    test('a guest who has answered is sent back with the answer', () async {
+      // Google takes the list of guests as it comes: one without a
+      // responseStatus is asked again.
+      final event = CalendarEvent.fromJson({
+        'id': 'evt1',
+        'attendees': [
+          {'email': 'siswa@sekolah.sch.id', 'responseStatus': 'accepted'},
+        ],
+      });
+      expect(
+        CalendarEvent(
+          attendees: [
+            ...event.attendees!,
+            const EventAttendee('baru@sekolah.sch.id'),
+          ],
+        ).toJson('UTC')['attendees'],
+        [
+          {'email': 'siswa@sekolah.sch.id', 'responseStatus': 'accepted'},
+          {'email': 'baru@sekolah.sch.id'},
+        ],
+      );
+    });
+
     test('patch sends only what changes', () async {
       await calendar.patch(
         'evt1',

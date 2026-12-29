@@ -115,6 +115,8 @@ final class EventAttendee {
     'email': email,
     'displayName': ?displayName,
     if (optional) 'optional': true,
+    // Without it Google asks a guest who has answered again.
+    'responseStatus': ?responseStatus,
   };
 }
 
