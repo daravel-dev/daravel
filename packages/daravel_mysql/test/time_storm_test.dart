@@ -1,5 +1,6 @@
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_mysql/src/wire/exception.dart';
 
 import '../../daravel/test/database/support/time_storm.dart';
 import 'support/fake_mysql.dart';
@@ -10,10 +11,12 @@ import 'support/fake_mysql.dart';
 void main() {
   timeStorms('everybody is told one thing, once, when time cancels', (
     random,
+    onClose,
   ) async {
     final connections = 1 + random.nextInt(4);
     final shared = const [0, 4, 8, 8][random.nextInt(4)];
     final server = await FakeMySql.start();
+    onClose(server.close);
     server.other = (_, text) =>
         text.contains('@@server_uu') ? MySqlReply.text('one') : null;
     final driver = MySqlDriver(
@@ -30,6 +33,7 @@ void main() {
       onWarning: (_) {},
       metrics: MetricsRegistry(),
     );
+    onClose(driver.close);
     await driver.connect();
     String read(int kind) => 'SELECT ? AS n LIMIT ${kind + 1}';
     // Only a statement that a connection has prepared, and that was short,
@@ -41,9 +45,14 @@ void main() {
         ]);
       }
     }
-    server.before = (_) async {
-      if (random.nextInt(100) == 0) {
-        await Future<void>.delayed(Duration(milliseconds: random.nextInt(3)));
+    server.asked.clear();
+    final slow = <int>{};
+    server.before = (value) async {
+      if (slow.contains(value)) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      if (random.nextInt(20) == 0) {
+        await Future<void>.delayed(Duration(milliseconds: random.nextInt(8)));
       }
     };
     return (
@@ -52,10 +61,16 @@ void main() {
       connections: connections,
       read: read,
       inFlight: () => driver.inFlight,
-      close: () async {
-        await server.close();
-        await driver.close();
-      },
+      // What the driver says of a read under way, and of one that waited to run
+      // once more. Another text is that of a batch nobody answered, which has
+      // five seconds more; and a limit of the driver's own is another kind.
+      isTimeUp: (Object error) =>
+          error is MySQLTimeoutException &&
+          error.message.startsWith('Query timed out'),
+      slow: slow,
+      wasAsked: server.asked.contains,
+      // The driver has a PING behind each batch, and nowhere else.
+      together: () => server.asked.where((value) => value == null).length,
     );
   });
 }
