@@ -117,6 +117,42 @@ void main() {
     });
   }
 
+  for (final event in ['JobProcessing', 'JobExceptionOccurred', 'failed()']) {
+    test('$event: the timeout of the worker counts, not that of the job', () {
+      return app.run(() async {
+        _throws = true;
+        Future<void> slow() async {
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          _log.add('slow');
+        }
+
+        switch (event) {
+          case 'JobProcessing':
+            listen<JobProcessing>(slow);
+          case 'JobExceptionOccurred':
+            listen<JobExceptionOccurred>(slow);
+          case _:
+            _hook = slow;
+        }
+        Future<void> next(Duration timeout) async {
+          _log.clear();
+          await Queue.push(const _Mail());
+          await QueueWorker(Queue.manager)
+              .runNextJob(Queue.connection(), WorkerOptions(timeout: timeout));
+          _log.removeWhere((line) => line == 'told');
+        }
+
+        await next(const Duration(seconds: 5));
+        expect(processor.abandonedHandlers, 0);
+        expect(_log, switch (event) {
+          'failed()' => ['ran', 'failed()', 'slow'],
+          'JobProcessing' => ['slow', 'ran', 'failed()'],
+          _ => ['ran', 'slow', 'failed()'],
+        });
+      });
+    });
+  }
+
   test('one that is slower than the job may be is waited for', () async {
     await app.run(() async {
       _throws = true;

@@ -407,8 +407,9 @@ final class JobProcessor {
   int abandonedHandlers = 0;
 
   /// How long the listeners of a job's event, and its `failed()`, have at
-  /// least; one of a job with a longer timeout has that. Then the worker goes
-  /// on without them, or one that never returns would hold it for ever.
+  /// least; one of a job with a longer timeout, that of the worker when it has
+  /// one, has that. Then the worker goes on without them, or one that never
+  /// returns would hold it for ever.
   @internal
   Duration listenerPatience = const Duration(minutes: 1);
 
@@ -493,6 +494,7 @@ final class JobProcessor {
     required Duration? timeout,
   }) async {
     final payload = queued.payload;
+    final limit = timeout ?? payload.timeout;
     final Job job;
     try {
       job = registry.make(payload.jobName, payload.data);
@@ -508,6 +510,7 @@ final class JobProcessor {
         stackTrace,
         job: null,
         maxTries: tries ?? payload.maxTries,
+        limit: limit,
       );
       return .failed;
     }
@@ -556,6 +559,7 @@ final class JobProcessor {
     );
     await _announce(
       payload,
+      limit,
       JobProcessing(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -572,7 +576,7 @@ final class JobProcessor {
               )
             : null,
         context: payload.context,
-        timeout: timeout ?? payload.timeout,
+        timeout: limit,
       ),
     );
     if (queued.attemptsExhausted ||
@@ -593,10 +597,10 @@ final class JobProcessor {
         StackTrace.current,
         job: job,
         maxTries: maxTries,
+        limit: limit,
       );
       return .failed;
     }
-    final limit = timeout ?? payload.timeout;
     _warnRetryAfter(driver, payload.displayName, limit);
     if (!await reservation.begin()) {
       logger?.warning(
@@ -721,7 +725,7 @@ final class JobProcessor {
       ctx.cancellation
         ..unfollow()
         ..disarm();
-      reservation.handled(_patienceOf(payload));
+      reservation.handled(_patienceFor(limit));
     }
     final strayError = stray;
     if (error == null && strayError != null) {
@@ -767,6 +771,7 @@ final class JobProcessor {
       }
       await _announce(
         payload,
+        limit,
         JobProcessed(
           connection: _nameOf(driver),
           queue: queued.queue,
@@ -825,9 +830,10 @@ final class JobProcessor {
               )
             : !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     // Their time begins now: what came before, a slow store, had its own.
-    reservation.handled(_patienceOf(payload));
+    reservation.handled(_patienceFor(limit));
     await _announce(
       payload,
+      limit,
       JobExceptionOccurred(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -852,6 +858,7 @@ final class JobProcessor {
           trace ?? StackTrace.current,
           job: job,
           maxTries: maxTries,
+          limit: limit,
         ),
       );
       if (!removed) {
@@ -963,7 +970,16 @@ final class JobProcessor {
     QueuedJob queued,
     Object error, [
     StackTrace? stackTrace,
-  ]) async {
+  ]) => _failReserved(driver, queued, error, stackTrace: stackTrace);
+
+  /// [failReserved] at a worker that overrides the job's [timeout].
+  Future<void> _failReserved(
+    QueueDriver driver,
+    QueuedJob queued,
+    Object error, {
+    StackTrace? stackTrace,
+    Duration? timeout,
+  }) async {
     final payload = queued.payload;
     Job? job;
     try {
@@ -978,6 +994,7 @@ final class JobProcessor {
       stackTrace ?? StackTrace.current,
       job: job,
       maxTries: payload.maxTries,
+      limit: timeout ?? payload.timeout,
     );
   }
 
@@ -1022,9 +1039,18 @@ final class JobProcessor {
   /// it must not skip the bookkeeping around it (a job left reserved, a
   /// release or a failure not recorded, a unique lock never released). Nor
   /// must one that does not return ([_whilePatient]).
-  Future<void> _announce<E extends Object>(JobPayload payload, E event) async {
+  Future<void> _announce<E extends Object>(
+    JobPayload payload,
+    Duration limit,
+    E event,
+  ) async {
     try {
-      await _whilePatient(payload, 'A $E listener', events.dispatch(event));
+      await _whilePatient(
+        payload,
+        limit,
+        'A $E listener',
+        events.dispatch(event),
+      );
     } on Object catch (error, stackTrace) {
       logger?.error(
         'A $E listener threw; the job goes on',
@@ -1034,25 +1060,27 @@ final class JobProcessor {
     }
   }
 
-  Duration _patienceOf(JobPayload payload) =>
-      payload.timeout > listenerPatience ? payload.timeout : listenerPatience;
+  Duration _patienceFor(Duration limit) =>
+      limit > listenerPatience ? limit : listenerPatience;
 
-  /// Waits for [work] of the application around a job for as long as it has
-  /// ([listenerPatience]). [who] did not return by then is logged, and counts
-  /// as a handler that was given up: it may still run.
+  /// Waits for [work] of the application around a job, which may itself take
+  /// [limit], for as long as it has ([listenerPatience]). [who] did not return
+  /// by then is logged, and counts as a handler that was given up: it may
+  /// still run.
   Future<void> _whilePatient(
     JobPayload payload,
+    Duration limit,
     String who,
     Future<void> work,
   ) {
-    final limit = _patienceOf(payload);
+    final patience = _patienceFor(limit);
     return work.timeout(
-      limit,
+      patience,
       onTimeout: () {
         abandonedHandlers++;
         logger?.error(
           '$who of the job ${payload.displayName} has not returned within '
-          '${limit.inSeconds} seconds; the worker goes on without it',
+          '${patience.inSeconds} seconds; the worker goes on without it',
         );
       },
     );
@@ -1482,6 +1510,7 @@ final class JobProcessor {
     StackTrace stackTrace, {
     required Job? job,
     required int maxTries,
+    required Duration limit,
   }) async {
     final recorded = await _recordThenFinish(
       driver,
@@ -1506,6 +1535,7 @@ final class JobProcessor {
       if (job != null) {
         await _whilePatient(
           queued.payload,
+          limit,
           'failed()',
           job.failed(error, stackTrace),
         );
@@ -1519,6 +1549,7 @@ final class JobProcessor {
     }
     await _announce(
       queued.payload,
+      limit,
       JobFailed(
         connection: _nameOf(driver),
         queue: queued.queue,
@@ -3255,7 +3286,12 @@ final class QueueWorker {
           }
           if (failWith != null) {
             reservation.end();
-            await processor.failReserved(driver, job, failWith);
+            await processor._failReserved(
+              driver,
+              job,
+              failWith,
+              timeout: options.timeout,
+            );
           } else {
             await processor._processHeld(
               driver,
