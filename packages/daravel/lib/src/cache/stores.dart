@@ -2771,8 +2771,12 @@ final class DatabaseStore
       })) {
         return true;
       }
+      // Not the value, which may be large.
       final row = await _afterWrite(
-        db.table(table, connection: connection).where('key', key),
+        db
+            .table(table, connection: connection)
+            .select(['expiration'])
+            .where('key', key),
       );
       if (row != null) {
         if (((row['expiration'] as num?)?.toInt() ?? 0) > _now) {
@@ -2824,7 +2828,7 @@ final class DatabaseStore
       return false;
     }
     Future<bool> replaceLocked() async {
-      if (await held().lockForUpdate().first() == null) {
+      if (await held().select(['expiration']).lockForUpdate().first() == null) {
         return false;
       }
       await held().update(written);
@@ -2913,7 +2917,10 @@ final class DatabaseStore
               () => held().update(<String, Object?>{'expiration': expiration}),
             ) >
             0 ||
-        await _afterWrite(held().where('expiration', expiration)) != null;
+        await _afterWrite(
+              held().select(['expiration']).where('expiration', expiration),
+            ) !=
+            null;
   }
 
   /// Atomic across connections, processes and machines: a compare-and-swap

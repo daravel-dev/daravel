@@ -139,6 +139,24 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     },
   );
 
+  test('who asks whether an entry is there does not read its value', () async {
+    Clock.fake(DateTime.utc(2027, 1, 1, 8));
+    addTearDown(Clock.restore);
+    await store.put('big', 'x' * 100000, ttl: minute);
+    final reads = <String>[];
+    addTearDown(
+      first.listen((query) {
+        if (query.sql.startsWith('SELECT')) {
+          reads.add(query.sql);
+        }
+      }),
+    );
+    expect(await store.add('big', 'y', ttl: minute), isFalse);
+    expect(await store.touch('big', minute), isTrue);
+    expect(reads, isNotEmpty);
+    expect(reads, everyElement(isNot(contains('*'))));
+  });
+
   test('a limit that changes counts from the hits there were', () async {
     Future<(bool, int)> hit(int most) async {
       final (:allowed, :hits, resetAt: _) = await store.hitWindow(
