@@ -281,11 +281,13 @@ final class ProfileReport {
       () {
         final counts = <String, (ProfileFrame, int, int)>{};
         for (final stack in data.stacks) {
-          final own = const {
+          var own = const {
             ProfileOwner.application,
             ProfileOwner.packages,
           }.contains(_ownerOf(stack.frames));
           for (final frame in stack.frames) {
+            // What Daravel called is its work, also in another package.
+            own = own && !frame.library.startsWith(_ours);
             if (frame.application) {
               final key = '${frame.name} ${frame.location}';
               final (_, all, its) = counts[key] ?? (frame, 0, 0);

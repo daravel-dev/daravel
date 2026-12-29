@@ -315,6 +315,18 @@ void main() {
         ),
       );
       expect(_first(own), contains('CPU in OrderController.index'));
+      // One that Daravel called for it is not.
+      final called = ProfileReport(
+        _data(
+          queries: [author(relation: 'author')],
+          stacks: const [
+            ProfileStack([_yaml, _kernel, _index], 9),
+            ProfileStack([_kernel], 1),
+          ],
+        ),
+      );
+      expect(_first(called), endsWith('is the same query 25 times.'));
+      expect(called.findings, hasLength(1));
     });
 
     test(
