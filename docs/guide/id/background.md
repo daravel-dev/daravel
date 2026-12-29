@@ -890,7 +890,7 @@ melakukan hal yang sama seperti worker setiap menit untuk kondisi tugasnya
 (`when`).
 
 ## Penjadwalan
-<!-- sha256:ca7a61c4afa8 -->
+<!-- sha256:2aebaaba194e -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -930,10 +930,10 @@ menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
 hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
 default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
 `database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
-host yang berbeda. Bila sebuah task tidak dapat dikenali,
-task itu dijalankan lagi daripada tidak sama sekali: store yang sedang mati,
-container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
-`named()`). `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
+host yang berbeda. Catatan itu disimpan satu hari. Bila sebuah task tidak dapat
+dikenali, task itu dijalankan lagi daripada tidak sama sekali: store yang sedang
+mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+`named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
 ini.
 
 Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
@@ -946,7 +946,8 @@ prosesnya, alih-alih menghalangi run berikutnya sampai lock-nya kedaluwarsa;
 scheduler yang di-kill. Task yang filter-nya (`when`, `skip`) atau lock-nya
 melempar exception dicatat ke log dan dilewati (`ScheduledTaskSkipped`
 dengan alasan `error`), dan task lain di menit itu tetap berjalan; begitu juga task yang
-store lock-nya tidak menjawab dalam 30 detik. Event
+store lock-nya tidak menjawab dalam 30 detik, dan task yang berjalan beberapa
+kali dalam satu menit mencoba lagi pada waktu berikutnya. Event
 listener yang melempar exception dicatat ke log, dan task-nya tetap
 berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
 nama task serta menit saat run dimulai, sehingga task lambat sebelumnya

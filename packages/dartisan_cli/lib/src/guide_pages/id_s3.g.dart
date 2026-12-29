@@ -120,6 +120,15 @@ sendiri bila tidak. URL ini hanya bisa diakses bila objeknya publik (bucket
 policy atau `AWS_VISIBILITY=public`); untuk objek privat gunakan temporary
 URL.
 
+### Pindah dari disk lain
+
+`ReadThroughDisk(primary: s3, fallback: old)` melayani file di disk lama selama
+file-file itu pindah: file yang belum ada di bucket dibaca dari disk lama lalu
+disalin ke bucket, dan penulisan masuk ke bucket. Selama itu tidak boleh ada
+yang lain yang menulis ke disk lama, termasuk aplikasi Laravel: file yang diganti
+di sana saat sebuah pembacaan menyalinnya meninggalkan versi lamanya di bucket,
+dan semua pembacaan berikutnya mendapat versi itu.
+
 ## Streaming file besar
 
 `putStream` menyimpan paling banyak satu part (8 MiB) di memori. Stream yang

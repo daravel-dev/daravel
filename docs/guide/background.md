@@ -834,9 +834,11 @@ task that had begun is not run again, also when it was cut off, and the new
 scheduler does not wait for one that the old one still runs: a task that needs
 the result of an earlier one has to check for it. The notes are in the default
 cache store, which has to outlive the process (`file`, `database` or
-`redis`); machines that share it need host names of their own. Where a task cannot be recognised it runs again
-rather than not at all: a store that is down, a new container (it has
-another host name), a closure without a name (give it one with `named()`).
+`redis`); machines that share it need host names of their own. They are kept
+for a day. Where a task cannot be recognised it runs again rather than not at
+all: a store that is down, a new container (it has another host name), a
+closure without a name (give it one with `named()`), an old scheduler that a
+slow task held up for longer than a day.
 `onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
@@ -850,7 +852,8 @@ keeping the next runs away until the lock expires;
 scheduler left behind. A task whose filter (`when`, `skip`) or lock throws
 is logged and skipped (`ScheduledTaskSkipped` with reason `error`), and the
 other tasks of the minute still run; so is one whose lock store does not
-answer within 30 seconds. An event listener that throws is
+answer within 30 seconds, and one that runs several times a minute tries again
+at its next time. An event listener that throws is
 logged, and the task runs all the same. As in Laravel,
 `onOneServer` locks name the task's expression and name and the minute the
 run started, so a slow task before it cannot carry it into the next minute
