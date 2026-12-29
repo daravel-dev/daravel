@@ -146,6 +146,32 @@ void main() {
     expect(ran, ['a', 'b', 'a', 'b']);
   });
 
+  test('also when it comes to them minutes later', () async {
+    Clock.fake(now = DateTime.utc(2027, 1, 4, 7, 31));
+    addTearDown(Clock.restore);
+    final held = Completer<void>();
+    minutely('a', () => held.future);
+    minutely('b');
+    for (final task in schedule.tasks) {
+      task.cronExpression('31 7 * * *');
+    }
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    final next = scheduler();
+    final nextWorks = next.work(tick: const Duration(milliseconds: 5));
+    await until(2);
+    const late = Duration(minutes: 50);
+    now = now.add(late);
+    Clock.travel(late);
+    held.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    next.stop();
+    await [oldWorks, nextWorks].wait.timeout(const Duration(seconds: 5));
+    expect(ran, ['a', 'b']);
+  });
+
   test('a store that cannot be read is said once, not each minute', () async {
     minutely('a');
     final log = MemoryHandler();
