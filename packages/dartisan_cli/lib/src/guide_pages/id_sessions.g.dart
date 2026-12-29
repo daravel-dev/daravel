@@ -285,8 +285,10 @@ key Laravel untuk entri milik framework (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), sehingga aplikasi Laravel yang membaca file
 atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
 yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`,
-sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali tanpa
-perubahan.
+sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali. Case
+yang ada lebih dari sekali di session ditulis utuh setiap kali, sedangkan PHP
+merujuk ke yang pertama: Laravel membaca hal yang sama darinya, tetapi
+payload-nya lebih panjang.
 
 `forget('cart.0')` membiarkan nomor item lain di list itu, seperti `unset`
 di PHP. Satu hal berbeda dari PHP: setelah `forget` pada item terakhir,

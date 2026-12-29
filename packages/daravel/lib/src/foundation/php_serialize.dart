@@ -32,8 +32,8 @@ final class PhpObject {
 }
 
 /// A case of a PHP enum read by [phpUnserialize] (`E:11:"Suit:Hearts";`), kept
-/// so the value can be written back unchanged by [phpSerialize]. PHP writes
-/// the name of the case, not the value that a backed enum gives it.
+/// so that [phpSerialize] can write it back. PHP writes the name of the case, not
+/// the value that a backed enum gives it.
 final class PhpEnum {
   /// The case [caseName] of [className].
   const PhpEnum(this.className, this.caseName);

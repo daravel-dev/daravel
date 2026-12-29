@@ -263,7 +263,9 @@ with Laravel's keys for the framework's own entries (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), so a Laravel application reading the same
 file or row sees what it would have written. A PHP object Laravel stored
 (a `ViewErrorBag`, for example) arrives as a `PhpObject`, a case of an enum as
-a `PhpEnum`, and both are written back unchanged.
+a `PhpEnum`, and both are written back. A case that is in the session more
+than once is written out each time, where PHP refers to the first one:
+Laravel reads the same from it, but the payload is longer.
 
 `forget('cart.0')` leaves the other items of a list their numbers, as PHP's
 `unset` does. One thing is not as in PHP: after `forget` of the last item, a
