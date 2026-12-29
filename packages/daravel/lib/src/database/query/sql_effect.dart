@@ -66,8 +66,12 @@ abstract final class SqlEffect {
   /// Whether [sql], which ran in no transaction or in one that commits, may
   /// have saved something although it failed: a script whose statements before
   /// that are done, or a procedure. PostgreSQL runs a script in a transaction,
-  /// unless it has a `COMMIT`.
+  /// unless it has a `COMMIT`. SQLite keeps the rows of an `INSERT OR FAIL`
+  /// before the one that failed.
   static bool failsInPart(String sql, SqlDialect dialect) {
+    if (dialect == SqlDialect.sqlite && _orFail.hasMatch(sql)) {
+      return true;
+    }
     if (_plainWord(sql) != null && !sql.contains(';')) {
       return false;
     }
@@ -83,6 +87,10 @@ abstract final class SqlEffect {
       _ => false,
     };
   }
+
+  /// Also in a text or a comment, where it does no harm: a write is then taken
+  /// for one that may have saved something.
+  static final RegExp _orFail = RegExp(r'\bor\s+fail\b', caseSensitive: false);
 
   /// Whether the `UPDATE` at [at] is the lock of a read: `FOR UPDATE` or
   /// `FOR NO KEY UPDATE`. `key` is also the name of a column, `for` is not.

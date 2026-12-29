@@ -98,6 +98,28 @@ void main() {
     }
   });
 
+  test(
+    'a statement that keeps the rows before the one that failed does',
+    () async {
+      const written = "insert into notes (body) values ('a')";
+      await app.run(
+        () => DB.manager.statement(
+          'create unique index one on notes (body)',
+          const [],
+          'other',
+        ),
+      );
+      expect(
+        await saves(
+          () => fails("insert or fail into notes (body) values ('a'), ('a')"),
+        ),
+        isTrue,
+      );
+      expect(await app.run(() => notes().count()), 1);
+      expect(await saves(() => fails(written)), isFalse);
+    },
+  );
+
   test('a write does', () async {
     for (final work in <Future<Object?> Function()>[
       () => notes().insert({'body': 'a'}),
