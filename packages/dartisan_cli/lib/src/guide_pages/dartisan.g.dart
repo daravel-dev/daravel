@@ -560,6 +560,9 @@ Future<int> run() => withApp((app) async {
   until the scope stops. The run going at that moment finishes.
 - `stopping` and `stopped` tell a loop to start no more work. `stop()`
   stops the scope from the command's own code.
+- `cancellation` is a `CancellationToken`, cancelled when the work is
+  abandoned (below). Work started with `scope.cancellation.run(...)` ends by
+  itself then: its next query fails, and its transaction rolls back.
 
 When the command returns, or once a stop signal comes, the command and the
 work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the

@@ -1568,6 +1568,7 @@ member ServiceCalls.quantile(0) required double
 member ServiceCalls.sumSeconds field final double
 member ServiceCalls.timeouts field final int
 member ShutdownScope.abandon method -> void
+member ShutdownScope.cancellation field final CancellationToken
 member ShutdownScope.drain method -> Future<bool>
 member ShutdownScope.drain(timeout:) required Duration
 member ShutdownScope.onError field final void Function(Object, StackTrace)?

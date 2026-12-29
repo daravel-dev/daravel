@@ -582,6 +582,10 @@ Future<int> run() => withApp((app) async {
   selesai.
 - `stopping` dan `stopped` memberi tahu loop agar tidak memulai pekerjaan
   baru. `stop()` menghentikan scope dari kode command sendiri.
+- `cancellation` adalah `CancellationToken` yang dibatalkan saat pekerjaan
+  ditinggalkan (lihat di bawah). Pekerjaan yang dimulai dengan
+  `scope.cancellation.run(...)` lalu berakhir sendiri: query berikutnya gagal,
+  dan transaksinya di-rollback.
 
 Saat command selesai, atau begitu sinyal berhenti datang, command dan
 pekerjaan yang didaftarkannya punya waktu `SHUTDOWN_TIMEOUT` (default 30s)

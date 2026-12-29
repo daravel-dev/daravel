@@ -112,6 +112,34 @@ void main() {
       expect(await draining.timeout(_bound), isFalse);
     });
 
+    test('cancellation tells the work that it is abandoned: at the timeout of '
+        'a drain or by abandon(), not when the scope stops', () async {
+      for (final byAbandon in [false, true]) {
+        final scope = ShutdownScope();
+        final told = scope.cancellation.whenCancelled;
+        scope.track(told);
+        scope.stop();
+        expect(scope.cancellation.isCancelled, isFalse);
+        final draining = scope.drain(
+          timeout: byAbandon ? _bound : const Duration(milliseconds: 50),
+        );
+        if (byAbandon) {
+          scope.abandon();
+        }
+        expect(await draining.timeout(_bound), isFalse);
+        expect(scope.cancellation.isCancelled, isTrue);
+        await told.timeout(_bound);
+        await Future<void>.delayed(Duration.zero);
+        expect(scope.pending, 0, reason: 'the work has ended by itself');
+      }
+    });
+
+    test('cancellation is left alone when all of the work ends', () async {
+      final scope = ShutdownScope()..track(Future<void>.value());
+      expect(await scope.drain(timeout: _bound), isTrue);
+      expect(scope.cancellation.isCancelled, isFalse);
+    });
+
     test('the error of tracked work goes to onError, and the drain goes '
         'on', () async {
       final errors = <Object>[];
