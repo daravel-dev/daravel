@@ -240,8 +240,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   /// Sweeps for a request that wins the lottery: a handler that
   /// [SweepsInRounds] detached ([SessionGarbageCollector]), any other in
-  /// the request, so its query stays in the request's transaction. One that
-  /// fails does not fail the request.
+  /// the request, so its query stays in the transaction of a refreshDatabase
+  /// test. One that fails does not fail the request; in a transaction of the
+  /// application, where PostgreSQL would refuse all that comes after it, the
+  /// session and the commit, there is none.
   Future<void> _collectGarbage(
     SessionManager manager,
     SessionConfig config,
@@ -252,10 +254,13 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       return;
     }
     final handler = manager.handler;
+    final database = App.tryMake<DatabaseManager>();
     if (handler is SweepsInRounds) {
       // Never fails: a sweep's error goes to the application's logger.
       unawaited(manager.garbageCollector.trigger());
-    } else {
+    } else if (database == null ||
+        database.applicationTransactionLevel(connection: config.connection) ==
+            0) {
       try {
         await handler.gc(config.lifetime);
       } on Exception catch (error) {
