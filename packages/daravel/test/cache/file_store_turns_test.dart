@@ -300,14 +300,17 @@ void main() {
     expect(await store.get('k'), 1);
   }, testOn: '!windows');
 
-  test('many forgets at once have the lock file open a few times', () async {
+  test('many forgets at once have few lock files open', () async {
     for (var i = 0; i < 300; i++) {
       await store.put('m$i', i);
     }
     var most = 0;
+    var mutexes = 0;
     final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
       final now = _open('forget.lock');
       most = now > most ? now : most;
+      final others = _open('.lock') - now;
+      mutexes = others > mutexes ? others : mutexes;
     });
     addTearDown(watch.cancel);
     final done = await Future.wait([
@@ -315,5 +318,6 @@ void main() {
     ]);
     expect(done, everyElement(isTrue));
     expect(most, inInclusiveRange(1, 64));
+    expect(mutexes, inInclusiveRange(1, 32));
   }, testOn: 'linux');
 }

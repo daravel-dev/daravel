@@ -1443,6 +1443,14 @@ final class FileStore
   ///
   /// Where the system gives no mutex (see [oneAtATime]) this is an error, or
   /// with [orWithout] runs [body] all the same.
+  ///
+  /// Every path takes what it needs in one order, so none waits in a circle: a
+  /// place among the [_mostOpen], the mutex, then the turn ([_inTurn]). Who
+  /// has a mutex asks for no other one, and who has a turn for neither a place
+  /// nor a mutex nor another turn, so a turn always comes to its end: [forget],
+  /// [add], [touch], [increment] and [hitWindow] take all three, the locks the
+  /// first two, and [put], [replace] and the deletes of expired entries the
+  /// turn alone. The prune that a write starts is waited for by nobody.
   Future<T> _exclusiveHash<T>(
     String hash,
     Future<T> Function() body, {
@@ -1455,7 +1463,22 @@ final class FileStore
       if (previous != null) {
         await previous.done.future;
       }
-      return await _locked(hash, body, call.turn, orWithout: orWithout);
+      if (_open < _mostOpen) {
+        _open++;
+      } else {
+        final place = Completer<void>();
+        _placesWanted.add(place);
+        await place.future; // Of one that has closed its own.
+      }
+      try {
+        return await _locked(hash, body, call.turn, orWithout: orWithout);
+      } finally {
+        if (_placesWanted.isEmpty) {
+          _open--;
+        } else {
+          _placesWanted.removeFirst().complete();
+        }
+      }
     } finally {
       call.done.complete();
       if (identical(_queued[hash], call)) {
@@ -1463,6 +1486,15 @@ final class FileStore
       }
     }
   }
+
+  /// How many mutexes an isolate has open at most, beside the lock files of
+  /// [_queues]: a process of macOS may have 256 files open unless told
+  /// otherwise.
+  static const int _mostOpen = 32;
+  static int _open = 0;
+
+  /// The calls that wait until one of those open is closed.
+  static final ListQueue<Completer<void>> _placesWanted = ListQueue();
 
   static const Duration _lockTimeout = Duration(seconds: 30);
 
