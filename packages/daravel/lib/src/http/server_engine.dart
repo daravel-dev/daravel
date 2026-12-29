@@ -592,7 +592,9 @@ final class ServeOptions {
   /// The system of a client that reads slowly makes room in steps, and may
   /// confirm nothing between two of them: that of Windows confirms 2 MiB at a
   /// time. So with 300 s a client that takes less than about 7 KB a second can
-  /// be cut, and a shorter limit cuts faster ones.
+  /// be cut, and a shorter limit cuts faster ones. The server looks once a
+  /// second, so a client may be cut up to two seconds later than this says: a
+  /// limit of less than a second is one of about two.
   ///
   /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived.
   /// Elsewhere no client is disconnected for this, except from an answer held
