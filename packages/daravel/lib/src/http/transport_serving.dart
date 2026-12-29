@@ -29,10 +29,11 @@ extension _TransportServing on ServerEngine {
       );
       return false;
     }
+    _zone = Zone.current;
     if (_stopping) {
       // stop() came while the port was being bound and has drained what
       // there was: nothing listens.
-      await listener.forceClose();
+      await _forceClose(listener);
       return true;
     }
     _listener = listener;
@@ -59,7 +60,6 @@ extension _TransportServing on ServerEngine {
     if (transport.info.note case final note? when ServerEngine.tellsChoice) {
       logger.info(note);
     }
-    _zone = Zone.current;
     return true;
   }
 
@@ -91,7 +91,7 @@ extension _TransportServing on ServerEngine {
         // what a request that asked for the stop waits for. It cannot wait
         // for the close itself, which waits for that request. The close may
         // fail at once, before it is awaited below.
-        final closing = listener.close()..ignore();
+        final closing = _ofListener(listener.close)..ignore();
         if (!_closed.isCompleted) {
           _closed.complete();
         }
@@ -126,20 +126,32 @@ extension _TransportServing on ServerEngine {
       );
     } finally {
       _given.cutOff(inFlight: _inFlight, isEarly: _forced || _isOverdue);
-      try {
-        // Also at the end of the shutdown timeout: what it holds is released
-        // only then. One that hangs is given up.
-        await listener.forceClose().timeout(ServerEngine.mostForClosing);
-      } catch (error, stackTrace) {
-        _transportHeld = true;
-        logger.error(
-          'Error while closing server',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
+      // Also at the end of the shutdown timeout: what it holds is released
+      // only then.
+      await _forceClose(listener);
     }
   }
+
+  /// Has [listener] close everything. One that hangs is given up.
+  Future<void> _forceClose(ServerTransportListener listener) async {
+    try {
+      await _ofListener(listener.forceClose)
+          .timeout(ServerEngine.mostForClosing);
+    } catch (error, stackTrace) {
+      _transportHeld = true;
+      logger.error(
+        'Error while closing server',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  /// The outcome of [step] of the listener, which was bound in the server's
+  /// zone and may give a future of that: awaited in another error zone, where
+  /// a stop is asked, it would never tell that it failed.
+  Future<void> _ofListener(Future<void> Function() step) =>
+      _zone.run(() => SharedResult<void>(step)).value;
 
   /// Waits [time] in the drain, or until a stop with `force`.
   Future<void> _untilForced(Duration time) async {

@@ -996,6 +996,40 @@ void main() {
       },
     );
 
+    test('a transport that tells of its failed close where it was bound ends '
+        'the stop at once', () async {
+      final transport = _FakeTransport('fake-zone')..closesWithBound = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-zone',
+      );
+      final stopped = engine.stop();
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      transport.closing.completeError(const SocketException('close failed'));
+      await stopped.timeout(const Duration(seconds: 10));
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      expect(fake.listener.forced, isTrue);
+      expect(engine.uncaughtErrors, 0);
+    });
+
+    test('a transport that binds after the stop, and whose forced close '
+        'hangs, is given up as well', () async {
+      final binding = Completer<void>();
+      final fake = _FakeTransport('fake-late-stuck')
+        ..binding = binding.future
+        ..forceCloseHangs = true;
+      final starting = serve(engine: 'fake-late-stuck', transport: fake);
+      await fake.asked.future;
+      final engine = fake.engine!;
+      await engine.stop();
+      binding.complete();
+      await starting.timeout(const Duration(seconds: 10));
+      expect(engine.port, isNull);
+      expect(engine.transportHeld, isTrue);
+    });
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(
@@ -1030,6 +1064,11 @@ final class _FakeTransport implements ServerTransport {
   final Object? bindError;
   final String? note;
   bool closeHangs = false;
+
+  /// What the listener's close waits for, made while it is bound: of the zone
+  /// of the server, as a transport's own state is.
+  bool closesWithBound = false;
+  late final Completer<void> closing;
   Object? closeError;
   bool forceCloseHangs = false;
 
@@ -1045,6 +1084,7 @@ final class _FakeTransport implements ServerTransport {
   ServerEngine? engine;
   final List<Future<void>> _answers = [];
   bool bound = false;
+  int bindings = 0;
   late final _FakeListener listener;
   late void Function(ServerTransportExchange exchange) _onExchange;
 
@@ -1072,12 +1112,20 @@ final class _FakeTransport implements ServerTransport {
     if (bindError case final error?) {
       throw error;
     }
-    asked.complete();
+    if (!asked.isCompleted) {
+      asked.complete();
+    }
     await binding;
     bound = true;
+    bindings++;
+    if (closesWithBound) {
+      closing = Completer<void>();
+    }
     _onExchange = onExchange;
     return listener = _FakeListener(
-      closing: () => closeHangs
+      closing: () => closesWithBound
+          ? closing.future
+          : closeHangs
           ? Completer<void>().future
           : closeError != null
           ? Future<void>.error(closeError!)
