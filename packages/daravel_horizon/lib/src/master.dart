@@ -873,10 +873,10 @@ final class HorizonMaster {
         if (w != null) {
           _onGone(w, crashed: !w._saidExited);
         }
-      case ['judge', final String name]:
+      case ['judge', final String name, final String reservation]:
         // Sent by [_checkGrace]: its worker's earlier reports are read.
         if (_worker(name) case final w?) {
-          _checkGrace(w, heard: true);
+          _checkGrace(w, heard: reservation);
         }
       case [final String? error, final String? stack]:
         // An uncaught error of a worker (addErrorListener); fatal ones end
@@ -1005,10 +1005,12 @@ final class HorizonMaster {
   /// heartbeat, by the master's periodic timer and by the job's own timer
   /// ([_armLimit]), so a worker that has gone silent is judged on time.
   ///
-  /// It kills only once every report that has arrived is read ([heard]).
+  /// It kills only once every report that had arrived is read, for the
+  /// reservation that was asked about then ([heard]): another one, begun
+  /// meanwhile, may be over in reports not read yet, and is asked about anew.
   ///
   /// Returns whether [w] runs a job (then the lease does not apply).
-  bool _checkGrace(HorizonWorker w, {bool heard = false}) {
+  bool _checkGrace(HorizonWorker w, {String? heard}) {
     final limit = _jobLimit(w);
     if (limit == null) {
       _disarmLimit(w);
@@ -1018,10 +1020,10 @@ final class HorizonMaster {
       w.last!.jobReservedAtMs!,
     );
     if (w._isolate != null && DateTime.now().difference(started) > limit) {
-      if (!heard) {
+      if (heard != w._reservation) {
         // Behind what the worker has sent already: a master that was held
         // up may find there that this job is over, and another one runs.
-        _reports.sendPort.send(<Object>['judge', w.name]);
+        _reports.sendPort.send(<Object>['judge', w.name, w._reservation]);
         return true;
       }
       w._timedOut = w._reservation;

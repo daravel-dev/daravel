@@ -91,6 +91,9 @@ final class Blocks extends Job {
     if (label == 'short') {
       return Future<void>.delayed(const Duration(milliseconds: 300));
     }
+    if (label == 'brief') {
+      return Future<void>.delayed(const Duration(milliseconds: 1500));
+    }
     if (label == 'late') {
       final watch = Stopwatch()..start();
       while (watch.elapsed < const Duration(milliseconds: 1500)) {}
@@ -401,6 +404,40 @@ void main() {
     await until(() async => await jobRows() == 0, 'both jobs done');
     expect(events.where((e) => e.$1 == 'WorkerKilled'), isEmpty);
     expect(logged(), ['start:short:1', 'start:healthy:1']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a judgement is about the job it was asked for: a master held up '
+      'again before it comes to it does not kill the job after the next '
+      'one', () async {
+    await app.run(() async {
+      for (final job in const [
+        Blocks('short', seconds: 1),
+        Blocks('brief', seconds: 2),
+        Blocks('healthy', seconds: 60, failsOnTimeout: true),
+      ]) {
+        await Queue.push(job, queue: 'a');
+      }
+    });
+    final m = master(timeout: null, killGrace: Duration.zero);
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    // At the first job's report until the second runs, and at that one's
+    // until the third does; each time past the limit of the job.
+    final held = <int>{};
+    final next = [('start:brief:1', 1000), ('start:healthy:1', 2000)];
+    stall = () {
+      final at = m.workers('s').firstOrNull?.last?.jobReservedAtMs;
+      if (at != null && next.isNotEmpty && held.add(at)) {
+        final (line, limit) = next.removeAt(0);
+        holdUntil(line);
+        while (DateTime.now().millisecondsSinceEpoch - at < limit + 50) {
+          sleep(const Duration(milliseconds: 10));
+        }
+      }
+    };
+    await m.start();
+    await until(() async => await jobRows() == 0, 'every job done');
+    expect(events.where((e) => e.$1 == 'WorkerKilled'), isEmpty);
+    expect(logged(), ['start:short:1', 'start:brief:1', 'start:healthy:1']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a job that a worker began just before it was killed for the one '
