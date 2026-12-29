@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import 'cancellation.dart';
+import 'clock.dart';
 import 'exceptions.dart';
 import 'wait_marks.dart';
 
@@ -981,22 +982,22 @@ final class Scope {
   @internal
   String? work;
 
-  /// How many loops that may never end (a queue worker, the scheduler) run in
-  /// the scope itself: until they do, its work is no unit of anything.
+  /// When the scope was opened.
   @internal
-  int loops = 0;
+  final DateTime openedAt = Clock.now();
 
-  /// Runs [body], such a loop, counted in [loops] of the current scope.
+  static final Object _loopKey = Object();
+
+  /// The scope in which the innermost loop around the current code runs that
+  /// may never end (a queue worker, the scheduler): what is asked in that
+  /// scope by the loop, not by what runs beside it, is no unit of anything.
   @internal
-  static Future<T> loop<T>(Future<T> Function() body) async {
-    final scope = current;
-    scope?.loops++;
-    try {
-      return await body();
-    } finally {
-      scope?.loops--;
-    }
-  }
+  static Scope? get looping => Zone.current[_loopKey] as Scope?;
+
+  /// Runs [body], such a loop, in the current scope ([looping]).
+  @internal
+  static Future<T> loop<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_loopKey: current});
 
   /// The last opened of the waits the scope's work has open.
   @internal

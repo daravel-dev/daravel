@@ -89,6 +89,11 @@ Future<void> _repeat(int count) async {
 void main() {
   late Directory base;
   late Application app;
+  QueryTally? seen;
+
+  Future<void> work() =>
+      QueueWorker(Queue.manager)
+          .run(const WorkerOptions(stopWhenEmpty: true, sleep: Duration.zero));
 
   Future<Application> boot({
     Map<String, String> env = const {},
@@ -128,6 +133,16 @@ void main() {
           web: (router) {
             router.get('/many', (_) async {
               await _repeat(6);
+              return 'ok';
+            });
+            // A worker until its queue is empty, inside a request.
+            router.get('/drain', (_) async {
+              await work();
+              return 'ok';
+            });
+            router.get('/tally', (_) async {
+              seen = QueryTally.current;
+              await _repeat(3);
               return 'ok';
             });
             router.get('/fails', (_) async {
@@ -187,10 +202,6 @@ void main() {
       '${storm['method']} ${storm['route']} '
           '${storm['repeats']}/${storm['queries']} x${storm['count']}',
   ];
-
-  Future<void> work() =>
-      QueueWorker(Queue.manager)
-          .run(const WorkerOptions(stopWhenEmpty: true, sleep: Duration.zero));
 
   group('a job', () {
     test('that a worker runs is listed by its name, and the worker is not, '
@@ -513,11 +524,81 @@ void main() {
       expect(rows(), ['TASK nightly 7/7 x1']);
     });
 
+    test('also when it asks its first query after the hour', () async {
+      await task((turn) => _repeat(turn == 5 ? 6 : 0));
+      expect(rows(), ['TASK nightly 7/7 x1']);
+    });
+
     test('also when it asks nothing after the hour', () async {
       await task((turn) => _repeat(turn == 0 ? 6 : 0));
       expect(rows(), ['TASK nightly 7/7 x1']);
     });
   });
+
+  group('a worker inside other work', () {
+    test('that a request runs: neither its small jobs nor what it asks its '
+        'queue count for the request', () async {
+      await app.run(() async {
+        for (var i = 0; i < 8; i++) {
+          await Queue.push(const _Lookups(1));
+        }
+      });
+      await TestClient(app).get('/drain');
+      await app.run(
+        () async => expect(await Queue.connection().size('default'), 0),
+      );
+      expect(rows(), isEmpty);
+    });
+
+    test('takes nothing from the work beside it in the same scope', () async {
+      final looping = Completer<void>();
+      await app.run(() async {
+        // ignore: invalid_use_of_internal_member (what a worker runs in)
+        final loop = Scope.loop(() async {
+          await _repeat(7);
+          await looping.future;
+        });
+        await _repeat(6);
+        looping.complete();
+        await loop;
+      }, scope: 'poll');
+      expect(rows(), ['SCOPE poll 6/6 x1']);
+    });
+  });
+
+  for (final (own, others) in const [('10', '3'), ('3', '10')]) {
+    test('a command in a task is judged by the thresholds of the application '
+        'that schedules it ($own), not by its own ($others)', () async {
+      await app.shutdown();
+      app = await boot(
+        env: {'PULSE_N_PLUS_ONE_THRESHOLD': own},
+        schedule: (schedule) => schedule.command('reports:send').everyMinute(),
+      );
+      await app.run(
+        () => app
+            .scheduler(
+              commandRunner: (command, args) async {
+                final command = await boot(
+                  env: {'PULSE_N_PLUS_ONE_THRESHOLD': others},
+                );
+                await command.run(() => _repeat(6));
+                await command.shutdown();
+                return 0;
+              },
+            )
+            .run(),
+      );
+      expect(storms(), hasLength(own == '3' ? 1 : 0));
+    });
+  }
+
+  test(
+    'a unit that ended keeps no statements, whoever keeps its zone',
+    () async {
+      await TestClient(app).get('/tally');
+      expect(seen!.worst, isNull);
+    },
+  );
 
   test('a tally keeps a bounded number of statements, and counts every '
       'query', () {

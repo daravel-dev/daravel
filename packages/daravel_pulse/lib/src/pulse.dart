@@ -768,27 +768,30 @@ final class QueryTally {
 
   /// Ends the unit, named [route] and of the kind [method], and lists it when
   /// it is past a threshold of [config], or has [threshold] queries when that
-  /// is given; whether it did.
-  bool _end(
+  /// is given. Else its queries count for the unit [around] it. Its statements
+  /// are forgotten either way: a zone that its work left behind keeps it.
+  void _end(
     PulseRecorder recorder,
     PulseConfig config, {
     required String method,
     required String route,
     int? threshold,
+    QueryTally? around,
   }) {
     final open = identical(_counting, this);
     _closed = true;
     _heir = null;
-    if (!open) {
-      return false;
-    }
     final worst = this.worst;
-    if (worst == null ||
-        (threshold != null
-            ? total < threshold
-            : worst.$2 < config.nPlusOneThreshold &&
-                  total < config.queryStormThreshold)) {
-      return false;
+    if (!open || worst == null) {
+      return;
+    }
+    if (threshold != null
+        ? total < threshold
+        : worst.$2 < config.nPlusOneThreshold &&
+              total < config.queryStormThreshold) {
+      around?._take(this);
+      _counts.clear();
+      return;
     }
     recorder.recordStorm(
       method: method,
@@ -798,7 +801,7 @@ final class QueryTally {
       total: total,
       duration: time,
     );
-    return true;
+    _counts.clear();
   }
 
   /// Counts the queries of [inner], a unit that ran inside this one.
@@ -871,7 +874,14 @@ final class QueryTally {
 /// listed by the one whose scope it is: a scheduled command boots an
 /// application of its own, which has ended when its task does.
 final class _WorkTallies {
-  _WorkTallies(this.recorder, this.config);
+  _WorkTallies(this.recorder, this.config) {
+    _configs[recorder] = config;
+  }
+
+  /// The thresholds of each application of the isolate, by its recorder.
+  static final Expando<PulseConfig> _configs = Expando<PulseConfig>(
+    'pulse thresholds',
+  );
 
   final PulseRecorder recorder;
   final PulseConfig config;
@@ -899,17 +909,22 @@ final class _WorkTallies {
   static final Expando<QueryTally> _tallies = Expando<QueryTally>('pulse work');
 
   /// The tally of the work that the current zone belongs to; null in a
-  /// request, and outside of every unit.
+  /// request itself, and outside of every scope.
   QueryTally? get current {
     final scope = Container.currentOrNull?.currentScope;
-    // ignore: invalid_use_of_internal_member (the framework's own)
-    if (scope == null || scope.name == 'request' || scope.loops > 0) {
+    if (scope == null) {
       return null;
     }
-    final tally = _tallies[scope] ??=
+    // ignore: invalid_use_of_internal_member (the framework's own)
+    if (identical(scope, Scope.looping)) {
+      return _nobody;
+    }
+    if (scope.name == 'request') {
+      return null;
+    }
+    return _tallies[scope] ??=
         // ignore: invalid_use_of_internal_member (the framework's own)
         _innermost(Scope.around.iterator) ?? _nobody;
-    return identical(tally, _nobody) ? null : tally;
   }
 
   /// The tally of the first unit among [scopes], from the innermost out.
@@ -919,12 +934,12 @@ final class _WorkTallies {
       if (identical(scope, within)) {
         continue;
       }
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      if (identical(scope, Scope.looping)) {
+        return _nobody;
+      }
       if (scope.name == 'request') {
         return QueryTally.current;
-      }
-      // ignore: invalid_use_of_internal_member (the framework's own)
-      if (scope.loops > 0) {
-        return _nobody;
       }
       if (_tallies[scope] case final tally? when !identical(tally, _nobody)) {
         return tally;
@@ -951,12 +966,15 @@ final class _WorkTallies {
     final tally = QueryTally();
     if (work == null) {
       tally
-        .._until = Clock.now().add(_longestScope)
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        .._until = scope.openedAt.add(_longestScope)
         .._around = around;
     }
     scope.onDispose(() {
-      final listed = tally._end(
-        scope.container.resolved<PulseRecorder>() ?? recorder,
+      final owner = scope.container.resolved<PulseRecorder>() ?? recorder;
+      final config = _configs[owner] ?? this.config;
+      tally._end(
+        owner,
         config,
         method: work == null
             ? 'SCOPE'
@@ -965,10 +983,8 @@ final class _WorkTallies {
             : 'JOB',
         route: work ?? scope.name,
         threshold: config.workQueryThreshold,
+        around: around,
       );
-      if (!listed) {
-        around?._take(tally);
-      }
     });
     return tally;
   }
