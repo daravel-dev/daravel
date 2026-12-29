@@ -73,7 +73,10 @@ expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `sanctum:prune-expired` command: call
 `Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` from the
 schedule, where `olderThan` is the command's `--hours`. Without it, every expired
-token is deleted.
+token is deleted. As with the command, a token past the global lifetime of the
+guard is expired, whatever its `expires_at` says; only those of the guard's own
+users are looked at for that. Where several guards share the users and the table,
+prune with the one that has the longest lifetime.
 
 Each guard keeps the token it authenticated the request with, and answers
 only from a token it authenticated itself.

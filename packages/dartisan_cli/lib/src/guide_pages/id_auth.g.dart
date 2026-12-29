@@ -74,7 +74,11 @@ menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
 `Auth.tokenGuard()`. Perintah `sanctum:prune-expired` tidak ada: panggil
 `Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` dari
 jadwal, dengan `olderThan` sebagai pengganti `--hours`. Tanpa itu, semua token
-yang kedaluwarsa dihapus.
+yang kedaluwarsa dihapus. Seperti pada perintah itu, token yang melewati masa
+berlaku global milik guard dianggap kedaluwarsa, apa pun isi `expires_at`-nya;
+untuk itu hanya token user milik guard tersebut yang diperiksa. Bila beberapa
+guard berbagi user dan tabel yang sama, panggil dari guard dengan masa berlaku
+terpanjang.
 
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
 dan hanya menjawab dari token yang diautentikasinya sendiri.

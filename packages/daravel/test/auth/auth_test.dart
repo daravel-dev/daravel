@@ -288,6 +288,51 @@ void main() {
     });
   });
 
+  test('tokens past the global lifetime are pruned too', () async {
+    await app.run(() async {
+      var now = DateTime.utc(2026, 5, 1, 10);
+      final guard = TokenGuard<TestUser>(
+        name: 'prune',
+        provider: ModelUserProvider<TestUser>(TestUser.definition),
+        expiration: const Duration(hours: 1),
+        clock: () => now,
+      );
+      Future<List<String>> left() async =>
+          [for (final token in await guard.tokens(ana)) token.name]..sort();
+      final month = now.add(const Duration(days: 30));
+      await guard.issue(ana, 'long', expiresAt: month);
+      await guard.issue(ana, 'shared');
+      await DB.table('personal_access_tokens').where('name', 'shared').update({
+        'expires_at': null,
+      });
+      now = now.add(const Duration(hours: 2));
+      await guard.issue(ana, 'new', expiresAt: month);
+      expect(await guard.pruneExpired(olderThan: 90.minutes), 0);
+      expect(await left(), ['long', 'new', 'shared']);
+      expect(await guard.pruneExpired(), 2);
+      expect(await left(), ['new']);
+
+      // The lifetime is not that of a guard with other users.
+      await DB.table('personal_access_tokens').update({
+        'tokenable_type': 'Partner',
+      });
+      now = now.add(const Duration(hours: 2));
+      expect(await guard.pruneExpired(), 0);
+      await DB.table('personal_access_tokens').update({
+        'tokenable_type': guard.users.morphClass,
+      });
+
+      // Without a global lifetime only `expires_at` counts.
+      final unlimited = TokenGuard<TestUser>(
+        name: 'unlimited',
+        provider: ModelUserProvider<TestUser>(TestUser.definition),
+        clock: () => now.add(const Duration(days: 20)),
+      );
+      expect(await unlimited.pruneExpired(), 0);
+      expect(await left(), ['new']);
+    });
+  });
+
   test('jwt guard and multi-guard auth:token,jwt', () async {
     final jwt = await app.run(() => Auth.issueJwt(ana));
     final me = await get('/jwt-me', token: jwt);
