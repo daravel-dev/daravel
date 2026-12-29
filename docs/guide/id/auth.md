@@ -614,7 +614,7 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 `$2y$`, dan memakai 72 byte pertama sebuah password, seperti PHP.
 
 ## Enkripsi
-<!-- sha256:c065dedd11c5 -->
+<!-- sha256:27bc2fbc2cab -->
 
 `Crypt.encryptString` / `decryptString` menghasilkan payload Laravel
 (`base64(json{iv, value, mac, tag})`) dengan kunci `APP_KEY`. Cipher-nya
@@ -632,7 +632,7 @@ sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau
 membawa nilai
 sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
-PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
+PHP tiba sebagai `PhpObject`, sebuah case enum sebagai `PhpEnum`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
 Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang

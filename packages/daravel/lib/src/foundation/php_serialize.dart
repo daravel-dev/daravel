@@ -31,6 +31,32 @@ final class PhpObject {
   String toString() => 'PhpObject($className, $properties)';
 }
 
+/// A case of a PHP enum read by [phpUnserialize] (`E:11:"Suit:Hearts";`), kept
+/// so the value can be written back unchanged by [phpSerialize]. PHP writes
+/// the name of the case, not the value that a backed enum gives it.
+final class PhpEnum {
+  /// The case [caseName] of [className].
+  const PhpEnum(this.className, this.caseName);
+
+  /// The PHP class name of the enum.
+  final String className;
+
+  /// The name of the case.
+  final String caseName;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PhpEnum &&
+      other.className == className &&
+      other.caseName == caseName;
+
+  @override
+  int get hashCode => Object.hash(className, caseName);
+
+  @override
+  String toString() => 'PhpEnum($className::$caseName)';
+}
+
 /// The deepest nesting of arrays and objects [phpSerialize] writes and
 /// [phpUnserialize] reads: 1024 levels, twice the depth of the JSON input
 /// the framework accepts by default (`HTTP_JSON_MAX_DEPTH`, 512), so a
@@ -48,8 +74,8 @@ const int phpSerializeMaxDepth = 1024;
 
 /// PHP `serialize()` of [value]: `null`, `bool`, `int`, `double`, `String`,
 /// `List` (an array with keys 0..n-1), `Map` (an array; a key that is a
-/// canonical decimal integer becomes an integer key, as PHP does) and
-/// [PhpObject]. Strings count UTF-8 bytes. Anything else throws
+/// canonical decimal integer becomes an integer key, as PHP does),
+/// [PhpObject] and [PhpEnum]. Strings count UTF-8 bytes. Anything else throws
 /// [ArgumentError], as does a value whose lists, maps and objects nest
 /// deeper than [phpSerializeMaxDepth] levels, and one in which a list, map
 /// or object holds itself (the error says which of the two; a list, map or
@@ -95,6 +121,9 @@ void _write(StringBuffer out, Object? root) {
         out.write('O:${_utf8Length(className)}:"$className":');
         out.write('${properties.length}:{');
         _open(open, inside, _Writing.object(value));
+      case PhpEnum(:final className, :final caseName):
+        final name = '$className:$caseName';
+        out.write('E:${_utf8Length(name)}:"$name";');
       default:
         throw ArgumentError.value(
           value,
@@ -272,8 +301,9 @@ String _double(double value) {
 
 /// PHP `unserialize()` of [data]: arrays whose keys are exactly 0..n-1 in
 /// order become a `List`, other arrays a `Map<String, Object?>` (integer
-/// keys as decimal strings), objects a [PhpObject]. References (`r:`,
-/// `R:`) and `Serializable` payloads (`C:`) throw [FormatException], as
+/// keys as decimal strings), objects a [PhpObject], cases of an enum a
+/// [PhpEnum], also a second one of the same case (`r:`). Other references
+/// (`r:`, `R:`) and `Serializable` payloads (`C:`) throw [FormatException], as
 /// does any malformed input (a length below zero or past the end of the
 /// input among them) and a value whose arrays and objects nest deeper than
 /// [phpSerializeMaxDepth] levels. It throws nothing else, whatever [data]
@@ -303,6 +333,7 @@ bool looksPhpSerialized(String data) =>
       's' ||
       'a' ||
       'O' ||
+      'E' ||
       'C' ||
       'r' ||
       'R' => data[1] == ':',
@@ -322,12 +353,18 @@ final class _Reader {
   /// innermost last.
   Object? read() {
     final open = <_Reading>[];
+    // The enum cases by their place among the values, which `r:` names.
+    final enums = <int, PhpEnum>{};
+    var place = 0;
     while (true) {
       Object? value;
       // False for an array or object that was just opened: its entries are
       // read before it is a value.
       var whole = true;
       final type = _next();
+      if (open.isEmpty || open.last.takesValue) {
+        place++;
+      }
       switch (type) {
         case 0x4E: // N;
           _expect(0x3B);
@@ -379,6 +416,33 @@ final class _Reader {
           _expect(0x7B);
           _open(open, _Reading(count, className));
           whole = false;
+        case 0x45: // E:11:"Suit:Hearts";
+          _expect(0x3A);
+          final start = offset;
+          final name = _string();
+          _expect(0x3B);
+          final colon = name.indexOf(':');
+          if (colon < 1 || colon == name.length - 1) {
+            throw FormatException('Not a case of an enum', null, start);
+          }
+          value = enums[place] = PhpEnum(
+            name.substring(0, colon),
+            name.substring(colon + 1),
+          );
+        case 0x72 when enums.isNotEmpty: // r:2; of an enum case
+          final start = offset - 1;
+          _expect(0x3A);
+          final first = enums[_int()];
+          _expect(0x3B);
+          if (first == null) {
+            throw FormatException(
+              'Unsupported serialized value "r:" '
+              '(Serializable payload or reference)',
+              null,
+              start,
+            );
+          }
+          value = first;
         case 0x43 || 0x72 || 0x52:
           throw FormatException(
             'Unsupported serialized value "${String.fromCharCode(type)}:" '
@@ -524,6 +588,9 @@ final class _Reading {
   /// they make a `List` or a `Map`.
   final List<(Object, Object?)>? _entries;
   Object? _key;
+
+  /// Whether what comes next is a value, and not the key of one.
+  bool get takesValue => _key != null;
 
   /// Takes the next whole value, read up to [offset]: the key of an entry
   /// (an int or a string in an array, a string in an object), then its

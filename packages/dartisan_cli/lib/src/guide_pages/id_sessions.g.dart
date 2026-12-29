@@ -279,8 +279,9 @@ Atribut ditulis kembali setelah respons sebagai teks `serialize()`, dengan
 key Laravel untuk entri milik framework (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), sehingga aplikasi Laravel yang membaca file
 atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
-yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`
-dan ditulis kembali tanpa perubahan.
+yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`,
+sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali tanpa
+perubahan.
 
 Atribut yang array dan objeknya bersarang lebih dalam dari
 `phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session

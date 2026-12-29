@@ -1779,6 +1779,9 @@ ctor PgAlarm.new(0) required int Function(int)
 ctor PgCancelBudget.new generative
 ctor PgReadHistory.new generative
 ctor PgRoundTrip.new generative
+ctor PhpEnum.new const generative
+ctor PhpEnum.new(0) required String
+ctor PhpEnum.new(1) required String
 ctor PhpJsonEncoder.new const generative
 ctor PhpJsonEncoder.new(emptyMapsAsArrays:) optional bool = true
 ctor PhpJsonEncoder.new(escapeSlashes:) optional bool = true
@@ -3632,6 +3635,7 @@ lib daravel.dart PendingDispatch
 lib daravel.dart PendingMail
 lib daravel.dart PendingRequest
 lib daravel.dart PersonalAccessToken
+lib daravel.dart PhpEnum
 lib daravel.dart PhpJsonEncoder
 lib daravel.dart PhpObject
 lib daravel.dart Policy
@@ -4364,6 +4368,7 @@ lib foundation.dart Logger
 lib foundation.dart LoggingConfig
 lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
+lib foundation.dart PhpEnum
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
 lib foundation.dart RawSocketOpener
@@ -11787,6 +11792,12 @@ member PgReadHistory.wasLong(0) required int
 member PgRoundTrip.time getter -> int
 member PgRoundTrip.without method -> int
 member PgRoundTrip.without(0) required int
+member PhpEnum.== operator -> bool
+member PhpEnum.==(0) required Object
+member PhpEnum.caseName field final String
+member PhpEnum.className field final String
+member PhpEnum.hashCode getter -> int
+member PhpEnum.toString method -> String
 member PhpJsonEncoder.convert method -> String
 member PhpJsonEncoder.convert(0) required Object?
 member PhpJsonEncoder.emptyMapsAsArrays field final bool
@@ -18270,6 +18281,7 @@ type PgAlarm final class
 type PgCancelBudget final class
 type PgReadHistory final class
 type PgRoundTrip final class
+type PhpEnum final class
 type PhpJsonEncoder final class
 type PhpObject final class
 type Policy <T extends Object> abstract class

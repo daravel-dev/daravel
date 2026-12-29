@@ -626,7 +626,7 @@ sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau
 membawa nilai
 sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
-PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
+PHP tiba sebagai `PhpObject`, sebuah case enum sebagai `PhpEnum`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
 Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang

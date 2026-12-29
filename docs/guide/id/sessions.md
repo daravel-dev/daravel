@@ -252,7 +252,7 @@ gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
 bisa berjalan tanpa session tetap disajikan.
 
 ## Session
-<!-- sha256:3c67316ed1f2 -->
+<!-- sha256:8f77ee252a97 -->
 
 ```dart
 final session = request.session;      // atau Session.current
@@ -281,8 +281,9 @@ Atribut ditulis kembali setelah respons sebagai teks `serialize()`, dengan
 key Laravel untuk entri milik framework (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), sehingga aplikasi Laravel yang membaca file
 atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
-yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`
-dan ditulis kembali tanpa perubahan.
+yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`,
+sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali tanpa
+perubahan.
 
 Atribut yang array dan objeknya bersarang lebih dalam dari
 `phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session

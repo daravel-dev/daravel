@@ -170,4 +170,28 @@ void main() {
     expect(session.remember<int>('visits', () => 1), 1);
     expect(session.get<int>('visits'), 1);
   });
+
+  test('a session in which Laravel keeps an enum is read, and written back '
+      'as it was', () async {
+    // The same case twice: PHP writes the second as the first one again.
+    const id = 'SessionWrittenByLaravelOfFortyCharacters';
+    const locales = r's:7:"locales";a:2:{i:0;E:13:"App\Locale:En";i:1;r:4;}';
+    await handler.write(
+      id,
+      'a:4:{s:6:"_token";s:1:"t";$locales'
+      's:50:"login_web_59ba36addc2b2f9401580f014c7f58ea4e30989d";i:7;'
+      's:6:"_flash";a:2:{s:3:"old";a:0:{}s:3:"new";a:0:{}}}',
+    );
+    final session = await open(id);
+    expect(
+      session.get<int>('login_web_59ba36addc2b2f9401580f014c7f58ea4e30989d'),
+      7,
+    );
+    session.put('seen', true);
+    await session.save();
+    expect(
+      handler.payloads[id],
+      contains(r'E:13:"App\Locale:En";i:1;E:13:"App\Locale:En";'),
+    );
+  });
 }

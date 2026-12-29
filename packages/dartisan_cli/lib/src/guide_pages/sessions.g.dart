@@ -262,8 +262,8 @@ The attributes are written back after the response as `serialize()` text,
 with Laravel's keys for the framework's own entries (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), so a Laravel application reading the same
 file or row sees what it would have written. A PHP object Laravel stored
-(a `ViewErrorBag`, for example) arrives as a `PhpObject` and is written
-back unchanged.
+(a `ViewErrorBag`, for example) arrives as a `PhpObject`, a case of an enum as
+a `PhpEnum`, and both are written back unchanged.
 
 Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
 (1024) levels are neither read nor written. A stored session that deep

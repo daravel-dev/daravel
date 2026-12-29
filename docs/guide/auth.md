@@ -585,7 +585,7 @@ and should refuse an empty key; under `APP_ENV=production` the server does
 not start without one. `Crypt.encrypt` carries values
 as PHP `serialize()` text, as Laravel's `Crypt::encrypt` does: a map or
 list encrypted here is an array in Laravel and the other way round (a PHP
-object arrives as `PhpObject`). Payloads made by Daravel 1.17 or earlier,
+object arrives as `PhpObject`, a case of an enum as `PhpEnum`). Payloads made by Daravel 1.17 or earlier,
 which held JSON, still decrypt.
 
 On Linux, the system's `libcrypto` (OpenSSL 3, `libcrypto.so.3`) does the

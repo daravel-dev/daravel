@@ -1,5 +1,10 @@
+### Added
+
+- `PhpEnum`: a case of a PHP enum, as `phpUnserialize` reads it and `phpSerialize` writes it (`E:11:"Suit:Hearts";`), in a session or a `Crypt` payload of a Laravel application.
+
 ### Upgrade notes
 
+- `package:daravel/daravel.dart` has a new public name, `PhpEnum`; hide it from the import where your code has one of its own.
 - `daravel_s3`: a redirect in answer to a `GET` or `HEAD` is an `S3Exception` with its status. Point `AWS_ENDPOINT` at the address itself (`https://`, the region of the bucket).
 - `daravel_session`: without `SESSION_COOKIE`, the session cookie of an application whose `APP_NAME` has an accent or a sign other than a space, `-` or `_` has another name now, and its visitors log in once more: `joes_shop_session` for `Joe's Shop`, `shoptest_session` for `shop.test`. `SESSION_COOKIE=joe_s_shop_session` keeps the old one.
 - `daravel_session`: `session.previousUrl` has the query string of the page now (`https://shop.test/search?page=2`); code that compares it with a path should take `Uri.parse(url).path`.
@@ -7,6 +12,7 @@
 
 ### Fixed
 
+- `daravel_session`: a session in which a Laravel application keeps an enum (`session(['locale' => Locale::En])`) is read, and written back as it was. It started empty here and was saved so, and the visitor was logged out of both applications.
 - `daravel_s3`: a `503` whose body is cut off is sent again as any other: a server that has too much to do closes connections too, and the upload was an error at the first one.
 - `daravel_s3`: an endpoint with an IPv6 address (`http://[::1]:9000`) works: the signature was for the address without its brackets, and every call was a `SignatureDoesNotMatch`.
 - `daravel_s3`: a TLS connection that fails (a certificate that is not trusted, an `https` endpoint without TLS) is a `ConnectionException`, as every other one is; the `HandshakeException` of `dart:io` went past code that catches it.
