@@ -298,6 +298,11 @@ final class Echo {
       // Joined again while a cancelled subscription is on its way: it
       // stands (pusher-js reinstateSubscription).
       existing._cancelled = false;
+      // One whose subscription failed is asked for again (pusher-js
+      // subscribe); [EchoChannel._subscribe] leaves the others alone.
+      if (_state == EchoConnectionState.connected) {
+        unawaited(existing._subscribe());
+      }
       return existing;
     }
     final channel = create();
@@ -659,7 +664,8 @@ base class EchoChannel {
   }
 
   /// Calls [callback] when the subscription fails (authorization refused,
-  /// `pusher:subscription_error`).
+  /// `pusher:subscription_error`). Asking the [Echo] for the channel again
+  /// then subscribes it again, its listeners kept.
   EchoChannel error(void Function(Object error) callback) {
     _onError.add(callback);
     return this;
@@ -714,7 +720,7 @@ base class EchoChannel {
         'channel': name,
         'status': error is EchoAuthException ? error.status : 0,
       });
-      for (final callback in _onError) {
+      for (final callback in [..._onError]) {
         callback(error);
       }
       return;
@@ -758,7 +764,7 @@ base class EchoChannel {
           _echo.leaveChannel(name);
           return;
         }
-        for (final callback in _onError) {
+        for (final callback in [..._onError]) {
           callback(Echo._data(raw));
         }
         return;

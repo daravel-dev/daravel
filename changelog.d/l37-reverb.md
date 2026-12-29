@@ -6,6 +6,7 @@
 
 - `daravel_reverb_client`: a connection that is not established within `connectTimeout` goes to `unavailable` and is tried again. On a network or a server that needs longer than 60 seconds for it, give `Echo.reverb` a longer one.
 - `daravel_reverb_client`: a client that Laravel Reverb refuses with a code from 4000 to 4099 (an unknown key, a forbidden origin, no connection left) is `disconnected` and stays so until `connect()`; it went on trying before. An application that waits for a place on a full server (4004) calls `connect()` itself.
+- `daravel_reverb_client`: `echo.private(…)` (`channel`, `join`, `encryptedPrivate`) for a channel whose subscription failed makes a new authorization request on a connection that is up; it did nothing before. Code that asks for such a channel in its `error` callback only to reach it (to stop a listener) keeps the channel in a variable instead, or it asks the endpoint again and again.
 
 ### Fixed
 
@@ -15,3 +16,4 @@
 - `daravel_reverb_client`: a `pusher:error` that comes in place of `pusher:connection_established` counts as the answer, as in pusher-js: Laravel Reverb closes such a connection without a code, so a client that was refused for good (4000 to 4099) tried again for ever.
 - `daravel_reverb_client`: a channel joined by a listener of `onConnectionStateChange` (or by code that awaited `connected` on it) was authorized and subscribed twice on that connection, and `subscribedTo` was called twice.
 - `daravel_reverb_client`: `disconnect()` from a listener of `connected` left the ping timer of that connection running, which reported a lost connection later, or cut the one that a `connect()` had opened meanwhile.
+- `daravel_reverb_client`: a channel whose authorization or subscription failed (an expired token) stayed without a subscription until the next connection, also when the application asked for it again. Asking for it again subscribes it, with the listeners it has, as in pusher-js; an `error` listener that adds another one does not throw any more.

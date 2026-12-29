@@ -156,4 +156,68 @@ void main() {
       expect(subscribes('news'), again ? 1 : 0);
     });
   }
+
+  test('a channel whose authorization failed is asked for again when the '
+      'application asks for it again', () async {
+    var token = 'old';
+    final asked = <String>[];
+    final client = echo(
+      auth: EchoAuth.custom((_, channel) async {
+        asked.add(token);
+        if (token == 'old') {
+          throw EchoAuthException(channel, 401);
+        }
+        return {'auth': 'key:signature'};
+      }),
+    )..connect();
+    await until(() => client.socketId != null, 'connected');
+    final errors = <Object>[];
+    final heard = <Map<String, Object?>>[];
+    final channel = client.private('orders.7')
+      ..listen('.shipped', heard.add)
+      ..error(errors.add);
+    await until(() => errors.isNotEmpty, 'refused');
+    await settle();
+    expect(asked, ['old'], reason: 'not asked again by itself');
+
+    token = 'new';
+    expect(client.private('orders.7'), same(channel));
+    // While that is on its way, and once it is there, asking changes nothing.
+    client.private('orders.7');
+    await until(() => channel.subscribed, 'subscribed');
+    client.private('orders.7');
+    await settle();
+    expect(asked, ['old', 'new']);
+    expect(subscribes('private-orders.7'), 1);
+    server.event('private-orders.7', 'shipped', {'n': 1});
+    await until(() => heard.isNotEmpty, 'the event');
+    expect(heard, [
+      {'n': 1},
+    ]);
+  });
+
+  test('its error listener may ask for it again, with a listener '
+      'more', () async {
+    var token = 'old';
+    final client = echo(
+      auth: EchoAuth.custom((_, channel) async {
+        if (token == 'old') {
+          throw EchoAuthException(channel, 401);
+        }
+        return {'auth': 'key:signature'};
+      }),
+    );
+    final thrown = <Object>[];
+    await runZonedGuarded(() async {
+      final channel = client.private('orders.7')
+        ..error((_) {
+          token = 'new';
+          client.private('orders.7').error((_) {});
+        });
+      client.connect();
+      await until(() => channel.subscribed, 'subscribed');
+    }, (error, _) => thrown.add(error));
+    expect(thrown, isEmpty);
+    expect(subscribes('private-orders.7'), 1);
+  });
 }
