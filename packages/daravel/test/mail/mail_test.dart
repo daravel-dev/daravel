@@ -34,6 +34,14 @@ final class ReportMail extends Mailable {
   ];
 }
 
+/// Queued, on a queue that is not known yet the first time.
+final class StatementMail extends ReportMail with ShouldQueue {
+  bool ready = false;
+
+  @override
+  String? get queue => ready ? null : throw StateError('not ready');
+}
+
 /// With an image in the text, and a file beside it.
 final class LogoMail extends Mailable {
   LogoMail({this.markdown = false, this.attach = true});
@@ -305,7 +313,6 @@ void main() {
         mailer.to('budi@a.test').send(mail),
         mailer.to('citra@a.test').send(mail),
       ].wait;
-      expect(mail.hasTo('citra@a.test'), isTrue, reason: 'the last one');
       // Without one of its own it does not go to the last one again.
       await mailer.send(mail);
       expect(
@@ -320,7 +327,6 @@ void main() {
           'all@a.test',
         ],
       );
-      expect(mail.hasTo('citra@a.test'), isFalse);
       // Nor when it has nobody else.
       final nobody = ReportMail();
       await mailer.to('ana@a.test').send(nobody);
@@ -328,6 +334,53 @@ void main() {
       expect(transport.messages.last.message.to.single.email, 'ana@a.test');
     },
   );
+
+  test('the recipients of a delivery are in that delivery only', () async {
+    final from = MailAddress('noreply@daravel.dev');
+    final mailer = Mailer(
+      MailConfig(mailer: 'array', from: from),
+      ArrayTransport(),
+    );
+    final mail = StatementMail()
+      ..addRecipients(to: [MailAddress('all@a.test')]);
+    final fake = mailer.fake();
+    String recipients(MailMessage message) =>
+        message.recipients.map((a) => a.email).join(' ');
+
+    // One that fails before it is queued.
+    await expectLater(mailer.to('ana@a.test').send(mail), throwsStateError);
+    mail.ready = true;
+    await mailer.queue(mail);
+    expect(recipients(fake.queued.single.message), 'all@a.test');
+    await mailer.to('budi@a.test').cc('cc@a.test').send(mail);
+    // A look at it, by the application.
+    expect(recipients(mail.build(defaultFrom: from)), 'all@a.test');
+    expect(mail.hasTo('budi@a.test'), isFalse);
+    await mailer.to('citra@a.test').later(const Duration(hours: 1), mail);
+
+    expect(
+      [for (final queued in fake.queued) recipients(queued.message)],
+      [
+        'all@a.test',
+        'all@a.test budi@a.test cc@a.test',
+        'all@a.test citra@a.test',
+      ],
+    );
+    // An assertion sees each delivery with its own.
+    for (final email in ['budi@a.test', 'citra@a.test']) {
+      expect(
+        fake.queuedMailables<StatementMail>((m) => m.hasTo(email)),
+        hasLength(1),
+      );
+    }
+    fake.assertQueued<StatementMail>(
+      (m) => m.hasTo('budi@a.test') && m.hasCc('cc@a.test'),
+    );
+    fake.assertNotQueued<StatementMail>((m) => m.hasTo('ana@a.test'));
+    expect(fake.queuedMailables<StatementMail>((m) => m.to.length == 1), [
+      mail,
+    ]);
+  });
 
   group('quoted-printable', () {
     test('round-trips text and keeps lines at most 76 characters', () {

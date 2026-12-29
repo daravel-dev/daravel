@@ -11661,6 +11661,7 @@ member PendingMail.cc(0) required Object
 member PendingMail.later method -> Future<void>
 member PendingMail.later(0) required Duration
 member PendingMail.later(1) required Mailable
+member PendingMail.later(connection:) optional String?
 member PendingMail.later(queue:) optional String?
 member PendingMail.queue method -> Future<void>
 member PendingMail.queue(0) required Mailable

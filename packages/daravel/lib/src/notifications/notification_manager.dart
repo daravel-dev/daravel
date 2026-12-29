@@ -105,7 +105,8 @@ final class MailChannel implements NotificationChannel {
     Notification notification,
     String id,
   ) async {
-    await _mailer.send(mailable(notifiable, notification));
+    final mail = mailable(notifiable, notification);
+    await _mailer.to(_route(notifiable, notification)).send(mail);
   }
 
   /// Queues the mail on [queue] after [delay].
@@ -115,20 +116,19 @@ final class MailChannel implements NotificationChannel {
     String? queue,
     String? connection,
     Duration? delay,
-  }) => _mailer.queue(
-    mailable(notifiable, notification),
-    queue: queue,
-    connection: connection,
-    delay: delay,
-  );
+  }) {
+    final mail = mailable(notifiable, notification);
+    final pending = _mailer.to(_route(notifiable, notification));
+    return delay == null
+        ? pending.queue(mail, queue: queue, connection: connection)
+        : pending.later(delay, mail, queue: queue, connection: connection);
+  }
 
-  /// The notification's mail, addressed to [notifiable].
-  Mailable mailable(Object notifiable, Notification notification) {
-    final mail = notification.toMail(notifiable);
+  List<MailAddress> _route(Object notifiable, Notification notification) {
     final route = notifiable is RoutesNotifications
         ? notifiable.routeNotificationFor('mail', notification)
         : null;
-    final to = route != null
+    return route != null
         ? Mailer.addresses(route)
         : notifiable is Model
         ? [mailAddressOf(notifiable)]
@@ -136,7 +136,12 @@ final class MailChannel implements NotificationChannel {
             'No mail route for ${notifiable.runtimeType}: use a model with '
             'an email, or Notifications.route(\'mail\', address).',
           );
-    final Mailable mailable = switch (mail) {
+  }
+
+  /// The notification's mail for [notifiable], without their address.
+  Mailable mailable(Object notifiable, Notification notification) {
+    final mail = notification.toMail(notifiable);
+    return switch (mail) {
       final Mailable m => m,
       final NotificationMail m => m.toMailable(
         fallbackSubject: titleFromClass('${notification.runtimeType}'),
@@ -147,8 +152,6 @@ final class MailChannel implements NotificationChannel {
         'or a Mailable for the mail channel.',
       ),
     };
-    mailable.deliverTo(to: to);
-    return mailable;
   }
 }
 

@@ -117,24 +117,22 @@ abstract class Mailable {
   final List<MailAddress> _cc = [];
   final List<MailAddress> _bcc = [];
 
-  /// The recipients of the last delivery only: those of `Mail.to(...)`, or
-  /// the route of a notification.
+  /// The recipients of `Mail.to(...)` or of a notification, while [forDelivery]
+  /// runs and at no other time.
   ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
   _delivery = const (to: [], cc: [], bcc: []);
 
-  /// Whether [_delivery] is for the next one, which has not begun.
-  bool _addressed = false;
-
-  /// The recipients: [Envelope.to], those added, and those of `Mail.to(...)`
-  /// the last time it was sent.
+  /// The recipients: [Envelope.to] and those added; with those of
+  /// `Mail.to(...)` while a message is made for them, and in an assertion of
+  /// `Mail.fake()`.
   List<MailAddress> get to =>
       List.unmodifiable([...envelope().to, ..._to, ..._delivery.to]);
 
-  /// Every carbon copy recipient, the envelope's and those added.
+  /// Every carbon copy recipient, as [to].
   List<MailAddress> get cc =>
       List.unmodifiable([...envelope().cc, ..._cc, ..._delivery.cc]);
 
-  /// Every blind carbon copy recipient, the envelope's and those added.
+  /// Every blind carbon copy recipient, as [to].
   List<MailAddress> get bcc =>
       List.unmodifiable([...envelope().bcc, ..._bcc, ..._delivery.bcc]);
 
@@ -149,26 +147,21 @@ abstract class Mailable {
     _bcc.addAll(bcc);
   }
 
-  /// Addresses the next delivery, in place of the one before: a mailable that
-  /// is sent to one person and then to another goes to each of them alone.
+  /// Runs [read] with the recipients of one delivery. It does not wait for
+  /// anything, so two deliveries never see those of each other.
   @internal
-  void deliverTo({
-    List<MailAddress> to = const [],
-    List<MailAddress> cc = const [],
-    List<MailAddress> bcc = const [],
-  }) {
-    _delivery = (to: [...to], cc: [...cc], bcc: [...bcc]);
-    _addressed = true;
-  }
-
-  /// Called as a delivery begins: one that nobody addressed has no recipients
-  /// but the mailable's own, not those of the delivery before.
-  @internal
-  void beginDelivery() {
-    if (!_addressed) {
-      _delivery = const (to: [], cc: [], bcc: []);
+  T forDelivery<T>(
+    ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
+    delivery,
+    T Function() read,
+  ) {
+    final outer = _delivery;
+    _delivery = delivery;
+    try {
+      return read();
+    } finally {
+      _delivery = outer;
     }
-    _addressed = false;
   }
 
   /// Whether [email] is among the recipients.
