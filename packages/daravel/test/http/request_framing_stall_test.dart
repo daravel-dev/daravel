@@ -21,9 +21,14 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   @override
   Future<void> flush() => (Completer<void>()..let(flushes.add)).future;
 
+  /// Whether it takes what a stream gives as it comes, as one does while the
+  /// system has room.
+  var takesStreams = false;
+
   @override
-  Future<void> addStream(Stream<List<int>> stream) =>
-      (Completer<void>()..let(streams.add)).future;
+  Future<void> addStream(Stream<List<int>> stream) => takesStreams
+      ? stream.drain()
+      : (Completer<void>()..let(streams.add)).future;
 
   @override
   InternetAddress get remoteAddress {
@@ -273,6 +278,66 @@ void main() {
     tracked('for there is nothing is waited for', () async {
       expect(await ended((acked: 5000, received: 80), unsent: 0), isFalse);
     });
+
+    for (final (what, pieces) in const [
+      ('whose source is quiet after that', false),
+      ('that goes on in small pieces', true),
+    ]) {
+      tracked(
+        'of a stream is given up when the system has all of it, $what',
+        () async {
+          inner = StallingSocket()
+            ..takesStreams = true
+            ..told = (acked: 5000, unacked: 0, unsent: 900, received: 80);
+          socket = RequestFramingSocket(
+            inner,
+            stallCheck: check,
+            sendTimeout: check * 2,
+          );
+          final source = StreamController<List<int>>(sync: true);
+          addTearDown(source.close);
+          final ended = socket
+              .addStream(source.stream)
+              .then((_) => false, onError: (Object _) => true);
+          source.add(const [1, 2, 3]);
+          final more = pieces
+              ? Timer.periodic(check ~/ 3, (_) => source.add(const [4]))
+              : null;
+          await after(6);
+          more?.cancel();
+          expect(source.isPaused, isFalse, reason: 'nothing waits in Dart');
+          expect(inner.destroyed, 1);
+          expect(await ended, isTrue);
+        },
+      );
+    }
+
+    tracked(
+      'of the answer before leaves the next one its whole time',
+      () async {
+        inner = StallingSocket()
+          ..told = (acked: 5000, unacked: 0, unsent: 900, received: 80);
+        socket = RequestFramingSocket(
+          inner,
+          stallCheck: check,
+          sendTimeout: check * 5,
+        );
+        final first = socket.flush();
+        await after(4);
+        // The system has the rest of it, and the client no more than before.
+        inner.flushes.single.complete();
+        await first;
+        final second = socket.flush().then(
+          (_) => false,
+          onError: (Object _) => true,
+        );
+        await after(3);
+        expect(inner.destroyed, 0, reason: 'it has waited for three checks');
+        await after(5);
+        expect(inner.destroyed, 1);
+        expect(await second, isTrue);
+      },
+    );
 
     tracked('is waited for where the system does not know', () async {
       expect(await ended(null), isFalse);

@@ -1351,7 +1351,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// whether that is all once the server has closed its side. Only Linux tells,
   /// whose own buffer takes megabytes that a slow client gets for seconds; and
   /// not one that says that nothing came either (`tcpi_bytes_received`), where
-  /// a request did: it does not count.
+  /// a request did: it does not count. A system that does not tell of bytes not
+  /// sent (before Linux 4.6) leaves them at zero: a client that has no room for
+  /// them is not seen to be behind, and is waited for.
   ({int bytes, bool isBehind, bool isAll})? get reached => switch (_info) {
     final info? when info.getUint64(128, Endian.host) > 0 => (
       bytes: info.getUint64(120, Endian.host),
@@ -1702,9 +1704,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// its own: [_sendTimeout] does not count for it.
   bool _isUpgraded = false;
 
-  /// How many bytes had arrived at the last check. `null` when nothing waited
-  /// for the client, or the system did not tell.
-  int? _taken;
+  /// How far the client was at the last check: the write under way, which is
+  /// one for all of a stream, and the bytes that had arrived. `null` when
+  /// nothing waited for the client, or the system did not tell.
+  (Completer<void>, int)? _taken;
 
   /// How many checks since then have found it no further.
   int _stillChecks = 0;
@@ -1713,7 +1716,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// waited for it all that time: in the system, which holds what was given to
   /// it until the client confirms it, and is full while `dart:io` holds more. A
   /// stream of which all has arrived waits for its source and not for the
-  /// client.
+  /// client. Each answer has the whole time, also behind one that the system
+  /// still holds.
   ///
   /// Counted in checks and not by the clock: after a turn of the event loop
   /// that took long, or a machine that slept, what the client took meanwhile
@@ -1724,7 +1728,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
       return false;
     }
     final taken = switch (reached) {
-      (:final bytes, isBehind: true, isAll: _) => bytes,
+      (:final bytes, isBehind: true, isAll: _) => (_pending.last, bytes),
       _ => null,
     };
     if (taken == null || taken != _taken) {
