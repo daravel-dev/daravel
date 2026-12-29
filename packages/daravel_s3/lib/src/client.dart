@@ -159,6 +159,8 @@ final class S3Client {
     // Whether any attempt got a request from openUrl: from then on the
     // call may have reached S3, whatever a later attempt does.
     var opened = false;
+    // Whether S3 may have carried out an attempt before the last one.
+    var answerLost = false;
     for (var attempt = 0; ; attempt++) {
       HttpClientRequest? request;
       final opening = client.openUrl(method, target);
@@ -197,6 +199,7 @@ final class S3Client {
         );
       } on SocketException catch (error) {
         if (attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -209,6 +212,7 @@ final class S3Client {
         // As `dart:io` tells of a connection that is reset the moment it is
         // made: no SocketException.
         if (attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -225,6 +229,7 @@ final class S3Client {
         final message = error.message.toLowerCase();
         final dropped = message.contains('closed') || message.contains('reset');
         if (dropped && attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -245,6 +250,8 @@ final class S3Client {
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
+        // The other 5xx are no refusals: nobody knows what was done.
+        answerLost |= const {500, 502, 504}.contains(response.statusCode);
         try {
           await _drain(response, target, method);
         } on ConnectionException {
@@ -270,8 +277,13 @@ final class S3Client {
             response.headers.value('x-amz-request-id'),
       );
     }
+    _answerLost[response] = answerLost;
     return response;
   }
+
+  /// Of a response: whether the call was sent before, and the answer to that
+  /// was lost.
+  static final Expando<bool> _answerLost = Expando();
 
   /// [open], with the whole body read.
   Future<({HttpClientResponse response, Uint8List body})> send(
@@ -616,26 +628,32 @@ final class S3Client {
       '${[for (var i = 0; i < etags.length; i++) '<Part><PartNumber>${i + 1}</PartNumber><ETag>${xmlEscape(etags[i])}</ETag></Part>'].join()}'
       '</CompleteMultipartUpload>',
     );
-    final Uint8List answer;
-    try {
-      answer = (await send(
-        'POST',
-        key,
-        query: {'uploadId': uploadId},
-        headers: const {'content-type': 'application/xml'},
-        body: body,
-      )).body;
-    } on S3Exception catch (error) {
-      // Also what a server says of an upload that is complete: the answer to
-      // the first of two of these calls was lost, and the object is there.
-      if (error.code == 'NoSuchUpload' && await _isMadeOf(key, etags)) {
-        return;
-      }
-      rethrow;
+    final (:response, body: answer) = await send(
+      'POST',
+      key,
+      query: {'uploadId': uploadId},
+      headers: const {'content-type': 'application/xml'},
+      body: body,
+      accept: const {200, 404},
+    );
+    final xml = _text(answer, allowMalformed: true);
+    // Also what a server says of an upload that is complete: the answer to
+    // the first of two of these calls was lost, and the object is there. To
+    // the first call it means what it says, whatever object is there.
+    if (xmlValue(xml, 'Code') == 'NoSuchUpload' &&
+        (_answerLost[response] ?? false) &&
+        await _isMadeOf(key, etags)) {
+      return;
     }
-    // Like a copy, completion reports late failures in a 200 body.
+    if (response.statusCode != 200) {
+      throw _failed(
+        'multipart upload of $key',
+        xml,
+        status: response.statusCode,
+      );
+    }
     _ensureWhole(
-      _text(answer, allowMalformed: true),
+      xml,
       'CompleteMultipartUploadResult',
       'multipart upload of $key',
     );

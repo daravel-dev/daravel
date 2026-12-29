@@ -252,37 +252,46 @@ void main() {
   }
 
   group('the end of a multipart upload that is sent again', () {
-    /// A server whose first answer to the end of the upload is lost, and that
-    /// knows nothing of the upload after it.
-    Future<S3Disk> losing({required bool stored}) =>
-        disk((request, body) async {
-          // ignore: close_sinks (disk() closes it)
-          final response = request.response;
-          final query = request.uri.queryParameters;
-          if (request.method == 'HEAD') {
-            if (!stored) {
-              response.statusCode = 404;
-              return;
-            }
-            final parts = [
-              for (final part in ['0123', '4567', '8'])
-                ...md5.convert(utf8.encode(part)).bytes,
-            ];
-            response.headers.set('etag', '"${md5.convert(parts)}-3"');
-          } else if (query.containsKey('partNumber')) {
-            response.headers.set('etag', '"${md5.convert(utf8.encode(body))}"');
-          } else if (query.containsKey('uploads')) {
-            response.write('<R><UploadId>u</UploadId></R>');
-          } else if (request.method == 'POST') {
-            if (asked.where((line) => line == asked.last).length == 1) {
-              (await response.detachSocket(writeHeaders: false)).destroy();
-              return;
-            }
-            response
-              ..statusCode = 404
-              ..write('<Error><Code>NoSuchUpload</Code></Error>');
+    /// A server whose first answer to the end of the upload is lost, or is
+    /// [first], and that knows nothing of the upload after it: it says so with
+    /// [status].
+    Future<S3Disk> losing({
+      required bool stored,
+      int? first,
+      int status = 404,
+    }) => disk((request, body) async {
+      // ignore: close_sinks (disk() closes it)
+      final response = request.response;
+      final query = request.uri.queryParameters;
+      if (request.method == 'HEAD') {
+        if (!stored) {
+          response.statusCode = 404;
+          return;
+        }
+        final parts = [
+          for (final part in ['0123', '4567', '8'])
+            ...md5.convert(utf8.encode(part)).bytes,
+        ];
+        response.headers.set('etag', '"${md5.convert(parts)}-3"');
+      } else if (query.containsKey('partNumber')) {
+        response.headers.set('etag', '"${md5.convert(utf8.encode(body))}"');
+      } else if (query.containsKey('uploads')) {
+        response.write('<R><UploadId>u</UploadId></R>');
+      } else if (request.method == 'POST') {
+        if (asked.where((line) => line == asked.last).length == 1 &&
+            first != 404) {
+          if (first == null) {
+            (await response.detachSocket(writeHeaders: false)).destroy();
+          } else {
+            response.statusCode = first;
           }
-        }, retries: 1);
+          return;
+        }
+        response
+          ..statusCode = status
+          ..write('<Error><Code>NoSuchUpload</Code></Error>');
+      }
+    }, retries: 1);
 
     Future<void> upload(S3Disk s3) =>
         s3.putStream('a', Stream.value(utf8.encode('012345678')));
@@ -293,8 +302,32 @@ void main() {
       expect(asked.last, 'HEAD /b/a');
     });
 
+    test('is done when the object is there, and the server says '
+        'NoSuchUpload in a 200', () async {
+      final s3 = await losing(stored: true, status: 200);
+      await upload(s3);
+      expect(asked.last, 'HEAD /b/a');
+    });
+
+    test('is done when a gateway lost the answer', () async {
+      await upload(await losing(stored: true, first: 504));
+    });
+
     test('has failed when it is not', () async {
       await expectLater(upload(await losing(stored: false)), s3Error());
     });
+
+    // The object of the same bytes is an older one then: the upload was
+    // aborted, and what it was to change (its Content-Type) is not changed.
+    for (final (name, first) in const [
+      ('its first answer was that there is no such upload', 404),
+      ('it was refused first, and not begun', 503),
+    ]) {
+      test('has failed when $name, whatever object is there', () async {
+        final s3 = await losing(stored: true, first: first);
+        await expectLater(upload(s3), s3Error('NoSuchUpload'));
+        expect(asked, isNot(contains('HEAD /b/a')));
+      });
+    }
   });
 }
