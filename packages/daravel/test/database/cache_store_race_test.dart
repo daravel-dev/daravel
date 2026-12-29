@@ -346,4 +346,54 @@ void main() {
     'sqlite that counts as MySQL does',
     () => cacheStoreRaceTests(changedRows),
   );
+
+  group('a lock whose statement took longer than it lasts', () {
+    late DatabaseManager db;
+    late DatabaseStore store;
+    setUp(() async {
+      db = changedRows();
+      await (await freshSchema(db, ['cache_locks'])).create('cache_locks', (
+        table,
+      ) {
+        table.string('key').primary();
+        table.string('owner');
+        table.integer('expiration').index();
+      });
+      store = DatabaseStore(db, pruneLottery: (0, 1));
+    });
+    tearDown(() async {
+      _ChangedRows.afterWrite = null;
+      await db.closeAll();
+    });
+
+    const second = Duration(seconds: 1);
+    Future<void> late([Object? _]) =>
+        Future<void>.delayed(const Duration(milliseconds: 1100));
+
+    test('is not held, also when its row did not change', () async {
+      Clock.fake(DateTime.utc(2027, 1, 1, 8)); // The same end both times.
+      addTearDown(Clock.restore);
+      expect(await store.acquireLock('export', 'A', second), isTrue);
+      expect(await store.acquireLock('export', 'A', second), isTrue);
+      _ChangedRows.afterWrite = late;
+      expect(await store.acquireLock('export', 'A', second), isFalse);
+      expect(await store.lockOwner('export'), isNull, reason: 'given back');
+    });
+
+    for (final (name, held) in [('taken', false), ('taken again', true)]) {
+      test('leaves a newer one of its owner alone, $name', () async {
+        if (held) {
+          await store.acquireLock('export', 'A', const Duration(minutes: 1));
+        }
+        _ChangedRows.afterWrite = (driver) async {
+          await late();
+          await driver.execute(
+            'UPDATE cache_locks SET expiration = 4000000000',
+          );
+        };
+        expect(await store.acquireLock('export', 'A', second), isFalse);
+        expect(await store.lockOwner('export'), 'A');
+      });
+    }
+  });
 }

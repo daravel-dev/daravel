@@ -3185,40 +3185,43 @@ final class DatabaseStore
 
   /// The end is computed before the statement, which may wait for another
   /// connection or for one of the pool: a lock that ran out meanwhile is
-  /// given back, and the answer is false, as that of
-  /// [ProcessStore.acquireLock].
+  /// given back, unless this owner has taken it anew by then, and the answer
+  /// is false, as that of [ProcessStore.acquireLock].
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
     var sent = ProcessClock.now;
+    var end = _lockEnd(ttl);
+    QueryBuilder own() => _ownedBy(
+      db.table(lockTable, connection: connection).where('key', name),
+      owner,
+    );
     Future<bool> kept() async {
       if (!ProcessStore._ranOut(ttl, sent)) {
         return true;
       }
-      await releaseLock(name, owner);
+      await _again(() => own().where('expiration', end).delete());
       return false;
     }
 
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
       'owner': owner,
-      'expiration': _lockEnd(ttl),
+      'expiration': end,
     })) {
       return kept();
     }
     // Held: take it over when this owner holds it or it expired.
     final updated = await _again(() {
       sent = ProcessClock.now;
+      end = _lockEnd(ttl);
       return db
           .table(lockTable, connection: connection)
           .where('key', name)
           .where((QueryBuilder q) {
             _ownedBy(q, owner).orWhere('expiration', '<=', _now);
           })
-          .update(<String, Object?>{
-            'owner': owner,
-            'expiration': _lockEnd(ttl),
-          });
+          .update(<String, Object?>{'owner': owner, 'expiration': end});
     });
     if (updated > 0) {
       return kept();
@@ -3227,19 +3230,23 @@ final class DatabaseStore
     // found: the owner taking its lock again within the same second writes
     // the owner and the end the row already has, and changes none (#881).
     // The UPDATE matches any row of this owner, so one that is there now
-    // already held the values it wrote: the lock is this owner's.
+    // already held the values it wrote: the lock is this owner's, until then.
     final row = await _afterWrite(
       db.table(lockTable, connection: connection).where('key', name),
     );
     if (row != null) {
-      return row['owner'] == owner;
+      final until = (row['expiration'] as num?)?.toInt() ?? 0;
+      return row['owner'] == owner &&
+          (ttl <= Duration.zero || until > _now) &&
+          await kept();
     }
     // Released or pruned since the insert: free.
     sent = ProcessClock.now;
+    end = _lockEnd(ttl);
     return await _insertNew(lockTable, <String, Object?>{
           'key': name,
           'owner': owner,
-          'expiration': _lockEnd(ttl),
+          'expiration': end,
         }) &&
         await kept();
   }
