@@ -134,8 +134,12 @@ missing. Run `delete from migrations where migration =
 `dartisan migrate`. The old table stays until you drop it.
 
 As in Laravel, 2 requests in 100 sweep expired sessions. The `database`
-driver's sweep is one `DELETE` in that request, inside its transaction (so
-`refreshDatabase` rolls it back with the test). The `file` driver's sweep
+driver's sweep is one `DELETE` in that request (so `refreshDatabase` rolls it
+back with the test). A request whose session is inside a `DB.transaction`,
+such as one that a middleware opens around every route, does not sweep and
+leaves it to another: a sweep that failed would take the transaction with
+it. Where all of them are, delete the rows with a `last_activity` older than
+the lifetime in a scheduled task. The `file` driver's sweep
 runs in the background instead, one at a time per isolate, in rounds of at
 most 2,000 files or 250 ms, each resuming where the last one stopped, so a
 directory of many sessions never holds the requests of the isolate; the
@@ -265,6 +269,11 @@ file or row sees what it would have written. A PHP object Laravel stored
 (a `ViewErrorBag`, for example) arrives as a `PhpObject`, a case of an enum as
 a `PhpEnum`, and both are written back unchanged.
 
+`forget('cart.0')` leaves the other items of a list their numbers, as PHP's
+`unset` does. One thing is not as in PHP: after `forget` of the last item, a
+`push` in the same request gives its number again, where PHP takes the next
+one.
+
 Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
 (1024) levels are neither read nor written. A stored session that deep
 starts empty, as one does whose `serialize()` text is not a value
@@ -386,8 +395,15 @@ other endpoints called without a session skip the check with
 `withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
 `.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
 or `then:`, outside the web routes. A `*` in a pattern stands for
-any text (`'shops/*/webhook'`), and a pattern can be a whole URL
-(`'https://shop.test/webhooks/*'`), as in Laravel.
+any text (`'shops/*/webhook'`), and a pattern with a scheme is one of the
+whole URL (`'https://shop.test/webhooks/*'`).
+
+A whole URL has its query in it, as in Laravel, and anybody can write that:
+`'https://shop.test/*/webhook'` also lets a `POST` to
+`/account?next=/webhook` through without a token. Let the `*` of such a
+pattern stand at its end, behind the path. A pattern without a scheme is
+matched with the path only; Laravel looks for it in the whole URL too, so
+there `'*webhook'` has the same effect.
 
 ```html
 <form method="post" action="/profile">

@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:eee4b5bc4138 -->
+<!-- sha256:243252775746 -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -140,9 +140,14 @@ koneksi default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
 menghapusnya.
 
 Seperti di Laravel, 2 dari 100 request membersihkan sesi yang kedaluwarsa.
-Pembersihan driver `database` adalah satu `DELETE` di request itu, di dalam
-transaksinya (sehingga `refreshDatabase` ikut me-rollback-nya bersama uji).
-Pembersihan driver `file` justru berjalan di background, satu per satu per
+Pembersihan driver `database` adalah satu `DELETE` di request itu (sehingga
+`refreshDatabase` ikut me-rollback-nya bersama uji). Request yang
+session-nya berada di dalam `DB.transaction`, misalnya yang dibuka sebuah
+middleware di sekeliling setiap route, tidak membersihkan dan
+menyerahkannya kepada request lain: pembersihan yang gagal akan ikut
+menggagalkan transaksi itu. Bila semua request begitu, hapus baris yang
+`last_activity`-nya lebih tua dari masa hidup session lewat tugas
+terjadwal. Pembersihan driver `file` justru berjalan di background, satu per satu per
 isolate, dalam putaran berisi paling banyak 2.000 berkas atau 250 ms,
 masing-masing melanjutkan dari posisi putaran sebelumnya, sehingga
 direktori dengan banyak sesi tidak pernah menahan request lain di isolate
@@ -252,7 +257,7 @@ gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
 bisa berjalan tanpa session tetap disajikan.
 
 ## Session
-<!-- sha256:8f77ee252a97 -->
+<!-- sha256:98004a7438b0 -->
 
 ```dart
 final session = request.session;      // atau Session.current
@@ -284,6 +289,11 @@ atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
 yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`,
 sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali tanpa
 perubahan.
+
+`forget('cart.0')` membiarkan nomor item lain di list itu, seperti `unset`
+di PHP. Satu hal berbeda dari PHP: setelah `forget` pada item terakhir,
+`push` di request yang sama memakai lagi nomornya, sedangkan PHP mengambil
+nomor berikutnya.
 
 Atribut yang array dan objeknya bersarang lebih dalam dari
 `phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session
@@ -403,7 +413,7 @@ terbaca oleh script atau sistem lain ditaruh di `withSession(cookiesExcept:
 ['theme'])`.
 
 ## CSRF
-<!-- sha256:1eac05f91ecb -->
+<!-- sha256:e05fd16f8e8a -->
 
 `VerifyCsrfTokenMiddleware` meloloskan `GET`, `HEAD`, dan `OPTIONS`, dan
 mewajibkan token session pada method lainnya, dari input `_token`, header
@@ -415,8 +425,15 @@ Webhook dan endpoint lain yang dipanggil tanpa session melewati pemeriksaan
 lewat `withSession(csrfExcept: ['webhooks/*'])`, atau pada route itu sendiri
 lewat `.withoutMiddleware(['csrf'])`; sekumpulan endpoint seperti itu juga
 bisa ditaruh di `api:` atau `then:`, di luar route web. Tanda `*` di dalam
-pola berarti teks apa saja (`'shops/*/webhook'`), dan pola boleh berupa URL
-utuh (`'https://shop.test/webhooks/*'`), seperti di Laravel.
+pola berarti teks apa saja (`'shops/*/webhook'`), dan pola dengan skema
+adalah pola untuk URL utuh (`'https://shop.test/webhooks/*'`).
+
+URL utuh memuat query-nya, seperti di Laravel, dan query bisa ditulis siapa
+saja: `'https://shop.test/*/webhook'` juga meloloskan `POST` ke
+`/account?next=/webhook` tanpa token. Letakkan `*` pada pola seperti itu di
+ujungnya, di belakang path. Pola tanpa skema hanya dicocokkan dengan path;
+Laravel mencarinya juga di URL utuh, sehingga di sana `'*webhook'` berakibat
+sama.
 
 ```html
 <form method="post" action="/profile">
