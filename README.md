@@ -51,13 +51,13 @@ It starts in about 14 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.35.0 brought paths, columns, validation rules and answers that are
-> closer to Laravel's, a database or Redis that has vanished noticed after about a minute, a
-> `dartisan db:transfer` that copies every value to its last digit, presence channels on several
-> servers that correct a wrong list of members, and MCP 2026-07-28, listed in the
-> [roadmap](#roadmap). To upgrade from 1.34, name `^1.35.0` for `daravel` and for every other Daravel
-> package the application uses, and read [Upgrading to 1.35](docs/guide/upgrading.md) first: more
-> answers change than usual, and it says how to find the places.
+> This README describes `main`. 1.36.0 brought a server of one process that goes over to a new release
+> without refusing a request, and a command that tells the deploy script how that went, encrypted
+> columns that Laravel reads too, policies that answer 404, a model's query as a subquery, character
+> sets and collations in migrations, and memory given back after large uploads, listed in the
+> [roadmap](#roadmap). To upgrade from 1.35, name `^1.36.0` for `daravel` and for every other Daravel
+> package the application uses, and read [Upgrading to 1.36](docs/guide/upgrading.md) first: it says
+> how to find the closures, hooks and subqueries that need a change.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -751,6 +751,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.33** | Released in `1.33.0`: less CPU for each request and for the database, a PostgreSQL client of Daravel's own (`DB_PGSQL_CLIENT`, `DB_REQUIRE_AUTH`), short reads that share a connection (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), `DB_SOCKET` for MySQL and MariaDB, singletons that take nothing of one request (`ScopeRequiredException`, found by `dartisan doctor`), `503` with `Retry-After` while the database is gone, `UnknownCommitException`, transactions across two connections, presence channels that survive the loss of a server, and an experimental native core of Daravel's own in `daravel_native` | ✅ done |
 | **1.34** | Released in `1.34.0`: a `DB.transaction` that its own SQL has rolled back or ended is no success, a line at each stop that accounts for every connection, kept statements that are prepared again after a minute, one plan for a plain write on PostgreSQL, errors of PgBouncer told apart from the server's, a stop that waits for the answers still being written, and new connections taken in up to about twice as fast on `dart:io` | ✅ done |
 | **1.35** | Released in `1.35.0`: paths, `Accept`, parameters that take several segments, resources, model events and validation rules as in Laravel, MySQL's `TINYINT(1)` and `BIT` read as numbers, `UUID` columns on MariaDB, connections to databases and Redis that the system watches, `db:transfer` by the whole primary key and to the last digit, presence channels that compare their members (`REVERB_SCALING_RECONCILE`), every frequency of Laravel's scheduler, images in mail (`embed`), Laravel's names of log channels, and MCP 2026-07-28 in `daravel_mcp` | ✅ done |
+| **1.36** | Released in `1.36.0`: a swap to a new release for a server of one process (`SERVER_SWAP`), `bin/server serve:swap`, whose exit code tells a deploy script which release serves, an exit code for a stop that cut work off (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` and `Cast.encryptedJson`, policies that answer 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` for UUIDs and ULIDs beside the key, a model's query as a subquery, `useCurrentOnUpdate()`, `charset()` and `collation()` in migrations, `async` closures in a query refused, dates of the 1904 system in Excel imports, and the memory of large uploads given back to the system | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 
