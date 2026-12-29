@@ -2715,10 +2715,9 @@ final class DatabaseStore
       })) {
         return true;
       }
-      final row = await db
-          .table(table, connection: connection)
-          .where('key', key)
-          .first();
+      final row = await _afterWrite(
+        db.table(table, connection: connection).where('key', key),
+      );
       if (row != null) {
         if (((row['expiration'] as num?)?.toInt() ?? 0) > _now) {
           return false;
@@ -2738,8 +2737,7 @@ final class DatabaseStore
         }
       }
       // Pruned or forgotten since the insert, so there is no value; or
-      // another took it over, which the insert finds. In a transaction of
-      // MySQL the row may look the same each time.
+      // another took it over, which the insert finds.
       if (attempt == 3) {
         return false;
       }
@@ -2859,7 +2857,7 @@ final class DatabaseStore
               () => held().update(<String, Object?>{'expiration': expiration}),
             ) >
             0 ||
-        await held().where('expiration', expiration).exists();
+        await _afterWrite(held().where('expiration', expiration)) != null;
   }
 
   /// Atomic across connections, processes and machines: a compare-and-swap
@@ -3154,6 +3152,18 @@ final class DatabaseStore
     await _again(() => db.table(table, connection: connection).delete());
   }
 
+  /// The row that [query] finds, as a write that has just met it did. A
+  /// transaction of MySQL and MariaDB reads rows as they were at its first
+  /// read, but writes to them as they are now, and only a locking read shows
+  /// those. A shared one: other transactions whose insert met the row have a
+  /// shared lock on it too, and would each wait for the other.
+  Future<Map<String, Object?>?> _afterWrite(QueryBuilder query) =>
+      (switch (db.dialectOf(connection)) {
+        .mysql ||
+        .mariadb when db.inTransactionOn(connection) => query.sharedLock(),
+        _ => query,
+      }).first();
+
   /// Adds to [query] that the row's owner is [owner], byte for byte: the
   /// collation of the column (Laravel's own table on MySQL has one that knows
   /// no case and no accents) would take another's lock for this one's.
@@ -3218,10 +3228,9 @@ final class DatabaseStore
     // the owner and the end the row already has, and changes none (#881).
     // The UPDATE matches any row of this owner, so one that is there now
     // already held the values it wrote: the lock is this owner's.
-    final row = await db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .first();
+    final row = await _afterWrite(
+      db.table(lockTable, connection: connection).where('key', name),
+    );
     if (row != null) {
       return row['owner'] == owner;
     }
@@ -3255,7 +3264,7 @@ final class DatabaseStore
               () => held().update(<String, Object?>{'expiration': expiration}),
             ) >
             0 ||
-        await held().where('expiration', expiration).exists();
+        await _afterWrite(held().where('expiration', expiration)) != null;
     return refreshed && !ProcessStore._ranOut(ttl, sent);
   }
 

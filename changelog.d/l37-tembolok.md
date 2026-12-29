@@ -17,6 +17,7 @@
 - `Cache.touch` on the `database` store on MySQL and MariaDB is `true` for an entry that has the new end already: a `touch` with the `ttl` of the `put` or the `touch` before it in the same second. These databases count the rows an UPDATE changed, so it was `false`, as for a key that is not there.
 - The `file` store no longer makes an empty file in `mutex/` for each key that is added, counted, remembered or locked (one for each user or product, say), which nothing ever deleted: all keys and locks share a fixed set of at most 1,024 files, beside `forget.lock`.
 - `Cache.forget` on the `file` store no longer takes away what a `Cache.add` stored right after it, and a prune no longer takes a value that was being put under a key without an entry.
+- In a transaction on MySQL or MariaDB that has read the cache tables before, `Lock.acquire` of the `database` store no longer answers `true` for a lock that was this owner's at that first read and has gone to another since, `Cache.add` no longer takes an entry that has expired since for a live one, and `Cache.touch` and `Lock.refresh` find the end that another request has just written. The look after the write reads the row as it is now.
 
 ### Upgrade notes
 

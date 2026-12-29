@@ -171,6 +171,80 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     expect(await store.touch('session', Duration.zero), isFalse);
   });
 
+  /// Runs [call] in a transaction that has read both tables before another
+  /// connection does what [write] does: MySQL and MariaDB go on to read them
+  /// as they were. SQLite in memory has no other connection.
+  Future<T> overtaken<T>(
+    Future<void> Function(DatabaseManager other) write,
+    Future<T> Function() call,
+  ) async {
+    if (first.dialectOf() == SqlDialect.sqlite) {
+      await write(first);
+      return call();
+    }
+    return first.transaction(() async {
+      // MariaDB 11.6 and later refuse the writes of such a transaction (error
+      // 1020), unless told to do as those before them.
+      if (first.dialectOf() == SqlDialect.mariadb ||
+          first.dialectOf() == SqlDialect.mysql) {
+        final isolation = await first.select(
+          "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",
+        );
+        if (isolation.isNotEmpty) {
+          await first.statement('SET SESSION innodb_snapshot_isolation = OFF');
+        }
+      }
+      await first.table(cache).get();
+      await first.table(locks).get();
+      await write(second);
+      return call();
+    });
+  }
+
+  test('in a transaction a lock that went to another is not taken', () async {
+    expect(await store.acquireLock('export', 'A', minute), isTrue);
+    final taken = await overtaken(
+      (other) =>
+          other.table(locks).where('key', 'export').update({'owner': 'H'}),
+      () => store.acquireLock('export', 'A', minute),
+    );
+    expect(taken, isFalse);
+    expect(await store.lockOwner('export'), 'H');
+  });
+
+  test('in a transaction an add sees that the entry has expired', () async {
+    await store.put('nonce', 'old', ttl: minute);
+    final added = await overtaken(
+      (other) =>
+          other.table(cache).where('key', 'nonce').update({'expiration': 1}),
+      () => store.add('nonce', 'new', ttl: minute),
+    );
+    expect(added, isTrue);
+    expect(await store.get('nonce'), 'new');
+  });
+
+  test(
+    'in a transaction a touch or refresh finds the end that another wrote',
+    () async {
+      Clock.fake(DateTime.utc(2027, 1, 1, 8));
+      addTearDown(Clock.restore);
+      await store.put('session', 'active', ttl: second1);
+      expect(await store.acquireLock('export', 'A', second1), isTrue);
+      final found = await overtaken(
+        (other) async {
+          final beside = DatabaseStore(other, table: cache, lockTable: locks);
+          expect(await beside.touch('session', minute), isTrue);
+          expect(await beside.refreshLock('export', 'A', minute), isTrue);
+        },
+        () async => [
+          await store.touch('session', minute),
+          await store.refreshLock('export', 'A', minute),
+        ],
+      );
+      expect(found, [true, true]);
+    },
+  );
+
   test('a refresh that waited longer than the lock lasts is none', () async {
     expect(await store.acquireLock('export', 'A', minute), isTrue);
     final refreshed = await behind(
@@ -193,11 +267,25 @@ final class _ChangedRows implements DatabaseDriver, QueryErrors {
 
   final SqliteDriver _inner;
 
+  /// Runs once, after the next statement that writes, before it is answered.
+  static Future<void> Function(SqliteDriver driver)? afterWrite;
+
   @override
   Future<int> execute(
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) async {
+    final after = afterWrite;
+    if (after == null || !RegExp('^(INSERT|UPDATE)').hasMatch(sql)) {
+      return _execute(sql, bindings);
+    }
+    final changed = await _execute(sql, bindings);
+    afterWrite = null;
+    await after(_inner);
+    return changed;
+  }
+
+  Future<int> _execute(String sql, List<Object?> bindings) async {
     final table = RegExp('^UPDATE ("[a-z0-9_]+")').firstMatch(sql)?.group(1);
     if (table == null) {
       return _inner.execute(sql, bindings);
@@ -247,16 +335,15 @@ final class _ChangedRows implements DatabaseDriver, QueryErrors {
 
 void main() {
   forEachDatabase(cacheStoreRaceTests);
+  DatabaseManager changedRows() => DatabaseManager(
+    sqliteInMemory().config,
+    drivers: {
+      'sqlite': (name, connection) =>
+          _ChangedRows(SqliteDriver.fromConfig(name, connection)),
+    },
+  );
   group(
     'sqlite that counts as MySQL does',
-    () => cacheStoreRaceTests(
-      () => DatabaseManager(
-        sqliteInMemory().config,
-        drivers: {
-          'sqlite': (name, connection) =>
-              _ChangedRows(SqliteDriver.fromConfig(name, connection)),
-        },
-      ),
-    ),
+    () => cacheStoreRaceTests(changedRows),
   );
 }
