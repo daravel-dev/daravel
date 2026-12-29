@@ -1207,7 +1207,7 @@ final class MySqlDriver
     // prepare between the last check and the KILL.
     final kill = 'KILL CONNECTION $connectionId';
     return _withConnection(
-      (connection) async {
+      (connection, _) async {
         if (proceed != null && !proceed()) {
           return false;
         }
@@ -1775,8 +1775,12 @@ final class MySqlDriver
 
   /// Runs [body] on a pooled connection: at once when one is ready
   /// ([_onReady]), else on the next that is ([_onNext]).
+  ///
+  /// The list of [bindings] is the caller's, who may change it while the
+  /// statement waits: [body] is given what they were at the call.
   Future<T> _withConnection<T>(
-    Future<T> Function(my.MySQLConnection connection) body, {
+    Future<T> Function(my.MySQLConnection connection, List<Object?> bindings)
+    body, {
     String sql = '',
     List<Object?> bindings = const [],
     bool ownTransaction = false,
@@ -1794,10 +1798,12 @@ final class MySqlDriver
     if (_pool case final pool?
         when CancellationToken.current?.isCancelled != true) {
       if (pool.takeReady() case final lent?) {
+        Future<T> run(my.MySQLConnection connection) =>
+            body(connection, bindings);
         return _onReady(
           pool,
           lent,
-          read == null ? body : (c) => _timed(c, read.history, body),
+          read == null ? run : (c) => _timed(c, read.history, run),
           sql,
           bindings,
           ownTransaction: ownTransaction,
@@ -1805,8 +1811,14 @@ final class MySqlDriver
         );
       }
     }
+    final List<Object?> values;
+    try {
+      values = mysqlBindings(bindings) ?? const [];
+    } on Object catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
     return _onNext(
-      body,
+      (connection) => body(connection, values),
       sql,
       bindings,
       ownTransaction: ownTransaction,
@@ -2676,7 +2688,7 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c) => _executor(c).select(sql, bindings),
+    (c, values) => _executor(c).select(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2688,7 +2700,7 @@ final class MySqlDriver
     String sql,
     List<Object?> bindings,
   ) => _withConnection(
-    (c) => _executor(c).selectColumns(sql, bindings),
+    (c, values) => _executor(c).selectColumns(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2698,7 +2710,7 @@ final class MySqlDriver
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _withConnection(
-        (c) => _executor(c).execute(sql, bindings),
+        (c, values) => _executor(c).execute(sql, values),
         sql: sql,
         bindings: bindings,
       );
@@ -2708,7 +2720,7 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c) => _executor(c).insertGetId(sql, bindings),
+    (c, values) => _executor(c).insertGetId(sql, values),
     sql: sql,
     bindings: bindings,
   );
@@ -2720,7 +2732,7 @@ final class MySqlDriver
   /// after a `SET`. The server rolls a transaction back that is open when the
   /// connection ends; a script it still runs then may go on to its `COMMIT`.
   @override
-  Future<void> unprepared(String sql) => _withConnection((c) async {
+  Future<void> unprepared(String sql) => _withConnection((c, _) async {
     try {
       await _executor(c).unprepared(sql);
     } catch (_) {
@@ -2735,7 +2747,7 @@ final class MySqlDriver
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _withConnection((connection) async {
+      _withConnection((connection, _) async {
         try {
           return await connection.transactional<T>(
             (tx) async {
