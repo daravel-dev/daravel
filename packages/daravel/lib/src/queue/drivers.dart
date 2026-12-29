@@ -1042,7 +1042,7 @@ final class DatabaseQueue
   /// rate limit window) ends at the next whole one, never before it: a job
   /// taken again before its window ends loses a try each time.
   int _availableAt(Duration delay) =>
-      delay == Duration(seconds: delay.inSeconds)
+      delay <= Duration.zero || delay == Duration(seconds: delay.inSeconds)
       ? _now + delay.inSeconds
       : (_clock().add(delay).microsecondsSinceEpoch /
                 Duration.microsecondsPerSecond)

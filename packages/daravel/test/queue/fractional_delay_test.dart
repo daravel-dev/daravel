@@ -70,6 +70,13 @@ void main() {
     }
   });
 
+  test('a time that has just passed is now', () async {
+    expect(await availableAt(const Duration(milliseconds: -500)), 1000);
+    final job = (await queue.pop('default'))!;
+    await queue.release(job, const Duration(milliseconds: -500));
+    expect(await queue.pop('default'), isNotNull);
+  });
+
   test('a worker finds it then, not before', () async {
     await availableAt(const Duration(milliseconds: 1900));
     Clock.travel(const Duration(milliseconds: 1899));
