@@ -233,6 +233,13 @@ final class S3Client {
           method: method,
           mayHaveBeenSent: opened,
         );
+      } on IOException catch (error) {
+        // TLS: HandshakeException, CertificateException.
+        throw ConnectionException(
+          'Could not reach ${_shown(target)}: $error',
+          method: method,
+          mayHaveBeenSent: opened,
+        );
       }
       if (attempt < retries &&
           !accept.contains(response.statusCode) &&
