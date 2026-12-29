@@ -470,6 +470,7 @@ final class NativeCore implements Finalizable {
   /// Ends the server: every connection closes, answered or not. The sockets
   /// of clients stay.
   void end() {
+    _heldFor = null; // Its requests end with their connections.
     _end(_begin(12, 8));
     _listening = false;
     _keepAlive();
@@ -785,6 +786,7 @@ final class NativeCore implements Finalizable {
     }
     _waiting = _pushed = 0;
     _length = 0;
+    _held = 0;
     _generation++;
     _cutSockets();
     _keepAlive();
@@ -843,7 +845,8 @@ final class NativeCore implements Finalizable {
   bool get isClosed => _closed;
 
   void _schedule() {
-    if (_scheduled || _closed) return;
+    // What a batch wants said has its turn as that ends.
+    if (_scheduled || _dispatching || _closed) return;
     _scheduled = true;
     // Through the event loop: the work of the last batch ends first, its
     // answers go over together, and timers and other ports get a turn.
@@ -903,8 +906,35 @@ final class NativeCore implements Finalizable {
   @visibleForTesting
   int waits = 0;
 
+  /// The records of a batch that was fetched and is not handed out yet, and
+  /// the server they are for.
+  int _held = 0;
+  CoreHttpEvents? _heldFor;
+
+  /// The turn after a batch whose requests are all answered: now, for nobody
+  /// else has anything to say. What it brings is handed out through the event
+  /// loop: the work of the last batch ends first, and timers and other ports
+  /// get a turn. Mostly it brings nothing, and that saves a message.
+  void _turnAtOnce() {
+    final n = _cross(_in.bytes.length, 0);
+    if (_isLeaving) _keepAlive();
+    if (n == 0) return; // The helper posts to the port.
+    if (n == _broken) return _failed();
+    _held = n;
+    _heldFor = http;
+    _schedule();
+  }
+
   void _turn() {
     if (_closed) return;
+    if (_held != 0) {
+      _say();
+      final held = _held; // None, if the core failed at that.
+      final server = _heldFor;
+      _held = 0;
+      _heldFor = null;
+      return _dispatch(held, server);
+    }
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
     // most as long, so a turn that only pushes to sockets that left HTTP does
@@ -928,23 +958,21 @@ final class NativeCore implements Finalizable {
       }
     }
     if (_isLeaving) _keepAlive();
-    _dispatch(n);
+    _dispatch(n, http);
   }
 
-  void _dispatch(int n) {
+  /// Hands out a batch of [n] bytes, fetched for [server].
+  void _dispatch(int n, CoreHttpEvents? server) {
     if (n == 0) return; // The helper posts to the port.
     if (n == _broken) return _failed();
     if (n < 0) {
       _in = DnBuffer(-n);
-      return _dispatch(dnMore(_core, _in.pointer, -n));
+      return _dispatch(dnMore(_core, _in.pointer, -n), server);
     }
-    // Before the callbacks, so that one that throws loses no turn.
-    _schedule();
     final b = _in.bytes;
     final d = _in.data;
     var at = 0;
     final generation = _generation;
-    final server = http;
     _dispatching = true;
     try {
       while (at < n && generation == _generation) {
@@ -960,6 +988,15 @@ final class NativeCore implements Finalizable {
       }
     } finally {
       _dispatching = false;
+      if (_length > 0 &&
+          openRequests == 0 &&
+          _waiting == 0 &&
+          !_scheduled &&
+          !_closed) {
+        _turnAtOnce();
+      } else {
+        _schedule();
+      }
     }
   }
 
