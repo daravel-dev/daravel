@@ -737,7 +737,9 @@ abstract base class Model extends _ModelHooks {
       _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
-    final encrypted = modelDefinition.encryptedColumn(key);
+    final encrypted = cast is EncryptedCast || !modelDefinition.hasEncrypted
+        ? null
+        : modelDefinition.encryptedColumn(key);
     if (encrypted == null || encrypted == key) {
       _writableAttributes[key] = stored;
     } else if (key.indexOf('->') case final arrow when arrow >= 0) {

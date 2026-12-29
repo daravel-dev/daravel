@@ -67,6 +67,24 @@ final class Vault extends Model {
   ModelDefinition<Vault> get modelDefinition => definition;
 }
 
+/// A [Patient] whose casts change while the application runs.
+final class Changing extends Model {
+  static late ModelDefinition<Changing> definition;
+
+  static void define(Map<String, Cast> casts) {
+    definition = ModelDefinition<Changing>(
+      table: 'patients',
+      factory: Changing.new,
+      timestamps: false,
+      guarded: [],
+      casts: casts,
+    );
+  }
+
+  @override
+  ModelDefinition<Changing> get modelDefinition => definition;
+}
+
 final class _CountsUpdates extends ModelObserver<Vault> {
   const _CountsUpdates();
 
@@ -368,6 +386,35 @@ void main() {
         throwsArgumentError,
       );
       expect((await row(made.key))['visits'], 3);
+    });
+  });
+
+  test('a cast that a definition loses is gone at once', () async {
+    await boot();
+    Changing.define({'card': Cast.encrypted});
+    final patient = Changing()..setAttr('name', 'Siti');
+    Changing.definition.casts.remove('card');
+    for (final (i, key) in ['card', 'CARD', 'patients.card'].indexed) {
+      patient.setAttr(key, '$i');
+      expect(patient['card'], '$i', reason: key);
+    }
+  });
+
+  test('a cast that a definition gets later counts at once', () async {
+    await boot();
+    Changing.define({});
+    await app.run(() async {
+      final made = await Changing.definition.query().create({'visits': 1});
+      Changing.definition.casts['card'] = Cast.encrypted;
+      final byKey = Changing()..setAttr('id', made.key);
+      await byKey.increment('visits', 2, {'card': 'TOPSECRET'});
+      final held = await row(made.key);
+      expect(held['visits'], 3);
+      expect(await Crypt.decryptString(held['card']! as String), 'TOPSECRET');
+      await expectLater(
+        () => Changing.definition.query().increment('card'),
+        throwsArgumentError,
+      );
     });
   });
 

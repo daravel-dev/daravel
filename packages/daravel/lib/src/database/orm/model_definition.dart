@@ -460,6 +460,11 @@ final class ModelDefinition<T extends Model> {
   String? encryptedColumn(String key, {String? alias}) =>
       casts[key] is EncryptedCast ? key : _named(_encrypted, key, alias);
 
+  /// Whether [encryptedColumn] can name a column for a key that has no such
+  /// cast itself. Most models have none, and each write of an attribute asks.
+  @internal
+  bool get hasEncrypted => _encrypted.isNotEmpty;
+
   late final List<String> _encrypted = [
     for (final MapEntry(:key, :value) in casts.entries)
       if (value is EncryptedCast) key,
