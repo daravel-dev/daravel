@@ -571,6 +571,29 @@ pub mod socket2 {
         pub fn set_keepalive(&self, _: bool) -> std::io::Result<()> {
             Ok(())
         }
+        pub fn set_tcp_keepalive(&self, _: &TcpKeepalive) -> std::io::Result<()> {
+            Ok(())
+        }
+        pub fn set_tcp_user_timeout(&self, _: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub struct TcpKeepalive;
+    impl TcpKeepalive {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            TcpKeepalive
+        }
+        pub fn with_time(self, _: std::time::Duration) -> Self {
+            self
+        }
+        pub fn with_interval(self, _: std::time::Duration) -> Self {
+            self
+        }
+        pub fn with_retries(self, _: u32) -> Self {
+            self
+        }
     }
 }
 

@@ -56,6 +56,22 @@ const PARTING: Duration = Duration::from_secs(2);
 /// And for so many bytes: what may have been on its way, not a flood.
 const PARTED: usize = 512 << 10;
 
+/// Has the system find out that the server of a client is gone, which nothing
+/// says when its host or the network between has vanished: after half a minute
+/// without a word it asks three times, ten seconds apart, and what was sent is
+/// sent again for as long in all. The same as `ClientSockets.keepAlive` of
+/// Daravel has it for the sockets of `dart:io`.
+fn keep_alive(sock: &TcpStream) {
+    const IDLE: Duration = Duration::from_secs(30);
+    const BETWEEN: Duration = Duration::from_secs(10);
+    const TIMES: u32 = 3;
+    let sock = socket2::SockRef::from(sock);
+    let times = socket2::TcpKeepalive::new().with_time(IDLE).with_interval(BETWEEN).with_retries(TIMES);
+    let _ = sock.set_tcp_keepalive(&times);
+    #[cfg(target_os = "linux")]
+    let _ = sock.set_tcp_user_timeout(Some(IDLE + BETWEEN * TIMES));
+}
+
 #[derive(PartialEq)]
 enum State {
     Connecting,
@@ -461,8 +477,7 @@ impl Pipes {
             };
             p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
-            // A peer that vanished is found some day, as the system sets it.
-            let _ = socket2::SockRef::from(&p.sock).set_keepalive(true);
+            keep_alive(&p.sock);
             let mut local = Vec::with_capacity(18);
             local.extend_from_slice(&local_addr.port().to_le_bytes());
             match local_addr.ip() {
@@ -733,6 +748,37 @@ mod tests {
             assert_eq!(turn(&[]), all, "{waits}, {pauses}, {said}");
             assert_eq!(core.sockets(false), 0);
         }
+    }
+
+    /// A server that vanished is noticed in a minute.
+    #[test]
+    fn a_connected_socket_asks_for_a_sign_of_life() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut poll, mut events) = (mio::Poll::new().unwrap(), mio::Events::with_capacity(8));
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let port = l.local_addr().unwrap().port().to_le_bytes();
+        let rec = [&9u64.to_le_bytes()[..], &1000u32.to_le_bytes(), &port, &[4, 0, 127, 0, 0, 1]].concat();
+        let registry = poll.registry().try_clone().unwrap();
+        let mut cx = Cx {
+            registry: &registry,
+            batch: &mut batch,
+            scratch: &mut vec![0; SCRATCH],
+            budget: &mut SCRATCH.clone(),
+            queue: &mut queue,
+            now: Instant::now(),
+        };
+        pipes.connect(&rec, &mut cx).unwrap();
+        poll.poll(&mut events, Some(Duration::from_secs(1))).unwrap();
+        events.iter().for_each(|e| pipes.event(e.token().0, e, &mut cx));
+        let p = pipes.list[0].as_ref().unwrap();
+        assert!(p.state == State::Open);
+        let sock = socket2::SockRef::from(&p.sock);
+        let secs = Duration::from_secs;
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.tcp_keepalive_time().unwrap(), secs(30));
+        assert_eq!(sock.tcp_keepalive_interval().unwrap(), secs(10));
+        assert_eq!(sock.tcp_keepalive_retries().unwrap(), 3);
+        assert_eq!(sock.tcp_user_timeout().unwrap(), Some(secs(60)));
     }
 
     /// What waits would never be sent, and Dart would never hear of it.
