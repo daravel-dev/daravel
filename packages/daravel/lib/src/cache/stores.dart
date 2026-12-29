@@ -2044,7 +2044,8 @@ final class FileStore
   /// Deletes the expired entries (a damaged one too when its file still
   /// tells that it ended), the expired (or abandoned) lock files and
   /// the temporary files of writes that died more than an hour ago; returns
-  /// how many files it deleted. The mutex files stay ([_mutexFiles]).
+  /// how many files it deleted. The mutex files stay ([_mutexFiles]), and so
+  /// does a file whose name is none of this store's.
   @override
   Future<int> pruneExpired() async {
     final dir = Directory(directory);
@@ -2072,6 +2073,9 @@ final class FileStore
       }
       for (final file in files.whereType<File>()) {
         final base = p.basename(file.path);
+        if (!_ours.hasMatch(base)) {
+          continue;
+        }
         try {
           if (base.endsWith('.tmp')) {
             if (await _olderThan(file, const Duration(hours: 1))) {
@@ -2096,6 +2100,12 @@ final class FileStore
     }
     return pruned;
   }
+
+  /// The names of the files that this store makes for its entries and locks,
+  /// and while it writes them: whoever made another knows what it is for.
+  static final RegExp _ours = RegExp(
+    r'^[0-9a-f]{40}\.(json|lock)(\..+\.tmp)?$',
+  );
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of
   /// its key, in which nobody writes over it.

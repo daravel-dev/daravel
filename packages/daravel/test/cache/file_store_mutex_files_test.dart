@@ -54,6 +54,20 @@ void main() {
     expect(await store.increment('n'), 2);
   });
 
+  test('a prune leaves files alone that are not of the store', () async {
+    await store.put('k', 1, ttl: Duration.zero);
+    final folder = Directory(p.join(store.directory, 'aa'))..createSync();
+    final long = DateTime.now().subtract(const Duration(days: 9));
+    final others = [
+      for (final name in ['old.json', 'settings-of-mine.json', 'export.tmp'])
+        File(p.join(folder.path, name))
+          ..writeAsStringSync('{"e":1,"v":"old"}')
+          ..setLastModifiedSync(long),
+    ];
+    expect(await store.pruneExpired(), 1);
+    expect(others.where((file) => file.existsSync()), hasLength(3));
+  });
+
   test('one that is not empty is a mutex all the same', () async {
     await store.increment('n');
     for (final file in mutexes().values) {
