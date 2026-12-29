@@ -792,7 +792,10 @@ final class _Incoming {
   /// Whether the application read the body to its end.
   bool isReadToEnd = false;
 
-  Stream<List<int>> get stream => _controller.stream;
+  /// Whether the body came whole.
+  bool _isWhole = false;
+
+  late final Stream<List<int>> stream = _Body(this);
 
   void _take() {
     // The controller hands over what it holds after this.
@@ -803,6 +806,7 @@ final class _Incoming {
   void add(int end, Uint8List bytes) {
     if (_isOver || _isLetGo) return;
     _isOver = end != 0;
+    _isWhole = end == 1;
     // Before the listener hears the last of it, who may answer at once; also
     // when what was read last is still being worked on.
     if (end == 1 && _controller.hasListener && !_controller.isPaused) {
@@ -851,6 +855,30 @@ final class _Incoming {
     if (!_isLetGo) _controller.addError(error, StackTrace.empty);
     unawaited(_controller.close());
   }
+}
+
+/// The stream of an [_Incoming]. Who listens once all of the body has come
+/// answers as its end is told, before the controller says that it was.
+final class _Body extends StreamView<List<int>> {
+  _Body(this._incoming) : super(_incoming._controller.stream);
+
+  final _Incoming _incoming;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> bytes)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => super.listen(
+    onData,
+    onError: onError,
+    onDone: () {
+      if (_incoming._isWhole) _incoming.isReadToEnd = true;
+      onDone?.call();
+    },
+    cancelOnError: cancelOnError,
+  );
 }
 
 /// An answer that streams, on its way.

@@ -375,6 +375,38 @@ void main() {
     });
   });
 
+  group('a body that was there before somebody listened, and is answered as '
+      'its end is told,', () {
+    final post =
+        'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 32\r\n\r\n${'x' * 32}';
+    Future<ServerTransportListener> serveLate(
+      void Function(ServerTransportExchange exchange) then,
+    ) => serve((exchange) async {
+      final body = exchange.bodyStream;
+      if (body == null) return exchange.respond(_whole('second')).ignore();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      body.listen((_) {}, onDone: () => then(exchange));
+    });
+
+    test('keeps the connection', () async {
+      final server = await serveLate(
+        (exchange) => exchange.respond(_whole('first')).ignore(),
+      );
+      final got = await say(server.port, '$post$get', until: 'second');
+      expect(got, isNot(contains('connection: close')));
+      expect(got, endsWith('second'));
+    });
+
+    test('lets the request be upgraded', () async {
+      final server = await serveLate(
+        (exchange) => (exchange as ServerTransportUpgradable)
+            .detach(utf8.encode('mine'))
+            .destroy(),
+      );
+      expect(await say(server.port, post), 'mine');
+    });
+  });
+
   group('an answer that cannot be sent', () {
     for (final (name, response, error) in [
       (

@@ -6,3 +6,4 @@
 - `daravel_native`: a database port over 65535 connected to another port, that of its lower 16 bits (95536 to 30000). It is an error now, as on `dart:io`.
 - `daravel_native`: a server that shares its port with another process says so as it starts. When the logger could not be made at that moment, the start failed, though the server went on taking connections that nobody answered. It says so on stderr then, and serves.
 - `daravel_native`: an answer with a `Connection: keep-alive` of the application carried a `connection: close` beside it when the server was stopping. The engine alone says now whether the connection stays open: `keep-alive` in that field is left out, and other words, such as `Upgrade`, stay.
+- `daravel_native`: a streamed request body that had come whole before the route read it counted as unread when the route answered in `onDone`. The connection was closed after that answer, and an upgrade was refused.
