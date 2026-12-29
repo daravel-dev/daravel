@@ -482,6 +482,64 @@ void main() {
     },
   );
 
+  test('a binding behind a text is found as each database reads '
+      'the text', () {
+    List<Object?> expand(
+      String sql,
+      Object bindings, [
+      SqlDialect dialect = SqlDialect.mysql,
+    ]) {
+      final (text, values) = SqlBindings.expand(
+        sql,
+        bindings,
+        (_) => '?',
+        dialect: dialect,
+      );
+      return [text, ...values];
+    }
+
+    for (final sql in [
+      r"SELECT 'it\'s' AS a, ? AS b",
+      r'SELECT "a \" ?" AS a, ? AS b',
+      "SELECT 1 AS a # it's ?\n, ? AS b",
+      "SELECT 5--?, 'it''s ?' AS a",
+      "SELECT /*!50000 ? AS b, */ 'a?'",
+    ]) {
+      expect(expand(sql, [1]), [sql, 1], reason: sql);
+      expect(expand(sql, [1], SqlDialect.mariadb), [sql, 1], reason: sql);
+      expect(() => expand(sql, [1, 2]), throwsArgumentError, reason: sql);
+    }
+    expect(expand(r"SELECT 'it\'s :b' AS a, :b AS b", {'b': 1}), [
+      r"SELECT 'it\'s :b' AS a, ? AS b",
+      1,
+    ]);
+    // Under NO_BACKSLASH_ESCAPES, which nothing here knows.
+    expect(expand(r"SELECT 'C:\' AS a, ? AS b, 'x'", [1]), [
+      r"SELECT 'C:\' AS a, ? AS b, 'x'",
+      1,
+    ]);
+    expect(expand(r"SELECT 'C:\' AS a, :b AS b, 'x'", {'b': 1}), [
+      r"SELECT 'C:\' AS a, ? AS b, 'x'",
+      1,
+    ]);
+    expect(expand("SELECT [it's ?], ? AS b", [1], SqlDialect.sqlite), [
+      "SELECT [it's ?], ? AS b",
+      1,
+    ]);
+  });
+
+  test('a name in brackets with an apostrophe leaves the bindings behind it '
+      'alone on SQLite', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    expect(await db.select("SELECT 1 AS [it's], ? AS b", [2]), [
+      {"it's": 1, 'b': 2},
+    ]);
+    expect(await db.select("SELECT 1 AS [it's], :b AS b", {'b': 2}), [
+      {"it's": 1, 'b': 2},
+    ]);
+  });
+
   test('insertGetId on a table with an alias', () async {
     final db = sqliteInMemory();
     addTearDown(db.closeAll);

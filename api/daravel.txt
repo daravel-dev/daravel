@@ -15973,6 +15973,7 @@ member SqlBindings.expand static method -> (String, List<Object?>)
 member SqlBindings.expand(0) required String
 member SqlBindings.expand(1) required Object?
 member SqlBindings.expand(2) required String Function(int)
+member SqlBindings.expand(dialect:) optional SqlDialect?
 member SqlDialect.isMySqlFamily getter -> bool
 member SqlDialect.mariadb value
 member SqlDialect.mysql value

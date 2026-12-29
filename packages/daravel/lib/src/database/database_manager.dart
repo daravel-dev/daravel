@@ -1014,6 +1014,7 @@ final class DatabaseManager {
       sql,
       bindings ?? const <Object?>[],
       grammar.parameter,
+      dialect: dialect,
     );
   }
 
