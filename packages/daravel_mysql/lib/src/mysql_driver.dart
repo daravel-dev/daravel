@@ -1879,7 +1879,7 @@ final class MySqlDriver
     } catch (error, stack) {
       return failed(error, stack);
     }
-    return running.then((value) {
+    FutureOr<T> done(T value) {
       final bool leftOpen;
       if (!ownTransaction && _mayShare) {
         _ended(my.ReadBatch.now - begun - _roundTrip.time);
@@ -1900,7 +1900,14 @@ final class MySqlDriver
         queryWaited?.call(Duration.zero);
       }
       return value;
-    }, onError: failed);
+    }
+
+    return running.then(
+      (value) => !ownTransaction && _isUnsaved(connection)
+          ? _save(connection).then((_) => done(value), onError: failed)
+          : done(value),
+      onError: failed,
+    );
   }
 
   /// [value], once [closing] has closed the connection it came on.
@@ -2030,6 +2037,9 @@ final class MySqlDriver
                 );
           if (read == null && !ownTransaction) {
             _ended(my.ReadBatch.now - begun - _roundTrip.time);
+          }
+          if (!ownTransaction && _isUnsaved(connection)) {
+            await _save(connection);
           }
         } finally {
           leftOpen = _used(connection, ownTransaction: ownTransaction);
@@ -2223,7 +2233,10 @@ final class MySqlDriver
   ) {
     final connection = lent.connection;
     _dropReaders();
-    if (_readers.isEmpty || !_mayShare || !connection.isFree) {
+    if (_readers.isEmpty ||
+        !_mayShare ||
+        !connection.isFree ||
+        !connection.openedInAutocommit) {
       return false;
     }
     final batch = connection.readTogether();
@@ -2477,6 +2490,29 @@ final class MySqlDriver
     }
     return false;
   }
+
+  /// Ends what a call that succeeded outside `DB.transaction` left open on
+  /// [connection], one opened with autocommit off: the next call that gets it
+  /// is another request's, whose `ROLLBACK` would undo it, and whose reads
+  /// would see the tables as they were. What a call left that failed goes with
+  /// its connection, which the pool closes.
+  Future<void> _save(my.MySQLConnection connection) async {
+    try {
+      await connection.executeClosingAfter(
+        'COMMIT',
+        null,
+        _endingLimit,
+        () => TimeoutException('No answer to COMMIT', _endingLimit),
+      );
+    } on MySQLServerException {
+      rethrow;
+    } catch (error, stackTrace) {
+      Error.throwWithStackTrace(unknownCommit(error), stackTrace);
+    }
+  }
+
+  static bool _isUnsaved(my.MySQLConnection connection) =>
+      !connection.openedInAutocommit && connection.transactionOpen;
 
   /// The next connection of [pool] that is free, waiting at most
   /// [connectTimeout] for it: the pool queues callers without a bound, so one

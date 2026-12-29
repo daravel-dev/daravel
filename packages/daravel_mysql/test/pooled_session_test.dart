@@ -129,6 +129,75 @@ void main() {
       expect(warnings, isEmpty);
     });
 
+    // --- autocommit off from the start
+
+    const off = ['SET autocommit = 0'];
+
+    test('opened with autocommit off saves what a call reported as done, '
+        'whatever the next one does', () async {
+      final db = await connect(initCommands: off);
+      expect(await db.execute("INSERT INTO ps_rows VALUES (2, 'two')"), 1);
+      expect(await bodies(other), ['one', 'two']);
+      await db.unprepared('ROLLBACK');
+      expect(await bodies(other), ['one', 'two']);
+    });
+
+    test('opened with autocommit off undoes what a call left that failed, and '
+        'nobody saves it later', () async {
+      await other.unprepared('DROP PROCEDURE IF EXISTS ps_fails');
+      addTearDown(() => other.unprepared('DROP PROCEDURE IF EXISTS ps_fails'));
+      await other.unprepared(
+        "CREATE PROCEDURE ps_fails() BEGIN INSERT INTO ps_rows VALUES (2, 'two'); "
+        'SELECT nothing; END',
+      );
+      final db = await connect(initCommands: off);
+      await expectLater(
+        db.execute('CALL ps_fails()'),
+        throwsA(isA<MySQLServerException>()),
+      );
+      await db.unprepared('COMMIT');
+      expect(await bodies(db), ['one']);
+      expect(await bodies(other), ['one']);
+    });
+
+    test('opened with autocommit off reads what others have saved since, alone '
+        'and with others', () async {
+      final db = await connect(initCommands: off, sharedReads: 8);
+      Future<Object?> read() async => (await db.select(
+        'SELECT body FROM ps_rows WHERE id = ?',
+        [1],
+      )).single['body'];
+      for (var i = 0; i < 4; i++) {
+        expect(await read(), 'one');
+      }
+      final before = await session(db);
+      await other.execute("UPDATE ps_rows SET body = 'new' WHERE id = 1");
+      expect(await read(), 'new');
+      expect(await Future.wait([for (var i = 0; i < 9; i++) read()]), [
+        for (var i = 0; i < 9; i++) 'new',
+      ]);
+      await other.execute("UPDATE ps_rows SET body = 'last' WHERE id = 1");
+      expect(await read(), 'last');
+      expect(await session(db), before);
+    });
+
+    test('opened with autocommit off has DB.transaction as always', () async {
+      final db = await connect(initCommands: off);
+      final before = await session(db);
+      await expectLater(
+        db.transaction((tx) async {
+          await tx.execute("INSERT INTO ps_rows VALUES (2, 'two')");
+          throw const FormatException();
+        }),
+        throwsFormatException,
+      );
+      await db.transaction(
+        (tx) => tx.execute("INSERT INTO ps_rows VALUES (3, 'three')"),
+      );
+      expect(await bodies(other), ['one', 'three']);
+      expect(await session(db), before);
+    });
+
     // --- the lock of a migration
 
     test('gives back the lock its transaction joined, also when another '

@@ -167,6 +167,7 @@ Unlike those above, these change what the client does.
 | `src/mysql_client/pool.dart` | A pool with `retryOptions` never runs a transaction again after an `UnknownCommitException`, whatever `retryIf` says (`client_outcomes_test.dart`, Daravel's own). | The server may have committed it. By default it was run again after a reset during the `COMMIT`. `daravel_mysql` does not set `retryOptions`. |
 | `src/mysql_client/connection.dart` | `execute(iterable: true)` of several statements whose first gives no rows completes once all have been answered (`client_outcomes_test.dart`, Daravel's own). | It completed with the first, and the error of a later one was told to nobody. `daravel_mysql` streams nothing. |
 | `src/mysql_client/connection.dart` | `executeClosingAfter` outside a transaction has a timer of its own when it is queued behind other commands (`closingAfter(waits:)`; `client_outcomes_test.dart`, Daravel's own). | Its limit was kept on the one timer of the connection, where the next command with a limit replaced it: the write went out after its time. `daravel_mysql` never queues one so. |
+| `src/mysql_client/pool.dart` | A connection that comes back with a transaction still open is closed, also when it was opened with autocommit off; one opened so whose transaction has ended goes on (`pooled_session_test.dart`, Daravel's own). | It went to the next caller with that transaction: what one had written was undone by the `ROLLBACK` of another, or saved by its `COMMIT`. |
 
 ### Tests (`test/wire/`)
 

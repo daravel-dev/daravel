@@ -604,9 +604,10 @@ class MySQLConnectionPool {
   Future<void>? _returnConnection(_PooledConnection pooled) {
     // As the server's last answer said, which after an error is the one to
     // the SELECT 1 above: the server rolls back when the connection ends.
-    // With autocommit off, the next one's first write would open one.
-    if (pooled.connection.openedInAutocommit &&
-        (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
+    // With autocommit off, the next one's first write would open one: a
+    // connection that was opened so goes on, once its transaction has ended.
+    if (pooled.connection.transactionOpen ||
+        pooled.connection.openedInAutocommit && !pooled.connection.autocommit) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 

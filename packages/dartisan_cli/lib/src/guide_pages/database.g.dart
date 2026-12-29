@@ -119,7 +119,8 @@ await DB.transaction(() async {
 ```
 
 The server does not check afterwards what was written meanwhile, and a
-`SET` outside `DB.transaction` stays on its connection as before.
+`SET` outside `DB.transaction` stays on its connection as before, but for
+`time_zone` (see [Session time zone](#session-time-zone)).
 
 ### Session time zone
 
@@ -139,6 +140,11 @@ until something else reads them: a client in another session time zone, a
 report, a server moved to another zone. A `TIMESTAMP` the server fills
 itself (`CURRENT_TIMESTAMP`) holds the real instant, and Daravel reads it
 shifted by the offset.
+
+A query that sets `time_zone` itself does so for its `DB.transaction`, or for
+its `DB.unprepared` script. Its connection is closed after that instead of
+going back to the pool, so no other request gets the zone. Outside both, such
+a `SET` has no effect on the queries that follow, and the log says so once.
 
 `dartisan doctor` shows a session that is not at UTC as a notice, whatever
 `DB_TIMEZONE` is. The driver writes a warning to standard error, once when
@@ -2785,9 +2791,11 @@ same call; `DB.transaction` is the way to spread one over several. Outside
 open fails, and the transaction is rolled back: its connection is closed
 instead of going back to the pool. On MySQL and MariaDB a query that only
 turns autocommit off succeeds, but its connection is closed too, and the log
-says so once. The exception is a connection that opens with autocommit off,
-as `init_commands` can ask. SQLite has one connection, where the transaction
-stays open for the queries that follow.
+says so once. On a connection that opens with autocommit off, as
+`init_commands` can ask, each call outside `DB.transaction` is a transaction
+of its own: a `COMMIT` follows a call that succeeds, and what a call wrote that
+fails is rolled back. SQLite has one connection, where the transaction stays
+open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or

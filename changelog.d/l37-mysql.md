@@ -8,7 +8,9 @@
 - MySQL and MariaDB, inside `DB.transaction`: a `SELECT` behind a comment (`/* report */ SELECT …`) ends five seconds after `DB_QUERY_TIMEOUT` when the server answers nothing any more, as one without a comment did. It waited for ever, with its connection.
 - MySQL: a process that goes on while its server is upgraded from 5.7 to 8 connects again. With `DB_STRICT=true` it asked each new connection for the `sql_mode` of 5.7 (`NO_AUTO_CREATE_USER`), which MySQL 8 refuses, until the process was started again.
 - MySQL and MariaDB: a `SET time_zone` of the application no longer reaches the next request that gets the connection. That one's `TIMESTAMP` values were stored off by the offset, and read back as if nothing were wrong.
+- MySQL and MariaDB, on connections opened with autocommit off (`init_commands`): what a query outside `DB.transaction` has written is saved when it reports success, and undone when it fails. It stayed in a transaction that the next request on that connection rolled back, or committed; and its reads went on showing the tables as they were at the first of them.
 
 ### Upgrade notes
 
 - MySQL and MariaDB: `DB.statement("SET time_zone = '…'")` outside `DB.transaction` no longer has an effect on later queries: its connection is closed after it, and the log says so once. Before, it held for whichever requests got that connection. Set `DB_TIMEZONE` for every connection, or run the `SET` and what needs it in one `DB.transaction` or one `DB.unprepared` script.
+- MySQL and MariaDB with autocommit off from `init_commands`: each call outside `DB.transaction` is committed when it succeeds. Code that wrote with several calls and then sent `COMMIT` or `ROLLBACK` itself, which held only as long as they all got the same connection, has to use `DB.transaction`. Such an application also sends one `COMMIT` more for each query outside `DB.transaction`.

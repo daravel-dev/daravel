@@ -128,7 +128,8 @@ await DB.transaction(() async {
 ```
 
 Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
-luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya.
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
+kecuali `time_zone` (lihat [Zona waktu session](#zona-waktu-session)).
 
 ### Zona waktu session
 
@@ -149,6 +150,12 @@ membacanya: client dengan zona waktu session lain, sebuah laporan, atau
 server yang dipindah ke zona lain. `TIMESTAMP` yang diisi server sendiri
 (`CURRENT_TIMESTAMP`) menyimpan waktu sebenarnya, dan Daravel membacanya
 bergeser sebesar offset itu.
+
+Query yang men-set `time_zone` sendiri melakukannya hanya untuk
+`DB.transaction`-nya, atau untuk skrip `DB.unprepared`-nya. Setelah itu
+koneksinya ditutup dan tidak kembali ke pool, jadi request lain tidak
+mendapat zona itu. Di luar keduanya, `SET` semacam itu tidak berpengaruh pada
+query berikutnya, dan log menyebutnya satu kali.
 
 `dartisan doctor` menampilkan session yang bukan UTC sebagai notice, apa pun
 nilai `DB_TIMEZONE`. Driver menulis peringatan ke standard error, sekali
@@ -2957,8 +2964,10 @@ panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
 MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
 di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
 MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
-juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
-dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
+juga ditutup, dan log menyebutnya satu kali. Pada koneksi yang sejak dibuka
+autocommit-nya mati, misalnya lewat `init_commands`, setiap panggilan di luar
+`DB.transaction` adalah transaksi sendiri: panggilan yang berhasil diikuti
+`COMMIT`, dan yang ditulis panggilan yang gagal di-rollback. SQLite punya satu
 koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
