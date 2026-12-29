@@ -282,6 +282,25 @@ void main() {
       }
     });
 
+    test('a payload over the limit is that again when it comes again: it '
+        'is refused before its nonce is taken', () async {
+      final profiles = _profiles(
+        replay: true,
+        store: CacheRepository(MemoryStore()),
+        maxBytes: 10000,
+      );
+      const profile = TeobiefyProfile.compressedEncrypted;
+      final body = await profiles.transformResponse({
+        'data': {'s': 'a' * 10000},
+      }, profile);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          profiles.decodeRequest(body, profile),
+          throwsA(isA<TeobiefyPayloadTooLarge>()),
+        );
+      }
+    });
+
     test('a bad signature or another algorithm', () async {
       final body = {
         'data_comp': base64.encode(utf8.encode(_payload)),

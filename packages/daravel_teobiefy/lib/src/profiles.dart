@@ -399,10 +399,10 @@ final class TeobiefyProfiles {
       );
     }
     if (_replayProtected(profile)) {
-      decoded = await _unwrapReplay(decoded);
-      if (profile.compresses && decoded.length > config.maxDecompressedBytes) {
-        throw const TeobiefyPayloadTooLarge();
-      }
+      decoded = await _unwrapReplay(
+        decoded,
+        maxBytes: profile.compresses ? config.maxDecompressedBytes : null,
+      );
     }
     final Object? json;
     try {
@@ -575,7 +575,7 @@ final class TeobiefyProfiles {
     );
   }
 
-  Future<Uint8List> _unwrapReplay(Uint8List wrapped) async {
+  Future<Uint8List> _unwrapReplay(Uint8List wrapped, {int? maxBytes}) async {
     final Object? data;
     try {
       data = decodeUntrustedJson(wrapped);
@@ -590,6 +590,10 @@ final class TeobiefyProfiles {
       final inner = TeobiefyCrypto.strictBase64(payload);
       if (inner == null) {
         throw const TeobiefyInvalidPayload('Replay payload is not base64.');
+      }
+      // Before the nonce is taken: the same request again is too large again.
+      if (maxBytes != null && inner.length > maxBytes) {
+        throw const TeobiefyPayloadTooLarge();
       }
       await _assertFresh(ts, rnonce);
       return inner;
