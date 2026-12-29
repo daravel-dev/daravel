@@ -590,9 +590,10 @@ final class ServeOptions {
   /// be cut, and a shorter limit cuts faster ones.
   ///
   /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived.
-  /// Elsewhere no client is disconnected for this, except from an answer of
-  /// more than 64 KB to a request whose body was not read: the server sends
-  /// that in parts and sees each one leave.
+  /// Elsewhere no client is disconnected for this, except from an answer held
+  /// in memory, of more than 64 KB, to a request whose body was not read: the
+  /// server sends that in parts and sees each one leave. A streamed one or a
+  /// file is written as any other.
   final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a

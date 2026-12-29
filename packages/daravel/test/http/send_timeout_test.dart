@@ -110,6 +110,10 @@ void main() {
                   contentType: 'a/b',
                 ),
               )
+              ..post(
+                '/stream',
+                (_) => Response.stream(chunks(), contentType: 'a/b'),
+              )
               ..get('/json', (_) => Response.json({'a': 'a' * size}))
               ..get('/text', (_) => Response.text('a' * size))
               ..get('/file', (_) => sendFile(file, inline: true))
@@ -160,13 +164,13 @@ void main() {
   }
 
   /// A client that sends the start of a body nobody reads, and reads nothing.
-  Future<Socket> upload({int bytes = size}) async {
+  Future<Socket> upload({int bytes = size, String to = 'unread'}) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     addTearDown(socket.destroy);
     socket.done.ignore();
     shrinkReceiveBuffer(socket, 4096);
     socket.write(
-      'POST /api/unread?size=$bytes HTTP/1.1\r\nHost: localhost\r\n'
+      'POST /api/$to?size=$bytes HTTP/1.1\r\nHost: localhost\r\n'
       'Content-Length: 900000\r\n\r\nab',
     );
     return socket;
@@ -324,6 +328,17 @@ void main() {
       expect(await until(() => engine.openConnections == 0, soon), isTrue);
     });
   }
+
+  test('a streamed answer to a body nobody reads is written as any other: only '
+      'Linux tells what the client took', () async {
+    await serve();
+    await upload(to: 'stream');
+    await underWay();
+    expect(
+      await until(() => engine.inFlight == 0, limit * 6),
+      Platform.isLinux,
+    );
+  });
 
   test('an answer that the system has whole is written, and the client is let '
       'go after the limit all the same', () async {
