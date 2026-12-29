@@ -305,6 +305,9 @@ void main() {
         mailer.to('budi@a.test').send(mail),
         mailer.to('citra@a.test').send(mail),
       ].wait;
+      expect(mail.hasTo('citra@a.test'), isTrue, reason: 'the last one');
+      // Without one of its own it does not go to the last one again.
+      await mailer.send(mail);
       expect(
         [
           for (final sent in transport.messages)
@@ -313,10 +316,16 @@ void main() {
         [
           // What the mailable itself was given stays.
           'all@a.test ana@a.test cc@a.test bcc@a.test',
-          'all@a.test budi@a.test',
-          'all@a.test citra@a.test',
+          'all@a.test budi@a.test', 'all@a.test citra@a.test',
+          'all@a.test',
         ],
       );
+      expect(mail.hasTo('citra@a.test'), isFalse);
+      // Nor when it has nobody else.
+      final nobody = ReportMail();
+      await mailer.to('ana@a.test').send(nobody);
+      await expectLater(mailer.send(nobody), throwsArgumentError);
+      expect(transport.messages.last.message.to.single.email, 'ana@a.test');
     },
   );
 

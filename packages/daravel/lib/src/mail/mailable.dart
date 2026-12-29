@@ -122,6 +122,9 @@ abstract class Mailable {
   ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
   _delivery = const (to: [], cc: [], bcc: []);
 
+  /// Whether [_delivery] is for the next one, which has not begun.
+  bool _addressed = false;
+
   /// The recipients: [Envelope.to], those added, and those of `Mail.to(...)`
   /// the last time it was sent.
   List<MailAddress> get to =>
@@ -153,7 +156,20 @@ abstract class Mailable {
     List<MailAddress> to = const [],
     List<MailAddress> cc = const [],
     List<MailAddress> bcc = const [],
-  }) => _delivery = (to: [...to], cc: [...cc], bcc: [...bcc]);
+  }) {
+    _delivery = (to: [...to], cc: [...cc], bcc: [...bcc]);
+    _addressed = true;
+  }
+
+  /// Called as a delivery begins: one that nobody addressed has no recipients
+  /// but the mailable's own, not those of the delivery before.
+  @internal
+  void beginDelivery() {
+    if (!_addressed) {
+      _delivery = const (to: [], cc: [], bcc: []);
+    }
+    _addressed = false;
+  }
 
   /// Whether [email] is among the recipients.
   bool hasTo(String email) => _has(to, email);

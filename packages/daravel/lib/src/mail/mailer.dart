@@ -45,6 +45,7 @@ final class Mailer {
       );
       return null;
     }
+    mailable.beginDelivery();
     final message = mailable.build(defaultFrom: config.from, theme: theme);
     _checkRecipients(message);
     final fake = _fake;
@@ -78,6 +79,7 @@ final class Mailer {
     String? connection,
     Duration? delay,
   }) async {
+    mailable.beginDelivery();
     final message = mailable.build(defaultFrom: config.from, theme: theme);
     _checkRecipients(message);
     final fake = _fake;
