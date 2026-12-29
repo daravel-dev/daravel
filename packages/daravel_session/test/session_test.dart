@@ -620,6 +620,16 @@ void main() {
       expect(session.get<List<Object?>>('cart.items'), ['a', 'b']);
     });
 
+    test('increment counts on from a number that is text', () {
+      // As a form gives it. PHP adds to it: '5' + 1 is 6.
+      final handler = ArraySessionHandler(lifetime: const Duration(hours: 1));
+      final session = Session(name: 's', handler: handler)..put('qty', '5');
+      expect(session.increment('qty'), 6);
+      expect(session.get<int>('qty'), 6);
+      session.put('qty', '5');
+      expect(session.decrement('qty', 2), 3);
+    });
+
     test('an invalid cookie id is replaced', () {
       final handler = ArraySessionHandler(lifetime: const Duration(hours: 1));
       expect(Session(name: 's', handler: handler, id: 'short').id.length, 40);

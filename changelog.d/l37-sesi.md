@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- `daravel_session`: `increment` and `decrement` count on from a number that is text, as PHP does. After `session.put('qty', '5')`, as a form gives it or a Laravel application left it, `increment('qty')` was 1 and the 5 was gone.
 - Scout: an embedder that gives more or fewer vectors than it got texts is a `ScoutException` that says so, and nothing is written. With more, the rows were given vectors that need not be theirs; with fewer, it was a `RangeError`.
 - `daravel_session`: "remember me" works for a user whose key is text of digits (`keyType: KeyType.string`, a staff number such as `0019800101`). The guard looked them up by the number `19800101`, so they had to log in again after each session.
 - `daravel_session`: a session in which a Laravel application keeps an enum (`session(['locale' => Locale::En])`) is read, and written back as it was. It started empty here and was saved so, and the visitor was logged out of both applications.
