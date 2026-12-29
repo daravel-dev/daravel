@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart' hide HttpException;
@@ -59,14 +60,20 @@ void main() {
     server.listen((socket) {
       calls++;
       final first = calls == 1;
-      socket.listen((_) async {
+      var got = '';
+      socket.listen((bytes) async {
+        got += latin1.decode(bytes);
+        // The whole request, with the one byte of its body: with some of it
+        // unread the connection is reset, and the client may see no 503.
+        if (got.indexOf('\r\n\r\n') != got.length - 5) {
+          return;
+        }
         socket.write(
           first
               ? 'HTTP/1.1 503 Slow Down\r\nContent-Length: 100\r\n\r\n<Er'
               : 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n',
         );
-        await socket.flush();
-        socket.destroy();
+        await socket.close();
       }, onError: (_) {});
     });
     await client(
