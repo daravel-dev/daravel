@@ -200,6 +200,7 @@ member Permission.query static method -> ModelQuery<Permission>
 member Permission.resolve static method -> Future<List<Permission>>
 member Permission.resolve(0) required Object
 member Permission.resolve(1) required String
+member Permission.save method -> Future<bool>
 member Permission.setTeamId static method -> void
 member Permission.setTeamId(0) required Object?
 member Permission.teamId static getter -> Object?
@@ -324,6 +325,7 @@ member Role.permissionNames method -> Future<List<String>>
 member Role.query static method -> ModelQuery<Role>
 member Role.revokePermissionTo method -> Future<void>
 member Role.revokePermissionTo(0) required Object
+member Role.save method -> Future<bool>
 member Role.syncPermissions method -> Future<void>
 member Role.syncPermissions(0) required Object
 member Role.teamId getter -> Object?

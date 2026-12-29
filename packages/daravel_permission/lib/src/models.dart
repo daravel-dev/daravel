@@ -95,7 +95,6 @@ final class Role extends Model {
       }
       throw RoleAlreadyExists(name, guardName);
     }
-    await registrar.forgetCachedPermissions();
     return role;
   }
 
@@ -316,6 +315,9 @@ final class Role extends Model {
   }
 
   @override
+  Future<bool> save() => _saveAndForget(super.save);
+
+  @override
   Future<bool> delete() => CancellationToken.unbroken(() async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
@@ -373,12 +375,7 @@ final class Permission extends Model {
     if (await _find(name, guardName) != null) {
       throw PermissionAlreadyExists(name, guardName);
     }
-    final permission = await query().create({
-      'name': name,
-      'guard_name': guardName,
-    });
-    await PermissionRegistrar.current.forgetCachedPermissions();
-    return permission;
+    return query().create({'name': name, 'guard_name': guardName});
   }
 
   static Future<Permission?> _find(String name, String guard) =>
@@ -428,6 +425,9 @@ final class Permission extends Model {
   ];
 
   @override
+  Future<bool> save() => _saveAndForget(super.save);
+
+  @override
   Future<bool> delete() => CancellationToken.unbroken(() async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
@@ -458,6 +458,18 @@ Never _missing(String guard, Object error) {
   registrar.startGuardCheck(guard);
   throw error;
 }
+
+/// Saves by [save] and forgets the cached roles and permissions, as
+/// Spatie's `RefreshesPermissionCache` does on `saved`: checks go by the
+/// names and guards a role or a permission has now.
+Future<bool> _saveAndForget(Future<bool> Function() save) =>
+    CancellationToken.unbroken(() async {
+      if (!await save()) {
+        return false;
+      }
+      await Role._registrar()?.forgetCachedPermissions();
+      return true;
+    });
 
 /// The team a role lookup is made for, null for the global roles only, as
 /// opposed to no owner given: the current team.
