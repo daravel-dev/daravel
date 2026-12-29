@@ -584,6 +584,11 @@ final class ServeOptions {
   /// all is not cut, however long its source is quiet, nor an upgraded
   /// WebSocket, which has limits of its own.
   ///
+  /// It holds while the answer is written. That is over once the server's system
+  /// has all of it, which may be megabytes before the client has: the request is
+  /// over then, and a client that takes nothing of the rest is no failed write
+  /// ([ServerEngine.writeFailures]).
+  ///
   /// The system of a client that reads slowly makes room in steps, and may
   /// confirm nothing between two of them: that of Windows confirms 2 MiB at a
   /// time. So with 300 s a client that takes less than about 7 KB a second can
@@ -1902,7 +1907,9 @@ final class ServerEngine {
   ///
   /// It returns once the response is written, or its client has left; [end] is
   /// what the connection ends as when it is. It throws when the client was let
-  /// go before that, other than by a stop.
+  /// go before that, other than by a stop. One that is let go later, with the
+  /// rest still in the system, is not told of: the request would have to wait
+  /// for that, which the ones of other answers do not.
   Future<void> _writeClosing(
     HttpRequest httpRequest,
     Response response, {
