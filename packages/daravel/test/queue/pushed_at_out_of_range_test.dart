@@ -44,7 +44,36 @@ void main() {
     addTearDown(app.shutdown);
   });
 
-  for (final pushedAt in [8640000000001, 1767000000000000, -1 << 62, 1e300]) {
+  test('in a payload that was never text', () async {
+    await app.run(() async {
+      final queue = MemoryQueue();
+      await queue.push(
+        const JobPayload(
+          uuid: 'a',
+          jobName: 'report',
+          displayName: 'report',
+          data: {},
+          maxTries: 1,
+          maxExceptions: null,
+          failOnTimeout: false,
+          backoffSeconds: [],
+          timeout: Duration(seconds: 60),
+          pushedAt: 1767000000000000,
+        ),
+        queue: 'default',
+      );
+      await QueueWorker(Queue.manager).runNextJob(queue, const WorkerOptions());
+      expect(_log, ['ran']);
+    });
+  });
+
+  for (final pushedAt in [
+    8640000000001,
+    1767000000000000,
+    -1 << 62,
+    -1 << 63, // Its `abs()` is itself.
+    1e300,
+  ]) {
     test('$pushedAt', () async {
       await app.run(() async {
         DateTime? announced = DateTime(2000);
@@ -62,6 +91,8 @@ void main() {
         final driver = Queue.connection();
         final shown = await (driver as BrowsableQueueDriver).pending('default');
         expect(shown.single.pushedAt, isNull);
+        final stored = (await DB.table('jobs').first())!;
+        expect(JobPayload.decode(stored['payload']! as String).pushedAt, 0);
         await QueueWorker(Queue.manager)
             .runNextJob(driver, const WorkerOptions());
         expect(_log, ['ran']);

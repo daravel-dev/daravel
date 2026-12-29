@@ -569,7 +569,9 @@ final class JobProcessor {
         uuid: payload.uuid,
         displayName: payload.displayName,
         tags: payload.tags,
-        pushedAt: payload.pushedAt > 0
+        // Also of a payload that was never read from text, where a time that
+        // no DateTime holds is left out already.
+        pushedAt: payload.pushedAt > 0 && payload.pushedAt <= 8640000000000
             ? DateTime.fromMillisecondsSinceEpoch(
                 payload.pushedAt * 1000,
                 isUtc: true,

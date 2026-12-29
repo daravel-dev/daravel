@@ -25,7 +25,10 @@ import 'job.dart';
 /// is none, when a [DateTime] cannot hold it, which would keep the job from
 /// running and from failing.
 int _shownMoment(num? seconds) =>
-    seconds != null && seconds.abs() <= 8640000000000 ? seconds.toInt() : 0;
+    // Not `abs()`: that of the least int is itself.
+    seconds != null && seconds >= -8640000000000 && seconds <= 8640000000000
+    ? seconds.toInt()
+    : 0;
 
 /// JSON envelope stored by every driver. Top-level keys mirror Laravel's
 /// payload (`uuid`, `displayName`, `job`, `maxTries`, …); `data` holds the
