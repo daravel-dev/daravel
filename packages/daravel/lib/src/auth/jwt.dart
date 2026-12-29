@@ -957,7 +957,10 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (sub == null) {
       return null;
     }
-    final user = await users.retrieveById(int.tryParse(sub) ?? sub);
+    // A number only where it is the same text again: `0007` is another key
+    // than `7` where keys are texts.
+    final number = int.tryParse(sub);
+    final user = await users.retrieveById('$number' == sub ? number! : sub);
     if (user == null) {
       return null;
     }

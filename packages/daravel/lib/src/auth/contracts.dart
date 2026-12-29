@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../database/orm/keys.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/model_query.dart';
@@ -122,9 +123,16 @@ final class ModelUserProvider<T extends Authenticatable>
   @override
   String get morphClass => _morphClass ?? Relation.morphClassOf(definition);
 
+  /// The user with the key [id], which is asked for as what the model's
+  /// keys are: a text where they are texts (`0007` is another user than
+  /// `7`), a number where they are numbers.
   @override
   Future<T?> retrieveById(Object id) async =>
-      await definition.query().find(id) as T?;
+      await definition.query().find(switch (definition.keyType) {
+        KeyType.uuid || KeyType.ulid || KeyType.string => '$id',
+        KeyType.autoInt ||
+        KeyType.manualInt => id is String ? int.tryParse(id) ?? id : id,
+      }) as T?;
 
   /// The user matching every credential except the one named by
   /// [passwordKey] and, as in Laravel, those whose name contains
