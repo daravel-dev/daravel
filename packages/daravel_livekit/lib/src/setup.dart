@@ -139,18 +139,25 @@ abstract final class Livekit {
     );
   }
 
+  /// How long an event counts as being worked on when its request does not
+  /// say how it ended (the process died, or the cache store was away).
+  static const Duration _working = Duration(seconds: 30);
+
   /// The verified webhook of [request]; [LivekitWebhookException] (401)
   /// when it is not LiveKit's, older than [maxAge], without an id or a
-  /// readable `created_at`, or already received: each event id is
-  /// remembered as a lock of the default cache store, or of the `process`
-  /// store when each isolate has the default one for itself, while an event is
-  /// accepted ([LivekitWebhookReceiver.acceptance]: [maxAge] plus twice
-  /// the skew), so a captured webhook replayed inside the window is
-  /// refused too. LiveKit sends a webhook again, under the same id, when it
-  /// got a 5xx for it, so the id is forgotten when [request] is answered with
-  /// an error (400 or more): the handler sees the event again, and should do
-  /// no harm when it had done half of its work. Several servers need a store
-  /// they share, such as Redis.
+  /// readable `created_at`, or already taken: the id of an event whose
+  /// [request] was answered with less than 400 is remembered in the default
+  /// cache store, or in the `process` store when each isolate has the default
+  /// one for itself, while an event is accepted
+  /// ([LivekitWebhookReceiver.acceptance]: [maxAge] plus twice the skew), so a
+  /// captured webhook replayed inside the window is refused too. Several
+  /// servers need a store they share, such as Redis.
+  ///
+  /// LiveKit sends a webhook again, under the same id, when it got a 5xx or
+  /// no answer for it. While the first is being worked on, for 30 seconds at
+  /// most, the second is a 503 with `Retry-After`, and LiveKit comes back.
+  /// After an error (400 or more) the handler sees the event again, and should
+  /// do no harm when it had done half of its work.
   static Future<LivekitWebhookEvent> webhook(
     Request request, {
     Duration? maxAge = const Duration(minutes: 5),
@@ -167,24 +174,40 @@ abstract final class Livekit {
       final seen = store.store.scope == StateScope.isolate
           ? Cache.store('process')
           : store;
-      final key = 'livekit:webhook:${event.id}';
-      // A lock, since it has an owner: what this request gives back below is
-      // its own claim, never that of another delivery that came after it.
-      final claim = seen.lock(
-        key,
-        ttl: LivekitWebhookReceiver.acceptance(maxAge),
-      );
-      if (!await claim.acquire()) {
+      final taken = 'livekit:webhook:${event.id}';
+      // Two marks: one that the event is being worked on, a lock, which ends
+      // by itself and is given back by its owner only, and one that it is done.
+      final working = seen.lock('$taken:working', ttl: _working);
+      final mine = await working.acquire();
+      // Asked after the lock: its last owner wrote it before giving that back.
+      if (await seen.has(taken)) {
+        if (mine) {
+          await working.release();
+        }
         throw LivekitWebhookException(
           'Webhook ${event.id} was already received (a replay?).',
         );
       }
-      // An event that was not taken comes again under the same id.
-      Container.current.currentScope?.onDispose(() async {
+      if (!mine) {
+        throw HttpException(
+          503,
+          'Webhook ${event.id} is being worked on.',
+          headers: {'Retry-After': '${_working.inSeconds}'},
+        );
+      }
+      Future<void> done() =>
+          seen.put(taken, true, ttl: LivekitWebhookReceiver.acceptance(maxAge));
+      final scope = Container.current.currentScope;
+      if (scope == null) {
+        await done();
+        return event;
+      }
+      scope.onDispose(() async {
         // ignore: invalid_use_of_internal_member (asked for webhooks)
-        if ((request.answeredStatus ?? 200) >= 400) {
-          await claim.release();
+        if ((request.answeredStatus ?? 200) < 400) {
+          await done();
         }
+        await working.release();
       });
     }
     return event;

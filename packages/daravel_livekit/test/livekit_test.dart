@@ -664,6 +664,7 @@ void webhookReplayTests() {
   Future<(Application, Future<Response> Function())> receiving([
     Map<String, String> env = const {},
   ]) async {
+    waiting = null;
     Clock.fake(DateTime.utc(2026, 10, 27, 7, 30));
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -822,4 +823,60 @@ void webhookReplayTests() {
     expect(again.status, 401);
     expect(await again.bodyText(), contains('already received'));
   });
+
+  test('an event that failed while the database was away is taken again, '
+      'after a wait that LiveKit is told', () async {
+    final (app, deliver) = await receiving({'CACHE_STORE': 'database'});
+    await app.run(() => App.make<Migrator>().run());
+    Future<void> rename(String from, String to) =>
+        app.run(() => DB.statement('ALTER TABLE $from RENAME TO $to'));
+
+    final gone = Completer<void>();
+    waiting = gone.future;
+    failing = true;
+    final first = deliver();
+    await pumpEventQueue();
+    // The handler fails since the database is away, and so does giving the
+    // event back.
+    await rename('cache', 'cache_away');
+    await rename('cache_locks', 'cache_locks_away');
+    gone.complete();
+    expect((await first).status, 500);
+    await rename('cache_away', 'cache');
+    await rename('cache_locks_away', 'cache_locks');
+
+    waiting = null;
+    failing = false;
+    final soon = await deliver();
+    expect(soon.status, 503, reason: 'LiveKit gives up at a 4xx');
+    expect(soon.headers['retry-after'], '30');
+    Clock.travel(const Duration(seconds: 31));
+    expect((await deliver()).status, 200);
+    expect((await deliver()).status, 401, reason: 'taken now: a replay');
+  });
+
+  test('an event that is being worked on is not a replay yet', () async {
+    final (_, deliver) = await receiving();
+    final done = Completer<void>();
+    waiting = done.future;
+    final first = deliver();
+    await pumpEventQueue();
+    // LiveKit waits 10 seconds for an answer, and sends it again then.
+    expect((await deliver()).status, 503);
+    done.complete();
+    expect((await first).status, 200);
+    expect((await deliver()).status, 401);
+  });
+
+  test(
+    'a taken event is refused for as long as it would be accepted',
+    () async {
+      final (_, deliver) = await receiving();
+      expect((await deliver()).status, 200);
+      Clock.travel(const Duration(minutes: 4));
+      final again = await deliver();
+      expect(again.status, 401);
+      expect(await again.bodyText(), contains('already received'));
+    },
+  );
 }
