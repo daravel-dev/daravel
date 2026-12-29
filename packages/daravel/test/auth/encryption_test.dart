@@ -73,6 +73,23 @@ void main() {
     },
   );
 
+  test('a text that begins with a byte order mark comes back whole', () async {
+    for (final cipher in EncryptionCipher.values) {
+      final key = Encrypter.generateKey();
+      final e = Encrypter.fromAppKey(key, cipher: cipher);
+      for (final text in [
+        '\uFEFFhello',
+        '\uFEFF',
+        '\uFEFF\uFEFFx',
+        'a\uFEFF',
+      ]) {
+        expect(await e.decryptString(await e.encryptString(text)), text);
+        final env = EnvironmentEncrypter(key, cipher: cipher);
+        expect(await env.decrypt(await env.encrypt(text)), text);
+      }
+    }
+  });
+
   test('decrypt reads a Laravel Crypt::encrypt payload', () async {
     // Laravel 12 (APP_CIPHER=AES-256-CBC, this key):
     // Crypt::encrypt(['id' => 7, 'tags' => ['a', 'b']]).

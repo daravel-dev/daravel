@@ -108,7 +108,7 @@ final class EnvironmentEncrypter {
         utf8.decode(bytes.sublist(length)) != '";') {
       throw const DecryptException('The encrypted environment is invalid.');
     }
-    return utf8.decode(bytes.sublist(0, length));
+    return Encrypter.decodeText(bytes.sublist(0, length));
   }
 
   /// Non-empty, non-comment entries of a dotenv file, with quoted values
