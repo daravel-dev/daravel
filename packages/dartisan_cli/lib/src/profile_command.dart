@@ -1,0 +1,620 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart' show redactUrl;
+import 'package:meta/meta.dart' show visibleForTesting;
+import 'package:path/path.dart' as p;
+import 'package:vm_service/vm_service.dart' as vm;
+import 'package:vm_service/vm_service_io.dart' as vm_io;
+
+import '../dartisan_cli.dart';
+import 'console/runner_console.dart' show consoleOf;
+import 'profile_child.dart';
+import 'profile_report.dart';
+import 'stress.dart' show requestHeaders;
+
+/// `dartisan profile GET /api/chirps`: where the time of one route goes
+/// (#448). It starts the application in a process of its own, asks it many
+/// times and reads what the CPU did over the Dart VM service.
+final class ProfileCommand extends DaravelCommand {
+  /// The `dartisan profile` command.
+  ProfileCommand(super.createApp) {
+    argParser
+      ..addOption(
+        'times',
+        help:
+            'How often the route is asked, one request after the other '
+            '(default: 200; 1 for a route that writes when it cannot be '
+            'rolled back).',
+      )
+      ..addMultiOption(
+        'header',
+        splitCommas: false,
+        valueHelp: 'Name: value',
+        help: 'A header of the request (repeatable). Its value is never shown.',
+      )
+      ..addOption(
+        'json-body',
+        valueHelp: 'json',
+        help: 'The body of the request, sent as application/json.',
+      )
+      ..addOption(
+        'as',
+        valueHelp: 'user id',
+        help: 'Ask as this user, logged in on the guard of the route.',
+      )
+      ..addFlag('json', negatable: false, help: 'Output JSON.')
+      ..addFlag(
+        'force',
+        negatable: false,
+        help: 'Ask a route that writes outside APP_ENV=local and testing too.',
+      );
+  }
+
+  /// How often a route is asked unless `--times` says otherwise.
+  static const int defaultTimes = 200;
+
+  /// The program of the profiled process, compiled before (tests, which
+  /// start it many times); null compiles [profileEntry] each time.
+  @visibleForTesting
+  static String? program;
+
+  static const Set<String> _methods = {
+    'GET',
+    'HEAD',
+    'OPTIONS',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+  };
+
+  /// The methods that only read.
+  static const Set<String> _reads = {'GET', 'HEAD', 'OPTIONS'};
+
+  @override
+  String get name => 'profile';
+
+  @override
+  String get description =>
+      'Show where the time of one route goes: queries, CPU and waiting.';
+
+  @override
+  String get invocation => 'dartisan profile <METHOD> <path> [options]';
+
+  @override
+  Future<int> run() async {
+    final results = argResults!;
+    final (method, path) = _target(results.rest);
+    final timesGiven = results['times'] as String?;
+    final givenTimes = timesGiven == null ? null : int.tryParse(timesGiven);
+    if (timesGiven != null && (givenTimes == null || givenTimes < 1)) {
+      usageException('--times must be a positive integer.');
+    }
+    final body = results['json-body'] as String?;
+    if (body != null) {
+      try {
+        jsonDecode(body);
+      } on FormatException {
+        usageException('--json-body is not JSON.');
+      }
+    }
+    final headers = {
+      if (body != null) ...{
+        'accept': 'application/json',
+        'content-type': 'application/json',
+      },
+      ...requestHeaders(results['header'] as List<String>, usageException),
+    };
+
+    final json = results['json'] as bool;
+    final console = consoleOf(this);
+    final spinner = json || !console.terminal
+        ? null
+        : console.spinner('Profiling $method ${_shownPath(path)}');
+    _Server? server;
+    try {
+      server = await _Server.start(ProjectPaths.locate().root);
+      final report = await _measure(
+        server,
+        _Request(method, path, headers, body),
+        givenTimes,
+      );
+      spinner?.stop(message: 'Measured on the Dart VM, as `serve` runs');
+      console.out.write(
+        json
+            ? '${const JsonEncoder.withIndent('  ').convert(report.toJson())}\n'
+            : report.render(width: console.width),
+      );
+      return 0;
+    } on _Refused catch (refused) {
+      spinner?.stop(success: false, message: refused.message);
+      if (spinner == null) {
+        console.err.writeln(refused.message);
+      }
+      return 1;
+    } on vm.RPCError catch (error) {
+      final message =
+          'The application ended, or stopped answering, while it was '
+          'measured (${error.callingMethod}: ${error.message}). See what `dartisan serve` says to the same request.';
+      spinner?.stop(success: false, message: message);
+      if (spinner == null) {
+        console.err.writeln(message);
+      }
+      return 1;
+    } finally {
+      await server?.stop();
+    }
+  }
+
+  (String, String) _target(List<String> rest) {
+    if (rest.isEmpty || rest.length > 2) {
+      usageException('Give a method and a path: profile GET /api/chirps.');
+    }
+    final method = rest.length == 1 ? 'GET' : rest.first.toUpperCase();
+    if (!_methods.contains(method)) {
+      usageException('The method must be one of ${_methods.join(', ')}.');
+    }
+    final given = rest.last;
+    if (RegExp('^[A-Za-z]:').hasMatch(given)) {
+      usageException(
+        'The path must be one of the application, like /api/chirps. Git '
+        'Bash makes a path of Windows of it: leave the first / out ("" for '
+        'the page at /).',
+      );
+    }
+    final path = given.startsWith('/') ? given : '/$given';
+    if (path.startsWith('//') || RegExp(r'[\x00-\x20\x7f\\]').hasMatch(path)) {
+      usageException(
+        'The path must be one of the application, like /api/chirps, '
+        'without a space or a backslash.',
+      );
+    }
+    return (method, path);
+  }
+
+  static String _shownPath(String path) => redactUrl(path);
+
+  Future<ProfileReport> _measure(
+    _Server server,
+    _Request request,
+    int? givenTimes,
+  ) async {
+    final shown = '${request.method} ${_shownPath(request.path)}';
+    final writes = !_reads.contains(request.method);
+    final about = await server.call(profilePrepare, {
+      'method': request.method,
+      'path': Uri.parse(request.path).path,
+      'as': ?argResults!['as'] as String?,
+    });
+    if (about['error'] case final Object error) {
+      throw _Refused('$shown cannot be profiled: $error.');
+    }
+    final environment = about['environment'];
+    if (writes &&
+        !const {'local', 'testing'}.contains(environment) &&
+        !(argResults!['force'] as bool)) {
+      throw _Refused(
+        '$shown writes, and this is APP_ENV=$environment: pass --force to '
+        'send it all the same.',
+      );
+    }
+    final rollsBack = about['rolls_back'] == true;
+    final once = writes && !rollsBack;
+    final times = givenTimes ?? (once ? 1 : defaultTimes);
+    // Until the VM has compiled what is hot. What writes may do more than
+    // the transaction takes back, so it is asked less often.
+    final warmUp = once
+        ? 0
+        : writes
+        ? (times < 100 ? times : 100)
+        : 500;
+    if (writes) {
+      // The first request is looked at apart from the rest.
+      final total = once ? times : times + warmUp + 1;
+      consoleOf(this).err.writeln(
+        rollsBack
+            ? '$shown runs up to $total times now, each time in a transaction '
+                  'of the connection [${about['connection']}] that is rolled '
+                  'back. What it does elsewhere stays done each time: mail, '
+                  'jobs outside that database, files, calls to other services.'
+            : '$shown runs $total time${total == 1 ? '' : 's'} now, and what it '
+                  'writes stays: ${about['why']}, so nothing is rolled back.',
+      );
+    }
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      Future<_Answer> ask() => request.send(client, server.port);
+      Future<Map<String, Object?>> take({bool trace = false}) =>
+          server.call(profileTake, {'trace': '$trace'});
+
+      final statuses = <int, int>{};
+      final latencies = <int>[];
+      var bytes = 0;
+      void keep(_Answer answer) {
+        latencies.add(answer.micros);
+        statuses[answer.status] = (statuses[answer.status] ?? 0) + 1;
+        bytes = answer.bytes;
+      }
+
+      // One request for where the queries come from: a stack for each of
+      // them would count as CPU of the others.
+      await take(trace: true);
+      if (once) {
+        await server.startSampling();
+      }
+      final before = once ? await take(trace: true) : null;
+      final first = await ask();
+      _refuse(first.status, shown);
+      if (once) {
+        keep(first);
+      }
+      final traced = once ? null : await take();
+      final watch = Stopwatch()..start();
+      for (
+        var i = 0;
+        i < warmUp && watch.elapsed < const Duration(seconds: 2);
+        i++
+      ) {
+        await ask();
+      }
+      if (!once) {
+        await server.startSampling();
+      }
+      final start = before ?? await take();
+      while (latencies.length < times) {
+        keep(await ask());
+      }
+      final end = await take();
+      final stacks = await server.samples();
+      return ProfileReport(
+        ProfileData(
+          method: request.method,
+          path: _shownPath(request.path),
+          latenciesUs: latencies,
+          statuses: statuses,
+          cpuUs: (end['cpu_us']! as int) - (start['cpu_us']! as int),
+          waitUs: end['wait_us']! as int,
+          bodyBytes: bytes,
+          queries: _queries(end, traced ?? end, times, server.root),
+          stacks: stacks,
+        ),
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Refuses an answer that is an error: its profile would be one of the
+  /// error page.
+  static void _refuse(int status, String shown) {
+    if (status >= 200 && status < 400) {
+      return;
+    }
+    final hint = switch (status) {
+      0 => ' The request ended without an answer.',
+      401 || 403 =>
+        ' Say who asks: --as=<user id> or --header="Authorization: '
+            'Bearer …".',
+      404 => ' See `dartisan route:list` and `route:explain`.',
+      419 =>
+        ' The route checks the CSRF token: send the cookies of a session '
+            'and X-XSRF-TOKEN with --header.',
+      422 => ' Send what it validates with --json-body.',
+      >= 500 => ' `dartisan serve` shows the error.',
+      _ => '',
+    };
+    throw _Refused(
+      status == 0
+          ? '$shown cannot be profiled.$hint'
+          : '$shown answers $status, so there is nothing to profile.$hint',
+    );
+  }
+
+  /// The statements of one request: how often and how long from the
+  /// [measured] ones, where from out of the [traced] one.
+  static List<ProfiledQuery> _queries(
+    Map<String, Object?> measured,
+    Map<String, Object?> traced,
+    int times,
+    String root,
+  ) {
+    List<Map<String, Object?>> of(Map<String, Object?> taken) =>
+        (taken['queries']! as List<Object?>).cast<Map<String, Object?>>();
+    final origins = <String, List<ProfileFrame>>{
+      for (final query in of(traced).reversed)
+        query['sql']! as String: [
+          for (final frame
+              in (query['origin'] as List<Object?>? ?? const [])
+                  .cast<Map<String, Object?>>())
+            ProfileFrame(
+              frame['name']! as String,
+              file: frame['file']! as String,
+              line: frame['line']! as int,
+              application: true,
+            ),
+        ],
+    };
+    // Statements that differ in a value written into them only are one.
+    final sums = <String, (int, int, int)>{};
+    for (final query in of(measured)) {
+      final sql = query['sql']! as String;
+      final (count, time, wait) = sums[sql] ?? (0, 0, 0);
+      sums[sql] = (
+        count + (query['count']! as int),
+        time + (query['time_us']! as int),
+        wait + (query['pool_wait_us']! as int),
+      );
+    }
+    return [
+      for (final MapEntry(key: sql, value: (count, time, wait)) in sums.entries)
+        ProfiledQuery(
+          sql,
+          count: count / times,
+          timeMs: time / times / 1000,
+          poolWaitMs: wait / times / 1000,
+          origin: origins[sql] ?? const [],
+          relation: _relation(origins[sql] ?? const [], root),
+        ),
+    ];
+  }
+
+  static String? _relation(List<ProfileFrame> origin, String root) {
+    for (final frame in origin) {
+      try {
+        final lines = File(p.join(root, frame.file)).readAsLinesSync();
+        if (relationIn(lines[frame.line! - 1]) case final relation?) {
+          return relation;
+        }
+      } on Object {
+        continue; // Not readable, or changed meanwhile.
+      }
+    }
+    return null;
+  }
+}
+
+/// Why there is no profile.
+final class _Refused implements Exception {
+  _Refused(this.message);
+
+  final String message;
+}
+
+typedef _Answer = ({int status, int micros, int bytes});
+
+final class _Request {
+  _Request(this.method, this.path, this.headers, String? body)
+    : body = body == null ? null : utf8.encode(body);
+
+  final String method;
+  final String path;
+  final Map<String, String> headers;
+  final List<int>? body;
+
+  /// Sends it and reads the answer to its end; status 0 for none.
+  Future<_Answer> send(HttpClient client, int port) async {
+    final uri = Uri.parse('http://127.0.0.1:$port$path');
+    final watch = Stopwatch()..start();
+    HttpClientRequest? request;
+    try {
+      request = await client.openUrl(method, uri);
+      request.followRedirects = false;
+      headers.forEach(request.headers.set);
+      if (body case final body?) {
+        request.contentLength = body.length;
+        request.add(body);
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 60),
+      );
+      var bytes = 0;
+      await response
+          .forEach((chunk) => bytes += chunk.length)
+          .timeout(const Duration(seconds: 60));
+      return (
+        status: response.statusCode,
+        micros: watch.elapsedMicroseconds,
+        bytes: bytes,
+      );
+    } on Object {
+      request?.abort();
+      return (status: 0, micros: watch.elapsedMicroseconds, bytes: 0);
+    }
+  }
+}
+
+/// The process of the application, and its VM service.
+final class _Server {
+  _Server._(this.root, this._process, this._service, this._isolate, this.port);
+
+  final String root;
+  final Process _process;
+  final vm.VmService _service;
+  final String _isolate;
+
+  /// Where the application listens.
+  final int port;
+
+  /// How long the application has to compile and boot.
+  static const Duration _startLimit = Duration(minutes: 3);
+
+  static Future<_Server> start(String root) async {
+    // Not `bin/dartisan.dart`: without the commands, and what those need, the
+    // application compiles in a fraction of the time.
+    final entry = File(p.join(root, profileEntryPath))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(profileEntry);
+    final process = await Process.start(dartExecutable(), [
+      'run',
+      // Any port of the loopback address; its URL holds a secret, which
+      // is not shown.
+      '--enable-vm-service=0/127.0.0.1',
+      '--no-dds',
+      ProfileCommand.program ?? entry.path,
+    ], workingDirectory: root);
+    final uri = Completer<Uri>();
+    final port = Completer<int>();
+    final last = <String>[];
+    void read(Stream<List<int>> stream, {required bool errors}) => stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen((line) {
+          if (line.startsWith(profileReady) && !port.isCompleted) {
+            port.complete(int.parse(line.substring(profileReady.length)));
+          } else if (_serviceLine.firstMatch(line) case final match?) {
+            if (!uri.isCompleted) {
+              uri.complete(Uri.parse(match[1]!));
+            }
+          } else if (errors && !port.isCompleted && last.length < 20) {
+            last.add(line); // Why it does not start, as `serve` says it.
+          }
+        });
+    read(process.stdout, errors: false);
+    read(process.stderr, errors: true);
+    final gone = process.exitCode.then<Never>((_) async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      throw _Refused(['The application did not start.', ...last].join('\n'));
+    });
+    gone.ignore();
+    try {
+      final (service, bound) = await Future.any([
+        gone,
+        () async {
+          final http = await uri.future;
+          final service = await vm_io.vmServiceConnectUri(
+            '${http.replace(scheme: 'ws', path: '${http.path}ws')}',
+            // The ping is for connections through others. This one ends with
+            // the process, which may be too busy to answer one in time.
+            pingInterval: null,
+          );
+          return (service, await port.future);
+        }(),
+      ]).timeout(_startLimit);
+      final isolate = (await service.getVM()).isolates!.first.id!;
+      return _Server._(root, process, service, isolate, bound);
+    } on Object catch (error) {
+      await _end(process);
+      if (error is TimeoutException) {
+        throw _Refused(
+          'The application did not start within ${_startLimit.inMinutes} '
+          'minutes.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  static final RegExp _serviceLine = RegExp(
+    r'Dart VM service is listening on (http://\S+)',
+  );
+
+  Future<Map<String, Object?>> call(
+    String extension,
+    Map<String, String> parameters,
+  ) async {
+    final response = await _service.callServiceExtension(
+      extension,
+      isolateId: _isolate,
+      args: parameters,
+    );
+    return response.json!;
+  }
+
+  /// Forgets the samples so far, and takes them from now on.
+  Future<void> startSampling() async {
+    await _service.setFlag('profiler', 'true');
+    await _service.clearCpuSamples(_isolate);
+    await _others(_service.clearCpuSamples);
+  }
+
+  /// Runs [body] for each isolate beside the one that answers: passwords are
+  /// hashed there. One may end at any time, and has nothing to say then.
+  Future<void> _others(Future<void> Function(String isolate) body) async {
+    for (final isolate in (await _service.getVM()).isolates!) {
+      if (isolate.id != _isolate) {
+        try {
+          await body(isolate.id!);
+        } on vm.SentinelException {
+          continue;
+        } on vm.RPCError {
+          continue;
+        }
+      }
+    }
+  }
+
+  /// The stacks seen since [startSampling], equal ones of an isolate counted.
+  Future<List<ProfileStack>> samples() async {
+    final stacks = await _samplesOf(_isolate);
+    await _others((id) async => stacks.addAll(await _samplesOf(id)));
+    return stacks;
+  }
+
+  Future<List<ProfileStack>> _samplesOf(String isolate) async {
+    final taken = await _service.getCpuSamples(isolate, 0, 1 << 52);
+    final functions = [
+      for (final function in taken.functions ?? const <vm.ProfileFunction>[])
+        _frameOf(function),
+    ];
+    final counts = <String, (List<int>, int)>{};
+    for (final sample in taken.samples ?? const <vm.CpuSample>[]) {
+      final stack = sample.stack ?? const <int>[];
+      final key = stack.join(',');
+      counts[key] = (stack, (counts[key]?.$2 ?? 0) + 1);
+    }
+    return [
+      for (final (stack, count) in counts.values)
+        ProfileStack([for (final index in stack) functions[index]], count),
+    ];
+  }
+
+  ProfileFrame _frameOf(vm.ProfileFunction function) {
+    final ref = function.function;
+    if (ref is! vm.FuncRef) {
+      return ProfileFrame('${ref is vm.NativeFunction ? ref.name : ref}');
+    }
+    // A closure goes by the function it is written in.
+    var named = ref;
+    while (named.owner is vm.FuncRef) {
+      named = named.owner as vm.FuncRef;
+    }
+    final owner = named.owner;
+    final file = projectFile(function.resolvedUrl ?? '', root);
+    return ProfileFrame(
+      // A constructor has the name of its class.
+      owner is vm.ClassRef &&
+              (owner.name ?? '').isNotEmpty &&
+              owner.name != named.name
+          ? '${owner.name}.${named.name}'
+          : '${named.name}',
+      library: named.location?.script?.uri ?? '',
+      file: file ?? '',
+      line: named.location?.line,
+      application: file != null,
+    );
+  }
+
+  Future<void> stop() async {
+    await _service.dispose();
+    await _end(_process);
+  }
+
+  static Future<void> _end(Process process) async {
+    try {
+      await process.stdin.close();
+    } on Object {
+      // It ended before.
+    }
+    await process.exitCode.timeout(
+      const Duration(seconds: 8),
+      onTimeout: () {
+        process.kill(ProcessSignal.sigkill);
+        return -1;
+      },
+    );
+  }
+}

@@ -537,6 +537,33 @@ String? _checkHeader(String name, String value) {
   return null;
 }
 
+/// The headers of `--header="Name: value"` options by lower case name, or
+/// [refuse] with why one is not taken: it names the header or its position,
+/// never its value.
+Map<String, String> requestHeaders(
+  List<String> given,
+  Never Function(String message) refuse,
+) {
+  final headers = <String, String>{};
+  for (final (i, header) in given.indexed) {
+    final colon = header.indexOf(':');
+    if (colon < 0) {
+      refuse('--header takes "Name: value": header ${i + 1} has no colon.');
+    }
+    final name = header.substring(0, colon).trim();
+    final value = header.substring(colon + 1);
+    if (_checkHeader(name, value) case final why?) {
+      final shown = _shown(name);
+      refuse('--header ${i + 1}${shown == null ? '' : ' ($shown)'}: $why.');
+    }
+    if (headers.containsKey(name.toLowerCase())) {
+      refuse('--header ${i + 1} ($name) is given twice.');
+    }
+    headers[name.toLowerCase()] = value.trim();
+  }
+  return headers;
+}
+
 /// Why [path] is refused before it is resolved, or null: a space, a
 /// control character or a backslash, which a URL does not hold as written
 /// (`/\host` is read as `//host`, another host).
@@ -861,27 +888,7 @@ final class TestStressCommand extends Command<int> {
   List<StressScenario> _customScenarios(ArgResults r, Uri base) {
     final paths = r['path'] as List<String>;
     final file = r['scenario-file'] as String?;
-    final headers = <String, String>{};
-    for (final (i, header) in (r['header'] as List<String>).indexed) {
-      final colon = header.indexOf(':');
-      if (colon < 0) {
-        usageException(
-          '--header takes "Name: value": header ${i + 1} has no colon.',
-        );
-      }
-      final name = header.substring(0, colon).trim();
-      final value = header.substring(colon + 1);
-      if (_checkHeader(name, value) case final why?) {
-        final shown = _shown(name);
-        usageException(
-          '--header ${i + 1}${shown == null ? '' : ' ($shown)'}: $why.',
-        );
-      }
-      if (headers.containsKey(name.toLowerCase())) {
-        usageException('--header ${i + 1} ($name) is given twice.');
-      }
-      headers[name.toLowerCase()] = value.trim();
-    }
+    final headers = requestHeaders(r['header'] as List<String>, usageException);
     if (paths.isEmpty) {
       for (final option in ['method', 'body', 'body-file']) {
         if (r[option] != null) {
