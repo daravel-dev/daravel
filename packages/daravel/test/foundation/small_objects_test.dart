@@ -1,0 +1,32 @@
+import 'dart:io';
+
+import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:test/test.dart';
+
+/// The VM makes an object of up to 240 bytes in place: a header, and 29 words
+/// for the type arguments and the fields. It asks its runtime for a larger
+/// one, which costs as much as some hundred small ones. So one field more in
+/// an object made for every request or every statement is felt, and nothing
+/// else says so.
+const int _words = 29;
+
+/// The fields each object of [name] in [path] has, by the source.
+int _fieldsOf(String path, String name) {
+  final unit = parseString(content: File(path).readAsStringSync()).unit;
+  final declaration = unit.declarations
+      .whereType<ClassDeclaration>()
+      .singleWhere((one) => one.namePart.typeName.lexeme == name);
+  return declaration.body.members
+      .whereType<FieldDeclaration>()
+      .where((field) => !field.isStatic && field.abstractKeyword == null)
+      .fold(0, (sum, field) => sum + field.fields.variables.length);
+}
+
+void main() {
+  test('a request is made in place', () {
+    final fields = _fieldsOf('lib/src/http/request.dart', 'Request');
+    // Fewer than this, and the fields are declared where this does not look.
+    expect(fields, inInclusiveRange(20, _words));
+  });
+}

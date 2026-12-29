@@ -13518,7 +13518,7 @@ member Request.applyForwarded(ips:) optional List<String>?
 member Request.applyForwarded(port:) optional int?
 member Request.applyForwarded(scheme:) optional String?
 member Request.applyForwardedId method -> bool
-member Request.attributes field final Map<String, Object?>
+member Request.attributes field late final Map<String, Object?>
 member Request.bearerToken method -> String?
 member Request.bindRoute method -> void
 member Request.bindRoute(0) required RouteEntry
@@ -13528,6 +13528,7 @@ member Request.binding(0) required String
 member Request.body method -> Future<Object?>
 member Request.bodyBytesRead getter -> int
 member Request.bodyInput method -> Future<Map<String, Object?>>
+member Request.bodyRefusalAwaitsRoute= setter bool
 member Request.bodyRefusedWhileReading getter -> bool
 member Request.bodyStream method -> Stream<List<int>>
 member Request.boolean method -> Future<bool>
@@ -13593,6 +13594,7 @@ member Request.isSecure getter -> bool
 member Request.jsonMaxDepth field var int?
 member Request.jsonMaxDepthFromEnv static method -> int?
 member Request.jsonMaxDepthFromEnv(0) required Env
+member Request.lostWithRefusal= setter bool Function(Object)?
 member Request.make method <T extends Object> -> T
 member Request.make(name:) optional String?
 member Request.maxBodyBytes field var int?
@@ -13639,7 +13641,8 @@ member Request.replace method -> void
 member Request.replace(0) required Map<String, Object?>
 member Request.replaceCookies method -> void
 member Request.replaceCookies(0) required Map<String, String>
-member Request.requestIdTrustHeader field var String?
+member Request.requestIdTrustHeader getter -> String?
+member Request.requestIdTrustHeader= setter String?
 member Request.route getter -> RouteEntry?
 member Request.routeParams getter -> Map<String, String>
 member Request.scheme getter -> String
