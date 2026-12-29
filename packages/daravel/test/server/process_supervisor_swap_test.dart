@@ -391,6 +391,25 @@ void main() {
     expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
   });
 
+  test('a new child that cannot be told that it takes over does not: its '
+      'workers would wait for ever', () async {
+    final manager = await started();
+    deaf.add(port + 3);
+    expect(
+      await manager.swap(),
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        contains('process 1 of generation 1 could not be told'),
+      ),
+    );
+    expect(manager.generation, 0);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+    expect(children.skip(2).map((c) => c.exited), everyElement(isTrue));
+    deaf.clear();
+    expect(await manager.swap(), isA<Swapped>());
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',

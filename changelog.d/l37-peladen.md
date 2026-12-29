@@ -6,3 +6,4 @@
 ### Fixed
 
 - A swap asked for while the server started could stop the release it had just put in place: the first start went on waiting for the ports of the generation that was replaced, and stopped the server when its time was up.
+- A swap whose new process cannot be told that it takes over (its stdin is closed) is rolled back. It served, but its embedded workers (`SERVER_EMBED_*`) never started, with those of the release before stopped.

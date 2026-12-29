@@ -779,6 +779,23 @@ final class ProcessSupervisor {
     }
   }
 
+  /// Tells [child] of the generation that a swap starts that it takes over; a
+  /// [StateError] when it cannot be told. It would serve then, but its
+  /// embedded workers would wait for ever, with those of the generation before
+  /// gone.
+  Future<void> _tellTakenOver(int index, Process child) async {
+    try {
+      child.stdin.done.ignore();
+      child.stdin.writeln(_takenOver);
+      await child.stdin.flush().timeout(const Duration(seconds: 2));
+    } on Object catch (error) {
+      throw StateError(
+        'process $index of generation ${_generation + 1} could not be told '
+        'that it takes over ($error)',
+      );
+    }
+  }
+
   /// Counts a crash of child [index], which [what] tells, and starts it
   /// again after a delay, or gives up. A restart that fails is one too.
   void _crashed(int index, String what) {
@@ -1138,6 +1155,15 @@ final class ProcessSupervisor {
       if (failed.isCompleted) {
         throw StateError(await failed.future);
       }
+      // Before the old ones are asked to stop: a tick that these leave out is
+      // the first of the new ones.
+      await Future.wait([
+        for (final MapEntry(key: index, value: child) in _incoming.entries)
+          _tellTakenOver(index, child),
+      ]);
+      if (failed.isCompleted) {
+        throw StateError(await failed.future);
+      }
     } on Object catch (error) {
       _incomingFailed = null;
       if (!failed.isCompleted) {
@@ -1171,11 +1197,6 @@ final class ProcessSupervisor {
     _down.clear();
     _inVain = 0;
     _moveLogs(executable);
-    // Before the old ones are asked to stop: a tick that these leave out is
-    // the first of the new ones.
-    for (final child in _children.values) {
-      _tell(child, _takenOver);
-    }
     await _retire(old);
     return Swapped(generation, watch.elapsed);
   }
