@@ -32,6 +32,7 @@ mixin ConnectionTables on Migration {
 
   /// Whether a table that [up] finds may be one that Laravel made, on the
   /// connection of the migrations too: [down] then leaves it when it has rows.
+  @internal
   bool get laravelTables => false;
 
   /// Makes [connectionTables] on [schema], only those not there yet: on a connection of

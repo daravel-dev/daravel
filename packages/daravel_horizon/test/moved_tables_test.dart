@@ -283,14 +283,15 @@ void _tests(TestServer server) {
   });
 
   test('on the default connection a rollback drops the tables with their '
-      'rows, as every migration does', () async {
+      'rows, but for the sessions, which may be of Laravel', () async {
     _env = {..._env, ..._onto('')};
     await within((logs) async {
       final db = App.make<DatabaseManager>();
       await App.make<Migrator>().run();
       await seed(db);
       await App.make<Migrator>().rollback();
-      expect(await tablesOn(db), isEmpty);
+      expect(await tablesOn(db), ['sessions']);
+      expect(await db.table('sessions').count(), 2);
       expect(logs.records, isEmpty);
     });
   });
