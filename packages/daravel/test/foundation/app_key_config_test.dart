@@ -171,6 +171,23 @@ void main() {
   });
 
   group('APP_KEY in production (#350)', () {
+    test('the boot says what to run for an APP_KEY that cannot be used: '
+        'key:generate alone keeps the one that is there', () async {
+      for (final key in ['not-base64', 'base64:AAAA', 'base64:%%%']) {
+        await expectLater(
+          _builder({'APP_KEY': key}).create().boot(),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              contains('`dartisan key:generate --force`'),
+            ),
+          ),
+          reason: key,
+        );
+      }
+    });
+
     test('a production server does not start without APP_KEY', () async {
       final app = _builder({'APP_ENV': 'production'}).create();
       final port = await _freePort();

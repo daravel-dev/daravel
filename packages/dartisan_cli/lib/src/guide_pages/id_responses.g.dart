@@ -1077,9 +1077,10 @@ sebuah test mendapat body yang dikirim production.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
-didaftarkan untuk suatu tipe menambah solusi lain, dan dua solusi sudah
-bawaan, untuk binding container yang tidak ada (tempat mendaftarkannya)
-dan tabel yang tidak ada (`dartisan migrate`):
+didaftarkan untuk suatu tipe menambah solusi lain, dan yang sudah bawaan
+adalah solusi untuk binding container yang tidak ada (tempat
+mendaftarkannya), tabel yang tidak ada (`dartisan migrate`), dan `APP_KEY`
+yang belum diisi (`dartisan key:generate`) atau tidak bisa dipakai:
 
 ```dart
 .withExceptions((e) => e.solution<PaymentDeclined>(
@@ -1097,6 +1098,22 @@ dan tabel yang tidak ada (`dartisan migrate`):
 dari program yang berjalan). Tanpa `APP_DEBUG` semua ini tidak dibuat:
 body-nya `{"message": "Server Error"}`, tidak ada source yang dibaca, dan
 tidak ada query yang disimpan.
+
+Terminal juga membantu dengan `APP_DEBUG=true`: di atas stack trace exception
+yang tidak ditangani sebuah request, channel `console` dan `stderr` mencetak
+frame pertama milik aplikasi beserta baris source-nya, dan perintah dari solusi
+bawaan:
+
+```text
+2026-12-29T12:52:16.944Z [ERROR] Unhandled exception while handling GET /notes {"request_id":"..."}
+  error: ConfigException: APP_KEY is not set; Crypt needs it. Run `dartisan key:generate`.
+  at lib/app/http/controllers/note_controller.dart:18
+      return Crypt.encryptString(note.body);
+  run: dartisan key:generate
+#0      ...
+```
+
+Channel `json` dan channel file menulis yang selalu mereka tulis.
 
 ## Padanan Laravel
 

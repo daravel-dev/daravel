@@ -17,7 +17,7 @@ import 'request.dart';
 /// in its JSON (Ignition's solutions): from the exception itself
 /// ([ProvidesSolution]), from a provider registered with
 /// `ExceptionHandler.solution<T>()`, or built in (a missing binding, a
-/// missing table).
+/// missing table, a missing `APP_KEY`).
 final class Solution {
   /// A fix titled [title], explained by [description], with the [command]
   /// to run and the [docs] to read, when there are.
@@ -300,7 +300,6 @@ final class ErrorReport {
           ];
         }
       }
-      final package = frame.package;
       frames.add(
         ErrorFrame(
           uri: frame.uri,
@@ -308,11 +307,7 @@ final class ErrorReport {
           line: line,
           column: frame.column,
           member: frame.member ?? '<unknown>',
-          application:
-              !frame.isCore &&
-              !(package != null &&
-                  (package.startsWith('daravel') ||
-                      _infrastructure.contains(package))),
+          application: _isApplication(frame),
           excerpt: excerpt,
         ),
       );
@@ -338,6 +333,46 @@ final class ErrorReport {
       solutions: solutions,
       app: _app(),
     );
+  }
+
+  static bool _isApplication(Frame frame) {
+    final package = frame.package;
+    return !frame.isCore &&
+        !(package != null &&
+            (package.startsWith('daravel') ||
+                _infrastructure.contains(package)));
+  }
+
+  /// What a terminal shows above the stack trace of [error]: the first frame
+  /// of the application with its line of source, as far as [sources] can
+  /// read it, and the commands of the built-in fixes. Never fails.
+  static List<String> terminalNotes(
+    Object error,
+    StackTrace stackTrace,
+    SourceLocator sources,
+  ) {
+    final notes = <String>[];
+    try {
+      final frame = Trace.from(stackTrace).frames
+          .where((frame) => frame is! UnparsedFrame && _isApplication(frame))
+          .firstOrNull;
+      if (frame != null) {
+        final line = frame.line;
+        final file = _display(frame.uri);
+        notes.add('at ${line == null ? file : '$file:$line'}');
+        final lines = line == null ? null : sources.lines(frame.uri);
+        if (line != null && lines != null && line <= lines.length) {
+          notes.add('    ${_cut(lines[line - 1].trim(), _lineLimit)}');
+        }
+      }
+    } on Object {
+      // The notes are a help: the trace below says where it was.
+    }
+    return [
+      ...notes,
+      for (final fix in builtIn(error))
+        if (fix.command case final command?) 'run: $command',
+    ];
   }
 
   /// The report for the JSON body: Laravel's `file` and `line` (of [top]),
@@ -476,7 +511,8 @@ final class ErrorReport {
     };
   }
 
-  /// The built-in fixes for [error]: a missing binding, a missing table.
+  /// The built-in fixes for [error]: a missing binding, a missing table, an
+  /// application key that is missing or cannot be used.
   static List<Solution> builtIn(Object error) => switch (error) {
     BindingResolutionException(:final key, :final scope) => [
       Solution(
@@ -498,8 +534,37 @@ final class ErrorReport {
         command: 'dartisan migrate',
       ),
     ],
+    DaravelException(:final message) ||
+    StateError(:final message) when _missingKey.hasMatch(message) => const [
+      Solution(
+        'Generate an application key',
+        description:
+            'Encryption, sessions, signed URLs and tokens need APP_KEY, '
+            'which is not set. The command writes one to .env; then start '
+            'the server again.',
+        command: 'dartisan key:generate',
+      ),
+    ],
+    // The boot refuses such an APP_KEY itself.
+    DaravelException(:final message)
+        when message.startsWith('APP_KEY must be') =>
+      const [
+        Solution(
+          'Correct the application keys',
+          description:
+              'APP_KEY, and each of APP_PREVIOUS_KEYS (separated by commas), '
+              'is `base64:` followed by 32 bytes in base64. The boot checks '
+              'APP_KEY, so look at APP_PREVIOUS_KEYS in .env first: correct '
+              'the entry, or remove it when nothing is encrypted with it.',
+        ),
+      ],
     _ => const <Solution>[],
   };
+
+  /// Of the messages that ask for a key: `Crypt`, signed URLs, JWT guards.
+  static final RegExp _missingKey = RegExp(
+    r'\bAPP_KEY is not set|require APP_KEY|\(or APP_KEY\)',
+  );
 
   static final RegExp _missingTablePattern = RegExp(
     r'''no such table: ([\w.]+)|relation "([^"]+)" does not exist|Table '([^']+)' doesn't exist''',

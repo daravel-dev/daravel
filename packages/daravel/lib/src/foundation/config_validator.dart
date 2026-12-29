@@ -130,7 +130,7 @@ final class ConfigValidator {
         ConfigIssue(
           ConfigIssueLevel.error,
           'APP_KEY must be a base64 encoded 32-byte key in the form '
-          '"base64:..." (run `dartisan key:generate`).',
+          '"base64:..." (run `dartisan key:generate --force`).',
         ),
       ];
     }
@@ -140,7 +140,8 @@ final class ConfigValidator {
         return [
           ConfigIssue(
             ConfigIssueLevel.error,
-            'APP_KEY must decode to 32 bytes, got ${bytes.length}.',
+            'APP_KEY must decode to 32 bytes, got ${bytes.length} (run '
+            '`dartisan key:generate --force`).',
           ),
         ];
       }
@@ -161,7 +162,10 @@ final class ConfigValidator {
       }
     } on FormatException {
       return const [
-        ConfigIssue(ConfigIssueLevel.error, 'APP_KEY is not valid base64.'),
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'APP_KEY is not valid base64 (run `dartisan key:generate --force`).',
+        ),
       ];
     }
     return const [];

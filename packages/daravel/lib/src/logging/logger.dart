@@ -373,6 +373,11 @@ final class ConsoleHandler implements LogHandler {
   /// Whether each line starts with the channel.
   final bool showChannel;
 
+  /// Lines to print above a stack trace, by that trace. Asked for only when
+  /// a console prints it: the other handlers write the entry as it is.
+  @internal
+  static final Expando<List<String> Function()> notes = Expando();
+
   @override
   void handle(LogRecord record) {
     final buffer = StringBuffer()
@@ -394,10 +399,15 @@ final class ConsoleHandler implements LogHandler {
         ..write('\n  error: ')
         ..write(_escapeControls(_loggableString(record.error)));
     }
-    if (record.stackTrace != null) {
+    if (record.stackTrace case final trace?) {
+      for (final note in notes[trace]?.call() ?? const <String>[]) {
+        buffer
+          ..write('\n  ')
+          ..write(_escapeControls(note));
+      }
       buffer
         ..write('\n')
-        ..write(record.stackTrace);
+        ..write(trace);
     }
     final write = record.level.index >= LogLevel.warning.index ? _err : _out;
     write(buffer.toString());

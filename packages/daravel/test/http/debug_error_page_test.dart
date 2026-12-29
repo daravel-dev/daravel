@@ -185,6 +185,8 @@ void main() {
               App.make<_Unbound>();
               return 'unreachable';
             });
+            router.get('/crypt', (_) => Crypt.encryptString('a value'));
+            router.get('/signed', (_) => App.make<Router>().signedUrl('boom'));
             router.get('/table', (Request request) async {
               await DB.table('orders_441').get();
               return 'unreachable';
@@ -371,6 +373,35 @@ void main() {
       final table = (await html(application, '/table')).body;
       expect(table, contains('dartisan migrate'));
       expect(table, contains('orders_441'));
+    });
+
+    test('a missing APP_KEY: what to run', () async {
+      final application = await app();
+      for (final path in ['/crypt', '/signed']) {
+        final page = (await html(application, path)).body;
+        expect(page, contains('Generate an application key'), reason: path);
+        expect(page, contains('dartisan key:generate'), reason: path);
+        expect(
+          (await json(application, path)).jsonMap,
+          isNot(contains('solutions')),
+        );
+      }
+      final other = (await html(application, '/boom')).body;
+      expect(other, isNot(contains('key:generate')));
+    });
+
+    test('a key that cannot be used, which the boot lets pass among '
+        'APP_PREVIOUS_KEYS only: where to look, and no new APP_KEY', () async {
+      final application = await app(
+        env: {
+          'APP_KEY': Encrypter.generateKey(),
+          'APP_PREVIOUS_KEYS': 'base64:not-a-key-441!',
+        },
+      );
+      final page = (await html(application, '/crypt')).body;
+      expect(page, contains('Correct the application keys'));
+      expect(page, isNot(contains('Generate an application key')));
+      expect(page, isNot(contains('not-a-key-441')));
     });
 
     test('the page runs only its own script: the policy names its hash, '

@@ -1014,8 +1014,9 @@ Nor with `APP_ENV=testing`: a test gets the body that production sends.
 
 Solutions are fixes shown on the page: an exception can name its own
 (`implements ProvidesSolution`), a provider registered for a type adds
-more, and two are built in, for a missing container binding (where to bind
-it) and a missing table (`dartisan migrate`):
+more, and those for a missing container binding (where to bind it), a missing
+table (`dartisan migrate`) and an `APP_KEY` that is missing
+(`dartisan key:generate`) or cannot be used are built in:
 
 ```dart
 .withExceptions((e) => e.solution<PaymentDeclined>(
@@ -1033,6 +1034,22 @@ it) and a missing table (`dartisan migrate`):
 the packages of the running program). Without `APP_DEBUG` none of this is
 built: the body is `{"message": "Server Error"}`, no source is read and
 no query is kept.
+
+The terminal helps too with `APP_DEBUG=true`: above the stack trace of an
+exception that a request left unhandled, the `console` and `stderr` channels
+print the first frame of the application with its line of source, and the
+command of a built-in solution:
+
+```text
+2026-12-29T12:52:16.944Z [ERROR] Unhandled exception while handling GET /notes {"request_id":"..."}
+  error: ConfigException: APP_KEY is not set; Crypt needs it. Run `dartisan key:generate`.
+  at lib/app/http/controllers/note_controller.dart:18
+      return Crypt.encryptString(note.body);
+  run: dartisan key:generate
+#0      ...
+```
+
+The `json` and file channels write what they always wrote.
 
 ## Laravel equivalents
 
