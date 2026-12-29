@@ -355,6 +355,21 @@ final class S3Client {
         allowMalformed: allowMalformed,
       );
 
+  /// The `<Error>` in the body of a 200, also one without its end, and null
+  /// when there is none.
+  static String? _errorIn(List<int> body) {
+    final text = _text(body, allowMalformed: true);
+    final at = text.indexOf(RegExp(r'<Error[\s>]'));
+    return at < 0 ? null : text.substring(at);
+  }
+
+  static S3Exception _failed(String what, String error) => S3Exception(
+    'S3 $what: ${xmlValue(error, 'Message') ?? xmlValue(error, 'Code') ?? 'failed'}',
+    status: 200,
+    code: xmlValue(error, 'Code'),
+    requestId: xmlValue(error, 'RequestId'),
+  );
+
   /// Uploads an object.
   Future<void> putObject(
     String key,
@@ -416,14 +431,8 @@ final class S3Client {
     );
     // A copy can fail after the 200 has been sent: S3 then answers with an
     // <Error> body.
-    final text = _text(result.body, allowMalformed: true);
-    if (text.contains('<Error>')) {
-      throw S3Exception(
-        'S3 copy $from → $to: ${xmlValue(text, 'Message') ?? 'failed'}',
-        status: 200,
-        code: xmlValue(text, 'Code'),
-        requestId: xmlValue(text, 'RequestId'),
-      );
+    if (_errorIn(result.body) case final error?) {
+      throw _failed('copy $from → $to', error);
     }
   }
 
@@ -458,9 +467,12 @@ final class S3Client {
         body: body,
       );
       for (final error in xmlBlocks(_text(result.body), 'Error')) {
-        if (xmlValue(error, 'Key') case final String key) {
-          failed.add(key);
+        final key = xmlValue(error, 'Key');
+        if (key == null) {
+          // Not of one object: of the whole call.
+          throw _failed('delete', error);
         }
+        failed.add(key);
       }
     }
     return failed;
@@ -582,13 +594,8 @@ final class S3Client {
       body: body,
     );
     // Like a copy, completion reports late failures in a 200 body.
-    final text = _text(result.body, allowMalformed: true);
-    if (text.contains('<Error>')) {
-      throw S3Exception(
-        'S3 multipart upload of $key: ${xmlValue(text, 'Message') ?? 'failed'}',
-        status: 200,
-        code: xmlValue(text, 'Code'),
-      );
+    if (_errorIn(result.body) case final error?) {
+      throw _failed('multipart upload of $key', error);
     }
   }
 

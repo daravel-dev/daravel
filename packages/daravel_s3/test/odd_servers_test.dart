@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
@@ -94,6 +95,27 @@ void main() {
       );
       await expectLater(s3.files(), s3Error());
       await expectLater(s3.deleteDirectory('old'), s3Error());
+    });
+  });
+
+  group('an error in a 200', () {
+    const failed =
+        '<?xml version="1.0"?>\n<Error xmlns="http://s3.amazonaws.com/doc/">'
+        '<Code>InternalError</Code><Message>We failed.</Message></Error>';
+
+    test('of a delete is one', () async {
+      final s3 = await disk((request, _) {
+        if (request.method == 'POST') {
+          request.response.write(failed);
+        }
+      });
+      await expectLater(s3.delete('a'), s3Error('We failed.'));
+    });
+
+    test('of a copy is one, and a move keeps the file', () async {
+      final s3 = await disk((request, _) => request.response.write(failed));
+      await expectLater(s3.move('a', 'c'), s3Error('We failed.'));
+      expect(asked, ['PUT /b/c']);
     });
   });
 }
