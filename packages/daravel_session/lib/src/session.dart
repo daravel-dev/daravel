@@ -586,7 +586,7 @@ final class Session implements SessionStore {
       final List<Object?> list => [...list, value],
       // A PHP array with a gap in its numbers, or with names.
       final Map<Object?, Object?> map => <String, Object?>{
-        for (final MapEntry(:key, :value) in map.entries) '$key': value,
+        ..._named(map),
         '${_next(map)}': value,
       },
       _ => <Object?>[value],
@@ -888,6 +888,11 @@ final class Session implements SessionStore {
 
   static final RegExp _number = RegExp(r'^(0|[1-9][0-9]{0,18})$');
 
+  /// A copy of [map], with its keys as a dotted one names them.
+  static Map<String, Object?> _named(Map<Object?, Object?> map) => {
+    for (final MapEntry(:key, :value) in map.entries) '$key': value,
+  };
+
   /// The entries of [list] by their numbers, without the one at [except].
   static Map<String, Object?> _numbered(List<Object?> list, {int? except}) => {
     for (var i = 0; i < list.length; i++)
@@ -907,20 +912,17 @@ final class Session implements SessionStore {
     Object node = _attributes;
     for (var i = 0; i < parts.length - 1; i++) {
       final (_, child) = _entry(node, parts[i]);
+      // A copy: the application may hold what is there, or it takes no change.
       final Object next = switch (child) {
-        final Map<Object?, Object?> map => map,
-        // A copy: the application may hold the list, or one that takes no
-        // change. A map once its keys are no longer 0, 1, 2, ...
+        final Map<Object?, Object?> map => _named(map),
+        // A map once its keys are no longer 0, 1, 2, ...
         final List<Object?> list => switch (_place(parts[i + 1])) {
           final at? when at <= list.length => List<Object?>.of(list),
           _ => _numbered(list),
         },
         _ => <String, Object?>{},
       };
-      if (!identical(next, child)) {
-        _store(node, parts[i], next);
-        _touched = true;
-      }
+      _store(node, parts[i], next);
       node = next;
     }
     final (found, held) = _entry(node, parts.last);
@@ -956,8 +958,10 @@ final class Session implements SessionStore {
             ? node.sublist(0, at)
             : _numbered(node, except: at),
       );
+    } else if (parent.isEmpty) {
+      _attributes.remove(parts.last);
     } else if (node is Map<Object?, Object?>) {
-      node.remove(parts.last);
+      _assign(parent, _named(node)..remove(parts.last));
     }
     _touched = true;
   }

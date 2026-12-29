@@ -77,6 +77,41 @@ void main() {
       });
     });
 
+    test('put and forget change the session, not the maps in what the '
+        'application gave it', () async {
+      final session = await after((_) {});
+      final cart = [
+        {'sku': 'a', 'qty': 1},
+      ];
+      final user = {
+        'address': {'city': 'Denpasar'},
+      };
+      session
+        ..put('cart', cart)
+        ..put('cart.0.qty', 2)
+        ..forget('cart.0.sku')
+        ..put('user', user)
+        ..put('user.address.city', 'Ubud')
+        ..put('const', const [
+          {'qty': 1, 'sku': 'a'},
+        ])
+        ..put('const.0.qty', 2)
+        ..forget('const.0.sku');
+      expect(session.all['cart'], [
+        {'qty': 2},
+      ]);
+      expect(session.get<String>('user.address.city'), 'Ubud');
+      expect(session.all['const'], [
+        {'qty': 2},
+      ]);
+      expect(cart, [
+        {'sku': 'a', 'qty': 1},
+      ]);
+      expect(user, {
+        'address': {'city': 'Denpasar'},
+      });
+    });
+
     test('a list that takes no change is left as it is', () async {
       final session = await after((_) {});
       final given = List<Object?>.unmodifiable(['a', 'b']);
