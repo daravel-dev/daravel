@@ -690,6 +690,27 @@ void main() {
       expect(subscribes('private-orders.7'), 2);
     });
 
+    test('an authorization of the one before asks the endpoint for nothing '
+        'more', () async {
+      final tokens = <Completer<String>>[];
+      final client = echo(
+        auth: EchoAuth.bearer(() {
+          tokens.add(Completer());
+          return tokens.last.future;
+        }, endpoint: server.authEndpoint),
+      )..connect();
+      final channel = client.private('orders.7');
+      await until(() => tokens.length == 1, 'asked');
+      await server.drop();
+      await until(() => tokens.length == 2, 'asked again');
+      tokens[0].complete('old');
+      await settle();
+      expect(server.authRequests, isEmpty);
+      tokens[1].complete('new');
+      await until(() => channel.subscribed, 'subscribed');
+      expect(server.authRequests, hasLength(1));
+    });
+
     test('an authorization of the one before counts for nothing', () async {
       final asked = <Completer<Map<String, Object?>>>[];
       final client = echo(

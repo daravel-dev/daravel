@@ -94,12 +94,14 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
   /// authorizations, closed by [close].
   http.Client? _own;
 
-  /// The socket ids of connections that are gone, oldest first: an
-  /// authorization for one of them sends nothing more. Only the last
-  /// [_goneKept] are kept, which is enough: an authorization lasts
-  /// [timeout] at most. Other connections sharing this authorizer are not
-  /// in it, and go on.
-  final Set<String> _gone = {};
+  /// The socket ids of connections that are gone, oldest first, each with
+  /// the number of the [close] that said so: an authorization that began
+  /// before it sends nothing more, one that began after it is for another
+  /// connection with the same id. Only the last [_goneKept] are kept, which
+  /// is enough: an authorization lasts [timeout] at most. Other connections
+  /// sharing this authorizer are not in it, and go on.
+  final Map<String, int> _gone = {};
+  int _closes = 0;
   static const int _goneKept = 16;
 
   /// The clients made for a second request, each with the socket id it
@@ -107,16 +109,13 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
   final Map<http.Client, String> _second = {};
 
   @override
-  void open(String socketId) => _gone.remove(socketId);
-
-  @override
   void close(String? socketId) {
     if (socketId != null) {
       _gone
         ..remove(socketId)
-        ..add(socketId);
+        ..[socketId] = ++_closes;
       if (_gone.length > _goneKept) {
-        _gone.remove(_gone.first);
+        _gone.remove(_gone.keys.first);
       }
       _second.removeWhere((client, id) {
         if (id != socketId) {
@@ -194,6 +193,9 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
       return left > Duration.zero ? left : Duration.zero;
     }
 
+    final before = _gone[socketId];
+    bool gone() => _gone[socketId] != before;
+
     final token = switch (_token?.call()) {
       // A token that comes later than that has no reader, nor has its error.
       final Future<String?> asked => await asked.timeout(
@@ -202,8 +204,12 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
       ),
       final String? token => token,
     };
-    if (_gone.contains(socketId)) {
+    if (gone()) {
       throw EchoAuthException(channel, 0, 'closed');
+    }
+    // A callback that was busy, not waiting, has met no timeout.
+    if (left() == Duration.zero) {
+      throw EchoAuthException(channel, 0, 'timeout');
     }
     final requestHeaders = {
       'accept': 'application/json',
@@ -232,7 +238,7 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
         // the requests still using it. A client the application gave is
         // not asked twice, and nothing is sent for a connection that is
         // gone.
-        if (client != null || _gone.contains(socketId)) {
+        if (client != null || gone()) {
           rethrow;
         }
         if (left() == Duration.zero) {

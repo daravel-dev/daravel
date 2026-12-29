@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
 import 'package:daravel_reverb_client/src/secretbox.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
 import 'package:test/test.dart';
 
 import 'fake_pusher.dart';
@@ -140,6 +141,28 @@ void main() {
       token.complete('late');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(given.sent, 0);
+    });
+
+    test('a token callback that is busy for longer: nothing is sent', () async {
+      var asked = 0;
+      final asking = http_testing.MockClient((_) async {
+        asked++;
+        return http.Response('{"auth":"key:sig"}', 200);
+      });
+      final auth = EchoAuth.bearer(
+        () {
+          sleep(const Duration(milliseconds: 60));
+          return 'token';
+        },
+        endpoint: url(),
+        client: asking,
+        timeout: const Duration(milliseconds: 30),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+      expect(asked, 0);
     });
 
     test('the token and the request share one timeout', () async {

@@ -643,9 +643,6 @@ final class Echo {
           return;
         }
         _socketId = socketId;
-        if (auth case final ClosableEchoAuth closable) {
-          closable.open(socketId);
-        }
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
         _silent = 0;
