@@ -208,6 +208,13 @@ final class HorizonMaster {
   @internal
   Duration bootTimeout = const Duration(minutes: 1);
 
+  /// How long the master waits for one answer of a queue or a store before
+  /// it asks again in its next round: a question that is never answered
+  /// must not be its last. Longer than the limits the drivers have of their
+  /// own.
+  @internal
+  Duration answerTimeout = const Duration(minutes: 1);
+
   /// Why a kill needs a fresh process, or null when it does not: `sqlite_lock`
   /// for a SQLite file queue ([HorizonConfig.onSqliteFile]), whose write
   /// lock a killed worker keeps, or `sessions_not_terminable` for a
@@ -406,7 +413,11 @@ final class HorizonMaster {
   /// cannot be read, every command later than [start] is its own.
   Future<void> _readBaseline() async {
     try {
-      _signalAt = (await HorizonSignals.read(signals, name))?.$2 ?? 0;
+      final last = await HorizonSignals.read(
+        signals,
+        name,
+      ).timeout(answerTimeout);
+      _signalAt = last?.$2 ?? 0;
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
     }
@@ -415,7 +426,11 @@ final class HorizonMaster {
   Future<void> _poll() async {
     final List<(String, int)> commands;
     try {
-      commands = await HorizonSignals.readSince(signals, name, _signalAt);
+      commands = await HorizonSignals.readSince(
+        signals,
+        name,
+        _signalAt,
+      ).timeout(answerTimeout);
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
       return;
@@ -519,7 +534,11 @@ final class HorizonMaster {
 
   Future<void> _publishStatus() async {
     try {
-      await HorizonSignals.publishStatus(signals, name, status());
+      await HorizonSignals.publishStatus(
+        signals,
+        name,
+        status(),
+      ).timeout(answerTimeout);
     } on Object catch (e) {
       logger.warning('Could not publish the Horizon status: $e');
     }
@@ -616,9 +635,9 @@ final class HorizonMaster {
 
     for (final q in plan.queues) {
       running();
-      final size = await queue.size(q.value);
+      final size = await queue.size(q.value).timeout(answerTimeout);
       running();
-      final wait = await queue.oldestWait(q.value);
+      final wait = await queue.oldestWait(q.value).timeout(answerTimeout);
       running();
       final (arrival, service) = await _rates(q.value);
       loads.add(
@@ -678,7 +697,7 @@ final class HorizonMaster {
       return (null, null);
     }
     try {
-      final rates = await store.rates(queue);
+      final rates = await store.rates(queue).timeout(answerTimeout);
       final avg = rates['avg_ms'] as num?;
       return (
         (rates['per_second'] as num?)?.toDouble(),
