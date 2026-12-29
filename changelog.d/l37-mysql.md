@@ -7,3 +7,8 @@
 - MySQL and MariaDB: `dartisan migrate` ends with an error when the server stops answering while the lock of a migration is taken, and a migration that is committed is reported so when the server does not answer to the release of its lock. Both waited for ever.
 - MySQL and MariaDB, inside `DB.transaction`: a `SELECT` behind a comment (`/* report */ SELECT …`) ends five seconds after `DB_QUERY_TIMEOUT` when the server answers nothing any more, as one without a comment did. It waited for ever, with its connection.
 - MySQL: a process that goes on while its server is upgraded from 5.7 to 8 connects again. With `DB_STRICT=true` it asked each new connection for the `sql_mode` of 5.7 (`NO_AUTO_CREATE_USER`), which MySQL 8 refuses, until the process was started again.
+- MySQL and MariaDB: a `SET time_zone` of the application no longer reaches the next request that gets the connection. That one's `TIMESTAMP` values were stored off by the offset, and read back as if nothing were wrong.
+
+### Upgrade notes
+
+- MySQL and MariaDB: `DB.statement("SET time_zone = '…'")` outside `DB.transaction` no longer has an effect on later queries: its connection is closed after it, and the log says so once. Before, it held for whichever requests got that connection. Set `DB_TIMEZONE` for every connection, or run the `SET` and what needs it in one `DB.transaction` or one `DB.unprepared` script.

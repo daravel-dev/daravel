@@ -2656,6 +2656,23 @@ final class MySqlDriver
     );
   }
 
+  bool _warnedOfTimeZone = false;
+
+  /// Says once that a query set the time zone of its session.
+  void _warnOfTimeZone() {
+    if (_warnedOfTimeZone) {
+      return;
+    }
+    _warnedOfTimeZone = true;
+    final void Function(String) warn = onWarning ?? stderr.writeln;
+    warn(
+      'MySQL connection [$name]: a query set the time_zone of its session. Its '
+      'connection is closed after it, so the next query has the time zone of '
+      'the configuration again. Set it with DB_TIMEZONE for every connection, '
+      'or inside the DB.transaction that needs it.',
+    );
+  }
+
   /// What each connection's counts were when last added to [metrics].
   final Expando<_StatementCounts> _counted = Expando<_StatementCounts>();
 
@@ -2803,6 +2820,7 @@ final class MySqlDriver
     dialect,
     _columns,
     mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
+    onZoneSet: _warnOfTimeZone,
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
@@ -3128,6 +3146,7 @@ final class _MySqlExecutor
     this.dialect,
     this._columns, {
     required this.mayKill,
+    required this.onZoneSet,
     this.serverSide = false,
     this.inTransaction = false,
   }) : _told = _connection.transactionOpen;
@@ -3139,6 +3158,10 @@ final class _MySqlExecutor
 
   /// Whether another connection reaches this one's session.
   final my.MayKill mayKill;
+
+  /// Told of a single statement outside a transaction that sets the time zone
+  /// of the session, which ends with the call.
+  final void Function() onZoneSet;
   final Duration? _queryTimeout;
 
   /// The server bounds statements (`max_execution_time`).
@@ -3273,6 +3296,17 @@ final class _MySqlExecutor
   /// more. MariaDB's `SET STATEMENT ... FOR` ends with its statement.
   static bool _setsChecks(String sql, {required bool script}) =>
       _checks.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  /// The same for the time zone of the session, by which the server reads and
+  /// writes each `TIMESTAMP`: those of the next user would be shifted, and
+  /// nothing would say so. Outside a transaction too.
+  static bool _setsTimeZone(String sql, {required bool script}) =>
+      _timeZone.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  static final RegExp _timeZone = RegExp(
+    r'\btime_zone\b',
+    caseSensitive: false,
+  );
 
   static final RegExp _setStatement = RegExp(
     r'^\s*SET\s+STATEMENT\s',
@@ -3587,9 +3621,17 @@ final class _MySqlExecutor
     }
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
-    if (inTransaction && changes && _setsChecks(sql, script: !checked)) {
-      // Before it is sent: a cancel may come before its answer.
-      _connection.closeOnRelease = true;
+    // Before it is sent: a cancel may come before its answer.
+    if (changes) {
+      if (inTransaction && _setsChecks(sql, script: !checked)) {
+        _connection.closeOnRelease = true;
+      }
+      if (_setsTimeZone(sql, script: !checked)) {
+        _connection.closeOnRelease = true;
+        if (!inTransaction && checked) {
+          onZoneSet();
+        }
+      }
     }
     // Before a turn is asked for: a value's own code (`toJson`) may start a
     // statement, which would come into it.
