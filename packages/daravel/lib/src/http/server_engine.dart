@@ -2779,6 +2779,7 @@ final class ServerEngine {
       await socket.close(WebSocketStatus.internalServerError);
     } finally {
       _sockets.remove(socket);
+      _goingAway.remove(socket)?.cancel();
       await kernel.terminate(request, response);
     }
   }
@@ -2852,6 +2853,11 @@ final class ServerEngine {
       // closes the idle ones in this very turn.
       _connections.mayBeUnread = true;
       unawaited(_socket?.finish()); // also when it still takes some in
+      for (final MapEntry(key: socket, value: timer)
+          in _goingAway.entries.toList()) {
+        timer.cancel();
+        _sendAway(socket);
+      }
       _grace?.complete();
       _grace = null;
       _idle?.complete();
@@ -3114,20 +3120,27 @@ final class ServerEngine {
   static const Duration _lateListen = Duration(seconds: 5);
 
   /// Closes [socket] `goingAway` at once, or at a random moment within its
-  /// route's drain [spread] (bounded by the shutdown timeout).
+  /// route's drain [spread] (bounded by what is left of the shutdown timeout),
+  /// which a forced stop does not wait for.
   void _closeGoingAway(WebSocket socket, Duration? spread) {
-    void close() => unawaited(
-      socket.close(WebSocketStatus.goingAway, 'Server shutting down'),
-    );
-    final bound = spread == null || spread < options.shutdownTimeout
-        ? spread
-        : options.shutdownTimeout;
-    if (bound == null || bound <= Duration.zero) {
-      close();
-    } else {
-      Timer(bound * _drainRandom.nextDouble(), close);
+    final left = options.shutdownTimeout - _sinceStop.elapsed;
+    final bound = spread == null || spread < left ? spread : left;
+    if (_forced || bound == null || bound <= Duration.zero) {
+      _sendAway(socket);
+    } else if (_sockets.containsKey(socket)) {
+      _goingAway[socket] = Timer(
+        bound * _drainRandom.nextDouble(),
+        () => _sendAway(socket),
+      );
     }
   }
+
+  /// The open ones that are to go away at their moment within the spread.
+  final Map<WebSocket, Timer> _goingAway = <WebSocket, Timer>{};
+
+  static void _sendAway(WebSocket socket) => unawaited(
+    socket.close(WebSocketStatus.goingAway, 'Server shutting down'),
+  );
 
   void _installSignalHandlers() {
     _signals.add(

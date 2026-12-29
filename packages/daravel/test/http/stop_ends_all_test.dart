@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// What a stop has to end whatever else fails or waits: the port, the
 /// WebSockets, the timers and the requests in line.
 void main() {
@@ -155,4 +157,87 @@ void main() {
       expect(engine.shedRequests, 0);
     },
   );
+
+  group('a WebSocket with a drain spread', () {
+    /// Longer than any that is not for the spread.
+    const longTimer = Duration(seconds: 10);
+
+    /// The timers for the spread that the stop has started.
+    late List<Timer> timers;
+    Future<void> stop(ServerEngine engine, {bool force = false}) => runZoned(
+      () => engine.stop(force: force),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, f) {
+          final timer = parent.createTimer(
+            zone,
+            // The end of the spread, whatever is drawn.
+            duration > longTimer ? const Duration(hours: 1) : duration,
+            f,
+          );
+          if (duration > longTimer) {
+            timers.add(timer);
+          }
+          return timer;
+        },
+      ),
+    );
+
+    Future<(ServerEngine, WebSocket)> connected() async {
+      timers = [];
+      final engine = await make(drainSpread: const Duration(hours: 1000));
+      await engine.start();
+      final client = await WebSocket.connect(
+        'ws://127.0.0.1:${engine.port}/socket',
+      );
+      addTearDown(client.close);
+      await waitFor(() => engine.openWebSockets == 1, 'it is open');
+      return (engine, client);
+    }
+
+    Future<void> isSentAway(ServerEngine engine, WebSocket client) async {
+      await client.drain<void>().timeout(const Duration(seconds: 5));
+      expect(client.closeCode, WebSocketStatus.goingAway);
+      await waitFor(() => engine.openWebSockets == 0, 'the session ends');
+      expect(timers.where((it) => it.isActive), isEmpty);
+    }
+
+    test('is closed at once by a forced stop', () async {
+      if (dartIoOnly('relic_native does not serve WebSockets')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (engine, client) = await connected();
+      await stop(engine, force: true);
+      await isSentAway(engine, client);
+    });
+
+    test('is closed at once by a forced stop that ends an earlier '
+        'one', () async {
+      if (dartIoOnly('relic_native does not serve WebSockets')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (engine, client) = await connected();
+      await stop(engine);
+      expect(engine.openWebSockets, 1);
+      await stop(engine, force: true);
+      await isSentAway(engine, client);
+    });
+
+    test('leaves no timer behind when it closes before its time', () async {
+      if (dartIoOnly('relic_native does not serve WebSockets')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (engine, client) = await connected();
+      await stop(engine);
+      expect(timers.where((it) => it.isActive), isNotEmpty);
+      await client.close();
+      await waitFor(() => engine.openWebSockets == 0, 'the session ends');
+      expect(timers.where((it) => it.isActive), isEmpty);
+    });
+  });
 }
