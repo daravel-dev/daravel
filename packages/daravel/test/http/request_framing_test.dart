@@ -709,6 +709,19 @@ void main() {
       );
       final one = 'GET /a HTTP/1.1\r\nConnection: ${'upgrade,' * 40}\r\n\r\n';
       expect(handOn(one, const []), one);
+      // Not where a body would get lost: dart:io gives a request that asks for
+      // an upgrade none.
+      for (final (fields, body, end) in [
+        ('Content-Length: 5\r\n', 'hello', ''),
+        ('Transfer-Encoding: chunked\r\n', chunkedBody, '0\r\n\r\n'),
+      ]) {
+        final lines = 'GET /a HTTP/1.1\r\n$fields${line * (most + 1)}';
+        final sent = '$lines\r\n$body$follow';
+        expect(handOn(sent, const []), '$lines$marker\r\n$end');
+        // One to a WebSocket stays as it came.
+        final socket = '${lines}Upgrade: websocket\r\n\r\n$body';
+        expect(handOn(socket, const []), socket);
+      }
       // The next head of the connection starts anew.
       expect(
         handOn('${head(most)}${head(most)}', const []),

@@ -46,7 +46,9 @@ import 'stop_census.dart';
 /// ignore an upgrade (RFC 9110 §7.8), and only one to a WebSocket is served
 /// here: for any other, such as the `h2c` that Java's `HttpClient` asks for
 /// with its first request, `upgrade` is taken out of `Connection`. Until the
-/// head ends or names `websocket`, it is held back from that line on.
+/// head ends or names `websocket`, it is held back from that line on. Where
+/// more than a few bytes would have to go with it, it stays, and a request
+/// with a body, which would lose that, is refused.
 ///
 /// `dart:io` puts each header it reads into a map, and a client can choose
 /// tens of thousands of names that want one place there. So of a head with
@@ -166,6 +168,9 @@ final class RequestFraming {
   /// Whether `upgrade` stays in this head: it is to a WebSocket, or more than
   /// [_takenOutLimit] would have to go.
   bool _keepsUpgrade = false;
+
+  /// Whether it is to a WebSocket.
+  bool _isToWebSocket = false;
 
   /// How many bytes of this head go with `upgrade`. The limits on a head
   /// (`HTTP_MAX_HEADER_BYTES`) count what `dart:io` read of it, and so
@@ -945,7 +950,7 @@ final class RequestFraming {
             .decode(Uint8List.sublistView(bytes, 0, length))
             .toLowerCase()
             .contains('websocket')) {
-          _keepsUpgrade = true;
+          _isToWebSocket = _keepsUpgrade = true;
           _upgradeLines = const [];
         }
       case _Header.other:
@@ -986,7 +991,11 @@ final class RequestFraming {
       return;
     }
     if (_upgrade && !_ignoresUpgrade) {
-      _mode = _Mode.pass; // the connection is no longer HTTP
+      // dart:io gives it no body: one that is to nothing served here would
+      // lose its own.
+      _mode = !_isToWebSocket && (_transfer || _length > 0)
+          ? _Mode.refused
+          : _Mode.pass; // the connection is no longer HTTP
       return;
     }
 
@@ -1032,6 +1041,7 @@ final class RequestFraming {
     _length = 0;
     _upgrade = false;
     _keepsUpgrade = false;
+    _isToWebSocket = false;
     _takenOut = 0;
     _hosts = 0;
     _inQuery = false;
