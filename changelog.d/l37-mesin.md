@@ -8,6 +8,7 @@
 - `ServerEngine.start()` called again while the first call still binds throws the `StateError` it throws for a server that runs. Both bound a port, and a stop closed only the second.
 - A callback of the handler limit (`onHandlerLimit`) that throws is logged. It ended a stop with the port still open.
 - The answer to an upload that was not read says `Connection: close` when it is streamed too. The connection was closed behind it without a word.
+- With `HTTP_MAX_CONCURRENCY=auto`, a handler that waited for a quiet pool and worked a moment later is counted once. It counted twice, so with a second pool that has a queue the limit stayed up to twice as high as meant.
 - A `ServerTransport` is given no body in any answer to a `HEAD`. One held in memory came with its bytes, also when the server answered itself (`503`, `431`, `400`); both engines of `daravel_native` left them out by themselves.
 - An answer of the server itself (`503`, `431`, `400`) that a `ServerTransport` cannot write ends its connection (`ServerTransportExchange.abort`), as any other does.
 
