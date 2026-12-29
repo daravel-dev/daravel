@@ -764,10 +764,11 @@ final class JobProcessor {
     // handler (failsAfterTimeout, for a worker killed past it, is this rule).
     // The handler's future was abandoned, not cancelled: it is still running.
     // A job on its last try never runs again, whatever becomes of it here.
-    final canRunBeside =
-        timedOut &&
-        ctx.abandoned &&
-        !_exhausted(payload, queued.attempts, maxTries);
+    // Nor does one of the `sync` queue, whatever window it has (Laravel's
+    // `SyncQueue::handleException` fails it at once).
+    final lastTry =
+        driver is SyncQueue || _exhausted(payload, queued.attempts, maxTries);
+    final canRunBeside = timedOut && ctx.abandoned && !lastTry;
     // A step that fails (the store is down) leaves the job reserved: it runs
     // again once that ends, also one that was to fail with tries left.
     void stillReserved() {
@@ -790,12 +791,12 @@ final class JobProcessor {
     final exhausted =
         failure != null ||
         missingModel ||
+        lastTry ||
         (timedOut
             ? await orStillReserved(
                 failsAfterTimeout(payload, queued.attempts, tries: maxTries),
               )
-            : _exhausted(payload, queued.attempts, maxTries) ||
-                  !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
+            : !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
       JobExceptionOccurred(
         connection: _nameOf(driver),
