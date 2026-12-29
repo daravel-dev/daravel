@@ -132,4 +132,16 @@ void main() {
     await expectLater(s3.exists('a.txt'), s3Error('302'));
     expect(asked, ['GET /b/a.txt', 'HEAD /b/a.txt']);
   });
+
+  for (final status in [408, 429]) {
+    test('$status is sent again, as S3 says 503', () async {
+      final s3 = await disk((request, _) {
+        if (asked.length < 3) {
+          request.response.statusCode = status;
+        }
+      }, retries: 3);
+      await s3.put('a', 'x');
+      expect(asked, hasLength(3));
+    });
+  }
 }

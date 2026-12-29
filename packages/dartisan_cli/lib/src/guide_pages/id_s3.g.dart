@@ -291,14 +291,15 @@ pada CI, atau di server apa pun yang kompatibel dengan S3:
 ## Di jaringan
 
 Sebuah request boleh memakai `timeout` (5 menit) untuk mengirim body dan
-menerima header response-nya, dan body response boleh diam selama itu;
-lewat dari itu request dibatalkan atau body-nya diputus dengan
+menerima header response-nya, dan body response boleh diam selama itu; lewat
+dari itu request dibatalkan atau body-nya diputus dengan
 `ConnectionException` (`isTimeout`), dan socket-nya tidak dikembalikan ke
 pool. Pemanggilan yang dijawab S3 dengan `500`, `502`, `503` (`SlowDown`)
-atau `504`, atau yang koneksinya gagal sebelum ada response, dikirim ulang
-paling banyak `retries` (3) kali lagi setelah `retryDelay` (100 ms) yang
-digandakan tiap kali dengan jitter, seperti SDK AWS; setiap pemanggilan
-membawa seluruh body-nya, sehingga pengiriman ulang persis sama.
+atau `504`, atau `408` atau `429` dari server lain, atau yang koneksinya
+gagal sebelum ada response, dikirim ulang paling banyak `retries` (3) kali
+lagi setelah `retryDelay` (100 ms) yang digandakan tiap kali dengan jitter,
+seperti SDK AWS; setiap pemanggilan membawa seluruh body-nya, sehingga
+pengiriman ulang persis sama.
 
 ## Batasan
 

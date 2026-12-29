@@ -77,8 +77,9 @@ final class S3Client {
   final Duration timeout;
 
   /// How many more times a call is sent when the connection failed or S3
-  /// answered 500, 502, 503 (`SlowDown`) or 504, as the AWS SDKs do: the
-  /// wait is [retryDelay] doubled each time with jitter, capped at 20 s.
+  /// answered 500, 502, 503 (`SlowDown`) or 504, as the AWS SDKs do, or 408
+  /// or 429, as Google Cloud Storage and Cloudflare R2 say it: the wait is
+  /// [retryDelay] doubled each time with jitter, capped at 20 s.
   /// Every call carries its whole body in memory, so a resend is exact,
   /// and every S3 call here is idempotent.
   final int retries;
@@ -105,7 +106,7 @@ final class S3Client {
   }
 
   static bool _retryable(int status) =>
-      status == 500 || status == 502 || status == 503 || status == 504;
+      const {408, 429, 500, 502, 503, 504}.contains(status);
 
   /// The URL of [key] (empty for the bucket), with [query] in canonical
   /// order.

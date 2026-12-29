@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- `daravel_s3`: a call that the server answers with `429` or `408` is sent again after a wait, as one with `503` is: Google Cloud Storage and Cloudflare R2 say "slower" that way, and an upload in a busy moment was an error at once.
 - `daravel_s3`: a redirect is an error, as for a `PUT` before. `get` and `readStream` followed one and gave the page it led to, such as the login page of a proxy or the `https` address without a valid signature, as the content of the file, and `exists` was true for every name.
 - `daravel_s3`: an `<Error>` in the body of a `200` counts however it is written. `delete` and `deleteDirectory` said that all was gone when the server answered with an error of the whole call, and `copy` took an `<Error xmlns="...">` for a copy: a `move` then deleted the only one there was.
 - `daravel_s3`: a listing (`files`, `allFiles`, `directories`, `deleteDirectory`) that the server cuts at 1,000 names without saying where it goes on, as one does that only knows the first version of the call, is an `S3Exception`; it passed for the whole. So is an answer that is no listing (the page of a proxy), which passed for an empty directory, and a server that names the same place again no longer keeps the caller in a loop for ever.

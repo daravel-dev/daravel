@@ -284,10 +284,11 @@ A request may take `timeout` (5 minutes) to send its body and get its
 response headers, and a response body may go quiet for that long; past it
 the request is aborted or the body cut off with a `ConnectionException`
 (`isTimeout`), and the socket is not returned to the pool. A call that S3
-answers `500`, `502`, `503` (`SlowDown`) or `504`, or whose connection
-fails before any response, is sent again up to `retries` (3) more times
-after `retryDelay` (100 ms) doubled each time with jitter, as the AWS
-SDKs do; every call carries its whole body, so a resend is exact.
+answers `500`, `502`, `503` (`SlowDown`) or `504`, or `408` or `429` as
+other servers say it, or whose connection fails before any response, is sent
+again up to `retries` (3) more times after `retryDelay` (100 ms) doubled
+each time with jitter, as the AWS SDKs do; every call carries its whole
+body, so a resend is exact.
 
 ## Limits
 
