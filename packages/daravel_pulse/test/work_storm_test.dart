@@ -106,6 +106,13 @@ void main() {
               await _repeat(6);
               return 'ok';
             });
+            router.get('/fails', (_) async {
+              await Queue.push(
+                const _Lookups(1, fails: true),
+                connection: 'sync',
+              );
+              return 'ok';
+            });
             // Three lookups of its own, and jobs that run at once.
             router.get('/pushes/{jobs}/{times}', (Request request) async {
               await _repeat(3);
@@ -215,6 +222,34 @@ void main() {
         await _LeavesWork.left;
       });
       expect(rows(), isEmpty);
+    });
+  });
+
+  group('the exception of a job', () {
+    List<Map<String, Object?>> exceptions() =>
+        (PulseSnapshot.build(
+                  [app.container.make<PulseRecorder>().report()],
+                  window: const Duration(hours: 1),
+                  now: Clock.now(),
+                )['exceptions']!
+                as List<Object?>)
+            .cast<Map<String, Object?>>();
+
+    test('that a worker runs is on the card, once for each attempt', () async {
+      await app.run(() async {
+        await Queue.push(const _Lookups(1, fails: true));
+        await work();
+      });
+      expect(exceptions().single, containsPair('message', 'Bad state: boom'));
+      expect(exceptions().single, containsPair('count', 2));
+      expect(exceptions().single['location'], contains('work_storm_test.dart'));
+    });
+
+    test('of the sync driver is there too, once: the request that ran it '
+        'does not see it', () async {
+      final response = await app.handle(Request.fake(path: '/fails'));
+      expect(response.status, 200);
+      expect(exceptions().single, containsPair('count', 1));
     });
   });
 

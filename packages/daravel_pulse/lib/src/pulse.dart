@@ -158,7 +158,7 @@ abstract final class Pulse {
     container.make<MiddlewareRegistry>().prepend(
       PulseMiddleware(recorder, config, except: base),
     );
-    container.make<ExceptionHandler>().report<Object>((error, stack, _) {
+    void exception(Object error, StackTrace stack) {
       final client =
           (error is HttpException && error.status < 500) ||
           // An answer whatever its status, which Laravel does not report.
@@ -167,7 +167,11 @@ abstract final class Pulse {
       if (!client) {
         recorder.recordException(error, stack);
       }
-    });
+    }
+
+    container.make<ExceptionHandler>().report<Object>(
+      (error, stack, _) => exception(error, stack),
+    );
     final work = _WorkTallies(recorder, config);
     container.make<DatabaseManager>().listen((QueryExecuted query) {
       if (DatabasePulseStorage.writing) {
@@ -200,6 +204,12 @@ abstract final class Pulse {
         }
       })
       ..listen<ShadowParityDrift>(recorder.recordParityDrift)
+      // Each attempt, as Laravel's worker reports it (Worker::runJob): the
+      // handler above hears of requests only.
+      ..listen<JobExceptionOccurred>(
+        (JobExceptionOccurred job) =>
+            exception(job.error, job.stackTrace ?? StackTrace.empty),
+      )
       ..listen<JobFailed>(
         (JobFailed job) => recorder.recordJob(
           job.jobName,
@@ -477,10 +487,13 @@ abstract final class Pulse {
     }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
-    if (!channel.isRemote) {
+    if (channel.isRemote) {
+      await _share(recorder, channel);
+    } else if (channel is! LocalCoordinatorChannel) {
       return [own];
     }
-    await _share(recorder, channel);
+    // With one isolate the coordinator is in it: the embedded workers, in
+    // isolates of their own, send it theirs.
     final all = await PulseWorkerShare(
       channel,
       topic,
