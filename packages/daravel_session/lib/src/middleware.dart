@@ -489,8 +489,8 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
     this.addHttpCookie = true,
   });
 
-  /// Paths (`webhooks/*`) or whole URLs (`https://shop.test/hooks/*`); a `*`
-  /// stands for any text, as in Laravel.
+  /// Paths (`webhooks/*`) or, with a scheme, whole URLs with their query
+  /// (`https://shop.test/hooks/*`); a `*` stands for any text.
   final List<String> except;
 
   /// Whether to set the `XSRF-TOKEN` cookie.
@@ -533,8 +533,9 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
   static bool _isReading(Request request) =>
       const {'HEAD', 'GET', 'OPTIONS'}.contains(request.method);
 
-  /// Laravel's `ExcludesPaths`: a pattern is of the path or of the whole URL,
-  /// and `*` in it stands for any text.
+  /// Laravel's `ExcludesPaths`, but for one thing: a pattern without a scheme
+  /// is of the path only. Laravel looks for it in the whole URL as well, where
+  /// `*webhook` exempts `/account?next=webhook`.
   bool _isExcepted(Request request) {
     final path = _trimmed(request.path);
     for (final pattern in except) {
@@ -546,7 +547,7 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
         '^${clean.split('*').map(RegExp.escape).join('.*')}\$',
         dotAll: true,
       ).hasMatch;
-      if (matches(path) || matches(request.fullUrl)) {
+      if (matches(clean.contains('://') ? request.fullUrl : path)) {
         return true;
       }
     }

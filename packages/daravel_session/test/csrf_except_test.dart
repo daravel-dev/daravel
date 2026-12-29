@@ -36,6 +36,9 @@ void main() {
     ('/shops/7/webhook', 'shops/*/webhook'),
     ('/shops/7/webhook', '*/webhook'),
     ('/webhooks/pay', 'http://localhost/webhooks/*'),
+    // fullUrlIs() has the query in it.
+    ('/webhooks/pay?id=7', 'http://localhost/webhooks/*'),
+    ('/webhooks/pay?id=7', 'webhooks/pay'),
   ]) {
     test('$pattern exempts $path', () async {
       expect(await post(path, pattern), 200);
@@ -48,6 +51,10 @@ void main() {
     ('/webhooksXpay', 'webhooks.pay'),
     ('/webhooks/pay', 'https://localhost/webhooks/*'),
     ('/other', 'http://localhost/webhooks/*'),
+    // A path is not looked for in the rest of the URL: anybody can write that.
+    ('/account?next=webhook', '*webhook'),
+    ('/account?next=/webhook', '*/webhook'),
+    ('/account', '*localhost/account'),
   ]) {
     test('$pattern does not exempt $path', () async {
       expect(await post(path, pattern), 419);
