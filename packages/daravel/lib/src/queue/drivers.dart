@@ -21,6 +21,12 @@ import '../database/schema/schema_builder.dart';
 import '../server/coordinator.dart';
 import 'job.dart';
 
+/// [seconds] since the epoch, for a time that is only shown: 0, as when there
+/// is none, when a [DateTime] cannot hold it, which would keep the job from
+/// running and from failing.
+int _shownMoment(num? seconds) =>
+    seconds != null && seconds.abs() <= 8640000000000 ? seconds.toInt() : 0;
+
 /// JSON envelope stored by every driver. Top-level keys mirror Laravel's
 /// payload (`uuid`, `displayName`, `job`, `maxTries`, …); `data` holds the
 /// Dart job's own JSON, so payloads are not cross-runtime (§4.4).
@@ -90,7 +96,7 @@ final class JobPayload {
     timeout: Duration(
       milliseconds: (((json['timeout'] as num?) ?? 60) * 1000).round(),
     ),
-    pushedAt: (json['pushedAt'] as num?)?.toInt() ?? 0,
+    pushedAt: _shownMoment(json['pushedAt'] as num?),
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
     uniqueOwner: json['uniqueOwner'] as String?,
@@ -416,7 +422,8 @@ final class QueuedJobView {
     final job = json['job'];
     final jobName = job is String ? job : '';
     final display = json['displayName'];
-    final pushed = json['pushedAt'];
+    final pushedAt = json['pushedAt'];
+    final pushed = _shownMoment(pushedAt is num ? pushedAt : null);
     return QueuedJobView(
       id: id,
       uuid: json['uuid'] is String ? json['uuid']! as String : '',
@@ -430,11 +437,8 @@ final class QueuedJobView {
                 : const <Object?>[])
           if (tag is String) tag,
       ],
-      pushedAt: pushed is num && pushed > 0
-          ? DateTime.fromMillisecondsSinceEpoch(
-              pushed.toInt() * 1000,
-              isUtc: true,
-            )
+      pushedAt: pushed > 0
+          ? DateTime.fromMillisecondsSinceEpoch(pushed * 1000, isUtc: true)
           : null,
       availableAt: availableAt,
       attempts: attempts,
