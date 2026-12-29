@@ -614,7 +614,13 @@ final class Session implements SessionStore {
         int.tryParse(text, radix: 10) ?? double.tryParse(text),
       final other => other,
     };
-    final value = (held is num && held.isFinite ? held.toInt() : 0) + amount;
+    final number = switch (held) {
+      final int number => number,
+      // Further on, an int is not what the double says.
+      final double number when number.abs() <= 1 << 53 => number.toInt(),
+      _ => 0,
+    };
+    final value = number + amount;
     put(key, value);
     return value;
   }

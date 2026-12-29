@@ -637,10 +637,16 @@ void main() {
         ('-5', -4),
         ('1e999', 1),
         ('five', 1),
+        ('9007199254740993', 9007199254740994),
+        // An int does not hold it.
+        ('1e20', 1),
+        ('-1e20', 1),
       ]) {
         session.put('qty', text);
         expect(session.increment('qty'), next, reason: "'$text'");
       }
+      session.put('qty', 1e20);
+      expect(session.increment('qty'), isNonNegative);
     });
 
     test('an invalid cookie id is replaced', () {
