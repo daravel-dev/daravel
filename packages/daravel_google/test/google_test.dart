@@ -960,8 +960,10 @@ void main() {
         'GOOGLE_APPLICATION_CREDENTIALS': '',
         'GOOGLE_CALENDAR_ID': ' ',
         'GOOGLE_CALENDAR_IMPERSONATE': '',
+        'APP_TIMEZONE': '',
       }),
     );
+    expect(config.timeZone, 'UTC');
     expect(config.redirectUri, isNull);
     expect(config.credentials, isNull);
     expect(config.calendarId, 'primary');

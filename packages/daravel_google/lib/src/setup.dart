@@ -42,7 +42,7 @@ final class GoogleConfig implements ConfigSection {
       credentials: read('GOOGLE_APPLICATION_CREDENTIALS'),
       calendarId: read('GOOGLE_CALENDAR_ID') ?? 'primary',
       impersonate: read('GOOGLE_CALENDAR_IMPERSONATE'),
-      timeZone: env.string('APP_TIMEZONE', 'UTC'),
+      timeZone: read('APP_TIMEZONE') ?? 'UTC',
     );
   }
 
