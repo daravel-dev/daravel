@@ -585,8 +585,8 @@ final class ServeOptions {
   ///
   /// The system of a client that reads slowly makes room in steps, and
   /// takes nothing between two of them: a limit of a few seconds cuts such
-  /// clients. Only Linux tells which bytes arrived; elsewhere what counts is
-  /// what the server's own system took.
+  /// clients. On `dart:io` it holds on Linux alone, which tells how many bytes
+  /// arrived; elsewhere no client is disconnected for this.
   final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a

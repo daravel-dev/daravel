@@ -1846,9 +1846,10 @@ menghitung sendiri. Yang sengaja berbeda:
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT` (60
   detik), diputus; yang membaca pelan tidak. `dart:io` berlaku sama setelah
-  `HTTP_SEND_TIMEOUT`, dan menutup koneksi client `Response.sse` yang
-  [diputus karena lambat](responses.md) setelah 30 detik. `core` menghitung
-  apa yang diambil sistem server, `dart:io` di Linux apa yang sudah sampai.
+  `HTTP_SEND_TIMEOUT` di Linux, menurut byte yang sudah sampai, dan tetap
+  menunggu klien seperti itu di sistem lain, yang tidak memberi tahu berapa.
+  Koneksi client `Response.sse` yang [diputus karena lambat](responses.md)
+  ditutupnya setelah 30 detik.
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,

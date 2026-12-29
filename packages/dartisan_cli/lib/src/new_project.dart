@@ -599,7 +599,8 @@ HTTP_CANCEL_ON_TIMEOUT=enforce
 # Seconds a keep-alive connection may sit idle before the server closes it.
 # HTTP_IDLE_TIMEOUT=60
 # Seconds a client may take nothing of its answer before the server
-# disconnects it (0 for no limit); one that reads slowly is not.
+# disconnects it (0 for no limit); one that reads slowly is not. With dart:io
+# it holds on Linux alone, which tells how many bytes a client took.
 # HTTP_SEND_TIMEOUT=60
 # How long a response of 1 MiB or more waits for a free worker isolate of
 # CompressResponseMiddleware before it is sent uncompressed.

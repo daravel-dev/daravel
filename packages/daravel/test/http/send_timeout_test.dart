@@ -10,8 +10,13 @@ import 'support/raw_exchange.dart';
 
 /// `HTTP_SEND_TIMEOUT`: a client that takes nothing of its answer for that
 /// long is disconnected, and nothing is held for it any more. One that reads
-/// slowly is not, nor a stream that has nothing to send.
+/// slowly is not, nor a stream that has nothing to send. Only Linux tells how
+/// many bytes a client took: elsewhere nobody is disconnected.
 void main() {
+  final onlyLinux = Platform.isLinux
+      ? null
+      : 'the system does not tell how many bytes a client took';
+
   const size = 16 << 20;
   const limit = Duration(seconds: 1);
 
@@ -154,7 +159,7 @@ void main() {
   Future<void> underWay() async =>
       expect(await until(() => engine.inFlight == 1, soon), isTrue);
 
-  group('a client that never reads is given up', () {
+  group('a client that never reads is given up', skip: onlyLinux, () {
     for (final kind in [
       'bytes',
       'json',
@@ -204,6 +209,18 @@ void main() {
       expect(next.status, 200);
     });
   });
+
+  test(
+    'where the system does not tell what it took it is waited for',
+    () async {
+      await serve();
+      await ask('/api/bytes');
+      await underWay();
+      await Future<void>.delayed(limit * 6);
+      expect(engine.inFlight, 1);
+    },
+    skip: Platform.isLinux ? 'Linux tells' : null,
+  );
 
   test('without a limit it is waited for', () async {
     await serve(sendTimeout: Duration.zero);

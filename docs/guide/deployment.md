@@ -1725,10 +1725,11 @@ isolate for itself. What it does otherwise, on purpose:
   answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`,
   or without that for `HTTP_SEND_TIMEOUT` (60 seconds), is disconnected; one
-  that reads slowly is not. `dart:io` does the same after `HTTP_SEND_TIMEOUT`,
-  and closes the connection of a client of `Response.sse` that was
-  [cut off for being slow](responses.md) after 30 seconds. The core counts
-  what the system of the server took, `dart:io` on Linux what arrived.
+  that reads slowly is not. `dart:io` does the same after `HTTP_SEND_TIMEOUT`
+  on Linux, by the bytes that arrived, and waits for such a client elsewhere,
+  where the system does not tell. It closes the connection of a client of
+  `Response.sse` that was [cut off for being slow](responses.md) after 30
+  seconds.
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the

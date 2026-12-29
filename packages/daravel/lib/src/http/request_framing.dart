@@ -1257,7 +1257,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   RequestFramingSocket(
     this._inner, {
     this.stallCheck = defaultStallCheck,
-    this._sendTimeout,
+    Duration? sendTimeout,
     this._refusal,
     this._refuses,
     this._closes,
@@ -1268,6 +1268,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     int? maxHeaders,
   }) : _framing = RequestFraming(maxHeaders: maxHeaders),
        _peer = _peerOf(_inner),
+       _sendTimeout = Platform.isLinux ? sendTimeout : null,
        _unseenUs = idleTimeout == null
            ? null
            : idleTimeout.inMicroseconds ~/ 2 {
@@ -1673,7 +1674,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   }
 
   /// How long the client may take nothing while something waits for it, or
-  /// `null` for no limit (`ServeOptions.sendTimeout`).
+  /// `null` for no limit (`ServeOptions.sendTimeout`): so where the system
+  /// does not tell what arrived ([reached]). There a client that reads
+  /// steadily is seen to go on only once a good part of what the system holds
+  /// for it is gone, megabytes that may take it longer than any limit.
   final Duration? _sendTimeout;
 
   /// Whether the connection is a WebSocket now, which has limits of its own.
@@ -1685,10 +1689,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// What [addStream] writes, until that is done.
   _SentStream? _sent;
 
-  /// How far the client was at the last check: the write that waited, the
-  /// pieces of it that the system had taken, and the bytes that had arrived
-  /// where the system tells ([reached]). `null` when nothing waited.
-  (Completer<void>, int, int?)? _taken;
+  /// How far the client was at the last check: the write that waited, and the
+  /// bytes that had arrived. `null` when nothing waited, or the system did not
+  /// tell.
+  (Completer<void>, int)? _taken;
 
   /// How many checks since then have found it no further.
   int _stillChecks = 0;
@@ -1705,12 +1709,12 @@ final class RequestFramingSocket extends Stream<Uint8List>
     if (limit == null || _isUpgraded) {
       return false;
     }
-    final sent = _sent;
-    if (sent != null && !sent.isHeld) {
+    final arrived = (_sent?.isHeld ?? true) ? reached?.bytes : null;
+    if (arrived == null) {
       _taken = null;
       return false;
     }
-    final taken = (_pending.last, sent?.taken ?? 0, reached?.bytes);
+    final taken = (_pending.last, arrived);
     if (taken != _taken) {
       _taken = taken;
       _stillChecks = 0;
@@ -2058,8 +2062,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
 }
 
 /// What a socket is given to write, as it listens to it: whether it holds a
-/// piece that the system has not taken whole, and how many it had to wait
-/// for. A socket pauses its source exactly while it holds one.
+/// chunk that the system has not taken whole. A socket pauses its source
+/// exactly while it holds one.
 final class _SentStream extends Stream<List<int>> {
   _SentStream(this._source);
 
@@ -2067,7 +2071,6 @@ final class _SentStream extends Stream<List<int>> {
 
   /// Also before the socket listens: what was written before goes first.
   bool isHeld = true;
-  int taken = 0;
 
   @override
   StreamSubscription<List<int>> listen(
@@ -2077,96 +2080,47 @@ final class _SentStream extends Stream<List<int>> {
     bool? cancelOnError,
   }) {
     isHeld = false;
-    return _SentSubscription(this, onData)
-      .._inner = _source.listen(
-        null,
+    return _SentSubscription(
+      this,
+      _source.listen(
+        onData,
         onError: onError,
         onDone: onDone,
         cancelOnError: cancelOnError,
-      )
-      .._start();
+      ),
+    );
   }
 }
 
-/// Hands the socket what comes. Linux tells which bytes arrived, so it gets
-/// each chunk as it is; elsewhere a large one goes in pieces, which show that
-/// the client goes on ([_SentStream.taken]).
+/// Tells [_SentStream] when the socket pauses and goes on.
 final class _SentSubscription implements StreamSubscription<List<int>> {
-  _SentSubscription(this._sent, this._onData);
+  _SentSubscription(this._sent, this._inner);
 
   final _SentStream _sent;
-  void Function(List<int> bytes)? _onData;
-  late final StreamSubscription<List<int>> _inner;
-
-  static const int _piece = 64 << 10;
-
-  /// What is left of the chunk whose pieces are being written.
-  Uint8List? _rest;
-  bool _isPaused = false;
-
-  void _start() => _inner.onData(Platform.isLinux ? _onData : _give);
-
-  void _give(List<int> bytes) {
-    if (bytes.length <= _piece) {
-      _onData?.call(bytes);
-      return;
-    }
-    _rest = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
-    _giveRest();
-  }
-
-  void _giveRest() {
-    while (!_isPaused) {
-      final rest = _rest;
-      if (rest == null) {
-        return;
-      }
-      if (rest.length <= _piece) {
-        _rest = null;
-        _onData?.call(rest);
-      } else {
-        _rest = Uint8List.sublistView(rest, _piece);
-        _onData?.call(Uint8List.sublistView(rest, 0, _piece));
-      }
-    }
-  }
+  final StreamSubscription<List<int>> _inner;
 
   @override
   void pause([Future<void>? resumeSignal]) {
-    _sent.isHeld = _isPaused = true;
-    if (!_inner.isPaused) {
-      _inner.pause();
-    }
+    _sent.isHeld = true;
+    _inner.pause();
     resumeSignal?.whenComplete(resume);
   }
 
   @override
   void resume() {
-    if (!_isPaused) {
-      return;
-    }
-    _sent.isHeld = _isPaused = false;
-    _sent.taken++;
-    _giveRest();
-    if (!_isPaused) {
-      _inner.resume();
-    }
+    _sent.isHeld = false;
+    _inner.resume();
   }
 
   @override
-  Future<void> cancel() {
-    _rest = null;
-    return _inner.cancel();
-  }
+  Future<void> cancel() => _inner.cancel();
 
   @override
-  bool get isPaused => _isPaused;
+  bool get isPaused => _inner.isPaused;
 
   @override
-  void onData(void Function(List<int> data)? handleData) {
-    _onData = handleData;
-    _start();
-  }
+  void onData(void Function(List<int> data)? handleData) =>
+      _inner.onData(handleData);
 
   @override
   void onError(Function? handleError) => _inner.onError(handleError);
