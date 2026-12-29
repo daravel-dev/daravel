@@ -860,14 +860,16 @@ final class DailyFileHandler implements LogHandler {
     final pattern = RegExp(
       '^${RegExp.escape(name)}-\\d{4}-\\d{2}-\\d{2}\\.log\$',
     );
-    // The current file is never counted: keep it plus the `days - 1`
-    // newest others.
+    // The newest are kept, as Monolog does, and the current one, which is
+    // none of them when a line of an earlier day opened it.
     final current = _currentDate == null ? null : p.basename(_currentDate!);
     final files = dir.listSync().whereType<File>().where((f) {
-      final base = p.basename(f.path);
-      return pattern.hasMatch(base) && base != current;
+      return pattern.hasMatch(p.basename(f.path));
     }).toList()..sort((a, b) => b.path.compareTo(a.path));
-    for (final stale in files.skip(days - 1)) {
+    for (final stale in files.skip(days)) {
+      if (p.basename(stale.path) == current) {
+        continue;
+      }
       try {
         stale.deleteSync();
       } on FileSystemException {
