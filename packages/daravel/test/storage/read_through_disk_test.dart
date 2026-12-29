@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -16,6 +18,51 @@ final class _ReadOnly implements Disk {
   @override
   Future<void> putStream(String path, Stream<List<int>> stream) async =>
       throw const FileSystemException('read-only');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A disk that has read a file and does not hand it over yet.
+final class _Paused implements Disk {
+  _Paused(this._disk) {
+    pause();
+  }
+
+  final Disk _disk;
+  late Completer<void> reached;
+  late Completer<void> goOn;
+
+  void pause() {
+    reached = Completer<void>();
+    goOn = Completer<void>();
+  }
+
+  Future<T> _after<T>(Future<T> reading) async {
+    final read = await reading;
+    if (!reached.isCompleted) {
+      reached.complete();
+    }
+    await goOn.future;
+    return read;
+  }
+
+  @override
+  Future<String> get(String path) => _after(_disk.get(path));
+
+  @override
+  Future<Uint8List> getBytes(String path) => _after(_disk.getBytes(path));
+
+  @override
+  Stream<List<int>> readStream(String path) async* {
+    yield await _after(_disk.getBytes(path));
+  }
+
+  @override
+  Future<bool> exists(String path) => _disk.exists(path);
+
+  @override
+  Future<bool> delete(Object paths) => _disk.delete(paths);
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -133,5 +180,62 @@ void main() {
 
   test('a read of a file on neither disk fails', () {
     expect(disk.get('nope.txt'), throwsA(isA<StorageException>()));
+  });
+
+  group('while a file is on its way up', () {
+    late _Paused paused;
+
+    setUp(() {
+      paused = _Paused(fallback);
+      disk = ReadThroughDisk(primary: primary, fallback: paused);
+    });
+
+    final reads = <String, Future<Object?> Function()>{
+      'get': () => disk.get('old.txt'),
+      'getBytes': () => disk.getBytes('old.txt'),
+      'readStream': () => disk.readStream('old.txt').toList(),
+    };
+    for (final MapEntry(key: name, value: read) in reads.entries) {
+      test('$name leaves what is written meanwhile', () async {
+        final reading = read();
+        await paused.reached.future;
+        await disk.put('old.txt', 'new');
+        paused.goOn.complete();
+        await reading;
+        expect(await disk.get('old.txt'), 'new');
+      });
+
+      test('$name does not bring back what is deleted meanwhile', () async {
+        final reading = read();
+        await paused.reached.future;
+        await disk.delete('old.txt');
+        paused.goOn.complete();
+        try {
+          await reading;
+        } on StorageException {
+          // The stream was given up before it had answered anything.
+        }
+        expect(await disk.exists('old.txt'), isFalse);
+      });
+    }
+
+    test('an append and a copy take what is written meanwhile', () async {
+      final appending = disk.append('old.txt', 'line');
+      await paused.reached.future;
+      await disk.put('old.txt', 'new');
+      paused.goOn.complete();
+      await appending;
+      expect(await disk.get('old.txt'), 'new\nline');
+
+      await fallback.put('b.txt', 'old');
+      paused.pause();
+      final copying = disk.copy('b.txt', 'c.txt');
+      await paused.reached.future;
+      await disk.put('b.txt', 'new');
+      paused.goOn.complete();
+      await copying;
+      expect(await disk.get('c.txt'), 'new');
+      expect(await disk.get('b.txt'), 'new');
+    });
   });
 }

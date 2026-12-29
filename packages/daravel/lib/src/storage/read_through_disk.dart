@@ -11,6 +11,10 @@ import 'write_options.dart';
 /// A failed promotion does not fail the read, unless [throwOnPromotionFailure].
 /// Listings show [primary] only, as in Laravel, and [url] is the primary's.
 /// [DiskWriteOptions] reach the primary when it stores them.
+///
+/// A file that is written or deleted while a read copies it to [primary] stays
+/// so: the copy is given up. The disks have no write that asks first, so only
+/// a change in the moment in which the copy is put in its place is lost.
 final class ReadThroughDisk implements WriteOptionsDisk {
   /// Reads from [primary], then from [fallback]; [promote] copies a file
   /// found only in the fallback into the primary.
@@ -40,12 +44,48 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   Future<Disk> _readerFor(String path) async =>
       await primary.exists(path) ? primary : fallback;
 
+  /// Whether [path], read from [fallback] to be copied to [primary], was
+  /// written or deleted meanwhile, by this process or another: the copy would
+  /// replace the new file, or bring the deleted one back. A [delete] reaches
+  /// [fallback] first.
+  Future<bool> _isOutdated(String path) async =>
+      await primary.exists(path) || !await fallback.exists(path);
+
+  /// The file at [path] on [fallback], as a stream to write to [primary]. It
+  /// fails with [_Outdated] in place of its end, so that nothing is written,
+  /// when the file was written or deleted meanwhile.
+  Stream<List<int>> _rising(String path) async* {
+    yield* fallback.readStream(path);
+    if (await _isOutdated(path)) {
+      throw const _Outdated();
+    }
+  }
+
+  /// Copies [path] from [fallback] to [primary], unless it came there
+  /// meanwhile.
+  Future<void> _moveUp(String path) async {
+    try {
+      await primary.putStream(path, _rising(path));
+    } on _Outdated {
+      // The caller goes on with what is on the primary now.
+    }
+  }
+
+  /// Writes [contents], read from [fallback], to [primary].
+  Future<bool> _promoteBytes(String path, Object contents) => _promote(
+    () async => await _isOutdated(path)
+        ? throw const _Outdated()
+        : await primary.put(path, contents),
+  );
+
   /// Writes to [primary]; answers whether that worked. Any failure counts: a
   /// local disk throws `FileSystemException`, S3 its own.
   Future<bool> _promote(Future<void> Function() write) async {
     try {
       await write();
       return true;
+    } on _Outdated {
+      return false;
     } on Exception {
       if (throwOnPromotionFailure) {
         rethrow;
@@ -78,7 +118,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   @override
   Future<void> append(String path, String contents) async {
     if (!await primary.exists(path) && await fallback.exists(path)) {
-      await primary.putStream(path, fallback.readStream(path));
+      await _moveUp(path);
     }
     await primary.append(path, contents);
   }
@@ -90,7 +130,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     }
     final contents = await fallback.get(path);
     if (promote) {
-      await _promote(() => primary.put(path, contents));
+      await _promoteBytes(path, contents);
     }
     return contents;
   }
@@ -102,7 +142,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     }
     final contents = await fallback.getBytes(path);
     if (promote) {
-      await _promote(() => primary.put(path, contents));
+      await _promoteBytes(path, contents);
     }
     return contents;
   }
@@ -112,12 +152,10 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     if (await primary.exists(path)) {
       yield* primary.readStream(path);
     } else if (promote &&
-        await _promote(
-          () => primary.putStream(path, fallback.readStream(path)),
-        )) {
+        await _promote(() => primary.putStream(path, _rising(path)))) {
       yield* primary.readStream(path);
     } else {
-      yield* fallback.readStream(path);
+      yield* (await _readerFor(path)).readStream(path);
     }
   }
 
@@ -148,7 +186,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
 
   Future<void> _ensureOnPrimary(String path) async {
     if (!await primary.exists(path)) {
-      await primary.putStream(path, fallback.readStream(path));
+      await _moveUp(path);
     }
   }
 
@@ -232,4 +270,9 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     final onFallback = await fallback.deleteDirectory(path);
     return await primary.deleteDirectory(path) || onFallback;
   }
+}
+
+/// The file changed while it was copied to the primary disk.
+final class _Outdated implements Exception {
+  const _Outdated();
 }
