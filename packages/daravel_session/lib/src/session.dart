@@ -884,9 +884,9 @@ final class Session implements SessionStore {
   /// The place in a list that [part] names: a number as PHP takes one for an
   /// array key, so neither `01` nor `-1`.
   static int? _place(String part) =>
-      _number.hasMatch(part) ? int.parse(part) : null;
+      _number.hasMatch(part) ? int.tryParse(part) : null;
 
-  static final RegExp _number = RegExp(r'^(0|[1-9][0-9]{0,8})$');
+  static final RegExp _number = RegExp(r'^(0|[1-9][0-9]{0,18})$');
 
   /// The entries of [list] by their numbers, without the one at [except].
   static Map<String, Object?> _numbered(List<Object?> list, {int? except}) => {

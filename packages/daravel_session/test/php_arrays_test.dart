@@ -111,6 +111,22 @@ void main() {
       expect(session.all['cart'], {'1': 'b', '4': 'e', '5': 'f'});
     });
 
+    test('push goes on behind a number of ten digits and more', () async {
+      // The ids of rows, say: $cart[$product->id] = ...
+      for (final (last, next, after) in const [
+        (999999999, '1000000000', '1000000001'),
+        (198001012005011001, '198001012005011002', '198001012005011003'),
+      ]) {
+        final session = await stored(
+          'a:2:{s:6:"_token";s:1:"t";s:4:"cart";a:1:{i:$last;s:1:"a";}}',
+        );
+        session
+          ..push('cart', 'b')
+          ..push('cart', 'c');
+        expect(session.all['cart'], {'$last': 'a', next: 'b', after: 'c'});
+      }
+    });
+
     test('flash data in it is shown once and then forgotten', () async {
       final session = await stored(
         'a:4:{s:6:"_token";s:1:"t";s:6:"status";s:5:"Saved";s:4:"note";'
