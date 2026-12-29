@@ -3185,8 +3185,8 @@ final class DatabaseStore
 
   /// The end is computed before the statement, which may wait for another
   /// connection or for one of the pool: a lock that ran out meanwhile is
-  /// given back, unless this owner has taken it anew by then, and the answer
-  /// is false, as that of [ProcessStore.acquireLock].
+  /// given back, unless this owner has given it another end by then (in whole
+  /// seconds), and the answer is false, as that of [ProcessStore.acquireLock].
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
