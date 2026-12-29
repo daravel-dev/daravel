@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../database/support/test_databases.dart';
+
 final class _Invoice extends Job {
   const _Invoice(this.number);
 
@@ -115,6 +117,69 @@ void main() {
       });
     }
   }
+
+  group('beside workers that take jobs:', () {
+    forEachDatabase((open) {
+      test(
+        'each lock is given back by the clear or left to a worker',
+        () async {
+          final first = open();
+          addTearDown(first.closeAll);
+          await const CreateJobsTable().up(
+            await freshSchema(first, ['jobs', 'job_batches', 'failed_jobs']),
+          );
+          // Two managers cannot share a SQLite database in memory.
+          var second = first;
+          if (first.dialectOf() != SqlDialect.sqlite) {
+            second = open();
+            addTearDown(second.closeAll);
+          }
+          const jobs = 2500;
+          final cleared = <int>[];
+          final queue = DatabaseQueue(first)
+            ..onCleared = (payload) async {
+              cleared.add(payload.data['number']! as int);
+            };
+          await first.transaction(() async {
+            for (var number = 0; number < jobs; number++) {
+              await queue.push(
+                JobPayload.forJob(
+                  _Invoice(number),
+                  uniqueKey: 'invoice-$number',
+                  uniqueOwner: 'dispatch-$number',
+                ),
+                queue: 'default',
+              );
+            }
+          });
+          final taken = <int>[];
+          var done = false;
+          Future<void> worker() async {
+            final own = DatabaseQueue(second);
+            while (!done) {
+              if (await own.pop('default') case final job?) {
+                taken.add(job.payload.data['number']! as int);
+              }
+              await Future<void>.delayed(Duration.zero);
+            }
+          }
+
+          final workers = [worker(), worker()];
+          while (taken.length < 5) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          final count = await queue.clear('default');
+          done = true;
+          await workers.wait;
+          printOnFailure('${cleared.length} cleared, ${taken.length} taken');
+          expect(count, jobs);
+          expect([...cleared, ...taken]..sort(), [
+            for (var number = 0; number < jobs; number++) number,
+          ]);
+        },
+      );
+    });
+  });
 
   group('database:', () {
     test('one whose worker is gone is a job that waits', () async {
