@@ -40,6 +40,12 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
   PendingRequest get _http =>
       Http.withBasicAuth(secretKey, '').acceptJson().asJson();
 
+  /// [amount] with the decimals the order's column has: 100000 * 1.11 is
+  /// 111000.00000000001 as a double.
+  static num _decimal(num amount, String currency) => amount is int
+      ? amount
+      : fromMinorUnits(toMinorUnits(amount, currency), currency);
+
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
     final customer = request.customer;
@@ -47,7 +53,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
       '$baseUrl/v2/invoices',
       json: {
         'external_id': request.orderId,
-        'amount': request.amount,
+        'amount': _decimal(request.amount, request.currency),
         'currency': request.currency.toUpperCase(),
         'description': ?request.description,
         'payer_email': ?customer?.email,
@@ -63,7 +69,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
               {
                 'name': item.name,
                 'quantity': item.quantity,
-                'price': item.price,
+                'price': _decimal(item.price, request.currency),
               },
           ],
         if (request.methods.isNotEmpty) 'payment_methods': request.methods,

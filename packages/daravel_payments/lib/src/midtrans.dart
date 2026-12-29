@@ -41,14 +41,17 @@ final class MidtransGateway implements PaymentGateway {
       Http.withBasicAuth(serverKey, '').acceptJson().asJson();
 
   static int _rupiah(num amount) {
-    if (amount != amount.roundToDouble()) {
+    // In cents, as the order's column has it: 100000 * 1.11 is
+    // 111000.00000000001 as a double.
+    final cents = amount.isFinite ? toMinorUnits(amount, 'IDR') : 1;
+    if (cents % 100 != 0) {
       throw ArgumentError.value(
         amount,
         'amount',
         'Midtrans takes whole rupiah',
       );
     }
-    return amount.round();
+    return cents ~/ 100;
   }
 
   @override

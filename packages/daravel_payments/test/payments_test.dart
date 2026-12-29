@@ -233,6 +233,51 @@ void main() {
       });
     });
 
+    test('an amount worked out with doubles is a whole one', () async {
+      // 11 % tax on a price of 100000.
+      const amount = 100000 * 1.11;
+      expect('$amount', '111000.00000000001');
+      const request = PaymentRequest(
+        orderId: 'ORDER-42',
+        amount: amount,
+        items: [PaymentItem(name: 'Kursus', price: amount)],
+      );
+      await app.run(() async {
+        final http = Http.fake({
+          'app.sandbox.midtrans.com/*': Http.response({
+            'token': 'snap-token',
+            'redirect_url': 'https://app.sandbox.midtrans.com/snap/v4/x',
+          }, 201),
+          'api.xendit.co/*': Http.response({
+            'id': 'inv-1',
+            'invoice_url': 'https://checkout-staging.xendit.co/web/inv-1',
+          }),
+        });
+        await XenditGateway(secretKey: 'x', callbackToken: 't').create(request);
+        await MidtransGateway(serverKey: serverKey).create(request);
+        final [xendit, midtrans] = [
+          for (final sent in http.recorded)
+            jsonDecode(sent.body) as Map<String, Object?>,
+        ];
+        expect(xendit['amount'], 111000);
+        expect((xendit['items']! as List<Object?>).single, {
+          'name': 'Kursus',
+          'quantity': 1,
+          'price': 111000,
+        });
+        expect(midtrans['transaction_details'], {
+          'order_id': 'ORDER-42',
+          'gross_amount': 111000,
+        });
+        expect(
+          () =>
+              MidtransGateway(serverKey: serverKey)
+                  .create(const PaymentRequest(orderId: 'X', amount: 10.01)),
+          throwsArgumentError,
+        );
+      });
+    });
+
     test('Stripe Checkout: form fields, amounts in minor units', () async {
       await app.run(() async {
         final http = Http.fake({
