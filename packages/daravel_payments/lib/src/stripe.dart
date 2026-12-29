@@ -159,6 +159,13 @@ final class StripeGateway implements PaymentGateway {
         _ => false,
       };
 
+  static const Set<String> _followed = {
+    'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed',
+    'checkout.session.expired',
+  };
+
   @override
   Future<PaymentEvent> parseWebhook(Request request) async {
     // Decode the payload for signature verification, replacing malformed
@@ -170,10 +177,22 @@ final class StripeGateway implements PaymentGateway {
       now: Clock.now(),
     );
     final event = jsonDecode(payload) as Map<String, Object?>;
+    final type = event['type'];
+    if (!_followed.contains(type)) {
+      // Whatever it holds is not about a payment of an order.
+      return PaymentEvent(
+        gateway: name,
+        eventId: '${event['id']}',
+        orderId: '',
+        status: null,
+        amount: null,
+        raw: {'type': type},
+      );
+    }
     final data = event['data'] as Map<String, Object?>?;
     final object =
         (data?['object'] ?? const <String, Object?>{}) as Map<String, Object?>;
-    final status = switch (event['type']) {
+    final status = switch (type) {
       'checkout.session.completed' =>
         _isPaid(object) ? PaymentStatus.paid : PaymentStatus.pending,
       'checkout.session.async_payment_succeeded' => PaymentStatus.paid,

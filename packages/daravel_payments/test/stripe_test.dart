@@ -140,7 +140,13 @@ void main() {
         'id': 'evt_2',
         'type': 'customer.created',
         'data': {
-          'object': {'id': 'cus_1', 'object': 'customer', 'currency': null},
+          // Of another program: nothing in it is meant for this one.
+          'object': {
+            'id': 'cus_1',
+            'object': 'customer',
+            'currency': 5,
+            'metadata': {'order_id': 'x' * 256},
+          },
         },
       });
       expect(customer, (200, '{"status":"ignored"}'));
