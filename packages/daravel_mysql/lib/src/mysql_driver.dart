@@ -594,6 +594,9 @@ final class MySqlDriver
   /// needs it (strict sql_mode, the session timeout, MariaDB detection).
   String? _version;
 
+  /// What the server called itself in its greeting when [_version] was asked.
+  String? _versionTold;
+
   /// Whether statements are bounded by the server right now.
   bool get serverSideTimeouts =>
       statementTimeoutMode == StatementTimeoutMode.server &&
@@ -834,7 +837,13 @@ final class MySqlDriver
     final serverTimeout = serverSideTimeouts && timeout != null;
     // One VERSION() read for every need: the strict sql_mode, the server
     // side statement timeout, and whether a `mysql` connection is MariaDB
-    // (its idle_transaction_timeout).
+    // (its idle_transaction_timeout). Again when another one answers: a pool
+    // outlives the upgrade of its server, and MySQL 8 refuses the sql_mode of
+    // 5.7.
+    if (_versionTold != connection.serverVersion) {
+      _versionTold = connection.serverVersion;
+      _version = null;
+    }
     if (_version == null &&
         ((strict == true && modes == null) ||
             serverTimeout ||
