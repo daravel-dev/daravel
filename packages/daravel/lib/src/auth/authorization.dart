@@ -312,28 +312,30 @@ final class AuthorizationGate {
   Future<bool> denies(String ability, [List<Object?> args = const []]) async =>
       !(await allows(ability, args));
 
-  /// Every ability allowed.
+  /// Every ability allowed, to one user: who that is, is asked once.
   Future<bool> check(
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
     final captured = _capture();
+    late final user = _resolveUser();
     for (final ability in abilities) {
-      if (!(await _inspect(ability, args, captured)).allowed) {
+      if (!(await _inspect(ability, args, captured, () => user)).allowed) {
         return false;
       }
     }
     return true;
   }
 
-  /// At least one ability allowed.
+  /// At least one ability allowed, to one user as in [check].
   Future<bool> any(
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
     final captured = _capture();
+    late final user = _resolveUser();
     for (final ability in abilities) {
-      if ((await _inspect(ability, args, captured)).allowed) {
+      if ((await _inspect(ability, args, captured, () => user)).allowed) {
         return true;
       }
     }
@@ -362,15 +364,16 @@ final class AuthorizationGate {
   Future<AuthResponse> inspect(
     String ability, [
     List<Object?> args = const [],
-  ]) => _inspect(ability, args, _capture());
+  ]) => _inspect(ability, args, _capture(), _resolveUser);
 
   Future<AuthResponse> _inspect(
     String ability,
     List<Object?> args,
     List<Object?> captured,
+    Future<Authenticatable?> Function() resolveUser,
   ) async {
     try {
-      final user = await _resolveUser();
+      final user = await resolveUser();
       var result = await _raw(user, ability, args, captured);
       for (final hook in _after) {
         final after = await hook(
