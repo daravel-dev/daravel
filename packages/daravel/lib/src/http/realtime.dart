@@ -116,7 +116,8 @@ final class SseEvent {
 /// A publish from inside a subscriber's listener goes out once the
 /// current one has reached every subscriber, so all of them see the
 /// changes in the same order. Past 1,000 publishes in a row (a
-/// listener that always publishes again), the rest go out in a later
+/// listener that always publishes again, on what is published, on the
+/// snapshot or on what was held for it), the rest go out in a later
 /// event-loop turn, so other work can run. A publish of a name that
 /// waits joins what waits from there on into one batch, the latest change
 /// of each name: subscribers may skip states in between but never see one
@@ -181,6 +182,10 @@ final class SseStateChannel {
 
   /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
   bool _scheduled = false;
+
+  /// How much work was done since the channel last let the event loop turn,
+  /// over all drains (see [_handOnSoon]).
+  int _inARow = 0;
 
   /// The most publishes done in one go before the rest wait for a later
   /// event-loop turn.
@@ -311,7 +316,7 @@ final class SseStateChannel {
           changes[change.name] = change;
         }
       } else {
-        _queue.add(queued); // a throttled change, sent as it was
+        _queue.add(queued); // a throttled change or held frames, as it was
       }
     }
     for (final change in work.changes) {
@@ -341,6 +346,7 @@ final class SseStateChannel {
           });
           break;
         }
+        _inARow++;
         final next = _queue.removeFirst();
         for (final change in next.changes) {
           // Running: a change published from now on waits after it.
@@ -417,7 +423,7 @@ final class SseStateChannel {
     late final _StateSubscriber subscriber;
     final controller = StreamController<SseEvent>(
       // Synchronous: publish hands every frame on without a task per
-      // subscriber, and the snapshot comes before any later change.
+      // subscriber.
       sync: true,
       onListen: () {
         if (_closed) {
@@ -425,13 +431,47 @@ final class SseStateChannel {
           return;
         }
         _subscribers.add(subscriber);
-        _sent.values.forEach(subscriber.controller.add);
+        // Held, not added: in the controller the frames would go out in
+        // tasks of its own, outside the drain, and a listener that pauses
+        // would have them there beside a later one of the same name.
+        _sent.values.forEach(subscriber.hold);
+        subscriber.snapshotWaits = subscriber.holds;
+        _handOnSoon(subscriber);
       },
-      onResume: () => subscriber.resume(),
+      onResume: () => _handOnSoon(subscriber),
       onCancel: () => _leave(subscriber),
     );
     subscriber = _StateSubscriber(controller);
     return controller.stream;
+  }
+
+  /// Hands on what is held for [subscriber], who listens now or reads on:
+  /// in a microtask, since inside `onListen` and `onResume` the controller
+  /// would queue every frame rather than see the listener pause again.
+  ///
+  /// It is work of the queue as a publish is, so what the listener publishes
+  /// meanwhile waits behind it and counts for [_drainLimit]. A listener that
+  /// is paused when it publishes (`await for` pauses while its body waits)
+  /// begins a drain for each event instead, one microtask after the other:
+  /// once that many were done, this waits for a later event-loop turn.
+  void _handOnSoon(_StateSubscriber subscriber) {
+    if (subscriber.handingOn || !subscriber.holds) {
+      return;
+    }
+    subscriber.handingOn = true;
+    void handOn() {
+      subscriber.handingOn = false;
+      if (!_closed) {
+        _run(_Queued(subscriber.handOn));
+      }
+    }
+
+    if (_inARow < _drainLimit) {
+      scheduleMicrotask(handOn);
+      return;
+    }
+    _inARow = 0;
+    Timer.run(handOn);
   }
 
   /// Ends every subscriber's stream and stops the throttle; [publish]
@@ -477,7 +517,7 @@ final class SseStateChannel {
     // would never arrive. A stream that fails to close is reported here.
     final done = _closeDone!;
     Future.wait([
-      for (final s in subscribers) (s..handOnHeld()).controller.close(),
+      for (final s in subscribers) (s..handOnAll()).controller.close(),
     ]).then(
       (_) => done.complete(),
       onError: (Object error, StackTrace stack) {
@@ -565,7 +605,8 @@ final class SseStateChannel {
 }
 
 /// Work of a [SseStateChannel] waiting in its queue: a batch of changes
-/// to apply, or a throttled change to send.
+/// to apply, a throttled change to send, or what is held for a subscriber
+/// to hand on.
 final class _Queued {
   _Queued(this.run) : changes = const <_Change>[], isBatch = false;
 
@@ -577,7 +618,7 @@ final class _Queued {
   final void Function() run;
   final List<_Change> changes;
 
-  /// A batch of changes, not a throttled change to send.
+  /// A batch of changes, not one of the other two.
   final bool isBatch;
 
   /// Its place in the order work was queued.
@@ -639,18 +680,29 @@ final class _Change {
   };
 }
 
-/// A stream of a [SseStateChannel]: while its listener has paused it, the
-/// latest frame of each event name waits here instead of every frame in
-/// the controller.
+/// A stream of a [SseStateChannel]: while its listener has paused it, and
+/// before it got the snapshot, the latest frame of each event name waits
+/// here instead of every frame in the controller.
 final class _StateSubscriber {
   _StateSubscriber(this.controller);
 
   final StreamController<SseEvent> controller;
   final Map<String, _EncodedSseEvent> _held = <String, _EncodedSseEvent>{};
 
+  /// [handOn] is on its way.
+  bool handingOn = false;
+
+  /// What is held is the snapshot, which nothing was handed on of yet.
+  bool snapshotWaits = false;
+
+  bool get holds => _held.isNotEmpty;
+
   void add(_EncodedSseEvent frame) {
     if (controller.isClosed) {
       return; // left during a fan-out
+    }
+    if (snapshotWaits && !controller.isPaused) {
+      handOn(); // published right after `listen`: the snapshot goes first
     }
     // While something is held, a new frame joins it: sent before what is
     // held, it would be overtaken by an older frame of its name.
@@ -658,6 +710,10 @@ final class _StateSubscriber {
       controller.add(frame);
       return;
     }
+    hold(frame);
+  }
+
+  void hold(_EncodedSseEvent frame) {
     final name = frame.event!;
     // Removed first: the names come back in the order they last changed.
     _held
@@ -665,12 +721,9 @@ final class _StateSubscriber {
       ..[name] = frame;
   }
 
-  /// Hands on what was held once the listener reads on: in a microtask,
-  /// since inside `onResume` the controller would queue every frame
-  /// rather than see the listener pause again.
-  void resume() => scheduleMicrotask(_flush);
-
-  void _flush() {
+  /// Hands on what is held, until the listener pauses again.
+  void handOn() {
+    snapshotWaits = false;
     while (_held.isNotEmpty && !controller.isPaused && !controller.isClosed) {
       final name = _held.keys.first;
       controller.add(_held.remove(name)!);
@@ -679,7 +732,7 @@ final class _StateSubscriber {
 
   /// Hands on all that is held, paused or not, before the stream ends: a
   /// paused listener gets it, then the end, when it reads on.
-  void handOnHeld() {
+  void handOnAll() {
     if (controller.isClosed) {
       return;
     }

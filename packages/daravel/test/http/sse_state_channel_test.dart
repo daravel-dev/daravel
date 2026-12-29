@@ -1712,6 +1712,113 @@ void main() {
       expect(recorded, everyElement(greaterThanOrEqualTo(72)));
     });
   });
+
+  group('follow-ups (#966)', () {
+    /// Counts the turns of the event loop from now on, until the test ends.
+    int Function() countTurns() {
+      var turns = 0;
+      Timer? next;
+      void turn() => next = Timer(Duration.zero, () {
+        turns++;
+        turn();
+      });
+      turn();
+      addTearDown(() => next?.cancel());
+      return () => turns;
+    }
+
+    test('a subscriber that pauses at once is held the latest frame of each '
+        'name, not the snapshot beside it', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      channel.publish([
+        const SseEvent('1', event: 'a'),
+        const SseEvent('1', event: 'b'),
+      ]);
+      final seen = <String>[];
+      final stalled = channel.subscribe().listen(
+        (event) => seen.add('${event.event}=${event.data}'),
+      )..pause();
+      await pumpEventQueue();
+      channel.publish([const SseEvent('2', event: 'a')]);
+      stalled.resume();
+      await pumpEventQueue();
+      expect(seen, ['b=1', 'a=2']);
+      await stalled.cancel();
+    });
+
+    group('the event loop turns while a listener publishes on each event', () {
+      const last = 5000;
+
+      /// Waits until [n] has reached [last], and expects the event loop to
+      /// have turned about once per 1,000 on the way there.
+      Future<void> expectTurns(int Function() n) async {
+        final turns = countTurns();
+        int? reachedAt;
+        for (var i = 0; i < 100 && reachedAt == null; i++) {
+          await Future<void>.delayed(Duration.zero);
+          if (n() >= last) {
+            reachedAt = turns();
+          }
+        }
+        expect(reachedAt, greaterThanOrEqualTo(4));
+      }
+
+      test('begun by the snapshot', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        channel.subscribe().listen((event) {
+          n = event.data! as int;
+          if (n < last) {
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+          }
+        });
+        await expectTurns(() => n);
+      });
+
+      test('by await for, paused while its body waits', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        Future<void> read() async {
+          await for (final event in channel.subscribe()) {
+            n = event.data! as int;
+            if (n == last) {
+              return;
+            }
+            await null;
+            channel.publish([SseEvent(n + 1, event: 'n')]);
+          }
+        }
+
+        final reading = read();
+        await expectTurns(() => n);
+        await reading;
+      });
+
+      test('by subscribing anew on each snapshot', () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        channel.publish([const SseEvent(0, event: 'n')]);
+        var n = 0;
+        void follow() {
+          late final StreamSubscription<SseEvent> subscription;
+          subscription = channel.subscribe().listen((_) {
+            unawaited(subscription.cancel());
+            if (++n < last) {
+              follow();
+            }
+          });
+        }
+
+        follow();
+        await expectTurns(() => n);
+      });
+    });
+  });
 }
 
 /// A change key whose == throws.
