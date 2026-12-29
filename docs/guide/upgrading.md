@@ -192,6 +192,11 @@ when it runs through the place:
   (`git grep -n "SseStateChannel" -- '*.dart'`), so for a `publish` from a listener in the
   zone of the `listen`. That is where the error of one that waited behind another goes; it
   went to the zone of the `publish` that ran before it.
+- **`Response.sse`: send an `id` with each event where a client may miss none**, and go on
+  from `Last-Event-ID` when it comes back (`git grep -nE "Response\.sse\(" -- '*.dart'`). A
+  client that is cut off for being slow gets the rest of the event it is taking and then
+  `retry: 1000`; the events that waited behind that one are dropped, where it still got
+  them when it read on ([Responses](responses.md#server-sent-events-and-websockets)).
 - **With `APP_PROCESSES` above 1, link one `storage/` into every release**
   (`git grep -n "APP_PROCESSES"`, and in the settings of the server). The server now keeps
   `server-<port>.json` and `server-<port>.lock` in `storage/framework`, for `serve:swap`

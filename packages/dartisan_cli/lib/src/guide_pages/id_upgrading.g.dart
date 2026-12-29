@@ -209,6 +209,12 @@ pun.
   (`git grep -n "SseStateChannel" -- '*.dart'`), jadi untuk `publish` dari sebuah listener, di
   zone tempat `listen` dipanggil. Ke sanalah perginya error dari `publish` yang menunggu
   giliran; dulu ke zone milik `publish` yang berjalan sebelumnya.
+- **`Response.sse`: kirim `id` pada setiap event bila klien tidak boleh kehilangan satu
+  pun**, lalu lanjutkan dari `Last-Event-ID` saat klien itu kembali
+  (`git grep -nE "Response\.sse\(" -- '*.dart'`). Klien yang diputus karena lambat menerima
+  sisa event yang sedang diambilnya, lalu `retry: 1000`; event yang menunggu di belakangnya
+  dibuang, sedangkan dulu masih diterimanya bila ia membaca lagi
+  ([Respons](responses.md#server-sent-events-dan-websocket)).
 - **Dengan `APP_PROCESSES` di atas 1, tautkan satu `storage/` ke setiap rilis**
   (`git grep -n "APP_PROCESSES"`, dan di pengaturan server). Server kini menyimpan
   `server-<port>.json` dan `server-<port>.lock` di `storage/framework`, untuk `serve:swap`
