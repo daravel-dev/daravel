@@ -34,3 +34,4 @@
 - `daravel_log_viewer`: a download of a log file that was written to meanwhile broke off, as more came than was announced. It is the file as it was when the download began.
 - `daravel_log_viewer`: a file that was rotated or deleted while the files were listed made the whole list a 500, and one that went while it was read a 500 of its own. The list leaves it out, and it is a 404.
 - `daravel_log_viewer`: "Live" began at the end of the file at that moment, also after a lost connection: what had been written since the page was loaded, or in between, was never shown. It goes on after the last entry that the page has (`from`, and the `Last-Event-ID` of the browser).
+- `daravel_teorion`: with `TEORION_STRICT=true`, `findFiltered()` answered a `visibles[]` that is not allowed with a 400 only for a model that is there, and with `null` for an id that is not. It is a 400 for both, as in a list without a row.

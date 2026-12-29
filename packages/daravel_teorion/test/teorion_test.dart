@@ -773,6 +773,19 @@ void teorionTests({String? databaseUrl}) {
             ),
       ),
     );
+    // One model by its id: refused also when there is none with it.
+    for (final id in [1, 999]) {
+      await expectLater(
+        app.run(
+          () => Post.definition.query().findFiltered(
+            Request.fake(path: '/posts/$id?visibles[]=body'),
+            id,
+          ),
+        ),
+        throwsA(isA<DisallowedVisibleException>()),
+        reason: '$id',
+      );
+    }
   });
 
   test('pagination: is_paginate, per_page, max_results, cursor', () async {

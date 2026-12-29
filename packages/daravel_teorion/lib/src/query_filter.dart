@@ -866,14 +866,14 @@ extension FilterableQuery<T extends Model> on ModelQuery<T> {
     await declaration.apply(this, request);
     final key = num.tryParse('$id') != null ? definition.primaryKey : 'uuid';
     final model = await where(key, id).first();
-    if (model != null) {
-      await _visibility(
-        ModelCollection<T>([model]),
-        request,
-        declaration,
-        _config,
-      );
-    }
+    // Also without a model: what the client may not ask for does not depend
+    // on whether there is one.
+    await _visibility(
+      ModelCollection<T>([?model]),
+      request,
+      declaration,
+      _config,
+    );
     await _audit(declaration, request, 'find', 1, model == null ? 0 : 1, watch);
     return model;
   }
