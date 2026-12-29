@@ -630,6 +630,10 @@ class MySQLConnection {
   /// next would then be saved at once.
   bool _mayBeRolledBack = false;
 
+  /// Daravel: such an error of the running transaction, until the server has
+  /// said what it did ([_askWhetherEnded]).
+  MySQLServerException? _lockTimeout;
+
   /// How the callback has ended the transaction, as [_Seen] tells it.
   final BodyEnds ends = BodyEnds(SqlDialect.mysql);
 
@@ -1367,7 +1371,10 @@ class MySQLConnection {
       return null;
     }
     final inTransaction = _transactionGate != null;
-    if (inTransaction && (!_inOwnTransaction || _transactionEndedBy != null)) {
+    if (inTransaction &&
+        (!_inOwnTransaction ||
+            _transactionEndedBy != null ||
+            _lockTimeout != null)) {
       return null;
     }
     if (inTransaction &&
@@ -1989,12 +1996,42 @@ class MySQLConnection {
   Future<T> _inTransactionOf<T>(
       Future<T> Function() command, bool always) async {
     if (!_inOwnTransaction) return command();
+    if (_lockTimeout case final error? when !always) {
+      await _askWhetherEnded(error);
+    }
     if (_transactionEndedBy case final error? when !always) throw _ended(error);
     try {
       return await command();
     } on MySQLServerException catch (error) {
       _noteErrorInTransaction(error);
       rethrow;
+    }
+  }
+
+  /// Asks, before anything more of the callback or the `COMMIT` is sent,
+  /// whether the server has rolled the transaction back at [error], a 1205: it
+  /// does with `innodb_rollback_on_timeout`, and says so only in its next
+  /// answer. A write that got that answer would be saved, whatever becomes of
+  /// the rest. Only a transaction that has met a 1205 pays for this.
+  Future<void> _askWhetherEnded(MySQLServerException error) async {
+    _lockTimeout = null;
+    final wasEnding = _isEnding;
+    _isEnding = true; // No statement of the callback.
+    try {
+      final asked = _execute("DO 0", null, false, null);
+      await switch (_boundaryLimit) {
+        null => asked,
+        final limit => closingAfter(
+            asked, limit, () => TimeoutException('No answer to DO 0', limit)),
+      };
+    } finally {
+      _isEnding = wasEnding;
+    }
+    if (transactionOpen) {
+      _mayBeRolledBack = false;
+      ends.answered(isOpen: true);
+    } else {
+      _transactionEndedBy ??= error;
     }
   }
 
@@ -2022,7 +2059,11 @@ class MySQLConnection {
 
   void _noteErrorInTransaction(MySQLServerException error) {
     if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
-    if (error.errorCode == _lockWaitTimeout) _mayBeRolledBack = true;
+    if (error.errorCode == _lockWaitTimeout) {
+      _mayBeRolledBack = true;
+      // Not open before it, it has not ended here.
+      if (_tellsOpen && transactionOpen) _lockTimeout = error;
+    }
     if (transactionOpen && !identical(error, _endedNothing)) {
       _failedWhileOpen = true;
     }
@@ -2112,7 +2153,7 @@ class MySQLConnection {
       Duration? rollbackLimit) async {
     _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
-    _transactionEndedBy = _endedNothing = null;
+    _transactionEndedBy = _endedNothing = _lockTimeout = null;
     _callbackEnded = false;
     _transactionFailedAt = null;
     _isEnding = true; // Not of the callback yet.
