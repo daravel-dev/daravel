@@ -104,7 +104,7 @@ ctor AuthResponse.deny(1) optional Object?
 ctor AuthResponse.denyAsNotFound const generative
 ctor AuthResponse.denyAsNotFound(0) optional String?
 ctor AuthResponse.denyAsNotFound(1) optional Object?
-ctor AuthResponse.denyWithStatus const generative
+ctor AuthResponse.denyWithStatus generative
 ctor AuthResponse.denyWithStatus(0) required int
 ctor AuthResponse.denyWithStatus(1) optional String?
 ctor AuthResponse.denyWithStatus(2) optional Object?
