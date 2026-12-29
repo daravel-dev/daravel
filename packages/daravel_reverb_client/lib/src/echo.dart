@@ -8,9 +8,7 @@ import 'auth.dart';
 import 'auth_support.dart';
 import 'connect.dart' if (dart.library.io) 'connect_io.dart';
 import 'secretbox.dart';
-
-/// The client's version, sent in the connection URL (`version=`).
-const String reverbClientVersion = '1.27.0';
+import 'version.dart';
 
 /// Where the connection to the server is.
 enum EchoConnectionState {

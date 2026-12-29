@@ -362,7 +362,8 @@ ReleasePlan _plan(
   }
   writes[versionFile] = versionSource!.replaceFirst("'$current'", "'$target'");
   // A package that names its own version (daravel_native, for `dartisan
-  // doctor`) declares it as daravel does.
+  // doctor`, and daravel_reverb_client, for the server) declares it as
+  // daravel does.
   for (final member in members.where((m) => m.startsWith('packages/'))) {
     final path = '$member/lib/src/version.dart';
     if (!File('$root/$path').existsSync()) {
