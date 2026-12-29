@@ -23,6 +23,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_lock_refresh_test.dart'
     show cacheLockRefreshTests;
+import '../../daravel/test/database/cache_store_race_test.dart'
+    show cacheStoreRaceTests;
 import '../../daravel/test/database/cache_replace_race_test.dart'
     show AfterUpdateDriver, cacheReplaceRaceTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
@@ -143,6 +145,7 @@ void main() {
   group('transaction cancel (#845)', () => transactionCancelTests(open));
   group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
+  group('cache store races', () => cacheStoreRaceTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('statements left behind', () => leftStatementTests(open));

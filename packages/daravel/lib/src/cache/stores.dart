@@ -2139,18 +2139,20 @@ final class FileStore
             current.expiresAt > _now) {
           return false;
         }
-        await _writeLockFile(file, name, owner, ttl);
-        return true;
+        return _writeLockFile(file, name, owner, ttl);
       });
 
   /// Writes the lock file of [name] for [owner], ending [ttl] from now:
-  /// whole, by a rename. Under the lock's mutex.
-  Future<void> _writeLockFile(
+  /// whole, by a rename. Under the lock's mutex. False when the write took as
+  /// long as [ttl], so that the lock is over already, as in
+  /// [ProcessStore.acquireLock]; its file is one that anybody may replace.
+  Future<bool> _writeLockFile(
     File file,
     String name,
     String owner,
     Duration ttl,
   ) async {
+    final from = ProcessClock.now;
     final payload = jsonEncode({
       'o': owner,
       'e': _now + ttl.inMilliseconds,
@@ -2163,7 +2165,7 @@ final class FileStore
         await file.parent.create(recursive: true);
         await temp.writeAsString(payload);
         await _replace(temp, file);
-        return;
+        return !ProcessStore._ranOut(ttl, from);
       } on FileSystemException {
         await _delete(temp);
         if (attempt >= _attempts) {
@@ -2218,8 +2220,7 @@ final class FileStore
             current.expiresAt <= _now) {
           return false;
         }
-        await _writeLockFile(file, name, owner, ttl);
-        return true;
+        return _writeLockFile(file, name, owner, ttl);
       });
 
   /// The lock in [file], or null when there is none. A file that is empty
@@ -3085,29 +3086,45 @@ final class DatabaseStore
     await _again(() => db.table(table, connection: connection).delete());
   }
 
+  /// The end is computed before the statement, which may wait for another
+  /// connection or for one of the pool: a lock that ran out meanwhile is
+  /// given back, and the answer is false, as that of
+  /// [ProcessStore.acquireLock].
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
-    final expiration = _lockEnd(ttl);
+    var sent = ProcessClock.now;
+    Future<bool> kept() async {
+      if (!ProcessStore._ranOut(ttl, sent)) {
+        return true;
+      }
+      await releaseLock(name, owner);
+      return false;
+    }
+
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
       'owner': owner,
-      'expiration': expiration,
+      'expiration': _lockEnd(ttl),
     })) {
-      return true;
+      return kept();
     }
     // Held: take it over when this owner holds it or it expired.
-    final updated = await _again(
-      () => db
+    final updated = await _again(() {
+      sent = ProcessClock.now;
+      return db
           .table(lockTable, connection: connection)
           .where('key', name)
           .where((QueryBuilder q) {
             q.where('owner', owner).orWhere('expiration', '<=', _now);
           })
-          .update(<String, Object?>{'owner': owner, 'expiration': expiration}),
-    );
+          .update(<String, Object?>{
+            'owner': owner,
+            'expiration': _lockEnd(ttl),
+          });
+    });
     if (updated > 0) {
-      return true;
+      return kept();
     }
     // MySQL and MariaDB count the rows an UPDATE changed, not those it
     // found: the owner taking its lock again within the same second writes
@@ -3125,9 +3142,11 @@ final class DatabaseStore
   /// expired. MySQL and MariaDB count the rows it changed, not those it
   /// found: a refresh to the end the row already has (within the same
   /// second) changes none, so a row of [owner] with exactly that end
-  /// counts as refreshed too.
+  /// counts as refreshed too. One whose statement took as long as [ttl] is
+  /// false: the new end may have passed.
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final sent = ProcessClock.now;
     final now = _now;
     final expiration = _lockEnd(ttl);
     QueryBuilder held() => db
@@ -3135,13 +3154,13 @@ final class DatabaseStore
         .where('key', name)
         .where('owner', owner)
         .where('expiration', '>', now);
-    if (await _again(
-          () => held().update(<String, Object?>{'expiration': expiration}),
-        ) >
-        0) {
-      return true;
-    }
-    return held().where('expiration', expiration).exists();
+    final refreshed =
+        await _again(
+              () => held().update(<String, Object?>{'expiration': expiration}),
+            ) >
+            0 ||
+        await held().where('expiration', expiration).exists();
+    return refreshed && !ProcessStore._ranOut(ttl, sent);
   }
 
   @override

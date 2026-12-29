@@ -60,4 +60,36 @@ void main() {
       expect(await b.acquireLock('billing', 'B', minute), isTrue);
     },
   );
+
+  group('a write that takes longer than the lock lasts', () {
+    const short = Duration(milliseconds: 100);
+
+    void slowRenames() {
+      final rename = FileStore.debugRenameFile;
+      addTearDown(() => FileStore.debugRenameFile = rename);
+      FileStore.debugRenameFile = (file, path) async {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await rename(file, path);
+      };
+    }
+
+    test('does not take it', () async {
+      slowRenames();
+      expect(await a.acquireLock('job', 'A', short), isFalse);
+      expect(await b.acquireLock('job', 'B', minute), isTrue);
+      expect(await b.lockOwner('job'), 'B');
+    });
+
+    test('does not refresh it', () async {
+      expect(await a.acquireLock('job', 'A', minute), isTrue);
+      slowRenames();
+      expect(await a.refreshLock('job', 'A', short), isFalse);
+      expect(await b.acquireLock('job', 'B', minute), isTrue);
+    });
+
+    test('takes one that is asked for no time, as ever', () async {
+      slowRenames();
+      expect(await a.acquireLock('job', 'A', Duration.zero), isTrue);
+    });
+  });
 }
