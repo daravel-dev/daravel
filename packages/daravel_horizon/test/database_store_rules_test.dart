@@ -204,6 +204,48 @@ void main() {
     },
   );
 
+  test('jobs recorded while a write hangs leave nothing waiting on it but the '
+      'buffer, which is bounded', () async {
+    final store = DatabaseHorizonStore(
+      db,
+      batchSize: 1,
+      maxBuffered: 10,
+      flushEvery: const Duration(hours: 1),
+    );
+    final isHeld = Completer<void>();
+    final release = Completer<void>();
+    // Another holder of the one SQLite connection.
+    final holding = app.run(
+      () => DB.transaction(() async {
+        await DB.table('horizon_monitored_tags').get();
+        isHeld.complete();
+        await release.future;
+      }),
+    );
+    await isHeld.future;
+    await store.record(job('first'));
+    // What listens to a future registers its callback in its zone.
+    var listeners = 0;
+    runZoned(
+      () {
+        for (var i = 0; i < 1000; i++) {
+          unawaited(store.record(job('j$i')));
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        registerUnaryCallback: <R, T>(self, parent, zone, f) {
+          listeners++;
+          return parent.registerUnaryCallback(zone, f);
+        },
+      ),
+    );
+    expect(listeners, lessThan(10));
+    release.complete();
+    await holding;
+    await store.flush();
+    expect(await rows('horizon_jobs'), 11, reason: 'the first and the last');
+  });
+
   test(
     'close writes what is buffered; later records are dropped, counted',
     () async {

@@ -209,6 +209,9 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   final List<RecordedJob> _buffer = [];
   Timer? _timer;
   Future<void>? _flushing;
+
+  /// The flush that follows [_flushing], for all who asked meanwhile.
+  Future<void>? _next;
   DateTime? _lastDropLog;
   bool _closed = false;
 
@@ -250,7 +253,12 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   Future<void> flush() {
     final running = _flushing;
     if (running != null) {
-      return running.then((_) => _buffer.isEmpty ? null : flush());
+      // One wait for the write under way, shared: each finished job asks
+      // while the buffer is full, and a write may hang for long.
+      return _next ??= running.then((_) {
+        _next = null;
+        return _buffer.isEmpty ? null : flush();
+      });
     }
     if (_buffer.isEmpty) {
       return Future<void>.value();
