@@ -160,6 +160,17 @@ void cacheStoreRaceTests(DatabaseOpener open) {
     expect(await hit(4), (true, 4));
   });
 
+  test('a touch to the end that the entry has already finds it', () async {
+    Clock.fake(DateTime.utc(2027, 1, 1, 8));
+    addTearDown(Clock.restore);
+    await store.put('session', 'active', ttl: minute);
+    expect(await store.touch('session', minute), isTrue);
+    expect(await store.touch('session', minute), isTrue);
+    expect(await store.touch('other', minute), isFalse);
+    expect(await store.touch('session', Duration.zero), isTrue);
+    expect(await store.touch('session', Duration.zero), isFalse);
+  });
+
   test('a refresh that waited longer than the lock lasts is none', () async {
     expect(await store.acquireLock('export', 'A', minute), isTrue);
     final refreshed = await behind(
@@ -175,6 +186,77 @@ final class _RollBack implements Exception {
   const _RollBack();
 }
 
+/// SQLite that counts the rows an UPDATE changed, as MySQL and MariaDB do,
+/// not those it found.
+final class _ChangedRows implements DatabaseDriver, QueryErrors {
+  _ChangedRows(this._inner);
+
+  final SqliteDriver _inner;
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    final table = RegExp('^UPDATE ("[a-z0-9_]+")').firstMatch(sql)?.group(1);
+    if (table == null) {
+      return _inner.execute(sql, bindings);
+    }
+    Future<List<String>> rows() async => [
+      for (final row in await _inner.select(
+        'SELECT * FROM $table ORDER BY rowid',
+      ))
+        '$row',
+    ];
+    final before = await rows();
+    await _inner.execute(sql, bindings);
+    final after = await rows();
+    return [
+      for (var i = 0; i < after.length; i++)
+        if (after[i] != before[i]) i,
+    ].length;
+  }
+
+  @override
+  bool isUniqueConstraintError(Object error) =>
+      _inner.isUniqueConstraintError(error);
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction(body);
+}
+
 void main() {
   forEachDatabase(cacheStoreRaceTests);
+  group(
+    'sqlite that counts as MySQL does',
+    () => cacheStoreRaceTests(
+      () => DatabaseManager(
+        sqliteInMemory().config,
+        drivers: {
+          'sqlite': (name, connection) =>
+              _ChangedRows(SqliteDriver.fromConfig(name, connection)),
+        },
+      ),
+    ),
+  );
 }

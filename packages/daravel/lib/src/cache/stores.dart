@@ -2832,17 +2832,22 @@ final class DatabaseStore
     }
   }
 
-  /// Changes only the expiration, so a concurrent `increment` is kept.
+  /// Changes only the expiration, so a concurrent `increment` is kept. An
+  /// entry that has this very end already is found too, as in [refreshLock].
   @override
-  Future<bool> touch(String key, Duration ttl) async =>
-      await _again(
-        () => db
-            .table(table, connection: connection)
-            .where('key', key)
-            .where('expiration', '>', _now)
-            .update(<String, Object?>{'expiration': _expiration(ttl)}),
-      ) >
-      0;
+  Future<bool> touch(String key, Duration ttl) async {
+    final now = _now;
+    final expiration = _expiration(ttl);
+    QueryBuilder held() => db
+        .table(table, connection: connection)
+        .where('key', key)
+        .where('expiration', '>', now);
+    return await _again(
+              () => held().update(<String, Object?>{'expiration': expiration}),
+            ) >
+            0 ||
+        await held().where('expiration', expiration).exists();
+  }
 
   /// Atomic across connections, processes and machines: a compare-and-swap
   /// (`UPDATE ... WHERE value = <read value>`) retried when another writer

@@ -14,6 +14,7 @@
 - The `database` store: `add` and `acquire` succeed when the expired row they found is deleted by a prune before they take it over, and `acquire` when the lock is released in that moment. They answered `false` for a key that nobody held: a nonce taken for a used one, a scheduled task that no server ran. `add` asks no more statements than before for a key that is taken, and one more for an expired one.
 - Rate limits in the `database` store (`CACHE_LIMITER=database`): a limit that is raised while its window is open and used up lets the difference through at once, as in the other stores, and one that is lowered never reports more hits than it allows. A window that had refused a hit stayed closed until its end before.
 - When the work under `Lock.get` or `Lock.block` fails and the release after it as well (a database that is gone fails both), the caller gets the error of the work; it was that of the release. `Cache.remember` and `Cache.flexible` give the value they computed when only the release of their own lock fails, and give the lock back later; a request failed with the value in hand before.
+- `Cache.touch` on the `database` store on MySQL and MariaDB is `true` for an entry that has the new end already: a `touch` with the `ttl` of the `put` or the `touch` before it in the same second. These databases count the rows an UPDATE changed, so it was `false`, as for a key that is not there.
 
 ### Upgrade notes
 
