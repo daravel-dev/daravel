@@ -197,7 +197,8 @@ final RegExp _mySqlString = RegExp(r'^(?:char|varchar|enum|set|date|time)');
 /// differ only in case are the same, and so are those that differ in a
 /// length (`varchar` from Laravel, `VARCHAR(255)` from Daravel), which
 /// SQLite reads over; only `tinyint(1)`, a boolean to `model:sync`, is not
-/// `tinyint`. A default, the text of the `CREATE TABLE` too, is compared as
+/// `tinyint`, and a primary key of `INTEGER(8)` is not one of `INTEGER`,
+/// the rowid. A default, the text of the `CREATE TABLE` too, is compared as
 /// the value the column takes from it:
 /// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
 /// `'0'` is 0. With [exactLiteralDefaults] (MySQL
@@ -236,7 +237,7 @@ List<SchemaDifference> diffSchemas(
       for (final (kind, describe, compare) in _compared) {
         final (want, have) = (describe(column), describe(other));
         final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
-            ? _sqliteType(want) == _sqliteType(have)
+            ? _sqliteType(column) == _sqliteType(other)
             : kind == SchemaDifferenceKind.defaultValue && ignoreTypeCase
             ? _sqliteDefault(column) == _sqliteDefault(other)
             : kind == SchemaDifferenceKind.defaultValue &&
@@ -333,12 +334,16 @@ final RegExp _plainLiteral = RegExp(
   caseSensitive: false,
 );
 
-/// [type] as SQLite takes it: in any case, a length without a meaning.
-String _sqliteType(String type) {
-  final lower = type.toLowerCase();
-  return RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)
-      ? 'tinyint(1)'
-      : lower.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
+/// The type of [column] as SQLite takes it: in any case, a length without a
+/// meaning, but in a primary key: `INTEGER` alone, to the letter, is the
+/// rowid, which SQLite fills in.
+String _sqliteType(ColumnInfo column) {
+  final lower = column.type.toLowerCase();
+  if (RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)) {
+    return 'tinyint(1)';
+  }
+  final bare = lower.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
+  return column.primary && bare == 'integer' ? lower : bare;
 }
 
 /// The value that [column], of SQLite, takes from its default, null for

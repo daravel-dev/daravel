@@ -554,6 +554,38 @@ void main() {
       expect(differences('tinyint(1)', 'tinyint(4)'), 1);
     });
 
+    test('ignoreTypeCase: a primary key of INTEGER(8) is not the rowid that '
+        'one of INTEGER is; Laravel\'s varchar key is VARCHAR(255)', () {
+      int differences(String want, String have, {bool primary = true}) =>
+          diffSchemas(
+            {
+              't': [
+                ColumnInfo(
+                  name: 'a',
+                  type: want,
+                  nullable: false,
+                  primary: primary,
+                ),
+              ],
+            },
+            {
+              't': [
+                ColumnInfo(
+                  name: 'a',
+                  type: have,
+                  nullable: false,
+                  primary: primary,
+                ),
+              ],
+            },
+            ignoreTypeCase: true,
+          ).length;
+      expect(differences('INTEGER', 'integer(8)'), 1);
+      expect(differences('INTEGER', 'integer'), 0);
+      expect(differences('INTEGER', 'integer(8)', primary: false), 0);
+      expect(differences('VARCHAR(255)', 'varchar'), 0);
+    });
+
     test('nothing when the schemas match', () {
       final schema = {
         'users': [column('id', autoIncrement: true), column('name')],
