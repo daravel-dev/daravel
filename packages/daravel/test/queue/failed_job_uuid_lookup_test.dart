@@ -48,6 +48,32 @@ void main() {
   ]) {
     group(name, () => failedJobLookup(connection));
   }
+
+  test(
+    'memory: a record whose uuid is written like the id of another',
+    () async {
+      final provider = MemoryFailedJobProvider();
+      for (final uuid in ['a', '1', '3']) {
+        await provider.log(
+          connection: 'memory',
+          queue: 'default',
+          payload: '{"uuid":"$uuid"}',
+          exception: 'boom',
+        );
+      }
+      Future<List<Object>> ids() async => [
+        for (final job in await provider.all()) job.id,
+      ];
+      expect((await provider.find(1))?.uuid, 'a');
+      expect((await provider.find('1'))?.id, 2);
+      expect(await provider.forget(1), isTrue);
+      expect(await ids(), [2, 3]);
+      expect(await provider.forget('1'), isTrue);
+      expect(await ids(), [3]);
+      expect((await provider.find('3'))?.id, 3);
+      expect(await provider.forget('3'), isTrue);
+    },
+  );
 }
 
 /// The cases, on the connection [connection] builds.
@@ -148,6 +174,28 @@ void failedJobLookup(ConnectionConfig Function() connection) {
   test('a row id, as an int or as its text, still finds its row', () async {
     expect((await provider.find(decoyId))?.uuid, decoyUuid);
     expect((await provider.find('$targetId'))?.uuid, targetUuid);
+    expect(await provider.forget('$decoyId'), isTrue);
+    expect(await ids(), [targetId]);
+  });
+
+  test('a record whose uuid is written like the row id of another: each is '
+      'found and deleted alone', () async {
+    Future<void> insert() => db.table(table).insert({
+      'id': 200,
+      'uuid': '$decoyId',
+      'connection': 'database',
+      'queue': 'default',
+      'payload': '{"uuid":"$decoyId"}',
+      'exception': 'other',
+      'failed_at': DateTime.utc(2026, 11, 18, 12),
+    });
+    await insert();
+    expect((await provider.find(decoyId))?.id, decoyId);
+    expect((await provider.find('$decoyId'))?.id, 200, reason: 'its uuid');
+    expect(await provider.forget(decoyId), isTrue);
+    expect(await ids(), [targetId, 200]);
+    expect(await provider.find(decoyId), isNull);
+    expect(await provider.forget(decoyId), isFalse);
     expect(await provider.forget('$decoyId'), isTrue);
     expect(await ids(), [targetId]);
   });

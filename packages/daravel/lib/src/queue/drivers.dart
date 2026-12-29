@@ -1775,10 +1775,12 @@ abstract interface class FailedJobProvider {
   /// Every failed job, newest first.
   Future<List<FailedJob>> all();
 
-  /// The failed job [id] (a row id or UUID), or null.
+  /// The failed job [id] (a row id or UUID), or null. A text that is the UUID
+  /// of one and the row id of another is the UUID.
   Future<FailedJob?> find(Object id);
 
-  /// Deletes the failed job [id]; returns whether it existed.
+  /// Deletes the failed job [id], the one [find] answers; returns whether it
+  /// existed.
   Future<bool> forget(Object id);
 
   /// Deletes every failed job and returns how many there were.
@@ -1918,21 +1920,12 @@ final class MemoryFailedJobProvider
   Future<List<FailedJob>> all() async => List<FailedJob>.unmodifiable(_jobs);
 
   @override
-  Future<FailedJob?> find(Object id) async {
-    for (final job in _jobs) {
-      if (job.id == id || '${job.id}' == '$id' || job.uuid == id) {
-        return job;
-      }
-    }
-    return null;
-  }
+  Future<FailedJob?> find(Object id) async =>
+      _jobs.where((job) => job.uuid == id).firstOrNull ??
+      _jobs.where((job) => '${job.id}' == '$id').firstOrNull;
 
   @override
-  Future<bool> forget(Object id) async {
-    final before = _jobs.length;
-    _jobs.removeWhere((j) => j.id == id || '${j.id}' == '$id' || j.uuid == id);
-    return _jobs.length < before;
-  }
+  Future<bool> forget(Object id) async => _jobs.remove(await find(id));
 
   @override
   Future<int> flush() async {
@@ -2066,29 +2059,37 @@ final class DatabaseFailedJobProvider
 
   @override
   Future<FailedJob?> find(Object id) async {
-    final row = await _named(id).first();
-    return row == null ? null : _fromRow(row);
+    for (final query in _named(id)) {
+      if (await query.first() case final row?) {
+        return _fromRow(row);
+      }
+    }
+    return null;
   }
 
   @override
-  Future<bool> forget(Object id) async => await _named(id).delete() > 0;
-
-  /// The failed job [id] names: by its `uuid` (Laravel's
-  /// `DatabaseUuidFailedJobProvider` looks up only that), and by its row
-  /// id as well when [id] is a row id: an `int`, or a string an `int`
-  /// writes back exactly (`'12'`; not `'012'`, `'+12'`, `' 12'` or a value
-  /// past 64 bits). Any other value is never compared with the integer
-  /// `id` column, where a database would reject it or read its leading
-  /// digits.
-  QueryBuilder _named(Object id) {
-    final rowId = _failedJobRowId(id);
-    return _query().where((QueryBuilder q) {
-      if (rowId == null) {
-        q.where('uuid', '$id');
-      } else {
-        q.where('id', rowId).orWhere('uuid', '$rowId');
+  Future<bool> forget(Object id) async {
+    for (final query in _named(id)) {
+      if (await query.delete() > 0) {
+        return true;
       }
-    });
+    }
+    return false;
+  }
+
+  /// Where the failed job [id] names is, the first that has one: an `int` is
+  /// a row id. A text is a `uuid` (Laravel's `DatabaseUuidFailedJobProvider`
+  /// looks up only that), or else a row id when an `int` writes it back
+  /// exactly (`'12'`; not `'012'`, `'+12'`, `' 12'` or a value past 64 bits).
+  /// Any other value is never compared with the integer `id` column, where a
+  /// database would reject it or read its leading digits.
+  Iterable<QueryBuilder> _named(Object id) sync* {
+    if (id is! int) {
+      yield _query().where('uuid', '$id');
+    }
+    if (_failedJobRowId(id) case final rowId?) {
+      yield _query().where('id', rowId);
+    }
   }
 
   @override
