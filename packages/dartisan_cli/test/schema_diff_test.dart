@@ -1058,9 +1058,31 @@ void main() {
     });
 
     test('may take longer than that while it copies', () async {
-      // A step waits 250 ms for the next one: over a second in all.
-      await copy(standstill: const Duration(milliseconds: 400), pages: 1);
+      final watch = Stopwatch()..start();
+      await copy(
+        standstill: const Duration(milliseconds: 300),
+        pages: 1,
+        stopped: () {
+          sleep(const Duration(milliseconds: 100));
+          return false;
+        },
+      );
+      expect(watch.elapsed, greaterThan(const Duration(milliseconds: 500)));
       expect(rows(), 1);
+    });
+
+    test('does not wait between two steps, but lets the event loop '
+        'turn', () async {
+      // 50 pages: 12 seconds with a wait after each, and copy() has 8.
+      source.execute('INSERT INTO t VALUES (zeroblob(200000))');
+      await copy(pages: 1);
+      expect(rows(), 2);
+      var turned = false;
+      Timer.run(() => turned = true);
+      await expectLater(
+        copy(pages: 1, stopped: () => turned),
+        throwsStateError,
+      );
     });
 
     test('ends when asked to', () async {

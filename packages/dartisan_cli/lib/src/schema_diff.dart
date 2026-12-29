@@ -1417,15 +1417,28 @@ Future<void> copySqlite(
   check();
   final still = Stopwatch()..start();
   double? before;
-  await for (final copied in source.backup(target, nPage: pages)) {
-    check();
-    if (copied != before) {
-      before = copied;
-      still.reset();
-    } else if (still.elapsed >= standstill) {
-      throw TimeoutException('a lock let nothing be copied', standstill);
-    }
-  }
+  var moved = true;
+  await runZoned(
+    () async {
+      await for (final copied in source.backup(target, nPage: pages)) {
+        check();
+        moved = copied != before;
+        if (moved) {
+          before = copied;
+          still.reset();
+        } else if (still.elapsed >= standstill) {
+          throw TimeoutException('a lock let nothing be copied', standstill);
+        }
+      }
+    },
+    // The package waits 250 ms after every step, 4 minutes for 100 GB. That
+    // is for a lock: after a step that copied something a turn of the event
+    // loop, in which a signal arrives, is enough.
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) =>
+          parent.createTimer(zone, moved ? Duration.zero : duration, callback),
+    ),
+  );
 }
 
 Future<void> Function() _watchSignals(
