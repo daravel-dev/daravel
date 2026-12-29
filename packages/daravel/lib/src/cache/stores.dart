@@ -1863,8 +1863,7 @@ final class FileStore
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
     // One that is not there needs no turn, and makes no lock file.
-    if (FileSystemEntity.typeSync(_path(key), followLinks: false) ==
-        FileSystemEntityType.notFound) {
+    if (await _typeOf(_path(key)) == FileSystemEntityType.notFound) {
       return false;
     }
     return _inTurn(_hash(key), () async {
@@ -1951,6 +1950,36 @@ final class FileStore
   @override
   Future<void> forever(String key, Object? value) => _write(key, value, null);
 
+  /// What is at [path], a link itself and not what it leads to. The system
+  /// calls everything not found that it cannot look at (a folder without
+  /// permission, a share that is gone): that is an error here, and nothing is
+  /// there only where there is no such file or folder. One that Windows
+  /// refuses for the moment is looked at again, as [_delete] does.
+  static Future<FileSystemEntityType> _typeOf(String path) async {
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      final type = await FileSystemEntity.type(path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        return type;
+      }
+      try {
+        // Says why; [File.length] does not always, on Windows.
+        await (await File(path).open()).close();
+        return type; // It has come since.
+      } on FileSystemException catch (error) {
+        final code = error.osError?.errorCode;
+        // No such file; no such path on Windows, not a directory elsewhere.
+        if (code == 2 || code == (Platform.isWindows ? 3 : 20)) {
+          return type;
+        }
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
   /// Of several at the same moment one alone answers true ([_inTurn]). A
   /// [touch], an [increment], an [add] or a [hitWindow] that has read the
   /// value writes it before it is deleted, not after: they hold the mutex of
@@ -1960,7 +1989,7 @@ final class FileStore
   Future<bool> forget(String key) async {
     final path = _path(key);
     // Whatever is there: a link that leads nowhere does not "exist".
-    switch (await FileSystemEntity.type(path, followLinks: false)) {
+    switch (await _typeOf(path)) {
       case FileSystemEntityType.notFound:
         return false;
       case FileSystemEntityType.directory:

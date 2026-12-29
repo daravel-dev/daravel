@@ -61,6 +61,30 @@ void main() {
     },
   );
 
+  test('an entry the system does not let anybody look for is no missing '
+      'one', () async {
+    await a.put('session', 'active');
+    final hash = '${crypto.sha1.convert(utf8.encode('session'))}';
+    final folder = p.join(a.directory, hash.substring(0, 2));
+    // A loop of one link: to look behind it is an error, for root too.
+    Directory(folder).renameSync('$folder.kept');
+    Link(folder).createSync(folder);
+    await expectLater(a.forget('session'), throwsA(isA<FileSystemException>()));
+    await expectLater(
+      a.replace('session', 'ended'),
+      throwsA(isA<FileSystemException>()),
+    );
+    Link(folder).deleteSync();
+    expect(await a.forget('session'), isFalse, reason: 'no such folder');
+    File(folder).writeAsStringSync('');
+    expect(await a.forget('session'), isFalse, reason: 'not a folder');
+    expect(await a.replace('session', 'ended'), isFalse);
+    File(folder).deleteSync();
+    Directory('$folder.kept').renameSync(folder);
+    expect(await a.get('session'), 'active');
+    expect(await a.forget('session'), isTrue);
+  });
+
   group('a write that takes longer than the lock lasts', () {
     const short = Duration(milliseconds: 100);
 
