@@ -4,5 +4,5 @@
 
 ### Upgrade notes
 
-- On `dart:io` on Linux a client that takes nothing of its answer for 60 seconds is disconnected, where the server waited for as long as the client kept the connection open. A client that stops reading on purpose for longer (a download that is paused, a player that has buffered enough) loses its connection and has to ask for the rest, with `Range` for a file: raise `HTTP_SEND_TIMEOUT` for it, or set `0` for no limit.
+- On `dart:io` on Linux a client that takes nothing of its answer for 60 seconds is disconnected, where the server waited for as long as the client kept the connection open. A client that stops reading on purpose for longer (a download that is paused, a player that has buffered enough) loses its connection and has to ask for the rest, with `Range` for a file. So does a proxy that stops reading when its buffer is full, until its own client catches up: to the server it looks the same as a client that stands still. Raise `HTTP_SEND_TIMEOUT` for it, or set `0` for no limit.
 - `daravel_native`: `CoreTransport.sendTimeout` is a `Duration?`: without one, that of the `ServeOptions` counts.
