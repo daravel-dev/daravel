@@ -111,7 +111,7 @@ final class CoreFields {
 /// say (answers, bytes) collects in one buffer and goes over with the next
 /// turn; what is ready comes back in one batch.
 final class NativeCore implements Finalizable {
-  NativeCore._(this._handle, this._port) {
+  NativeCore._(this._handle, this._port, int inSize) : _in = DnBuffer(inSize) {
     _useOut(DnBuffer(_outSize));
   }
 
@@ -165,7 +165,11 @@ final class NativeCore implements Finalizable {
 
   bool get isShared => identical(this, _instance);
 
-  static NativeCore? _open() {
+  /// With [inSize] bytes for what comes; another number is for the tests.
+  @visibleForTesting
+  static NativeCore? open([int inSize = _inSize]) => _open(inSize);
+
+  static NativeCore? _open([int inSize = _inSize]) {
     late final NativeCore core;
     final port = RawReceivePort((Object? _) => core._turn(), 'daravel_native');
     final handle = dnOpen(port.sendPort.nativePort);
@@ -173,7 +177,14 @@ final class NativeCore implements Finalizable {
       port.close();
       return null;
     }
-    core = NativeCore._(handle, port);
+    try {
+      core = NativeCore._(handle, port, inSize);
+    } catch (_) {
+      // No memory for its buffers.
+      dnClose(Pointer.fromAddress(handle));
+      port.close();
+      rethrow;
+    }
     _closer.attach(core, core._pointer, detach: core);
     port.keepIsolateAlive = false;
     return core;
@@ -226,7 +237,7 @@ final class NativeCore implements Finalizable {
     _outData = buffer.data;
   }
 
-  DnBuffer _in = DnBuffer(_inSize);
+  DnBuffer _in;
 
   void _ensure(int more) {
     final need = _length + more;

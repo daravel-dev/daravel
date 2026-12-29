@@ -64,6 +64,15 @@ Future<void> _endBoth((int, List<SocketDirection>) of) async {
   directions.forEach(socket.shutdown);
 }
 
+/// Opens a core for which there is no memory, and has nothing more to do.
+void _openWithoutRoom(SendPort told) {
+  try {
+    NativeCore.open(1 << 62);
+  } on OutOfMemoryError {
+    told.send('no memory');
+  }
+}
+
 /// Serves, holds a connection, and ends without a word when told to.
 Future<void> _vanish((int, SendPort) at) async {
   final (port, told) = at;
@@ -243,6 +252,31 @@ void main() {
       );
     },
   );
+
+  test('a core that finds no memory holds no isolate, and leaves no thread '
+      'behind', () async {
+    int threads() => Directory('/proc/self/task')
+        .listSync()
+        .where(
+          (task) =>
+              File('${task.path}/comm').readAsStringSync() == 'daravel-idle\n',
+        )
+        .length;
+    final before = threads();
+    for (var i = 0; i < 5; i++) {
+      final told = ReceivePort();
+      final ended = ReceivePort();
+      await Isolate.spawn(
+        _openWithoutRoom,
+        told.sendPort,
+        onExit: ended.sendPort,
+      );
+      expect(await told.first.timeout(_soon), 'no memory');
+      await ended.first.timeout(_soon);
+    }
+    // Other test files of this process have cores that come and go.
+    expect(threads(), lessThan(before + 5));
+  }, testOn: 'linux');
 
   test('a server of its own core, stopped by force: a connection that it '
       'upgraded goes on, and ends with the isolate', () async {
