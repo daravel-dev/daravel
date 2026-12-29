@@ -76,6 +76,10 @@ final class PulseWorkerShare {
           ...value! as Map<String, Object?>,
         },
     };
+    if (all.isEmpty) {
+      // A server with one isolate and no embedded worker.
+      return all;
+    }
     final now = Clock.now().millisecondsSinceEpoch;
     final from = now - window.inMilliseconds;
     // One after the other: decoding a full one takes milliseconds, and the
