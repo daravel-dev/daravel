@@ -138,11 +138,18 @@ tidak ditampilkan, begitu juga query yang dijalankan queue worker atau
 scheduler itu sendiri. Tanpa scope bernama (`app.run` saja berarti `command`),
 tidak ada yang dihitung.
 
-Sebuah query dihitung untuk yang paling dalam. Job `sync` di dalam request yang
-melewati ambang ditampilkan sebagai job, dan query-nya tidak dihitung untuk
-request itu; query dari job di bawah ambang tetap dihitung. Request dan
-pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi batch besar
-tidak menutupi sebuah halaman.
+Sebuah query dihitung untuk yang paling dalam. Job `sync` atau scope bernama di
+dalam request yang melewati ambang ditampilkan tersendiri, dan query-nya tidak
+dihitung untuk request itu; query dari yang di bawah ambang tetap dihitung.
+Request dan pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi
+batch besar tidak menutupi sebuah halaman.
+
+Tidak setiap pengulangan adalah N+1. Job yang membaca tabel halaman demi
+halaman, menulis dalam batch, atau mengirim banyak job memang sering
+menjalankan satu statement, dan juga ditampilkan. Lihat statement-nya:
+pencarian satu baris (`WHERE id = ?`) adalah yang sebaiknya dimuat sekaligus
+untuk semua baris. Worker bisa diberi `PULSE_N_PLUS_ONE_THRESHOLD` yang lebih
+tinggi di environment-nya sendiri.
 
 ## Pengaturan
 

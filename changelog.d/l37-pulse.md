@@ -8,4 +8,4 @@
 
 ### Upgrade notes
 
-- `daravel_pulse`: the queries of a `sync` job that is past a threshold are listed for the job, and no longer count for the request that pushed it; those of a job below the thresholds count for the request, as before. With `PULSE_STORAGE_DRIVER=database`, the rows of jobs, tasks and scopes have the kind `work_storms` in `daravel_pulse_entries` (no migration): a server of 1.36 on the same tables leaves them out, and goes on with the rows of requests.
+- `daravel_pulse`: the queries of a `sync` job or a named scope that is past a threshold are listed for it, and no longer count for the request that ran it; those of one below the thresholds count for the request, as before, but not those of the small jobs that a queue worker runs inside a request (a route that drains the queue). `query_storms` in the API of the dashboard has rows with `JOB`, `TASK` or `SCOPE` as their `method`, and up to 20 rows instead of 10. With `PULSE_STORAGE_DRIVER=database`, the rows of jobs, tasks and scopes have the kind `work_storms` in `daravel_pulse_entries` (no migration): a server of 1.36 on the same tables leaves them out, and goes on with the rows of requests.

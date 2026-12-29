@@ -108,7 +108,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
 ### N+1 di job, task, dan command
-<!-- sha256:52cf5b2c0155 -->
+<!-- sha256:c3ad58e630f6 -->
 
 Kartu ini menampilkan request sebagai `GET /orders`, dan pekerjaan lain dengan
 jenis dan namanya:
@@ -139,11 +139,18 @@ tidak ditampilkan, begitu juga query yang dijalankan queue worker atau
 scheduler itu sendiri. Tanpa scope bernama (`app.run` saja berarti `command`),
 tidak ada yang dihitung.
 
-Sebuah query dihitung untuk yang paling dalam. Job `sync` di dalam request yang
-melewati ambang ditampilkan sebagai job, dan query-nya tidak dihitung untuk
-request itu; query dari job di bawah ambang tetap dihitung. Request dan
-pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi batch besar
-tidak menutupi sebuah halaman.
+Sebuah query dihitung untuk yang paling dalam. Job `sync` atau scope bernama di
+dalam request yang melewati ambang ditampilkan tersendiri, dan query-nya tidak
+dihitung untuk request itu; query dari yang di bawah ambang tetap dihitung.
+Request dan pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi
+batch besar tidak menutupi sebuah halaman.
+
+Tidak setiap pengulangan adalah N+1. Job yang membaca tabel halaman demi
+halaman, menulis dalam batch, atau mengirim banyak job memang sering
+menjalankan satu statement, dan juga ditampilkan. Lihat statement-nya:
+pencarian satu baris (`WHERE id = ?`) adalah yang sebaiknya dimuat sekaligus
+untuk semua baris. Worker bisa diberi `PULSE_N_PLUS_ONE_THRESHOLD` yang lebih
+tinggi di environment-nya sendiri.
 
 ## Pengaturan
 <!-- sha256:f2ccb8ee8a1e -->

@@ -133,10 +133,17 @@ Name the turn, not the loop: a scope that is open for more than an hour is not
 listed, nor what a queue worker or the scheduler itself asks the database.
 Without a scope of your own (`app.run` alone is `command`), nothing is counted.
 
-A query counts for the innermost of these. A `sync` job in a request that is
-past a threshold is listed as the job, and its queries do not count for the
-request; the queries of one below the thresholds do. Requests and other work
-have ten places each on the card, so that a large batch does not hide a page.
+A query counts for the innermost of these. A `sync` job or a named scope in a
+request that is past a threshold is listed by itself, and its queries do not
+count for the request; the queries of one below the thresholds do. Requests and
+other work have ten places each on the card, so that a large batch does not
+hide a page.
+
+Not every repeat is an N+1. A job that reads a table page by page, writes in
+batches or pushes many jobs runs one statement often, and is listed too. Look
+at the statement: a lookup of one row (`WHERE id = ?`) is the one to load for
+all rows at once. A worker can have a higher `PULSE_N_PLUS_ONE_THRESHOLD` in
+its own environment.
 
 ## Settings
 
