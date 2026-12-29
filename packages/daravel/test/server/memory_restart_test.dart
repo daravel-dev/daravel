@@ -152,7 +152,7 @@ void main() {
         arguments: const [],
         options: ServeOptions(
           host: '127.0.0.1',
-          port: await freePort(),
+          port: await freePort(held.length),
           memory: const MemoryThresholds(restartPercent: 90),
           readyTimeout: readyTimeout,
         ),
