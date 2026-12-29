@@ -925,9 +925,9 @@ final class SchemaDiffCommand extends DaravelCommand {
       'partitions).';
 
   static const String _onSqlite =
-      'On SQLite, checks are not compared either, and an index with a '
-      'condition or an expression is compared as it is written: WHERE and '
-      'where are two.';
+      'On SQLite, checks and whether a foreign key is deferred are not '
+      'compared either, and an index with a condition or an expression is '
+      'compared as it is written: WHERE and where are two.';
 
   /// Exit 2 also when the application cannot be made or booted (a
   /// provider that throws): CI reads 1 as a difference.

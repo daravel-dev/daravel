@@ -704,7 +704,8 @@ What it does not compare, and says so in its output and its help: the names
 of keys and indexes, character sets and collations, comments, views,
 triggers, functions, types and domains made with `CREATE`, sequences
 ([below](#postgresql-sequences-at-a-cutover)), rights, and the storage of a
-table (engine, partitions); on SQLite, checks. Look at those yourself
+table (engine, partitions); on SQLite, checks and whether a foreign key is
+deferred (`DEFERRABLE INITIALLY DEFERRED`). Look at those yourself
 (`SHOW CREATE TABLE` on MySQL and MariaDB, `pg_dump --schema-only` on
 PostgreSQL). Triggers above all: a database that Laravel and Daravel share
 keeps them, one that the migrations build has none.
@@ -834,7 +835,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **On SQLite, types compare without case and length**: a table Laravel
   built says `varchar`, the same one built by Daravel `VARCHAR(255)`, and
   SQLite takes no notice of the length (only `tinyint(1)`, a boolean to
-  `model:sync`, is not `tinyint`). The keywords of a default
+  `model:sync`, is not `tinyint`, and a primary key of `INTEGER(8)`, which
+  SQLite does not number itself, is not one of `INTEGER`). The keywords of a
+  default
   (`current_timestamp` and `CURRENT_TIMESTAMP`) match in any case too; a
   quoted string keeps its case. A default is compared as its value and whether
   it is an expression, not as the text shown. SQLite reports a default as
@@ -951,7 +954,8 @@ must do with it depends on where the rows are:
   SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
   ```
 
-  On an empty table that changes nothing.
+  On an empty table that changes nothing. For a sequence that counts down
+  (`INCREMENT BY -1`) it is `min(id)`.
 - **A sequence that no column owns** (`DEFAULT nextval('users_seq')` written by
   hand, in an older schema) is not found by `pg_get_serial_sequence`, and
   `db:transfer` leaves it where it is. Give it to its column first:

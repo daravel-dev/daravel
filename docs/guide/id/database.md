@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:1fb963f56169 -->
+<!-- sha256:987fc52344a8 -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -756,7 +756,8 @@ Yang tidak dibandingkan, dan disebut di output serta help-nya: nama key dan
 index, character set dan collation, comment, view, trigger, function, type
 dan domain yang dibuat dengan `CREATE`, sequence
 ([di bawah](#sequence-postgresql-saat-cutover)), hak akses, dan penyimpanan
-tabel (engine, partisi); di SQLite, check. Periksa sendiri (`SHOW CREATE
+tabel (engine, partisi); di SQLite, check dan apakah sebuah foreign key
+ditunda (`DEFERRABLE INITIALLY DEFERRED`). Periksa sendiri (`SHOW CREATE
 TABLE` di MySQL dan MariaDB, `pg_dump --schema-only` di PostgreSQL).
 Terutama trigger: database yang dipakai bersama Laravel dan Daravel tetap
 memilikinya, sedangkan yang dibangun migrasi tidak punya.
@@ -893,7 +894,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   panjang**: tabel yang dibangun Laravel menulis `varchar`, tabel yang sama
   dari Daravel `VARCHAR(255)`, dan SQLite tidak menghiraukan panjangnya
   (hanya `tinyint(1)`, sebuah boolean bagi `model:sync`, yang bukan
-  `tinyint`). Keyword sebuah default (`current_timestamp` dan
+  `tinyint`, dan primary key `INTEGER(8)`, yang tidak diberi nomor sendiri
+  oleh SQLite, bukan primary key `INTEGER`). Keyword sebuah default
+  (`current_timestamp` dan
   `CURRENT_TIMESTAMP`) juga cocok dalam huruf apa pun; string berkutip tetap
   dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
   ia ekspresi, bukan sebagai teks yang ditampilkan. SQLite melaporkan
@@ -977,7 +980,7 @@ database.
   membatasi penyalinan.
 
 ### Sequence PostgreSQL saat cutover
-<!-- sha256:90badc8488ad -->
+<!-- sha256:341bad92ecb9 -->
 
 Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
 tersendiri di samping tabel, dengan posisi, pemilik, dan hak akses. Apa yang
@@ -1016,7 +1019,8 @@ harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
   SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
   ```
 
-  Pada tabel kosong, perintah itu tidak mengubah apa pun.
+  Pada tabel kosong, perintah itu tidak mengubah apa pun. Untuk sequence yang
+  menghitung mundur (`INCREMENT BY -1`), pakai `min(id)`.
 - **Sequence yang tidak dimiliki kolom mana pun** (`DEFAULT
   nextval('users_seq')` yang ditulis tangan, di skema lama) tidak ditemukan
   `pg_get_serial_sequence`, dan `db:transfer` membiarkannya di tempatnya.
