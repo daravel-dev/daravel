@@ -144,6 +144,21 @@ bool _swapsAlone(Env env, int processes) {
   }
 }
 
+/// The setting that leaves the engine of [serve] without a send timeout, or
+/// null when it has one: the native engine takes a setting of its own first.
+String? _sendTimeoutOff(Env env, ServeOptions serve) {
+  const own = 'HTTP_NATIVE_SEND_TIMEOUT';
+  if (serve.engine?.trim() == 'native' &&
+      (env.maybeString(own)?.trim().isNotEmpty ?? false)) {
+    try {
+      return env.duration(own) <= Duration.zero ? own : null;
+    } on EnvException {
+      return null; // The checks of the engine say why it does not start.
+    }
+  }
+  return serve.sendTimeout <= Duration.zero ? 'HTTP_SEND_TIMEOUT' : null;
+}
+
 /// One check of `dartisan doctor`.
 final class DoctorCheck {
   /// A check with [status], [title] and an optional [detail].
@@ -2285,11 +2300,12 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (serve != null && serve.sendTimeout <= Duration.zero) {
+    if (serve == null ? null : _sendTimeoutOff(app.env, serve)
+        case final name?) {
       checks.add(
-        const DoctorCheck(
+        DoctorCheck(
           CheckStatus.warning,
-          'HTTP_SEND_TIMEOUT=0 in production',
+          '$name=0 in production',
           'A client that takes nothing of its answer keeps it in memory, and '
               'its request in flight, for as long as it likes. Leave it unset '
               '(60s), unless a proxy in front ends such a client.',

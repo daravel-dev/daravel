@@ -2205,6 +2205,42 @@ Future<void> main() async {
     );
   });
 
+  test('production: the send timeout of the engine that serves warns when it '
+      'is off', () async {
+    Future<List<String>> warned(Map<String, String> env) async => titled(
+      await diagnose({'APP_ENV': 'production', ...env}),
+      CheckStatus.warning,
+    ).where((title) => title.contains('SEND_TIMEOUT')).toList();
+    const native = {'DARAVEL_ENGINE': 'native'};
+    const off = ['HTTP_SEND_TIMEOUT=0 in production'];
+    const nativeOff = ['HTTP_NATIVE_SEND_TIMEOUT=0 in production'];
+    expect(await warned(const {}), isEmpty, reason: 'the default, 60 s');
+    expect(await warned(const {'HTTP_SEND_TIMEOUT': '0'}), off);
+    // The native engine takes its own first.
+    expect(await warned({...native, 'HTTP_SEND_TIMEOUT': '0'}), off);
+    expect(
+      await warned({
+        ...native,
+        'HTTP_SEND_TIMEOUT': '0',
+        'HTTP_NATIVE_SEND_TIMEOUT': '30',
+      }),
+      isEmpty,
+    );
+    expect(
+      await warned({...native, 'HTTP_NATIVE_SEND_TIMEOUT': '0'}),
+      nativeOff,
+    );
+    // Which dart:io does not read.
+    expect(await warned(const {'HTTP_NATIVE_SEND_TIMEOUT': '0'}), isEmpty);
+    expect(
+      await warned(const {
+        'HTTP_SEND_TIMEOUT': '0',
+        'HTTP_NATIVE_SEND_TIMEOUT': '30',
+      }),
+      off,
+    );
+  });
+
   test('production: a JSON depth off or above 1 024 warns', () async {
     Future<List<String>> warned(Map<String, String> env) async => titled(
       await diagnose({'APP_ENV': 'production', ...env}),
