@@ -62,6 +62,7 @@ final class Echo {
     this.reconnectBase = const Duration(seconds: 1),
     this.reconnectMax = const Duration(seconds: 30),
     this.pongTimeout = const Duration(seconds: 30),
+    this.connectTimeout = const Duration(seconds: 15),
     Duration? activityTimeout,
     Random? random,
     bool autoConnect = true,
@@ -114,6 +115,12 @@ final class Echo {
   /// How long a `pusher:ping` waits for its `pusher:pong`.
   final Duration pongTimeout;
 
+  /// How long a connection may take to open, until the server's
+  /// `pusher:connection_established`; then it is closed and tried again
+  /// after a backoff. As in pusher-js, a try that ran out gives the next
+  /// one twice the time, up to four times this.
+  final Duration connectTimeout;
+
   final EchoConnector _connector;
   final Duration _clientActivity;
   final Random _random;
@@ -132,6 +139,10 @@ final class Echo {
   Timer? _activityTimer;
   Timer? _pongTimer;
   Timer? _reconnectTimer;
+  Timer? _connectTimer;
+
+  /// The tries in a row that ran out of [connectTimeout].
+  int _silent = 0;
   int _attempts = 0;
   bool _closing = false;
 
@@ -352,6 +363,10 @@ final class Echo {
       return;
     }
     _socket = socket;
+    _connectTimer = Timer(connectTimeout * min(1 << _silent, 4), () {
+      _silent = min(_silent + 1, 2);
+      _abandon();
+    });
     // Each callback checks that its socket is still the current one: a
     // socket replaced or closed here must not touch the new connection.
     _subscription = socket.stream.listen(
@@ -373,6 +388,15 @@ final class Echo {
       cancelOnError: false,
     );
     socket.ready.catchError((Object _) {});
+  }
+
+  /// Closes a connection that is of no use, for [_lost] with [code] to
+  /// follow; what it still sends reaches nobody.
+  void _abandon([int? code]) {
+    final socket = _socket;
+    unawaited(_subscription?.cancel());
+    unawaited(socket?.sink.close(code ?? 1000));
+    _lost(code);
   }
 
   void _lost(int? code) {
@@ -435,8 +459,10 @@ final class Echo {
   void _stopTimers() {
     _activityTimer?.cancel();
     _pongTimer?.cancel();
+    _connectTimer?.cancel();
     _activityTimer = null;
     _pongTimer = null;
+    _connectTimer = null;
   }
 
   void _resetActivity() {
@@ -446,10 +472,7 @@ final class Echo {
       _pongTimer?.cancel();
       _pongTimer = Timer(pongTimeout, () {
         // No pong: the connection is gone without a close.
-        final socket = _socket;
-        unawaited(_subscription?.cancel());
-        unawaited(socket?.sink.close(4201));
-        _lost(4201);
+        _abandon(4201);
       });
     });
   }
@@ -481,6 +504,9 @@ final class Echo {
         _socketId = socketId is String ? socketId : null;
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
+        _silent = 0;
+        _connectTimer?.cancel();
+        _connectTimer = null;
         _setState(EchoConnectionState.connected);
         _resetActivity();
         // Channels left while subscribing on the lost connection are gone

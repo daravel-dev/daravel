@@ -62,6 +62,14 @@ final class FakePusher {
   /// The auth requests, as their forms.
   final List<Map<String, String>> authRequests = [];
 
+  /// What the client of connection `n` (from 1) is greeted with in place of
+  /// `pusher:connection_established`: a frame, or null for nothing at all.
+  Map<String, Object?>? Function(int n)? greeting;
+
+  /// Asked first with each frame a client sends: true when the test has
+  /// answered it (or keeps it unanswered).
+  bool Function(Map<String, Object?> frame, WebSocket socket)? intercept;
+
   int _ids = 0;
 
   /// Sends [frame] to every client.
@@ -132,46 +140,52 @@ final class FakePusher {
     final socket = await WebSocketTransformer.upgrade(request);
     sockets.add(socket);
     final socketId = '${++_ids}.${1000 + _ids}';
-    socket
-      ..add(
-        jsonEncode({
-          'event': 'pusher:connection_established',
-          'data': activityTimeoutJson == null
-              ? jsonEncode({
-                  'socket_id': socketId,
-                  'activity_timeout': activityTimeout,
-                })
-              : '{"socket_id":"$socketId",'
-                    '"activity_timeout":$activityTimeoutJson}',
-        }),
-      )
-      ..listen((Object? message) async {
-        final frame = jsonDecode(message! as String) as Map<String, Object?>;
-        received.add(frame);
-        if (frame['event'] == 'pusher:subscribe') {
-          final data = frame['data']! as Map<String, Object?>;
-          final channel = data['channel']! as String;
-          if (confirmDelay > Duration.zero) {
-            await Future<void>.delayed(confirmDelay);
-          }
-          socket.add(
-            jsonEncode({
-              'event': 'pusher_internal:subscription_succeeded',
-              'channel': channel,
-              'data': jsonEncode(
-                channel.startsWith('presence-')
-                    ? {
-                        'presence': {
-                          'ids': presence.keys.toList(),
-                          'hash': presence,
-                          'count': presence.length,
-                        },
-                      }
-                    : <String, Object?>{},
-              ),
-            }),
-          );
+    final greeted = greeting;
+    final Map<String, Object?>? hello = greeted != null
+        ? greeted(_ids)
+        : {
+            'event': 'pusher:connection_established',
+            'data': activityTimeoutJson == null
+                ? jsonEncode({
+                    'socket_id': socketId,
+                    'activity_timeout': activityTimeout,
+                  })
+                : '{"socket_id":"$socketId",'
+                      '"activity_timeout":$activityTimeoutJson}',
+          };
+    if (hello != null) {
+      socket.add(jsonEncode(hello));
+    }
+    socket.listen((Object? message) async {
+      final frame = jsonDecode(message! as String) as Map<String, Object?>;
+      received.add(frame);
+      if (intercept?.call(frame, socket) ?? false) {
+        return;
+      }
+      if (frame['event'] == 'pusher:subscribe') {
+        final data = frame['data']! as Map<String, Object?>;
+        final channel = data['channel']! as String;
+        if (confirmDelay > Duration.zero) {
+          await Future<void>.delayed(confirmDelay);
         }
-      }, onDone: () => sockets.remove(socket));
+        socket.add(
+          jsonEncode({
+            'event': 'pusher_internal:subscription_succeeded',
+            'channel': channel,
+            'data': jsonEncode(
+              channel.startsWith('presence-')
+                  ? {
+                      'presence': {
+                        'ids': presence.keys.toList(),
+                        'hash': presence,
+                        'count': presence.length,
+                      },
+                    }
+                  : <String, Object?>{},
+            ),
+          }),
+        );
+      }
+    }, onDone: () => sockets.remove(socket));
   }
 }

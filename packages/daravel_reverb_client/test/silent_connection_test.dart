@@ -1,0 +1,145 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel_reverb_client/daravel_reverb_client.dart';
+import 'package:test/test.dart';
+
+import 'fake_pusher.dart';
+
+/// A server, or a network, that opens a connection and then does not do
+/// what the protocol says: the client tries again instead of waiting for
+/// ever, as pusher-js does.
+void main() {
+  late FakePusher server;
+  final clients = <Echo>[];
+
+  setUp(() async => server = await FakePusher.start());
+
+  tearDown(() async {
+    for (final echo in clients) {
+      await echo.disconnect();
+    }
+    clients.clear();
+    await server.close();
+  });
+
+  Echo echo({
+    String? host,
+    EchoAuth? auth,
+    Duration connect = const Duration(milliseconds: 200),
+    Duration activity = const Duration(seconds: 120),
+    Duration pong = const Duration(seconds: 30),
+  }) {
+    final client = Echo.reverb(
+      key: 'app-key',
+      host: host ?? server.host,
+      auth: auth,
+      connectTimeout: connect,
+      activityTimeout: activity,
+      pongTimeout: pong,
+      reconnectBase: const Duration(milliseconds: 20),
+      reconnectMax: const Duration(milliseconds: 200),
+      autoConnect: false,
+    );
+    clients.add(client);
+    return client;
+  }
+
+  Future<void> until(bool Function() done, String what) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!done()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('Never: $what');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  Map<String, Object?> established(Object? socketId) => {
+    'event': 'pusher:connection_established',
+    'data': {'socket_id': socketId, 'activity_timeout': 30},
+  };
+
+  group('a connection that opens and stays silent', () {
+    test('is given up after connectTimeout, and the next one subscribes what '
+        'was asked for meanwhile', () async {
+      server.greeting = (n) => n == 1 ? null : established('$n.1');
+      final client = echo();
+      final states = <EchoConnectionState>[];
+      client.onConnectionStateChange.listen(states.add);
+      client
+        ..connect()
+        ..channel('news');
+      await until(() => client.channels['news']!.subscribed, 'subscribed');
+      expect(states, [
+        EchoConnectionState.connecting,
+        EchoConnectionState.unavailable,
+        EchoConnectionState.connecting,
+        EchoConnectionState.connected,
+      ]);
+      expect(server.connections, hasLength(2));
+    });
+
+    test('so is one whose upgrade is never answered', () async {
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      var asked = 0;
+      final sockets = <Socket>[];
+      silent.listen((socket) {
+        asked++;
+        sockets.add(socket);
+        socket.listen((_) {}, onError: (Object _) {});
+      });
+      addTearDown(() async {
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+        await silent.close();
+      });
+      echo(host: 'ws://127.0.0.1:${silent.port}').connect();
+      await until(() => asked > 1, 'a second try');
+    });
+
+    test('each try that ran out gives the next one twice the time', () async {
+      server.greeting = (_) => null;
+      final client = echo(connect: const Duration(milliseconds: 100));
+      final waited = <int>[];
+      final watch = Stopwatch();
+      client.onConnectionStateChange.listen((state) {
+        if (state == EchoConnectionState.connecting) {
+          watch
+            ..reset()
+            ..start();
+        } else if (state == EchoConnectionState.unavailable) {
+          waited.add(watch.elapsedMilliseconds);
+        }
+      });
+      client.connect();
+      await until(() => waited.length == 4, 'four tries');
+      expect(waited[1], greaterThanOrEqualTo(195));
+      expect(waited[2], greaterThanOrEqualTo(395));
+      // Four times is the most.
+      expect(waited[3], inInclusiveRange(395, 750));
+    });
+
+    test('a connection that was greeted in time is not touched', () async {
+      final client = echo()..connect();
+      await until(() => client.socketId != null, 'connected');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(client.connectionState, EchoConnectionState.connected);
+      expect(server.connections, hasLength(1));
+    });
+
+    test('disconnect() during it is the end', () async {
+      server.greeting = (_) => null;
+      final client = echo()..connect();
+      await until(() => server.connections.isNotEmpty, 'open');
+      await client.disconnect();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(client.connectionState, EchoConnectionState.disconnected);
+      expect(server.connections, hasLength(1));
+    });
+  });
+}

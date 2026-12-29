@@ -1,0 +1,11 @@
+### Added
+
+- `daravel_reverb_client`: `Echo.reverb(connectTimeout:)`, how long a connection may take until the server's `pusher:connection_established`: 15 seconds, and twice that after a try that ran out, up to four times, as in pusher-js.
+
+### Upgrade notes
+
+- `daravel_reverb_client`: a connection that is not established within `connectTimeout` goes to `unavailable` and is tried again. On a network or a server that needs longer than 60 seconds for it, give `Echo.reverb` a longer one.
+
+### Fixed
+
+- `daravel_reverb_client`: a connection that opened and then stayed silent, or whose upgrade was never answered, left the client `connecting` for ever, and `connect()` did nothing. It is closed after `connectTimeout`, and the client tries again.
