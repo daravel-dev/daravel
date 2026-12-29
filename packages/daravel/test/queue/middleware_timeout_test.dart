@@ -242,4 +242,60 @@ void main() {
       expect(await Cache.store('slow').lock(key).acquire(), isTrue);
     });
   });
+
+  /// Runs one job whose middleware does [then] with the timeout it hears of.
+  Future<List<JobProcessed>> swallow(
+    int tries,
+    void Function(JobContext ctx) then,
+  ) async {
+    final processed = <JobProcessed>[];
+    app.container.make<EventDispatcher>().listen<JobProcessed>(processed.add);
+    late JobContext running;
+    _middleware = _Middleware((next) async {
+      try {
+        await next();
+      } on TimeoutException {
+        then(running);
+      }
+    });
+    _during = (ctx) {
+      running = ctx;
+      return Completer<void>().future;
+    };
+    await Queue.push(_Guarded(tries));
+    expect(await work(), tries == 1 ? 0 : 1);
+    return processed;
+  }
+
+  test('a middleware that catches the timeout of the job does not make it a '
+      'job that is done', () async {
+    await app.run(() async {
+      expect(await swallow(1, (_) {}), isEmpty);
+      expect((await failed()).single.exception, contains('has timed out'));
+      expect(await Queue.size('default'), 0);
+    });
+  });
+
+  test('with tries left it is tried again, by another worker', () async {
+    await app.run(() async {
+      expect(await swallow(2, (_) {}), isEmpty);
+      expect(await failed(), isEmpty);
+      expect((await DB.table('jobs').first())!['reserved_at'], isNull);
+    });
+  });
+
+  test('also when it releases the job: the handler still runs here', () async {
+    await app.run(() async {
+      await swallow(2, (ctx) => ctx.release());
+      expect((await DB.table('jobs').first())!['reserved_at'], isNull);
+    });
+  });
+
+  test('a middleware may drop a job that ran out of time', () async {
+    await app.run(() async {
+      expect(await swallow(1, (ctx) => ctx.delete()), isEmpty);
+      expect(await failed(), isEmpty);
+      expect(await Queue.size('default'), 0);
+    });
+  });
 }

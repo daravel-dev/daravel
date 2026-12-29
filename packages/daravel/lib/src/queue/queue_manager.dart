@@ -724,6 +724,12 @@ final class JobProcessor {
       error = failure;
       trace = StackTrace.current;
     }
+    if (timedOut && error == null && !ctx.deleted) {
+      // A middleware caught it. The handler still runs, and Laravel's alarm
+      // has ended the process by now, whatever is around the job.
+      error = TimeoutExceededException(payload.displayName, limit);
+      trace = StackTrace.current;
+    }
     if (error == null) {
       if (ctx.deleted) {
         await _finish(driver, queued, payload);
