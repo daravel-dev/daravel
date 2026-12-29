@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
@@ -144,4 +145,51 @@ void main() {
       expect(asked, hasLength(3));
     });
   }
+
+  group('the end of a multipart upload that is sent again', () {
+    /// A server whose first answer to the end of the upload is lost, and that
+    /// knows nothing of the upload after it.
+    Future<S3Disk> losing({required bool stored}) =>
+        disk((request, body) async {
+          // ignore: close_sinks (disk() closes it)
+          final response = request.response;
+          final query = request.uri.queryParameters;
+          if (request.method == 'HEAD') {
+            if (!stored) {
+              response.statusCode = 404;
+              return;
+            }
+            final parts = [
+              for (final part in ['0123', '4567', '8'])
+                ...md5.convert(utf8.encode(part)).bytes,
+            ];
+            response.headers.set('etag', '"${md5.convert(parts)}-3"');
+          } else if (query.containsKey('partNumber')) {
+            response.headers.set('etag', '"${md5.convert(utf8.encode(body))}"');
+          } else if (query.containsKey('uploads')) {
+            response.write('<R><UploadId>u</UploadId></R>');
+          } else if (request.method == 'POST') {
+            if (asked.where((line) => line == asked.last).length == 1) {
+              (await response.detachSocket(writeHeaders: false)).destroy();
+              return;
+            }
+            response
+              ..statusCode = 404
+              ..write('<Error><Code>NoSuchUpload</Code></Error>');
+          }
+        }, retries: 1);
+
+    Future<void> upload(S3Disk s3) =>
+        s3.putStream('a', Stream.value(utf8.encode('012345678')));
+
+    test('is done when the object is there', () async {
+      final s3 = await losing(stored: true);
+      await upload(s3);
+      expect(asked.last, 'HEAD /b/a');
+    });
+
+    test('has failed when it is not', () async {
+      await expectLater(upload(await losing(stored: false)), s3Error());
+    });
+  });
 }

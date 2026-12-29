@@ -590,16 +590,48 @@ final class S3Client {
       '${[for (var i = 0; i < etags.length; i++) '<Part><PartNumber>${i + 1}</PartNumber><ETag>${xmlEscape(etags[i])}</ETag></Part>'].join()}'
       '</CompleteMultipartUpload>',
     );
-    final result = await send(
-      'POST',
-      key,
-      query: {'uploadId': uploadId},
-      headers: const {'content-type': 'application/xml'},
-      body: body,
-    );
+    final Uint8List answer;
+    try {
+      answer = (await send(
+        'POST',
+        key,
+        query: {'uploadId': uploadId},
+        headers: const {'content-type': 'application/xml'},
+        body: body,
+      )).body;
+    } on S3Exception catch (error) {
+      // Also what a server says of an upload that is complete: the answer to
+      // the first of two of these calls was lost, and the object is there.
+      if (error.code == 'NoSuchUpload' && await _isMadeOf(key, etags)) {
+        return;
+      }
+      rethrow;
+    }
     // Like a copy, completion reports late failures in a 200 body.
-    if (_errorIn(result.body) case final error?) {
+    if (_errorIn(answer) case final error?) {
       throw _failed('multipart upload of $key', error);
+    }
+  }
+
+  /// Whether the object [key] is the one of the parts [etags]: S3 gives it the
+  /// MD5 of their MD5s and their number. No when a part has no MD5 for an ETag
+  /// (KMS), or when nobody can say.
+  Future<bool> _isMadeOf(String key, List<String> etags) async {
+    final parts = [for (final etag in etags) etag.replaceAll('"', '')];
+    if (!parts.every(RegExp(r'^[0-9a-fA-F]{32}$').hasMatch)) {
+      return false;
+    }
+    final whole = md5.convert([
+      for (final part in parts)
+        for (var i = 0; i < 32; i += 2)
+          int.parse(part.substring(i, i + 2), radix: 16),
+    ]);
+    try {
+      final etag = (await headObject(key))?.etag;
+      return etag?.replaceAll('"', '').toLowerCase() ==
+          '$whole-${parts.length}';
+    } on Exception {
+      return false;
     }
   }
 
