@@ -4,6 +4,8 @@
 
 - Horizon: an application that takes longer than a minute to boot in a worker isolate no longer runs under Horizon: the worker is killed and started again.
 
+- Horizon, `HORIZON_STORE=database`: `horizon_snapshots` holds one more row, of `kind` `cursor`, with the id of the last job counted. A dashboard of 1.36 or before that reads the same tables shows that number among the queues of its metrics.
+
 ### Fixed
 
 - Horizon: a job is no longer failed for the timeout of the job its worker ran before it. A master that was held up judged a worker by a report that was no longer true, killed it, and marked the job it had begun meanwhile (`failOnTimeout`, or the last try) to fail. It now reads every report that has arrived first, and a kill that still hits the next job makes that one available again at once.
@@ -19,3 +21,4 @@
 - Horizon: `dartisan horizon --dashboard=:8090` with a port that is in use stops the workers it had started and ends. It printed the error, and the process stayed, its workers taking jobs with nobody to stop them. A Horizon whose start fails half way (the queue is not reachable) does so too: embedded in a server, each new try added another set of workers beside the ones before.
 - Horizon, `HORIZON_STORE=database`: a write that hangs no longer collects memory. The records that wait for it were bounded, but every finished job left one more listener on that write.
 - Horizon, `HORIZON_STORE=database`: `horizon:prune` and the trimming of old rows no longer delete a job that was recorded again while they ran, such as an old failure whose retry has just completed.
+- Horizon, `HORIZON_STORE=database`: the metric snapshots count every job. One that a worker wrote just after a snapshot, although it had ended just before it (records are written every 250 ms, later while a job blocks the worker), was in neither that snapshot nor the next.

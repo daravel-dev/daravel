@@ -246,6 +246,41 @@ void main() {
     expect(await rows('horizon_jobs'), 11, reason: 'the first and the last');
   });
 
+  test('a snapshot counts a job that a worker wrote after the one before it, '
+      'whenever the job ended', () async {
+    final workers = DatabaseHorizonStore(
+      db,
+      flushEvery: const Duration(hours: 1),
+    );
+    final master = DatabaseHorizonStore(db);
+    final start = DateTime.utc(2026, 12, 29, 12);
+    Clock.travelTo(start);
+    await workers.record(job('seed'));
+    await workers.flush();
+    await master.snapshot();
+    // It ends just before the next snapshot, and is written just after it.
+    Clock.travelTo(start.add(const Duration(seconds: 299)));
+    await workers.record(job('late'));
+    Clock.travelTo(start.add(const Duration(seconds: 300)));
+    await master.snapshot();
+    await workers.flush();
+    Clock.travelTo(start.add(const Duration(seconds: 600)));
+    await master.snapshot();
+    final metrics = await master.metrics();
+    for (final (kind, key) in [
+      ('jobs', 'SendInvoice'),
+      ('queues', 'default'),
+    ]) {
+      final series = metrics[kind]! as Map<String, Object?>;
+      expect(series.keys, [key]);
+      expect(
+        [for (final point in series[key]! as List) (point as Map)['count']],
+        [1, 0, 1],
+        reason: kind,
+      );
+    }
+  });
+
   test('a prune deletes no job that was recorded again since it looked: a '
       'failed job retried at last stays listed as completed', () async {
     final store = DatabaseHorizonStore(

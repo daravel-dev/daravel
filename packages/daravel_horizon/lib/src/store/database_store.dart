@@ -688,8 +688,24 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   ];
 
   @override
-  Future<void> snapshot() => _outside(() async {
+  Future<void> snapshot() =>
+      _outside(() => database.transaction(_snapshot, connection: connection));
+
+  /// The `kind` of the row of `horizon_snapshots` whose `key` is the id of
+  /// the last row of `horizon_job_counts` that a snapshot has counted. By
+  /// their ids, not by the time the jobs ended: a worker writes a job a
+  /// moment after its end, or much later while the next one blocks it.
+  static const String _cursor = 'cursor';
+
+  Future<void> _snapshot() async {
     final now = _now;
+    final counted = int.tryParse(
+      '${await _table('horizon_snapshots').where('kind', _cursor).max('key')}',
+    );
+    final newest =
+        _number(await _table('horizon_job_counts').max('id'))?.toInt() ?? 0;
+    // The first snapshot of this store, or of a release that kept no cursor:
+    // by time, once.
     final last = await _table('horizon_snapshots').max('taken_at');
     final since = last == null
         ? now - retention.inMilliseconds
@@ -698,9 +714,10 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
       // Grouped by the database, not read row by row.
       final groups = <String, ({int count, double? avg})>{
         for (final row
-            in await _table('horizon_job_counts')
-                .where('at', '>', since)
-                .where('at', '<=', now)
+            in await (counted == null
+                    ? _table('horizon_job_counts').where('at', '>', since)
+                    : _table('horizon_job_counts').where('id', '>', counted))
+                .where('id', '<=', newest)
                 .select([column])
                 .selectRaw('COUNT(*) AS jobs, AVG(duration_ms) AS avg_ms')
                 .groupBy([column])
@@ -753,7 +770,11 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
 
     await add('job', 'name');
     await add('queue', 'queue');
-  });
+    await _table('horizon_snapshots').where('kind', _cursor).delete();
+    await _table(
+      'horizon_snapshots',
+    ).insert({'kind': _cursor, 'key': '$newest', 'taken_at': now, 'count': 0});
+  }
 
   @override
   Future<Map<String, Object?>> metrics() async {
@@ -763,7 +784,7 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     };
     for (final row in await _table(
       'horizon_snapshots',
-    ).orderBy('taken_at').orderBy('id').get()) {
+    ).where('kind', '!=', _cursor).orderBy('taken_at').orderBy('id').get()) {
       final into = row['kind'] == 'job' ? out['jobs']! : out['queues']!;
       into.putIfAbsent('${row['key']}', () => []).add({
         'at': (row['taken_at']! as num).toInt(),
