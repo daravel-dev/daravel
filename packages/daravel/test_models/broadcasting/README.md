@@ -54,6 +54,9 @@ Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (2g, for
 each configuration) and `TLC_TIMEOUT` (465s) can be set.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
 `.github/workflows/models.yml` runs both scripts every week, and for a pull
 request that changes a file here; no test suite does.
 

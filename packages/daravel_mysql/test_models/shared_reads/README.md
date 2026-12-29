@@ -57,12 +57,23 @@ hit.
 had other work. With "lost 1" as well it has 15,191,424 states, and holds, too,
 in twice the time. `Limit` holds with 3 reads in a batch too (868,291 states).
 
-TLC v1.7.4 can end with `Division by zero` when it has been through every state
-and has found nothing: it fails in its estimate of how likely two states had one
-fingerprint, for some of the functions of which it picks one at random. `Live`
-met that in four runs of six on one PC, before the last change of `Shared.tla`
-as well, and `Limit` with 3 reads in most. It says nothing of the model: run it
-again.
+TLC takes two states for one when both have the same fingerprint. It has 131
+functions for that and picks one at random, unless told which. `check.sh` tells it
+27, so that a run is the same each time. What that costs: two states that
+this one mixes up are mixed up in every run, and what is behind the second is
+never seen, while another function would tell them apart. TLC says how likely
+that is at the end of each run. `TLC_FP=5 ./check.sh` takes another (0 to 130);
+do that now and then.
+
+"Division by zero" at the end of a run that has found nothing was no matter of
+that function, though it seemed so. The Java that comes with an IDE of JetBrains
+(seen with 25.0.4 on Windows) reads and writes files in a way of its own, and
+loses some of what TLC writes to two of them at once. TLC then finds the same
+number twice among its fingerprints. `check.sh` switches that off
+(`jbr.java.io.use.nio`); another Java does not know the word. `Clear` of the
+coordinator failed in four runs of five with function 27 before, and in none of
+eleven since. As long as all states fit into memory, as here, the file is written
+at the end only, and what TLC had found by then was right.
 
 ## What holds, within those bounds
 

@@ -3,6 +3,9 @@
 Run `bash check.sh`, `bash check.sh Live` and `bash mutants.sh` here.
 The scripts use Java and the checked jar in `TLA2TOOLS` or `TLA2TOOLS_JAR`,
 or fetch v1.7.4. Four workers, seed 21, 175 seconds per check.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
 After a change to a declaration in `stamps.txt`, compare the steps below
 with the code again and run the checks before renewing the stamps from the
 workspace with `dart run tool/models.dart --stamp=sql_queue`.

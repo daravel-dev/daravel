@@ -54,9 +54,13 @@ run() {
   cp -- "$cfg" "$work/$name/run.cfg"
   (
     cd -- "$work/$name"
-    timeout -k 3s "${TLC_TIMEOUT:-465s}" java -Djava.io.tmpdir="$work/$name" \
+    # The Java that comes with an IDE of JetBrains (25.0.4) loses some of what it
+    # writes to two files at once, unless told so; to others that says nothing. TLC
+    # ended with "Division by zero" then.
+    timeout -k 3s "${TLC_TIMEOUT:-465s}" java -Djbr.java.io.use.nio=false \
+      -Djava.io.tmpdir="$work/$name" \
       -XX:+UseSerialGC -Xmx"${TLC_HEAP:-2g}" -cp "$jar" tlc2.TLC \
-      -workers "$workers" -lncheck final -metadir "$work/$name/states" \
+      -workers "$workers" -fp "${TLC_FP:-27}" -lncheck final -metadir "$work/$name/states" \
       -config run.cfg "$module.tla"
   )
 }

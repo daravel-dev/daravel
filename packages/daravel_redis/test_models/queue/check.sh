@@ -56,7 +56,11 @@ esac
 # There: newer versions write a specification of the trace beside the module.
 cp -- "$module" "$work/Queue.tla"
 cd -- "$work"
-timeout -k 3s "${TLC_TIMEOUT:-465s}" java -Djava.io.tmpdir="$work" \
+# The Java that comes with an IDE of JetBrains (25.0.4) loses some of what it
+# writes to two files at once, unless told so; to others that says nothing. TLC
+# ended with "Division by zero" then.
+timeout -k 3s "${TLC_TIMEOUT:-465s}" java -Djbr.java.io.use.nio=false \
+  -Djava.io.tmpdir="$work" \
   -XX:+UseParallelGC -Xmx"${TLC_HEAP:-6g}" -cp "$jar" tlc2.TLC \
-  -workers "$workers" -lncheck final \
+  -workers "$workers" -fp "${TLC_FP:-27}" -lncheck final \
   -metadir "$work/states" -config "$cfg" Queue.tla

@@ -30,7 +30,11 @@ kind: it runs the code itself.)
 Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_HEAP` (1g) and `TLC_TIMEOUT` (100s)
-can be set. All of `mutants.sh` (29 mutants) takes half a minute on two cores.
+can be set.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
+All of `mutants.sh` (29 mutants) takes half a minute on two cores.
 `.github/workflows/models.yml` runs `check.sh` and `mutants.sh` every week, and
 for a pull request that changes a file here; no test suite does.
 

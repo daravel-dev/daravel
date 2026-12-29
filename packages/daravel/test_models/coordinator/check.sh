@@ -61,7 +61,11 @@ if [[ -n $property ]]; then
 fi
 cd -- "$work"
 # One worker, so that a trace is a shortest one.
-timeout -k 3s "${TLC_TIMEOUT:-100s}" java -Djava.io.tmpdir="$work" \
+# The Java that comes with an IDE of JetBrains (25.0.4) loses some of what it
+# writes to two files at once, unless told so; to others that says nothing. TLC
+# ended with "Division by zero" then.
+timeout -k 3s "${TLC_TIMEOUT:-100s}" java -Djbr.java.io.use.nio=false \
+  -Djava.io.tmpdir="$work" \
   -XX:+UseSerialGC -Xmx"${TLC_HEAP:-1g}" -cp "$jar" tlc2.TLC \
-  -workers 1 -lncheck final \
+  -workers 1 -fp "${TLC_FP:-27}" -lncheck final \
   -metadir "$work/states" -config One.cfg "$module.tla"
