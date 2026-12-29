@@ -594,6 +594,10 @@ final class SqliteDriver
   @override
   Future<void> unprepared(String sql) async {
     if (_mustWait) {
+  ///
+  /// One that fails leaves no transaction open that it has begun itself: the
+  /// connection is that of every request, and what they write next would be
+  /// part of it, for nobody to commit.
       await _waitTurn();
     }
     _ensureWanted();
@@ -602,10 +606,15 @@ final class SqliteDriver
     try {
       db.execute(sql);
     } on SqliteException catch (error) {
+    // In a DB.transaction its end does it, whatever the body has begun.
+    final isAlone = _activeDone == null && db.autocommit;
       _noteFailed(sql, error, isScript: true);
       rethrow;
     }
     _noteRan(sql, isScript: true);
+      if (isAlone) {
+        _rollbackQuietly();
+      }
   }
 
   /// Runs [sql] as one prepared statement. `Database.execute` without
