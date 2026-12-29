@@ -1101,6 +1101,36 @@ void main() {
   );
 
   test(
+    'a stop ends although the queue does not answer when the job of a '
+    'killed worker is handed back',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('hang'), queue: 'a'));
+      _RacingDriver? silent;
+      final m = master(
+        plan(timeout: const Duration(seconds: 60)),
+        wrap: (queue) => silent ??= _RacingDriver(
+          queue,
+          reserveAgain: (_) => Completer<void>().future,
+        ),
+      );
+      await m.start();
+      await until(
+        () => m.workers('s').any((w) => w.busy),
+        'the job running',
+        diagnose: () => diagnosis(m, 's', const {}),
+      );
+      final watch = Stopwatch()..start();
+      await m
+          .stop(timeout: const Duration(seconds: 1))
+          .timeout(const Duration(seconds: 15));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+      expect(silent!.reclaims, ['attempts 1']);
+      expect('$masterLog', contains('Horizon stops without waiting longer'));
+    },
+  );
+
+  test(
     'an extension the master never hears of: the job is killed by its first '
     'reservation and runs again only after the extended one ends',
     timeout: const Timeout(Duration(minutes: 2)),

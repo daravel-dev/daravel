@@ -346,16 +346,7 @@ final class HorizonMaster {
       // that shares the store.
       await _publishStatus();
       _timers.add(
-        Timer.periodic(HorizonSignals.statusEvery, (_) {
-          // A slow store gets one status at a time, not a pile of them.
-          if (_publishing) {
-            return;
-          }
-          _publishing = true;
-          unawaited(
-            _settle(_publishStatus()).whenComplete(() => _publishing = false),
-          );
-        }),
+        Timer.periodic(HorizonSignals.statusEvery, (_) => _publish()),
       );
     }
     if (config.memoryLimit > 0) {
@@ -372,8 +363,8 @@ final class HorizonMaster {
   /// Whether a poll of the signal store is under way.
   bool _polling = false;
 
-  /// Whether a status publish is under way.
-  bool _publishing = false;
+  /// The status write under way ([_publish]).
+  Future<void>? _publishing;
 
   /// The plans whose periodic evaluation is under way.
   final Set<String> _balancing = {};
@@ -497,6 +488,25 @@ final class HorizonMaster {
   /// The last jobs whose worker the master killed for their timeout
   /// (newest last), for `horizon:status`.
   final List<Map<String, Object?>> _timeouts = [];
+
+  /// Writes the status, unless a write is under way: a slow store gets one
+  /// at a time, not a pile of them.
+  void _publish() {
+    _publishing ??= _publishStatus().whenComplete(() => _publishing = null);
+  }
+
+  /// Writes the status once more, after the one under way, for
+  /// [_leastSettling] each at most.
+  Future<void> _publishLast() async {
+    try {
+      await (_publishing ?? Future<void>.value()).timeout(_leastSettling);
+      await _publishStatus().timeout(_leastSettling);
+    } on TimeoutException {
+      logger.warning(
+        'Horizon stops without its last status: the store does not answer.',
+      );
+    }
+  }
 
   Future<void> _publishStatus() async {
     try {
@@ -1060,7 +1070,7 @@ final class HorizonMaster {
         'failed': result.$2,
       });
     });
-    w._sessionsEnded = ended;
+    w._sessionsEnded = _settle(ended);
     if (restartAfterKill case final why? when !_restartRequested) {
       _restartRequested = true;
       logger.error(
@@ -1327,7 +1337,7 @@ final class HorizonMaster {
       if (_timeouts.length > 20) {
         _timeouts.removeAt(0);
       }
-      unawaited(_settle(_publishStatus()));
+      _publish();
       onEvent?.call('JobTimedOut', data);
     } on Object catch (error, stackTrace) {
       logger.error(
@@ -1625,22 +1635,23 @@ final class HorizonMaster {
   /// of `retry_after`, reserved but not reported yet, or of a worker whose
   /// exit was not heard, is left to `retry_after`.
   ///
-  /// The job of a worker killed for its timeout, or crashed, just before or
-  /// meanwhile is marked and made available again first, for what is left
-  /// of [timeout], and two seconds at least.
+  /// What the queue, the database and the stores are asked for meanwhile
+  /// (a killed worker's job, its sessions) gets what is left of [timeout],
+  /// and two seconds at least; the last status two seconds more.
   Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
     final watch = Stopwatch()..start();
     _stopping = true;
     for (final t in _timers) {
       t.cancel();
     }
-    await _publishStatus();
     final all = [for (final pool in _pools.values) ...pool];
     for (final w in all) {
       w
         ..stopping = true
         .._send(const Stop());
     }
+    // Not waited for: a store that does not answer holds no stop up.
+    _publish();
     await Future.wait([for (final w in all) w.exited])
         .timeout(timeout, onTimeout: () => const <void>[]);
     final killed = [
@@ -1663,13 +1674,12 @@ final class HorizonMaster {
     // So is that of one killed for its timeout right before the deadline.
     await Future.wait([for (final w in all) w.exited])
         .timeout(const Duration(seconds: 1), onTimeout: () => const <void>[]);
-    await Future.wait([
-      for (final w in killed)
-        // Said Exited just before the kill: it ended by itself.
-        // [_settle]: a second [stop] meanwhile waits for it too.
-        if (!w._saidExited) _settle(_afterStopKill(w)),
-    ]);
-    await Future.wait([for (final w in all) ?w._sessionsEnded]);
+    for (final w in killed) {
+      // Said Exited just before the kill: it ended by itself.
+      if (!w._saidExited) {
+        unawaited(_settle(_afterStopKill(w)));
+      }
+    }
     if (!_stopped) {
       // Once: the command stops a master that `horizon:terminate` stopped.
       final left = timeout - watch.elapsed;
@@ -1688,7 +1698,7 @@ final class HorizonMaster {
     for (final pool in _pools.values) {
       pool.clear();
     }
-    await _publishStatus();
+    await _publishLast();
   }
 
   /// The least time [stop] gives [_settled].
