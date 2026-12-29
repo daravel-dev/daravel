@@ -87,7 +87,7 @@ void main() {
       for (var from = 0; from < 1100; from += 50) {
         await Future.wait([
           for (var i = from; i < from + 50; i++)
-            other.touch('$i', Duration.zero),
+            other.releaseLock('$i', 'nobody'),
         ]);
       }
       await rename(file, path);

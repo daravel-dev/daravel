@@ -1786,13 +1786,28 @@ final class FileStore
     }
   }
 
+  /// Runs [body], which looks at the entry of [key] and by that writes it anew
+  /// ([_rewrite]), while nobody else does ([_exclusive]) and nothing deletes
+  /// the entry between the two ([_inTurn]): one that ran out and was pruned
+  /// after the look would come back, though a [forget] has said since that it
+  /// is not there.
+  Future<T> _rewriting<T>(String key, Future<T> Function() body) =>
+      _exclusive(key, () => _inTurn(_hash(key), body, sharing: true));
+
+  /// Writes the entry of [key] for one that has its turn. Not by [_write],
+  /// which may wait for one that waits for this turn.
+  Future<void> _rewrite(String key, Object? value, Duration? ttl) {
+    _maybePrune();
+    return _writeFile(key, _payload(value, ttl));
+  }
+
   @override
-  Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {
+  Future<bool> touch(String key, Duration ttl) => _rewriting(key, () async {
     final entry = await _readUndamaged(key);
     if (entry == null) {
       return false;
     }
-    await _write(key, entry['v'], ttl);
+    await _rewrite(key, entry['v'], ttl);
     return true;
   });
 
@@ -1856,9 +1871,7 @@ final class FileStore
       if (await _readStrict(key, exclusive: true) == null) {
         return false;
       }
-      // Not by [_write], which may wait for one that waits for this turn.
-      _maybePrune();
-      await _writeFile(key, _payload(value, ttl));
+      await _rewrite(key, value, ttl);
       return true;
     }, sharing: true);
   }
@@ -1866,12 +1879,12 @@ final class FileStore
   /// Atomic across processes and the isolates of each: no increment is
   /// lost to one made at the same time.
   @override
-  Future<int> increment(String key, [int by = 1]) => _exclusive(key, () async {
+  Future<int> increment(String key, [int by = 1]) => _rewriting(key, () async {
     final current = await _readUndamaged(key);
     final value = current?['v'];
     final next = (value is num ? value.toInt() : 0) + by;
     final exp = current?['e'] as int?;
-    await _write(
+    await _rewrite(
       key,
       next,
       exp == null ? null : Duration(milliseconds: exp - _now),
@@ -1899,7 +1912,7 @@ final class FileStore
         resetAt: _time(_now + window.inMilliseconds),
       );
     }
-    return _exclusive(key, () async {
+    return _rewriting(key, () async {
       final open = _window(await _readUndamaged(key));
       if (open != null && open.hits >= maxHits) {
         return (allowed: false, hits: maxHits, resetAt: open.resetAt);
@@ -1908,7 +1921,7 @@ final class FileStore
       final now = _now;
       final end =
           open?.resetAt.millisecondsSinceEpoch ?? now + window.inMilliseconds;
-      await _write(key, hits, Duration(milliseconds: end - now));
+      await _rewrite(key, hits, Duration(milliseconds: end - now));
       return (allowed: true, hits: hits, resetAt: _time(end));
     });
   }

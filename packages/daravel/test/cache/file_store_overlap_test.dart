@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -111,6 +113,48 @@ void main() {
         );
         expect(forgotten, isTrue);
         expect(await b.get('k'), isNull);
+      });
+    }
+  });
+
+  group('an entry that goes before its next value is written stays away', () {
+    for (final MapEntry(key: name, value: write) in {
+      'touch': () => a.touch('k', minute),
+      'increment': () => a.increment('k'),
+      'hitWindow': () => a.hitWindow('k', 10, minute),
+    }.entries) {
+      test(name, () async {
+        await a.put('k', 7, ttl: minute);
+        final hash = '${crypto.sha1.convert(utf8.encode('k'))}';
+        final entry = File(
+          p.join(a.directory, hash.substring(0, 2), '$hash.json'),
+        );
+        late final Future<Object?> written;
+        await FileStore.oneAtATime(
+          File(p.join(a.directory, 'mutex', 'forget.lock')),
+          () async {
+            // Long enough for a look at the entry before the turn.
+            written = write();
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            // The prune of another process, whose turn this is.
+            entry.deleteSync();
+            expect(await b.forget('k'), isFalse, reason: 'it is gone');
+          },
+          slot: int.parse(hash.substring(0, 8), radix: 16),
+        );
+        final answer = await written;
+        switch (name) {
+          case 'touch':
+            expect(answer, isFalse);
+            expect(await b.get('k'), isNull);
+          case 'increment':
+            expect(answer, 1);
+          default:
+            expect(
+              (answer! as ({bool allowed, int hits, DateTime resetAt})).hits,
+              1,
+            );
+        }
       });
     }
   });
