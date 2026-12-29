@@ -494,10 +494,13 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   untuk generator yang menghormati pause.
 - Pada `dart:io` di Linux, client yang tidak mengonfirmasi apa pun dari yang
   dikirim selama [`HTTP_SEND_TIMEOUT`](configuration.md) (300 detik)
-  kehilangan koneksinya, dan sumbernya dibatalkan. Komentar `: keep-alive`
-  ikut dihitung: ponsel yang selama itu tidak terjangkau diputus, dan
-  `EventSource` tersambung ulang. Client yang sistemnya masih mengonfirmasi
-  apa yang tiba, misalnya tab di latar belakang, tetap tersambung.
+  kehilangan koneksinya, dan sumbernya dibatalkan. Waktunya dihitung sejak
+  kiriman pertama yang tidak dikonfirmasi. Untuk ponsel yang tidak terjangkau,
+  itu event atau komentar `: keep-alive` berikutnya, paling lama 15 detik
+  setelah ponsel itu hilang; `EventSource` tersambung ulang. Dengan
+  `heartbeat: null` dan sumber yang diam tidak ada yang dikirim, dan tidak ada
+  yang diputus. Client yang sistemnya masih mengonfirmasi apa yang tiba,
+  misalnya tab di latar belakang, tetap tersambung.
 
 `router.ws` meng-upgrade koneksi menjadi WebSocket setelah middleware route
 lolos. `auth`, `throttle`, dan parameter route bekerja seperti di route mana

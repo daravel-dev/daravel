@@ -473,9 +473,12 @@ written against either backend works with both. On top of that:
   honours pause.
 - With `dart:io` on Linux, a client that confirms nothing of what was sent for
   [`HTTP_SEND_TIMEOUT`](configuration.md) (300 seconds) loses its connection,
-  and the source is cancelled. The `: keep-alive` comment counts: a phone that
-  is out of reach for that long is disconnected, and `EventSource` reconnects.
-  One whose system still confirms what arrives, a tab in the background, stays.
+  and the source is cancelled. The time starts with the first thing sent that
+  is not confirmed. For a phone out of reach that is the next event or
+  `: keep-alive` comment, up to 15 seconds after it was lost; `EventSource`
+  reconnects. With `heartbeat: null` and a quiet source nothing is sent, and
+  nobody is disconnected. A client whose system still confirms what arrives, a
+  tab in the background, stays.
 
 `router.ws` upgrades a connection to a WebSocket after the route's
 middleware has passed. `auth`, `throttle` and route parameters work as on

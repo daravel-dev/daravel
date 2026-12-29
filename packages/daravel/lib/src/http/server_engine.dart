@@ -593,14 +593,17 @@ final class ServeOptions {
   /// confirm nothing between two of them: that of Windows confirms 2 MiB at a
   /// time. So with 300 s a client that takes less than about 7 KB a second can
   /// be cut, and a shorter limit cuts faster ones. The server looks once a
-  /// second, so a client may be cut up to two seconds later than this says: a
-  /// limit of less than a second is one of about two.
+  /// second and counts its looks, so a client is usually cut up to two seconds
+  /// later than this says, and later still when the isolate is busy: a limit of
+  /// less than a second is one of about two.
   ///
-  /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived.
-  /// Elsewhere no client is disconnected for this, except from an answer held
-  /// in memory, of more than 64 KB, to a request whose body was not read: the
-  /// server sends that in parts and sees each one leave. A streamed one or a
-  /// file is written as any other.
+  /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived;
+  /// before 4.6 not for a client that has no room left. Elsewhere no client is
+  /// disconnected for this, except from an answer held in memory, of more than
+  /// 64 KB, that does not wait for the rest of the request's body: one that was
+  /// not read and has not arrived, or was refused while it was read. The server
+  /// sends that in parts and sees each one leave. A streamed one or a file is
+  /// written as any other.
   final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a
