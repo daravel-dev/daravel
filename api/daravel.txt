@@ -2457,6 +2457,7 @@ ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServeOptions.new(reportForcedStop:) optional bool = false
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
+ctor ServeOptions.new(sendTimeout:) optional Duration = const Duration(seconds: 60)
 ctor ServeOptions.new(shared:) optional bool = true
 ctor ServeOptions.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServerEngine.new generative
@@ -15667,6 +15668,7 @@ member ServeOptions.port field final int
 member ServeOptions.readyTimeout field final Duration
 member ServeOptions.reportForcedStop field final bool
 member ServeOptions.requestTimeout field final Duration?
+member ServeOptions.sendTimeout field final Duration
 member ServeOptions.shared field final bool
 member ServeOptions.shutdownTimeout field final Duration
 member ServerEngine.acceptedConnections getter -> int

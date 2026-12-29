@@ -228,6 +228,7 @@ final class ServeOptions {
     this.idleTimeout = const Duration(seconds: 60),
     this.shutdownTimeout = const Duration(seconds: 30),
     this.requestTimeout = const Duration(seconds: 30),
+    this.sendTimeout = const Duration(seconds: 60),
     this.handleSignals = true,
     this.readyTimeout = const Duration(seconds: 30),
     this.embedQueue = false,
@@ -334,6 +335,10 @@ final class ServeOptions {
       ),
       idleTimeout: env.duration(
         'HTTP_IDLE_TIMEOUT',
+        const Duration(seconds: 60),
+      ),
+      sendTimeout: env.duration(
+        'HTTP_SEND_TIMEOUT',
         const Duration(seconds: 60),
       ),
       embedQueue: embedQueue ?? env.boolean('SERVER_EMBED_QUEUE'),
@@ -570,6 +575,19 @@ final class ServeOptions {
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
   final Duration? requestTimeout;
+
+  /// How long a client may take nothing of its answer while some of that
+  /// waits for it, before its connection is ended (`HTTP_SEND_TIMEOUT`,
+  /// 60 s; zero for no limit). It counts from the last byte the client took:
+  /// one that reads slowly is not cut, however long the whole takes, nor is
+  /// a stream that has nothing to send, nor an upgraded WebSocket, which has
+  /// limits of its own.
+  ///
+  /// The system of a client that reads slowly makes room in steps, and
+  /// takes nothing between two of them: a limit of a few seconds cuts such
+  /// clients. Only Linux tells which bytes arrived; elsewhere what counts is
+  /// what the server's own system took.
+  final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a
   /// supervisor leave signals to the supervisor).
@@ -2372,6 +2390,9 @@ final class ServerEngine {
         connections: _connections,
         onFirst: (connection) => socket.heard(connection),
         idleTimeout: options.idleTimeout,
+        sendTimeout: options.sendTimeout > Duration.zero
+            ? options.sendTimeout
+            : null,
         maxHeaders: options.maxHeaders,
       ),
     );
@@ -2539,6 +2560,7 @@ final class ServerEngine {
           );
       guard.attach(socket);
       _guards[socket] = guard;
+      RequestFramingSocket.of(httpRequest)?.upgraded();
       return (socket: socket, answered: null, end: ConnectionEnd.upgraded);
     } catch (error) {
       logger.warning(

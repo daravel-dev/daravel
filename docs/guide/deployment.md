@@ -1457,7 +1457,7 @@ one, the server stays down. Until it is back, every connection is refused:
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once: with `relic` in the whole process, with `core` in each isolate of `APP_ISOLATES`. `0` sets no cap. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | not set | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. Not set, `HTTP_SEND_TIMEOUT` counts (60 seconds), as on `dart:io`. |
 
 Not served with `relic`:
 
@@ -1723,10 +1723,12 @@ isolate for itself. What it does otherwise, on purpose:
   gets a `408`, also when the route has a longer timeout or none. After that,
   or after a chunk that makes no sense, a handler has once more as long to
   answer before the connection closes.
-- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
-  (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
-  for ever, with the answer in memory, but for a client of `Response.sse`
-  that was [cut off for being slow](responses.md).
+- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`,
+  or without that for `HTTP_SEND_TIMEOUT` (60 seconds), is disconnected; one
+  that reads slowly is not. `dart:io` does the same after `HTTP_SEND_TIMEOUT`,
+  and closes the connection of a client of `Response.sse` that was
+  [cut off for being slow](responses.md) after 30 seconds. The core counts
+  what the system of the server took, `dart:io` on Linux what arrived.
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the

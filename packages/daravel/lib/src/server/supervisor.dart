@@ -1698,6 +1698,7 @@ final class Supervisor {
       idleTimeout: spawn.options.idleTimeout,
       shutdownTimeout: spawn.options.shutdownTimeout,
       requestTimeout: spawn.options.requestTimeout,
+      sendTimeout: spawn.options.sendTimeout,
       handleSignals: false,
       readyTimeout: spawn.options.readyTimeout,
       maxInFlight: spawn.options.maxInFlight,

@@ -31,35 +31,41 @@ final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
   /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
-  /// answer (0 for no limit). [note] is that of its [info].
+  /// answer (0 for no limit; that of the `ServeOptions` without it). [note] is
+  /// that of its [info].
   CoreTransport({
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
-    this.sendTimeout = defaultSendTimeout,
+    this.sendTimeout,
     this.note,
   });
 
   /// From `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS` and
-  /// `HTTP_NATIVE_SEND_TIMEOUT`.
+  /// `HTTP_NATIVE_SEND_TIMEOUT` (without that, `HTTP_SEND_TIMEOUT` counts).
   /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
   /// strictly as `dart:io`, and takes such a body as that does.
   factory CoreTransport.fromEnv(daravel.Env env, {String? note}) =>
       CoreTransport(
         inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
         maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
-        sendTimeout: env.duration(
-          'HTTP_NATIVE_SEND_TIMEOUT',
-          defaultSendTimeout,
-        ),
+        sendTimeout: switch (env.maybeString('HTTP_NATIVE_SEND_TIMEOUT')) {
+          final value? when value.trim().isNotEmpty => env.duration(
+            'HTTP_NATIVE_SEND_TIMEOUT',
+          ),
+          _ => null,
+        },
         note: note,
       );
 
   static const int defaultInlineBody = 1 << 20;
+
+  /// That of `ServeOptions.sendTimeout`, which counts without a
+  /// [sendTimeout] here.
   static const Duration defaultSendTimeout = Duration(seconds: 60);
 
   final int inlineBody;
   final int maxConnections;
-  final Duration sendTimeout;
+  final Duration? sendTimeout;
   final String? note;
 
   /// Why there is no library to serve with, in sentences: that of this build
@@ -146,7 +152,7 @@ final class CoreTransport implements daravel.ServerTransport {
       idle: options.idleTimeout,
       head: timeout,
       body: timeout,
-      stall: sendTimeout,
+      stall: sendTimeout ?? options.sendTimeout,
     );
     server._listen = listen;
     try {

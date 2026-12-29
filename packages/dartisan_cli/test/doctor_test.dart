@@ -2182,6 +2182,7 @@ Future<void> main() async {
       'HTTP_MAX_HEADERS': '0',
       'HTTP_MULTIPART_MAX_PARTS': '0',
       'HTTP_MULTIPART_MAX_PART_HEADER_BYTES': '0',
+      'HTTP_SEND_TIMEOUT': '0',
     });
     expect(
       titled(checks, CheckStatus.warning),
@@ -2189,6 +2190,7 @@ Future<void> main() async {
         'HTTP_MAX_HEADER_BYTES, HTTP_MAX_HEADERS=0 in production',
         'HTTP_MULTIPART_MAX_PARTS, HTTP_MULTIPART_MAX_PART_HEADER_BYTES=0 '
             'in production',
+        'HTTP_SEND_TIMEOUT=0 in production',
       ]),
     );
     // The defaults (unset) do not warn.

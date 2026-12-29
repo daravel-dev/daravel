@@ -291,13 +291,17 @@ void main() {
 
   test('a client may take its time without a send timeout', () async {
     // The other one shows that the time is long enough.
-    for (final (timeout, isWhole) in [
-      (Duration.zero, true),
-      (const Duration(milliseconds: 100), false),
+    const short = Duration(milliseconds: 100);
+    // Its own goes before that of the server.
+    for (final (timeout, ofServer, isWhole) in [
+      (Duration.zero, short, true),
+      (short, Duration.zero, false),
+      (null, Duration.zero, true),
+      (null, short, false),
     ]) {
       final long = Uint8List(24 << 20);
       final server = await CoreTransport(sendTimeout: timeout).bind(
-        const ServeOptions(host: '127.0.0.1', port: 0),
+        ServeOptions(host: '127.0.0.1', port: 0, sendTimeout: ofServer),
         (exchange) => unawaited(_answer(exchange, long)),
       );
       addTearDown(server.forceClose);
@@ -314,7 +318,7 @@ void main() {
       reads.resume();
       await ended.future.timeout(_soon * 2);
       await reads.cancel();
-      expect(got > long.length, isWhole, reason: '$timeout: $got');
+      expect(got > long.length, isWhole, reason: '$timeout, $ofServer: $got');
       client.destroy();
     }
   });
