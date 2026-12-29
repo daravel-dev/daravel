@@ -13,6 +13,10 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.35.0. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.36.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.36 requires Dart 3.14 or later, as 1.35 does.
+
+A server of one process can swap to a new release without a refused request (`SERVER_SWAP=true`), and `bin/server serve:swap` tells the deploy script which release serves. Look at these first when you upgrade: a `Gate.after` hook that returns `true` no longer opens what a policy refused; a closure that builds a query cannot be `async`; a subquery made for another connection is refused; a new ULID key is in lower case; and a route that binds a model by a UUID or ULID key answers 404 for an id of another shape.
+
 ### Added
 
 ### Changed
