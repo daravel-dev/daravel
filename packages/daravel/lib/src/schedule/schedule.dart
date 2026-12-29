@@ -1371,6 +1371,9 @@ final class Scheduler {
   /// scheduler was stopped meanwhile does not (`stopping`). [since] is what
   /// the `onOneServer` lock counts from ([_countsFrom] of [at]). [starting] is
   /// called right before the execution starts.
+  ///
+  /// A minute that it claimed for `onOneServer` is given back whenever nothing
+  /// starts, for another server, or the next tick here.
   Future<({TaskRunResult? skipped, Future<TaskRunResult>? execution})> _begin(
     ScheduledTask task,
     DateTime at, {
@@ -1379,20 +1382,59 @@ final class Scheduler {
     DateTime? since,
     void Function()? starting,
   }) async {
+    Lock? claimed;
+    final String skip;
+    var started = false;
+    try {
+      final begun = await _tryBegin(
+        task,
+        at,
+        servers: servers,
+        deadline: deadline,
+        since: since,
+        starting: starting,
+        onClaimed: (lock) => claimed = lock,
+      );
+      if (begun.execution case final execution?) {
+        started = true;
+        return (skipped: null, execution: execution);
+      }
+      skip = begun.skip!;
+    } finally {
+      if (!started && claimed != null) {
+        if (_stop) {
+          servers?[task] = false;
+        } else {
+          servers?.remove(task);
+        }
+        await _releaseLogged(task, claimed);
+      }
+    }
+    return (skipped: await _skipped(task, skip), execution: null);
+  }
+
+  Future<({String? skip, Future<TaskRunResult>? execution})> _tryBegin(
+    ScheduledTask task,
+    DateTime at, {
+    required Map<ScheduledTask, bool>? servers,
+    required DateTime? deadline,
+    required DateTime? since,
+    required void Function()? starting,
+    required void Function(Lock server) onClaimed,
+  }) async {
     if (!await task.passesFilters(environment, at: at)) {
-      return (skipped: await _skipped(task, 'filter'), execution: null);
+      return (skip: 'filter', execution: null);
     }
     // Before any lock: a stopped scheduler claims no minute that another
     // server would then leave to it, and a tick whose minute is over
     // contests nothing.
     if (_stop) {
-      return (skipped: await _skipped(task, 'stopping'), execution: null);
+      return (skip: 'stopping', execution: null);
     }
     if (_past(deadline)) {
-      return (skipped: await _skipped(task, 'late'), execution: null);
+      return (skip: 'late', execution: null);
     }
     Lock? lock;
-    Lock? claimed;
     if (task.overlapProtected || task.singleServer) {
       final store = lockStore;
       if (store == null) {
@@ -1436,67 +1478,42 @@ final class Scheduler {
             'the tasks before it, and does not run: another server may have '
             'run it.',
           );
-          return (skipped: await _skipped(task, 'late'), execution: null);
+          return (skip: 'late', execution: null);
         }
         final server = store.lock(serverLockName(task, at), ttl: left);
         final owned = servers?[task] != false && await _acquire(task, server);
         servers?[task] = owned;
         if (!owned) {
-          return (
-            skipped: await _skipped(task, 'another server'),
-            execution: null,
-          );
+          return (skip: 'another server', execution: null);
         }
-        claimed = server;
+        onClaimed(server);
       }
       if (task.overlapProtected) {
         lock = store.lock(
           overlapLockName(task),
           ttl: task._withoutOverlapping ?? const Duration(hours: 24),
         );
-        final bool free;
-        try {
-          free = await _acquire(task, lock);
-        } on Object {
-          // Nothing ran: the minute is for another server, unless the next
-          // tick tries again here.
-          if (_stop || servers == null) {
-            servers?[task] = false;
-            await _releaseLogged(task, claimed);
-          }
-          rethrow;
-        }
-        if (!free) {
-          if (!_stop || claimed == null) {
-            return (skipped: await _skipped(task, 'overlap'), execution: null);
-          }
-          // Return the minute below. The overlap lock is someone else's.
-          lock = null;
+        if (!await _acquire(task, lock)) {
+          return (skip: _stop ? 'stopping' : 'overlap', execution: null);
         }
       }
     }
     if (_stop) {
-      // Stopped while its locks were awaited: start nothing new, and give
-      // back the minute it claimed meanwhile for another server to run,
-      // even when the overlap lock cannot be released.
-      if (claimed != null) {
-        servers?[task] = false;
-      }
+      // Stopped while its locks were awaited: start nothing new.
       await _releaseLogged(task, lock);
-      await _releaseLogged(task, claimed);
-      return (skipped: await _skipped(task, 'stopping'), execution: null);
+      return (skip: 'stopping', execution: null);
     }
     if (_past(deadline)) {
       // Its minute ended while its locks were awaited: the next minute's
       // run takes over.
-      await lock?.release().timeout(releaseTimeout);
-      return (skipped: await _skipped(task, 'late'), execution: null);
+      await _releaseLogged(task, lock);
+      return (skip: 'late', execution: null);
     }
     starting?.call();
     final execution = _execute(task, releaseLock: lock);
     _running[execution] = lock;
     unawaited(execution.whenComplete(() => _running.remove(execution)));
-    return (skipped: null, execution: execution);
+    return (skip: null, execution: execution);
   }
 
   /// How long the lock store has to answer whether a task has its lock. After

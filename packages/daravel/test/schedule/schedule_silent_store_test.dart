@@ -151,7 +151,7 @@ void main() {
     });
   }
 
-  test('but not between two ticks of that minute', () async {
+  test('the next tick of that minute takes it again', () async {
     task('both');
     schedule.tasks.last
       ..everyThirtySeconds()
@@ -165,6 +165,46 @@ void main() {
     );
     expect(ran, ['both'], reason: 'the second tick');
     expect(store.owners, hasLength(1), reason: 'the minute');
+  });
+
+  test('a minute in which no tick started is given back', () async {
+    task('both');
+    schedule.tasks.last
+      ..everyThirtySeconds()
+      ..onOneServer();
+    store.acquiring['both'] = Completer<void>().future;
+    await run();
+    expect(ran, isEmpty);
+    expect(store.owners, isEmpty);
+  });
+
+  test('a minute that ends while the overlap lock is awaited is given '
+      'back', () async {
+    task('both');
+    schedule.tasks.last
+      ..everyThirtySeconds()
+      ..onOneServer();
+    final answer = Completer<void>();
+    store.acquiring['both'] = answer.future;
+    final results = await run(
+      beside: (_) => Timer(const Duration(milliseconds: 50), () {
+        Clock.fake(at.add(const Duration(minutes: 1)));
+        answer.complete();
+      }),
+    );
+    expect(results.first.skipped, 'late');
+    expect(ran, isEmpty);
+    expect(store.owners, isEmpty);
+  });
+
+  test('a task that still runs elsewhere gives its minute back', () async {
+    task('both');
+    schedule.tasks.last.onOneServer();
+    final overlap = Scheduler.overlapLockName(schedule.tasks.last);
+    await store.acquireLock(overlap, 'another', const Duration(hours: 1));
+    final results = await run();
+    expect(results.single.skipped, 'overlap');
+    expect(store.owners, {overlap});
   });
 }
 
@@ -190,8 +230,11 @@ final class _Silent implements CacheStore {
         await value;
       }
     }
-    owners.add(name);
-    return _inner.acquireLock(name, owner, ttl);
+    final owned = await _inner.acquireLock(name, owner, ttl);
+    if (owned) {
+      owners.add(name);
+    }
+    return owned;
   }
 
   @override
