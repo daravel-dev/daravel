@@ -492,10 +492,7 @@ final class Echo {
     }
     if (code == 4301) {
       // Over the rate limit: the next connection subscribes the same
-      // channels, and is closed for it as soon. One that lasted counts anew.
-      if (_up.elapsed > reconnectMax) {
-        _limited = 0;
-      }
+      // channels, and is closed for it as soon.
       _attempts = _limited++;
     }
     final delay = code != null && code >= 4200 && code < 4300
@@ -525,6 +522,13 @@ final class Echo {
         .._pending = false
         .._sent = null;
     }
+    // After one that lasted, the closes for the rate limit count anew.
+    if (_up.elapsed > reconnectMax) {
+      _limited = 0;
+    }
+    _up
+      ..stop()
+      ..reset();
     _left.clear();
     _undoing = null;
     _refused = false;
@@ -646,9 +650,7 @@ final class Echo {
         _attempts = 0;
         _silent = 0;
         _again = 0;
-        _up
-          ..reset()
-          ..start();
+        _up.start();
         _connectTimer?.cancel();
         _connectTimer = null;
         _setState(EchoConnectionState.connected);

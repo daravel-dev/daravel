@@ -139,12 +139,16 @@ void main() {
         () => states.contains(EchoConnectionState.disconnected),
         'disconnected',
       );
+      await until(
+        () => states.last == EchoConnectionState.connected || !again,
+        'connected again',
+      );
       expect(
         [
           for (final (timer, duration) in timers)
             if (timer.isActive && duration.inMilliseconds == 7077) duration,
         ],
-        isEmpty,
+        hasLength(again ? 1 : 0),
         reason: 'the ping of a connection that is closed',
       );
       await until(
@@ -570,6 +574,68 @@ void main() {
       }
       expect(pauses[2], greaterThanOrEqualTo(395));
       expect(pauses[3], lessThan(395), reason: '600 without a new start');
+    });
+
+    // How long each `unavailable` lasts, from when [client] connects.
+    List<int> pausesOf(Echo client) {
+      final watch = Stopwatch();
+      final pauses = <int>[];
+      client.onConnectionStateChange.listen((state) {
+        if (state == EchoConnectionState.unavailable) {
+          watch
+            ..reset()
+            ..start();
+        } else if (state == EchoConnectionState.connecting && watch.isRunning) {
+          pauses.add(watch.elapsedMilliseconds);
+        }
+      });
+      return pauses;
+    }
+
+    test('a connection that lasted counts, whatever ended it', () async {
+      final client = echo(
+        base: const Duration(milliseconds: 100),
+        max: const Duration(milliseconds: 600),
+        random: const _Longest(),
+      );
+      final pauses = pausesOf(client);
+      client.connect();
+      for (final (lasts, code) in [
+        (0, 4301),
+        (0, 4301),
+        (0, 4301),
+        (900, 1001),
+        (0, 4301),
+      ]) {
+        final before = pauses.length;
+        await until(() => client.socketId != null, 'connected');
+        await Future<void>.delayed(Duration(milliseconds: lasts));
+        await server.drop(code);
+        await until(() => pauses.length > before, 'the next try');
+      }
+      expect(pauses[2], greaterThanOrEqualTo(395));
+      expect(pauses[4], lessThan(395), reason: '600 without a new start');
+    });
+
+    test('the time without a connection does not count as one that '
+        'lasted', () async {
+      final client = echo(
+        base: const Duration(milliseconds: 100),
+        max: const Duration(milliseconds: 600),
+        random: const _Longest(),
+      );
+      final pauses = pausesOf(client);
+      client.connect();
+      await until(() => client.socketId != null, 'connected');
+      server.greeting = (_) => {
+        'event': 'pusher:error',
+        'data': {'code': 4301, 'message': 'Rate limit exceeded'},
+      };
+      await server.drop(4301);
+      await until(() => pauses.length == 5, 'five tries');
+      for (final (i, least) in [100, 200, 400, 600, 600].indexed) {
+        expect(pauses[i], greaterThanOrEqualTo(least - 5), reason: '$pauses');
+      }
     });
 
     test('closed for it (4301), the tries grow apart', () async {
