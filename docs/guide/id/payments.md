@@ -306,10 +306,17 @@ setelan yang belum ada: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
 .env.`
 
 ## Rekonsiliasi
-<!-- sha256:ec8b78f276ee -->
+<!-- sha256:60a793020db5 -->
 
 Notifikasi bisa saja hilang. `dartisan payment:check ORDER-42` menanyakan
 status pembayaran ke gateway lalu menerapkannya dengan cara yang sama.
+
+Midtrans baru membuat transaksi setelah pelanggan memilih metode pembayaran di
+halaman Snap. Tentang pelanggan yang pergi sebelum itu Midtrans tidak tahu apa pun:
+tidak ada notifikasi, `payment:check` tidak menemukan perubahan, dan pembayarannya
+tetap `pending`. Jangan menunggu `PaymentExpired` untuk mengembalikan stok: akhiri
+sendiri order yang `pending` lebih dari sehari.
+
 Dengan Midtrans, order dicari lewat id-nya dan, bila Midtrans tidak
 mengenalnya, lewat referensi yang tersimpan: untuk order Snap yang belum
 pernah menerima notifikasi, referensi itu adalah token Snap, yang berarti

@@ -291,7 +291,15 @@ setting that is missing: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
 ## Reconciling
 
 A notification can get lost. `dartisan payment:check ORDER-42` asks the
-gateway for the payment's status and applies it the same way. With
+gateway for the payment's status and applies it the same way.
+
+Midtrans makes a transaction only when the customer has chosen a payment method
+on the Snap page. Of one who left before that it knows nothing: no notification
+comes, `payment:check` finds no change, and the payment stays `pending`. Do not
+wait for `PaymentExpired` there to give stock back: end orders that are `pending`
+for more than a day yourself.
+
+With
 Midtrans, the order is looked up by its id and, when Midtrans does not know
 it, by the stored reference: for an order paid through Snap that never got
 a notification, that reference is the Snap token, which costs one more call
