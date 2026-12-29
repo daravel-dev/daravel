@@ -657,14 +657,16 @@ final class AuthManager {
 
   /// Authenticates the current request only (no token/session).
   Future<bool> once(Map<String, Object?> credentials, {String? guard}) async {
+    // The request may have another active guard once the user is found.
+    final asked = this.guard(guard);
     final user = await retrieveByCredentials<Authenticatable>(
       credentials,
-      guard: guard,
+      guard: asked.name,
     );
     if (user == null) {
       return false;
     }
-    setUser(user, guard: guard);
+    asked.setUser(user);
     return true;
   }
 
@@ -673,9 +675,10 @@ final class AuthManager {
     Object id, {
     String? guard,
   }) async {
-    final user = await this.guard(guard).provider?.retrieveById(id);
+    final asked = this.guard(guard);
+    final user = await asked.provider?.retrieveById(id);
     if (user != null) {
-      setUser(user, guard: guard);
+      asked.setUser(user);
     }
     return user as T?;
   }
