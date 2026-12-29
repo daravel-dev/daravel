@@ -34,7 +34,8 @@ final class SmtpException implements Exception {
 /// EHLO, STARTTLS when offered (or TLS from the start with smtps), AUTH
 /// PLAIN or LOGIN when credentials are set and the server offers AUTH, then
 /// the message with its lines dot-stuffed. Every step is bounded by
-/// [MailConfig.timeout], from the command to the last line of its reply.
+/// [MailConfig.timeout], from the command to the last line of its reply; the
+/// reply to the message itself may take two seconds more.
 final class SmtpTransport implements MailTransport {
   /// Sends over SMTP with [config]; the certificate callback can accept a
   /// self-signed server in development.
@@ -124,6 +125,15 @@ final class _SmtpSession {
   Object? _error;
   bool _done = false;
 
+  /// Whether a reply did not come in time: it may still come.
+  bool _unanswered = false;
+
+  /// How long the goodbye may take, and how much longer than the other
+  /// replies the one to the message itself: given up on, it is sent again by
+  /// the queue, although the server may have it (RFC 5321 §4.5.3.2.6 asks for
+  /// ten minutes there).
+  static const Duration _patience = Duration(seconds: 2);
+
   MailConfig get _config => _transport.config;
 
   void _listen() {
@@ -190,7 +200,9 @@ final class _SmtpSession {
 
   /// The next complete reply: its code and its lines' text. All of it has
   /// to arrive within the timeout, not each part of it.
-  Future<({int code, List<String> lines})> _reply() async {
+  Future<({int code, List<String> lines})> _reply({
+    bool ofMessage = false,
+  }) async {
     final started = Stopwatch()..start();
     final text = <String>[];
     var code = 0;
@@ -207,11 +219,18 @@ final class _SmtpSession {
         }
         final waiting = _waiting = Completer<void>();
         await waiting.future.timeout(
-          _config.timeout - started.elapsed,
-          onTimeout: () => throw SmtpException(
-            'No complete reply from ${_config.host}:${_config.port} within '
-            '${_config.timeout.inSeconds}s.',
-          ),
+          _config.timeout +
+              (ofMessage ? _patience : Duration.zero) -
+              started.elapsed,
+          onTimeout: () {
+            _unanswered = true;
+            throw SmtpException(
+              'No complete reply from ${_config.host}:${_config.port} within '
+              '${_config.timeout.inSeconds}s.'
+              '${ofMessage ? ' It has the whole message and may have accepted '
+                        'it.' : ''}',
+            );
+          },
         );
       }
       final line = _lines.removeAt(0);
@@ -234,11 +253,12 @@ final class _SmtpSession {
     Set<int> codes, [
     String? command,
     String? label,
+    bool ofMessage = false,
   ]) async {
     if (command != null) {
       _socket.write('$command\r\n');
     }
-    final reply = await _reply();
+    final reply = await _reply(ofMessage: ofMessage);
     if (!codes.contains(reply.code)) {
       // The label names the step, never the line sent: the lines of AUTH
       // LOGIN are the base64 user and password, and this message reaches
@@ -311,7 +331,7 @@ final class _SmtpSession {
     if (!body.endsWith('\r\n')) {
       _socket.write('\r\n');
     }
-    await _expect({250}, '.');
+    await _expect({250}, '.', null, true);
   }
 
   static final RegExp _authSeparator = RegExp('[ =]');
@@ -351,9 +371,10 @@ final class _SmtpSession {
 
   Future<void> close() async {
     try {
-      if (!_done && _error == null) {
+      // The next reply would be the one that did not come, not QUIT's.
+      if (!_done && _error == null && !_unanswered) {
         _socket.write('QUIT\r\n');
-        await _reply().timeout(const Duration(seconds: 2));
+        await _reply().timeout(_patience);
       }
     } on Object {
       // The message is already accepted; a missing QUIT reply is harmless.
