@@ -120,9 +120,9 @@ final class SseEvent {
 /// snapshot or on what was held for it), the rest go out in a later
 /// event-loop turn, so other work can run. A publish of a name that
 /// waits joins what waits from there on into one batch, the latest change
-/// of each name: subscribers may skip states in between but never see one
-/// that was not, and at most a batch per name waits, however long a
-/// listener goes on.
+/// of each name: subscribers may skip states in between but, once all of a
+/// batch went out, never have one that was not, and at most a batch per
+/// name waits, however long a listener goes on.
 ///
 /// What subscribers and [snapshot] get is the data as it was published:
 /// a string or a number as it is, anything else as its JSON, decoded and
@@ -132,6 +132,14 @@ final class SseEvent {
 /// `Response.sse` with `maxBufferedBytes: null` does for a client that
 /// falls behind) is held one frame per event name, the latest: when it
 /// reads on it gets the state, not every change it missed.
+///
+/// A stream carries one event after the other, so a client that shows each
+/// as it comes shows a part of a batch until the last event of it is there.
+/// For what was held, and for the snapshot, that part can be a state that
+/// never was: the frames come in the order their names last changed (in the
+/// snapshot, first came), each the newest of its name, and only once all of
+/// them went out does the client have the state of the channel. What must
+/// never be seen apart belongs in one event.
 ///
 /// A channel lives in one isolate. With several isolates, publish the state
 /// through `Broadcast` and keep one channel per isolate fed from one
