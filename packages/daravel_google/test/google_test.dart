@@ -223,6 +223,33 @@ void main() {
       );
       expect(fake.recorded.single.data(), {'token': '1//r'});
     });
+
+    test(
+      'revokes a token that is gone already, and no other error passes',
+      () async {
+        // The user took the access away in their Google account, and then
+        // presses "Disconnect" here.
+        final token = GoogleToken(
+          accessToken: 'ya29.a',
+          created: now,
+          expiresIn: Duration.zero,
+          refreshToken: '1//r',
+        );
+        GoogleOAuth answering(Map<String, Object?> error) => GoogleOAuth(
+          clientId: 'id',
+          clientSecret: 'shh',
+          http: HttpClientFactory()..fake({'*': Http.response(error, 400)}),
+        );
+        await answering({
+          'error': 'invalid_token',
+          'error_description': 'Token expired or revoked',
+        }).revoke(token);
+        await expectLater(
+          answering({'error': 'invalid_request'}).revoke(token),
+          throwsA(isA<GoogleException>()),
+        );
+      },
+    );
   });
 
   group('GoogleServiceAccount', () {
