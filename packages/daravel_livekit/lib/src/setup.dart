@@ -18,15 +18,22 @@ final class LivekitConfig implements ConfigSection {
 
   /// The settings in `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
   /// `LIVEKIT_API_SECRET`.
-  factory LivekitConfig.fromEnv(Env env) => LivekitConfig(
-    url:
-        env.maybeString('LIVEKIT_URL') ??
-        env.string('LIVEKIT_HOST', 'http://127.0.0.1:7880'),
-    apiKey: env.string('LIVEKIT_API_KEY', ''),
-    apiSecret:
-        env.maybeString('LIVEKIT_API_SECRET') ??
-        env.string('LIVEKIT_SECRET_KEY', ''),
-  );
+  factory LivekitConfig.fromEnv(Env env) {
+    // An empty one leaves its other name; whitespace is for [check] to refuse.
+    String? read(String key) {
+      final value = env.maybeString(key);
+      return value == null || value.isEmpty ? null : value;
+    }
+
+    return LivekitConfig(
+      url:
+          read('LIVEKIT_URL') ??
+          read('LIVEKIT_HOST') ??
+          'http://127.0.0.1:7880',
+      apiKey: env.string('LIVEKIT_API_KEY', ''),
+      apiSecret: read('LIVEKIT_API_SECRET') ?? read('LIVEKIT_SECRET_KEY') ?? '',
+    );
+  }
 
   /// The server URL clients connect to.
   final String url;

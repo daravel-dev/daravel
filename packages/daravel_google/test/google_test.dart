@@ -898,6 +898,21 @@ void main() {
       );
     });
   });
+
+  test('a blank Google setting counts as one that is not there', () {
+    final config = GoogleConfig.fromEnv(
+      Env.fromMap(const {
+        'GOOGLE_REDIRECT_URI': '',
+        'GOOGLE_APPLICATION_CREDENTIALS': '',
+        'GOOGLE_CALENDAR_ID': ' ',
+        'GOOGLE_CALENDAR_IMPERSONATE': '',
+      }),
+    );
+    expect(config.redirectUri, isNull);
+    expect(config.credentials, isNull);
+    expect(config.calendarId, 'primary');
+    expect(config.impersonate, isNull, reason: 'not `"sub": ""` in the JWT');
+  });
 }
 
 void revokedTests() {

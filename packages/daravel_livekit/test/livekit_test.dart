@@ -766,6 +766,22 @@ void webhookReplayTests() {
     expect((await deliver()).status, 401, reason: 'taken now: a replay');
   });
 
+  test('a blank LiveKit setting leaves its other name and its default', () {
+    LivekitConfig read(Map<String, String> env) =>
+        LivekitConfig.fromEnv(Env.fromMap(env));
+    final older = read(const {
+      'LIVEKIT_URL': '',
+      'LIVEKIT_HOST': 'https://livekit.example.com',
+      'LIVEKIT_API_SECRET': '',
+      'LIVEKIT_SECRET_KEY': 'older',
+    });
+    expect(older.url, 'https://livekit.example.com');
+    expect(older.apiSecret, 'older');
+    expect(read(const {'LIVEKIT_URL': ''}).url, 'http://127.0.0.1:7880');
+    // Only whitespace is a mistake that the boot tells of.
+    expect(read(const {'LIVEKIT_API_SECRET': '  '}).apiSecret, '  ');
+  });
+
   test('another isolate refuses it too with CACHE_STORE=memory, a store each '
       'isolate has for itself', () async {
     final (app, deliver) = await receiving({'CACHE_STORE': 'memory'});

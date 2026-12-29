@@ -28,15 +28,23 @@ final class GoogleConfig implements ConfigSection {
 
   /// The settings in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and
   /// `GOOGLE_REDIRECT_URI`.
-  factory GoogleConfig.fromEnv(Env env) => GoogleConfig(
-    clientId: env.string('GOOGLE_CLIENT_ID', ''),
-    clientSecret: env.string('GOOGLE_CLIENT_SECRET', ''),
-    redirectUri: env.maybeString('GOOGLE_REDIRECT_URI'),
-    credentials: env.maybeString('GOOGLE_APPLICATION_CREDENTIALS'),
-    calendarId: env.string('GOOGLE_CALENDAR_ID', 'primary'),
-    impersonate: env.maybeString('GOOGLE_CALENDAR_IMPERSONATE'),
-    timeZone: env.string('APP_TIMEZONE', 'UTC'),
-  );
+  factory GoogleConfig.fromEnv(Env env) {
+    // `GOOGLE_CALENDAR_IMPERSONATE=` in a copied .env names nobody.
+    String? read(String key) {
+      final value = env.maybeString(key);
+      return value == null || value.trim().isEmpty ? null : value;
+    }
+
+    return GoogleConfig(
+      clientId: env.string('GOOGLE_CLIENT_ID', ''),
+      clientSecret: env.string('GOOGLE_CLIENT_SECRET', ''),
+      redirectUri: read('GOOGLE_REDIRECT_URI'),
+      credentials: read('GOOGLE_APPLICATION_CREDENTIALS'),
+      calendarId: read('GOOGLE_CALENDAR_ID') ?? 'primary',
+      impersonate: read('GOOGLE_CALENDAR_IMPERSONATE'),
+      timeZone: env.string('APP_TIMEZONE', 'UTC'),
+    );
+  }
 
   /// The OAuth client id.
   final String clientId;
