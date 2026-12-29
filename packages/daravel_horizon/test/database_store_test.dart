@@ -64,8 +64,7 @@ void main() {
         });
         final store = DatabaseHorizonStore(
           app.container.make<DatabaseManager>(),
-          snapshotLag: Duration.zero,
-        );
+        )..snapshotLag = Duration.zero;
         return (
           store: store as HorizonStore,
           setNow: (DateTime at) => Clock.travelTo(at),
@@ -177,8 +176,7 @@ void main() {
             DatabaseHorizonStore(
               app.container.make<DatabaseManager>(),
               flushEvery: const Duration(hours: 1),
-              snapshotLag: Duration.zero,
-            ),
+            )..snapshotLag = Duration.zero,
         ];
         final counted = <int>[];
         for (var round = 0; round < 6; round++) {

@@ -163,7 +163,6 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     this.trimBatch = 100,
     this.trimEvery = const Duration(seconds: 1),
     this.maxSnapshots = HorizonService.maxSnapshots,
-    this.snapshotLag = const Duration(seconds: 10),
     this.appMetrics,
     this.logger,
   });
@@ -206,8 +205,9 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   /// within it are counted by the next one. The rows get their ids before
   /// their transaction commits, so a row just before the newest one may not
   /// be there yet, and would never be counted once that one is. Longer than
-  /// a write of records takes.
-  final Duration snapshotLag;
+  /// a write of records takes. Replaceable for tests.
+  @internal
+  Duration snapshotLag = const Duration(seconds: 10);
 
   /// Where dropped records are counted.
   final AppMetrics? appMetrics;
