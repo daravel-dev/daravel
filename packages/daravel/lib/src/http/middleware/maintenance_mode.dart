@@ -104,7 +104,7 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
 
   bool get _due => switch (_checkedAt) {
     null => true,
-    final at => ServeClock.read() - at >= checkInterval.inMicroseconds,
+    final at => ServeClock.recent() - at >= checkInterval.inMicroseconds,
   };
 
   void _checked() => _checkedAt = ServeClock.read();

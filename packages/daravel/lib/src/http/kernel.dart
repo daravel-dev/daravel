@@ -956,7 +956,7 @@ final class _Deadlines {
     }
     final deadline = _Deadline(
       this,
-      ServeClock.read() + timeout.inMicroseconds,
+      ServeClock.recent() + timeout.inMicroseconds,
       timeout,
       request,
       token,
