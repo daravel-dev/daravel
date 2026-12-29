@@ -90,6 +90,50 @@ void main() {
     }, skip: core == null ? 'No library of the core in this build.' : false);
   }, testOn: 'linux');
 
+  test(
+    'whatever is done in turn, both say the same',
+    () async {
+      const scripts = [
+        ('reads', ['peer sends', 'peer ends', 'send']),
+        ('reads', ['receive', 'send']),
+        ('reads', ['send', 'receive']),
+        ('reads', ['not reading', 'receive', 'send', 'reading']),
+        ('reads', ['not reading', 'send', 'receive', 'reading']),
+        ('reads', ['peer sends', 'receive', 'peer sends', 'send']),
+        ('reads', ['pause', 'peer sends', 'receive', 'send', 'resume']),
+        ('reads', ['pause', 'send', 'receive', 'resume']),
+        ('reads', ['pause', 'peer sends', 'peer ends', 'resume', 'send']),
+        ('reads', ['not reading', 'peer sends', 'peer ends', 'reading']),
+        ('reads', ['peer ends', 'write', 'receive', 'send']),
+        ('reads a part', ['peer sends', 'peer ends', 'send']),
+        ('reads a part', ['not reading', 'peer sends', 'receive', 'reading']),
+        ('reads later', ['peer sends', 'peer ends', 'send']),
+        ('reads later', ['peer sends', 'peer sends', 'send', 'peer ends']),
+        ('reads a part later', ['peer sends', 'peer ends', 'send']),
+        ('reads a part later', ['peer sends', 'receive', 'send']),
+        ('reads a part later', ['pause', 'peer sends', 'resume', 'peer ends']),
+      ];
+      final played = [
+        for (final (how, script) in scripts)
+          (
+            play(RawSocket.connect, how, script),
+            play(
+              (host, port, {timeout}) =>
+                  CoreSocket.connect(core!, host, port, timeout: timeout),
+              how,
+              script,
+            ),
+          ),
+      ];
+      for (final (i, both) in played.indexed) {
+        final (theirs, ours) = await both.wait;
+        expect(ours, theirs, reason: '${scripts[i]}');
+      }
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
   /// A listener whose queue is full: it answers no handshake.
   Future<RawServerSocket> silence() async {
     final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
@@ -226,6 +270,69 @@ void main() {
 }
 
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 50));
+
+/// What a socket says while [script] is done to it, one after the other, and
+/// how many bytes its listener got, which reads as [how] says.
+Future<String> play(Connect connect, String how, List<String> script) async {
+  final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final socket = await connect(server.address, server.port);
+  final peer = await server.first;
+  peer.readEventsEnabled = false;
+  final heard = peer.listen((_) {}, onError: (Object _) {});
+  final said = <String>[];
+  var bytes = 0;
+  void say(String word) {
+    if (said.isEmpty || said.last != word) said.add(word);
+  }
+
+  void read([int? most]) => bytes += socket.read(most)?.length ?? 0;
+  final events = socket.listen(
+    (event) {
+      say('$event'.split('.').last);
+      if (event != RawSocketEvent.read) return;
+      switch (how) {
+        case 'reads':
+          read();
+        case 'reads a part':
+          read(2);
+        case 'reads later':
+          scheduleMicrotask(read);
+        case 'reads a part later':
+          scheduleMicrotask(() => read(2));
+      }
+    },
+    onError: (Object _) => say('error'),
+    onDone: () => say('done'),
+  );
+  await settle();
+  for (final step in script) {
+    switch (step) {
+      case 'peer sends':
+        peer.write([1, 2, 3, 4, 5]);
+      case 'peer ends':
+        peer.shutdown(SocketDirection.send);
+      case 'write':
+        socket.write([1]);
+      case 'receive':
+        socket.shutdown(SocketDirection.receive);
+      case 'send':
+        socket.shutdown(SocketDirection.send);
+      case 'not reading' || 'reading':
+        socket.readEventsEnabled = step == 'reading';
+      case 'pause':
+        events.pause();
+      case 'resume':
+        events.resume();
+    }
+    await settle();
+  }
+  await settle();
+  final all = '${said.join(', ')}: $bytes bytes';
+  await events.cancel();
+  await heard.cancel();
+  await server.close();
+  return all;
+}
 
 /// The path of a socket in a directory of its own.
 InternetAddress unixAddress() {
