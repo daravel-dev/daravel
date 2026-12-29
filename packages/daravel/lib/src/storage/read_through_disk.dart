@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'storage.dart';
@@ -71,12 +72,16 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     }
   }
 
-  /// Writes [contents], read from [fallback], to [primary].
-  Future<bool> _promoteBytes(String path, Object contents) => _promote(
-    () async => await _isOutdated(path)
-        ? throw const _Outdated()
-        : await primary.put(path, contents),
-  );
+  /// The bytes of [path] on [fallback], written to [primary] too.
+  Future<Uint8List> _promoted(String path) async {
+    final bytes = await fallback.getBytes(path);
+    await _promote(
+      () async => await _isOutdated(path)
+          ? throw const _Outdated()
+          : await primary.put(path, bytes),
+    );
+    return bytes;
+  }
 
   /// Writes to [primary]; answers whether that worked. Any failure counts: a
   /// local disk throws `FileSystemException`, S3 its own.
@@ -128,11 +133,11 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     if (await primary.exists(path)) {
       return primary.get(path);
     }
-    final contents = await fallback.get(path);
-    if (promote) {
-      await _promoteBytes(path, contents);
-    }
-    return contents;
+    // Its bytes go up, not the text: without a byte order mark, say, it would
+    // be another file.
+    return promote
+        ? utf8.decode(await _promoted(path))
+        : await fallback.get(path);
   }
 
   @override
@@ -140,11 +145,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
     if (await primary.exists(path)) {
       return primary.getBytes(path);
     }
-    final contents = await fallback.getBytes(path);
-    if (promote) {
-      await _promoteBytes(path, contents);
-    }
-    return contents;
+    return promote ? await _promoted(path) : await fallback.getBytes(path);
   }
 
   @override

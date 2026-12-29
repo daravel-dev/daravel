@@ -238,4 +238,13 @@ void main() {
       expect(await disk.get('b.txt'), 'new');
     });
   });
+
+  test('a text read from the fallback moves up byte for byte', () async {
+    // With a byte order mark, which the text does not have.
+    final bytes = [0xef, 0xbb, 0xbf, 0x41];
+    await fallback.put('report.csv', bytes);
+    expect(await disk.get('report.csv'), 'A');
+    expect(await primary.getBytes('report.csv'), bytes);
+    expect(await disk.get('report.csv'), 'A');
+  });
 }
