@@ -246,6 +246,43 @@ void main() {
     expect(await rows('horizon_jobs'), 11, reason: 'the first and the last');
   });
 
+  test('a prune deletes no job that was recorded again since it looked: a '
+      'failed job retried at last stays listed as completed', () async {
+    final store = DatabaseHorizonStore(
+      db,
+      flushEvery: const Duration(hours: 1),
+      trimEvery: const Duration(hours: 1),
+    );
+    // Another worker's store, whose write comes between the prune's look
+    // and its delete.
+    final other = DatabaseHorizonStore(
+      db,
+      flushEvery: const Duration(hours: 1),
+      trimEvery: const Duration(hours: 1),
+    );
+    for (final each in [store, other]) {
+      await each.record(job('first'));
+      await each.flush(); // Trims now, and not again for an hour.
+    }
+    final now = DateTime.now();
+    await store.record(
+      job('a', status: 'failed', at: now.subtract(const Duration(days: 8))),
+    );
+    await store.flush();
+    expect((await store.job('a'))?.status, 'failed');
+    await other.record(job('a', at: now));
+    var statements = 0;
+    addTearDown(
+      db.obstruct((_, {required holdsConnection}) async {
+        if (++statements == 2) {
+          await other.flush();
+        }
+      }),
+    );
+    await store.prune();
+    expect((await store.job('a'))?.status, 'completed');
+  });
+
   test(
     'close writes what is buffered; later records are dropped, counted',
     () async {

@@ -470,7 +470,11 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
           row['id'],
       ];
       if (ids.isNotEmpty) {
-        deleted += await _table(table).whereIn('id', ids).delete();
+        // Asked again: a row may have become a newer record's since.
+        deleted += await _table(table)
+            .whereIn('id', ids)
+            .where((QueryBuilder w) => old(w))
+            .delete();
       }
     }
 
