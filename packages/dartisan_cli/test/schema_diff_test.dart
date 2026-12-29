@@ -475,7 +475,14 @@ void main() {
         ('numeric(10,2)', '0', "'0'::numeric"),
         ('numeric(10,2)', '1.5', "'1.50'::numeric"),
         ('double precision', '1.5', "'1.5'::double precision"),
-        ('text', "'x'::text", "'x'::character varying"),
+        ('integer', '7', "'7'::integer"),
+        ('double precision', "'-1.5'::numeric", "'-1.5'::double precision"),
+        (
+          'timestamp(0) without time zone',
+          "'x'::timestamp without time zone",
+          "'x'",
+        ),
+        ('character varying(9)', "'x'::character varying", "'x'"),
         ('character varying(9)', 'NULL::character varying', null),
       ]) {
         expect(diff(type, one, other), isEmpty, reason: '$one = $other');
@@ -484,6 +491,12 @@ void main() {
         ('bigint', '0', "'10'::bigint"),
         ('numeric(10,2)', '10', "'1'::numeric"),
         ('double precision', "'1.5e+30'::real", "'1.5e+3'::real"),
+        // Through a cast that is not the column's own type: 0.100000001.
+        ('double precision', "'0.1'::real", "'0.1'::double precision"),
+        ('double precision', "'0.1'::real", '0.1'),
+        ('numeric(9,2)', "'1.5'::numeric(9,0)", "'1.5'::numeric"),
+        ('text', "'x '::character(2)", "'x '::text"),
+        ('text', "'x '::bpchar", "'x '::text"),
         ('numeric(30,20)', '0.10000000000000000001', '0.10000000000000000002'),
         ('text', "'1.5'::text", "'1.50'::text"),
         ('text', "'NULL'::text", 'NULL::text'),

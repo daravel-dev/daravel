@@ -385,10 +385,13 @@ Object? _sqliteDefault(ColumnInfo column) {
 }
 
 /// The value of the default of [column], of PostgreSQL, null for none as for
-/// `NULL`: a literal without its cast, since the server writes Laravel's
-/// `default '0'` of a `smallint` as `'0'::smallint` and `DEFAULT 0` as `0`.
-/// The type of the column is compared by itself; a cast with a length can
-/// cut the value, and stays. An expression is a record of its text.
+/// `NULL`: a literal without a cast to the type of the column, since the
+/// server writes Laravel's `default '0'` of a `smallint` as `'0'::smallint`
+/// and `DEFAULT 0` as `0`; and a number without the cast to an integer or
+/// `numeric` that the server gives `DEFAULT -1` in any column of numbers.
+/// Another cast can change the value (`'0.1'::real` in a `double
+/// precision`), as one with a length can, and stays. An expression is a
+/// record of its text.
 Object? _postgresDefault(ColumnInfo column) {
   final text = (column.defaultValue ?? 'NULL').trim();
   if (column.defaultIsExpression) {
@@ -398,6 +401,12 @@ Object? _postgresDefault(ColumnInfo column) {
   final bare = cast?[1] ?? text;
   if (bare.toUpperCase() == 'NULL') {
     return null;
+  }
+  final to = cast?[2]?.replaceAll('"', '');
+  if (to != null &&
+      to != column.type.replaceFirst(RegExp(r'\([\d,]+\)'), '') &&
+      !(_exactType.hasMatch(to) && _numberType.hasMatch(column.type))) {
+    return (bare, to);
   }
   final value = bare.startsWith("'")
       ? bare.substring(1, bare.length - 1).replaceAll("''", "'")
@@ -409,9 +418,11 @@ Object? _postgresDefault(ColumnInfo column) {
 }
 
 final RegExp _castLiteral = RegExp(
-  r"^('(?:[^']|'')*'|null)(?:::[^('():]+)+$",
+  r"^('(?:[^']|'')*'|null)::([^'()]+)$",
   caseSensitive: false,
 );
+
+final RegExp _exactType = RegExp(r'^(?:smallint|integer|bigint|numeric)$');
 
 final RegExp _fraction = RegExp(r'^[+-]?\d*\.\d*$');
 
