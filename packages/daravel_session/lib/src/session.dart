@@ -793,11 +793,13 @@ final class Session implements SessionStore {
         : const {};
   }
 
-  /// `old('name')`: the input of the failed request.
+  /// `old('name')`: the input of the failed request; `old('user.name')` that
+  /// of a field in another.
   @override
   T? old<T>(String key, [T? fallback]) {
-    final input = get<Object>('_old_input');
-    final value = input is Map ? input[key] : null;
+    final input = _get('_old_input');
+    final (named, own) = _entry(input, key);
+    final value = named ? own : _walk(input, key.split('.')).$2;
     return value is T ? value : fallback;
   }
 
@@ -845,11 +847,10 @@ final class Session implements SessionStore {
 
   (bool, Object?) _lookup(String key) {
     _check();
-    return _walk(key.split('.'));
+    return _walk(_attributes, key.split('.'));
   }
 
-  (bool, Object?) _walk(Iterable<String> parts) {
-    Object? node = _attributes;
+  static (bool, Object?) _walk(Object? node, Iterable<String> parts) {
     for (final part in parts) {
       final (found, child) = _entry(node, part);
       if (!found) {
@@ -934,7 +935,7 @@ final class Session implements SessionStore {
     _writing("forget('$key')");
     final parts = key.split('.');
     final parent = parts.sublist(0, parts.length - 1);
-    final (_, node) = _walk(parent);
+    final (_, node) = _walk(_attributes, parent);
     if (!_entry(node, parts.last).$1) {
       return;
     }

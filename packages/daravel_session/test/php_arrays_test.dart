@@ -148,4 +148,20 @@ void main() {
       expect((await open(id)).has('note'), isFalse);
     });
   });
+
+  test('old() takes a dotted key into the input', () async {
+    final session = await after(
+      (session) => session.flash('_old_input', {
+        'user': {'name': 'Jo'},
+        'items': [
+          {'qty': '2'},
+        ],
+        'a.b': 'its own name',
+      }),
+    );
+    expect(session.old<String>('user.name'), 'Jo');
+    expect(session.old<String>('items.0.qty'), '2');
+    expect(session.old<String>('a.b'), 'its own name');
+    expect(session.old<String>('user.mail', 'none'), 'none');
+  });
 }
