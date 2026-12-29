@@ -63,9 +63,12 @@ final class HorizonWorker {
   /// its job back, and its exit is not a crash.
   bool _killedAtStop = false;
 
-  /// Whether the master killed it for running past its job's timeout: the
-  /// job's attempt failed, which is not a crash.
-  bool _timedOut = false;
+  /// The reservation ([_reservation]) the master killed it for, when its
+  /// job ran past its timeout: that attempt failed, which is not a crash.
+  String? _timedOut;
+
+  /// The reservation it runs now, as last reported.
+  String get _reservation => '${last?.jobId}@${last?.jobReservedAtMs}';
 
   /// Fires when its job reaches its limit ([HorizonMaster._armLimit]), for
   /// the job named by [_limitFor] (its id and reservation).
@@ -787,6 +790,11 @@ final class HorizonMaster {
         if (w != null) {
           _onGone(w, crashed: !w._saidExited);
         }
+      case ['judge', final String name]:
+        // Sent by [_checkGrace]: its worker's earlier reports are read.
+        if (_worker(name) case final w?) {
+          _checkGrace(w, heard: true);
+        }
       case [final String? error, final String? stack]:
         // An uncaught error of a worker (addErrorListener); fatal ones end
         // it, and its exit follows.
@@ -913,8 +921,10 @@ final class HorizonMaster {
   /// heartbeat, by the master's periodic timer and by the job's own timer
   /// ([_armLimit]), so a worker that has gone silent is judged on time.
   ///
+  /// It kills only once every report that has arrived is read ([heard]).
+  ///
   /// Returns whether [w] runs a job (then the lease does not apply).
-  bool _checkGrace(HorizonWorker w) {
+  bool _checkGrace(HorizonWorker w, {bool heard = false}) {
     final limit = _jobLimit(w);
     if (limit == null) {
       _disarmLimit(w);
@@ -924,7 +934,13 @@ final class HorizonMaster {
       w.last!.jobReservedAtMs!,
     );
     if (w._isolate != null && DateTime.now().difference(started) > limit) {
-      w._timedOut = true;
+      if (!heard) {
+        // Behind what the worker has sent already: a master that was held
+        // up may find there that this job is over, and another one runs.
+        _reports.sendPort.send(<Object>['judge', w.name]);
+        return true;
+      }
+      w._timedOut = w._reservation;
       _kill(w, 'timeout', reclaim: false);
     } else {
       _armLimit(w, started.add(limit));
@@ -1472,7 +1488,15 @@ final class HorizonMaster {
       w._sessionsEnded ??= _settle(_endSessions(w));
     }
     if (crashed && w.last?.jobId != null && !w._killedAtStop) {
-      unawaited(_settle(w._timedOut ? _afterTimeout(w) : _afterCrash(w)));
+      unawaited(
+        _settle(switch (w._timedOut) {
+          null => _afterCrash(w),
+          final past when past == w._reservation => _afterTimeout(w),
+          // The one past its time ended just before the kill, which hit the
+          // next: that one is neither timed out nor a crash.
+          _ => Future.value(w._sessionsEnded).then((_) => _reclaim(w)),
+        }),
+      );
     }
     if (w.recycling && !_stopping) {
       _replace(w.plan, w.queues);

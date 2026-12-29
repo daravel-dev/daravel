@@ -39,6 +39,7 @@ final class Blocks extends Job {
     this.failsOnTimeout = false,
     this.maxTries = 3,
     this.note = '',
+    this.seconds,
   });
 
   factory Blocks.fromJson(Map<String, Object?> json) => Blocks(
@@ -46,6 +47,7 @@ final class Blocks extends Job {
     failsOnTimeout: json['fot'] == true,
     maxTries: (json['tries']! as num).toInt(),
     note: json['note'] as String? ?? '',
+    seconds: (json['seconds'] as num?)?.toInt(),
   );
 
   final String label;
@@ -55,8 +57,15 @@ final class Blocks extends Job {
   /// Data of the job's own, which must never reach the master.
   final String note;
 
+  /// Its own timeout, for a plan without one.
+  final int? seconds;
+
   @override
   String get jobName => 'blocks';
+
+  @override
+  Duration get timeout =>
+      seconds == null ? super.timeout : Duration(seconds: seconds!);
 
   @override
   int get tries => maxTries;
@@ -70,11 +79,23 @@ final class Blocks extends Job {
     'fot': failsOnTimeout,
     'tries': maxTries,
     'note': note,
+    'seconds': seconds,
   };
 
   @override
   Future<void> handle(JobContext ctx) async {
     log('start:$label:${ctx.attempt}');
+    if (label == 'healthy') {
+      return Future<void>.delayed(const Duration(seconds: 2));
+    }
+    if (label == 'short') {
+      return Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (label == 'late') {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < const Duration(milliseconds: 1500)) {}
+      return;
+    }
     if (label == 'every' || ctx.attempt == 1) {
       final watch = Stopwatch()..start();
       while (watch.elapsed < const Duration(seconds: 20)) {}
@@ -89,14 +110,19 @@ final class Blocks extends Job {
 /// A value of the job's data the master must never see.
 const String secretNote = 'job-data-marker-4f1c';
 
-Application fotApp() =>
+Application fotApp() => _fotApp('90s');
+
+/// Workers whose queue gives a reserved job to another after 4 s.
+Application shortRetryApp() => _fotApp('4s');
+
+Application _fotApp(String retryAfter) =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'testing',
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': dbPath,
           'QUEUE_CONNECTION': 'database',
-          'QUEUE_RETRY_AFTER': '90s',
+          'QUEUE_RETRY_AFTER': retryAfter,
           'CACHE_STORE': 'file',
         })
         .withLogLevel(LogLevel.error)
@@ -210,15 +236,26 @@ void main() {
   // to decide whether a timed-out job fails.
   final asked = <DateTime>[];
   Future<void> Function()? beforeDeciding;
+
+  // Holds the master's isolate up, when it asks for its queue connection to
+  // judge a job (a busy process).
+  void Function()? stall;
   setUp(() {
     asked.clear();
     beforeDeciding = null;
+    stall = null;
   });
 
-  HorizonMaster master({int? tries}) {
-    final queues = app.container.make<QueueManager>();
+  HorizonMaster master({
+    int? tries,
+    Duration? timeout = const Duration(seconds: 2),
+    Duration killGrace = const Duration(seconds: 1),
+    Application? driverApp,
+    ApplicationFactory factory = fotApp,
+  }) {
+    final queues = (driverApp ?? app).container.make<QueueManager>();
     return HorizonMaster(
-      fotApp,
+      factory,
       HorizonConfig(
         plans: [
           SupervisorPlan(
@@ -226,16 +263,17 @@ void main() {
             queues: const [QueueName('a')],
             balance: BalanceStrategy.off,
             maxProcesses: 1,
-            timeout: const Duration(seconds: 2),
+            timeout: timeout,
             tries: tries,
             sleep: const Duration(milliseconds: 50),
           ),
         ],
         heartbeat: const Duration(milliseconds: 100),
-        killGrace: const Duration(seconds: 1),
+        killGrace: killGrace,
       ),
       driver: (connection) {
         asked.add(DateTime.now());
+        stall?.call();
         return queues.connection(connection);
       },
       logger: Logger(
@@ -327,6 +365,71 @@ void main() {
       'the mark removed',
     );
     await m.stop(timeout: const Duration(seconds: 20));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  /// Waits for [line] in the jobs' log without letting this isolate go on.
+  void holdUntil(String line) {
+    final watch = Stopwatch()..start();
+    while (!logged().contains(line) &&
+        watch.elapsed < const Duration(seconds: 20)) {
+      sleep(const Duration(milliseconds: 20));
+    }
+  }
+
+  test('a master that was held up reads what its workers said meanwhile '
+      'before it judges a job by its timeout: the job is over, and the next '
+      'one is not killed for it', () async {
+    await app.run(() async {
+      await Queue.push(const Blocks('short', seconds: 1), queue: 'a');
+      await Queue.push(
+        const Blocks('healthy', seconds: 60, failsOnTimeout: true),
+        queue: 'a',
+      );
+    });
+    final m = master(timeout: null, killGrace: Duration.zero);
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    // While it looks at the first job's report, that job ends, the next one
+    // starts, and the first one's time passes.
+    stall = () {
+      if (m.workers('s').any((w) => w.busy)) {
+        stall = null;
+        holdUntil('start:healthy:1');
+        sleep(const Duration(seconds: 1));
+      }
+    };
+    await m.start();
+    await until(() async => await jobRows() == 0, 'both jobs done');
+    expect(events.where((e) => e.$1 == 'WorkerKilled'), isEmpty);
+    expect(logged(), ['start:short:1', 'start:healthy:1']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a job that a worker began just before it was killed for the one '
+      'before it does not inherit that timeout: it is available again at '
+      'once, and runs', () async {
+    await app.run(() async {
+      await Queue.push(const Blocks('late', seconds: 1), queue: 'a');
+      await Queue.push(
+        const Blocks('healthy', seconds: 60, failsOnTimeout: true),
+        queue: 'a',
+      );
+    });
+    final m = master(timeout: null, killGrace: Duration.zero);
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    // The first job is past its time and still runs, with every report read:
+    // the kill is decided. It ends, and the next one begins, before the kill
+    // takes effect.
+    var past = 0;
+    stall = () {
+      final at = m.workers('s').firstOrNull?.last?.jobReservedAtMs;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (at != null && now - at > 1000 && ++past == 2) {
+        holdUntil('start:healthy:1');
+      }
+    };
+    await m.start();
+    await until(() async => await jobRows() == 0, 'both jobs done');
+    expect(logged(), ['start:late:1', 'start:healthy:1', 'start:healthy:2']);
+    expect(timedOut(), isEmpty, reason: 'the one past its time had ended');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stop() waits until a job killed for its timeout meanwhile is marked '
