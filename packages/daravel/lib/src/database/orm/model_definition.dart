@@ -454,18 +454,20 @@ final class ModelDefinition<T extends Model> {
   }
 
   /// The column cast with [Cast.encrypted] or [Cast.encryptedJson] that
-  /// [key] names, by the rules of [isGenerated], or null.
+  /// [key] names, by the rules of [isGenerated], or null. In a query where the
+  /// table goes by an [alias], that names the table too.
   @internal
-  String? encryptedColumn(String key) =>
-      casts[key] is EncryptedCast ? key : _named(_encrypted, key);
+  String? encryptedColumn(String key, {String? alias}) =>
+      casts[key] is EncryptedCast ? key : _named(_encrypted, key, alias);
 
   late final List<String> _encrypted = [
     for (final MapEntry(:key, :value) in casts.entries)
       if (value is EncryptedCast) key,
   ];
 
-  /// The one of [columns] that [key] names, as [isGenerated] describes.
-  String? _named(List<String> columns, String key) {
+  /// The one of [columns] that [key] names, as [isGenerated] describes, in a
+  /// query that calls the table [alias].
+  String? _named(List<String> columns, String key, [String? alias]) {
     if (columns.isEmpty) {
       return null;
     }
@@ -493,6 +495,9 @@ final class ModelDefinition<T extends Model> {
     final prefix = [
       for (final part in parts.sublist(0, parts.length - 1)) part.toLowerCase(),
     ];
+    if (alias != null && prefix.join('.') == alias.trim().toLowerCase()) {
+      return column;
+    }
     // The table's names and the prefix's agree from the right: `people`,
     // `app.people` and `people` with the table `app.people`.
     for (var i = 1; i <= prefix.length && i <= names.length; i++) {

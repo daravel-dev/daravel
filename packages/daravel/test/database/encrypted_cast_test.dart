@@ -402,6 +402,10 @@ void main() {
           );
         }
       }
+      await expectLater(
+        () => Vault.definition.query().aliasTable('v').increment('v.card'),
+        throwsArgumentError,
+      );
       expect(Vault.updates, 0);
       expect(queries, isEmpty);
       expect(await row(vault.key), before);
@@ -448,6 +452,19 @@ void main() {
               ),
             ),
             reason: '$name $column',
+          );
+        }
+      }
+      for (final query in [
+        Vault.definition.query().aliasTable('v'),
+        Vault.definition.query()..builder.from('patients', alias: 'v'),
+        Vault.definition.query()..builder.from('patients as v'),
+      ]) {
+        for (final column in ['v.prefs->pin', ' V . prefs->pin', 'prefs->x']) {
+          await expectLater(
+            () => query.update({column: '4711'}),
+            throwsArgumentError,
+            reason: column,
           );
         }
       }

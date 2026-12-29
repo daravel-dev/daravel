@@ -1899,7 +1899,13 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// path into an encrypted one ([Cast.encrypted]).
   Future<int> update(Map<String, Object?> values) async {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
-    refuseEncryptedPaths(definition, values.keys, 'update()', 'values');
+    refuseEncryptedPaths(
+      definition,
+      values.keys,
+      'update()',
+      'values',
+      alias: builder.tableAlias,
+    );
     final written = {
       ...values,
       if (definition.timestamps && !_writesUpdatedAt(values.keys))
@@ -1984,8 +1990,9 @@ final class ModelQuery<T extends Model> implements Subquery {
     final name = QueryBuilder.columnName(column, 'column');
     refuseGeneratedColumns(definition, [name], method, 'column');
     refuseGeneratedColumns(definition, extra.keys, method, 'extra');
-    refuseEncryptedSum(definition, name, method);
-    refuseEncryptedPaths(definition, extra.keys, method, 'extra');
+    final alias = builder.tableAlias;
+    refuseEncryptedSum(definition, name, method, alias: alias);
+    refuseEncryptedPaths(definition, extra.keys, method, 'extra', alias: alias);
     final ModelDefinition(:connection, :table, :updatedAt) = definition;
     final stamps =
         definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);

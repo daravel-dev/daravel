@@ -2670,6 +2670,11 @@ final class QueryBuilder implements Subquery {
     ).firstMatch(table.trim());
     return match?.group(2);
   }
+
+  /// What the query calls its table instead of by its name, given to [from]
+  /// apart or in the name (`posts as p`); null when it does not.
+  @internal
+  String? get tableAlias => _ast.tableAlias ?? _aliasOf(_ast.table);
 }
 
 /// Fluent `ON` builder for closure joins.
