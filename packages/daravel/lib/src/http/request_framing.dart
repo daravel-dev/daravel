@@ -1693,8 +1693,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
   bool get isGivenUp => _isGivenUp;
   bool _isGivenUp = false;
 
-  /// How many were, of all connections of this isolate: while none was, no
-  /// answer has to ask its connection.
+  /// How many were, of all connections of this isolate: an answer has to ask its
+  /// connection only when one was while it was written.
   static int get givenUp => _givenUp;
   static int _givenUp = 0;
 

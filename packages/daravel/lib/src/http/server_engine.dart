@@ -3617,8 +3617,9 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
+                    final givenUp = RequestFramingSocket.givenUp;
                     await _write(response, raw!, connection);
-                    if (RequestFramingSocket.givenUp > 0) {
+                    if (RequestFramingSocket.givenUp != givenUp) {
                       _checkTaken(raw!, connection);
                     }
                     connection?.answered(number);
