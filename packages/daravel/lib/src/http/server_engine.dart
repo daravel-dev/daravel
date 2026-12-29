@@ -3171,8 +3171,24 @@ final class ServerEngine {
     }, status: 500);
   }
 
-  /// Writes [response] to [httpRequest]; a streamed body counts as
-  /// [_streams] tells meanwhile.
+  /// Writes [response] to [httpRequest].
+  Future<void> _write(
+    Response response,
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+  ) {
+    if (response.body case final StreamBody body) {
+      return _writeStream(response, body, httpRequest, connection);
+    }
+    return response.writeTo(
+      httpRequest.response,
+      sinkZone: _zone,
+      head: httpRequest.method == 'HEAD',
+    );
+  }
+
+  /// Writes [response] with its streamed [body] to [httpRequest]; it counts
+  /// as [_streams] tells meanwhile.
   ///
   /// A client that was cut off for being slow ([SseBody]) loses its
   /// connection when nothing arrived in [BufferedWebSocket.closeGraceCap],
@@ -3181,45 +3197,40 @@ final class ServerEngine {
   /// for it for as long as it keeps that open. Not sooner: the system of a
   /// client that reads slowly makes room in steps, of hundreds of kilobytes
   /// or more, and nothing arrives between two of them.
-  Future<void> _write(
+  Future<void> _writeStream(
     Response response,
+    StreamBody body,
     HttpRequest httpRequest,
     RequestFramingSocket? connection,
   ) async {
     Timer? giveUp;
-    final body = response.body;
-    if (body is StreamBody) {
-      if (body.stream case final SseBody events) {
-        // Closed with its connection.
-        // ignore: close_sinks
-        final socket = connection ?? RequestFramingSocket.of(httpRequest);
-        (int, int?) taken() => (events.taken, socket?.reached?.bytes);
-        void wait() {
-          final before = taken();
-          giveUp = Timer(BufferedWebSocket.closeGraceCap, () {
-            if (taken() == before) {
-              httpRequest.response.deadline = Duration.zero;
-            } else {
-              wait();
-            }
-          });
-        }
-
-        events.onCutOff = wait;
+    if (body.stream case final SseBody events) {
+      // Closed with its connection.
+      // ignore: close_sinks
+      final socket = connection ?? RequestFramingSocket.of(httpRequest);
+      (int, int?) taken() => (events.taken, socket?.reached?.bytes);
+      void wait() {
+        final before = taken();
+        giveUp = Timer(BufferedWebSocket.closeGraceCap, () {
+          if (taken() == before) {
+            httpRequest.response.deadline = Duration.zero;
+          } else {
+            wait();
+          }
+        });
       }
-      response = _streams(response, body);
+
+      events.onCutOff = wait;
     }
     try {
-      await response.writeTo(
+      await _streams(response, body).writeTo(
         httpRequest.response,
         sinkZone: _zone,
         head: httpRequest.method == 'HEAD',
       );
     } finally {
       giveUp?.cancel();
-      if (body is StreamBody) {
-        _streamed();
-      }
+      _streamed();
     }
   }
 
