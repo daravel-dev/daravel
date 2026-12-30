@@ -37,6 +37,27 @@ String describeConnection(ConnectionConfig c) => c.driver == 'sqlite'
     ? 'sqlite:${c.database}'
     : '${c.driver}://${c.unixSocket ?? '${c.host}:${c.port}'}/${c.database}';
 
+/// Whether [a] and [b] are one database, as far as their settings tell: the
+/// same server and tables ([ConnectionConfig.readsTablesOf]), or the same
+/// SQLite file, by whatever path or link. One server by two host names, or by
+/// a socket and a port, is not known as one.
+bool isOneDatabase(ConnectionConfig a, ConnectionConfig b) {
+  if (describeConnection(a) == describeConnection(b) ||
+      // ignore: invalid_use_of_internal_member (the same question)
+      a.readsTablesOf(b)) {
+    return true;
+  }
+  if (a.driver != 'sqlite' || b.driver != 'sqlite') {
+    return false;
+  }
+  final files = [File(a.database), File(b.database)];
+  return files.every((file) => file.existsSync()) &&
+      FileSystemEntity.identicalSync(
+        files.first.resolveSymbolicLinksSync(),
+        files.last.resolveSymbolicLinksSync(),
+      );
+}
+
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
 final class TransferReport {
   /// An empty report.
@@ -178,6 +199,16 @@ final class DatabaseTransfer {
         throw StateError(
           'The target already has rows in ${filled.join(', ')}; pass '
           '--truncate to replace them.',
+        );
+      }
+    } else {
+      final others = await _changedByDelete(order.toSet());
+      if (others.isNotEmpty) {
+        throw StateError(
+          'Emptying the target tables would also delete or change rows of '
+          '${others.join(', ')}, which would not be copied (ON DELETE CASCADE, '
+          'SET NULL or SET DEFAULT). Copy these tables too, or empty them '
+          'yourself. No row was changed.',
         );
       }
     }
@@ -636,6 +667,79 @@ final class DatabaseTransfer {
     return keys;
   }
 
+  /// The target's tables outside [emptied] with rows that a delete in
+  /// [emptied] deletes or changes: their foreign key says so. MySQL has the
+  /// checks off meanwhile, and does neither then.
+  Future<List<String>> _changedByDelete(Set<String> emptied) async {
+    final executor = await target.executor();
+    // By table and foreign key, the columns that refer to an emptied table.
+    final keys = <(String, String), List<String>>{};
+    switch (executor.dialect) {
+      case SqlDialect.sqlite:
+        final on = await executor.select('PRAGMA foreign_keys');
+        if (on.single['foreign_keys'] != 1) {
+          return const [];
+        }
+        // SQLite knows a table in any case.
+        final parents = {for (final table in emptied) table.toLowerCase()};
+        for (final table in await SchemaBuilder(executor).getTables()) {
+          if (parents.contains(table.toLowerCase())) {
+            continue;
+          }
+          for (final row in await executor.select(
+            'PRAGMA foreign_key_list(${_pgQuote(table)})',
+          )) {
+            if (parents.contains('${row['table']}'.toLowerCase()) &&
+                const {
+                  'CASCADE',
+                  'SET NULL',
+                  'SET DEFAULT',
+                }.contains(row['on_delete'])) {
+              (keys[(_pgQuote(table), '${row['id']}')] ??= []).add(
+                _pgQuote('${row['from']}'),
+              );
+            }
+          }
+        }
+      case SqlDialect.postgres:
+        // A partition has the foreign key of its table once more.
+        for (final row in await executor.select(
+          'SELECT c.conrelid::regclass::text AS child, '
+          'c.conname::text AS key, quote_ident(a.attname) AS name, '
+          'child.relname::text AS bare, parent.relname::text AS parent, '
+          'child.relnamespace = parent.relnamespace AS beside '
+          'FROM pg_constraint c '
+          'JOIN pg_class child ON child.oid = c.conrelid '
+          'JOIN pg_class parent ON parent.oid = c.confrelid '
+          'JOIN pg_namespace n ON n.oid = parent.relnamespace '
+          'JOIN pg_attribute a ON a.attrelid = c.conrelid '
+          'AND a.attnum = ANY (c.conkey) '
+          "WHERE c.contype = 'f' AND c.confdeltype IN ('c', 'n', 'd') "
+          'AND n.nspname = current_schema() AND NOT child.relispartition',
+        )) {
+          if (emptied.contains(row['parent']) &&
+              !(row['beside'] == true && emptied.contains(row['bare']))) {
+            (keys[('${row['child']}', '${row['key']}')] ??= []).add(
+              '${row['name']}',
+            );
+          }
+        }
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        return const [];
+    }
+    final changed = <String>{};
+    for (final MapEntry(key: (table, _), value: columns) in keys.entries) {
+      final referring = await executor.select(
+        'SELECT 1 AS one FROM $table WHERE '
+        '${columns.map((c) => '$c IS NOT NULL').join(' AND ')} LIMIT 1',
+      );
+      if (referring.isNotEmpty) {
+        changed.add(table.replaceAll('"', ''));
+      }
+    }
+    return changed.toList()..sort();
+  }
+
   static String _pgQuote(String name) => '"${name.replaceAll('"', '""')}"';
 
   /// [names] with referenced tables before the tables referencing them
@@ -890,6 +994,10 @@ final class DbTransferCommand extends DaravelCommand {
       );
       return 1;
     }
+    final chunk = int.tryParse(r['chunk'] as String) ?? 0;
+    if (chunk < 1) {
+      usageException('--chunk is a number of rows, 1 or more.');
+    }
     final config = app.config.section<DatabaseConfig>();
     final from = connectionFromSpec(
       r['from'] as String,
@@ -901,7 +1009,7 @@ final class DbTransferCommand extends DaravelCommand {
       config,
       basePath: app.basePath,
     );
-    if (describeConnection(from) == describeConnection(to)) {
+    if (isOneDatabase(from, to)) {
       stderr.writeln('Source and target are the same database.');
       return 64;
     }
@@ -921,7 +1029,7 @@ final class DbTransferCommand extends DaravelCommand {
         migrate: r['migrate'] as bool,
         truncate: r['truncate'] as bool,
         tables: only.isEmpty ? null : only,
-        chunk: int.parse(r['chunk'] as String),
+        chunk: chunk,
         log: (line) => stdout.writeln('  $line'),
       ).run(dryRun: r['dry-run'] as bool);
       for (final migration in report.migrated) {

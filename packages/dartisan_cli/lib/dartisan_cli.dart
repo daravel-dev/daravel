@@ -81,7 +81,7 @@ export 'src/canonical.dart';
 export 'src/client_flutter.dart';
 export 'src/client_watcher.dart';
 export 'src/db_install.dart';
-export 'src/db_transfer.dart';
+export 'src/db_transfer.dart' hide isOneDatabase;
 export 'src/replication_commands.dart';
 export 'src/route_diff.dart';
 export 'src/route_explain.dart' show RouteExplainCommand;
