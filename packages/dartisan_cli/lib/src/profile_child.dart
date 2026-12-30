@@ -30,6 +30,11 @@ const String profileOnlyLocal = '--only-local';
 /// other request is answered, and the application does not see it.
 const String profileHeader = 'x-daravel-profile';
 
+/// The same header of an answer that ends the measurement: the user of
+/// `--as` is gone, or its body is a stream.
+const String profileUserGone = 'user-gone';
+const String profileStreamed = 'streamed';
+
 /// Gets the process ready for a route: `method`, `path`, `as` and `secret`.
 const String profilePrepare = 'ext.daravel.profile.prepare';
 
@@ -209,15 +214,21 @@ final class _Recorder implements Middleware {
     return {'rolls_back': _rollBack, 'connection': connection};
   }
 
-  /// Whether the application has a database: `DB_CONNECTION` is `sqlite` when
-  /// nothing is set, whose file does not have to be there.
+  /// Whether the application has a database: a connection is set somewhere,
+  /// in the environment or in code, or the file is there of the one that is
+  /// the default when none is.
   bool get _hasDatabase {
     final config = _database?.config;
-    final connection = config?.connections[config.defaultConnection];
-    return connection != null &&
-        (connection.driver != 'sqlite' ||
-            const ['DB_CONNECTION', 'DB_DATABASE', 'DB_URL'].any(app.env.has) ||
-            File(connection.database).existsSync());
+    if (config == null) {
+      return false;
+    }
+    final unset = DatabaseConfig.fromEnv(
+      Env.fromMap(const {}),
+      basePath: app.basePath,
+    );
+    return const ['DB_CONNECTION', 'DB_DATABASE', 'DB_URL'].any(app.env.has) ||
+        '${config.toMap()}' != '${unset.toMap()}' ||
+        File(unset.connections[unset.defaultConnection]!.database).existsSync();
   }
 
   Future<Authenticatable?> _user(({String guard, Object id}) login) async => app
@@ -249,15 +260,27 @@ final class _Recorder implements Middleware {
     if (_login case final login?) {
       // Read anew for each request, as a session or a token does: a model
       // kept from the last one would hold the relations it loaded.
-      if (await _user(login) case final user?) {
-        final auth = app.container.make<AuthManager>();
-        auth.guard(login.guard).setUser(user);
-        auth.useForRequest(login.guard);
+      final user = await _user(login);
+      if (user == null) {
+        // The route would answer a guest.
+        return Response.json(
+          const <String, Object?>{},
+          status: 401,
+        ).withHeader(profileHeader, profileUserGone);
       }
+      final auth = app.container.make<AuthManager>();
+      auth.guard(login.guard).setUser(user);
+      auth.useForRequest(login.guard);
     }
     Future<Response> answer() => _timed(answered, () => next(request));
     try {
-      return await (_rollBack ? _database!.rollbackAfter(answer) : answer());
+      final response = await (_rollBack
+          ? _database!.rollbackAfter(answer)
+          : answer());
+      // Its body is made after this, where nothing of it is seen.
+      return response.body is StreamBody
+          ? response.withHeader(profileHeader, profileStreamed)
+          : response;
     } finally {
       answered.apart = whole.elapsed - answered.took;
     }

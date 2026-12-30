@@ -211,15 +211,23 @@ final class ProfileCommand extends DaravelCommand {
     final secret = base64Url.encode([
       for (var i = 0; i < 24; i++) random.nextInt(256),
     ]);
-    final about = await server.call(profilePrepare, {
+    Future<Map<String, Object?>> tell(
+      String extension,
+      Map<String, String> parameters,
+    ) async {
+      final told = await server.call(extension, parameters);
+      if (told['error'] case final Object error) {
+        throw _Refused('$shown cannot be profiled: $error.');
+      }
+      return told;
+    }
+
+    final about = await tell(profilePrepare, {
       'method': request.method,
       'path': request.uri(server.port).path,
       'as': ?argResults!['as'] as String?,
       'secret': secret,
     });
-    if (about['error'] case final Object error) {
-      throw _Refused('$shown cannot be profiled: $error.');
-    }
     final rollsBack = about['rolls_back'] == true;
     final once = writes && !rollsBack;
     final times = givenTimes ?? (once ? 1 : defaultTimes);
@@ -251,10 +259,27 @@ final class ProfileCommand extends DaravelCommand {
       ..connectionTimeout = const Duration(seconds: 10);
     try {
       var asked = 0;
-      Future<_Answer> ask() =>
-          request.send(client, server.port, '$secret ${asked++}');
+      Future<_Answer> ask() async {
+        final answer = await request.send(
+          client,
+          server.port,
+          '$secret ${asked++}',
+        );
+        return switch (answer.ends) {
+          profileUserGone => throw _Refused(
+            '$shown cannot be profiled: the user of --as is not found any '
+            'more.',
+          ),
+          profileStreamed => throw _Refused(
+            '$shown answers with a stream, which is not measured: most of it '
+            'is made after the route has answered.',
+          ),
+          _ => answer,
+        };
+      }
+
       Future<Map<String, Object?>> take({bool discard = false}) =>
-          server.call(profileTake, {'discard': '$discard'});
+          tell(profileTake, {'discard': '$discard'});
 
       // By its number, each answer that is measured.
       final kept = <int, _Answer>{};
@@ -441,7 +466,9 @@ final class _NotLocal implements Exception {
   final String environment;
 }
 
-typedef _Answer = ({int status, int micros, int bytes});
+/// [ends] says why the measurement cannot go on: [profileUserGone] or
+/// [profileStreamed].
+typedef _Answer = ({int status, int micros, int bytes, String? ends});
 
 final class _Request {
   _Request(this.method, this.path, this.headers, String? body)
@@ -470,12 +497,18 @@ final class _Request {
         sent.add(body);
       }
       final response = await sent.close();
+      final ends = response.headers.value(profileHeader);
       var bytes = 0;
-      await response.forEach((chunk) => bytes += chunk.length);
+      if (ends == null) {
+        await response.forEach((chunk) => bytes += chunk.length);
+      } else {
+        sent.abort(); // A stream may never end.
+      }
       return (
         status: response.statusCode,
         micros: watch.elapsedMicroseconds,
         bytes: bytes,
+        ends: ends,
       );
     }
 
@@ -486,7 +519,12 @@ final class _Request {
       rethrow;
     } on Object {
       abort?.call();
-      return (status: 0, micros: watch.elapsedMicroseconds, bytes: 0);
+      return (
+        status: 0,
+        micros: watch.elapsedMicroseconds,
+        bytes: 0,
+        ends: null,
+      );
     }
   }
 }
