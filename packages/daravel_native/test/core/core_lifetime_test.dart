@@ -253,16 +253,22 @@ void main() {
     },
   );
 
-  test('a core that finds no memory holds no isolate, and leaves no thread '
-      'behind', () async {
-    int threads() => Directory('/proc/self/task')
-        .listSync()
-        .where(
-          (task) =>
-              File('${task.path}/comm').readAsStringSync() == 'daravel-idle\n',
-        )
-        .length;
-    final before = threads();
+  test(
+    'a core that finds no memory leaves no thread behind',
+    () async {
+      // In a process of its own: other test files of this one have cores that
+      // come and go.
+      final result = await Process.run(Platform.resolvedExecutable, [
+        'test/fixtures/core_without_room.dart',
+      ]);
+      // With one core that works, and after five that do not.
+      expect(result.stdout, '1 1\n', reason: '${result.stderr}');
+    },
+    testOn: 'linux',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('a core that finds no memory holds no isolate', () async {
     for (var i = 0; i < 5; i++) {
       final told = ReceivePort();
       final ended = ReceivePort();
@@ -274,8 +280,6 @@ void main() {
       expect(await told.first.timeout(_soon), 'no memory');
       await ended.first.timeout(_soon);
     }
-    // Other test files of this process have cores that come and go.
-    expect(threads(), lessThan(before + 5));
   }, testOn: 'linux');
 
   test('a server of its own core, stopped by force: a connection that it '
