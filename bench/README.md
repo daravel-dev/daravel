@@ -33,8 +33,8 @@ default half the CPUs), `--threshold=0.10`, `--engine=native` (Daravel on
 | 6 | login (bcrypt cost 10 in the compute pool) | `POST /api/login` |
 | 9 | Zone scope and facade microbenchmark | `server --micro` |
 | 10 | startup to first `/up` (median and quartiles of 31 starts, after 5 that are not counted) and idle RSS | every isolate count |
-| 11 | overload: scenario 2 under `--overload-connections` (512) against three servers: no limit, `HTTP_MAX_IN_FLIGHT=--max-in-flight` (32), and `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` (50 ms) added | `GET /api/users/42` |
-| 12 | open loop: the capacity of scenario 2 is measured, then `--open-loop-factor` (1.5) times it is offered at a fixed rate to the same three servers, with up to `--overload-connections` | `GET /api/users/42` |
+| 11 | overload: scenario 2 under `--overload-connections` (512) against four servers: no limit, none set (what a server does by itself in production), `HTTP_MAX_IN_FLIGHT=--max-in-flight` (32), and `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` (50 ms) added | `GET /api/users/42` |
+| 12 | open loop: the capacity of scenario 2 is measured, then `--open-loop-factor` (1.5) times it is offered at a fixed rate to the same four servers, with up to `--overload-connections` | `GET /api/users/42` |
 | 13 | large result set: 1 000 rows of a 40-column table (`wide_rows`), decoded and encoded as JSON per request (`?php=1` adds the `json_encode` rewrite) | `GET /api/wide` |
 
 Scenarios 7 (5 MB multipart) and 8 (1 000 idle SSE connections) wait for
@@ -43,15 +43,16 @@ multipart and SSE support (Tier 2).
 Scenario 11 reports goodput (successful requests per second), latency
 percentiles of the successful requests, and `shed`, the share of attempts
 refused with 503. The generator ignores `Retry-After` and reconnects at
-once, the worst case for the server. Expect the in-flight limit alone to
-change little: scenario 2's handler is synchronous SQLite work that finishes
-inside one event-loop turn, so the queue forms before the engine sees it;
-the queue-delay limit is the one that sees that queue (see
-`docs/guide/deployment.md#load-shedding`). Every server of `bench.dart`
-runs with `HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it
-without load shedding, as before 1.29.0 made 500 ms the production
-default, and with `HTTP_MAX_CONCURRENCY=0`, without a handler limit; the
-limited servers of scenarios 11 and 12 set their own limits.
+once, the worst case for the server. With `dart:io`, expect the in-flight
+limit alone to change little: scenario 2's handler is synchronous SQLite
+work that finishes inside one event-loop turn, so the queue forms before
+the engine sees it; the queue-delay limit is the one that sees that queue
+(see `docs/guide/deployment.md#load-shedding`). The native engine hands
+over every request that has come in one turn, so there the in-flight limit
+refuses those beyond it. Every other server of `bench.dart` runs with
+`HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it without load
+shedding, as before 1.29.0 made 500 ms the production default, and with
+`HTTP_MAX_CONCURRENCY=0`, without a handler limit.
 `--scenarios` ids match exactly (`--scenarios=1` does not select 11).
 
 Scenario 11 is a closed loop: each client sends its next request as soon as

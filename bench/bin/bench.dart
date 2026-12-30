@@ -302,11 +302,11 @@ Future<void> main(List<String> args) async {
 
 /// Scenarios 1–8 of §10.2.
 /// Scenario 11: the server under more concurrent connections than it can
-/// serve, without a limit, with `HTTP_MAX_IN_FLIGHT`, and with
-/// `HTTP_MAX_QUEUE_DELAY` added.
+/// serve, without a limit, with the limits it sets itself in production,
+/// with `HTTP_MAX_IN_FLIGHT`, and with `HTTP_MAX_QUEUE_DELAY` added.
 const String _overloadScenario = '11-overload';
 
-/// Scenario 12: the same three servers under a fixed arrival rate above
+/// Scenario 12: the same four servers under a fixed arrival rate above
 /// their capacity (open loop), where refusing the excess can keep the
 /// accepted requests fast; scenario 11's clients retry at once instead.
 const String _openLoopScenario = '12-open-loop';
@@ -454,16 +454,15 @@ Future<void> _waitUp(int port) async {
 
 /// Scenario 11. Floods scenario 2's endpoint with `--overload-connections`
 /// keep-alive connections (far above what the workers can serve at once)
-/// against three servers in turn: without a limit, with
-/// `HTTP_MAX_IN_FLIGHT=--max-in-flight`, and with
-/// `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` added. Without a limit every
-/// connection queues and p99 grows with the connection count. The in-flight
-/// limit alone changes little here: scenario 2's handler does synchronous
-/// SQLite work and finishes inside one event-loop turn, so the queue forms
-/// in front of the engine where that limit cannot see it. The queue-delay
-/// limit bounds that queue; the rest is refused with 503, and goodput should
-/// stay about the same since the workers are saturated either way. Latency
-/// percentiles are of the successful requests only.
+/// against the four servers of [_limitVariants] in turn. Without a limit
+/// every connection queues and p99 grows with the connection count. On
+/// `dart:io` the in-flight limit alone changes little here: scenario 2's
+/// handler does synchronous SQLite work and finishes inside one event-loop
+/// turn, so the queue forms in front of the engine where that limit cannot
+/// see it. The native engine hands over all requests that have come in one
+/// turn, and those beyond the limit are refused. The queue-delay limit
+/// bounds the queue; the rest is refused with 503. Latency percentiles are
+/// of the successful requests only.
 Future<List<Map<String, Object?>>> _measureOverload(
   _Options options,
   String executable,
@@ -492,10 +491,7 @@ Future<List<Map<String, Object?>>> _measureOverload(
       'scenario': name,
       'isolates': isolates,
       'connections': connections,
-      'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
-      'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
-          ? delay.inMilliseconds
-          : 0,
+      ..._limitsJson(suffix, extra, delay),
       ...result.toJson(),
     });
     _print(name, isolates, connections, result);
@@ -503,11 +499,23 @@ Future<List<Map<String, Object?>>> _measureOverload(
   return results;
 }
 
-/// The three servers of scenarios 11 and 12: without a limit, with
+/// The four servers of scenarios 11 and 12: without a limit, with none set,
+/// which is what most applications run with, with
 /// `HTTP_MAX_IN_FLIGHT=--max-in-flight`, and with
 /// `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` added.
 List<(String, Map<String, String>)> _limitVariants(_Options options) => [
   ('unlimited', const <String, String>{'HTTP_MAX_IN_FLIGHT': '0'}),
+  (
+    // Empty is unset: the version that is measured decides, as it does in
+    // production.
+    'default',
+    const <String, String>{
+      'APP_ENV': 'production',
+      'HTTP_MAX_IN_FLIGHT': '',
+      'HTTP_MAX_QUEUE_DELAY': '',
+      'HTTP_MAX_CONCURRENCY': '',
+    },
+  ),
   ('in-flight', {'HTTP_MAX_IN_FLIGHT': '${options.maxInFlight}'}),
   (
     'queue-delay',
@@ -518,9 +526,24 @@ List<(String, Map<String, String>)> _limitVariants(_Options options) => [
   ),
 ];
 
+/// The limits of a server of [_limitVariants], for the results; the default
+/// ones are not named, since only the server knows them.
+Map<String, Object?> _limitsJson(
+  String variant,
+  Map<String, String> extra,
+  Duration delay,
+) => variant == 'default'
+    ? const {}
+    : {
+        'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
+        'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
+            ? delay.inMilliseconds
+            : 0,
+      };
+
 /// Scenario 12. Measures the capacity of scenario 2's endpoint (closed
 /// loop, 64 connections, on the server without a limit), then sends
-/// `--open-loop-factor` (1.5) times that rate to each of the three servers
+/// `--open-loop-factor` (1.5) times that rate to each of the four servers
 /// of [_limitVariants], with up to `--overload-connections`. Without a
 /// limit the queue, and the latency, grow for as long as the overload
 /// lasts; with load shedding the excess is refused and the accepted
@@ -571,10 +594,7 @@ Future<List<Map<String, Object?>>> _measureOpenLoop(
       'connections': connections,
       'capacity_rps': capacity,
       'offered_rps': rate,
-      'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
-      'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
-          ? delay.inMilliseconds
-          : 0,
+      ..._limitsJson(suffix, extra, delay),
       ...result.toJson(),
     });
     stdout.write('(offered $rate req/s, capacity $capacity) ');
@@ -648,7 +668,7 @@ Map<String, Object?> _targets(List<Map<String, Object?>> results) {
     }
     final p99Before = unlimited['p99_us']! as int;
     final parts = <String>[];
-    for (final variant in ['in-flight', 'queue-delay']) {
+    for (final variant in ['default', 'in-flight', 'queue-delay']) {
       final limited = find('$_openLoopScenario-$variant', isolates);
       if (limited == null) {
         continue;

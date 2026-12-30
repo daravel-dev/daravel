@@ -195,6 +195,33 @@ void main() {
     );
   });
 
+  test('an overload shows what a server does that nobody has set', () async {
+    write('runs/1', 'daravel.json', {'1-ping': 100});
+    write('overload/1', 'daravel.json', {
+      '12-open-loop-unlimited': 90,
+      '12-open-loop-default': 80,
+      '12-open-loop-in-flight': 70,
+    });
+    final public = await report('public_report.dart', [out.path]);
+    // Behind the server without a limit, before those with a limit set.
+    expect(
+      public,
+      matches(
+        RegExp(
+          r'\| no limit \| 90 req/s .*\n'
+          r'\| none set: the default in production \| 80 req/s .*\n'
+          r'\| `HTTP_MAX_IN_FLIGHT` \| 70 req/s ',
+        ),
+      ),
+    );
+    // What a run does not have, an older one, is no row.
+    write('overload/1', 'daravel.json', {'12-open-loop-unlimited': 90});
+    expect(
+      await report('public_report.dart', [out.path]),
+      isNot(contains('none set')),
+    );
+  });
+
   test('one worker is one worker', () async {
     write('runs/1', 'daravel.json', {'1-ping': 100}, workers: 1);
     write('runs/1/control', 'first.json', {'1-ping': 100}, workers: 1);

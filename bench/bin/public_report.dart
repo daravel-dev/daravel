@@ -471,6 +471,7 @@ void _overloadTables(
 ) {
   final variants = {
     '$scenario-unlimited': 'no limit',
+    '$scenario-default': 'none set: the default in production',
     '$scenario-in-flight': '`HTTP_MAX_IN_FLIGHT`',
     '$scenario-queue-delay': '`HTTP_MAX_IN_FLIGHT` + `HTTP_MAX_QUEUE_DELAY`',
   };

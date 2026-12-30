@@ -277,7 +277,8 @@ for contender in ${CONTENDERS//,/ }; do
 done
 
 # --- 3b. Scenarios 11 and 12: Daravel under overload, without a limit, with
-# HTTP_MAX_IN_FLIGHT, and with HTTP_MAX_QUEUE_DELAY added: flooded with
+# the limits it sets itself in production, with HTTP_MAX_IN_FLIGHT, and with
+# HTTP_MAX_QUEUE_DELAY added: flooded with
 # OVERLOAD_CONNECTIONS clients that retry at once (11), and at 1.5 times its
 # capacity from clients that do not (12, open loop). Laravel has no
 # equivalent to compare. Reuses the AOT build and the seeded SQLite
