@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -227,6 +228,37 @@ void main() {
       expect(await admin(b), 403);
     });
   }
+
+  test('a COMMIT without an answer while the store is down too leaves no '
+      'uncaught error, and is told once the store is back', () async {
+    final shared = SwitchedStore();
+    late _LosingSqlite driver;
+    final a = await server(shared: shared, losing: (made) => driver = made);
+    await seed(a);
+    final before = await version(a);
+    final uncaught = <Object>[];
+    await runZonedGuarded(
+      () => a.run(() async {
+        await expectLater(
+          DB.transaction(() async {
+            await (await User.definition.query().find(1))!.removeRole('admin');
+            driver.next = _Ending.lostAndThere;
+            shared.down = true;
+          }),
+          throwsA(isA<UnknownCommitException>()),
+        );
+        final writes = shared.writes;
+        // Told again after 1 second, and after 3.
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        expect(shared.writes, greaterThan(writes), reason: 'it was tried');
+        shared.down = false;
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }),
+      (Object error, _) => uncaught.add(error),
+    );
+    expect(uncaught, isEmpty);
+    expect(await version(a), isNot(before));
+  });
 
   group('A COMMIT without an answer, of a change of roles:', () {
     late Application a;
