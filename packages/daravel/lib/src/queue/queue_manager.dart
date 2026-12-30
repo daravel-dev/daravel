@@ -2975,6 +2975,9 @@ final class QueueWorker {
   /// again each time, two long ones would never end together.
   final Set<String> _readThrough = {};
 
+  /// The queues that the last look for a job left out, as they are paused.
+  final Set<String> _pausedQueues = {};
+
   /// While [run] runs: outside it a [stop] ends nothing.
   bool _running = false;
 
@@ -3189,6 +3192,14 @@ final class QueueWorker {
       // Meanwhile, when there was no wait to wake.
       return;
     }
+    // Not the paused ones: a driver that ends its wait for a job that is due
+    // there would do so again at once, without end, and a word about a new job
+    // would go to a worker that does not take it.
+    final queues = [
+      if (!_paused)
+        for (final queue in _queues ?? options.queues)
+          if (!_pausedQueues.contains(queue)) queue,
+    ];
     final idle = _idle = Completer<void>();
     try {
       if (_errors > 0) {
@@ -3201,8 +3212,8 @@ final class QueueWorker {
       }
       try {
         await Future.any([
-          if (driver is WakeableQueueDriver)
-            driver.waitForWork(_queues ?? options.queues, options.sleep)
+          if (driver is WakeableQueueDriver && queues.isNotEmpty)
+            driver.waitForWork(queues, options.sleep)
           else
             Future<void>.delayed(options.sleep),
           idle.future,
@@ -3277,6 +3288,7 @@ final class QueueWorker {
       _readThrough.clear();
     }
     _looksOn = false;
+    _pausedQueues.clear();
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
     if (_paused) {
@@ -3288,6 +3300,7 @@ final class QueueWorker {
       }
       try {
         if (await _isPaused(queue, options)) {
+          _pausedQueues.add(queue);
           continue;
         }
         if (_running && _stop) {
