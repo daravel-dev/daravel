@@ -890,9 +890,10 @@ final class JobProcessor {
     final processEnds = canRunBeside
         ? onHandlerLeft?.call() ?? Duration.zero
         : Duration.zero;
+    // Released by itself already: Laravel's handleJobException leaves that.
     var delay = ctx.lockStoreFailed
         ? _outageWait(payload, backoff, queued.attempts)
-        : _backoffOf(payload, backoff, queued.attempts);
+        : ctx.releaseDelay ?? _backoffOf(payload, backoff, queued.attempts);
     if (delay < processEnds) {
       delay = processEnds;
     }

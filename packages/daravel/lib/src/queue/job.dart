@@ -303,7 +303,8 @@ final class JobContext {
   /// The error the job failed with, when it called `fail`.
   Object? get failure => _failure;
 
-  /// Puts the job back on the queue after [delay] (counts as an attempt).
+  /// Puts the job back on the queue after [delay] (counts as an attempt),
+  /// also when it throws after this, instead of after its backoff.
   void release([Duration delay = Duration.zero]) => _release = delay;
 
   /// Removes the job without marking it failed.

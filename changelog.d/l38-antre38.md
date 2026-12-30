@@ -9,3 +9,4 @@
 ### Fixed
 
 - The `memory` and `process` cache stores and the JWT denylist, once full, dropped the least recently used entry although expired ones were still there: they looked for those once per sixteenth of their limit only. A stored answer of an idempotent route could go before its time, and a revoked token was accepted again. An entry that is still good now goes only when none has expired.
+- A job that called `ctx.release(delay)` and then threw, or ran out of time, was tried again after its backoff, at once without one, and not after that delay. As in Laravel, its own delay stands. On its last try it fails, as before.
