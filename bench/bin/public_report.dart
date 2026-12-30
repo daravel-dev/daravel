@@ -146,7 +146,7 @@ void _noiseTable(String directory) {
         ? value[middle]
         : (value[middle - 1] + value[middle]) / 2;
     stdout.writeln(
-      '| ${_scenarios[key.$1] ?? key.$1}, ${key.$2} workers | ${_percent(median)} '
+      '| ${_scenarios[key.$1] ?? key.$1}, ${_workers(key.$2)} | ${_percent(median)} '
       '| ${_percent(value.first)} to ${_percent(value.last)} |',
     );
   }
@@ -196,6 +196,8 @@ const _scenarios = {
   '14-token-throttle-cache': 'token + rate limit + cache',
   '6-login-hash': 'login (bcrypt)',
 };
+
+String _workers(int count) => '$count worker${count == 1 ? '' : 's'}';
 
 typedef _Key = (String target, String scenario, int workers, int connections);
 
@@ -425,7 +427,7 @@ void _throughputTables(
         continue;
       }
       stdout
-        ..writeln('\n### $w worker${w == 1 ? '' : 's'}, $c connections\n')
+        ..writeln('\n### ${_workers(w)}, $c connections\n')
         ..writeln(
           '| Scenario | ${targets.map(_title).join(' | ')} | '
           'Daravel ÷ Octane |',
@@ -517,7 +519,7 @@ void _overloadTables(
     ];
     stdout
       ..writeln(
-        '\n### ${_title(target)}, $w worker${w == 1 ? '' : 's'}, '
+        '\n### ${_title(target)}, ${_workers(w)}, '
         '${rows.first.$2.key.$4} connections'
         '${rows.first.$2.offered == null ? '' : ', ${_count(rows.first.$2.offered!)} req/s offered'}'
         '\n',
@@ -558,7 +560,7 @@ void _curveTables(Map<_Key, _Summary> curve) {
       final targets = _columns([for (final k in keys) k.$1]);
       final connections = {for (final k in keys) k.$4}.toList()..sort();
       stdout
-        ..writeln('\n### $label, $w worker${w == 1 ? '' : 's'}\n')
+        ..writeln('\n### $label, ${_workers(w)}\n')
         ..writeln('| Connections | ${targets.map(_title).join(' | ')} |')
         ..writeln('| --: | ${[for (final _ in targets) '--:'].join(' | ')} |');
       for (final c in connections) {
@@ -661,7 +663,7 @@ void _ohaTable(List<Map<String, Object?>> rows) {
     final harnessP99 = r['harness_p99_us_median'] as int?;
     stdout.writeln(
       '| ${_scenarios[r['scenario']] ?? r['scenario']} '
-      '| ${_title(r['target']! as String)}, ${r['workers']} workers, '
+      '| ${_title(r['target']! as String)}, ${_workers(r['workers']! as int)}, '
       '${r['connections']} connections '
       '| ${harness == null ? '–' : '${_count(harness)} req/s'} '
       '| ${_count(r['oha_rps']! as int)} req/s '

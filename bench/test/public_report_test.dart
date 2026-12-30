@@ -20,6 +20,7 @@ void main() {
     double? serverCores,
     double? clientCores,
     int clientLimit = 8,
+    int workers = 4,
   }) {
     File(p.join(out.path, directory, file))
       ..parent.createSync(recursive: true)
@@ -31,7 +32,7 @@ void main() {
               {
                 'scenario': scenario,
                 if (scenario != '0-dartio-ping') 'target': ?target,
-                'isolates': 4,
+                'isolates': workers,
                 'connections': 64,
                 'rps': value,
                 'p50_us': 1,
@@ -192,5 +193,26 @@ void main() {
       public,
       contains('| GET /ping, 4 workers | −2.0% | −10.0% to +1.0% |'),
     );
+  });
+
+  test('one worker is one worker', () async {
+    write('runs/1', 'daravel.json', {'1-ping': 100}, workers: 1);
+    write('runs/1/control', 'first.json', {'1-ping': 100}, workers: 1);
+    write('runs/1/control', 'last.json', {'1-ping': 100}, workers: 1);
+    File(p.join(out.path, 'oha', 'daravel_w1_c64_1-ping.json'))
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        jsonEncode({
+          'metrics': {
+            'requests_per_sec': 100.0,
+            'latency_ms': {'p99': 1.0},
+          },
+          'statusCodeDistribution': {'200': 100},
+        }),
+      );
+    final public = await report('public_report.dart', [out.path]);
+    expect(public, contains('| GET /ping, 1 worker |'));
+    expect(public, contains('| Daravel, dart:io, 1 worker, 64 connections |'));
+    expect(public, isNot(contains('1 workers')));
   });
 }
