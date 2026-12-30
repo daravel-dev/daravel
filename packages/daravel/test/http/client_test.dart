@@ -157,6 +157,7 @@ void main() {
           );
           await socket.flush();
           await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.done.ignore(); // The client has closed it.
           socket.write(
             'HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n',
           );

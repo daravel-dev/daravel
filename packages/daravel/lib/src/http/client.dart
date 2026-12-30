@@ -369,6 +369,7 @@ final class HttpClientFactory {
     bool followRedirects = true,
     BreakerTry? guard,
     void Function()? redirected,
+    void Function()? answering,
   ]) async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
@@ -427,6 +428,7 @@ final class HttpClientFactory {
         }
       }
       final answer = fake._answer(recorded, preventStray: _preventStray);
+      answering?.call();
       try {
         return await _fakeBody(
           answer,
@@ -480,6 +482,7 @@ final class HttpClientFactory {
     Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) async {
       final time = left(); // First: past it, nothing is sent.
       final answer = await _unlessCancelled(sent.close().timeout(time), token);
+      answering?.call();
       if (answer.statusCode < 200) {
         // A 103, say, before the answer: dart:io takes it for the answer, and
         // the one that follows for a mistake of the server.
@@ -1305,7 +1308,9 @@ final class PendingRequest {
   /// the connection fails or the response is a client or server error (or
   /// when [when] says so: [Http.retryOnConnectionOr5xx] leaves other 4xx
   /// alone). The last response is returned either way; the default retries
-  /// every failed response, as Laravel's `Http::retry()` does. A `POST` that
+  /// every failed response, as Laravel's `Http::retry()` does. It does not
+  /// send a `POST` or `PATCH` ([Http.isIdempotent]) again when the connection
+  /// fails after its answer has begun: [when] may. A `POST` that
   /// was answered with a `303` is not sent again, whatever [when] says, when
   /// the `GET` that follows fails.
   ///
@@ -1514,6 +1519,7 @@ final class PendingRequest {
     ConnectionException? error;
     StackTrace? stackTrace;
     var redirected = false;
+    var answering = false;
     ClientResponse outcome() => error == null
         ? response!
         : Error.throwWithStackTrace(error, stackTrace!);
@@ -1533,6 +1539,7 @@ final class PendingRequest {
         }
       }
       response = error = stackTrace = null;
+      answering = false;
       try {
         response = await _factory._send(
           request,
@@ -1542,6 +1549,7 @@ final class PendingRequest {
           _followRedirects,
           guard,
           () => redirected = true,
+          () => answering = true,
         );
       } on ConnectionException catch (e, s) {
         error = e;
@@ -1566,7 +1574,11 @@ final class PendingRequest {
       }
       final retryable =
           _retryWhen?.call(response, error) ??
-          (error != null || response!.failed);
+          // An answer that broke off: the server may have done what a POST
+          // asked.
+          (error != null
+              ? !answering || Http.isIdempotent(request.method)
+              : response!.failed);
       // A stream attachment was read by this try: it cannot be sent again.
       final once = request._multipart?.oneShot ?? false;
       final refused = guard != null && !guard.mayFollow;
