@@ -306,6 +306,45 @@ void main() {
     expect(gone, isEmpty, reason: 'listed but no longer there');
   });
 
+  test('the main library of a package does not reach the CLI, which a server '
+      'would be compiled with', () {
+    final sources = {for (final (path, text) in _packageSources()) path: text};
+    final uris = RegExp(
+      r'''^(?:import|export)\s+'(?!dart:)([^']+)'''
+      "'",
+      multiLine: true,
+    );
+    // `package:name/x.dart` and `x.dart` beside [from] as a path of [sources].
+    String pathOf(String uri, String from) => uri.startsWith('package:')
+        ? uri.substring('package:'.length).replaceFirst('/', '/lib/')
+        : p.url.normalize(p.url.join(p.url.dirname(from), uri));
+
+    final offenders = <String>[];
+    for (final path in sources.keys) {
+      final name = path.split('/').first;
+      // Tests of commands, and what the CLI serves itself.
+      if (path != '$name/lib/$name.dart' ||
+          const {'dartisan_cli', 'daravel_test'}.contains(name)) {
+        continue;
+      }
+      final cameFrom = <String, String>{path: ''};
+      final open = [path];
+      while (open.isNotEmpty) {
+        final from = open.removeLast();
+        for (final match in uris.allMatches(sources[from] ?? '')) {
+          final to = pathOf(match.group(1)!, from);
+          if (to.startsWith('dartisan_cli/')) {
+            offenders.add('$name: $from');
+          } else if (!cameFrom.containsKey(to)) {
+            cameFrom[to] = from;
+            open.add(to);
+          }
+        }
+      }
+    }
+    expect(offenders, isEmpty);
+  });
+
   test('no package lists a folder with Directory.list(): an isolate that '
       'ends meanwhile takes the process with it', () {
     // listDirectory (foundation/directory_listing.dart) gives the same

@@ -7,6 +7,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 
 import 'client.dart';
 import 'config.dart';
+import 'info.dart';
 import 'resp.dart';
 import 'setup.dart';
 import 'store.dart';
@@ -35,14 +36,6 @@ void _connectionOption(DaravelCommand command, [String fallback = 'default']) {
 
 String _connection(DaravelCommand command) =>
     command.argResults!['connection']! as String;
-
-/// The fields of an `INFO` reply.
-Map<String, String> parseRedisInfo(Object? info) => {
-  for (final line in LineSplitter.split('${info ?? ''}'))
-    if (line.indexOf(':') case final int colon
-        when colon > 0 && !line.startsWith('#'))
-      line.substring(0, colon): line.substring(colon + 1).trim(),
-};
 
 /// `redis:ping [--connection=default]`: the server, its version, the mode
 /// and the round trip.
