@@ -28,6 +28,10 @@ void main() {
   late DatabaseManager db;
 
   setUp(() async {
+    // increment and decrement write the time, to the second: the two runs
+    // may fall on both sides of one.
+    Clock.freeze();
+    addTearDown(Clock.restore);
     db = DatabaseManager(
       const DatabaseConfig(
         defaultConnection: 'sqlite',
