@@ -88,6 +88,31 @@ void main() {
     }
   });
 
+  test('--step takes the last names of a batch, as Laravel does, and looks '
+      'again in that order', () async {
+    final migrator = Migrator(db, const [_Table('b'), _Table('a')]);
+    // Out of the order of their names: by hand, or with a package's after the
+    // app's own.
+    expect(await migrator.run(), ['b', 'a']);
+    expect(await migrator.rollback(migrations: 1), ['b']);
+    expect(await recorded(), ['a']);
+    expect(await schema.hasTable('a'), isTrue);
+  });
+
+  test('a run forward asks for no order of what is recorded', () async {
+    final sent = <String>[];
+    addTearDown(db.listen((event) => sent.add(event.sql.toLowerCase())));
+    await Migrator(db, const [_Table('a'), _Table('b')]).run();
+    expect(sent, contains(contains('from "migrations"')));
+    expect(sent, everyElement(isNot(contains('order by'))));
+  });
+
+  test('whole batches go back from the last that ran', () async {
+    final migrator = Migrator(db, const [_Table('b'), _Table('a')]);
+    await migrator.run();
+    expect(await migrator.rollback(), ['a', 'b']);
+  });
+
   test('a rollback records only what it took back, whatever the collation '
       'of the table takes for one', () async {
     // As the utf8mb4_unicode_ci of MySQL does.

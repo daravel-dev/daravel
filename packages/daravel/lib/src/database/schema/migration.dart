@@ -307,7 +307,7 @@ final class Migrator {
     final migrated = <String>[];
     for (final migration in pending) {
       await _ensureLocked();
-      final applied = await _apply(migration, whenRecorded: false, () async {
+      final applied = await _apply(migration, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
         // It is done: unrecorded, the next run would do it again.
         await CancellationToken.uncancellable(
@@ -330,7 +330,10 @@ final class Migrator {
 
   Future<List<String>> _rollbackLast(int count) async {
     await install();
-    return _rollbackNames((await _recordedLastFirst()).take(count).toList());
+    return _rollbackNames(
+      (await _recordedByName()).take(count).toList(),
+      _recordedByName,
+    );
   }
 
   Future<List<String>> _rollback(int steps) async {
@@ -353,7 +356,7 @@ final class Migrator {
       batches.add(batch);
       targets.add(row['migration'] as String);
     }
-    return _rollbackNames(targets);
+    return _rollbackNames(targets, _recordedLastFirst);
   }
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
@@ -371,7 +374,7 @@ final class Migrator {
 
   Future<List<String>> _reset() async {
     await install();
-    return _rollbackNames(await _recordedLastFirst());
+    return _rollbackNames(await _recordedLastFirst(), _recordedLastFirst);
   }
 
   /// Reports every known migration with its ran/batch state.
@@ -392,7 +395,11 @@ final class Migrator {
     ];
   }
 
-  Future<List<String>> _rollbackNames(List<String> names) async {
+  /// Rolls back [names], which stand in the order of [recorded].
+  Future<List<String>> _rollbackNames(
+    List<String> names,
+    Future<List<String>> Function() recorded,
+  ) async {
     final byName = _byName();
     final rolledBack = <String>[];
     for (final name in names) {
@@ -404,7 +411,7 @@ final class Migrator {
         );
       }
       await _ensureLocked();
-      final applied = await _apply(migration, whenRecorded: true, () async {
+      final applied = await _apply(migration, recorded: recorded, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
         await CancellationToken.uncancellable(() => _forget(name));
       });
@@ -420,21 +427,22 @@ final class Migrator {
   ///
   /// Behind the lock, a transaction first waits for the one of a process that
   /// lost the lock in the middle of a migration ([AdvisoryLock.join]). False
-  /// when that process did this [migration], so that it is no longer
-  /// [whenRecorded], and [body] did not run.
+  /// when that process did this [migration], and [body] did not run.
+  ///
+  /// A rollback gives what is [recorded] in the order it goes by.
   Future<bool> _apply(
     Migration migration,
     Future<void> Function() body, {
-    required bool whenRecorded,
+    Future<List<String>> Function()? recorded,
   }) => runZoned(
-    () => _applyHere(migration, body, whenRecorded: whenRecorded),
+    () => _applyHere(migration, body, recorded: recorded),
     zoneValues: <Object?, Object?>{_migratingKey: _db},
   );
 
   Future<bool> _applyHere(
     Migration migration,
     Future<void> Function() body, {
-    required bool whenRecorded,
+    Future<List<String>> Function()? recorded,
   }) async {
     final held = _heldLock();
     if (!migration.withinTransaction) {
@@ -460,12 +468,12 @@ final class Migrator {
         }
         // Compared here, as what is pending: a collation of the database may
         // take two names for one.
-        final recorded = await _recordedLastFirst();
-        if (recorded.contains(migration.name) == whenRecorded) {
-          if (whenRecorded && recorded.first != migration.name) {
+        final names = await (recorded ?? _ranNames)();
+        if (names.contains(migration.name) == (recorded != null)) {
+          if (recorded != null && names.first != migration.name) {
             throw MigrationLockException(
               'Another process, which had lost the migration lock, recorded '
-              '[${recorded.first}] meanwhile, and a rollback takes that back '
+              '[${names.first}] meanwhile, and a rollback takes that back '
               'before [${migration.name}]. Stopped before '
               '[${migration.name}]; the ones rolled back before it are done. '
               'Run it again.',
@@ -503,13 +511,26 @@ final class Migrator {
     return <String>{for (final row in rows) row['migration'] as String};
   }
 
-  /// The names in the order a rollback takes them.
+  /// The names, the one that ran last first: the order in which whole batches
+  /// are rolled back.
   Future<List<String>> _recordedLastFirst() async => [
     for (final row
         in await _ledger()
             .select(['migration'])
             .orderByDesc('batch')
             .orderByDesc('id')
+            .get())
+      row['migration'] as String,
+  ];
+
+  /// The names in the order of `migrate:rollback --step`, that of Laravel's
+  /// `DatabaseMigrationRepository::getMigrations`.
+  Future<List<String>> _recordedByName() async => [
+    for (final row
+        in await _ledger()
+            .select(['migration'])
+            .orderByDesc('batch')
+            .orderByDesc('migration')
             .get())
       row['migration'] as String,
   ];
