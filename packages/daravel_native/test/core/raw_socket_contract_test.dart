@@ -248,6 +248,40 @@ void main() {
   );
 
   test(
+    'a core that fails as it is given the first attempt: the second one that '
+    'is there is the answer, and nobody calls the third',
+    () async {
+      final own = NativeCore.open()!..log = (_) {};
+      addTearDown(own.close);
+      final silent = await silence();
+      final second = await ServerSocket.bind('127.0.0.3', silent.port);
+      addTearDown(second.close);
+      final third = await ServerSocket.bind('127.0.0.4', silent.port);
+      addTearDown(third.close);
+      final came = StreamIterator(third);
+      own.fail();
+      final socket = await CoreSocket.connectAny(
+        own,
+        [silent.address, second.address, third.address],
+        silent.port,
+        const Duration(seconds: 10),
+      );
+      expect(socket.remoteAddress.address, '127.0.0.3');
+      // Longer than an address has for itself. Who came would be in the queue
+      // before this one.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final last = await RawSocket.connect(third.address, third.port);
+      expect(await came.moveNext(), isTrue);
+      expect(came.current.remotePort, last.port);
+      came.current.destroy();
+      await last.close();
+      await socket.close();
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
+  test(
     'a name whose first address is silent is there soon',
     () async {
       final silent = await silence();

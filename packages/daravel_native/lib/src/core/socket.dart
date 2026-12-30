@@ -181,9 +181,14 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     SocketException? first;
     Timer? headStart;
     var next = 0;
+    // The caller has its answer.
+    var isOver = false;
     // The core may have closed, which is what ended the last attempt.
     bool mayTry() =>
-        next < addresses.length && watch.elapsed < timeout && !core.isClosed;
+        !isOver &&
+        next < addresses.length &&
+        watch.elapsed < timeout &&
+        !core.isClosed;
     void tryNext() {
       headStart?.cancel();
       late final int id;
@@ -192,9 +197,12 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         error,
       ) {
         trying.remove(id);
+        // The core failed as the others were closed, and ends them all.
+        if (isOver) return;
         if (socket != null) {
+          isOver = true;
           headStart?.cancel();
-          trying.forEach(core.closeSocket);
+          trying.toList().forEach(core.closeSocket);
           done.complete(socket);
           return;
         }
@@ -202,17 +210,21 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         if (mayTry()) {
           tryNext();
         } else if (trying.isEmpty) {
+          isOver = true;
+          headStart?.cancel();
           done.completeError(first!, StackTrace.current);
         }
       });
       trying.add(id);
-      // Its time runs from here, also when the isolate is busy for a while.
-      core.handOver();
       if (next < addresses.length) {
         headStart = Timer(_headStart, () {
           if (mayTry()) tryNext();
         });
       }
+      // Its time runs from here, also when the isolate is busy for a while. The
+      // core may fail in there, and this attempt with it: the next one begins
+      // before this returns, and has a timer of its own.
+      core.handOver();
     }
 
     tryNext();
