@@ -201,21 +201,30 @@ final class DatabaseTransfer {
           '--truncate to replace them.',
         );
       }
-    } else {
-      final others = await _changedByDelete(order.toSet());
-      if (others.isNotEmpty) {
-        throw StateError(
-          'Emptying the target tables would also delete or change rows of '
-          '${others.join(', ')}, which would not be copied (ON DELETE CASCADE, '
-          'SET NULL or SET DEFAULT). Copy these tables too, or empty them '
-          'yourself. No row was changed.',
-        );
-      }
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
     await target.transaction(() async {
       final executor = await target.executor();
+      if (truncate) {
+        // Only now nobody can add a row before the tables are emptied: SQLite
+        // has one writer, and on PostgreSQL a new foreign key value needs a
+        // lock on its parent.
+        if (dialect == SqlDialect.postgres && order.isNotEmpty) {
+          await executor.execute(
+            'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
+          );
+        }
+        final others = await _changedByDelete(order.toSet());
+        if (others.isNotEmpty) {
+          throw StateError(
+            'Emptying the target tables would also delete or change rows of '
+            '${others.join(', ')}, which would not be copied (ON DELETE '
+            'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
+            'empty them yourself. No row was changed.',
+          );
+        }
+      }
       // Order already respects foreign keys; on SQLite and MySQL checks
       // are also relaxed for cycles and self-references.
       switch (dialect) {

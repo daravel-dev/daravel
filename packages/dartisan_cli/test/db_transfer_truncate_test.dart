@@ -120,20 +120,75 @@ void main() {
     expect(await target.table('trunc_posts').count(), 0);
   }
 
+  /// Somebody writes a post into [config] after all that the transfer asks
+  /// beforehand, when its transaction begins.
+  Future<void> writtenMeanwhile(ConnectionConfig config) async {
+    final source = await filled(file('source.sqlite'), 'new');
+    final target = await filled(config, 'old');
+    final other = manager(config);
+    addTearDown(other.closeAll);
+    final transfer = DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: migrations,
+      migrate: false,
+      truncate: true,
+      tables: {'trunc_users'},
+    );
+    var asked = 0;
+    final count = target.obstruct((_, {required holdsConnection}) async {
+      asked += holdsConnection ? 0 : 1;
+    });
+    await transfer.run();
+    count();
+    final beginning = asked;
+    asked = 0;
+    target.obstruct((_, {required holdsConnection}) async {
+      if (!holdsConnection && ++asked == beginning) {
+        await other.table('trunc_posts').insert({
+          'id': 7,
+          'user_id': 1,
+          'title': 'written meanwhile',
+        });
+      }
+    });
+    await expectLater(
+      transfer.run(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('trunc_posts'),
+        ),
+      ),
+    );
+    expect(await other.table('trunc_posts').count(), 1);
+  }
+
   group('--truncate with some tables refuses to empty the others', () {
+    test('SQLite, a row written at the last moment', () async {
+      await writtenMeanwhile(file('target.sqlite'));
+    });
+
     test('SQLite', () => onlyUsers(file('target.sqlite')));
 
     final pg = Platform.environment['DARAVEL_TEST_PG'];
-    test('PostgreSQL', () async {
-      final config = ConnectionConfig.fromUrl(pg!);
-      final db = manager(config);
-      addTearDown(() async {
-        // Its own batch: another suite may have left rows of its migrations.
-        await Migrator(db, migrations).rollback();
-        await db.closeAll();
-      });
-      await onlyUsers(config);
-    }, skip: pg == null ? 'Set DARAVEL_TEST_PG to run.' : false);
+    final skip = pg == null ? 'Set DARAVEL_TEST_PG to run.' : null;
+    for (final (what, body) in [
+      ('PostgreSQL', onlyUsers),
+      ('PostgreSQL, a row written at the last moment', writtenMeanwhile),
+    ]) {
+      test(what, () async {
+        final config = ConnectionConfig.fromUrl(pg!);
+        final db = manager(config);
+        addTearDown(() async {
+          // Its own batch only: other suites have rows in this database.
+          await Migrator(db, migrations).rollback();
+          await db.closeAll();
+        });
+        await body(config);
+      }, skip: skip);
+    }
   });
 
   group('the command', () {
