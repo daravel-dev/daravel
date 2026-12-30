@@ -12,3 +12,4 @@
 - `daravel_redis`: a script or function that answers an error of its own beginning with `READONLY`, `MASTERDOWN`, `MOVED`, `ASK` or `TRYAGAIN` is not sent again: it had run, with its writes. Only the server's own words mean that it did not.
 - `daravel_redis`: a cluster node that knows no slots is no longer taken at its word: the next one is asked, and a slot map that is known stays. Clearing the cache there said that it was done and had deleted nothing, and `CACHE_STORE=tiered` took itself for informed of every write.
 - `daravel_redis`: server-sent events (`Redis.events`) go on after their stream has moved to another cluster master, from the last event sent; they stopped for good with the first `MOVED`. After a failover the slot map is read again for them.
+- `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.

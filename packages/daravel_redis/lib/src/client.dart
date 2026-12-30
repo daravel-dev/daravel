@@ -1682,8 +1682,10 @@ final class RedisSubscription {
       );
     }
     await _connection?.close();
-    await _messages.close();
-    await _resumed.close();
+    // Not awaited: they end once every listener has heard it, and one that is
+    // paused may never.
+    unawaited(_messages.close());
+    unawaited(_resumed.close());
   }
 }
 
