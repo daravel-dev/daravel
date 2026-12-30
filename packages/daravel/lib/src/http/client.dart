@@ -17,6 +17,7 @@ import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
 import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
+import '../support/php_query.dart';
 import 'client_breaker.dart';
 import 'headers.dart';
 import 'http_exceptions.dart' show HttpException;
@@ -1231,7 +1232,9 @@ final class PendingRequest {
     return this;
   }
 
-  /// Sends `json:` maps as `application/x-www-form-urlencoded`.
+  /// Sends `json:` maps as `application/x-www-form-urlencoded`, as PHP's
+  /// `http_build_query` writes them: `items[0][price]=p_1` for a list and a
+  /// map, 1 and 0 for a boolean, and nothing for `null`.
   PendingRequest asForm() {
     _asForm = true;
     return this;
@@ -1633,17 +1636,21 @@ final class PendingRequest {
       );
     }
     var payload = body ?? '';
-    final formData =
-        form ??
-        (_asForm && json is Map
-            ? {for (final e in json.entries) '${e.key}': '${e.value}'}
-            : null);
+    final formData = form != null
+        ? Uri(queryParameters: form).query
+        : _asForm && json is Map
+        ? encodePhpQuery({for (final e in json.entries) '${e.key}': e.value})
+              .replaceAll('%20', '+')
+        : null;
     if (formData != null) {
-      payload = Uri(queryParameters: formData).query;
+      payload = formData;
       headers.set('content-type', 'application/x-www-form-urlencoded');
     } else if (json != null) {
       payload = jsonEncode(json);
-      headers.set('content-type', 'application/json');
+      // The caller's own is kept: `application/vnd.api+json`.
+      if (!(headers.first('content-type') ?? '').contains('json')) {
+        headers.set('content-type', 'application/json');
+      }
     }
     return ClientRequest(method.toUpperCase(), uri, headers, payload);
   }
@@ -1715,8 +1722,7 @@ final class ClientRequest {
   String? header(String name) => headers.first(name);
 
   /// Whether the body is JSON.
-  bool get isJson =>
-      (headers.first('content-type') ?? '').contains('application/json');
+  bool get isJson => (headers.first('content-type') ?? '').contains('json');
 
   /// The decoded JSON or form body as a map (empty when there is none).
   /// Of a multipart request: each text part's value, and each file part

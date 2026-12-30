@@ -137,6 +137,29 @@ void main() {
             .post('orders', json: {'qty': 3});
         expect(form.json('echo'), 'qty=3');
 
+        final nested = await Http.baseUrl(base).asForm().post(
+          'orders',
+          json: {
+            'line_items': [
+              {'price': 'p_1', 'quantity': 2},
+            ],
+            'tags': ['a', 'b c'],
+            'coupon': null,
+            'capture': false,
+          },
+        );
+        expect(Uri.splitQueryString(nested.json('echo')! as String), {
+          'line_items[0][price]': 'p_1',
+          'line_items[0][quantity]': '2',
+          'tags[0]': 'a',
+          'tags[1]': 'b c',
+          'capture': '0',
+        });
+        final typed = await Http.baseUrl(base)
+            .withHeaders({'Content-Type': 'application/vnd.api+json'})
+            .post('/orders', json: {'qty': 2});
+        expect(typed.json('echo'), '{"qty":2}');
+
         final query = await Http.get(
           '$base/search',
           query: {
@@ -155,7 +178,9 @@ void main() {
         );
         expect(received[0]['type'], 'application/json');
         expect(received[1]['type'], 'application/x-www-form-urlencoded');
-        expect(received[2]['query'], {
+        expect(received[2]['type'], 'application/x-www-form-urlencoded');
+        expect(received[3]['type'], 'application/vnd.api+json');
+        expect(received[4]['query'], {
           'q': ['dart'],
           'tags': ['a', 'b'],
         });

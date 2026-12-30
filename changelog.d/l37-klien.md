@@ -14,9 +14,12 @@
 - Uploads: the client name of a file sent as `C:\fakepath\name.png` is `name.png`; it was `C:fakepathname.png`. In the header of a part a backslash escapes a quote and a backslash only, as in PHP.
 - `ShadowCompare.bytes` with `shadowNormalizeKeys`: outside of the named values every byte is compared. The JSON was decoded and written again, so two large numbers that are one `double` were equal, and so were other spaces and escapes.
 - `withUpstream`: a request with a header that holds bytes past ASCII reaches Laravel, each such byte as `%XX` (`dart:io` sends no others). It was answered 500: a visitor whose cookie a script had set to `José`, or whose city a proxy in front had added as `São Paulo`, saw no page of the Laravel application.
+- HTTP client: `asForm()` sends a `json:` map as Laravel does, with `http_build_query`: `items[0][price]=p_1` for lists and maps, `1` and `0` for booleans, and nothing for `null`. The other side got `[{price: p_1}]`, `true` and the text `null`.
+- HTTP client: a JSON `Content-Type` that the caller has set (`application/vnd.api+json`) is sent with a `json:` body; it was replaced by `application/json`. `ClientRequest.isJson` knows such a type too, as in Laravel.
 
 ### Upgrade notes
 
 - `Http.fake`: a stub longer than the request's `maxResponseSize()` (32 MiB without one) throws `ResponseTooLargeException`, and one whose stream does not end within the `timeout()` a `ConnectionException`, as a real answer does. A test that relied on the fake passing over these limits fails now.
 - A download that goes on by date alone (`If-Range` with the `Last-Modified`, not the `ETag`) gets the whole file with 200 instead of the rest with 206.
 - `ShadowCompare.bytes` with `shadowNormalizeKeys` can report differences in spaces, escapes and the spelling of numbers that it passed over before.
+- `Http.asForm()` with a `json:` map: a boolean goes out as `1` or `0` and not as `true` or `false`, a `null` not at all, and a list or map as `key[0]=…` and `key[name]=…`, as from Laravel. Give a text (`'true'`) to a service that wants one.
