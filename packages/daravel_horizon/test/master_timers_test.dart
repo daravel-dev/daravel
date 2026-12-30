@@ -793,6 +793,38 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a vacancy that an evaluation filled is not filled again when its '
+      'delay is over', () async {
+    final log = StringBuffer();
+    late HorizonMaster master;
+    const plan = SupervisorPlan(
+      name: SupervisorName('s'),
+      queues: [QueueName('a')],
+      maxProcesses: 1,
+      balanceCooldown: Duration(minutes: 5),
+    );
+    var crashes = 0;
+    master = HorizonMaster(
+      brokenApp,
+      const HorizonConfig(plans: [plan], heartbeat: Duration(seconds: 1)),
+      driver: (_) => _HeldDriver(),
+      logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+      store: _CountingChannel(),
+      crashDelay: (_) {
+        if (++crashes > 1) {
+          return const Duration(minutes: 1);
+        }
+        scheduleMicrotask(() => unawaited(master.balance(plan)));
+        return const Duration(seconds: 3);
+      },
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    await until(() => crashes == 2, 'the second one gone too');
+    await Future<void>.delayed(const Duration(seconds: 4));
+    expect('started on [a]'.allMatches('$log').length, 2);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a timer that started another worker is not kept', () async {
     final timers = _Timers();
     await timers.watch(() async {

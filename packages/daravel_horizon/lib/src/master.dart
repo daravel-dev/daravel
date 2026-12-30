@@ -863,11 +863,18 @@ final class HorizonMaster {
     // beside this one. A worker that went down waits for its delay
     // ([_replaceLater]), and its place is taken: the resize would start the
     // next at once, over and over. An evaluation of an `auto` pool fills
-    // the places that were vacant before it.
-    final vacant = plan.balance == BalanceStrategy.auto ? _vacancies(plan) : 0;
+    // the places that were vacant before it, and ends their delays.
+    final vacant = _vacancies(plan);
+    final before = {if (plan.balance == BalanceStrategy.auto) ...vacant};
     int taken() =>
-        pool.where((w) => !w.stopping).length + _vacancies(plan) - vacant;
+        pool.where((w) => !w.stopping).length +
+        vacant.difference(before).length;
     while (taken() < total && !_stopping && !_scalingPaused(plan)) {
+      if (vacant.intersection(before).firstOrNull case final delay?) {
+        delay.cancel();
+        vacant.remove(delay);
+        _timers.remove(delay);
+      }
       await _spawn(plan, queuesFor(taken()));
     }
   }
@@ -877,9 +884,10 @@ final class HorizonMaster {
       plan.balance == BalanceStrategy.auto &&
       (_paused || _pausedPlans.contains(plan.name.value));
 
-  /// How many workers of [plan] are gone and wait to be replaced.
-  int _vacancies(SupervisorPlan plan) => _vacant[plan.name.value] ?? 0;
-  final Map<String, int> _vacant = {};
+  /// The delays of the workers of [plan] that are gone and wait to be
+  /// replaced ([_replaceLater]).
+  Set<Timer> _vacancies(SupervisorPlan plan) => _vacant[plan.name.value] ??= {};
+  final Map<String, Set<Timer>> _vacant = {};
 
   Future<HorizonWorker> _spawn(SupervisorPlan plan, String queues) async {
     final planName = plan.name.value;
@@ -1820,16 +1828,16 @@ final class HorizonMaster {
       ..add(now);
     final delay = _crashDelay(recent.length);
     logger.error('$what; starting another in ${delay.inMilliseconds} ms.');
-    _vacant[plan.name.value] = _vacancies(plan) + 1;
     late final Timer timer;
     timer = Timer(delay, () {
       _timers.remove(timer);
-      _vacant[plan.name.value] = _vacancies(plan) - 1;
+      _vacancies(plan).remove(timer);
       if (!_stopping) {
         _replace(plan, queues);
       }
     });
     _timers.add(timer);
+    _vacancies(plan).add(timer);
   }
 
   /// Starts a worker on [queues] in place of one that is gone, unless the
