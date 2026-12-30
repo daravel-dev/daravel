@@ -319,6 +319,25 @@ void main() {
     expect(utf8.decode(gzip.decode(bytes)), 'compressed by Laravel');
   });
 
+  test('the encodings and the user agent are those of the client, or '
+      'none', () async {
+    await send(
+      'GET',
+      '/legacy/x',
+      headers: {'accept-encoding': 'identity', 'user-agent': 'Browser/1'},
+    );
+    expect(seen.single.headers['accept-encoding'], ['identity']);
+    expect(seen.single.headers['user-agent'], ['Browser/1']);
+
+    client.userAgent = null;
+    final request = await client.getUrl(base.resolve('/legacy/y'));
+    request.headers.removeAll('accept-encoding');
+    await (await request.close()).drain<void>();
+    expect(seen.last.uri.path, '/legacy/y');
+    expect(seen.last.headers['accept-encoding'], isNull);
+    expect(seen.last.headers['user-agent'], isNull);
+  });
+
   test('Laravel down answers 502', () async {
     await legacy.close(force: true);
     final (response, body) = await send('GET', '/legacy/anything');

@@ -8,6 +8,7 @@
 - `deleteFileAfterSend` deletes the file it has sent, and no longer one that took its place meanwhile (another request that made the same report again): that one was gone before anybody had it. A file replaced before its sending began ends the response with an error, where the first bytes of the new one went out under the length of the old.
 - Files and downloads: `If-None-Match` and `If-Range` are compared with the `ETag` that the client was given, also when the application set its own in `headers`: it was never a 304, and its download never resumed. A weak one does not resume a download.
 - Files and downloads: `If-Range` with a date gives the whole file. Two versions of one second have the same date, so a client that went on by it could join halves of both. Every file response has an `ETag`, which a client that resumes has to send where there is one.
+- `withUpstream`: Laravel gets the `Accept-Encoding` and the `User-Agent` of the client, or none when it sent none. Those of `dart:io` went out before each, so a client that had asked for no compression could get `gzip`, and Laravel saw (and logged) two user agents.
 
 ### Upgrade notes
 

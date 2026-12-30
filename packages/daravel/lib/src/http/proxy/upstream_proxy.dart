@@ -305,6 +305,11 @@ final class UpstreamProxy {
   }
 
   void _copyRequestHeaders(Request request, HttpHeaders out) {
+    // Those that dart:io has set by itself: a client that did not ask for
+    // gzip would get it, and Laravel see two user agents.
+    out
+      ..removeAll(HttpHeaders.acceptEncodingHeader)
+      ..removeAll(HttpHeaders.userAgentHeader);
     final dropped = _connectionHeaders(request.headers.all('connection'));
     for (final MapEntry(key: name, value: values) in request.headers.entries) {
       if (name == 'host') {
