@@ -120,8 +120,14 @@ void main() {
             ..dropColumn('note')
             ..integer('note').primary(),
         ]) {
+          // In a transaction, as a migration runs there: outside of one the
+          // statements before the refused one stay, in PostgreSQL.
           await expectLater(
-            schema.table('alter_key_pivot', make),
+            db.transaction(
+              () async =>
+                  SchemaBuilder(await db.executor())
+                      .table('alter_key_pivot', make),
+            ),
             throwsA(
               db.dialectOf() == SqlDialect.sqlite
                   ? isA<StateError>().having(
