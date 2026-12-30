@@ -171,15 +171,12 @@ final class CoreTransport implements daravel.ServerTransport {
     return server;
   }
 
-  static void _warn(String message) {
-    try {
-      final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
-      logger == null ? stderr.writeln(message) : logger.warning(message);
-    } on Object catch (error) {
-      // The server listens by now, and nobody else could close it.
-      stderr.writeln('$message (It is said here, for the log failed: $error)');
-    }
-  }
+  /// The server listens by now, and nobody else could close it: nothing is
+  /// thrown.
+  static void _warn(String message) => NativeCore.tell((message) {
+    final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
+    logger == null ? stderr.writeln(message) : logger.warning(message);
+  }, message);
 
   @override
   daravel.ServerTransportInfo get info => daravel.ServerTransportInfo(
@@ -288,7 +285,8 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     } on Object catch (error) {
       // The core failed in there once more, and that has seen to it.
       if (attempt != _tries) return;
-      _core.tell(
+      NativeCore.tell(
+        _core.log,
         'The server cannot listen on port $port again ($error). It takes no '
         'connection until it can: the next try is in a second.',
       );

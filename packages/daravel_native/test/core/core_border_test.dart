@@ -18,6 +18,7 @@ import 'package:daravel_native/src/core/stream_socket.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
+import '../support/without_stderr.dart';
 
 const _soon = Duration(seconds: 2);
 
@@ -903,8 +904,8 @@ void main() {
   });
 
   test(
-    'a server that has to warn of another process on its port, and cannot '
-    'log, serves',
+    'a server that has to warn of another process on its port, and can '
+    'neither log nor say it on stderr, serves',
     () async {
       final other = await Process.start(Platform.resolvedExecutable, [
         'test/fixtures/shared_port_server.dart',
@@ -918,6 +919,8 @@ void main() {
       );
       final container = Container()
         ..singleton<Logger>((_) => throw StateError('no log'));
+      IOOverrides.global = WithoutStderr();
+      addTearDown(() => IOOverrides.global = null);
       await container.runScoped('test', (_) async {
         final server = await CoreTransport().bind(
           ServeOptions(host: '127.0.0.1', port: port, shared: true),

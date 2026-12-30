@@ -726,12 +726,20 @@ final class NativeCore implements Finalizable {
   /// Where a failure of the core is told.
   void Function(String message) log = stderr.writeln;
 
-  /// Gives [message] to [log]. One that throws holds up nothing.
-  void tell(String message) {
+  /// Gives [message] to [log], and to stderr when that throws. That throws too
+  /// once the application has closed it, and while it is flushed: nobody is
+  /// left to tell then, and whoever has something to say goes on all the same.
+  static void tell(void Function(String message) log, String message) {
     try {
       log(message);
     } on Object catch (error) {
-      stderr.writeln('$message (It is said here, for the log failed: $error)');
+      try {
+        stderr
+          ..writeln(message)
+          ..writeln('(It is said here, for the log failed: $error)');
+      } on Object {
+        // Nobody is left.
+      }
     }
   }
 
@@ -750,13 +758,17 @@ final class NativeCore implements Finalizable {
       ..removeWhere((then) => now - then > const Duration(minutes: 1))
       ..add(now);
     tell(
+      log,
       'The native core failed (the reason is on stderr) and was started '
       'anew: this isolate lost $openRequests requests and '
       '${_sockets.length} connections of its clients. Please report it. '
       'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
     );
     if (_failures.length > 3) {
-      tell('The native core failed 4 times in a minute: the process ends.');
+      tell(
+        log,
+        'The native core failed 4 times in a minute: the process ends.',
+      );
       exit(70);
     }
     _waiting = _pushed = 0;
