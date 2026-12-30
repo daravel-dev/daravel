@@ -1605,7 +1605,7 @@ final class QueryBuilder implements Subquery {
               query.havings.isNotEmpty ||
               query.unions.isNotEmpty ||
               // One row of all of them, also of none.
-              query.columns.any(QueryGrammar.isAggregate)
+              query.columns.any(QueryGrammar.givesOneRow)
           ? _over(query, count)
           : (query..aggregate = count),
       // PostgreSQL refuses to lock what an aggregate reads, and the page

@@ -1346,7 +1346,7 @@ abstract class QueryGrammar {
         ? 'limit() with a join on MySQL and MariaDB'
         : dialect.isMySqlFamily && byAlias
         ? 'an order by a selected alias on MySQL and MariaDB'
-        : byAlias && query.columns.any(isAggregate)
+        : byAlias && query.columns.any(_isAggregate)
         ? 'an order by a selected alias beside an aggregate'
         : bounded && query.orders.any(_isOrdinal)
         ? 'an order by the number of a selected column'
@@ -1369,8 +1369,8 @@ abstract class QueryGrammar {
 
   /// Whether [column] may make one row of all, which has no address; an
   /// aggregate in a subquery does not.
-  @internal
-  static bool isAggregate(Object column) =>
+  static bool _isAggregate(Object column) =>
+      givesOneRow(column) ||
       column is RawExpression &&
       _aggregate.hasMatch(column.sql) &&
       !_subquery.hasMatch(column.sql);
@@ -1400,6 +1400,85 @@ abstract class QueryGrammar {
       query.joins.isNotEmpty || query.limit != null || query.offset != null;
 
   /// The table an update or a delete of [query] writes; on MySQL with its
+  static final RegExp _aggregateCall = RegExp(
+    r'(?:avg|count|max|min|sum|total|\w*agg|\w*group_\w+|bool_and|bool_or'
+    r'|every|bit_and|bit_or|bit_xor|std|stddev\w*|variance|var_\w+|corr'
+    r'|covar_\w+|regr_\w+|mode|percentile_\w+)\s*\(',
+    caseSensitive: false,
+  );
+
+  static final RegExp _selects = RegExp(
+    r'\(\s*(?:select|with)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _word = RegExp(r'[\w.]');
+
+  // What stands between an aggregate and its `OVER`.
+  static final RegExp _behindCall = RegExp(
+    r'\s*(?:(over)\b|(?:filter|within\s+group|ignore|respect|nulls)\b)',
+    caseSensitive: false,
+  );
+
+  /// Whether [column] makes one row of all, also of none: it holds an
+  /// aggregate outside its subqueries that is no window function.
+  @internal
+  static bool givesOneRow(Object column) {
+    if (column is! RawExpression || !_aggregateCall.hasMatch(column.sql)) {
+      return false;
+    }
+    final sql = Projection.withoutComments(column.sql);
+    for (var i = 0; i < sql.length; i++) {
+      final text = SqlBindings.skipText(sql, i);
+      if (text > i) {
+        i = text - 1;
+      } else if (_selects.matchAsPrefix(sql, i) != null) {
+        i = _closing(sql, i);
+      } else if (i == 0 || !_word.hasMatch(sql[i - 1])) {
+        final call = _aggregateCall.matchAsPrefix(sql, i);
+        if (call != null) {
+          if (!_isWindow(sql, _closing(sql, call.end - 1) + 1)) {
+            return true;
+          }
+          // An aggregate may be in the window function's arguments.
+          i = call.end - 1;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isWindow(String sql, int behind) {
+    var at = behind;
+    while (true) {
+      final match = _behindCall.matchAsPrefix(sql, at);
+      if (match == null || match[1] != null) {
+        return match != null;
+      }
+      at = match.end;
+      final open = sql.indexOf('(', at);
+      if (open >= 0 && sql.substring(at, open).trim().isEmpty) {
+        at = _closing(sql, open) + 1;
+      }
+    }
+  }
+
+  /// The place of the parenthesis that closes the one at [open], or the last.
+  static int _closing(String sql, int open) {
+    var depth = 0;
+    for (var i = open; i < sql.length; i++) {
+      final text = SqlBindings.skipText(sql, i);
+      if (text > i) {
+        i = text - 1;
+      } else if (sql[i] == '(') {
+        depth++;
+      } else if (sql[i] == ')' && --depth == 0) {
+        return i;
+      }
+    }
+    return sql.length - 1;
+  }
+
   /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
   String _writeTable(QueryAst query, Compilation c) {
     if (!_narrowed(query)) {

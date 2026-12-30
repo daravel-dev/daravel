@@ -102,6 +102,61 @@ void paginationTotalTests(DatabaseOpener open) {
     }
   });
 
+  test(
+    'an aggregate beside a subquery is one row, one in it is none',
+    () async {
+      Future<(int, int)> total(String sql) async {
+        final page = await db
+            .table('total_items')
+            .selectRaw(sql)
+            .paginate(page: 1, perPage: 3);
+        return (page.total, page.items.length);
+      }
+
+      expect(await total('COUNT(*) AS n, (SELECT 1) AS marker'), (1, 1));
+      expect(await total("COUNT(*) AS n, 'OVER (' AS marker"), (1, 1));
+      expect(await total('(SELECT COUNT(*) FROM total_parts) AS n, id'), (
+        8,
+        3,
+      ));
+      expect(await total("id, 'count(x)' AS marker"), (8, 3));
+    },
+  );
+
+  test(
+    'a window function leaves the rows, which are counted as ever',
+    () async {
+      final read = <String>[];
+      db.listen((query) => read.add(query.sql));
+      final page = await db
+          .table('total_items')
+          .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
+          .selectRaw(
+            'total_items.id, total_parts.id, COUNT(*) OVER (ORDER BY '
+            'total_parts.id) AS n, SUM(n) OVER () AS m',
+          )
+          .paginate(page: 1, perPage: 3);
+      expect((page.total, page.items.length), (4, 3));
+      expect(read.first.toLowerCase(), isNot(contains('from (')));
+    },
+  );
+
+  test('the aggregates that PostgreSQL has beside the common ones', () {
+    for (final (sql, one) in [
+      ('BOOL_AND(active) AS a', true),
+      ('every(active)', true),
+      ('stddev_pop(n)', true),
+      ('percentile_cont(0.5) WITHIN GROUP (ORDER BY n)', true),
+      ('count(*) FILTER (WHERE n > 1) AS c', true),
+      ('count(*) FILTER (WHERE n > 1) OVER () AS c', false),
+      ('SUM(COUNT(*)) OVER ()', true),
+      ('account(n)', false),
+      ('n /* count(*) */', false),
+    ]) {
+      expect(QueryGrammar.givesOneRow(RawExpression(sql)), one, reason: sql);
+    }
+  });
+
   test('a raw column that is none is counted as ever', () async {
     final read = <String>[];
     db.listen((query) => read.add(query.sql));
