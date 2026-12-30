@@ -887,10 +887,17 @@ final class Request {
         : UnmodifiableMapView(params);
   }
 
+  /// [handlerBegan] in its lowest bit and [answeredStatus], 0 for none, in the
+  /// others: one field for both, of the few there are (see [_rareOrNull]).
+  int _progress = 0;
+
   /// Whether the route's handler was called, which may have written something
   /// by now. Not yet while the middleware or the declared validation runs.
   @internal
-  bool handlerBegan = false;
+  bool get handlerBegan => _progress.isOdd;
+  @internal
+  set handlerBegan(bool began) =>
+      _progress = began ? _progress | 1 : _progress & ~1;
 
   /// Set once `RouteEntry.idempotent()` refused this request for now, before
   /// its handler. A transaction around the route can be lost by then (a
@@ -2118,7 +2125,10 @@ final class Request {
   /// answer: for what ends with the request ([Scope.onDispose]) and has to
   /// know whether it failed.
   @internal
-  int? answeredStatus;
+  int? get answeredStatus => _progress < 2 ? null : _progress >> 1;
+  @internal
+  set answeredStatus(int? status) =>
+      _progress = (status ?? 0) << 1 | _progress & 1;
 
   /// Whether [defer] was called, and its callbacks not taken yet.
   @internal
