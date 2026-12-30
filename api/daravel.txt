@@ -11994,6 +11994,7 @@ member PostgresQueryGrammar.compileInsert(1) required List<Map<String, Object?>>
 member PostgresQueryGrammar.compileInsert(ignore:) optional bool = false
 member PostgresQueryGrammar.compileTruncate method -> CompiledQuery
 member PostgresQueryGrammar.compileTruncate(0) required String
+member PostgresQueryGrammar.compileTruncate(cascade:) optional bool = false
 member PostgresQueryGrammar.compileUpsert method -> CompiledQuery
 member PostgresQueryGrammar.compileUpsert(0) required String
 member PostgresQueryGrammar.compileUpsert(1) required List<Map<String, Object?>>
@@ -12749,6 +12750,7 @@ member QueryBuilder.tap(0) required void Function(QueryBuilder)
 member QueryBuilder.toRawSql method -> String
 member QueryBuilder.toSql method -> String
 member QueryBuilder.truncate method -> Future<void>
+member QueryBuilder.truncate(cascade:) optional bool = false
 member QueryBuilder.union method -> QueryBuilder
 member QueryBuilder.union(0) required Subquery
 member QueryBuilder.union(all:) optional bool = false

@@ -2616,12 +2616,24 @@ final class QueryBuilder implements Subquery {
   }
 
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).
-  Future<void> truncate() async {
+  ///
+  /// A table that a foreign key of another one refers to is refused with a
+  /// [QueryException] on PostgreSQL, MySQL and MariaDB. With [cascade]
+  /// PostgreSQL empties every such table too, all of their rows, as Laravel
+  /// does there without being asked; the other databases have no such
+  /// statement and [cascade] changes nothing. SQLite deletes the rows, and
+  /// the `ON DELETE` of each foreign key decides.
+  Future<void> truncate({bool cascade = false}) async {
     final table = _ast.table;
     final executor =
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);
-    final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileTruncate(table);
+    final compiled = switch (QueryGrammar.forDialect(executor.dialect)) {
+      final PostgresQueryGrammar grammar => grammar.compileTruncate(
+        table,
+        cascade: cascade,
+      ),
+      final grammar => grammar.compileTruncate(table),
+    };
     await executor.execute(compiled.sql, compiled.bindings);
   }
 

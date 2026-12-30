@@ -1930,11 +1930,15 @@ final class PostgresQueryGrammar extends QueryGrammar {
     );
   }
 
+  /// The statement emptying [table], and with [cascade] every table that
+  /// refers to it.
   @override
-  CompiledQuery compileTruncate(String table) => CompiledQuery(
-    'TRUNCATE TABLE ${wrap(table)} RESTART IDENTITY CASCADE',
-    const <Object?>[],
-  );
+  CompiledQuery compileTruncate(String table, {bool cascade = false}) =>
+      CompiledQuery(
+        'TRUNCATE TABLE ${wrap(table)} RESTART IDENTITY'
+        '${cascade ? ' CASCADE' : ''}',
+        const <Object?>[],
+      );
 }
 
 /// MySQL/MariaDB grammar: backtick quoting, `?` placeholders, no RETURNING.
