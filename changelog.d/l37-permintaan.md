@@ -13,5 +13,5 @@
 
 ### Upgrade notes
 
-- A request whose `Transfer-Encoding` holds a control character or a no-break space beside `chunked` (`chunked\x0b`) is refused with 400 and its connection closed. It was read as `chunked`; HTTP has only the space and the tab as white space there (RFC 9110 §5.6.3).
+- White space beside `chunked` in `Transfer-Encoding` is a space or a tab, as in RFC 9110 §5.6.3. With another character there the request is refused with 400 and its connection closed.
 - `request.body()`, `all()` and `input()` throw the same error again when the body of the request was refused, or could not be read or parsed before, and `bytes()` and `bodyStream()` when it was refused or could not be read. An application that catches the error of a first read and goes on without the body gives `body()`, `all()` and `input()` one with `request.replace({})`.
