@@ -502,6 +502,8 @@ void main() {
       (await mcp.readResource('$root/en/mcp$suffix'))
           .assertError(McpErrorCode.resourceNotFound);
       (await mcp.readResource('$root/en/..%2Frouting$suffix'))
+          .assertError(McpErrorCode.resourceNotFound);
+      (await mcp.readResource('$root/en/..$suffix'))
           .assertError(McpErrorCode.invalidParams);
       for (final uri in ['$root/index', '$root/en/routing']) {
         final bad = await mcp.readResource('$uri?version=1.28');
