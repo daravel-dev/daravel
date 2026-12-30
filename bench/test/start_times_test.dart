@@ -8,7 +8,11 @@ void main() {
   test('the harness does not load the framework it measures: that made each '
       'start it timed longer, the more the larger the framework grew', () {
     final reached = <String>{};
-    final open = [p.join('bin', 'bench.dart')];
+    final open = [
+      p.join('bin', 'bench.dart'),
+      // Starts the servers for it.
+      p.join('bin', 'baseline.dart'),
+    ];
     while (open.isNotEmpty) {
       final file = open.removeLast();
       final uris = RegExp(
@@ -27,6 +31,48 @@ void main() {
       ),
       everyElement(startsWith('package:daravel_bench/')),
     );
+  });
+
+  group('a server that is measured', () {
+    late HttpServer other;
+    setUp(() async {
+      other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+    });
+
+    test('is not another one that has the port already', () async {
+      other.listen((request) => request.response.close());
+      await expectLater(
+        measureStarts(Platform.resolvedExecutable, const {}, other.port),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('answers on port ${other.port} already'),
+          ),
+        ),
+      );
+    });
+
+    test('and never answers is given up', () async {
+      // Takes the connection and says nothing.
+      other.listen((_) {});
+      await expectLater(
+        measureStarts(
+          Platform.resolvedExecutable,
+          Platform.environment,
+          other.port,
+          patience: const Duration(seconds: 1),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('did not become ready'),
+          ),
+        ),
+      );
+    }, timeout: const Timeout(Duration(seconds: 30)));
   });
 
   test('the median and the quartiles of the starts, in milliseconds', () {

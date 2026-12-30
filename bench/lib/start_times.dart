@@ -12,7 +12,12 @@ Future<List<Duration>> measureStarts(
   String? cpus,
   int starts = 31,
   int warmUp = 5,
+  Duration patience = const Duration(seconds: 30),
 }) async {
+  // Another server there would answer for each of them.
+  if (await _isUp(port, const Duration(seconds: 1))) {
+    throw StateError('Something answers on port $port already.');
+  }
   final times = <Duration>[];
   for (var i = 0; i < warmUp + starts; i++) {
     final watch = Stopwatch()..start();
@@ -22,8 +27,8 @@ Future<List<Duration>> measureStarts(
     unawaited(process.stdout.drain<void>());
     unawaited(process.stderr.drain<void>());
     try {
-      while (!await _isUp(port)) {
-        if (watch.elapsed > const Duration(seconds: 30)) {
+      while (!await _isUp(port, patience - watch.elapsed)) {
+        if (watch.elapsed > patience) {
           throw StateError('$executable did not become ready on port $port.');
         }
         await Future<void>.delayed(const Duration(milliseconds: 1));
@@ -33,16 +38,27 @@ Future<List<Duration>> measureStarts(
       }
     } finally {
       process.kill();
-      await process.exitCode;
+      await process.exitCode.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          process.kill(ProcessSignal.sigkill);
+          return process.exitCode;
+        },
+      );
     }
   }
   return times;
 }
 
-Future<bool> _isUp(int port) async {
+/// Whether the server on [port] answers `/up` with a 200 within [patience].
+Future<bool> _isUp(int port, Duration patience) async {
   final Socket socket;
   try {
-    socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+    socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      port,
+      timeout: patience > Duration.zero ? patience : Duration.zero,
+    );
   } on SocketException {
     return false;
   }
@@ -50,8 +66,16 @@ Future<bool> _isUp(int port) async {
     socket.write(
       'GET /up HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
     );
-    final head = await socket.first;
-    return String.fromCharCodes(head.take(12)) == 'HTTP/1.1 200';
+    const ok = 'HTTP/1.1 200';
+    final head = <int>[];
+    await socket
+        .takeWhile((part) {
+          head.addAll(part);
+          return head.length < ok.length;
+        })
+        .drain<void>()
+        .timeout(patience);
+    return String.fromCharCodes(head.take(ok.length)) == ok;
   } on Object {
     // Closed without an answer: not up yet.
     return false;
