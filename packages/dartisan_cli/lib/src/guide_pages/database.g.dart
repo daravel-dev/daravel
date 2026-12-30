@@ -2410,7 +2410,8 @@ put in parentheses when they hold an `OR`: `where(a).orWhereNull(b)` reads
 `(a OR b IS NULL) AND deleted_at IS NULL`.
 
 `whereAny([], ...)`, over no columns, matches no row, as `whereIn` of an empty
-list does; Laravel leaves the condition out. `whereAll([], ...)` and
+list does; Laravel leaves the condition out. `orWhereAny([], ...)` behind
+another condition adds no row and is left out. `whereAll([], ...)` and
 `whereNone([], ...)` hold for every row.
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
@@ -2554,7 +2555,8 @@ second unique index, look the row up first and use `insert()` or `update()`.
 `truncate()` empties its table. One that a foreign key refers to is refused on
 PostgreSQL, MySQL and MariaDB. On PostgreSQL `truncate(cascade: true)` empties
 the tables that refer to it as well, with every row in them, whatever
-`ON DELETE` says; Laravel does so without being asked.
+`ON DELETE` says; Laravel does so without being asked. A table that inherits
+from it, or is a partition of it, is emptied with it either way.
 
 ## Matching a pattern
 
@@ -3633,8 +3635,10 @@ the rows, say which: `select(['posts.id as post_id'])` with
 their query, over all pages together, and refuse a size below 1. An `offset()`
 with `cursorPaginate()` counts for the first page only. Over a join, select the
 column that `cursorPaginate()` orders by, and a column of the same name in
-another table under an alias (`authors.id as author_id`): a page whose rows
-hold the other one is a `CursorOrderError`.
+another table under an alias (`authors.id as author_id`). Where the selection
+names the other one, it is a `CursorOrderError`. With `*` only the database
+knows whose column it is: pages whose numbers do not go on are refused, but
+with ids of text a client can be led in a circle.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with

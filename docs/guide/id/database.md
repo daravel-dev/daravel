@@ -2581,7 +2581,7 @@ final posts = await Post.query()
 ```
 
 ### Kondisi OR
-<!-- sha256:fd23f404420a -->
+<!-- sha256:e989a64db15c -->
 
 Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
 Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
@@ -2599,7 +2599,9 @@ diberi tanda kurung bila memuat `OR`: `where(a).orWhereNull(b)` menjadi
 
 `whereAny([], ...)`, tanpa satu kolom pun, tidak cocok dengan baris mana pun,
 seperti `whereIn` dengan list kosong; Laravel mengabaikan kondisinya.
-`whereAll([], ...)` dan `whereNone([], ...)` berlaku untuk semua baris.
+`orWhereAny([], ...)` di belakang kondisi lain tidak menambah baris, jadi
+diabaikan. `whereAll([], ...)` dan `whereNone([], ...)` berlaku untuk semua
+baris.
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
 ```dart
@@ -2658,7 +2660,7 @@ lagi yang perlu diketahui:
   product.refresh()` membaca nilai yang baru.
 
 ### Mengubah atau menghapus sebagian baris
-<!-- sha256:1d8c43afb87b -->
+<!-- sha256:b0d8ce17c8c8 -->
 
 `update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
 baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
@@ -2752,7 +2754,8 @@ cari dulu barisnya, lalu pakai `insert()` atau `update()`.
 `truncate()` mengosongkan tabelnya. Tabel yang dirujuk foreign key ditolak di
 PostgreSQL, MySQL, dan MariaDB. Di PostgreSQL, `truncate(cascade: true)` ikut
 mengosongkan tabel-tabel yang merujuknya, dengan semua baris di dalamnya, apa
-pun `ON DELETE`-nya; Laravel melakukannya tanpa diminta.
+pun `ON DELETE`-nya; Laravel melakukannya tanpa diminta. Tabel yang mewarisinya
+(`INHERITS`) atau menjadi partisinya selalu ikut dikosongkan.
 
 ## Mencocokkan pola
 <!-- sha256:feae048b6237 -->
@@ -3798,7 +3801,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:2e83034ae589 -->
+<!-- sha256:23d0eee53c27 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -3914,8 +3917,10 @@ query-nya, dihitung untuk semua halaman bersama-sama, dan menolak ukuran di
 bawah 1. `offset()` pada `cursorPaginate()` hanya berlaku untuk halaman
 pertama. Pada join, pilih kolom yang dipakai `cursorPaginate()` untuk
 mengurutkan, dan beri alias pada kolom bernama sama dari tabel lain
-(`authors.id as author_id`): halaman yang barisnya berisi kolom lain itu
-menjadi `CursorOrderError`.
+(`authors.id as author_id`). Bila pilihan kolomnya menyebut kolom lain itu,
+hasilnya `CursorOrderError`. Dengan `*` hanya database yang tahu milik siapa
+kolomnya: halaman yang angkanya tidak bertambah maju ditolak, tetapi dengan id
+berupa teks klien masih dapat dibawa berputar-putar.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari
