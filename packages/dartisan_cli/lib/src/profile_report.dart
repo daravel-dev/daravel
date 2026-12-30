@@ -151,6 +151,7 @@ final class ProfileData {
     this.asked = 0,
     this.bodyBytes = 0,
     this.tickUs = 1000,
+    this.rolledBack,
   });
 
   /// The HTTP method.
@@ -180,6 +181,10 @@ final class ProfileData {
 
   /// How long one sample of the CPU stands for, in microseconds.
   final int tickUs;
+
+  /// Whether what a route that writes wrote was rolled back; null for one
+  /// that reads.
+  final bool? rolledBack;
 }
 
 /// How long the [spans] are together, where some lie over others.
@@ -769,8 +774,12 @@ final class ProfileReport {
               'numbers below; `dartisan serve` shows an error.';
   }
 
-  /// What is not in the numbers, and which of them are not exact.
+  /// What stays, what is not in the numbers, and which are not exact.
   Iterable<String> _notes() sync* {
+    if (data.rolledBack == false) {
+      yield 'Nothing was rolled back, as no database was found: what the route '
+          'wrote stays.';
+    }
     if (apartMs * 9 > medianMs) {
       yield 'Not counted: ${_ms(apartMs)} an answer that this command adds (the '
           'user of --as, the transaction it rolls back).';
@@ -817,6 +826,7 @@ final class ProfileReport {
       'other_statuses': {
         for (final MapEntry(:key, :value) in data.others.entries) '$key': value,
       },
+    'rolled_back': ?data.rolledBack,
     'body_bytes': data.bodyBytes,
     'median_ms': _round(medianMs),
     'slowest_ms': _round(slowestMs),

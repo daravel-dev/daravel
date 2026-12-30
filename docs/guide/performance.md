@@ -108,7 +108,8 @@ transaction of the default connection that is rolled back. What it does elsewher
 stays done each time: mail, jobs outside that database, files, another
 connection, calls to other services. An application without a database, with no
 connection set in the environment or in code, gets one request, unless `--times`
-asks for more. A database that is configured and does not answer ends the command.
+asks for more, and the report says that nothing was rolled back. A database that is
+configured and does not answer ends the command.
 
 - A first answer that is an error (`401`, `404`, `419`, `422`, `500`) is not
   profiled; the command says what may be missing. Later answers of another kind

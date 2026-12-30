@@ -116,8 +116,9 @@ request berjalan di dalam transaksi koneksi default yang di-rollback. Yang
 dilakukannya di tempat lain tetap terjadi setiap kali: mail, job di luar database
 itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database, yaitu
 tanpa koneksi yang diatur di environment maupun di kode, hanya mendapat satu
-request, kecuali `--times` meminta lebih. Database yang dikonfigurasi tetapi tidak
-menjawab menghentikan perintah ini.
+request, kecuali `--times` meminta lebih, dan laporannya menyebutkan bahwa tidak
+ada yang di-rollback. Database yang dikonfigurasi tetapi tidak menjawab
+menghentikan perintah ini.
 
 - Jawaban pertama yang berupa error (`401`, `404`, `419`, `422`, `500`) tidak
   diprofil; perintah ini menyebutkan apa yang mungkin kurang. Jawaban berikutnya

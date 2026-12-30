@@ -431,6 +431,7 @@ void main() {
     expect(sent.code, 0, reason: sent.err);
     expect(sent.err, contains('POST /api/notes runs up to 11 times now'));
     expect(sent.err, contains('rolled back'));
+    expect(sent.out, isNot(contains('rolled back')));
     int notes() {
       final database = sqlite3.open(p.join(project.path, 'shop.sqlite'));
       try {
@@ -576,6 +577,13 @@ void main() {
     expect(none.code, 0, reason: none.err);
     expect(none.err, contains('runs 1 time now, and what it writes stays'));
     expect(none.out, contains('median of 1'));
+    expect(
+      none.out,
+      contains(
+        '  Nothing was rolled back, as no database was found: what the route '
+        'wrote stays.\n',
+      ),
+    );
   });
 
   test('what another isolate computes for the answer is not called its own, '

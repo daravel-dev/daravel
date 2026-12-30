@@ -665,6 +665,24 @@ void main() {
     );
   });
 
+  test('a route that writes says when nothing was rolled back', () {
+    ProfileReport report(bool? rolledBack) => ProfileReport(
+      ProfileData(
+        method: 'POST',
+        path: '/orders',
+        answers: const [ProfiledAnswer(latencyUs: 1000)],
+        statuses: const {200: 1},
+        rolledBack: rolledBack,
+      ),
+    );
+    expect(report(false).render(), contains('  Nothing was rolled back, as'));
+    expect(report(false).toJson(), containsPair('rolled_back', false));
+    expect(report(true).render(), isNot(contains('rolled back')));
+    expect(report(true).toJson(), containsPair('rolled_back', true));
+    expect(report(null).render(), isNot(contains('rolled back')));
+    expect(report(null).toJson(), isNot(contains('rolled_back')));
+  });
+
   test('few samples are said to be few', () {
     const some = [
       ProfileStack([_kernel], 40),

@@ -251,8 +251,8 @@ final class ProfileCommand extends DaravelCommand {
                   'back. What it does elsewhere stays done each time: mail, '
                   'jobs outside that database, files, calls to other services.'
             : '$shown runs $total time${total == 1 ? '' : 's'} now, and what it '
-                  'writes stays: the application has no database, so nothing is '
-                  'rolled back.',
+                  'writes stays: no database was found, so nothing is rolled '
+                  'back.',
       );
     }
 
@@ -343,6 +343,7 @@ final class ProfileCommand extends DaravelCommand {
           others: others,
           asked: asked,
           bodyBytes: kept.values.last.bytes,
+          rolledBack: writes ? rollsBack : null,
           tickUs: samples.tickUs([
             for (final answer
                 in (end['answers']! as List<Object?>)
