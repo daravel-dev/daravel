@@ -1712,11 +1712,15 @@ final class Application {
     for (final configure in _builder._authConfigs) {
       configure(auth);
     }
-    _builder._eventsConfig?.call(events);
+    for (final configure in _builder._eventsConfigs) {
+      configure(events);
+    }
     for (final configure in _builder._jobsConfigs) {
       configure(jobs);
     }
-    _builder._scheduleConfig?.call(schedule);
+    for (final define in _builder._scheduleConfigs) {
+      define(schedule);
+    }
     events.afterCommitHook = (callback) =>
         container.make<DatabaseManager>().afterCommit(callback);
     events.queuePusher = (Job job) => container.make<QueueManager>().push(job);
@@ -1730,7 +1734,9 @@ final class Application {
     for (final configure in _builder._policiesConfigs) {
       configure(gate);
     }
-    _builder._rateLimitsConfig?.call(rateLimiter);
+    for (final configure in _builder._rateLimitsConfigs) {
+      configure(rateLimiter);
+    }
 
     router.baseUrl = appConfig.url;
     final appKey = env.maybeString('APP_KEY');
@@ -4981,10 +4987,10 @@ final class ApplicationBuilder {
   final List<void Function(AuthManager auth)> _authConfigs = [];
   final List<void Function(AuthorizationGate gate)> _policiesConfigs = [];
   final List<void Function(IdParsers ids)> _idsConfigs = [];
-  void Function(RateLimiter limiter)? _rateLimitsConfig;
-  void Function(EventDispatcher events)? _eventsConfig;
+  final List<void Function(RateLimiter limiter)> _rateLimitsConfigs = [];
+  final List<void Function(EventDispatcher events)> _eventsConfigs = [];
   final List<void Function(JobRegistry jobs)> _jobsConfigs = [];
-  void Function(Schedule schedule)? _scheduleConfig;
+  final List<void Function(Schedule schedule)> _scheduleConfigs = [];
   final List<JobDefinition> _jobs = <JobDefinition>[];
   final List<HealthCheck> _healthChecks = <HealthCheck>[];
   _UpstreamConfig? _upstream;
@@ -5081,10 +5087,11 @@ final class ApplicationBuilder {
   }
 
   /// Registers event listeners and subscribers (`EventServiceProvider`).
+  /// Several calls all apply, in order.
   ApplicationBuilder withEvents(
     void Function(EventDispatcher events) configure,
   ) {
-    _eventsConfig = configure;
+    _eventsConfigs.add(configure);
     return this;
   }
 
@@ -5160,17 +5167,19 @@ final class ApplicationBuilder {
     return this;
   }
 
-  /// Declares scheduled tasks (`routes/console.dart`).
+  /// Declares scheduled tasks (`routes/console.dart`). Several calls all
+  /// apply, in order.
   ApplicationBuilder withSchedule(void Function(Schedule schedule) define) {
-    _scheduleConfig = define;
+    _scheduleConfigs.add(define);
     return this;
   }
 
-  /// Registers named rate limiters (`RateLimiter::for`).
+  /// Registers named rate limiters (`RateLimiter::for`). Several calls all
+  /// apply, in order.
   ApplicationBuilder withRateLimits(
     void Function(RateLimiter limiter) configure,
   ) {
-    _rateLimitsConfig = configure;
+    _rateLimitsConfigs.add(configure);
     return this;
   }
 
@@ -5318,7 +5327,8 @@ final class ApplicationBuilder {
     return this;
   }
 
-  /// Configures the exception handler (reporting and rendering).
+  /// Configures the exception handler (reporting and rendering). A second
+  /// call takes the place of the first.
   ApplicationBuilder withExceptions(
     void Function(ExceptionHandler exceptions) configure,
   ) {

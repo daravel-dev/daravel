@@ -4,6 +4,7 @@
 - `withJobs`: the `configure` of every call runs, in order. Only that of the last call did; an application that calls it twice to replace the first one passes it once.
 - The boot refuses an `UPSTREAM_SHADOW_SAMPLE` or `UPSTREAM_SHADOW_MAX_CONCURRENCY` that is no number (`1%`, `0,01`). It took them for unset: no request was compared, or four at a time.
 - `Container.tryMake` throws when the type is registered and something it needs is not. It answered `null`, as for a type that nobody registered.
+- Every call of `withEvents`, `withSchedule` and `withRateLimits` applies, in order, where only the last one did. An application that calls one of them twice with the same listeners or tasks runs them twice now: leave one call out. A second `withExceptions` still takes the place of the first.
 
 ### Fixed
 
@@ -17,3 +18,4 @@
 - A `withSupervisorHook` that has not returned when the server stops no longer keeps `serveWith` from ending, with the application, the embedded workers and the coordinator still open behind it: a warning names it, and what it returns later is called at once.
 - `withJobs` called a second time no longer drops the `configure` of the first call, and with it the queued listeners that were registered there: their jobs failed as unknown.
 - `Container.tryMake` no longer hides a mistake in a registration: a service of the application whose factory asks for a type that is not registered counted as not registered itself, and the framework went on with its default (the DNS resolver of the `email:dns` rule, the translations) without a word.
+- A second `withEvents`, `withSchedule` or `withRateLimits` no longer drops what the first one registered, without a word. Who added `.withEvents(paymentListeners)`, as the payments guide shows, to a new project, which has `.withEvents(registerListeners)` already, lost every other listener of the application.

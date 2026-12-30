@@ -90,6 +90,41 @@ void main() {
     expect(configured, ['first', 'third']);
   });
 
+  test('the listeners, tasks and limits of an earlier call stay', () async {
+    final heard = <String>[];
+    final app = _builder({})
+        .withEvents((events) => events.listen<_Paid>((_) => heard.add('app')))
+        .withEvents(
+          (events) => events.listen<_Paid>((_) => heard.add('payments')),
+        )
+        .withSchedule((schedule) => schedule.call(() {}).daily().named('a'))
+        .withSchedule((schedule) => schedule.call(() {}).daily().named('b'))
+        .withRateLimits(
+          (limiter) => limiter.define('a', (_) => Limit.perMinute(1)),
+        )
+        .withRateLimits(
+          (limiter) => limiter.define('b', (_) => Limit.perMinute(1)),
+        )
+        .create();
+    addTearDown(app.shutdown);
+    await app.boot();
+    await app.container.make<EventDispatcher>().dispatch(_Paid());
+    final limiter = app.container.make<RateLimiter>();
+    expect(
+      (
+        heard: heard.join(' '),
+        tasks: [
+          for (final task in app.container.make<Schedule>().tasks) task.name,
+        ].join(' '),
+        limits: [
+          for (final name in ['a', 'b'])
+            if (limiter.hasLimiter(name)) name,
+        ].join(' '),
+      ),
+      (heard: 'app payments', tasks: 'a b', limits: 'a b'),
+    );
+  });
+
   for (final (name, value) in [
     ('UPSTREAM_SHADOW_SAMPLE', '0,01'),
     ('UPSTREAM_SHADOW_SAMPLE', '1%'),
@@ -409,3 +444,5 @@ final class _BillingConfig implements ConfigSection {
   @override
   Map<String, Object?> toMap() => {'currency': currency};
 }
+
+final class _Paid {}
