@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:d80b6551f8f4 -->
+<!-- sha256:dc63df90f938 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -100,9 +100,10 @@ sendiri, yang tidak diekspor: biarkan parameter callback tanpa tipe
 (`(connection) async { ... }`).
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
-level, timeout statement dan lock, `search_path`) dipasang sekali saat pool
-membuka koneksi itu, sama untuk setiap request yang meminjamnya. Nasib `SET`
-yang dijalankan aplikasi sendiri bergantung pada client-nya:
+level, timeout statement dan lock, `search_path`) dipasang saat pool membuka
+koneksi itu, dan lagi setelah reset, sama untuk setiap request yang
+meminjamnya. Nasib `SET` yang dijalankan aplikasi sendiri bergantung pada
+client-nya:
 
 - **MySQL dan MariaDB**: tetap menempel pada koneksi pool itu, yang tidak
   di-reset oleh pool: request berikutnya yang meminjamnya mendapat nilai

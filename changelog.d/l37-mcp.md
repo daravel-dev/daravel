@@ -5,6 +5,7 @@
 ### Upgrade notes
 
 - With `MCP_SESSION_STORE=database` a request that changes its session (`logging/setLevel`, `notifications/initialized`) takes a lock, in the table `cache_locks` of the cache migration.
+- Breaking: `{name}` in the URI template of an MCP resource matches no value with a `/` or `\` in it when they are percent-encoded either (`%2F`, `%5C`), as the guide says. A template whose values hold a `/` takes `{+name}`.
 
 ### Fixed
 

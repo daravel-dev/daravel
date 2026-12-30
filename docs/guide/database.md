@@ -90,9 +90,9 @@ client's own `MySQLConnection`, which is not exported: leave the
 callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
-statement and lock timeouts, `search_path`) are set once when the pool
-opens it, the same for every request that borrows it. What becomes of a
-`SET` an application runs itself depends on the client:
+statement and lock timeouts, `search_path`) are set when the pool opens it,
+and again after a reset, the same for every request that borrows it. What
+becomes of a `SET` an application runs itself depends on the client:
 
 - **MySQL and MariaDB**: it stays on that pooled connection, which the pool
   does not reset: the next request that borrows it gets the value.

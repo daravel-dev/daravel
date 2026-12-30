@@ -61,8 +61,11 @@ final class McpUriTemplate {
   /// The variable names, in order.
   List<String> get variables => [for (final part in _parts) part.name];
 
+  static final RegExp _separator = RegExp(r'[/\\]');
+
   /// The variables of [uri] when it matches this template, else null. A
-  /// value that is not valid percent-encoding makes [uri] not match.
+  /// value that is not valid percent-encoding makes [uri] not match, and so
+  /// does a `/` or `\` in the value of a `{name}`, percent-encoded or not.
   Map<String, String>? match(String uri) {
     if (!uri.startsWith(_literals.first)) {
       return null;
@@ -91,13 +94,18 @@ final class McpUriTemplate {
           (!part.reserved && raw.contains('/'))) {
         return null;
       }
+      final String value;
       try {
-        values[part.name] = Uri.decodeComponent(raw);
+        value = Uri.decodeComponent(raw);
       } on ArgumentError {
         return null;
       } on FormatException {
         return null; // `%FF`: bytes that are no UTF-8.
       }
+      if (!part.reserved && value.contains(_separator)) {
+        return null; // One value, also where `%2F` stands for the `/`.
+      }
+      values[part.name] = value;
       position = end + after.length;
     }
     if (_parts.isEmpty) {

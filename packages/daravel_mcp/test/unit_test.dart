@@ -20,12 +20,18 @@ void main() {
         'version': '2',
       });
       expect(simple.match('docs://products/a/b/v2'), isNull);
+      // One value, however its separators are written.
+      expect(simple.match('docs://products/a%2Fb/v2'), isNull);
+      expect(simple.match('docs://products/a%2fb/v2'), isNull);
+      expect(simple.match('docs://products/a%5Cb/v2'), isNull);
+      expect(simple.match(r'docs://products/a\b/v2'), isNull);
       expect(simple.match('docs://products/a/v2?x'), isNull);
       expect(simple.match('docs://products/%E0%A4%A/v2'), isNull);
       expect(simple.match('other://products/a/v2'), isNull);
 
       final reserved = McpUriTemplate('files://{+path}');
       expect(reserved.match('files://a/b/c.txt'), {'path': 'a/b/c.txt'});
+      expect(reserved.match('files://a%2Fb'), {'path': 'a/b'});
       expect(reserved.expand({'path': 'a/b c'}), 'files://a/b%20c');
       expect(
         simple.expand({'sku': 'a/b', 'version': '1'}),
