@@ -1,12 +1,76 @@
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_alarm.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 import 'support/fake_postgres.dart';
 
 /// Whoever waits for a connection is told in time.
 void main() {
+  PgSettings settings(
+    int port, {
+    Duration connectTimeout = const Duration(seconds: 1),
+    int connections = 1,
+  }) => PgSettings(
+    endpoint: pg.Endpoint(
+      host: '127.0.0.1',
+      port: port,
+      database: 'd',
+      username: 'u',
+    ),
+    sslMode: pg.SslMode.disable,
+    securityContext: null,
+    connectTimeout: connectTimeout,
+    queryTimeout: const Duration(seconds: 5),
+    applicationName: 'test',
+    maxConnections: connections,
+    onOpen: (_) async {},
+  );
+
+  test('a connection that opens for one that waited takes no longer than the '
+      'connect timeout, and is for the next then', () async {
+    final server = FakeTransactions();
+    var logins = 0;
+    final fake = await FakePostgres.start(
+      onBatch: (session, last) async {
+        if (last != '') {
+          return server.answer(session, last);
+        }
+        if (++logins == 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        }
+        session.send(Reply.trusted);
+      },
+    );
+    addTearDown(fake.stop);
+    final pool = PgWirePool(settings(fake.port), (_, _) {});
+    addTearDown(() => pool.close(force: true));
+
+    final first = await pool.acquire();
+    final watch = Stopwatch()..start();
+    final waits = expectLater(
+      pool.acquire().whenComplete(watch.stop),
+      throwsA(isA<TimeoutException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    first.isSpent = true;
+    await pool.giveBack(first, pgNow(), null);
+    final next = pool.acquire();
+    await waits;
+    expect(watch.elapsedMilliseconds, inInclusiveRange(900, 1300));
+
+    // It was no fault of the connection: it opens for whoever waits.
+    final got = await next;
+    expect(got.isOpen, isTrue);
+    expect(logins, 2);
+    pool.giveBack(got, pgNow(), null)?.ignore();
+    expect(identical(await pool.acquire(), got), isTrue);
+  });
+
   for (final client in PostgresClient.values) {
     test(
       'two that connect at once share one attempt (client ${client.name})',

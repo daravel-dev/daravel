@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a connection on which a procedure ran (`CALL`) is reset (`DISCARD ALL`, then its settings) when it comes back to the pool, for the procedure may have set something or taken a lock. A setting that a procedure makes no longer stays for later queries of that connection, and each query or transaction with a `CALL` costs those statements more. A function called in a `SELECT` is not seen: set in it with `SET LOCAL`, or `set_config(…, true)`.
+- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a query that waits for a connection is told after `DB_CONNECT_TIMEOUT` in every case, also when a new connection is opening for it by then. It could wait for nearly twice as long, so under a full pool an error can come sooner than before.
 
 ### Fixed
 
@@ -14,3 +15,4 @@
 - PostgreSQL: an error of the callback `PostgresDriver.queryWaited` is logged as a warning, and is no longer the error of a query that is done.
 - PostgreSQL: a `connect()` of a `PostgresDriver` while another is under way waits for that one. The first failed with "Connection closed during connect()" before.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): `PostgresDriver.mayStillRun` says yes to the timeout of a read that shared its connection, which the server was not asked to stop.
+- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a query that got the place of a closed connection after a wait no longer waits for the whole `DB_CONNECT_TIMEOUT` once more.
