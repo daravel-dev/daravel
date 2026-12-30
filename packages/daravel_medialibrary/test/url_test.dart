@@ -1116,6 +1116,8 @@ void main() {
         ('/part.jpg', 'bytes 0-99/10000'),
         ('/unknown.jpg', 'bytes 0-${whole.length - 1}/*'),
         ('/none.jpg', null),
+        ('/short.jpg', 'bytes 0-9999/10000'),
+        ('/chunked.jpg', 'bytes 0-9999/10000'),
         ('/whole.jpg', 'bytes 0-${whole.length - 1}/${whole.length}'),
       ]) {
         server.routes[path] = (request) async {
@@ -1123,14 +1125,22 @@ void main() {
           if (range != null) {
             response.headers.set('content-range', range);
           }
-          response.contentLength = whole.length;
+          if (path != '/chunked.jpg') {
+            response.contentLength = whole.length;
+          }
           response.add(whole);
           await response.close();
         };
       }
       await app.run(() async {
         final owner = await Photo.definition.query().create({'title': 'A'});
-        for (final path in ['/part.jpg', '/unknown.jpg', '/none.jpg']) {
+        for (final path in [
+          '/part.jpg',
+          '/unknown.jpg',
+          '/none.jpg',
+          '/short.jpg',
+          '/chunked.jpg',
+        ]) {
           await expectLater(
             owner.addMediaFromUrl(url(path)),
             throwsA(

@@ -203,7 +203,8 @@ final class UrlDownloader {
   }
 
   /// Whether a `206 Partial Content`, which was not asked for, holds the file
-  /// from its first byte to its last by its `Content-Range`.
+  /// from its first byte to its last: by its `Content-Range`, and with as many
+  /// bytes by its `Content-Length`, which the client holds the server to.
   static bool _isWhole(HttpClientResponse response) {
     final ranges = response.headers[HttpHeaders.contentRangeHeader];
     final range = ranges?.length == 1
@@ -212,7 +213,9 @@ final class UrlDownloader {
             caseSensitive: false,
           ).firstMatch(ranges!.single.trim())
         : null;
-    return range != null && int.parse(range[1]!) + 1 == int.parse(range[2]!);
+    return range != null &&
+        int.parse(range[1]!) + 1 == int.parse(range[2]!) &&
+        int.parse(range[2]!) == response.contentLength;
   }
 
   Future<List<InternetAddress>> _resolve(String host) async {
