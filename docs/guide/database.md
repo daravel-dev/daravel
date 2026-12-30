@@ -1712,10 +1712,10 @@ On PostgreSQL the values of an `enumeration` are a `CHECK` of the table.
 has a value the new list leaves out, and `change()` to another type drops
 it. Daravel knows its constraint by the column (`VARCHAR(255)`), the
 automatic name (`<table>_<column>_check`) and the content, no more than a
-list of values. `renameColumn` renames it with the column. A constraint under
-another name stays, and has to be dropped or changed in the migration, and so
-does the check of a table that was renamed in an earlier change, or of a
-column that was renamed before 1.37: it keeps the name it was made with. A
+list of values. `renameColumn` and `schema.rename` rename it with the column
+or the table. A constraint under another name stays, and has to be dropped or
+changed in the migration, and so does the check of a table or column that was
+renamed before 1.37: it keeps the name it was made with. A
 list of your own on a `string` column that you added without a name
 (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's and is dropped
 by a `change()` of that column. To keep it, give it another name in a new

@@ -296,8 +296,14 @@ final class SchemaBuilder {
   }
 
   /// Renames the table [from] to [to].
-  Future<void> rename(String from, String to) =>
-      _changing(() => _executor.execute(grammar.compileRename(from, to)));
+  Future<void> rename(String from, String to) => _changing(() async {
+    final checks = grammar.dialect == .postgres
+        ? await PostgresValueChecks(_executor, grammar).planRename(from, to)
+        : const <String>[];
+    for (final statement in [grammar.compileRename(from, to), ...checks]) {
+      await _executor.execute(statement);
+    }
+  });
 
   /// Whether the table [table] exists.
   Future<bool> hasTable(String table) async {

@@ -135,6 +135,32 @@ final class PostgresValueChecks {
     return statements;
   }
 
+  /// The `ALTER TABLE` statements to run once the table [from] is renamed to
+  /// [to]: its checks have names made from [from], by which no later change
+  /// would know them. Read before it is renamed.
+  Future<List<String>> planRename(String from, String to) async {
+    final rows = await _executor.select(
+      'SELECT c.conname::text AS name, a.attname::text AS col, '
+      'pg_get_constraintdef(c.oid) AS definition '
+      'FROM pg_constraint c JOIN pg_attribute a '
+      'ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum] '
+      "AND format_type(a.atttypid, a.atttypmod) = 'character varying(255)' "
+      r'WHERE c.conrelid = to_regclass($1::text) '
+      "AND c.contype = 'c' AND c.coninhcount = 0 ORDER BY c.conname",
+      <Object?>[grammar.wrap(from)],
+    );
+    final names = rows.isEmpty ? const <String>{} : await _names(from);
+    return [
+      for (final row in rows)
+        if ((row['name'], row['col'])
+            case (final String name, final String column)
+            when listedValues('${row['definition']}', column) != null &&
+                automaticNames(from, column).contains(name))
+          'ALTER TABLE ${grammar.wrap(to)} RENAME CONSTRAINT ${_quote(name)} '
+              'TO ${_quote(automaticNames(to, column).firstWhere(names.add))}',
+    ];
+  }
+
   /// The names of all constraints of [table].
   Future<Set<String>> _names(String table) async => {
     for (final row in await _executor.select(

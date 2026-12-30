@@ -1669,7 +1669,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:48fd56caa3f0 -->
+<!-- sha256:bab03ced9005 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1855,11 +1855,10 @@ Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
 baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
 menghapusnya. Daravel mengenali constraint-nya dari kolomnya
 (`VARCHAR(255)`), nama otomatisnya (`<tabel>_<kolom>_check`), dan isinya yang
-hanya berupa daftar nilai. `renameColumn` ikut mengganti nama constraint itu.
-Constraint dengan nama lain tetap ada,
+hanya berupa daftar nilai. `renameColumn` dan `schema.rename` ikut mengganti
+nama constraint itu. Constraint dengan nama lain tetap ada,
 dan harus dihapus atau diubah di dalam migration. Begitu juga check pada
-tabel yang diganti namanya dalam perubahan sebelumnya, atau pada kolom yang
-diganti namanya sebelum 1.37, karena
+tabel atau kolom yang diganti namanya sebelum 1.37, karena
 namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
 ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
 milik Daravel dan dihapus oleh `change()` pada kolom itu. Untuk
