@@ -795,6 +795,9 @@ final class JobProcessor {
       await _finish(driver, queued, payload);
       return .deleted;
     }
+    // `ctx.delete()` is the last word, as in Laravel, whose worker neither
+    // releases a deleted job that throws nor fails it.
+    final dropped = ctx.deleted && failure == null;
     // A timeout counts towards maxExceptions too, as in Laravel's timeout
     // handler (failsAfterTimeout, for a worker killed past it, is this rule).
     // The handler's future was abandoned, not cancelled: it is still running.
@@ -824,6 +827,7 @@ final class JobProcessor {
     }
 
     final exhausted =
+        dropped ||
         failure != null ||
         missingModel ||
         lastTry ||
@@ -852,6 +856,17 @@ final class JobProcessor {
     // Not before the listeners: the queue does not know yet what became of
     // the job, and another worker would run it again.
     reservation.end();
+    if (dropped) {
+      logger?.error(
+        'Job ${payload.displayName} threw after it was deleted; it does not '
+        'run again',
+        error: error,
+        stackTrace: trace,
+        context: <String, Object?>{'job_id': queued.id},
+      );
+      await _finish(driver, queued, payload);
+      return .deleted;
+    }
     if (exhausted) {
       final removed = await orStillReserved(
         _fail(

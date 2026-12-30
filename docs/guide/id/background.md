@@ -408,7 +408,8 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
   bersih-bersih. Percobaan itu tetap percobaan yang kehabisan waktu bila
   middleware menangkapnya, atau melempar exception lain: hanya `ctx.delete()`
-  di sana yang membuang job.
+  di sana yang membuang job. Job yang memanggil `ctx.delete()` lalu melempar
+  exception juga tetap terhapus.
 - Listener `JobProcessing`, `JobProcessed`, `JobExceptionOccurred`, dan
   `JobFailed`, serta `failed()`, mendapat waktu di luar itu: setiap event, dan
   hook tersebut, ditunggu selama `timeout` job (atau `--timeout`, bila worker

@@ -383,7 +383,7 @@ fire until the loop ends.
   timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
   to clean up. The attempt stays one that ran out of time when a middleware
   catches it, or throws something else: only `ctx.delete()` there drops the
-  job.
+  job. A job that called `ctx.delete()` and then throws stays deleted too.
 - The listeners of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` and
   `JobFailed`, and `failed()`, come on top of that: each event, and the hook,
   is waited for as long as the job's `timeout` (that of `--timeout`, when the
