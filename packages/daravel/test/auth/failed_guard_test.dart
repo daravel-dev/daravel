@@ -54,6 +54,23 @@ void main() {
     });
   });
 
+  test('one that failed leaves the answer that came beside it', () async {
+    await inRequest(() async {
+      final answers = [Completer<_User?>(), Completer<_User?>()];
+      var asked = 0;
+      final guard = _Guard((_) => answers[asked++].future);
+      final first = guard.user();
+      final second = guard.user();
+      answers[0].complete(const _User(1));
+      expect((await first)?.authIdentifier, 1);
+      answers[1].completeError(StateError('no answer'));
+      await expectLater(second, throwsStateError);
+
+      expect((await guard.user())?.authIdentifier, 1);
+      expect(asked, 2);
+    });
+  });
+
   test('so does one that failed after it set a user', () async {
     late final _Guard guard;
     guard = _Guard((_) async {

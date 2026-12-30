@@ -9,3 +9,4 @@
 - `daravel_permission`: `AddPermissionTeamFields` keeps a `model_id` that the application made a text also on SQLite. The new tables had a column of whole numbers there, which made the key `007` a `7`.
 - Auth, `daravel_permission`: a user whose key is the text `null` is found by a JWT, and named to `permission:assign` and its kin, as any other text is. Since 1.36.1 that was an internal error.
 - `daravel_permission`: `assignRole` and `givePermissionTo` with several give all of them or, when one is gone meanwhile, none. The ones before it were stored, and a check did not see them until the cached permissions ran out.
+- Auth: of two calls of `Auth.user()` that run at once, one that fails no longer takes away the user whom the other one found.

@@ -500,6 +500,10 @@ final class AuthState {
   /// for as long as it is the very object the guard holds.
   final Map<String, Authenticatable> _set = <String, Authenticatable>{};
 
+  /// The resolve whose answer each guard holds; no entry for a user who was
+  /// set.
+  final Map<String, _Resolving> _answeredBy = <String, _Resolving>{};
+
   /// Forgets the token of [guard] when [forget] says so for the resolve that
   /// was running where it was kept.
   void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
@@ -596,8 +600,12 @@ abstract base class RequestGuard<T extends Authenticatable>
     } on Object {
       resolve.done = true;
       // No answer: what a guard asked inside has kept is none of this one's
-      // either, or whoever asks again would get a user it did not accept.
-      if (!resolve.orphan && state._set[name] == null) {
+      // either, or whoever asks again would get a user it did not accept. The
+      // answer of a resolve beside this one stays.
+      final by = state._answeredBy[name];
+      if (!resolve.orphan &&
+          state._set[name] == null &&
+          (by == null || by.within(resolve))) {
         state.users.remove(name);
         state.resolved.remove(name);
       }
@@ -640,6 +648,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     state.users[name] = user;
     state.resolved.add(name);
     state._set.remove(name);
+    state._answeredBy[name] = resolve;
     return user;
   }
 
@@ -682,6 +691,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     state.users[name] = user;
     state.resolved.add(name);
+    state._answeredBy.remove(name);
     if (_Resolving.runs(state, name)) {
       state._set.remove(name);
     } else {
@@ -695,6 +705,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     state.users.remove(name);
     state.resolved.remove(name);
     state._set.remove(name);
+    state._answeredBy.remove(name);
     state.setToken(name, null);
   }
 }
