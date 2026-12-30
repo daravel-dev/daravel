@@ -278,19 +278,30 @@ abstract base class RedisClient {
   /// Whether [error] may be the answer of a script or function that ran: it
   /// gives any text it likes, after its writes. Then [args] is not sent again;
   /// the servers' own refusals, which come before the first write, are known
-  /// by their words.
+  /// by their words, from the first to the last. A script that answers with
+  /// the very same ones after a write is taken for refused.
   static bool _mayHaveRun(RedisArgs args, RedisCommandException error) {
     final name = args.text(0).toUpperCase();
     return (name.startsWith('EVAL') || name.startsWith('FCALL')) &&
         !_refusals.hasMatch(error.message);
   }
 
+  /// The sentences of Redis (7.4 and before) and Valkey (8). The first two may
+  /// be passed on by a script, whose place the server names behind them (Redis
+  /// 7) or before them: a replica takes no write of a script, so that none came
+  /// before. What else a script passes on may follow its writes.
   static final RegExp _refusals = RegExp(
-    "^(?:(?:ERR Error running script.* -)?READONLY You can't write|"
-    r'MASTERDOWN Link with MASTER is down|'
-    r'(?:MOVED|ASK) \d+ \S*:\d+$|'
-    r'TRYAGAIN Multiple keys request)',
-    dotAll: true,
+    r'^(?:(?:ERR Error running script \(call to \S+\): @user_script: ?\d+: '
+    '@user_script: ?\\d+: -)?'
+    "(?:READONLY You can't write against a read only (?:replica|slave)|"
+    'MASTERDOWN Link with MASTER is down and '
+    "(?:replica|slave)-serve-stale-data is set to 'no')"
+    r'\.(?: script: \S+, on @user_(?:script|function):\d+\.)? ?|'
+    r'READONLY Can not run script with write flag on readonly replica\.?|'
+    "MASTERDOWN Link with MASTER is down, replica-serve-stale-data is set to "
+    r"'no' and 'allow-stale' flag is not set on the script\.|"
+    r'(?:MOVED|ASK) \d+ \S*:\d+|'
+    r'TRYAGAIN Multiple keys request during rehashing of slot)$',
   );
 
   static Object? _asItIs(Object? reply) => reply;
