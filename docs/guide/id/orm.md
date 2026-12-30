@@ -49,7 +49,11 @@ nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default). Dua model yang `withRelations`-nya saling menyebut dimuat sampai
 baris-baris yang sama muncul lagi, sedangkan Laravel terus memuat tanpa
-akhir; pada salinan terakhir itu relasinya tidak dimuat. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+akhir; pada salinan terakhir itu relasinya tidak dimuat. Sebutkan satu arah saja
+dari pasangan seperti itu di sana dan muat arah lainnya dengan `with_`: bila
+beberapa relasi kembali ke asalnya (`children` dan `parent` pada satu model,
+atau user, post, dan komentar yang saling menyebut), setiap relasi diikuti lagi
+di dalam relasi lainnya, dan satu `find()` bisa memakan ribuan query. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
