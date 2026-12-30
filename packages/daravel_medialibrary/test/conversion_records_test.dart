@@ -240,6 +240,27 @@ void _tests(Map<String, String> Function(String dir) env) {
     });
   });
 
+  test('a media renamed while it is converted has its conversions under the '
+      'new name', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      final waiting = disk.hold('preview');
+      final made = MediaLibrary.performConversions(
+        await read(media),
+        now: true,
+      );
+      await waiting;
+      await ((await read(media))..setAttr('file_name', 'b.png')).save();
+      disk.release();
+      await made;
+      expect(await disk.files('${media.id}', true), [
+        '${media.id}/b.png',
+        '${media.id}/conversions/b-preview.jpg',
+        '${media.id}/conversions/b-thumb.jpg',
+      ]);
+    });
+  });
+
   test('the file of a conversion is named by the definition for its own '
       'media', () async {
     await app.run(() async {
@@ -433,6 +454,12 @@ final class _GatedDisk implements Disk {
 
   @override
   Future<bool> exists(String path) => _inner.exists(path);
+
+  @override
+  Future<void> copy(String from, String to) => _inner.copy(from, to);
+
+  @override
+  Future<void> move(String from, String to) => _inner.move(from, to);
 
   @override
   Future<bool> delete(Object paths) => _inner.delete(paths);

@@ -342,7 +342,7 @@ abstract final class MediaLibrary {
 
   /// Saves [media] with the conversions [made] recorded beside those that
   /// another worker recorded since the row was read. When the row is gone, the
-  /// files of [made] go too.
+  /// files of [made] go too; when it got another file name, they get it.
   static Future<void> _record(Media media, List<String> made) async {
     if (made.isEmpty) {
       if (media.isDirty()) {
@@ -350,6 +350,7 @@ abstract final class MediaLibrary {
       }
       return;
     }
+    String? newName;
     final gone = await DB.transaction(() async {
       final row = await Media.query()
           .whereKey(savedMediaId(media))
@@ -357,6 +358,9 @@ abstract final class MediaLibrary {
           .first();
       if (row == null) {
         return true;
+      }
+      if (row.fileName != media.fileName && !media.isDirty('file_name')) {
+        newName = row.fileName;
       }
       media.setAttr('generated_conversions', {
         ...row.generatedConversions,
@@ -366,8 +370,20 @@ abstract final class MediaLibrary {
       await media.save();
       return false;
     }, connection: Media.definition.connection);
+    final disk = Storage.disk(media.conversionsDisk);
+    if (newName case final fileName?) {
+      for (final name in made) {
+        final from = media.path(name);
+        if (await disk.exists(from)) {
+          await disk.move(
+            from,
+            '${media.directory}/conversions/'
+            '${conversionOf(media, name).fileName(fileName)}',
+          );
+        }
+      }
+    }
     if (gone) {
-      final disk = Storage.disk(media.conversionsDisk);
       await disk.delete([for (final name in made) media.path(name)]);
       if ((await disk.files(media.directory, true)).isEmpty) {
         await disk.deleteDirectory(media.directory);
