@@ -91,6 +91,8 @@ member NativeCore.answer(contentLength:) required int?
 member NativeCore.answer(inParts:) optional bool = false
 member NativeCore.answer(isRefusal:) optional bool = false
 member NativeCore.census method -> CoreCensus?
+member NativeCore.checkPort static method -> void
+member NativeCore.checkPort(0) required int
 member NativeCore.close method -> void
 member NativeCore.closeSocket method -> void
 member NativeCore.closeSocket(0) required int
@@ -145,8 +147,9 @@ member NativeCore.pauseSocket(paused:) required bool
 member NativeCore.shutdownSocket method -> void
 member NativeCore.shutdownSocket(0) required int
 member NativeCore.stop method -> void
-member NativeCore.tell method -> void
-member NativeCore.tell(0) required String
+member NativeCore.tell static method -> void
+member NativeCore.tell(0) required void Function(String)
+member NativeCore.tell(1) required String
 member NativeCore.tellSocket method -> void
 member NativeCore.tellSocket(0) required int
 member NativeCore.took method -> void
