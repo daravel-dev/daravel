@@ -180,7 +180,7 @@ void paginationTotalTests(DatabaseOpener open) {
 
   test("one in MySQL's comment or string is none", () async {
     const texts = [
-      'total_items.id, total_parts.id # count(*)',
+      'total_items.id, total_parts.id # count(*)\n',
       r"total_items.id, total_parts.id, 'it\'s count(*)' AS label",
     ];
     for (final sql in texts) {
