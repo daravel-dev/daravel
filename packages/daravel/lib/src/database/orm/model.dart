@@ -1428,12 +1428,13 @@ abstract base class Model extends _ModelHooks {
     ModelEvent event,
   ) async {
     try {
+      // When nobody hears of it there are owners, as was asked just now.
+      var isAlone = false;
       if (!_unheard) {
         await _fire(event);
+        isAlone = _unheard && modelDefinition.touches.isEmpty;
       }
-      final saved = _unheard && modelDefinition.touches.isEmpty
-          ? _syncSaved()
-          : await _finishSave(wrote: true);
+      final saved = isAlone ? _syncSaved() : await _finishSave(wrote: true);
       _endWrite();
       return saved;
     } on Object {
