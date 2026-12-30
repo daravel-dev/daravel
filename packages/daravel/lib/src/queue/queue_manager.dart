@@ -1806,6 +1806,7 @@ final class QueueManager {
     this.lockStore,
     this._signalStore,
     this.logger,
+    this.isDownForMaintenance,
   }) {
     processor._nameOf = _nameOf;
   }
@@ -1839,6 +1840,11 @@ final class QueueManager {
 
   /// Logs dispatches and failures.
   final Logger? logger;
+
+  /// Whether the application is in maintenance mode (`dartisan down`): a
+  /// [QueueWorker] asks before each look for a job and waits while it is,
+  /// unless [WorkerOptions.force] is set. It never waits when null.
+  final Future<bool> Function()? isDownForMaintenance;
 
   final Map<String, QueueDriver Function()> _factories = {};
   final Map<String, QueueDriver> _connections = <String, QueueDriver>{};
@@ -2874,6 +2880,7 @@ final class WorkerOptions {
     this.maxJobs,
     this.maxTime,
     this.stopWhenEmpty = false,
+    this.force = false,
     this.memory,
     this.onReserved,
     this.failBeforeRun,
@@ -2949,6 +2956,11 @@ final class WorkerOptions {
   /// Stop when the queue is empty (`--stop-when-empty`).
   final bool stopWhenEmpty;
 
+  /// Take jobs in maintenance mode too (`--force`). Without it a worker
+  /// waits while the application is down ([QueueManager.isDownForMaintenance])
+  /// and goes on once it is up.
+  final bool force;
+
   /// Laravel's `--memory`: stop ([QueueWorker.exitMemoryLimit]) once the
   /// process's resident memory reaches this many megabytes after a job, for
   /// the process manager to start a fresh worker. No limit when null.
@@ -2965,6 +2977,9 @@ final class QueueWorker {
   final Logger? _logger;
   bool _stop = false;
   bool _paused = false;
+
+  /// Whether the application was in maintenance mode at the last look.
+  bool _down = false;
 
   /// Whether the last look for a job ended before it had seen a whole queue
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
@@ -3199,10 +3214,15 @@ final class QueueWorker {
     // there would do so again at once, without end, and a word about a new job
     // would go to a worker that does not take it.
     final queues = [
-      if (!_paused)
+      if (!_paused && !_down)
         for (final queue in _queues ?? options.queues)
           if (!_pausedQueues.contains(queue)) queue,
     ];
+    // As Laravel's pauseWorker: `--sleep=0` does not mean asking without end
+    // whether the application is up.
+    final sleep = _down && options.sleep <= Duration.zero
+        ? const Duration(seconds: 1)
+        : options.sleep;
     final idle = _idle = Completer<void>();
     try {
       if (_errors > 0) {
@@ -3216,9 +3236,9 @@ final class QueueWorker {
       try {
         await Future.any([
           if (driver is WakeableQueueDriver && queues.isNotEmpty)
-            driver.waitForWork(queues, options.sleep)
+            driver.waitForWork(queues, sleep)
           else
-            Future<void>.delayed(options.sleep),
+            Future<void>.delayed(sleep),
           idle.future,
         ]);
       } on Object catch (error, stackTrace) {
@@ -3282,8 +3302,24 @@ final class QueueWorker {
     }
   }
 
+  /// Whether maintenance mode holds this worker, said once each way.
+  Future<bool> _isDown(WorkerOptions options) async {
+    final isDown = manager.isDownForMaintenance;
+    final down = !options.force && isDown != null && await isDown();
+    if (down != _down) {
+      _down = down;
+      _logger?.info(
+        down
+            ? 'The application is in maintenance mode; the worker waits.'
+            : 'The application is up again; the worker goes on.',
+      );
+    }
+    return down;
+  }
+
   /// Processes at most one job; returns whether one was found. Paused
-  /// workers and paused queues ([QueueManager.pause]) are skipped. The
+  /// workers and paused queues ([QueueManager.pause]) are skipped, and so is
+  /// every queue in maintenance mode, without [WorkerOptions.force]. The
   /// queues are those of [reassign] when set, else [WorkerOptions.queues].
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
@@ -3294,7 +3330,7 @@ final class QueueWorker {
     _pausedQueues.clear();
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
-    if (_paused) {
+    if (_paused || await _isDown(options)) {
       return false;
     }
     for (final queue in _queues ?? options.queues) {

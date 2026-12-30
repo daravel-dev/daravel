@@ -629,6 +629,8 @@ on):
   that queue (running jobs finish) until `dartisan queue:continue
   database:emails`; `QueueWorker.pause()` / `resume()` do the same for one
   worker.
+- `dartisan down` holds every worker until `dartisan up`, but not one with
+  `queue:work --force` ([Maintenance mode](deployment.md#maintenance-mode)).
 - `Queue.manager.route<SendEmail>(queue: 'emails')` says where a job type goes,
   in one place. `withoutDelay()` on a dispatch takes back its `delay(...)`.
 - `bool get deleteWhenMissingModels => true` drops a job whose model is gone. A
@@ -911,6 +913,14 @@ defaults: `twiceMonthly(1, 16, '13:00')`, `daysOfMonth([1, 10, 20])`,
 sets the day `L` of the cron expression, which is looked up in each month:
 Laravel writes the last day of the current month into the expression, which
 is right there because every minute declares the schedule again.
+
+While the application is down (`dartisan down`), a due task is skipped; add
+`evenInMaintenanceMode()` to one that has to run all the same
+([Maintenance mode](deployment.md#maintenance-mode)):
+
+```dart
+schedule.command('db:backup').hourly().evenInMaintenanceMode();
+```
 
 ### Sub-minute tasks
 

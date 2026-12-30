@@ -104,6 +104,7 @@ A `SupervisorPlan` describes one supervisor:
 | `maxJobs`, `maxTime` | none | A worker exits after that many jobs or that long, and a new one starts |
 | `tries`, `backoff`, `timeout` | none | Override those of the jobs |
 | `sleep` | 3 s | The wait of an idle worker between polls |
+| `force` | `false` | The workers take jobs while the application is down too ([Maintenance mode](deployment.md#maintenance-mode)) |
 | `nice` | `0` | Accepted for parity with Laravel Horizon; it has no effect on isolates |
 
 `plans:` are the supervisors of every environment (`defaults` in

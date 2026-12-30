@@ -2510,6 +2510,21 @@ an HTTP date for `retry`) is sent too; any other text is not. Laravel's
 `redirect` and `template` are not applied. These answers are not logged as
 errors; a reporter of yours (`withExceptions`) hears of them.
 
+The queue workers and the scheduler stop as well, as Laravel's do (since
+1.38.0; before, only requests did), so nothing works on the tables that you
+take the application down to migrate:
+
+- A worker (`queue:work`, the embedded one, Horizon's) takes no new job. It
+  does not end: it waits, looks again every `--sleep` and goes on after `up`.
+  The job that it runs when `down` comes is finished, so give it the time
+  before you begin. `queue:work --stop-when-empty` and `--once` end without a
+  job. `queue:work --force`, and a Horizon supervisor with `force: true`,
+  work all the same.
+- A scheduled task that is due is skipped (`ScheduledTaskSkipped` with reason
+  `maintenance`), and is not made up for after `up`. A task with
+  `evenInMaintenanceMode()` runs. One that is to end the maintenance itself
+  (`schedule.command('up')`) needs it.
+
 `down` and `up` boot the application, in the project's root even when run
 from a directory under it, to find where maintenance mode is kept; if a
 broken deploy stops the boot, delete `storage/framework/down` by hand
@@ -2533,7 +2548,9 @@ where Laravel's skeleton `config/app.php` falls back to `database`.
 `illuminate:foundation:down`, after the store's `CACHE_PREFIX`, with no
 expiry, and every server answers 503 within a second; `up` deletes the
 key. Each server isolate reads the store at most once a second; after
-its first read it reads in the background, so requests do not wait. The
+its first read it reads in the background, so requests do not wait. A
+queue worker and a scheduler read it as often at most, before a job or a
+task, and hold on to the state read last in the same way when they cannot. The
 store must be one the servers share (`redis`, `database`, a `file` store
 on shared storage): `down` and `up` refuse a store of one isolate or
 one process (`memory`, `process`), which lives in the command's own process, and a boot outside

@@ -1,0 +1,232 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+final class _Ping extends Job {
+  const _Ping();
+  static int handled = 0;
+
+  @override
+  String get jobName => 'ping';
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => handled++;
+}
+
+/// A store whose reads can fail.
+final class _Shared implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+  bool broken = false;
+  int looks = 0;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+  @override
+  Future<Object?> get(String key) async {
+    looks++;
+    if (broken) {
+      throw const SocketException('the store is gone');
+    }
+    return _inner.get(key);
+  }
+
+  @override
+  Future<void> forever(String key, Object? value) => _inner.forever(key, value);
+  @override
+  Future<bool> forget(String key) => _inner.forget(key);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// `dartisan down` holds the workers, as Laravel's `Worker::daemonShouldRun`
+/// does: they went on working on the tables that the application was taken
+/// down for.
+void main() {
+  late Directory base;
+  late _Shared shared;
+  final apps = <Application>[];
+
+  setUp(() {
+    _Ping.handled = 0;
+    shared = _Shared();
+    base = Directory.systemTemp.createTempSync('daravel_down_worker');
+  });
+  tearDown(() async {
+    for (final app in apps) {
+      await app.shutdown();
+    }
+    apps.clear();
+    base.deleteSync(recursive: true);
+  });
+
+  Future<Application> boot([Map<String, String> env = const {}]) async {
+    final app = Application.configure(basePath: base.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'LOG_CHANNEL': 'null',
+          'QUEUE_CONNECTION': 'memory',
+          'CACHE_STORE': 'memory',
+          'QUEUE_SIGNAL_STORE': 'memory',
+          'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': ':memory:',
+          ...env,
+        })
+        .withCacheStore('shared', (_) => shared)
+        .withJobs([JobDefinition('ping', (_) => const _Ping())])
+        .create();
+    apps.add(app);
+    await app.boot();
+    return app;
+  }
+
+  const cacheDriver = {
+    'APP_MAINTENANCE_DRIVER': 'cache',
+    'APP_MAINTENANCE_STORE': 'shared',
+  };
+  const quick = WorkerOptions(sleep: Duration(milliseconds: 20));
+
+  /// Until [done], for at most ten seconds.
+  Future<void> until(bool Function() done, String what) async {
+    final watch = Stopwatch()..start();
+    while (!done()) {
+      if (watch.elapsed > const Duration(seconds: 10)) {
+        fail('$what did not happen');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  for (final (driver, env) in [
+    ('file', const <String, String>{}),
+    ('cache', cacheDriver),
+  ]) {
+    test('a worker waits while the application is down ($driver), and goes '
+        'on once it is up', () async {
+      final app = await boot(env);
+      await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+      final manager = app.container.make<QueueManager>();
+      await manager.push(const _Ping());
+
+      final worker = QueueWorker(manager);
+      var ended = false;
+      final run = worker.run(quick).whenComplete(() => ended = true);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(_Ping.handled, 0, reason: 'the application is down');
+      expect(ended, isFalse, reason: 'it waits, it does not end');
+
+      await app.maintenanceMode.deactivate();
+      await until(() => _Ping.handled == 1, 'the job after `up`');
+      worker.stop();
+      expect(await run, 0);
+    });
+
+    test('a running worker notices `down` ($driver)', () async {
+      final app = await boot(env);
+      final manager = app.container.make<QueueManager>();
+      final worker = QueueWorker(manager);
+      final run = worker.run(quick);
+      await manager.push(const _Ping());
+      await until(() => _Ping.handled == 1, 'the first job');
+
+      await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+      // The state of a store is read once a second at most.
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      await manager.push(const _Ping());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(_Ping.handled, 1);
+      worker.stop();
+      await run;
+    });
+  }
+
+  test('--stop-when-empty ends while the application is down, and leaves the '
+      'job', () async {
+    final app = await boot();
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    await QueueWorker(manager).run(
+      const WorkerOptions(
+        sleep: Duration(milliseconds: 20),
+        stopWhenEmpty: true,
+      ),
+    );
+    expect(_Ping.handled, 0);
+    expect(await manager.connection().size('default'), 1);
+  });
+
+  test('force takes jobs while the application is down', () async {
+    final app = await boot();
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    await QueueWorker(manager).run(
+      const WorkerOptions(
+        sleep: Duration(milliseconds: 20),
+        stopWhenEmpty: true,
+        force: true,
+      ),
+    );
+    expect(_Ping.handled, 1);
+  });
+
+  test('a store that cannot be read keeps the state read last', () async {
+    final app = await boot(cacheDriver);
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final worker = QueueWorker(manager);
+    final run = worker.run(quick);
+    await until(() => shared.looks > 0, 'a look');
+    shared.broken = true;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(_Ping.handled, 0, reason: 'an outage does not bring it up');
+
+    shared.broken = false;
+    await app.maintenanceMode.deactivate();
+    await until(() => _Ping.handled == 1, 'the job after `up`');
+    shared.broken = true;
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await manager.push(const _Ping());
+    await until(() => _Ping.handled == 2, 'a job during the outage');
+    worker.stop();
+    await run;
+  });
+
+  test('a worker that starts while the store cannot be read waits', () async {
+    final app = await boot(cacheDriver);
+    shared.broken = true;
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final worker = QueueWorker(manager);
+    final run = worker.run(quick);
+    await until(() => shared.looks > 2, 'three looks');
+    expect(_Ping.handled, 0);
+
+    shared.broken = false;
+    await until(() => _Ping.handled == 1, 'the job once it is known');
+    worker.stop();
+    await run;
+  });
+
+  test('a store is not asked for each job', () async {
+    final app = await boot(cacheDriver);
+    final manager = app.container.make<QueueManager>();
+    for (var i = 0; i < 50; i++) {
+      await manager.push(const _Ping());
+    }
+    final watch = Stopwatch()..start();
+    await QueueWorker(manager).run(
+      const WorkerOptions(
+        sleep: Duration(milliseconds: 20),
+        stopWhenEmpty: true,
+      ),
+    );
+    expect(_Ping.handled, 50);
+    expect(shared.looks, inInclusiveRange(1, 2 + watch.elapsed.inSeconds));
+  });
+}

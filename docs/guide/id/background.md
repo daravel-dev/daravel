@@ -699,6 +699,9 @@ Horizon):
   mengambil job dari queue itu (job yang sedang berjalan tetap selesai)
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
+- `dartisan down` menahan setiap worker sampai `dartisan up`, kecuali yang
+  dijalankan dengan `queue:work --force`
+  ([Mode maintenance](deployment.md#mode-maintenance)).
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
   di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
@@ -1014,6 +1017,14 @@ Setiap frekuensi scheduler Laravel punya method-nya, dengan default Laravel:
 setiap bulan: Laravel menulis tanggal terakhir bulan berjalan ke dalam
 ekspresinya, dan di sana itu benar karena setiap menit jadwalnya
 dideklarasikan ulang.
+
+Selama aplikasi dalam mode maintenance (`dartisan down`), task yang jatuh tempo
+dilewati; tambahkan `evenInMaintenanceMode()` pada task yang harus tetap
+berjalan ([Mode maintenance](deployment.md#mode-maintenance)):
+
+```dart
+schedule.command('db:backup').hourly().evenInMaintenanceMode();
+```
 
 ### Task sub-menit
 <!-- sha256:a6c0b13bb4b3 -->

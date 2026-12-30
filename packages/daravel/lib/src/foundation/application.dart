@@ -1955,6 +1955,12 @@ final class Application {
         _ => FileBasedMaintenanceMode.at(basePath),
       };
 
+  /// What the queue workers and the scheduler ask.
+  late final _MaintenanceWatch _maintenanceWatch = _MaintenanceWatch(
+    () => maintenanceMode,
+    () => logger,
+  );
+
   /// A boot with `APP_MAINTENANCE_DRIVER=cache` fails on a store that is
   /// not defined, instead of every request, and warns, outside `testing`,
   /// about a store in the process's own memory.
@@ -2030,6 +2036,7 @@ final class Application {
             lockStore: lockStore,
             signalStore: signalStore,
             logger: logger,
+            isDownForMaintenance: _maintenanceWatch.isDown,
           )
           ..extend('sync', SyncQueue.new)
           ..extend('memory', MemoryQueue.new)
@@ -2074,6 +2081,7 @@ final class Application {
     container: container,
     signalStore: container.make<CacheManager>().store(),
     onResult: onResult,
+    isDownForMaintenance: _maintenanceWatch.isDown,
   );
 
   /// The id a rate limit counts by, null for a guest.
@@ -5793,6 +5801,66 @@ final class _GateAbilities implements AbilityChecker {
   @override
   Future<bool> allows(String ability, List<Object?> arguments) =>
       _gate.allows(ability, arguments);
+}
+
+/// Whether the application is down, for what runs without a request: the
+/// queue workers before each job, the scheduler before each task.
+///
+/// The `down` file is looked at every time. A store is asked at most once a
+/// second while the application is up, so a busy worker does not ask it for
+/// each job. One that cannot be read, or does not answer in time, keeps the
+/// state read last, as `PreventRequestsDuringMaintenance` does: an outage
+/// must not send the workers into the migration they were held for. Before
+/// any read has succeeded the application counts as down.
+final class _MaintenanceWatch {
+  _MaintenanceWatch(this._driver, this._logger);
+
+  final MaintenanceModeDriver Function() _driver;
+  final Logger Function() _logger;
+
+  static const Duration _interval = Duration(seconds: 1);
+  static const Duration _readTimeout = Duration(seconds: 5);
+
+  /// Null before any read succeeded.
+  bool? _down;
+  final Stopwatch _sinceRead = Stopwatch();
+  bool _failing = false;
+
+  Future<bool> isDown() async {
+    final driver = _driver();
+    if (driver is FileBasedMaintenanceMode) {
+      return driver.file.active;
+    }
+    if (_down == false && _sinceRead.elapsed < _interval) {
+      return false;
+    }
+    try {
+      final down = _down = await driver.active().timeout(_readTimeout);
+      if (_failing) {
+        _failing = false;
+        _logger().notice(
+          'Maintenance mode: the ${driver.runtimeType} can be read again; the '
+          'application is ${down ? 'down' : 'up'}.',
+        );
+      }
+    } on Object catch (error, stackTrace) {
+      if (!_failing) {
+        _failing = true;
+        _logger().error(
+          'Maintenance mode: the ${driver.runtimeType} could not be read; '
+          'queue workers and scheduled tasks '
+          '${_down == false ? 'go on' : 'wait'} until it can be read.',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    } finally {
+      _sinceRead
+        ..reset()
+        ..start();
+    }
+    return _down ?? true;
+  }
 }
 
 /// The application's maintenance driver, resolved at its first use: the

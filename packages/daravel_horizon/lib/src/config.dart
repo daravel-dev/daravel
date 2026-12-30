@@ -51,6 +51,7 @@ final class SupervisorPlan {
     this.backoff,
     this.timeout,
     this.sleep = const Duration(seconds: 3),
+    this.force = false,
     this.nice = 0,
   });
 
@@ -99,6 +100,10 @@ final class SupervisorPlan {
   /// The wait of an idle worker between polls.
   final Duration sleep;
 
+  /// The workers take jobs in maintenance mode too (`dartisan down`), when
+  /// those of the other supervisors wait (`--force`).
+  final bool force;
+
   /// Horizon's `nice`: accepted for parity, with no effect on isolates.
   final int nice;
 
@@ -119,6 +124,7 @@ final class SupervisorPlan {
     'backoff': backoff == null ? null : [for (final b in backoff!) b.inSeconds],
     'timeout': timeout?.inSeconds,
     'sleep': sleep.inSeconds,
+    'force': force,
     'nice': nice,
   };
 }

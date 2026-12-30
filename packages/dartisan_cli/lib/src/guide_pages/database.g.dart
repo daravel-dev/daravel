@@ -961,7 +961,8 @@ databases.
 - **A source in use.** Each chunk is a query of its own, not one snapshot:
   rows that are written to the source while it is copied may be missing in the
   target, and on MySQL a row may arrive without the one it refers to. Stop the
-  application and its workers first (`dartisan down` stops requests only).
+  application first: `dartisan down` stops requests, queue workers and
+  scheduled tasks, but not what is running already.
 
 ### PostgreSQL sequences at a cutover
 

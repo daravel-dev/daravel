@@ -2716,6 +2716,22 @@ tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
 `template` Laravel tidak diterapkan. Jawaban ini tidak dicatat sebagai error
 di log; reporter Anda (`withExceptions`) tetap menerimanya.
 
+Worker queue dan scheduler ikut berhenti, seperti di Laravel (sejak 1.38.0;
+sebelumnya hanya request), sehingga tidak ada yang mengerjakan tabel yang
+hendak Anda migrasikan:
+
+- Worker (`queue:work`, yang tertanam di server, dan milik Horizon) tidak
+  mengambil job baru. Prosesnya tidak berakhir: ia menunggu, memeriksa lagi
+  setiap `--sleep`, dan melanjutkan setelah `up`. Job yang sedang berjalan saat
+  `down` datang tetap diselesaikan, jadi beri waktu sebelum Anda mulai.
+  `queue:work --stop-when-empty` dan `--once` berakhir tanpa mengambil job.
+  `queue:work --force`, dan supervisor Horizon dengan `force: true`, tetap
+  bekerja.
+- Task terjadwal yang jatuh tempo dilewati (`ScheduledTaskSkipped` dengan
+  alasan `maintenance`), dan tidak disusulkan setelah `up`. Task dengan
+  `evenInMaintenanceMode()` tetap berjalan. Task yang bertugas mengakhiri
+  maintenance itu sendiri (`schedule.command('up')`) memerlukannya.
+
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;
 bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
@@ -2742,7 +2758,10 @@ Laravel, `illuminate:foundation:down`, setelah `CACHE_PREFIX` store itu,
 tanpa kedaluwarsa, dan setiap server menjawab 503 dalam satu detik; `up`
 menghapus key itu. Setiap isolate server membaca store paling banyak
 sekali per detik; setelah pembacaan pertamanya ia membaca di latar
-belakang, sehingga request tidak menunggu. Store itu harus dipakai
+belakang, sehingga request tidak menunggu. Worker queue dan scheduler
+membacanya paling banyak sesering itu juga, sebelum sebuah job atau task, dan
+memegang keadaan terakhir dengan cara yang sama bila tidak bisa membacanya.
+Store itu harus dipakai
 bersama oleh server-server (`redis`, `database`, store `file` di storage
 bersama): `down` dan `up` menolak store milik satu isolate atau satu proses
 (`memory`, `process`), yang hidup

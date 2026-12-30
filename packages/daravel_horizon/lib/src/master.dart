@@ -921,6 +921,7 @@ final class HorizonMaster {
               : [for (final b in plan.backoff!) b.inSeconds],
           timeout: plan.timeout,
           sleep: plan.sleep,
+          force: plan.force,
           maxJobs: plan.maxJobs,
           maxTime: plan.maxTime,
           idleTransactionTimeout: workerIdleTransactionTimeout,

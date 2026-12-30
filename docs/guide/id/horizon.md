@@ -109,6 +109,7 @@ Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 | `maxJobs`, `maxTime` | tidak ada | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
 | `tries`, `backoff`, `timeout` | tidak ada | Menggantikan nilai milik job |
 | `sleep` | 3 detik | Jeda worker yang menganggur di antara dua poll |
+| `force` | `false` | Worker tetap mengambil job selama mode maintenance ([Mode maintenance](deployment.md#mode-maintenance)) |
 | `nice` | `0` | Diterima demi kesetaraan dengan Laravel Horizon; tidak berpengaruh pada isolate |
 
 `plans:` adalah supervisor untuk setiap environment (`defaults` di
