@@ -6,6 +6,10 @@
 - A request whose `bodyStream()` was cancelled no longer counts as refused when its time runs out afterwards, which closed a connection that could be used again.
 - `SESSION_SAME_SITE` is read as Laravel reads it: `Lax` and `Strict` in any case, and `(null)` or `NULL` for a cookie without the attribute. The application did not start with them.
 - Sessions: a page that does not ask for the user keeps the session of a visitor with a remember cookie (`SESSION_DRIVER=database`). Storing it signed them in halfway, so what the session held was lost, or the cookie named a session that was not stored.
+- Two that use the input of a request at once no longer get in each other's way: two `request.merge()` keep the fields of both, `replace()` while a form is still read stays, and an input transformer runs once for all who ask while the body arrives.
+- `request.inputSync()` sees what `merge()` or `replace()` put into the body, where it gave the value of the query string until the next `all()`.
+- `request.input('items.01')` is no longer the second item of a list: `01` is another key, as `has()` and PHP have it.
+- A multipart form that is in memory already and was refused for `maxBodyBytes` is read once the limit is higher; `enforceLimitOnBodyRead()` still counts what a stream gave away after `bytes()` was asked for; and a body that somebody else listens to is an error for who reads it, where `body()` and `bodyStream()` waited for ever.
 
 ### Upgrade notes
 

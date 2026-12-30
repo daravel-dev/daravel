@@ -280,6 +280,35 @@ void main() {
       expect(validated.string('name'), 'Ana');
     });
 
+    test('inputSync() sees what was merged', () async {
+      final request = Request.fake(
+        method: 'POST',
+        query: {'status': 'old', 'page': '2'},
+        json: {'status': 'new'},
+      );
+      await request.all();
+      expect(request.inputSync<String>('status'), 'new');
+      await request.merge({'another': 1});
+      expect(request.inputSync<String>('status'), 'new');
+      expect(request.inputSync<int>('another'), 1);
+      expect(request.inputSync<int>('page'), 2);
+      request.replace({'status': 'newest'});
+      expect(request.inputSync<String>('status'), 'newest');
+      expect(await request.input<String>('status'), 'newest');
+    });
+
+    test('a list has no key 01, as has() says', () async {
+      final request = Request.fake(
+        method: 'POST',
+        json: {
+          'items': ['first', 'second'],
+        },
+      );
+      expect(await request.has('items.01'), isFalse);
+      expect(await request.input<String>('items.01'), isNull);
+      expect(await request.input<String>('items.1'), 'second');
+    });
+
     test('merged input is kept as given, but for a transformer added '
         'later', () async {
       final request =

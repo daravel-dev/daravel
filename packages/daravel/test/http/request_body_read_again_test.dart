@@ -95,6 +95,134 @@ void main() {
     }
   });
 
+  group('two at once', () {
+    const form =
+        '--b\r\nContent-Disposition: form-data; name="status"\r\n\r\n'
+        'sent\r\n--b--\r\n';
+    final late = StreamController<List<int>>.broadcast(sync: true);
+    tearDownAll(late.close);
+
+    /// A body that comes when [late] says so.
+    Request slow(String body, String type) => streamed(
+      late.stream.take(1).map((_) => utf8.encode(body)),
+      type: type,
+      length: body.length,
+    );
+    Request json() => slow('{"original":1}', 'application/json');
+
+    test('two merge() keep the fields of both', () async {
+      for (final request in [
+        json(),
+        Request.fake(method: 'POST', json: {'original': 1}),
+      ]) {
+        final both = [
+          request.merge({'a': 2}),
+          request.merge({'b': 3}),
+        ];
+        await pumpEventQueue();
+        late.add(const [0]);
+        await Future.wait(both);
+        expect(await request.all(), {'original': 1, 'a': 2, 'b': 3});
+      }
+    });
+
+    test('the input goes through a transformer once', () async {
+      final request = json();
+      var runs = 0;
+      request.addInputTransformer((_, _) => ++runs);
+      final all = Future.wait([
+        request.all(),
+        request.all(),
+        request.input<int>('original'),
+        request.has('original'),
+      ]);
+      await pumpEventQueue();
+      late.add(const [0]);
+      expect(await all, [
+        {'original': 1},
+        {'original': 1},
+        1,
+        true,
+      ]);
+      expect(runs, 1);
+    });
+
+    test('replace() while a form is read stays', () async {
+      final request = slow(form, 'multipart/form-data; boundary=b');
+      final reading = request.body();
+      await pumpEventQueue();
+      request.replace({'status': 'replaced'});
+      expect(await request.all(), {'status': 'replaced'});
+      late.add(const [0]);
+      expect(await reading, {'status': 'replaced'});
+      expect(await request.body(), {'status': 'replaced'});
+      expect(await request.all(), {'status': 'replaced'});
+    });
+  });
+
+  test('a form that is here already may be let in by a higher limit', () async {
+    const form =
+        '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--b--\r\n';
+    final request = Request.fake(
+      method: 'POST',
+      body: form,
+      headers: {'content-type': 'multipart/form-data; boundary=b'},
+    )..maxBodyBytes = 10;
+    for (var i = 0; i < 2; i++) {
+      await expectLater(
+        request.body(),
+        throwsA(isA<PayloadTooLargeHttpException>()),
+      );
+    }
+    request.maxBodyBytes = 1000;
+    expect(await request.body(), {'a': '1'});
+  });
+
+  test('what was read as a stream still counts after bytes()', () async {
+    final request = streamed(Stream.value(utf8.encode('twelve bytes')));
+    await request.bodyStream().drain<void>();
+    expect(request.bodyBytesRead, 12);
+    expect(await request.bytes(), isEmpty);
+    expect(request.bodyBytesRead, 12);
+    request.maxBodyBytes = 5;
+    expect(
+      request.enforceLimitOnBodyRead,
+      throwsA(isA<PayloadTooLargeHttpException>()),
+    );
+  });
+
+  for (final (name, read) in <(String, Future<Object?> Function(Request))>[
+    ('bodyStream()', (request) => request.bodyStream().toList()),
+    ('body() of a form', (request) => request.body()),
+  ]) {
+    test('a body that somebody else listens to is an error: $name', () async {
+      final source = StreamController<List<int>>();
+      source.stream.listen((_) {});
+      final uncaught = <Object>[];
+      final told = Completer<Object?>();
+      unawaited(
+        runZonedGuarded(() async {
+          final request = streamed(
+            source.stream,
+            type: 'multipart/form-data; boundary=b',
+          );
+          try {
+            await read(request);
+            told.complete('nothing');
+          } on Object catch (error) {
+            told.complete(error);
+          }
+        }, (error, _) => uncaught.add(error)),
+      );
+      expect(
+        await told.future.timeout(const Duration(seconds: 5)),
+        isA<StateError>(),
+      );
+      expect(uncaught, isEmpty);
+      await source.close();
+    });
+  }
+
   test('replace() puts another body in the place of a bad one', () async {
     final request = Request.fake(
       method: 'POST',

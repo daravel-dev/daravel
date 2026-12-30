@@ -1045,15 +1045,14 @@ final class Request {
       // The connection, not the application ([_bodyReadError]).
       onError: (Object error, StackTrace stackTrace) {
         _ofBody.abortRead = null;
-        void fail([Object? _, StackTrace? _]) {
-          final failure = _bodyReadError(error);
-          _ofBody
-            ..unreadable = (failure, stackTrace)
-            ..end();
-          read.completeError(failure, stackTrace);
-        }
-
-        subscription.cancel().then(fail, onError: fail);
+        // Nobody waits for the source to clean up: that may wait for the
+        // answer, and the answer for this.
+        subscription.cancel().ignore();
+        final failure = _bodyReadError(error);
+        _ofBody
+          ..unreadable = (failure, stackTrace)
+          ..end();
+        read.completeError(failure, stackTrace);
       },
       onDone: () {
         _ofBody.abortRead = null;
@@ -1123,52 +1122,65 @@ final class Request {
     controller
       ..onListen = () {
         _ofBody.abortRead = refuse;
-        subscription = source.listen(
-          (chunk) {
-            total += chunk.length;
-            _ofBody.streamedBytes += chunk.length;
-            final limit = maxBodyBytes;
-            if (limit != null && total > limit) {
-              refuse(const PayloadTooLargeHttpException());
-              return;
-            }
-            if (chunk.length >= BodyChunks.small) {
-              handOn();
-              // Whoever got that may have refused the rest ([abortBodyRead]).
-              if (!refused) {
-                controller.add(chunk);
+        try {
+          subscription = source.listen(
+            (chunk) {
+              total += chunk.length;
+              _ofBody.streamedBytes += chunk.length;
+              final limit = maxBodyBytes;
+              if (limit != null && total > limit) {
+                refuse(const PayloadTooLargeHttpException());
+                return;
               }
-              return;
-            }
-            held.add(chunk);
-            if (held.length >= BodyChunks.most) {
+              if (chunk.length >= BodyChunks.small) {
+                handOn();
+                // Whoever got that may have refused the rest ([abortBodyRead]).
+                if (!refused) {
+                  controller.add(chunk);
+                }
+                return;
+              }
+              held.add(chunk);
+              if (held.length >= BodyChunks.most) {
+                handOn();
+                return;
+              }
+              quiet = false;
+              if (!queued) {
+                queued = true;
+                scheduleMicrotask(handOnSoon);
+              }
+            },
+            // The connection, not the application ([_bodyReadError]).
+            onError: (Object error, StackTrace stackTrace) {
               handOn();
-              return;
-            }
-            quiet = false;
-            if (!queued) {
-              queued = true;
-              scheduleMicrotask(handOnSoon);
-            }
-          },
-          // The connection, not the application ([_bodyReadError]).
-          onError: (Object error, StackTrace stackTrace) {
-            handOn();
-            if (!refused) {
-              final failure = _bodyReadError(error);
-              _ofBody.unreadable ??= (failure, stackTrace);
-              controller.addError(failure, stackTrace);
-            }
-          },
-          onDone: () {
-            _ofBody.abortRead = null;
-            if (total == 0) {
-              _ofBody.isStreamedAway = false; // There was none.
-            }
-            handOn();
-            unawaited(controller.close());
-          },
-        );
+              if (!refused) {
+                final failure = _bodyReadError(error);
+                _ofBody.unreadable ??= (failure, stackTrace);
+                controller.addError(failure, stackTrace);
+              }
+            },
+            onDone: () {
+              _ofBody.abortRead = null;
+              if (total == 0) {
+                _ofBody.isStreamedAway = false; // There was none.
+              }
+              handOn();
+              unawaited(controller.close());
+            },
+          );
+        } on Object catch (error, stackTrace) {
+          // Somebody listens to it already: an error of whoever reads this, not
+          // of the zone.
+          refused = true;
+          subscription = const Stream<List<int>>.empty().listen(null);
+          _ofBody
+            ..abortRead = null
+            ..unreadable = (error, stackTrace);
+          controller
+            ..addError(error, stackTrace)
+            ..close();
+        }
       }
       ..onPause = (() => subscription.pause())
       ..onResume = (() => subscription.resume())
@@ -1191,7 +1203,10 @@ final class Request {
   /// How many bytes of the body have been read so far, by anything.
   int get bodyBytesRead => switch (_bodyOrNull) {
     null => 0,
-    _BodyState(cacheHandedOut: true) => _bodyBytes?.length ?? 0,
+    _BodyState(cacheHandedOut: true, :final streamedBytes) => math.max(
+      _bodyBytes?.length ?? 0,
+      streamedBytes, // What a stream gave away is in no cache.
+    ),
     final body => body.streamedBytes,
   };
 
@@ -1414,9 +1429,13 @@ final class Request {
     }
   }
 
-  void _enforceLimit(int size) {
+  bool _isTooLarge(int size) {
     final limit = maxBodyBytes;
-    if (limit != null && size > limit) {
+    return limit != null && size > limit;
+  }
+
+  void _enforceLimit(int size) {
+    if (_isTooLarge(size)) {
       // Laravel's ValidatePostSize message; the limit is not disclosed.
       throw const PayloadTooLargeHttpException();
     }
@@ -1478,16 +1497,22 @@ final class Request {
         boundary,
         limits: multipartLimits,
       );
-      body
-        ..read = _BodyRead.parsed
-        ..uploads.addAll(multipart.files);
+      body.uploads.addAll(multipart.files);
       if (multipart.files.isNotEmpty) {
         _scheduleCleanup();
       }
-      return body.parsed = multipart.fields;
+      if (body.read == _BodyRead.not) {
+        body
+          ..read = _BodyRead.parsed
+          ..parsed = multipart.fields;
+      }
+      return body.parsed; // Another one, if [replace] came meanwhile.
     } catch (error, stackTrace) {
-      // Refused unread, a higher limit may let it in.
-      if (!hasUnreadBody) {
+      // Refused unread, a higher limit may let it in; and [replace] may have
+      // put another in its place.
+      if (!hasUnreadBody &&
+          !_isTooLarge(_bodyBytes?.length ?? 0) &&
+          body.read == _BodyRead.not) {
         body.unparsable = (error, stackTrace);
       }
       rethrow;
@@ -1635,14 +1660,10 @@ final class Request {
 
   /// [all], at once when the body is here already.
   FutureOr<Map<String, Object?>> _all() {
-    final cached = _ofBody.input;
-    if (cached != null) {
-      return <String, Object?>{...cached};
-    }
-    final body = _bodyInput();
-    return body is Future<Map<String, Object?>>
-        ? body.then(_bodyAndQuery)
-        : _bodyAndQuery(body);
+    final input = _readInput();
+    return input is Future<Map<String, Object?>>
+        ? input.then((input) => <String, Object?>{...input})
+        : <String, Object?>{...input};
   }
 
   /// [_all] for who only reads it: the map that is kept, not a copy.
@@ -1652,34 +1673,34 @@ final class Request {
       return cached;
     }
     final parsed = _body();
-    return parsed is Future<Object?> ? parsed.then(_inputOf) : _inputOf(parsed);
+    return parsed is Future<Object?>
+        ? parsed.then((_) => _inputOnceRead())
+        : _inputOnceRead();
   }
 
-  /// The input of the body [parsed]: that map itself where nothing is to be
-  /// added to it or changed, and nobody else has it.
-  Map<String, Object?> _inputOf(Object? parsed) {
-    if (parsed is Map<String, Object?> &&
-        _ofBody.read == _BodyRead.parsed &&
-        _ofBody.transformedBy >= _ofBody.transformers.length &&
-        _query.isEmpty) {
-      return _ofBody.input = parsed;
+  /// The input once the body is parsed: the map of the body itself where
+  /// nothing is to be added to it or changed, and nobody else has it. Who
+  /// waited for the body together with others gets what the first one made.
+  Map<String, Object?> _inputOnceRead() {
+    final body = _ofBody;
+    if (body.input case final input?) {
+      return input;
     }
-    _bodyAndQuery(_fieldsOf(parsed));
-    return _ofBody.input!;
-  }
-
-  /// Adds the query to [body], a map of its own.
-  Map<String, Object?> _bodyAndQuery(Map<String, Object?> body) {
+    final parsed = body.parsed;
     final query = _query;
-    if (query.isNotEmpty) {
-      for (final MapEntry(:key, :value) in query.entries) {
-        if (!body.containsKey(key)) {
-          body[key] = value;
-        }
+    if (parsed is Map<String, Object?> &&
+        body.read == _BodyRead.parsed &&
+        body.transformedBy >= body.transformers.length &&
+        query.isEmpty) {
+      return body.input = parsed;
+    }
+    final input = _fieldsOf(parsed);
+    for (final MapEntry(:key, :value) in query.entries) {
+      if (!input.containsKey(key)) {
+        input[key] = value;
       }
     }
-    _ofBody.input = body;
-    return <String, Object?>{...body};
+    return body.input = input;
   }
 
   /// The body's fields as [all] sees them, without the query (Laravel's
@@ -1728,7 +1749,10 @@ final class Request {
   /// bag that `TrimStrings` and `ConvertEmptyStringsToNull` cleaned
   /// earlier).
   Future<void> merge(Map<String, Object?> input) async {
-    _setBody({...await bodyInput(), ...input});
+    await _body();
+    // It is here now, and nothing is waited for from here on: two that merge
+    // at once keep the fields of both.
+    _setBody({..._fieldsOf(_ofBody.parsed), ...input});
   }
 
   /// Replaces the body's fields with [input], like Laravel's
@@ -1816,15 +1840,20 @@ final class Request {
 
   /// [input] for code that cannot wait, such as a model scope. It sees the
   /// body only once something awaited the input of this request (a
-  /// validation, a filter, [all]); until then the query string.
+  /// validation, a filter, [all]) or [replace]d it; until then the query
+  /// string.
   ///
   /// With asserts on (tests, `dart run --enable-asserts`) a key the query
   /// lacks on a request whose body was not read yet fails loudly, because
   /// the body would be skipped without a word.
   T? inputSync<T>(String key, [T? fallback]) {
-    final value = _dig(_bodyOrNull?.input ?? queryInput, key);
+    final isRead = switch (_bodyOrNull) {
+      null => false,
+      final body => body.input != null || body.read != _BodyRead.not,
+    };
+    final value = _dig(isRead ? _inputOnceRead() : queryInput, key);
     assert(
-      _bodyOrNull?.input != null || value != null || !_mayHaveBody,
+      isRead || value != null || !_mayHaveBody,
       'Request.inputSync("$key") ran before the body was read: await '
       'request.all() or validate() first.',
     );
@@ -2126,8 +2155,11 @@ final class Request {
         current = current[segment];
       } else if (current is List<Object?>) {
         final index = int.tryParse(segment);
-        if (index == null || index < 0 || index >= current.length) {
-          return null;
+        if (index == null ||
+            index < 0 ||
+            index >= current.length ||
+            '$index' != segment) {
+          return null; // `01` is another key, as in PHP.
         }
         current = current[index];
       } else {
