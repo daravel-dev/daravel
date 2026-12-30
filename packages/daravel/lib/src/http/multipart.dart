@@ -826,6 +826,8 @@ Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
 /// The `key=value` parameters of a `Content-Disposition` header, values
 /// unquoted and unescaped: what the regular expression
 /// `([A-Za-z*]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))` found, in one pass.
+/// A backslash escapes a quote and a backslash, as in PHP; before anything
+/// else it is itself, for no client escapes those of `C:\tmp\a.png`.
 /// That expression retried every position of a long run of letters without
 /// `=` (a client's part header), quadratic: 64 000 letters took 79 s. A
 /// quoted value without its closing quote is taken unquoted, as the
@@ -876,9 +878,12 @@ Iterable<(String, String)> dispositionParameters(String header) sync* {
           if (k + 1 >= n || isLineEnd(header.codeUnitAt(k + 1))) {
             break;
           }
-          value.writeCharCode(header.codeUnitAt(k + 1));
-          k += 2;
-          continue;
+          final next = header.codeUnitAt(k + 1);
+          if (next == 0x22 || next == 0x5c) {
+            value.writeCharCode(next);
+            k += 2;
+            continue;
+          }
         }
         value.writeCharCode(c);
         k++;

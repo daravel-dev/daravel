@@ -11,6 +11,7 @@
 - `withUpstream`: Laravel gets the `Accept-Encoding` and the `User-Agent` of the client, or none when it sent none. Those of `dart:io` went out before each, so a client that had asked for no compression could get `gzip`, and Laravel saw (and logged) two user agents.
 - `withUpstream`: a request whose time is up just as the connection to Laravel opens is not sent any more. It was sent after the client had its 504, on a connection already given up, whose error nobody took.
 - `dartisan static:hash` and `StaticFiles.writeManifest` read each file again, as they say. After a scan in the same process, a file changed with its size and time kept (a deployment that keeps times) kept its old version, under which browsers hold the old file for a year.
+- Uploads: the client name of a file sent as `C:\fakepath\name.png` is `name.png`; it was `C:fakepathname.png`. In the header of a part a backslash escapes a quote and a backslash only, as in PHP.
 
 ### Upgrade notes
 
