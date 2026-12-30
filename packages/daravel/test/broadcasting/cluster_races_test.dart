@@ -249,6 +249,50 @@ void clusterRaceTests(RacingOpener open) {
     expect(await rows(), 2);
   });
 
+  test('a member whose leave failed twice is gone with the next '
+      'heartbeat', () async {
+    final (a, gate) = await server('a');
+    final (b, _) = await server('b');
+    await join(a, '7.1', '7');
+    await join(a, '7.2', '7');
+    await join(a, '8.1', '8');
+    await a.call('join', {'channel': 'news', 'socket': '8.1'});
+    gate.failing = 'broadcast_members';
+    for (final (channel, socket) in [
+      (_room, '7.1'),
+      (_room, '8.1'),
+      ('news', '8.1'),
+    ]) {
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          a.call('leave', {'channel': channel, 'socket': socket}),
+          throwsStateError,
+        );
+      }
+    }
+    await a.beat().onError((_, _) {}); // it is away still
+    gate.failing = null;
+    await a.beat();
+    expect(await rows(), 1);
+    // The other connection of that user is on the channel still.
+    expect(await users(b), ['7']);
+    expect(await told(), ['-8']);
+    await a.beat();
+    expect(await told(), ['-8'], reason: 'told once');
+  });
+
+  test('a leave that came through at its second try is not made '
+      'again', () async {
+    final (a, gate) = await server('a');
+    await join(a, '7.1', '7');
+    gate.failing = 'broadcast_members';
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    gate.failing = null;
+    expect((await leave(a, '7.1'))! as Map, {'removed': '7'});
+    await a.beat();
+    expect(await told(), isEmpty);
+  });
+
   group('a server that lives', () {
     test('puts a member back whose connection was refused as another '
         'user', () async {

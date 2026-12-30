@@ -116,6 +116,11 @@ final class DatabaseChannelState implements ChannelState {
   /// [_restore] puts back.
   final Map<String, Map<String, _Present>> _present = {};
 
+  /// The connections whose leave failed, with what was known of them: their
+  /// rows may be there still, and [beat] deletes them ([_leaveLate]). Nobody
+  /// else would, for as long as this server lives.
+  final Map<(String channel, String socket), _Present?> _unleft = {};
+
   /// How often this server found that others may have taken it for dead.
   int _losses = 0;
 
@@ -205,6 +210,63 @@ final class DatabaseChannelState implements ChannelState {
     if (_restores > 0) {
       await _restore(all: _restores == 1);
       _restores--;
+    }
+    if (_unleft.isNotEmpty) {
+      await _leaveLate();
+    }
+  }
+
+  /// Makes the leaves up for that failed ([_unleft]), and tells every server's
+  /// clients which users are gone with them.
+  Future<void> _leaveLate() async {
+    final late = [
+      for (final MapEntry(key: (channel, socket), value: present)
+          in _unleft.entries)
+        (channel: channel, socket: socket, present: present),
+    ];
+    var told = false;
+    for (final some in _chunks(late, 500)) {
+      final tells = await db.transaction(
+        () async {
+          final pairs = {for (final one in some) (one.channel, one.socket)};
+          final held = [
+            for (final row
+                in await _table('broadcast_members')
+                    .where('server', _life)
+                    .whereIn(
+                      'socket',
+                      {for (final one in some) one.socket}.toList(),
+                    )
+                    .select(['id', 'channel', 'socket', 'user_id'])
+                    .get())
+              if (pairs.contains(('${row['channel']}', '${row['socket']}')))
+                row,
+          ];
+          for (final ids in _chunks([
+            for (final row in held) row['id'],
+          ], 1000)) {
+            await _table('broadcast_members').whereIn('id', ids).delete();
+          }
+          return _tellGone({
+            for (final row in held)
+              if (row['user_id'] != null)
+                ('${row['channel']}', '${row['user_id']}'),
+            // Deleted by the try whose answer was lost.
+            for (final (:channel, socket: _, :present) in some)
+              if (present?.userId case final userId?) (channel, userId),
+          });
+        },
+        connection: connection,
+        attempts: 5,
+      );
+      told = told || tells;
+      for (final (:channel, :socket, :present) in some) {
+        _unleft.remove((channel, socket));
+        _forgetThat(channel, socket, present);
+      }
+    }
+    if (told) {
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
   }
 
@@ -350,31 +412,11 @@ final class DatabaseChannelState implements ChannelState {
         for (final ids in _chunks([for (final row in held) row['id']], 1000)) {
           await _table('broadcast_members').whereIn('id', ids).delete();
         }
-        final gone = {
+        return _tellGone({
           for (final row in held)
             if (row['user_id'] != null)
               ('${row['channel']}', '${row['user_id']}'),
-        };
-        if (gone.isEmpty) {
-          return false;
-        }
-        final live = await _liveServers();
-        final channels = {for (final (channel, _) in gone) channel}.toList();
-        for (final some in _chunks(channels, 200)) {
-          for (final row
-              in await _table('broadcast_members')
-                  .whereIn('channel', some)
-                  .whereIn('server', live)
-                  .select(['channel', 'user_id'])
-                  .get()) {
-            gone.remove(('${row['channel']}', '${row['user_id']}'));
-          }
-        }
-        await _tell([
-          for (final (channel, userId) in gone)
-            (channel, _memberRemoved(channel, userId)),
-        ]);
-        return gone.isNotEmpty;
+        });
       },
       connection: connection,
       attempts: 5,
@@ -382,6 +424,31 @@ final class DatabaseChannelState implements ChannelState {
     if (told) {
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
+  }
+
+  /// Tells every server's clients that the users in [gone] left, except those
+  /// with a connection elsewhere; whether there was one to tell of.
+  Future<bool> _tellGone(Set<(String channel, String userId)> gone) async {
+    if (gone.isEmpty) {
+      return false;
+    }
+    final live = await _liveServers();
+    final channels = {for (final (channel, _) in gone) channel}.toList();
+    for (final some in _chunks(channels, 200)) {
+      for (final row
+          in await _table('broadcast_members')
+              .whereIn('channel', some)
+              .whereIn('server', live)
+              .select(['channel', 'user_id'])
+              .get()) {
+        gone.remove(('${row['channel']}', '${row['user_id']}'));
+      }
+    }
+    await _tell([
+      for (final (channel, userId) in gone)
+        (channel, _memberRemoved(channel, userId)),
+    ]);
+    return gone.isNotEmpty;
   }
 
   static Iterable<List<T>> _chunks<T>(List<T> all, int size) sync* {
@@ -603,6 +670,7 @@ final class DatabaseChannelState implements ChannelState {
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
+    _unleft.remove((channel, socket));
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;
@@ -750,6 +818,21 @@ final class DatabaseChannelState implements ChannelState {
     // those of a server taken for dead, or by a try whose answer was lost,
     // and the clients may show the user still.
     final known = (leaving ?? _present[channel]?[socket])?..left = true;
+    try {
+      final left = await _leaveAs(channel, socket, known);
+      _unleft.remove((channel, socket));
+      return left;
+    } on Object {
+      _unleft[(channel, socket)] = known;
+      rethrow;
+    }
+  }
+
+  Future<Map<String, Object?>> _leaveAs(
+    String channel,
+    String socket,
+    _Present? known,
+  ) async {
     final row = await _mine(channel, socket).first();
     if (row != null) {
       // Every row of it: rows written twice before this fix go too.
