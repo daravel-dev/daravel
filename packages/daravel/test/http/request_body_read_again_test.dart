@@ -211,6 +211,62 @@ void main() {
     expect(utf8.decode(await bytes), '12345');
     expect(await utf8.decodeStream(stream), '12345');
   });
+
+  test('a form that went over the limit is no empty body of bytes', () async {
+    Request form() => streamed(
+      Stream.fromIterable([utf8.encode('--b\r\n'), utf8.encode('12345678')]),
+      type: 'multipart/form-data; boundary=b',
+    )..maxBodyBytes = 8;
+    for (final read in <Future<Object?> Function(Request)>[
+      (request) => request.bytes(),
+      (request) => request.bodyStream().toList(),
+      (request) => request.body(),
+    ]) {
+      final request = form();
+      await expectLater(
+        request.body(),
+        throwsA(isA<PayloadTooLargeHttpException>()),
+      );
+      await expectLater(
+        read(request),
+        throwsA(isA<PayloadTooLargeHttpException>()),
+      );
+    }
+  });
+
+  test(
+    'a stream that somebody listens to already is an error each time',
+    () async {
+      final body = Stream.value(utf8.encode('12345'));
+      final request = streamed(body);
+      body.listen((_) {});
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          request.bytes().timeout(const Duration(seconds: 5)),
+          throwsStateError,
+        );
+      }
+    },
+  );
+
+  test('refused unread after somebody asked for the fields', () async {
+    const json = '{"a":1}';
+    final request = streamed(
+      Stream.value(utf8.encode(json)),
+      type: 'application/json',
+      length: json.length,
+    )..maxBodyBytes = 5;
+    final stream = request.bodyStream();
+    expect(await request.body(), isNull);
+    expect(await request.all(), isEmpty);
+    await expectLater(
+      stream.toList(),
+      throwsA(isA<PayloadTooLargeHttpException>()),
+    );
+    request.maxBodyBytes = 10;
+    expect(await request.body(), {'a': 1});
+    expect(await request.all(), {'a': 1});
+  });
 }
 
 final class _Incoming extends StreamView<Uint8List> implements HttpRequest {

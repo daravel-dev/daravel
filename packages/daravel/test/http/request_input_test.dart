@@ -170,6 +170,10 @@ void main() {
         expect(parseQueryString('a[%2B5]=x&a[]=y'), {
           'a': {'+5': 'x', '0': 'y'},
         });
+        // A space that is not ASCII, which int.parse takes as well.
+        expect(parseQueryString('a[5%C2%A0]=x&a[]=y'), {
+          'a': {'5\u00A0': 'x', '0': 'y'},
+        });
         expect(parseQueryString('a[05]=x&a[]=y&a[-0]=z&a[]=w'), {
           'a': {'05': 'x', '0': 'y', '-0': 'z', '1': 'w'},
         });

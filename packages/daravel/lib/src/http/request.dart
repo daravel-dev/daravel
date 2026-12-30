@@ -972,14 +972,14 @@ final class Request {
 
   /// [bytes], at once when the body is here already.
   FutureOr<List<int>> _bytes() {
+    if (_bodyOrNull case final body? when body.hasBegun) {
+      return _bytesOnceRead(body);
+    }
     final cached = _bodyBytes;
     if (cached != null) {
       _enforceLimit(cached.length);
       _ofBody.cacheHandedOut = true;
       return cached;
-    }
-    if (_bodyOrNull case final body? when body.hasBegun) {
-      return _bytesOnceRead(body);
     }
     _refuseGone();
     final declared = contentLength;
@@ -991,8 +991,16 @@ final class Request {
     if (stream == null) {
       return _bodyBytes = const <int>[];
     }
-    _ofBody.isReading = true;
-    return _readAll(stream);
+    final body = _ofBody..isReading = true;
+    try {
+      return _readAll(stream);
+    } on Object catch (error, stackTrace) {
+      // Somebody listens to it already.
+      body
+        ..unreadable = (error, stackTrace)
+        ..end();
+      rethrow;
+    }
   }
 
   /// What the read of [body] that is under way gives, or gave: whoever asks
@@ -1102,7 +1110,9 @@ final class Request {
         return;
       }
       refused = true;
-      _ofBody.abortRead = null;
+      _ofBody
+        ..abortRead = null
+        ..unreadable = (error, StackTrace.empty);
       _refuseRest(subscription);
       handOn();
       controller
@@ -1145,7 +1155,9 @@ final class Request {
           onError: (Object error, StackTrace stackTrace) {
             handOn();
             if (!refused) {
-              controller.addError(_bodyReadError(error), stackTrace);
+              final failure = _bodyReadError(error);
+              _ofBody.unreadable ??= (failure, stackTrace);
+              controller.addError(failure, stackTrace);
             }
           },
           onDone: () {
@@ -1301,12 +1313,12 @@ final class Request {
   /// The body as a stream that never exceeds [maxBodyBytes] (multipart
   /// bodies are parsed as they arrive instead of being buffered).
   Stream<List<int>> _limitedBody() {
+    if (_bodyOrNull case final body? when body.hasBegun) {
+      return _streamOnceRead(body);
+    }
     final cached = _bodyBytes;
     final stream = _bodyStream;
     if (cached == null && !_isBodyGone) {
-      if (_bodyOrNull case final body? when body.hasBegun) {
-        return _streamOnceRead(body);
-      }
       _bodyStream = null;
       _bodyBytes = const <int>[];
     }
@@ -1337,7 +1349,13 @@ final class Request {
         if (stream != null) {
           _bodyStream = stream;
           _bodyBytes = null;
-          _ofBody.isStreamedAway = false;
+          final body = _ofBody..isStreamedAway = false;
+          if (body.parsed == null) {
+            // Whoever asked for the fields meanwhile found none.
+            body
+              ..read = _BodyRead.not
+              ..input = null;
+          }
         }
         rethrow;
       }
@@ -2520,7 +2538,11 @@ void _noteKey(
   if (key != '0') {
     // What int.tryParse takes besides: a sign, leading zeros, 0x, spaces.
     final first = key.isEmpty ? 0 : key.codeUnitAt(0);
-    if (first < 0x31 || first > 0x39 || key.codeUnitAt(key.length - 1) < 0x30) {
+    if (first < 0x31 || first > 0x39) {
+      return;
+    }
+    final last = key.codeUnitAt(key.length - 1);
+    if (last < 0x30 || last > 0x39) {
       return;
     }
   }

@@ -9,4 +9,4 @@
 
 ### Upgrade notes
 
-- `request.body()`, `all()`, `input()` and `bytes()` throw the same error again when the body of the request was refused or could not be parsed before. An application that catches the error of a first read and goes on without the body gives it one with `request.replace({})`.
+- `request.body()`, `all()` and `input()` throw the same error again when the body of the request was refused, or could not be read or parsed before, and `bytes()` and `bodyStream()` when it was refused or could not be read. An application that catches the error of a first read and goes on without the body gives `body()`, `all()` and `input()` one with `request.replace({})`.
