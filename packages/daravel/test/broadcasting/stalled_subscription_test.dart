@@ -228,6 +228,24 @@ void main() {
     await eventually(() async => (await info('news'))['occupied'] == false);
   });
 
+  test('a leave that stands still does not keep the other channels '
+      'either', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 200);
+    final client = await connect();
+    for (final channel in ['a', 'b', 'c']) {
+      client.subscribe(channel);
+      await client.next();
+    }
+    state.hang('leave', once: true);
+    await client.socket.close();
+    await sessions.single.timeout(const Duration(seconds: 3));
+    await eventually(() async => (await info('c'))['occupied'] == false);
+    expect((await info('b'))['occupied'], isFalse);
+    expect((await info('a'))['occupied'], isTrue, reason: 'it hangs');
+    expect(listened(), 0);
+    expect(observed.subscriptions, observed.unsubscriptions);
+  });
+
   test('a client that is on another channel as well is let go at once '
       'too', () async {
     final client = await connect();
@@ -466,11 +484,19 @@ final class _HangingState implements ChannelState {
   Completer<void> _reached = Completer<void>();
 
   bool _answered = false;
+  bool _once = false;
 
   /// From now on [op] waits for [release] ([and] too); with [answered],
   /// once it was made, with its answer.
-  void hang(String op, {String? and, bool answered = false}) {
+  /// With [once], only the next one does.
+  void hang(
+    String op, {
+    String? and,
+    bool answered = false,
+    bool once = false,
+  }) {
     _ops = {op, ?and};
+    _once = once;
     _answered = answered;
     _released = Completer<void>();
     _reached = Completer<void>();
@@ -492,6 +518,9 @@ final class _HangingState implements ChannelState {
       await waits();
     }
     if (_ops.contains(op)) {
+      if (_once) {
+        _ops = const {};
+      }
       final answer = _answered ? await inner.call('channels', op, args) : null;
       if (!_reached.isCompleted) {
         _reached.complete();

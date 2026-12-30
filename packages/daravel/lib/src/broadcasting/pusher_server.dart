@@ -2112,16 +2112,34 @@ final class _Connection {
   }
 
   Future<void> _leaveAll() async {
+    var hangs = false;
     for (final channel in {..._leaving, ..._subscriptions.keys}) {
-      try {
-        if (_subscriptions.containsKey(channel)) {
-          await _unsubscribe(channel);
-        } else {
-          await _leave(channel);
-        }
-      } on Object {
-        await _leaveAgain(channel);
+      final left = _leaveThat(channel);
+      if (hangs) {
+        _server._outlives(left);
+        continue;
       }
+      // One after the other, until one does not answer: the others do not
+      // wait for that one, nor for each other.
+      await left.timeout(
+        _server.subscriptionLimit,
+        onTimeout: () {
+          hangs = true;
+          _server._outlives(left);
+        },
+      );
+    }
+  }
+
+  Future<void> _leaveThat(String channel) async {
+    try {
+      if (_subscriptions.containsKey(channel)) {
+        await _unsubscribe(channel);
+      } else {
+        await _leave(channel);
+      }
+    } on Object {
+      await _leaveAgain(channel);
     }
   }
 }
