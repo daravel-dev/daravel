@@ -481,8 +481,14 @@ void teorionTests({String? databaseUrl}) {
     expect(await found('end_date=2026-12-31'), 3);
     expect(await found('start_date=2026-12-31'), 3);
 
-    // With fractions of a second, up to the next day and without it.
+    // With fractions of a second, up to the next day and without it. The
+    // column needs a precision for them: that of `timestamps()` has none,
+    // and MySQL and PostgreSQL round to the second there.
     await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.table('posts', (t) {
+        t.timestamp('created_at', precision: 6).nullable().change();
+      });
       await DB.table('posts').where('id', 1).update({
         'created_at': '2026-12-31 23:59:59.500000',
       });
