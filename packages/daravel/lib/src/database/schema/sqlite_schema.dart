@@ -144,6 +144,7 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   /// Whether [blueprint] needs the table-rebuild path on this SQLite version.
   bool requiresRebuild(Blueprint blueprint, SqliteVersion version) {
     if (blueprint.changedColumns.isNotEmpty ||
+        blueprint.primaryKey != null ||
         blueprint.foreignKeys.isNotEmpty ||
         blueprint.dropForeignKeys.isNotEmpty) {
       return true;
@@ -936,6 +937,15 @@ final class SqliteTableRebuilder {
       if (added.hasIndex) {
         addIndex('${table}_${added.name}_index', [added.name], unique: false);
       }
+    }
+    if (blueprint.primaryKey case final key?) {
+      sql.constraints.add(
+        SqliteClause(
+          SqliteClauseKind.primaryKey,
+          ' ${grammar.compilePrimaryKey(key)}',
+          columns: key.columns,
+        ),
+      );
     }
     for (final index in blueprint.indexes) {
       addIndex(index.nameFor(table), index.columns, unique: index.unique);

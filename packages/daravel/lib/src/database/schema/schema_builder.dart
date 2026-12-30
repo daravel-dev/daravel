@@ -138,6 +138,17 @@ final class SchemaBuilder {
           await _executor.execute(statement);
         }
       }
+      if (g.dialect == .postgres) {
+        // The other databases take the key in the definition of the column.
+        for (final column in blueprint.changedColumns) {
+          if (column.isPrimary && !await _isKey(blueprint.table, column.name)) {
+            await _executor.execute(
+              'ALTER TABLE ${g.wrap(blueprint.table)} '
+              'ADD PRIMARY KEY (${g.wrap(column.name)})',
+            );
+          }
+        }
+      }
       // Beside the lines of `migrate`, not in a log nobody has open.
       valueChecks?.notices.forEach(stderr.writeln);
     });
@@ -186,6 +197,12 @@ final class SchemaBuilder {
             [...g.tableBindings(table), column],
           );
     return rows.isNotEmpty;
+  }
+
+  /// Whether [column] alone is the primary key of [table].
+  Future<bool> _isKey(String table, String column) async {
+    final key = (await getColumns(table)).where((c) => c.primary);
+    return key.length == 1 && key.single.name == column;
   }
 
   /// Drops [table]; fails when it does not exist.

@@ -1411,8 +1411,8 @@ abstract class SchemaGrammar {
     ];
   }
 
-  /// The table constraint of a composite primary [key] in `CREATE TABLE`:
-  /// `CONSTRAINT <name> PRIMARY KEY (...)`.
+  /// The table constraint of a composite primary [key] in `CREATE TABLE`, or
+  /// after `ALTER TABLE ... ADD`: `CONSTRAINT <name> PRIMARY KEY (...)`.
   String compilePrimaryKey(IndexDefinition key) =>
       'CONSTRAINT ${wrap(key.name!)} PRIMARY KEY '
       '(${key.columns.map(wrap).join(', ')})';
@@ -1441,6 +1441,8 @@ abstract class SchemaGrammar {
         'ALTER TABLE $table ADD COLUMN ${compileColumn(column)}',
       for (final column in blueprint.changedColumns)
         ...compileChange(blueprint.table, column),
+      if (blueprint.primaryKey case final key?)
+        'ALTER TABLE $table ADD ${compilePrimaryKey(key)}',
       for (final key in blueprint.foreignKeys)
         'ALTER TABLE $table ADD ${compileForeignClause(blueprint.table, key)}',
       for (final index in [...columnIndexes(blueprint), ...blueprint.indexes])
