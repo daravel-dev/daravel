@@ -31,11 +31,17 @@ final Expando<Set<String>> _warned = Expando<Set<String>>();
 /// database takes `007` for 7. So a model with such a key holds nothing in
 /// [table], whatever a comparison finds; said once in the log.
 Future<bool> canHoldModelId(String table, Object? id) async {
-  if (id is! String || _whole.hasMatch(id)) {
+  if (id is! String) {
     return true;
   }
   final db = DB.manager;
-  if (db.dialectOf() == .sqlite && !_numeric.hasMatch(id)) {
+  final isSqlite = db.dialectOf() == .sqlite;
+  // SQLite keeps a number of more than 64 bits as a double, which is that of
+  // its neighbours too.
+  if (_whole.hasMatch(id) && (!isSqlite || int.tryParse(id) != null)) {
+    return true;
+  }
+  if (isSqlite && !_numeric.hasMatch(id)) {
     return true;
   }
   final texts = _texts[db] ??= <String>{};

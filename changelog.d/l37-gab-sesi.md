@@ -11,3 +11,4 @@
 - `daravel_permission`: `assignRole` and `givePermissionTo` with several give all of them or, when one is gone meanwhile, none. The ones before it were stored, and a check did not see them until the cached permissions ran out.
 - Auth: of two calls of `Auth.user()` that run at once, one that fails no longer takes away the user whom the other one found.
 - `daravel_session`: what a request puts under a dotted key and forgets again is freed at once, not at the end of the request.
+- Auth, `daravel_permission`, on SQLite: a model whose key is a text of digits longer than 64 bits hold is refused where the column of the token or the assignment is one of whole numbers, as other texts are. SQLite rounds such a number, and two neighbours were one.

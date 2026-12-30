@@ -34,7 +34,9 @@ final class CreateMembers extends Migration {
 
 /// Users whose key is a text, some of which read as a number.
 void main() {
-  const ids = ['7', '0007', '+7', '0x7', '7abc', 'ana', 'null'];
+  // The two long ones are one number for SQLite, which keeps them as a double.
+  const long = ['9223372036854775808', '9223372036854775809'];
+  const ids = ['7', '0007', '+7', '0x7', '7abc', 'ana', 'null', ...long];
   late Application app;
 
   setUp(() async {
@@ -115,7 +117,7 @@ void main() {
         'one', () async {
       await app.run(() async {
         final other = await guard().issue(await member('7'), 'phone');
-        for (final id in ['0007', '+7']) {
+        for (final id in ['0007', '+7', ...long]) {
           final user = await member(id);
           await expectLater(
             guard().issue(user, 'phone'),

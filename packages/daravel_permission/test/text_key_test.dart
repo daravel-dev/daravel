@@ -93,6 +93,10 @@ final class _Lines implements LogHandler {
 const nine = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
 const nineToo = '9c1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
 
+/// Two whole numbers of more than 64 bits.
+const long = '9223372036854775808';
+const longToo = '9223372036854775809';
+
 /// SQLite always; PostgreSQL and MySQL / MariaDB with `DARAVEL_TEST_PG` and
 /// `DARAVEL_TEST_MYSQL`.
 void main() {
@@ -164,7 +168,7 @@ void textKeyTests({String? databaseUrl}) {
       await App.make<Migrator>().run();
       await Role.create('admin');
       await Permission.create('docs.edit');
-      for (final id in ['7', '007', nine, nineToo]) {
+      for (final id in ['7', '007', nine, nineToo, long, longToo]) {
         await Doc.definition.query().create({'id': id});
       }
     });
@@ -185,6 +189,8 @@ void textKeyTests({String? databaseUrl}) {
     '007': '7',
     // SQLite keeps this text as it is.
     if (databaseUrl != null) nine: nineToo,
+    // It keeps this one as a double, and so the next number.
+    if (databaseUrl == null) long: longToo,
   };
 
   for (final MapEntry(key: id, value: other) in lost.entries) {
