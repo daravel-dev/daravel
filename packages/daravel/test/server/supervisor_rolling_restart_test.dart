@@ -19,6 +19,14 @@ final String failMarker =
     '${Directory.systemTemp.path}${Platform.pathSeparator}'
     'daravel_rolling_fail_$pid';
 
+/// Exists while a worker stands in the call of `/hang`.
+final String hangMarker =
+    '${Directory.systemTemp.path}${Platform.pathSeparator}'
+    'daravel_rolling_hang_$pid';
+
+/// The program that call waits for.
+final String hangScript = '$hangMarker.dart';
+
 Application rollingApp() {
   if (File(failMarker).existsSync()) {
     throw StateError('broken release');
@@ -37,8 +45,15 @@ Application rollingApp() {
             },
           )
           ..get('/crash', (_) => Isolate.exit())
-          // In a native call, which nothing interrupts.
-          ..get('/hang', (_) => sleep(const Duration(seconds: 14))),
+          // In a native call, which nothing interrupts, until the marker that
+          // tells of it is deleted.
+          ..get('/hang', (_) {
+            Process.runSync(Platform.resolvedExecutable, [
+              hangScript,
+              hangMarker,
+            ]);
+            return 'over';
+          }),
       )
       .create();
 }
@@ -282,21 +297,50 @@ void main() {
       2,
       shutdownTimeout: const Duration(seconds: 1),
     );
+    final marker = File(hangMarker), script = File(hangScript);
+    script.writeAsStringSync('''
+import 'dart:io';
+
+void main(List<String> arguments) {
+  final marker = File(arguments.single)..writeAsStringSync('');
+  final watch = Stopwatch()..start();
+  while (marker.existsSync() && watch.elapsed.inMinutes < 3) {
+    sleep(const Duration(milliseconds: 50));
+  }
+}
+''');
+    addTearDown(() {
+      if (marker.existsSync()) {
+        marker.deleteSync();
+      }
+      script.deleteSync();
+    });
     final request = await client.getUrl(
       Uri.parse('http://127.0.0.1:$port/hang'),
     );
     request.close().ignore();
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    // Whichever hangs has its turn within the round.
-    final result = await supervisor.rollingRestart().timeout(
-      const Duration(seconds: 10),
-    );
+    while (!marker.existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    // Whichever hangs has its turn within the round, maybe after the other one
+    // was replaced, which takes as long as it takes.
+    final result = await supervisor.rollingRestart();
+    expect(marker.existsSync(), isTrue, reason: 'it hangs still');
     expect(result.completed, isFalse);
-    expect(
-      result.workers.map((w) => w.status),
-      contains(WorkerRestartStatus.failed),
+    final failed = result.workers.singleWhere(
+      (worker) => worker.status == WorkerRestartStatus.failed,
     );
-    expect((await boot(fresh: true))['boot'], isNotNull);
+    expect(failed.killed, isTrue);
+    // Its drain and its kill took 5 seconds by themselves.
+    expect(failed.elapsed, lessThan(const Duration(seconds: 30)));
+    // The other one serves. Windows still hands connections to the killed one,
+    // where they wait.
+    Object? answer;
+    while (answer == null) {
+      answer = await boot(fresh: true)
+          .timeout(const Duration(seconds: 2), onTimeout: () => const {})
+          .then((body) => body['boot']);
+    }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test("a round waits for a replacement as long as the server's ready "
