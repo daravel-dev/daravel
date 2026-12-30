@@ -446,6 +446,27 @@ void main() {
     });
   });
 
+  test('a resource written out before has in the response what the request '
+      'asks for', () async {
+    await app.run(() async {
+      final article = await Article.definition.query().find(1);
+      final resource = ArticleResource(article!);
+      resource.toJson();
+      final request = Request.fake(query: {'include': 'author'});
+      // As a handler that logs its answer, nothing loaded yet.
+      expect(resource.toPayload(request).containsKey('included'), isFalse);
+
+      await resource.prepare(request);
+      final payload = resource.toPayload(request);
+
+      expect(payload['included'], hasLength(1));
+      expect((payload['data']! as Map)['relationships'], contains('author'));
+      // And nothing of that request in what follows it.
+      expect(resource.toPayload().containsKey('included'), isFalse);
+      expect(resource.toJson(), isNot(contains('relationships')));
+    });
+  });
+
   test('a resource without a model needs toId', () {
     final payload = PlainResource(const {'id': 7, 'a': 1}).toPayload();
     expect((payload['data']! as Map)['id'], '7');
