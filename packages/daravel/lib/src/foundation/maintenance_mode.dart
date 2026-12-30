@@ -31,9 +31,11 @@ final class MaintenanceMode {
         return null;
       } on FormatException {
         return <String, Object?>{};
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
         // Windows lets nobody open a file at the moment [_write] replaces it.
-        if (!Platform.isWindows || attempt == _attempts) {
+        if (!Platform.isWindows ||
+            error.osError?.errorCode != _sharingViolation ||
+            attempt == _attempts) {
           rethrow;
         }
         sleep(const Duration(milliseconds: 1));
@@ -42,6 +44,10 @@ final class MaintenanceMode {
   }
 
   static const int _attempts = 50;
+
+  /// `ERROR_SHARING_VIOLATION`. A file without the permission to read it
+  /// answers another one (5), and will the next time.
+  static const int _sharingViolation = 32;
 
   /// Takes the application down: [secret] lets visitors through with a
   /// cookie, [retry] sets `Retry-After`, [refresh] the `Refresh` header,

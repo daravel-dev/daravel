@@ -373,6 +373,21 @@ void main() {
     testOn: 'windows',
   );
 
+  test('a file that may not be read is no reason to wait', () {
+    for (final (code, tries) in [
+      (5, 1),
+      // Only Windows has it: somebody replaces the file at this moment.
+      (32, Platform.isWindows ? 50 : 1),
+    ]) {
+      final refused = _Refused(code);
+      expect(
+        () => IOOverrides.runZoned(mode.read, createFile: (_) => refused),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(refused.tries, tries, reason: 'error $code');
+    }
+  });
+
   test('the options keep the permissions that the file had', () {
     int permissions() => File(mode.path).statSync().mode & 0x1ff;
     mode.activate(secret: 's0');
@@ -400,6 +415,23 @@ void Function() _writing(String path) => () {
     MaintenanceMode(path).activate(secret: 's$i', except: ['/api/status']);
   }
 };
+
+/// A file that cannot be read, because of the error [code].
+final class _Refused implements File {
+  _Refused(this.code);
+
+  final int code;
+  int tries = 0;
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) {
+    tries++;
+    throw FileSystemException('Cannot open file', 'down', OSError('', code));
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// A file that another process deletes once it was seen.
 final class _Gone implements File {
