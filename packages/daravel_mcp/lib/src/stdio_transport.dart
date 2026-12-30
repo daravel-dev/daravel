@@ -166,6 +166,7 @@ final class McpStdioRunner {
                 when payload is List<Object?> || ahead.remove(message))
               failureOf(id),
         ];
+        ahead.remove(payload); // A notification has no answer.
       }
       final lines = answers!.map((answer) => encodeAnswer(server, answer));
       if (payload is! List<Object?>) {
