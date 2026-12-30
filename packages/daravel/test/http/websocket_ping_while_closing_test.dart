@@ -24,15 +24,25 @@ void main() {
     );
     late final WebSocket webSocket;
     final closed = Completer<void>();
-    await runZonedGuarded(() async {
-      final upgraded = await guard
-          .wrap(_Upgrade(socket))
-          .response
-          .detachSocket();
-      webSocket = WebSocket.fromUpgradedSocket(upgraded, serverSide: true);
-      guard.attach(webSocket);
-      webSocket.listen((_) {}, onDone: closed.complete);
-    }, (error, _) => uncaught.add(error));
+    // An error of a zone's own future does not come out of the zone.
+    final isUp = Completer<void>();
+    unawaited(
+      runZonedGuarded(() async {
+        try {
+          final upgraded = await guard
+              .wrap(_Upgrade(socket))
+              .response
+              .detachSocket();
+          webSocket = WebSocket.fromUpgradedSocket(upgraded, serverSide: true);
+          guard.attach(webSocket);
+          webSocket.listen((_) {}, onDone: closed.complete);
+          isUp.complete();
+        } catch (error, stackTrace) {
+          isUp.completeError(error, stackTrace);
+        }
+      }, (error, _) => uncaught.add(error)),
+    );
+    await isUp.future;
 
     unawaited(webSocket.close(4001));
     await pumpEventQueue();
