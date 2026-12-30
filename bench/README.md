@@ -471,7 +471,7 @@ the commit the post used.
 
 Anybody can start it on a runner of GitHub's:
 `.github/workflows/bench-chirper.yml`, by hand
-(`gh workflow run bench-chirper.yml -f rounds=[1,2,3]`). Each round is a job
+(`gh workflow run bench-chirper.yml -f rounds="[1,2,3]"`). Each round is a job
 of about three hours that runs all five apps on one machine; the last job
 puts the rounds together, with the tables as its summary and the report,
 `summary.json`, `environment.txt` and the files of every run as its artifact.
