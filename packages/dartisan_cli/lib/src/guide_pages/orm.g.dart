@@ -800,7 +800,8 @@ schema.create('comments', (table) {
   `create(parent, db, attributes)`, which fills both morph columns.
 - `MorphTo` loads each row's owner, one query per stored type when eager
   loading, and nested relations (`with_(['commentable.author'])`) load per
-  type. `associate(child, owner)` and `dissociate(child)` set the columns;
+  type. `associate(child, owner)` and `dissociate(child)` set the columns and
+  the loaded relation, as those of a `BelongsTo` do;
   `touches: ['commentable']` updates the owner's timestamp.
 - `MorphToMany` / `MorphedByMany` work like `BelongsToMany` (`attach`,
   `detach`, `sync`, `withPivot`) with the type column on the pivot table

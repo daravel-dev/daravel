@@ -804,7 +804,7 @@ seperti di Laravel, dan relasinya hanya berisi baris itu:
 baris yang tidak satu pun kolomnya cocok.
 
 ## Relasi polimorfik
-<!-- sha256:3b9678ec66c2 -->
+<!-- sha256:324c8557bc5f -->
 
 Relasi polimorfik memungkinkan satu tabel dimiliki beberapa model: komentar
 pada post dan video, gambar dari user dan produk, tag yang dipakai bersama
@@ -849,7 +849,8 @@ schema.create('comments', (table) {
 - `MorphTo` memuat pemilik setiap baris, satu query per tipe yang tersimpan
   saat eager loading, dan relasi bersarang
   (`with_(['commentable.author'])`) dimuat per tipe. `associate(child,
-  owner)` dan `dissociate(child)` mengisi kolomnya;
+  owner)` dan `dissociate(child)` mengisi kolomnya dan relasi yang dimuat,
+  seperti pada `BelongsTo`;
   `touches: ['commentable']` memperbarui timestamp pemiliknya.
 - `MorphToMany` / `MorphedByMany` bekerja seperti `BelongsToMany` (`attach`,
   `detach`, `sync`, `withPivot`) dengan kolom tipe di tabel pivot

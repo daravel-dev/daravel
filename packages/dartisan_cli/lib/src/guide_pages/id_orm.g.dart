@@ -834,7 +834,8 @@ schema.create('comments', (table) {
 - `MorphTo` memuat pemilik setiap baris, satu query per tipe yang tersimpan
   saat eager loading, dan relasi bersarang
   (`with_(['commentable.author'])`) dimuat per tipe. `associate(child,
-  owner)` dan `dissociate(child)` mengisi kolomnya;
+  owner)` dan `dissociate(child)` mengisi kolomnya dan relasi yang dimuat,
+  seperti pada `BelongsTo`;
   `touches: ['commentable']` memperbarui timestamp pemiliknya.
 - `MorphToMany` / `MorphedByMany` bekerja seperti `BelongsToMany` (`attach`,
   `detach`, `sync`, `withPivot`) dengan kolom tipe di tabel pivot

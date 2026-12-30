@@ -710,12 +710,22 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     );
   }
 
-  /// Sets the foreign key on [parent] to point at [owner] (no save).
+  /// Sets the foreign key on [parent] to point at [owner] (no save), which
+  /// is its loaded relation from then on.
   void associate(Model parent, R owner) =>
-      parent.setAttr(foreignKey, owner.attributes[ownerKey]);
+      _point(parent, owner.attributes[ownerKey], owner);
 
-  /// Clears the foreign key on [parent] (no save).
-  void dissociate(Model parent) => parent.setAttr(foreignKey, null);
+  /// Clears the foreign key on [parent] (no save); the relation is loaded
+  /// and `null` from then on.
+  void dissociate(Model parent) => _point(parent, null, null);
+
+  void _point(Model parent, Object? key, R? owner) {
+    parent.setAttr(foreignKey, key);
+    // One made outside of `relations` has no name to be loaded under.
+    if (name.isNotEmpty) {
+      parent.setRelation(name, owner);
+    }
+  }
 }
 
 /// `belongsToMany` through a pivot table.
