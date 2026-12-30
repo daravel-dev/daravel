@@ -4,6 +4,7 @@
 - `daravel_redis`: `WAIT` and `WAITAOF` sent by themselves with `command` throw an `UnsupportedError`, as they do in a pipeline of a cluster client and as the first command of any pipeline. Send them behind the write in one `pipeline`, or both on a connection from `dedicated`.
 - `daravel_redis`: a write with tags (`put`, `forever`, `increment`, `decrement`) sends one command more for each tag, and an `increment` or `decrement` a `PTTL`, in the round trips there were; a tag flush deletes its keys twice, before and after it takes them off the lists.
 - `daravel_redis`: a cluster client whose nodes all answer `CLUSTER SLOTS` without any slot throws a `RedisUnavailableException` (`CLUSTERDOWN`) from `cache:clear` and everything else that goes to all masters, where it did nothing and said that it was done.
+- `daravel_redis`: `Redis.throttle(...).every(...)` and `Redis.funnel(...).releaseAfter(...)` count a part of a second as a whole one: `every` of 1.5 seconds is a window of 2 seconds, where it was 1, and one of less than a second is a window of 1 second, where nothing was limited.
 - `daravel_redis`: an event stream (`Redis.events`) whose key cannot be read (`WRONGTYPE`, `NOPERM`) ends after its error, where it stayed open without ever another event.
 
 ### Fixed
@@ -14,6 +15,7 @@
 - `daravel_redis`: a script or function that answers an error of its own beginning with `READONLY`, `MASTERDOWN`, `MOVED`, `ASK` or `TRYAGAIN` is not sent again: it had run, with its writes. Only the server's own words mean that it did not.
 - `daravel_redis`: a value written with a tag while that tag was being flushed could stay where no later flush found it.
 - `daravel_redis`: a cluster node that knows no slots is no longer taken at its word: the next one is asked, and a slot map that is known stays. Clearing the cache there said that it was done and had deleted nothing, and `CACHE_STORE=tiered` took itself for informed of every write.
+- `daravel_redis`: `Redis.throttle` with a period under a second limited nothing (`EXPIRE` of 0 deletes the counter), and one of 1.5 seconds was one of 1.
 - `daravel_redis`: server-sent events (`Redis.events`) go on after their stream has moved to another cluster master, from the last event sent; they stopped for good with the first `MOVED`. After a failover the slot map is read again for them.
 - `daravel_redis`: `increment` or `decrement` of a tagged counter that had expired made one that never expires, and that no flush of its tag found once `cache:prune-stale-tags` had run.
 - `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.
