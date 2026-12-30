@@ -875,7 +875,7 @@ final class Response {
   }) {
     final Headers wireHeaders;
     if (headers.isPlain) {
-      wireHeaders = isOwn && !headers.hasLower('content-length')
+      wireHeaders = isOwn && headers.valuesOfLower('content-length') == null
           ? headers
           : (headers.copy()..remove('content-length'));
     } else {

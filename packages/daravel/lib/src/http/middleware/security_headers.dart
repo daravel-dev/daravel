@@ -61,7 +61,7 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
     // changed in place in a response of the framework's own.
     Headers? changed;
     void setIfAbsent(String name, String value, {bool isOwn = false}) {
-      if (current.hasLower(name)) {
+      if (current.valuesOfLower(name) != null) {
         return;
       }
       final headers = changed ??= response.isOwn ? current : current.copy();

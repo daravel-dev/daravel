@@ -1132,7 +1132,8 @@ final class Scope {
 }
 
 /// The values of the zone of a scope, for [Zone.fork], which goes through them
-/// once and keeps a map of its own.
+/// once and keeps a map of its own. So a scope needs no map made for that,
+/// unless its zone gets more values than the scope's: those come in one.
 final class _ScopeValues extends UnmodifiableMapBase<Object?, Object?> {
   _ScopeValues(this._container, this._scope, this._more);
 
