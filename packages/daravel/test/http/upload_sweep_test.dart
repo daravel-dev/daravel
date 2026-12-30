@@ -166,14 +166,14 @@ void main() {
       // As it is set for every server, which is long enough for the first
       // answers.
       expect(sweepsAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
-      final engine = await served(after: const Duration(milliseconds: 300));
+      final engine = await served(after: const Duration(seconds: 2));
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
       final request = await client.get('127.0.0.1', engine.port!, '/ping');
       await (await request.close()).drain<void>();
       expect(looks, 0);
       await engine.stop();
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
       expect(looks, 0);
     },
   );

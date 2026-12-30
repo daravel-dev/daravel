@@ -34,5 +34,5 @@ packages/daravel/lib/src/server/session_endings.dart
   4b071ead3006 SessionEndings.finish: Stop.Finish
 packages/daravel/lib/src/http/server_engine.dart
   336124f98375 ServerEngine._handle: Stop.Accept Stop.Answer
-  d660dfb77d99 ServerEngine.stop: Stop.Drained
+  99203f803484 ServerEngine.stop: Stop.Drained
   320b19ebe8bb ServerEngine._drain: Stop.Drained Stop.Tick
