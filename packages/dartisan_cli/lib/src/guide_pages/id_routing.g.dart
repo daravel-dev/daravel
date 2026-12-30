@@ -108,6 +108,11 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   pertama yang membuat semua batasan terpenuhi mengambil semua segmen
   lebihnya, dan yang lain masing-masing satu segmen. `{any*}` mengambil sisa
   path tanpa batasan dan tanpa segmen kosongnya.
+- Nilai itu sudah didekode, jadi `%2F` atau `%5C` di URL menjadi `/` atau `\`
+  di dalamnya, sedangkan Laravel tidak mencocokkan path seperti itu. Karena
+  itu, nilai yang menjadi bagian dari path sebuah file perlu diberi batasan
+  (`where('name', r'[\w-]+')`), atau dibuka lewat disk `Storage`, yang menolak
+  path yang keluar dari root-nya.
 - `url` mempertahankan garis miring dalam nilai seperti itu bila route itu
   menjawab path-nya dengan nilai yang sama. Garis miringnya di-escape bila
   route lain yang menjawab path itu, bila parameter lain akan mengambil

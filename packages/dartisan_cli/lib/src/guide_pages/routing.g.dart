@@ -105,6 +105,10 @@ outside a request.
   constraints hold takes all that the path has more, and each of the others
   one segment. `{any*}` takes the rest of the path without a constraint and
   without its empty segments.
+- The value is decoded, and a `%2F` or `%5C` of the URL is a `/` or a `\` in
+  it, while Laravel does not match such a path. So a value that becomes a part
+  of the path of a file needs a constraint (`where('name', r'[\w-]+')`), or a
+  disk of `Storage`, which refuses a path that leaves its root.
 - `url` keeps the slashes of such a value where the route answers that path
   with the same values. It escapes them where another route answers it, where
   another parameter would take a part of the value, and where the value has an

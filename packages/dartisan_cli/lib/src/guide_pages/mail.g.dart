@@ -247,6 +247,10 @@ written between the look and the drop goes with the table. Rows are
 written as Laravel writes them:
 
 - `type` is `App\Notifications\InvoicePaid` (override `databaseType`);
+- `notifiable_id` is a column of whole numbers, as in Laravel's migration.
+  Where the keys of the model are texts (UUIDs, ULIDs, `0007`), make it a text
+  in a migration first, or `0007` reads what `7` was sent:
+  `table.string('notifiable_id', length: 36).change()`;
 - `notifiable_type` is the model's alias in `Relation.morphMap`, else its
   `morphClass` (`App\Models\User`);
 - `data` is JSON;
