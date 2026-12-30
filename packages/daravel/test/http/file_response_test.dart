@@ -319,6 +319,23 @@ void main() {
       expect(file.existsSync(), isFalse);
     });
 
+    test('deleteFileAfterSend leaves a file that took the place of the one '
+        'sent', () async {
+      final response = await Response.download(
+        _ReplacedWhileSent(file),
+        deleteFileAfterSend: true,
+      );
+      expect(await text(response), '0123456789');
+      expect(file.readAsStringSync(), 'the next report');
+    });
+
+    test('nor does it send a part of one that came before', () async {
+      final response = await Response.download(file, deleteFileAfterSend: true);
+      file.writeAsStringSync('the next report');
+      await expectLater(text(response), throwsA(isA<FileSystemException>()));
+      expect(file.readAsStringSync(), 'the next report');
+    });
+
     test('a file deleted after sending offers no ranges', () async {
       final response = await Response.download(
         file,
@@ -373,4 +390,31 @@ void main() {
       expect(disk.download('nope.pdf'), throwsA(isA<NotFoundHttpException>()));
     });
   });
+}
+
+/// A file that another request replaces while it is sent.
+final class _ReplacedWhileSent implements File {
+  _ReplacedWhileSent(this.file);
+
+  final File file;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<FileStat> stat() => file.stat();
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) async* {
+    yield file.readAsBytesSync().sublist(start ?? 0, end);
+    file
+      ..renameSync('${file.path}.old')
+      ..writeAsStringSync('the next report');
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

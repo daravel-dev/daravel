@@ -290,7 +290,9 @@ Future<Response> sendFile(
     // A viewer probing with `Range: bytes=0-1023` would delete the file
     // before its real request.
     ranges: !deleteAfterSend,
-    open: (start, end) => _read(file, start, end, deleteAfterSend),
+    open: (start, end) => deleteAfterSend
+        ? _readAndDelete(file, stat, start, end)
+        : file.openRead(start, end),
   );
 }
 
@@ -318,17 +320,28 @@ Future<Response> sendStaticFile(
 }
 
 /// Deletes once the stream ended or the client went away. A HEAD or a 304
-/// never listens, so the file stays for the real download.
-Stream<List<int>> _read(File file, int start, int end, bool delete) async* {
+/// never listens, so the file stays for the real download. So does one that
+/// has taken the place of the file described by [sent]: it is somebody
+/// else's, and may not have been sent to anybody.
+Stream<List<int>> _readAndDelete(
+  File file,
+  FileStat sent,
+  int start,
+  int end,
+) async* {
   try {
+    if ((await file.stat()).size != sent.size) {
+      throw FileSystemException('Replaced before it was sent', file.path);
+    }
     yield* file.openRead(start, end);
   } finally {
-    if (delete) {
-      try {
+    try {
+      final now = await file.stat();
+      if (now.size == sent.size && now.modified == sent.modified) {
         await file.delete();
-      } on FileSystemException {
-        // Already gone.
       }
+    } on FileSystemException {
+      // Already gone.
     }
   }
 }

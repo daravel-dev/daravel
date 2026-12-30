@@ -5,6 +5,7 @@
 - HTTP client: a chain of redirects that gives the same relative address (`../`) from two places is followed; it failed with "Redirect loop detected".
 - HTTP client: an answer that is longer than `maxResponseSize()` counts for `breaker()` by its status; a service whose error pages were too long never opened it, and was called each time.
 - HTTP client: a faked answer keeps to the request's `timeout()`, its cancel and its `maxResponseSize()`. One stubbed with a stream that does not end made the test wait for ever, as did such an attachment, and a stub that is no stream was never too large; now a test sees what production does.
+- `deleteFileAfterSend` deletes the file it has sent, and no longer one that took its place meanwhile (another request that made the same report again): that one was gone before anybody had it. A file replaced before its sending began ends the response with an error, where the first bytes of the new one went out under the length of the old.
 
 ### Upgrade notes
 
