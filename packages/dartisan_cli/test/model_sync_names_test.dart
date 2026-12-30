@@ -146,6 +146,40 @@ $statics$more
     });
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('every static of the class keeps its name, and of no other class', () {
+    final source =
+        '''
+${word(more: '''
+
+  static Future<T> fetch<T>(T key) async => key;
+  static ({int a, int b}) pair() => (a: 1, b: 2);
+  static int Function(int) maker() => (x) => x;
+  static int get status => 0;
+  static const color = 'red', shade = 'dark';
+  static final Map<String, int> _cache = {}, sizes = {};
+  void size() {
+    // static String title() => '';
+  }
+''')}
+final class Helper {
+  static String title() => '';
+  static ModelQuery<Word> query() => throw '';
+}
+''';
+    final model = ModelSource.parse(source)!;
+    final names = {
+      for (final (:column, :getter, field: _) in columnNames([
+        for (final name in [
+          'fetch', 'pair', 'maker', 'status', 'color', 'shade', 'sizes', //
+          'title', 'query',
+        ])
+          text(name),
+      ], reserved: model.staticMethods))
+        if (getter != null) column.name,
+    };
+    expect(names, {'title', 'query'});
+  });
+
   group('the framework writes', () {
     /// The parameters of `createWith` and the setters.
     ({List<String> parameters, List<String> setters}) written(

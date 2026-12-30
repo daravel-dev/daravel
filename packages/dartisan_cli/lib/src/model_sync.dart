@@ -96,19 +96,40 @@ final class ModelSource {
           column('deletedAt', 'deleted_at'),
       },
       staticMethods: {
-        for (final m in _staticMethod.allMatches(code)) m.group(1)!,
+        ..._staticsOf(source, className),
         // An empty region, which a sync fills.
         if (source.contains(_emptyStatics))
-          for (final line in staticLines(className))
-            ?_staticMethod.firstMatch(line)?.group(1),
+          ..._staticsOf(
+            'class $className {\n${staticLines(className).join('\n')}\n}',
+            className,
+          ),
       },
     );
   }
 
-  static final RegExp _staticMethod = RegExp(
-    r'^\s*static\s[^=;{(]*?\b(\w+)\s*\(',
-    multiLine: true,
-  );
+  /// The names of the static members of [className] in [source].
+  static Iterable<String> _staticsOf(String source, String className) sync* {
+    final unit = parseString(content: source, throwIfDiagnostics: false).unit;
+    for (final declaration in unit.declarations) {
+      if (declaration
+          case ClassDeclaration(
+            :final namePart,
+            body: BlockClassBody(:final members),
+          )
+          when namePart.typeName.lexeme == className) {
+        for (final member in members) {
+          switch (member) {
+            case MethodDeclaration(isStatic: true, :final name):
+              yield name.lexeme;
+            case FieldDeclaration(isStatic: true, :final fields):
+              yield* fields.variables.map((field) => field.name.lexeme);
+            default:
+          }
+        }
+      }
+    }
+  }
+
   static final RegExp _emptyStatics = RegExp('$_staticsStart\\s*$_staticsEnd');
 
   /// The strings of the `[key]: [...]` list in [source], or null when it
@@ -169,8 +190,9 @@ final class ModelSource {
   /// source may have (`timestamps: stamped`).
   final Set<String> managedColumns;
 
-  /// The static methods of the class (`query`, `find`, `where`): an accessor
-  /// of the same name does not compile.
+  /// The static members of the class, methods (`query`, `find`, `where`) as
+  /// well as getters and fields: an accessor of the same name does not
+  /// compile.
   final Set<String> staticMethods;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
