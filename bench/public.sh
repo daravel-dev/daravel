@@ -107,9 +107,12 @@ case "$(uname -m)" in
   aarch64) OHA_ASSET=oha-linux-arm64 ;;
   *) echo "No oha build for $(uname -m)." >&2; exit 1 ;;
 esac
-if [ "$OHA_VERSION" = 1.16.0 ] && [ "$OHA_ASSET" = oha-linux-amd64 ]; then
-  OHA_SHA256=${OHA_SHA256:-620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716}
-fi
+case "$OHA_VERSION $OHA_ASSET" in
+  "1.16.0 oha-linux-amd64")
+    OHA_SHA256=${OHA_SHA256:-620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716} ;;
+  "1.16.0 oha-linux-arm64")
+    OHA_SHA256=${OHA_SHA256:-99a790eb8c3e0feaca974bd6b32f0f8d4426a0c5b289f39e833e5b2c7529cd39} ;;
+esac
 OHA="$WORK/tools/oha-$OHA_VERSION"
 if [ ! -x "$OHA" ]; then
   curl -fsSL -o "$OHA.part" \
@@ -179,10 +182,12 @@ done
   echo "containers:  $(docker ps -q | wc -l) running before the run"
 } | tee "$OUT/environment.txt"
 
-# --- 1. Repeated runs: the median and spread of every scenario.
+# --- 1. Repeated runs: the median and spread of every scenario. The first
+# one builds what all of them measure.
 for run in $(seq 1 "$RUNS"); do
   echo "== Run $run of $RUNS"
   ROTATE=$((run - 1)) CONTROL=1 CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
+  export KEEP_BUILD=1
   mkdir -p "$OUT/runs/$run/control"
   cp "$WORK/data"/*.json "$WORK/data/report.md" "$OUT/runs/$run/"
   cp "$WORK/data/control"/*.json "$OUT/runs/$run/control/"
@@ -276,6 +281,8 @@ done
 # capacity from clients that do not (12, open loop). Laravel has no
 # equivalent to compare. Reuses the AOT build and the seeded SQLite
 # database the last compare.sh left in $WORK.
+OVERLOAD_WORKERS=1
+[ "$WORKERS" = 1 ] || OVERLOAD_WORKERS="1,$WORKERS"
 for run in $(seq 1 "$RUNS"); do
   for engine in ${ENGINES//,/ }; do
     echo "== Overload run $run of $RUNS, $engine"
@@ -285,7 +292,7 @@ for run in $(seq 1 "$RUNS"); do
       -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
       -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
         --skip-build --engine=$engine --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
-        --isolates=1,$WORKERS --duration=$DURATION --scenarios=11,12 \
+        --isolates=$OVERLOAD_WORKERS --duration=$DURATION --scenarios=11,12 \
         --overload-connections=$OVERLOAD_CONNECTIONS --max-in-flight=$MAX_IN_FLIGHT \
         --max-queue-delay=$MAX_QUEUE_DELAY --out=/data/overload.json"
     mkdir -p "$OUT/overload/$run"

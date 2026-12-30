@@ -27,6 +27,9 @@
 # CONTROL=1 Daravel on dart:io is measured once more before all others and
 # after them, for how much two measurements of one server differ.
 #
+# KEEP_BUILD=1 measures what the last compare.sh copied to WORK and built
+# there, instead of the working tree: for repeated runs.
+#
 # CONTENDERS names the other servers measured on that database, each built
 # from bench/<name>/Dockerfile: Laravel's frameworks for Go (laravel-go) and
 # for Rust (laravel-rust), both betas, at the versions their directories pin.
@@ -36,12 +39,17 @@ DURATION=${DURATION:-10}
 WORKERS=${WORKERS:-4}
 # Worker counts measured for Daravel, Octane and the contenders; classic
 # runs WORKERS.
-WORKER_COUNTS=${WORKER_COUNTS:-1,$WORKERS}
+if [ "$WORKERS" = 1 ]; then
+  WORKER_COUNTS=${WORKER_COUNTS:-1}
+else
+  WORKER_COUNTS=${WORKER_COUNTS:-1,$WORKERS}
+fi
 CONTENDERS=${CONTENDERS-laravel-go,laravel-rust}
 ENGINES=${ENGINES:-io,native}
 BEFORE=${BEFORE:-}
 ROTATE=${ROTATE:-0}
 CONTROL=${CONTROL:-}
+KEEP_BUILD=${KEEP_BUILD:-}
 CONNECTIONS=${CONNECTIONS:-64}
 DART_IMAGE=${DART_IMAGE:-dart:stable}
 SCENARIOS=${SCENARIOS:-1,2,3,4,5,6,14}
@@ -58,16 +66,25 @@ PORT=18600
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 
 mkdir -p "$WORK/data" "$WORK/pub-cache"
+if [ ! -x "$WORK/src/bench/build/server/bundle/bin/server" ]; then
+  KEEP_BUILD=""
+fi
 # The containers run as root, so their files are removed by one too.
-docker run --rm -v "$WORK:/w" "$DART_IMAGE" rm -rf /w/src /w/data >/dev/null
+if [ -n "$KEEP_BUILD" ]; then
+  docker run --rm -v "$WORK:/w" "$DART_IMAGE" rm -rf /w/data >/dev/null
+else
+  docker run --rm -v "$WORK:/w" "$DART_IMAGE" rm -rf /w/src /w/data >/dev/null
+fi
 mkdir -p "$WORK/data"
 mkdir -p "$WORK/src"
 # A copy of the working tree, so the container's `pub get` never touches the
 # checkout's .dart_tool.
-tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
-  --exclude='docs/reviews' --exclude='docs/external-reviews' \
-  --exclude='bench/results' -cf - . |
-  tar -C "$WORK/src" -xf -
+if [ -z "$KEEP_BUILD" ]; then
+  tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
+    --exclude='docs/reviews' --exclude='docs/external-reviews' \
+    --exclude='bench/results' -cf - . |
+    tar -C "$WORK/src" -xf -
+fi
 
 docker build --network=host -q -t daravel-bench-laravel "$REPO/bench/laravel" >/dev/null
 for contender in ${CONTENDERS//,/ }; do
@@ -297,8 +314,12 @@ for engine in ${ENGINES//,/ }; do servers+=("run_daravel $engine"); done
 servers+=("run_laravel octane" "run_laravel classic")
 for contender in ${CONTENDERS//,/ }; do servers+=("run_contender $contender"); done
 
-dart_run "dart pub get >/dev/null"
-seed
+if [ -n "$KEEP_BUILD" ]; then
+  seed --skip-build
+else
+  dart_run "dart pub get >/dev/null"
+  seed
+fi
 mkdir -p "$WORK/data/control"
 if [ -n "$CONTROL" ]; then
   daravel io "$WORKERS" 1,2 control/first

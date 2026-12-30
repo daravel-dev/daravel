@@ -2,6 +2,10 @@
 
 Numbers are measured, never claimed: the harness builds the servers AOT,
 runs them on loopback and reports throughput and latency for each scenario.
+Its load generator writes prepared requests to bare sockets and reads no
+more of an answer than its status and its end (`lib/load_connection.dart`):
+through `HttpClient` a request cost it several times what it costs the
+faster servers, whose numbers were then partly the generator's.
 
 ```bash
 cd bench
@@ -418,6 +422,11 @@ others, on Linux with cgroup v2). A server can use more cores than it has
 workers: Daravel hashes passwords on isolates outside its request
 isolates, Laravel Rust does on Tokio's blocking pool, and its SQLite
 driver runs every pooled connection on a thread of its own.
+Where they can be read, `client_cores` says the same of the load generator
+and `client_limit` what it could use at most: a generator at its limit in
+front of a server that has cores left measured itself, and the report puts a
+`≥` before that number.
+
 `CONNECTIONS=16,64,256` measures every scenario at each connection count,
 and `WORKER_COUNTS=4` skips the one-worker runs. `DB=pgsql` starts a fresh
 PostgreSQL container (`PG_IMAGE`, default `postgres:17`, port 18632, on the
@@ -637,7 +646,11 @@ RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh     # a quick dry run
    the run).
 2. It runs `compare.sh` `RUNS` times (5) at 64 connections. The report
    gives the median and the lowest and highest value of each scenario, so a
-   noisy run shows as spread.
+   noisy run shows as spread. Each run starts with the next server
+   (`ROTATE`), and each server finds the database made anew. Daravel on
+   `dart:io` is measured once more before all others and after them
+   (`CONTROL`): the report's "Noise" says how far those two differ, and
+   what two servers differ by less than that says nothing.
 3. It repeats the database scenarios (`PG_SCENARIOS`, 2 to 4, 11 and 12) on
    PostgreSQL, `RUNS` times as well; `PG_SCENARIOS=` skips them.
 4. It runs scenarios 11 (closed loop) and 12 (open loop) on Daravel `RUNS`
@@ -660,6 +673,17 @@ and the load generators every thread of the other cores (`SERVER_CPUS`,
 `CLIENT_CPUS`), so `WORKERS` workers have as many cores as workers
 whatever a server runs outside them. The machine needs more physical cores
 than `WORKERS`.
+
+Daravel is measured on each of `ENGINES` (`io,native`), and with
+`BEFORE=v1.27.15` that tag of this repository as well, built from it and
+served by its own harness on a database of its own, under the same load as
+every other server: what changed since then, on one machine and in one run.
+
+`.github/workflows/bench-public.yml` runs the script on a runner of GitHub's
+on the first of each month and by hand (`gh workflow run bench-public.yml
+-f before=v1.27.15`); the report is the job's summary. A pull request that
+touches the comparison gets its shortest run, which only shows that every
+image builds and every server answers.
 
 Startup is measured by polling `/up`. On Windows a refused connection takes
 about 0.5 s to report, so startup numbers there are dominated by the poll and

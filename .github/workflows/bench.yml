@@ -58,6 +58,12 @@ jobs:
           if [ -f baseline.json ]; then args="$args --compare=baseline.json"; fi
           dart run bin/bench.dart $args
 
+      - name: Run benchmarks on the native engine
+        working-directory: bench
+        run: |
+          dart run bin/bench.dart --skip-build --engine=native --isolates=1,4 \
+            --duration=${{ github.event.inputs.duration || '10' }} --out=results-native.json
+
       - name: Run PostgreSQL variants
         working-directory: bench
         run: |
@@ -74,5 +80,6 @@ jobs:
           name: bench-results-${{ github.run_number }}
           path: |
             bench/results.json
+            bench/results-native.json
             bench/results-pgsql.json
           if-no-files-found: ignore
