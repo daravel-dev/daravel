@@ -415,6 +415,7 @@ member PerformConversionsJob.jobName getter -> String
 member PerformConversionsJob.mediaId field final int
 member PerformConversionsJob.name field static const String
 member PerformConversionsJob.onlyMissing field final bool
+member PerformConversionsJob.timeout getter -> Duration
 member PerformConversionsJob.toJson method -> Map<String, Object?>
 member PerformConversionsJob.tries getter -> int
 member PresignedMediaUpload.disk field final String
