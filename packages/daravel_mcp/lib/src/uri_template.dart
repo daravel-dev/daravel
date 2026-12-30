@@ -95,6 +95,8 @@ final class McpUriTemplate {
         values[part.name] = Uri.decodeComponent(raw);
       } on ArgumentError {
         return null;
+      } on FormatException {
+        return null; // `%FF`: bytes that are no UTF-8.
       }
       position = end + after.length;
     }
