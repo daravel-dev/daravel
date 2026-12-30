@@ -17,12 +17,36 @@ void main() {
     took("SELECT '${'a' * 1000}'");
     for (final unit in [
       'a', 'é', '_', r'$', r'$1 ', ' ', "''", '"', '"a"', '(', 'f(', 'now ', //
-      'a.', "E'", "U&'", r'\', 'set_config', "set_config('a'", '; ', '-', '/ ',
+      'a.',
+      "E'",
+      "U&'",
+      r'\',
+      'set_config',
+      "set_config('a'",
+      '; ',
+      '-',
+      '/ ', //
+      "'--", "--'\n", "'\n", "' ",
     ]) {
       for (final start in ["SELECT '", 'SELECT ', 'WITH a AS (', 'SET ']) {
         final sql = '$start${unit * (200000 ~/ unit.length)}';
         expect(took(sql), lessThan(2000000), reason: '$start$unit...');
       }
+    }
+  });
+
+  test('a literal in pieces is read as the server joins it', () {
+    for (final (sql, isMoment) in [
+      ("SELECT 'no'\n'w'::date", true),
+      ("SELECT 'n' \r\n\t 'o'\n''\n'W'", true),
+      ("SELECT 'to' -- it's one\n  -- or two\n 'day'", true),
+      ("SELECT 'it''s'\n'now'", true),
+      ("SELECT 'x' -- 'y'\n, 'now'", true),
+      ("SELECT 'no' 'w'", false), // No SQL.
+      ("SELECT 'no',\n'w'", false),
+      ("SELECT replace(a, '\n', ' ')", false),
+    ]) {
+      expect(pgHasMoment(sql), isMoment, reason: sql);
     }
   });
 

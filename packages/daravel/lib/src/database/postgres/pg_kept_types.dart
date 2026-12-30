@@ -164,6 +164,16 @@ bool pgHasMoment(String sql) {
   if (!sql.contains("'") && !sql.contains(r'$')) {
     return false;
   }
+  if (sql.contains(_newline) &&
+      _continued.hasMatch(sql) &&
+      _hasMomentWritten(sql.replaceAll(_continued, ''))) {
+    return true;
+  }
+  return _hasMomentWritten(sql);
+}
+
+/// [pgHasMoment] of a text whose literals are each in one piece.
+bool _hasMomentWritten(String sql) {
   if (sql.contains(r'\') && _escaped.hasMatch(sql)) {
     return true; // `E'n\157w'`: an escape can write any word.
   }
@@ -187,6 +197,15 @@ const int _long = 64 * 1024;
 final RegExp _moment = RegExp(
   r'(?<![a-z])(?:now|today|tomorrow|yesterday)(?![a-z])',
   caseSensitive: false,
+);
+
+final RegExp _newline = RegExp(r'[\n\r]');
+
+/// Where a literal goes on in another line, which makes one of both:
+/// `'no'`, and `'w'` below it. Comments of any length are not looked for: the
+/// time this takes has to go with the length of the text.
+final RegExp _continued = RegExp(
+  r"'(?:[ \t\v\f]*(?:--[^\n\r]{0,100})?[\n\r]){1,4}[ \t\v\f]*'",
 );
 
 /// `E'…'` or `U&'…'`.
