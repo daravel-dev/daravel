@@ -19,7 +19,7 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
 ```
 
 ## Sebelum memulai
-<!-- sha256:1a313172aabc -->
+<!-- sha256:fa665ca57b46 -->
 
 - **Server database yang sama.** Daravel berjalan di MySQL, MariaDB,
   PostgreSQL, dan SQLite, jadi bisa memakai database aplikasi Laravel apa
@@ -28,9 +28,11 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
   kedua sisi. Cookie session dan CSRF dibagi lewat [daravel_session](sessions.md)
   (`APP_KEY` dan penyimpanan yang sama); mode SPA stateful dari Sanctum
   belum, jadi route yang bergantung padanya tetap di Laravel.
-- Format **Laravel 10 sampai 13** langsung tersedia; [suite konformansi](laravel-coexistence.md)
-  mengunci Laravel 13 dan Sanctum 4. Aplikasi Laravel 8 dan 9 men-set
-  `COMPAT_LARAVEL_VERSION` (lihat akhir halaman ini).
+- Format **Laravel 12** langsung tersedia; [suite konformansi](laravel-coexistence.md)
+  mengunci Laravel 13 dan Sanctum 4. Untuk versi lain dari 8 sampai 13, set
+  `COMPAT_LARAVEL_VERSION`, seperti yang dilakukan `dartisan adopt`: paginator
+  berbeda sebelum 12, session sejak 13, dan lebih banyak lagi di 8 dan 9
+  (lihat akhir halaman ini).
 
 ## 1. Bagikan secret dan database
 <!-- sha256:30987bf4d873 -->

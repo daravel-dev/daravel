@@ -90,7 +90,7 @@ As in Spatie, a role or a permission exists before it is given:
 `assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
 `PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
 `PermissionDoesNotExist` too, for a permission nobody could have (a typo),
-and `checkPermissionTo` answers `false` instead. `hasDirectPermission` and
+and `checkPermissionTo` answers `false` instead, as both do with wildcards on. `hasDirectPermission` and
 `role.hasPermissionTo` answer `false` for such a name, where Spatie throws.
 `givePermissionTo` takes ids too (`givePermissionTo(3)`). `Role.create` refuses a
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
@@ -475,7 +475,7 @@ final List<CommandFactory> commands = [...permissionCommands];
 | :-- | :-- |
 | `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Creates a role, and gives it permissions |
 | `permission:create-permission <name> [--guard]` | Creates a permission |
-| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
+| `permission:assign <id> <role> [--model] [--guard] [--team] [--id]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
 | `permission:show [--guard]` | Roles against permissions |
 | `permission:cache-reset` | Forgets the cached roles and permissions |
 

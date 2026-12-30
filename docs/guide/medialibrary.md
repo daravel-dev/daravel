@@ -484,7 +484,7 @@ result of the one before, as in Spatie:
 | `crop(w, h, CropPosition.top)` | A cut-out at a position |
 | `quality(85)` | JPEG quality (75 by default, as GD) |
 | `format(ImageFormat.png)` | PNG, GIF, BMP or TIFF instead of JPEG |
-| `keepOriginalImageFormat()` | PNG from a PNG and GIF from a GIF; the conversion's `format` from any other file |
+| `keepOriginalImageFormat()` | JPEG, PNG and GIF keep their format, WebP and AVIF become JPEG; the conversion's `format` from any other file |
 | `greyscale()`, `blur(10)` | Filters |
 
 JPEG, PNG, GIF, WebP, BMP and TIFF files are converted, after their EXIF
@@ -762,7 +762,7 @@ waits about a minute; each waiting media holds its original in memory.
 | Command | What it does |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Generates the conversions again, after their definitions changed |
-| `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row |
+| `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row; in production only with `--force` |
 
 `media:clean` may run while files are added, and on a disk that holds more
 than media. It deletes a directory only when it is named after an id that

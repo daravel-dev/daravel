@@ -29,9 +29,10 @@ also works in the other direction.
   sides. Session cookies and CSRF are shared with [daravel_session](sessions.md)
   (same `APP_KEY` and store); Sanctum's stateful SPA mode is not, so routes
   that depend on it stay in Laravel.
-- **Laravel 10 to 13** formats out of the box; the [conformance suite](laravel-coexistence.md)
-  pins Laravel 13 and Sanctum 4. Laravel 8 and 9 applications set
-  `COMPAT_LARAVEL_VERSION` (see the end of this page).
+- **Laravel 12** formats out of the box; the [conformance suite](laravel-coexistence.md)
+  pins Laravel 13 and Sanctum 4. For any other version from 8 to 13 set
+  `COMPAT_LARAVEL_VERSION`, as `dartisan adopt` does: paginators differ before
+  12, sessions from 13, and more in 8 and 9 (see the end of this page).
 
 ## 1. Share the secrets and the database
 

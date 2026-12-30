@@ -504,7 +504,7 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | `crop(w, h, CropPosition.top)` | Potongan di posisi tertentu |
 | `quality(85)` | Kualitas JPEG (default 75, seperti GD) |
 | `format(ImageFormat.png)` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
-| `keepOriginalImageFormat()` | PNG dari PNG dan GIF dari GIF; dari file lain, `format` milik konversinya |
+| `keepOriginalImageFormat()` | JPEG, PNG, dan GIF mempertahankan formatnya, WebP dan AVIF menjadi JPEG; dari file lain, `format` milik konversinya |
 | `greyscale()`, `blur(10)` | Filter |
 
 File JPEG, PNG, GIF, WebP, BMP, dan TIFF bisa dikonversi, setelah rotasi
@@ -808,7 +808,7 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | Command | Fungsinya |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Membuat ulang konversi setelah definisinya berubah |
-| `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris |
+| `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris; di production hanya dengan `--force` |
 
 `media:clean` boleh dijalankan saat berkas sedang ditambahkan, dan pada disk
 yang juga berisi selain media. Sebuah direktori hanya dihapus bila namanya

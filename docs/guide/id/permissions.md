@@ -33,7 +33,7 @@ MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
 belum ada.
 
 ## Model
-<!-- sha256:c1386999775a -->
+<!-- sha256:76c4cb5e7150 -->
 
 ```dart
 final class User extends Model with AuthenticatableModel, HasRoles {
@@ -97,7 +97,8 @@ Seperti di Spatie, role atau permission harus ada sebelum diberikan:
 `PermissionDoesNotExist` untuk nama yang tidak ada barisnya.
 `hasPermissionTo` juga melempar `PermissionDoesNotExist` untuk permission
 yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
-`checkPermissionTo` menjawab `false`. `hasDirectPermission` dan
+`checkPermissionTo` menjawab `false`, seperti keduanya bila wildcard aktif.
+`hasDirectPermission` dan
 `role.hasPermissionTo` menjawab `false` untuk nama seperti itu, sedangkan
 Spatie melempar exception. `givePermissionTo` juga menerima id
 (`givePermissionTo(3)`). `Role.create` menolak duplikat
@@ -504,7 +505,7 @@ jalankan lagi.
 | `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | Kolom team |
 
 ## Perintah
-<!-- sha256:ddc54d5a7f65 -->
+<!-- sha256:c2315f583fb1 -->
 
 Tambahkan ke `bootstrap/commands.dart`, dari library tersendiri sehingga
 server tidak ikut mengompilasi CLI:
@@ -519,7 +520,7 @@ final List<CommandFactory> commands = [...permissionCommands];
 | :-- | :-- |
 | `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Membuat role, dan memberinya permission |
 | `permission:create-permission <name> [--guard]` | Membuat permission |
-| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
+| `permission:assign <id> <role> [--model] [--guard] [--team] [--id]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
 | `permission:show [--guard]` | Role terhadap permission |
 | `permission:cache-reset` | Melupakan role dan permission yang di-cache |
 
