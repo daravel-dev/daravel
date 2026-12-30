@@ -170,6 +170,36 @@ final class ModelQuery<T extends Model> implements Subquery {
     return this;
   }
 
+  /// [QueryBuilder.selectVectorDistance].
+  ModelQuery<T> selectVectorDistance(
+    String column,
+    List<num> vector, {
+    String? alias,
+  }) {
+    builder.selectVectorDistance(column, vector, alias: alias);
+    return this;
+  }
+
+  /// [QueryBuilder.whereVectorDistanceLessThan].
+  ModelQuery<T> whereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) {
+    builder.whereVectorDistanceLessThan(column, vector, maxDistance);
+    return this;
+  }
+
+  /// [QueryBuilder.orWhereVectorDistanceLessThan].
+  ModelQuery<T> orWhereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) {
+    builder.orWhereVectorDistanceLessThan(column, vector, maxDistance);
+    return this;
+  }
+
   /// `column IN (...)` for a list, or for a subquery's rows.
   ModelQuery<T> whereIn(String column, Object values) {
     builder.whereIn(column, values);
@@ -961,14 +991,14 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Filters on a `MorphTo` relation whose owner is one of [types] and
   /// matches [constraint] (called with each type).
   ModelQuery<T> whereHasMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint);
 
   /// [whereHasMorph] joined with `OR`.
   ModelQuery<T> orWhereHasMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint, boolean: 'OR');
@@ -976,14 +1006,14 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Rows whose `MorphTo` owner is one of [types] but does not match
   /// [constraint] (or no longer exists).
   ModelQuery<T> whereDoesntHaveMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint, not: true);
 
   /// [whereDoesntHaveMorph] joined with `OR`.
   ModelQuery<T> orWhereDoesntHaveMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(
@@ -1086,7 +1116,8 @@ final class ModelQuery<T extends Model> implements Subquery {
     return this;
   }
 
-  MorphTo _morphTo(String name) {
+  MorphTo _morphTo(Object named) {
+    final name = _relationName(named);
     final relation = definition.requireRelation(name);
     if (relation is! MorphTo) {
       throw StateError(
@@ -1098,11 +1129,12 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   /// `whereHas` + `with` with the same constraint.
   ModelQuery<T> withWhereHas(
-    String relation, [
+    Object relation, [
     RelationConstraint? constraint,
   ]) {
-    whereHas(relation, constraint);
-    _with[relation] = constraint;
+    final name = _relationName(relation);
+    whereHas(name.split(':').first, constraint);
+    _with.addAll(parseWith({name: constraint}));
     return this;
   }
 

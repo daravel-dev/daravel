@@ -2291,11 +2291,12 @@ abstract base class Model extends _ModelHooks {
     return this;
   }
 
-  /// Loads the relations that are not loaded yet.
-  Future<Model> loadMissing(List<String> relations) async {
+  /// Loads the relations that are not loaded yet: names, or the model's typed
+  /// relations, which are names at run time.
+  Future<Model> loadMissing(List<Object> relations) async {
     final batch = _batches[this];
     final missing = <String>[];
-    for (final relation in relations) {
+    for (final relation in relations.map((r) => '$r')) {
       final root = relation.split('.').first.split(':').first.trim();
       if (!relationLoaded(root)) {
         missing.add(relation);

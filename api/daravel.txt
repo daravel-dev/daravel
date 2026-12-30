@@ -10561,7 +10561,7 @@ member Model.keyForSaveQuery getter -> Object?
 member Model.load method -> Future<Model>
 member Model.load(0) required Object
 member Model.loadMissing method -> Future<Model>
-member Model.loadMissing(0) required List<String>
+member Model.loadMissing(0) required List<Object>
 member Model.makeHidden method -> Model
 member Model.makeHidden(0) required List<String>
 member Model.makeVisible method -> Model
@@ -10933,7 +10933,7 @@ member ModelQuery.orWhereDoesntHave method -> ModelQuery<T>
 member ModelQuery.orWhereDoesntHave(0) required Object
 member ModelQuery.orWhereDoesntHave(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.orWhereDoesntHaveMorph method -> ModelQuery<T>
-member ModelQuery.orWhereDoesntHaveMorph(0) required String
+member ModelQuery.orWhereDoesntHaveMorph(0) required Object
 member ModelQuery.orWhereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereExists method -> ModelQuery<T>
@@ -10944,7 +10944,7 @@ member ModelQuery.orWhereHas method -> ModelQuery<T>
 member ModelQuery.orWhereHas(0) required Object
 member ModelQuery.orWhereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.orWhereHasMorph method -> ModelQuery<T>
-member ModelQuery.orWhereHasMorph(0) required String
+member ModelQuery.orWhereHasMorph(0) required Object
 member ModelQuery.orWhereHasMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereHasMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereIn method -> ModelQuery<T>
@@ -11003,6 +11003,10 @@ member ModelQuery.orWhereTodayOrAfter method -> ModelQuery<T>
 member ModelQuery.orWhereTodayOrAfter(0) required Object
 member ModelQuery.orWhereTodayOrBefore method -> ModelQuery<T>
 member ModelQuery.orWhereTodayOrBefore(0) required Object
+member ModelQuery.orWhereVectorDistanceLessThan method -> ModelQuery<T>
+member ModelQuery.orWhereVectorDistanceLessThan(0) required String
+member ModelQuery.orWhereVectorDistanceLessThan(1) required List<num>
+member ModelQuery.orWhereVectorDistanceLessThan(2) required double
 member ModelQuery.orWhereYear method -> ModelQuery<T>
 member ModelQuery.orWhereYear(0) required String
 member ModelQuery.orWhereYear(1) required Object
@@ -11041,6 +11045,10 @@ member ModelQuery.selectRaw(0) required String
 member ModelQuery.selectRaw(1) optional List<Object?> = const []
 member ModelQuery.selectVector method -> ModelQuery<T>
 member ModelQuery.selectVector(0) required String
+member ModelQuery.selectVectorDistance method -> ModelQuery<T>
+member ModelQuery.selectVectorDistance(0) required String
+member ModelQuery.selectVectorDistance(1) required List<num>
+member ModelQuery.selectVectorDistance(alias:) optional String?
 member ModelQuery.sharedLock method -> ModelQuery<T>
 member ModelQuery.simplePaginate method -> Future<SimplePaginator<T>>
 member ModelQuery.simplePaginate(page:) optional int?
@@ -11104,7 +11112,7 @@ member ModelQuery.whereDoesntHave method -> ModelQuery<T>
 member ModelQuery.whereDoesntHave(0) required Object
 member ModelQuery.whereDoesntHave(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.whereDoesntHaveMorph method -> ModelQuery<T>
-member ModelQuery.whereDoesntHaveMorph(0) required String
+member ModelQuery.whereDoesntHaveMorph(0) required Object
 member ModelQuery.whereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereExists method -> ModelQuery<T>
@@ -11116,7 +11124,7 @@ member ModelQuery.whereHas(0) required Object
 member ModelQuery.whereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.whereHas(2) optional String = 'AND'
 member ModelQuery.whereHasMorph method -> ModelQuery<T>
-member ModelQuery.whereHasMorph(0) required String
+member ModelQuery.whereHasMorph(0) required Object
 member ModelQuery.whereHasMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereHasMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereIn method -> ModelQuery<T>
@@ -11184,6 +11192,10 @@ member ModelQuery.whereTodayOrAfter method -> ModelQuery<T>
 member ModelQuery.whereTodayOrAfter(0) required Object
 member ModelQuery.whereTodayOrBefore method -> ModelQuery<T>
 member ModelQuery.whereTodayOrBefore(0) required Object
+member ModelQuery.whereVectorDistanceLessThan method -> ModelQuery<T>
+member ModelQuery.whereVectorDistanceLessThan(0) required String
+member ModelQuery.whereVectorDistanceLessThan(1) required List<num>
+member ModelQuery.whereVectorDistanceLessThan(2) required double
 member ModelQuery.whereVectorSimilarTo method -> ModelQuery<T>
 member ModelQuery.whereVectorSimilarTo(0) required String
 member ModelQuery.whereVectorSimilarTo(1) required List<num>
@@ -11212,7 +11224,7 @@ member ModelQuery.withSum(0) required Object
 member ModelQuery.withSum(1) required Object
 member ModelQuery.withTrashed method -> ModelQuery<T>
 member ModelQuery.withWhereHas method -> ModelQuery<T>
-member ModelQuery.withWhereHas(0) required String
+member ModelQuery.withWhereHas(0) required Object
 member ModelQuery.withWhereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.with_ method -> ModelQuery<T>
 member ModelQuery.with_(0) required Object

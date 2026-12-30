@@ -133,6 +133,37 @@ void main() {
     });
   });
 
+  test('a model query has the parts of whereVectorSimilarTo', () {
+    final db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'pgsql',
+        connections: {
+          'pgsql': ConnectionConfig(driver: 'pgsql', database: 'unused'),
+        },
+      ),
+    );
+    const vector = [1, 0];
+    // As the query builder has them: nothing is sent.
+    expect(
+      Item.definition
+          .query(db: db)
+          .select(['id'])
+          .selectVectorDistance('embedding', vector, alias: 'far')
+          .whereVectorDistanceLessThan('embedding', vector, 0.3)
+          .orWhereVectorDistanceLessThan('embedding', vector, 0.1)
+          .orderByVectorDistance('embedding', vector)
+          .toSql(),
+      db
+          .table('vector_items')
+          .select(['id'])
+          .selectVectorDistance('embedding', vector, alias: 'far')
+          .whereVectorDistanceLessThan('embedding', vector, 0.3)
+          .orWhereVectorDistanceLessThan('embedding', vector, 0.1)
+          .orderByVectorDistance('embedding', vector)
+          .toSql(),
+    );
+  });
+
   test('distance queries refuse SQLite', () async {
     final base = Directory.systemTemp.createTempSync('daravel_vector');
     addTearDown(() => base.deleteSync(recursive: true));
