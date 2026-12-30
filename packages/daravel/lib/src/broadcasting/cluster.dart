@@ -785,11 +785,12 @@ final class DatabaseChannelState implements ChannelState {
     // A connection subscribing to a channel it is on already (Pusher
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.
-    final previous = await _mine(channel, socket).first();
-    if (previous != null && previous['user_id'] == userId) {
+    final all = await _mine(channel, socket).get();
+    final previous = all.where((row) => row['user_id'] == userId).firstOrNull;
+    if (previous != null) {
       // In place: between a delete and an insert the user is not there for
       // whoever reads the list, and nobody tells them of it afterwards.
-      final mine = _mine(channel, socket);
+      final mine = _mine(channel, socket).where('id', previous['id']);
       if (await mine.update({
                 'user_info': present.userInfo,
                 'created_at': _now,
@@ -800,8 +801,12 @@ final class DatabaseChannelState implements ChannelState {
         await _table('broadcast_members')
             .insert(_row(channel, socket, present));
       }
+      if (all.length > 1) {
+        // Written twice by an older version.
+        await _mine(channel, socket).where('id', '!=', previous['id']).delete();
+      }
     } else {
-      if (previous != null) {
+      if (all.isNotEmpty) {
         await _mine(channel, socket).delete();
       }
       await _table('broadcast_members').insert(_row(channel, socket, present));
@@ -818,9 +823,7 @@ final class DatabaseChannelState implements ChannelState {
       // id, not the only one: of two that join at once each may see both,
       // and then neither was the only one. Both may be told as first, when
       // the lower id commits later; a client hears one of them.
-      'added':
-          '${first?['socket']}' == socket &&
-          (previous == null || '${previous['user_id']}' != userId),
+      'added': '${first?['socket']}' == socket && previous == null,
       'members': _users(rows),
     };
   }

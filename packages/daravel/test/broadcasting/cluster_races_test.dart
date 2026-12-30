@@ -257,6 +257,21 @@ void clusterRaceTests(RacingOpener open) {
     expect(await rows(), 2);
   });
 
+  test('a connection with two rows of an older version has one once it '
+      'subscribes again', () async {
+    final (a, _) = await server('a');
+    await join(a, '7.1', '7');
+    final row = (await db.table('broadcast_members').first())!..remove('id');
+    await db.table('broadcast_members').insert([
+      {...row, 'user_id': '8'},
+      row,
+    ]);
+    final again = await join(a, '7.1', '7');
+    expect(again['added'], isFalse);
+    expect((again['members']! as Map).keys, ['7']);
+    expect(await rows(), 1);
+  });
+
   test('the members of a silent server take no place under a limit', () async {
     final (a, _) = await server('a');
     await join(a, '7.1', '7', max: 1);
