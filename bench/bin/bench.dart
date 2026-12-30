@@ -5,7 +5,6 @@ import 'dart:math';
 
 import 'package:daravel_bench/bench_token.dart';
 import 'package:daravel_bench/load.dart';
-import 'package:daravel_bench/start_times.dart';
 import 'package:path/path.dart' as p;
 
 /// Benchmark harness (BLUEPRINT_V2 §10.2):
@@ -179,12 +178,14 @@ Future<void> main(List<String> args) async {
     }
     await baseline.stop();
 
-    final starts = await measureStarts(
+    final starts = await Process.run(exe('baseline'), [
+      '--starts',
       exe('server'),
-      daravelEnv,
-      port,
-      cpus: options.serverCpus,
-    );
+      ?options.serverCpus,
+    ], environment: daravelEnv);
+    if (starts.exitCode != 0) {
+      throw StateError('No start was measured: ${starts.stderr}');
+    }
     final server = await _Server.start(
       exe('server'),
       daravelEnv,
@@ -196,7 +197,7 @@ Future<void> main(List<String> args) async {
     }
     startup.add({
       'isolates': isolates,
-      ...startTimesJson(starts),
+      ...jsonDecode(starts.stdout as String) as Map<String, Object?>,
       'rss_idle_kb': await _rssKb(server.process.pid),
     });
     for (final (name, spec) in _scenarios) {

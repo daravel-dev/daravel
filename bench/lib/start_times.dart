@@ -4,15 +4,14 @@ import 'dart:io';
 /// The times from `Process.start` of [executable] to its first 200 of `/up`,
 /// of [starts] starts one after another. A single one says little: a
 /// processor that has slept needs several times as long for it. Those of
-/// [warmUp] before them are not counted, in which this program, which is
-/// compiled while it runs, is not yet at its speed.
+/// [warmUp] before them are not counted.
 Future<List<Duration>> measureStarts(
   String executable,
   Map<String, String> environment,
   int port, {
   String? cpus,
   int starts = 31,
-  int warmUp = 10,
+  int warmUp = 5,
 }) async {
   final times = <Duration>[];
   for (var i = 0; i < warmUp + starts; i++) {
