@@ -203,6 +203,12 @@ void main() {
         [r'x="a\",no-store,b", max-age=1'],
         r'max-age=1, x="a\",no-store,b", private',
       ),
+      // Of one that comes twice the stricter holds: without names it is of
+      // the whole answer.
+      (['private', 'private="X-User"'], 'private'),
+      (['no-cache="X-A"', 'no-cache'], 'no-cache, private'),
+      (['private="X-A"', 'private="X-B"'], 'private'),
+      (['private="X-A"', 'private="X-A"'], 'private="X-A"'),
       // One that is not closed takes the rest of its line, and nothing of
       // the others, here or for who reads the answer.
       (['a="b, max-age=5', 'no-store'], 'a="b, max-age=5", no-store, private'),

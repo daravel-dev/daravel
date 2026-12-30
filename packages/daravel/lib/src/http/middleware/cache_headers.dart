@@ -149,9 +149,15 @@ final class CacheHeadersMiddleware implements Middleware {
       final directive = part.trim();
       if (directive.isNotEmpty) {
         final eq = directive.indexOf('=');
-        directives[eq < 0 ? directive : directive.substring(0, eq)] = eq < 0
-            ? null
-            : directive.substring(eq + 1);
+        final name = eq < 0 ? directive : directive.substring(0, eq);
+        final value = eq < 0 ? null : directive.substring(eq + 1);
+        // These two may name the fields they are of. Two that differ are of
+        // the whole answer: no cache may keep more than either allows.
+        final isStricter =
+            const {'private', 'no-cache'}.contains(name.toLowerCase()) &&
+            directives.containsKey(name) &&
+            directives[name] != value;
+        directives[name] = isStricter ? null : value;
       }
     }
     for (final MapEntry(:key, :value) in options.entries) {
