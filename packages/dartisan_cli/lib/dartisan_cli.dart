@@ -85,7 +85,7 @@ export 'src/db_transfer.dart';
 export 'src/replication_commands.dart';
 export 'src/route_diff.dart';
 export 'src/route_explain.dart' show RouteExplainCommand;
-export 'src/schema_diff.dart';
+export 'src/schema_diff.dart' hide bareSqliteType;
 export 'src/stress.dart' hide requestHeaders;
 export 'src/e2e.dart';
 export 'src/mcp_server.dart' hide writeAgentGuidelines;

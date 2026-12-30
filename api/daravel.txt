@@ -784,6 +784,7 @@ ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <Str
 ctor EmbeddedWorkers.new(logger:) required Logger
 ctor EmbeddedWorkers.new(queueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
+ctor EmbeddedWorkers.new(terminateSession:) optional Future<bool> Function(String, String, bool Function())?
 ctor EmptyBody.new const generative
 ctor EncodingRule.new const generative
 ctor EncodingRule.new(0) required String
@@ -1778,6 +1779,9 @@ ctor PgAlarm.new(0) required int Function(int)
 ctor PgCancelBudget.new generative
 ctor PgReadHistory.new generative
 ctor PgRoundTrip.new generative
+ctor PhpEnum.new const generative
+ctor PhpEnum.new(0) required String
+ctor PhpEnum.new(1) required String
 ctor PhpJsonEncoder.new const generative
 ctor PhpJsonEncoder.new(emptyMapsAsArrays:) optional bool = true
 ctor PhpJsonEncoder.new(escapeSlashes:) optional bool = true
@@ -3635,6 +3639,7 @@ lib daravel.dart PendingDispatch
 lib daravel.dart PendingMail
 lib daravel.dart PendingRequest
 lib daravel.dart PersonalAccessToken
+lib daravel.dart PhpEnum
 lib daravel.dart PhpJsonEncoder
 lib daravel.dart PhpObject
 lib daravel.dart Policy
@@ -3780,6 +3785,7 @@ lib daravel.dart RuleParser
 lib daravel.dart Rules
 lib daravel.dart RunsAfterBindings
 lib daravel.dart RunsBeforeBindings
+lib daravel.dart SafeDirectories
 lib daravel.dart SameRule
 lib daravel.dart Schedule
 lib daravel.dart ScheduleCommandRunner
@@ -4025,6 +4031,7 @@ lib daravel.dart jsonDate
 lib daravel.dart jsonTypeOf
 lib daravel.dart laravelErrorResponse
 lib daravel.dart laravelImplicitRules
+lib daravel.dart listDirectory
 lib daravel.dart listReplicaGenerations
 lib daravel.dart liveDoctorAccess
 lib daravel.dart looksPhpSerialized
@@ -4367,9 +4374,11 @@ lib foundation.dart Logger
 lib foundation.dart LoggingConfig
 lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
+lib foundation.dart PhpEnum
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
 lib foundation.dart RawSocketOpener
+lib foundation.dart SafeDirectories
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
@@ -4396,6 +4405,7 @@ lib foundation.dart escapeHtml
 lib foundation.dart inject
 lib foundation.dart isSensitiveKeyName
 lib foundation.dart jsonDate
+lib foundation.dart listDirectory
 lib foundation.dart looksPhpSerialized
 lib foundation.dart maybeInject
 lib foundation.dart normalizeKeyName
@@ -6439,6 +6449,7 @@ member ClientSockets.openerFor static method -> Future<RawSocket> Function(Objec
 member ClientSockets.openerFor(0) required Object
 member ClientSockets.openerFor(client:) required String
 member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.overridden static getter -> bool
 member ClientSockets.use static method -> void
 member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.use(log:) optional void Function(String)?
@@ -7967,6 +7978,7 @@ member EmbeddedWorkers.send(1) required Object?
 member EmbeddedWorkers.start method -> Future<void>
 member EmbeddedWorkers.stop method -> Future<void>
 member EmbeddedWorkers.stop(timeout:) optional Duration = const Duration(seconds: 30)
+member EmbeddedWorkers.terminateSession field final Future<bool> Function(String, String, bool Function())?
 member EncodingRule.encoding field final String
 member EncodingRule.knownToPhp field static const Set<String>
 member EncodingRule.name getter -> String
@@ -11666,6 +11678,7 @@ member PendingMail.cc(0) required Object
 member PendingMail.later method -> Future<void>
 member PendingMail.later(0) required Duration
 member PendingMail.later(1) required Mailable
+member PendingMail.later(connection:) optional String?
 member PendingMail.later(queue:) optional String?
 member PendingMail.queue method -> Future<void>
 member PendingMail.queue(0) required Mailable
@@ -11797,6 +11810,12 @@ member PgReadHistory.wasLong(0) required int
 member PgRoundTrip.time getter -> int
 member PgRoundTrip.without method -> int
 member PgRoundTrip.without(0) required int
+member PhpEnum.== operator -> bool
+member PhpEnum.==(0) required Object
+member PhpEnum.caseName field final String
+member PhpEnum.className field final String
+member PhpEnum.hashCode getter -> int
+member PhpEnum.toString method -> String
 member PhpJsonEncoder.convert method -> String
 member PhpJsonEncoder.convert(0) required Object?
 member PhpJsonEncoder.emptyMapsAsArrays field final bool
@@ -13518,7 +13537,7 @@ member Request.applyForwarded(ips:) optional List<String>?
 member Request.applyForwarded(port:) optional int?
 member Request.applyForwarded(scheme:) optional String?
 member Request.applyForwardedId method -> bool
-member Request.attributes field final Map<String, Object?>
+member Request.attributes field late final Map<String, Object?>
 member Request.bearerToken method -> String?
 member Request.bindRoute method -> void
 member Request.bindRoute(0) required RouteEntry
@@ -13639,7 +13658,8 @@ member Request.replace method -> void
 member Request.replace(0) required Map<String, Object?>
 member Request.replaceCookies method -> void
 member Request.replaceCookies(0) required Map<String, String>
-member Request.requestIdTrustHeader field var String?
+member Request.requestIdTrustHeader getter -> String?
+member Request.requestIdTrustHeader= setter String?
 member Request.route getter -> RouteEntry?
 member Request.routeParams getter -> Map<String, String>
 member Request.scheme getter -> String
@@ -15197,6 +15217,11 @@ member Rules.whenInput(0) required bool Function(Map<String, Object?>)
 member Rules.whenInput(1) required List<Rule>
 member Rules.whenInput(otherwise:) optional List<Rule> = const []
 member RunsAfterBindings.boundParameters abstract getter -> List<String>
+member SafeDirectories.createDirectory method -> Directory
+member SafeDirectories.createDirectory(0) required String
+member SafeDirectories.getCurrentDirectory method -> Directory
+member SafeDirectories.getSystemTempDirectory method -> Directory
+member SafeDirectories.install static method -> void
 member SameRule.name getter -> String
 member SameRule.negate field final bool
 member SameRule.other field final String
@@ -15313,6 +15338,7 @@ member ScheduledTask.onSuccess(0) required FutureOr<void> Function()
 member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
+member ScheduledTask.passesFilters(at:) optional DateTime?
 member ScheduledTask.quarterly method -> ScheduledTask
 member ScheduledTask.quarterlyOn method -> ScheduledTask
 member ScheduledTask.quarterlyOn(0) optional int = 1
@@ -15967,6 +15993,7 @@ member SqlBindings.expand static method -> (String, List<Object?>)
 member SqlBindings.expand(0) required String
 member SqlBindings.expand(1) required Object?
 member SqlBindings.expand(2) required String Function(int)
+member SqlBindings.expand(dialect:) optional SqlDialect?
 member SqlDialect.isMySqlFamily getter -> bool
 member SqlDialect.mariadb value
 member SqlDialect.mysql value
@@ -16010,6 +16037,7 @@ member SqliteDriver.select(0) required String
 member SqliteDriver.select(1) optional List<Object?> = const <Object?>[]
 member SqliteDriver.transaction method <T> -> Future<T>
 member SqliteDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member SqliteDriver.transaction(timeout:) optional Duration?
 member SqliteDriver.unprepared method -> Future<void>
 member SqliteDriver.unprepared(0) required String
 member SqliteQueryGrammar.compileLimitOffset method -> String
@@ -17371,6 +17399,10 @@ top link(classes:) optional String?
 top link(href:) required String
 top link(id:) optional String?
 top link(rel:) required String
+top listDirectory function -> Stream<FileSystemEntity>
+top listDirectory(0) required Directory
+top listDirectory(followLinks:) optional bool = true
+top listDirectory(recursive:) optional bool = false
 top listReplicaGenerations function -> Future<List<String>>
 top listReplicaGenerations(0) required Disk
 top listReplicaGenerations(1) required String
@@ -18173,7 +18205,7 @@ type MatchPredicate <T extends Object> typedef bool Function(T, Map<String, Stri
 type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
-type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
+type MemoryDisk final class implements Disk, TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
@@ -18276,6 +18308,7 @@ type PgAlarm final class
 type PgCancelBudget final class
 type PgReadHistory final class
 type PgRoundTrip final class
+type PhpEnum final class
 type PhpJsonEncoder final class
 type PhpObject final class
 type Policy <T extends Object> abstract class
@@ -18432,6 +18465,7 @@ type RuleParser abstract final class
 type Rules abstract final class
 type RunsAfterBindings abstract interface class implements Middleware
 type RunsBeforeBindings abstract interface class implements Middleware
+type SafeDirectories final class extends IOOverrides
 type SameRule final class extends Rule
 type SavepointExecutor abstract interface class
 type Schedule final class
