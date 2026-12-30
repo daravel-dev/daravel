@@ -157,7 +157,11 @@ void limitedWriteTests(DatabaseOpener open) {
 
   Future<List<Object?>> viewed() => ids((q) => q.where('views', '>', 0));
 
-  Future<void> refused(Future<Object?> Function() write, String what) async {
+  Future<void> refused(
+    Future<Object?> Function() write,
+    String what, {
+    List<int> viewedBefore = const [],
+  }) async {
     await expectLater(
       write,
       throwsA(
@@ -169,7 +173,7 @@ void limitedWriteTests(DatabaseOpener open) {
       ),
     );
     expect(await ids(), [1, 2, 3, 4, 5, 6]);
-    expect(await viewed(), isEmpty);
+    expect(await viewed(), viewedBefore);
   }
 
   group('limit', () {
@@ -444,7 +448,7 @@ void limitedWriteTests(DatabaseOpener open) {
         'views /* shown */',
         'views -- shown\n',
         '/* it\'s */ views',
-        if (mysql) ...['views # shown\n', "/* */ views # it's"],
+        if (mysql) ...['views # shown\n', "/* */ views # it's\n"],
       ])
         alias: () => posts().selectRaw('id, 10 - id AS $alias'),
     };
@@ -453,7 +457,7 @@ void limitedWriteTests(DatabaseOpener open) {
       final query = selected().orderBy('views').limit(1);
       expect((await query.get()).single['id'], left, reason: alias);
       if (mysql) {
-        await refused(query.delete, 'alias');
+        await refused(query.delete, 'alias', viewedBefore: [1, 2, 3, 4, 5, 6]);
         continue;
       }
       expect(await query.delete(), 1);
