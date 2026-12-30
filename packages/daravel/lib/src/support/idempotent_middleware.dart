@@ -650,7 +650,8 @@ final class IdempotentMiddleware implements Middleware {
 
   /// Writes the record, unless a request that ran after this one lost its
   /// lock was first. [_ended] is no record, nor is an entry that has ended
-  /// since `add` found it.
+  /// since `add` found it. No store writes only where it holds what was read,
+  /// so a record that comes between the last look and `put` is replaced.
   ///
   /// Fails after [lockFor]: a store that hangs says nothing, and the write
   /// has to be tried again. A database stops the statement then, and no
