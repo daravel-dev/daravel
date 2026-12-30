@@ -93,8 +93,9 @@ void _tests({String? databaseUrl}) {
     );
   });
 
-  /// What one load of the page asks, but for the first, which also removes
-  /// old rows (once a minute).
+  /// What one load of the page asks, but for the first write, which also
+  /// removes old rows (once a minute). It is waited for here: the page would
+  /// go on after two seconds, and a slow one would end in the load counted.
   Future<List<String>> asked(String period) async {
     final statements = <String>[];
     Future<void> load() async {
@@ -104,7 +105,10 @@ void _tests({String? databaseUrl}) {
       expect(response.status, 200);
     }
 
-    await load();
+    Clock.fake(DateTime.now());
+    addTearDown(Clock.restore);
+    final recorder = app.container.make<PulseRecorder>();
+    await app.run(() => App.make<PulseStorage>().store(recorder.takeChanges()));
     app.container.make<DatabaseManager>().listen(
       (QueryExecuted query) =>
           statements.add(QueryTally.fingerprint(query.sql)),
