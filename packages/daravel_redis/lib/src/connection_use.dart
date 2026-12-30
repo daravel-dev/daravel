@@ -9,6 +9,10 @@ enum ConnectionUse {
   /// Holds up every command behind it for a time.
   waits,
 
+  /// Asks who has the writes of its own connection: a true answer right behind
+  /// them in one pipeline, and one about nothing on any other connection.
+  asksBack,
+
   /// Changes what the commands behind it do, on this connection only: right
   /// among those of one pipeline, on a connection of their own.
   changesNext,
@@ -54,8 +58,8 @@ enum ConnectionUse {
     'BZPOPMAX': waits,
     'BLMPOP': waits,
     'BZMPOP': waits,
-    'WAIT': waits,
-    'WAITAOF': waits,
+    'WAIT': asksBack,
+    'WAITAOF': asksBack,
     'XREAD': waits,
     'XREADGROUP': waits,
     'MULTI': changesNext,
@@ -99,6 +103,14 @@ enum ConnectionUse {
   static UnsupportedError refusal(RedisArgs args, {required bool cluster}) {
     final name = args.text(0).toUpperCase();
     final own = cluster ? 'dedicated(key: ...)' : 'dedicated()';
+    if (name == 'WAIT' || name == 'WAITAOF') {
+      return UnsupportedError(
+        '$name asks about the writes of the connection it is sent on, and '
+        'would have none of them there. '
+        '${cluster ? '' : 'Send it behind the write in one pipeline(), or '}'
+        '${cluster ? 'Open' : 'open'} a connection with $own and send both on it.',
+      );
+    }
     final instead = switch (name) {
       'SELECT' when cluster => 'A cluster has database 0 only.',
       'SELECT' =>

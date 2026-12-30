@@ -90,10 +90,14 @@ abstract base class RedisClient {
   /// [RedisConnectionException].
   ///
   /// A blocking command ([blockingTimeout]: `BLPOP`, `XREADGROUP … BLOCK`,
-  /// `WAIT`, ...) runs on a connection of its own, so it does not hold up
+  /// ...) runs on a connection of its own, so it does not hold up
   /// the commands pipelined on the shared one, and its [timeout] defaults
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
+  ///
+  /// `WAIT` and `WAITAOF` ask about the writes of their own connection, so
+  /// alone they throw an [UnsupportedError]: send them behind the write in one
+  /// [pipeline], or on a [dedicated] connection (in a cluster, only there).
   ///
   /// A command that changes the connection for those after it (`MULTI`,
   /// `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, `SELECT`) is not sent: all callers
@@ -831,7 +835,8 @@ final class RedisNodeClient extends RedisClient {
     var apart = false;
     for (final args in commands) {
       final use = ConnectionUse.of(args);
-      if (use == ConnectionUse.takesOver) {
+      if (use == ConnectionUse.takesOver ||
+          use == ConnectionUse.asksBack && identical(args, commands.first)) {
         throw ConnectionUse.refusal(args, cluster: false);
       }
       apart = apart || use != null;
