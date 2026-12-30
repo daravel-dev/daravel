@@ -95,12 +95,24 @@ callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
-opens it, the same for every request that borrows it. A `SET` an
-application runs itself stays on that pooled connection, and the pool does
-not reset a connection when it comes back: the next request that borrows
-it gets the value. Scope it to a transaction instead (`SET LOCAL` on
-PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
-connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
+opens it, the same for every request that borrows it. What becomes of a
+`SET` an application runs itself depends on the client:
+
+- **MySQL and MariaDB**: it stays on that pooled connection, which the pool
+  does not reset: the next request that borrows it gets the value.
+- **PostgreSQL**: the pool resets the connection (`DISCARD ALL`, then the
+  settings above) before somebody else gets it, when a statement may have
+  left something in the session: a `SET`, a `LISTEN`, a `PREPARE`, a
+  temporary table, or an advisory lock of the session. The client of Daravel,
+  which is the default, does that after a `CALL` too, and after a `CALL` or a
+  `DO` that failed.
+- **PostgreSQL with `DB_PGSQL_CLIENT=package`**: the same, but not after a
+  `CALL`: what a procedure sets, or locks, stays on the connection.
+
+No client sees what a function sets that a `SELECT` calls. So do not count on
+either: scope a setting to a transaction (`SET LOCAL` on PostgreSQL inside
+`DB.transaction`), or, on MySQL, set it on every connection with
+`DB_INIT_COMMANDS` or `onConnectionOpen`.
 
 MySQL and MariaDB have no `SET LOCAL` that ends with the transaction, and a
 rollback does not take a `SET` back. For what decides which writes the

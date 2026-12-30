@@ -103,12 +103,26 @@ sendiri, yang tidak diekspor: biarkan parameter callback tanpa tipe
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
 level, timeout statement dan lock, `search_path`) dipasang sekali saat pool
-membuka koneksi itu, sama untuk setiap request yang meminjamnya. `SET` yang
-dijalankan aplikasi sendiri tetap menempel pada koneksi pool itu, dan pool
-tidak me-reset koneksi saat dikembalikan: request berikutnya yang
-meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
-PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
-koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
+membuka koneksi itu, sama untuk setiap request yang meminjamnya. Nasib `SET`
+yang dijalankan aplikasi sendiri bergantung pada client-nya:
+
+- **MySQL dan MariaDB**: tetap menempel pada koneksi pool itu, yang tidak
+  di-reset oleh pool: request berikutnya yang meminjamnya mendapat nilai
+  tersebut.
+- **PostgreSQL**: pool me-reset koneksi (`DISCARD ALL`, lalu pengaturan di
+  atas) sebelum dipakai pihak lain, jika sebuah statement mungkin
+  meninggalkan sesuatu di sesi: `SET`, `LISTEN`, `PREPARE`, tabel sementara,
+  atau advisory lock milik sesi. Client milik Daravel, yang menjadi default,
+  melakukannya juga setelah `CALL`, dan setelah `CALL` atau `DO` yang gagal.
+- **PostgreSQL dengan `DB_PGSQL_CLIENT=package`**: sama, tetapi tidak setelah
+  `CALL`: apa yang diatur atau dikunci sebuah procedure tetap menempel pada
+  koneksinya.
+
+Tidak ada client yang melihat apa yang diatur oleh function yang dipanggil
+sebuah `SELECT`. Jadi jangan mengandalkan keduanya: batasi pengaturan ke
+transaksi (`SET LOCAL` di PostgreSQL di dalam `DB.transaction`), atau, di
+MySQL, pasang di setiap koneksi dengan `DB_INIT_COMMANDS` atau
+`onConnectionOpen`.
 
 MySQL dan MariaDB tidak punya `SET LOCAL` yang berakhir bersama transaksi,
 dan rollback tidak membatalkan sebuah `SET`. Untuk pengaturan yang
