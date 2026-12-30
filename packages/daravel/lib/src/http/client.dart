@@ -276,7 +276,8 @@ final class HttpClientFactory {
     io.HttpClient Function()? clientFactory,
     math.Random? random,
     Future<void> Function(Duration wait)? sleep,
-  }) : _clientFactory = clientFactory ?? io.HttpClient.new,
+  }) : _clientFactory = clientFactory ?? _plainClient,
+       _unzips = clientFactory == null,
        _random = random ?? math.Random(),
        _sleep = sleep ?? _delay;
 
@@ -286,6 +287,14 @@ final class HttpClientFactory {
   static Future<void> _delay(Duration wait) => Future<void>.delayed(wait);
 
   final io.HttpClient Function() _clientFactory;
+
+  /// Whether the client gives the answers as they were sent, to be
+  /// uncompressed here ([_Unzipped]).
+  final bool _unzips;
+
+  static io.HttpClient _plainClient() =>
+      io.HttpClient()..autoUncompress = false;
+
   io.HttpClient? _client;
   HttpFake? _fake;
   bool _preventStray = false;
@@ -884,13 +893,21 @@ final class HttpClientFactory {
   /// The body of [incoming]. One that is not compressed as its
   /// `Content-Encoding` says fails with a [FormatException] in dart:io: it is
   /// a failure of the server like any other, as in Laravel.
-  static Stream<List<int>> _decoded(io.HttpClientResponse incoming) =>
-      incoming.handleError(
-        (Object _) => throw const io.HttpException(
-          'The body is not compressed as its Content-Encoding says',
-        ),
-        test: (error) => error is FormatException,
-      );
+  Stream<List<int>> _decoded(io.HttpClientResponse incoming) {
+    final isZipped =
+        _unzips &&
+        incoming.compressionState ==
+            io.HttpClientResponseCompressionState.compressed;
+    final body = isZipped
+        ? Stream<List<int>>.eventTransformed(incoming, _Unzipped.new)
+        : incoming;
+    return body.handleError(
+      (Object _) => throw const io.HttpException(
+        'The body is not compressed as its Content-Encoding says',
+      ),
+      test: (error) => error is FormatException,
+    );
+  }
 
   /// Closes the connection of a response whose body nobody listens to.
   static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
@@ -2476,5 +2493,62 @@ Uri _parseUrl(String url) {
     return Uri.parse(url);
   } on FormatException {
     throw FormatException('Malformed request URL: "${redactUrl(url)}".');
+  }
+}
+
+/// Uncompresses a gzip body. Unlike `gzip.decoder`, and curl, which take what
+/// has come for all of it, this fails when the body ends in the middle, as
+/// that of a server that died with an orderly end of its connection.
+final class _Unzipped implements EventSink<List<int>> {
+  _Unzipped(this._out);
+
+  final EventSink<List<int>> _out;
+  final io.RawZLibFilter _filter = io.RawZLibFilter.inflateFilter(gzip: true);
+  bool _isEmpty = true;
+
+  /// One byte, compressed. zlib does not say whether it is at an end; behind a
+  /// whole body it reads this as one more part, and only then gives that byte.
+  static final Uint8List _mark = Uint8List.fromList(io.gzip.encode([_marked]));
+  static const int _marked = 0x78;
+
+  @override
+  void add(List<int> event) {
+    if (event.isEmpty) return;
+    _isEmpty = false;
+    _filter.process(event, 0, event.length);
+    List<int>? bytes;
+    while ((bytes = _filter.processed()) != null) {
+      _out.add(bytes!);
+    }
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _out.addError(error, stackTrace);
+
+  @override
+  void close() {
+    // Without a body, as the answer to a HEAD.
+    if (!_isEmpty && !_isWhole()) {
+      _out.addError(
+        const io.HttpException('The compressed body was cut short'),
+        StackTrace.current,
+      );
+    }
+    _out.close();
+  }
+
+  bool _isWhole() {
+    final rest = BytesBuilder(copy: false);
+    try {
+      _filter.process(_mark, 0, _mark.length);
+      List<int>? bytes;
+      while ((bytes = _filter.processed(end: true)) != null) {
+        rest.add(bytes!);
+      }
+    } on FormatException {
+      return false;
+    }
+    return rest.length == 1 && rest.takeBytes().single == _marked;
   }
 }
