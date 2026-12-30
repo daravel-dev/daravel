@@ -3368,9 +3368,11 @@ final class Application {
         .._ensureClusterSharesState()
         // What each child would refuse when it starts (a queue or its locks
         // of one isolate, with the isolates and embedded worker handed to
-        // it), refused here once, rather than children that exit and are
-        // started again until the supervisor gives up.
+        // it, or a worker that nothing registered), refused here once, rather
+        // than children that exit and are started again until the supervisor
+        // gives up.
         .._ensureServeable(options)
+        .._ensureEmbeddedWorkers(options.embedWorkers)
         .._warnOfLocalDisks();
       // Said once, here, rather than by every child.
       for (final kept in probe.processLocalState(processCount)) {

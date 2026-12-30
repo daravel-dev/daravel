@@ -323,6 +323,21 @@ void stopWhileBooting(
   );
 
   test(
+    'an embedded worker that nothing registered is refused before the '
+    'processes of APP_PROCESSES start',
+    timeout: const Timeout(Duration(minutes: 6)),
+    () async {
+      final server = await start(const {
+        'APP_PROCESSES': '2',
+        'SERVER_EMBED_WORKERS': 'nobody',
+      });
+      expect(await server.exit(), isNot(0), reason: server.log);
+      expect(server.log, contains('Unknown embedded worker [nobody]'));
+      expect('Unknown embedded worker'.allMatches(server.log), hasLength(1));
+    },
+  );
+
+  test(
     'a child whose supervisor dies while it boots does not go on without it',
     timeout: const Timeout(Duration(minutes: 6)),
     () async {
