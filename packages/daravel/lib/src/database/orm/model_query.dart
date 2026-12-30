@@ -839,7 +839,8 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   /// Only soft deleted models: `deleted_at IS NOT NULL` holds for the whole
   /// query from now on, also after [withTrashed], [withoutGlobalScopes]
-  /// and in [forceDelete].
+  /// and in [forceDelete]. On a model without soft deletes it changes
+  /// nothing that is read, and a bulk write after it is a [StateError].
   ModelQuery<T> onlyTrashed() {
     _onlyTrashed = true;
     _withTrashed = true;
@@ -1908,10 +1909,22 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// write of [kind] with [values]; one that throws stops the write.
   /// Returns the query to write: this one as it is now, a copy, so what the
   /// caller adds to it while the guards run is not part of the write.
+  ///
+  /// A write to soft deleted rows alone ([restore], or one after
+  /// [onlyTrashed]) of a model without soft deletes is a [StateError]:
+  /// nothing would hold it to them, and it would reach every row.
   Future<ModelQuery<T>> _guard(
     BulkWriteKind kind,
     Map<String, Object?> values,
   ) async {
+    if (!definition.softDeletes &&
+        (_onlyTrashed || kind == BulkWriteKind.restore)) {
+      throw StateError(
+        'Model [${definition.table}] does not use soft deletes: '
+        '${_onlyTrashed ? 'onlyTrashed()' : 'restore()'} would write rows '
+        'that were never deleted.',
+      );
+    }
     final query = ModelQuery<T>._copyOf(this);
     final guards = definition.bulkWriteGuards;
     if (guards.isNotEmpty) {
@@ -1980,7 +1993,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
   /// say (Laravel's `restore` writes every matching row). The query itself
-  /// is left as it is.
+  /// is left as it is. A [StateError] on a model without soft deletes.
   Future<int> restore() async {
     final written = {
       definition.deletedAt: null,
