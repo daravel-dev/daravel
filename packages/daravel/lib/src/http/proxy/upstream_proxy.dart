@@ -145,13 +145,15 @@ final class UpstreamProxy {
       } else if (chunked) {
         sending.headers.chunkedTransferEncoding = true;
       }
-      // One deadline for sending the body and getting the answer.
+      // One deadline for sending the body and getting the answer. Asked
+      // first: past it, nothing is sent.
+      final left = _left(deadline);
       answer = await Future<HttpClientResponse>(() async {
         if ((length ?? 0) > 0 || (length == null && chunked)) {
           await sending.addStream(request.bodyStream());
         }
         return sending.close();
-      }).timeout(_left(deadline));
+      }).timeout(left);
       answered = true;
     } on TimeoutException {
       throw const HttpException(504, 'Gateway Timeout');
@@ -258,7 +260,8 @@ final class UpstreamProxy {
         ..set(ShadowParityRunner.header, '1')
         // A body to compare, not to decompress.
         ..set(HttpHeaders.acceptEncodingHeader, 'identity');
-      final answer = await sending.close().timeout(_left(deadline));
+      final left = _left(deadline); // First: past it, nothing is sent.
+      final answer = await sending.close().timeout(left);
       final body = BytesBuilder(copy: false);
       // One deadline for the whole answer: a timeout of the stream would
       // start anew with every chunk.

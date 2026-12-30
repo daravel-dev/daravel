@@ -9,6 +9,7 @@
 - Files and downloads: `If-None-Match` and `If-Range` are compared with the `ETag` that the client was given, also when the application set its own in `headers`: it was never a 304, and its download never resumed. A weak one does not resume a download.
 - Files and downloads: `If-Range` with a date gives the whole file. Two versions of one second have the same date, so a client that went on by it could join halves of both. Every file response has an `ETag`, which a client that resumes has to send where there is one.
 - `withUpstream`: Laravel gets the `Accept-Encoding` and the `User-Agent` of the client, or none when it sent none. Those of `dart:io` went out before each, so a client that had asked for no compression could get `gzip`, and Laravel saw (and logged) two user agents.
+- `withUpstream`: a request whose time is up just as the connection to Laravel opens is not sent any more. It was sent after the client had its 504, on a connection already given up, whose error nobody took.
 
 ### Upgrade notes
 
