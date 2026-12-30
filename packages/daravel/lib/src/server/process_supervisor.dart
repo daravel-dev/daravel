@@ -869,6 +869,9 @@ final class ProcessSupervisor {
         'Process $index (pid ${child.pid}) could not be told that it has taken '
         'over ($error); stopping it.',
       );
+      // From here on, and not only once it has exited: it may drain for longer
+      // than the swap takes.
+      _down[index] = 0;
       unawaited(_end(child));
     }
   }
@@ -1146,8 +1149,8 @@ final class ProcessSupervisor {
       message: [
         message,
         if (down.isNotEmpty)
-          'But process ${down.join(', ')} has exited since and does not '
-              'listen again yet: the log of the server tells why.',
+          'But process ${down.join(', ')} has exited since, or is about to, '
+              'and does not listen again yet: the log of the server tells why.',
         if (left.isNotEmpty)
           'But pid ${left.join(', ')} still runs, though it was to end: it may '
               'answer requests.',

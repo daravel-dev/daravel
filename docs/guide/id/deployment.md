@@ -680,7 +680,7 @@ cukup membaca exit code-nya:
 |---|---|
 | 0 | rilis baru yang melayani |
 | 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink. Atau rilis baru lain yang melayani, yang kini dituju symlink itu, bukan rilis yang meminta. Barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, sebuah proses yang seharusnya tidak melayani lagi (dari rilis sebelumnya, atau dari rilis yang di-rollback) masih berjalan walau sudah di-kill, swap lain menyusul setelah swap ini dan perintahnya tidak tahu rilisnya sendiri (dijalankan dari source), atau waktunya habis |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih atau tidak dapat diberi tahu tentang itu dan sedang diganti, sebuah proses yang seharusnya tidak melayani lagi (dari rilis sebelumnya, atau dari rilis yang di-rollback) masih berjalan walau sudah di-kill, swap lain menyusul setelah swap ini dan perintahnya tidak tahu rilisnya sendiri (dijalankan dari source), atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap

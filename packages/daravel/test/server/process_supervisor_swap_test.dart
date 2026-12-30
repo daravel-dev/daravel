@@ -705,6 +705,41 @@ void main() {
     },
   );
 
+  test('serve:swap gets 2 when a new process could not be told that it has '
+      'taken over, and drains still', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor()..report = report;
+    addTearDown(manager.stop);
+    await manager.start();
+    deafened.add(port + 3);
+    unkillable.add(port + 3);
+    final asked = requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+    final answer = await asked;
+    expect(children[3].exited, isFalse);
+    expect(answer.code, 2);
+    expect(answer.message, contains('process 1'));
+
+    // It is replaced once it has exited, and that one is not down.
+    unkillable.clear();
+    children[3].exit();
+    await pumpUntil(() => children.length == 5);
+  });
+
   test('serve:swap learns that a swap took over, that one was rolled back, '
       'and that a second one is refused', () async {
     final base = await Directory.systemTemp.createTemp('daravel_swap_');

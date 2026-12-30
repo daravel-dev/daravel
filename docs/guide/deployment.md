@@ -624,7 +624,7 @@ deploy script needs only its exit code:
 |---|---|
 | 0 | the new release serves |
 | 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink. Or another new release serves, to which the symlink leads by now, and not the one that asks. The line says why |
-| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, a process that is to serve no more (of the release before, or of one that was rolled back) still runs though it was killed, another swap came after this one and the command does not know its own release (it runs from source), or the time was up |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over or could not be told that it did and is being replaced, a process that is to serve no more (of the release before, or of one that was rolled back) still runs though it was killed, another swap came after this one and the command does not know its own release (it runs from source), or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
