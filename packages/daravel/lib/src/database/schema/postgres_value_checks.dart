@@ -57,6 +57,28 @@ final class PostgresValueChecks {
     Set<String>? names;
     Future<Set<String>> taken() async =>
         names ??= await _names(blueprint.table);
+    // A renamed column keeps the check under its old name, by which no later
+    // change would know it, nor this one when it is run again after a later
+    // statement was refused.
+    Future<String> renamed(String name, String column) async {
+      final next = automaticNames(
+        blueprint.table,
+        column,
+      ).firstWhere((await taken()).add);
+      renames.add(
+        'ALTER TABLE $table RENAME CONSTRAINT ${_quote(name)} '
+        'TO ${_quote(next)}',
+      );
+      return next;
+    }
+
+    for (final MapEntry(key: to, value: from) in before.entries) {
+      if (!blueprint.changedColumns.any((column) => column.name == to)) {
+        for (final name in (await _ours(blueprint.table, from)).keys) {
+          await renamed(name, to);
+        }
+      }
+    }
     for (final column in blueprint.changedColumns) {
       final old = await _ours(
         blueprint.table,
@@ -69,20 +91,10 @@ final class PostgresValueChecks {
       final known = {for (final name in old.keys) name: name};
       final renamedFrom = before[column.name];
       if (renamedFrom != null && old.isNotEmpty) {
-        // A renamed column keeps the check under its old name, by which no
-        // later change would know it, nor this one when it is run again
-        // after a later statement was refused.
         for (final name in [...old.keys]) {
-          final next = automaticNames(
-            blueprint.table,
-            column.name,
-          ).firstWhere((await taken()).add);
+          final next = await renamed(name, column.name);
           old[next] = old.remove(name)!;
           known[next] = known.remove(name)!;
-          renames.add(
-            'ALTER TABLE $table RENAME CONSTRAINT ${_quote(name)} '
-            'TO ${_quote(next)}',
-          );
         }
       }
       if (wanted != null &&

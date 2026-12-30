@@ -106,7 +106,9 @@ final class SchemaBuilder {
         }
       }
       final valueChecks =
-          g is PostgresSchemaGrammar && blueprint.changedColumns.isNotEmpty
+          g is PostgresSchemaGrammar &&
+              (blueprint.changedColumns.isNotEmpty ||
+                  blueprint.renameColumns.isNotEmpty)
           ? PostgresValueChecks(_executor, g)
           : null;
       final checks = await valueChecks?.plan(blueprint);
