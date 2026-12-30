@@ -398,6 +398,10 @@ final class ProfileReport {
   /// own code or the hash of a password.
   double get waitingMs => _idleMs - hashedMs;
 
+  /// How much of [waitingMs] was not for the database.
+  double get _otherMs =>
+      math.max(0, waitingMs - _mean((answer) => answer.databaseUs));
+
   /// How much of [medianMs] was CPU: not more than waiting leaves.
   double get cpuMs => math.min(_processMs, medianMs - waitingMs);
 
@@ -513,6 +517,8 @@ final class ProfileReport {
   ]..sort((a, b) => b.ms.compareTo(a.ms));
 
   Iterable<ProfileFinding> _queryFindings() sync* {
+    // Of several at once each has its time, but the answer only once.
+    double part(double ms) => math.min(ms, medianMs - _otherMs);
     for (final query in queries) {
       final time = _ms(query.timeMs);
       final at = query.asked?.location;
@@ -529,7 +535,7 @@ final class ProfileReport {
           final more => ' $more other places ask it too, less often.',
         };
         yield ProfileFinding(
-          query.timeMs,
+          part(query.timeMs),
           'the same query $times times',
           'The same query $times times ($time)$again$others',
         );
@@ -538,7 +544,7 @@ final class ProfileReport {
             ? ', ${_count(query.count)} times'
             : '';
         yield ProfileFinding(
-          query.timeMs,
+          part(query.timeMs),
           'one query$times',
           'One query takes ${_ms(_each(query))}$times: `${_cut(query.sql, 80)}`'
               '${at == null ? '' : ' ($at)'}. Ask the database for its plan '
@@ -549,7 +555,7 @@ final class ProfileReport {
     final waited = queries.fold(0.0, (sum, q) => sum + q.poolWaitMs);
     if (waited >= 1 && waited >= medianMs / 10) {
       yield ProfileFinding(
-        waited,
+        part(waited),
         'waiting for a database connection',
         'The queries wait ${_ms(waited)} for a free connection: the request '
             'holds them all itself (DB_POOL_SIZE).',
@@ -606,7 +612,7 @@ final class ProfileReport {
   }
 
   Iterable<ProfileFinding> _waitFindings() sync* {
-    final other = waitingMs - _mean((answer) => answer.databaseUs);
+    final other = _otherMs;
     if (other >= 2 && other >= medianMs * .3) {
       yield ProfileFinding(
         other,
@@ -631,9 +637,7 @@ final class ProfileReport {
     if (findings.firstOrNull case final first? when first.ms >= medianMs * .2) {
       final outside = outsideMs > first.ms;
       if (first.explained && !outside) {
-        // The database can be asked for several things at once.
-        final ms = first.ms > medianMs ? medianMs : first.ms;
-        return '$takes: ${_ms(ms)} of it is ${first.clause}.';
+        return '$takes: ${_ms(first.ms)} of it is ${first.clause}.';
       }
       second = _second;
       final ms = outside ? outsideMs : first.ms;

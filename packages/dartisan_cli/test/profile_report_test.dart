@@ -562,7 +562,7 @@ void main() {
       ]),
     );
     expect(
-      report.findings.last.sentence,
+      report.findings.first.sentence,
       startsWith('The answer waits 60.0 ms for something that is not the'),
     );
   });
@@ -595,6 +595,30 @@ void main() {
       expect(
         _first(report(cpu: 40000, wait: 60000, queries: const [many])),
         endsWith('; the slowest query takes 30.0 ms in 25 runs.'),
+      );
+    });
+
+    test('a wait that is longer than two queries at once, whose time '
+        'together is more', () {
+      const twice = ProfiledQuery('select 1', count: 2, timeMs: 80);
+      ProfileReport report(int database) => ProfileReport(
+        _of([
+          ProfiledAnswer(
+            latencyUs: 100000,
+            waitUs: 100000,
+            databaseUs: database,
+            queries: const [twice],
+          ),
+        ]),
+      );
+      expect(
+        _first(report(40000)),
+        'GET /orders takes 100 ms: 60.0 ms of it is waiting, and not for the '
+        'database; the slowest query takes 80.0 ms in 2 runs.',
+      );
+      expect(
+        _first(report(60000)),
+        'GET /orders takes 100 ms: 60.0 ms of it is one query, 2 times.',
       );
     });
 
