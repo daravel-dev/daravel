@@ -238,7 +238,7 @@ final class EmbeddedWorkers {
   Future<void> send(String name, Object? message) async {
     final embedded = custom.contains(name) ? _running[name] : null;
     if (embedded != null) {
-      (await embedded.inbox).send(_EmbeddedMessage(message));
+      (await embedded.inboxOrEnd)?.send(_EmbeddedMessage(message));
     }
   }
 
@@ -479,11 +479,7 @@ final class EmbeddedWorkers {
     }
 
     Future<void> stopOne(_EmbeddedIsolate embedded) async {
-      // One that ended before it sent its port needs no message.
-      final inbox = await Future.any<SendPort?>([
-        embedded.inbox,
-        embedded.done.then((_) => null),
-      ]);
+      final inbox = await embedded.inboxOrEnd;
       // Three quarters of the time left, for the scheduler to wait on the
       // tasks under way and release their locks before it is killed.
       inbox?.send(left().inMilliseconds * 3 ~/ 4);
@@ -556,6 +552,11 @@ final class _EmbeddedIsolate {
   final Isolate isolate;
   final Future<SendPort> inbox;
   final Future<void> done;
+
+  /// [inbox], or null for one that ended before it sent its port: it needs no
+  /// message.
+  Future<SendPort?> get inboxOrEnd =>
+      Future.any<SendPort?>([inbox, done.then((_) => null)]);
 
   /// That it waits to begin ([EmbeddedWorkers.startHeld]), or ended.
   final Future<void> booted;

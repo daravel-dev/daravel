@@ -8,3 +8,4 @@
 - `Container.extend` of a singleton that is a `Future` holds when that future fails: it is built again for the next request, and was then used without the decorator.
 - `dartisan down` while the application is down already, or on a server that reads the file at that moment, no longer lets requests see it without its options: the `down` file is written beside its place and moved there, where a reader could find it empty and answer `503` on the paths of `--except` and to a visitor with the bypass cookie, and a full disk left it empty. Two `dartisan up` at once are no error any more.
 - `.idempotent()`: a request that lost its lock (its isolate stood still) and stores its answer late no longer replaces the answer of the request that ran meanwhile, when an older entry of the key ended just then.
+- `EmbeddedWorkers.send` to a worker that is killed before it could take messages returns, where its caller waited for ever.
