@@ -435,7 +435,9 @@ menghapusnya.
 Setiap store menyimpan job yang selesai dan yang di-silence selama 60
 menit, job yang gagal dan job dari tag yang dipantau selama 7 hari, serta
 24 snapshot terakhir per nama job dan per queue. `withHorizon` tidak punya
-parameter untuk waktu-waktu ini.
+parameter untuk waktu-waktu ini. Store `database` menyimpan hitungan di balik
+snapshot-nya selama dua setengah jam: ambil snapshot sedikitnya setiap jam,
+atau ada job yang tidak terhitung.
 
 Store `database` dan `redis` memungkinkan dashboard di proses lain, atau di
 mesin lain, membaca yang dicatat worker. Keduanya menampung catatan dan

@@ -295,6 +295,17 @@ void main() {
       expect(await snapshotAt(900), [1, 0, 2]);
     });
 
+    test('is there still for one that is taken each hour', () async {
+      await commit(1, 100);
+      await snapshotAt(3600);
+      await commit(2, 3700);
+      await snapshotAt(7200);
+      // As the workers do while they write, and `horizon:prune`.
+      Clock.travelTo(start.add(const Duration(seconds: 10790)));
+      await master.prune();
+      expect(await snapshotAt(10800), [1, 1]);
+    });
+
     test('is not what a release without a cursor has counted', () async {
       await commit(1, 99);
       await app.run(

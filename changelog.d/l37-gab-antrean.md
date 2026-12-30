@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - A job that calls `ctx.delete()` and then throws is gone, as in Laravel: it is not tried again, and is neither in `failed_jobs` nor told to `failed()` or a `JobFailed` listener. `JobExceptionOccurred` still comes, with `willRetry: false`, and the worker logs the error. A job that should fail there calls `ctx.fail(error)`.
+- Horizon, `HORIZON_STORE=database`: take a `horizon:snapshot` each hour at least (the guide has one every five minutes). With more time between two of them the metrics miss jobs, also some that a snapshot of 1.36 counted. `horizon_job_counts` keeps its rows of completed jobs for two and a half hours instead of one.
 
 ### Fixed
 
@@ -9,3 +10,4 @@
 - A job with a `timeout` shorter than a minute could be given to a second worker, and use up its tries without having run, while the first one waited for a slow `JobProcessing` listener: that listener has a minute at least, but the reservation was kept only for the job's `timeout`. With `QUEUE_RETRY_AFTER` under a minute the other worker took the job meanwhile. The reservation is kept for as long as the listener is waited for.
 - The notes of the scheduler about the tasks it has begun, now kept for a day, are kept for two minutes in a cache store that ends with the process (`process`, the default, and `memory`), where no later scheduler could read them. With the embedded scheduler seven tasks that run each minute filled the 10 000 places of that store, and pushed out what the application had in it: values without an end, sessions, answers kept for `Idempotency-Key`.
 - `Scheduler.run(time)` with a time that the clock of a server had not reached yet (a time from the database, a few seconds ahead): an `onOneServer()` task ran on that server and again on the next one, as its lock ended when that minute began, or it was left out on the server as one that came 23 hours late. The lock of a run less than an hour ahead is that of its minute now. `schedule:run`, `schedule:work` and the embedded scheduler go by their own clock and were right.
+- Horizon, `HORIZON_STORE=database`: with `horizon:snapshot` once an hour the metrics counted no completed job. A snapshot counts the jobs that the one before it saw, since this version, and those had been trimmed after 60 minutes. The rows of `horizon_job_counts` are kept for two and a half hours now; the lists of jobs stay as they are.

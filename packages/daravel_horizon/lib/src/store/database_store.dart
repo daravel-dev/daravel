@@ -504,13 +504,17 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
               ..where('at', '<', failed);
           }),
     );
+    // A snapshot counts what the one before it saw, so jobs of up to two of
+    // them ago: with one each [retention] they have to be here so long, and
+    // for one that comes late. What reads the counts asks for their time.
+    final counted = now - (retention * 2.5).inMilliseconds;
     await trim(
       'horizon_job_counts',
       (q) => q
           .where((QueryBuilder w) {
             w
               ..where('status', '!=', 'failed')
-              ..where('at', '<', finished);
+              ..where('at', '<', counted);
           })
           .orWhere((QueryBuilder w) {
             w

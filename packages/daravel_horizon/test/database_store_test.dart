@@ -278,9 +278,12 @@ void main() {
       await store.record(at('new', 'completed'));
       await store.flush();
       expect(await rows(), 5, reason: '2 trimmed by the write');
-      // The 3 old jobs left, and their 3 rows in horizon_job_counts.
-      expect(await store.prune(), 6);
+      // The 3 old jobs left; the 5 rows in horizon_job_counts stay for the
+      // snapshots, two and a half times as long.
+      expect(await store.prune(), 3);
       expect(await rows(), 2, reason: 'new, and the failed one kept');
+      Clock.travelTo(start.add(const Duration(minutes: 151)));
+      expect(await store.prune(), 6, reason: 'those 5, and the job new');
     });
 
     /// An application on a fresh set of tables, closed after the test.
