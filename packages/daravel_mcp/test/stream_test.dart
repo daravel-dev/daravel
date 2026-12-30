@@ -249,6 +249,22 @@ void main() {
         ]);
       });
     }
+
+    test('sends a message on one stream when a newer one takes over: on the '
+        'older what came before it, on the newer the rest', () async {
+      await boot(const {'MCP_STREAM_POLL': '300ms'});
+      final older = await connect();
+      // Past its first look, the one at which it asks whose stream it is.
+      await wait(100);
+      await push('before');
+      final newer = await connect();
+      await push('after');
+      await older.waitFor(() => older.done);
+      await newer.waitFor(() => newer.events.isNotEmpty);
+      await wait(700);
+      expect(sent(older), ['1 before']);
+      expect(sent(newer), ['2 after']);
+    });
   });
 
   test('ending the session ends its stream', () async {

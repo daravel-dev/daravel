@@ -584,13 +584,14 @@ final class McpHttpEndpoint {
       return refusal;
     }
     final id = found.session!.id!;
-    final owner = McpSessionStore.newId();
-    await store.claimStream(id, owner);
     final last = await store.lastEvent(id);
     final seen = int.tryParse(request.header('last-event-id') ?? '') ?? last;
     // A number that was not given yet: the store has lost the count, and all
     // that it has counted since is new to the client.
     final start = max(seen > last ? 0 : seen, max(0, last - store.replay));
+    // It says where this stream begins: the older one ends there.
+    final owner = '${McpSessionStore.newId()} $start';
+    await store.claimStream(id, owner);
     return Response.sse(
       _outbox(store, id, owner, start, config.streamPollInterval),
       endStreamWith: null,
@@ -600,7 +601,8 @@ final class McpHttpEndpoint {
 
   /// The messages queued for session [id] after event [start], polled every
   /// [interval] until the client goes, the session ends or a newer stream
-  /// of the session takes over.
+  /// of the session takes over: what came before the newer one began is
+  /// still sent here, and nothing after it.
   Stream<Object?> _outbox(
     McpSessionStore store,
     String id,
@@ -632,24 +634,37 @@ final class McpHttpEndpoint {
       }
       busy = true;
       try {
-        if (ticks++ % 5 == 0) {
-          if (await store.streamOwner(id) != owner ||
-              await store.find(id) == null) {
-            stop();
-            return;
-          }
+        final looks = ticks++ % 5 == 0;
+        if (looks && await store.find(id) == null) {
+          stop();
+          return;
         }
         final batch = await store.eventsAfter(
           id,
           cursor,
           skipGaps: gapPolls >= 3,
         );
+        // Asked once they are read: a newer stream that has begun by now
+        // sends them itself.
+        final current = looks || batch.events.isNotEmpty
+            ? await store.streamOwner(id)
+            : owner;
+        final end = current == owner
+            ? null
+            : int.tryParse(current?.split(' ').last ?? '') ?? cursor;
         for (final (number, text) in batch.events) {
           if (stopped) {
             return;
           }
+          if (end != null && number > end) {
+            break;
+          }
           controller.add(SseEvent(text, event: 'message', id: '$number'));
           cursor = number;
+        }
+        if (end != null && (batch.gap ?? end + 1) > end) {
+          stop();
+          return;
         }
         if (batch.gap == null) {
           gap = null;
