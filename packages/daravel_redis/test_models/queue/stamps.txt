@@ -32,7 +32,7 @@ packages/daravel_horizon/lib/src/master.dart
   2edf9dc9a922 HorizonMaster._afterCrash: Queue.Crash Queue.Reclaim
   397833650f63 HorizonMaster._afterTimeout: Queue.Crash Queue.Reclaim
   8891946f8d77 HorizonMaster._hold: Queue.Hold
-  1f7ce968b4e1 HorizonMaster._markIfFails: Queue.Hold
+  57821cf46daa HorizonMaster._markIfFails: Queue.Hold
   9a92d06f28b6 HorizonMaster._afterStopKill: Queue.Crash Queue.Reclaim
 
 packages/daravel/lib/src/queue/failure_record.dart
@@ -58,7 +58,7 @@ packages/daravel/lib/src/queue/queue_manager.dart
   be0eaee4bb6b JobProcessor._processHeld: Queue.Pop
   982b0b2e421a JobProcessor._process/begin: Queue.Pop
   0eb1021e3b7c JobProcessor._process/_fail: Queue.Pop Queue.Ran Queue.Owns
-  935282302ade JobProcessor._process/_finish: Queue.DeleteOwned Queue.Announce Queue.LostDelete
+  802f4347f625 JobProcessor._process/_finish: Queue.DeleteOwned Queue.Announce Queue.LostDelete
   9821fe4daaca JobProcessor._process/_release: Queue.Release
   fc28ea8e335e JobProcessor._alreadyExceeded: Queue.Ran Queue.Last
   e4b0bb9c3432 _Reservation.begin: Queue.Pop

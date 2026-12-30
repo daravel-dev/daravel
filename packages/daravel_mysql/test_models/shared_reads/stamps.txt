@@ -58,8 +58,8 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/time_limit.dart
   89d66abc817c TimeLimit._rang: Shared.Grace
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
-  4e4a125052df MySQLConnectionPool.takeReady: Shared.Ask
-  53bc220ee07c MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
+  b9cc39324fc0 MySQLConnectionPool.takeReady: Shared.Ask
+  ff7a4691191d MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
   606ca34e33e3 MySQLConnectionPool._queue: Shared.Open
   c05021a7e649 MySQLConnectionPool._createAndTrackConnection: Shared.Opened Shared.OpenFails Shared.Lost
   dba34f32fa44 MySQLConnectionPool._releaseConnection: Shared.Back
