@@ -2172,6 +2172,63 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
   }
 
+  test('two requests that need one permission at once get the same', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final [one, two] = await Future.wait([
+        Permission.findOrCreate('posts.edit'),
+        Permission.findOrCreate('posts.edit'),
+      ]);
+      expect(two.id, one.id);
+      await expectLater(
+        Permission.create('posts.edit'),
+        throwsA(isA<PermissionAlreadyExists>()),
+      );
+      expect(await DB.table('permissions').count(), 1);
+    });
+  });
+
+  test('a permission made on another connection during a transaction is the '
+      'one findOrCreate returns there, and create says it exists', () async {
+    final app = await migrated();
+    final other = await boot();
+    addTearDown(Permission.definition.observers.clear);
+    late Permission theirs;
+    // Another request that commits between the check and the insert.
+    void race(String name) => Permission.definition.observers.add(
+      _BeforeInsert(() async {
+        Permission.definition.observers.clear();
+        theirs = await Zone.root.run(
+          () => other.run(() => Permission.create(name)),
+        );
+      }),
+    );
+    await app.run(() async {
+      final exists = throwsA(isA<PermissionAlreadyExists>());
+      final blind = await snapshotOnly();
+      await DB.transaction(() async {
+        await member('Ana');
+        race('read');
+        if (blind) {
+          // No read of the transaction can see it.
+          await expectLater(Permission.findOrCreate('read'), exists);
+        } else {
+          expect((await Permission.findOrCreate('read')).id, theirs.id);
+        }
+        // The transaction is still usable.
+        expect(await DB.table('users').count(), 1);
+      });
+      await DB.transaction(() async {
+        race('write');
+        await expectLater(Permission.create('write'), exists);
+      });
+      race('delete');
+      expect((await Permission.findOrCreate('delete')).id, theirs.id);
+      expect(await DB.table('users').count(), 1);
+      expect(await DB.table('permissions').count(), 3);
+    });
+  }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
+
   group('two requests that sync, each on a connection of its own:', () {
     // Ours has written and not committed yet when theirs begins; it commits
     // once theirs has ended or waited for a second.
@@ -4089,5 +4146,18 @@ final class _TeamSwitch extends ServiceProvider {
         setPermissionsTeamId(9);
       }
     });
+  }
+}
+
+/// Runs a callback before a permission is inserted.
+final class _BeforeInsert extends ModelObserver<Permission> {
+  _BeforeInsert(this._run);
+
+  final Future<void> Function() _run;
+
+  @override
+  Future<bool?> creating(Permission model) async {
+    await _run();
+    return null;
   }
 }

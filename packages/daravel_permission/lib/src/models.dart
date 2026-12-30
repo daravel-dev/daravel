@@ -380,17 +380,39 @@ final class Permission extends Model {
       PermissionRegistrar.current.getPermissionsTeamId();
 
   /// Creates a permission; throws [PermissionAlreadyExists] when [guard] has
-  /// one by that name.
+  /// one by that name, also one that another request made meanwhile.
   static Future<Permission> create(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     if (await _find(name, guardName) != null) {
       throw PermissionAlreadyExists(name, guardName);
     }
-    return query().create({'name': name, 'guard_name': guardName});
+    final permission = query().make({'name': name, 'guard_name': guardName});
+    try {
+      // As in [Role.create]: in a savepoint inside a transaction, and read
+      // again after a refusal, which another index may have made.
+      await DB.transaction(permission.save);
+    } on UniqueConstraintViolationException {
+      final blind = await Role._seesOnlySnapshot();
+      if (!blind && await _find(name, guardName, locked: true) == null) {
+        rethrow;
+      }
+      throw PermissionAlreadyExists(name, guardName);
+    }
+    return permission;
   }
 
-  static Future<Permission?> _find(String name, String guard) =>
-      query().where('name', name).where('guard_name', guard).first();
+  /// The permission [name] of [guard]; with [locked], also one committed
+  /// since the transaction began, as in [Role._find].
+  static Future<Permission?> _find(
+    String name,
+    String guard, {
+    bool locked = false,
+  }) async {
+    final named = query().where('name', name).where('guard_name', guard);
+    final lock =
+        locked && (await DB.manager.executor()).dialect != SqlDialect.postgres;
+    return (lock ? named.sharedLock() : named).first();
+  }
 
   /// The permission [name]; throws [PermissionDoesNotExist] without one.
   static Future<Permission> findByName(String name, {String? guard}) async {
@@ -409,10 +431,24 @@ final class Permission extends Model {
         _missing(guardName, PermissionDoesNotExist.withId(id, guardName));
   }
 
-  /// The permission [name], created when missing.
+  /// The permission [name], created when missing; the one that another
+  /// request made meanwhile, when there is one.
   static Future<Permission> findOrCreate(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ?? create(name, guard: guardName);
+    final found = await _find(name, guardName);
+    if (found != null) {
+      return found;
+    }
+    try {
+      return await create(name, guard: guardName);
+    } on PermissionAlreadyExists {
+      final locked = !await Role._seesOnlySnapshot();
+      final made = await _find(name, guardName, locked: locked);
+      if (made == null) {
+        rethrow;
+      }
+      return made;
+    }
   }
 
   /// [permissions] (a name, an id, a [Permission], or a list of them) as stored
