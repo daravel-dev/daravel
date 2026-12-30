@@ -109,6 +109,18 @@ base mixin HasRoles on Model {
       },
   ];
 
+  /// [_roles] to give in [team]: a [Role] of another team is refused as its
+  /// id is. Taking such a role away stays possible.
+  Future<List<Role>> _rolesToGive(Object roles, Object? team) async {
+    final found = await _roles(roles, team);
+    for (final role in found) {
+      if (role.teamId case final own? when '$own' != '$team') {
+        throw RoleDoesNotExist.withId(role.id, guardName);
+      }
+    }
+    return found;
+  }
+
   /// Gives this model [roles]: a name, a [Role], an id, or a list of them.
   ///
   /// With `PERMISSION_TEAMS` on, they are given in the current team, which
@@ -116,7 +128,7 @@ base mixin HasRoles on Model {
   /// another team is not found.
   Future<void> assignRole(Object roles) async {
     final team = _changeTeam();
-    await _assign(await _roles(roles, team), team, _newType);
+    await _assign(await _rolesToGive(roles, team), team, _newType);
   }
 
   Future<void> _assign(List<Role> roles, Object? team, String type) async {
@@ -155,10 +167,11 @@ base mixin HasRoles on Model {
   }
 
   /// Replaces this model's roles (of its guard) with [roles]; with
-  /// `PERMISSION_TEAMS` on, in the current team, which must be set.
+  /// `PERMISSION_TEAMS` on, in the current team, which must be set; a role
+  /// of another team is not found.
   Future<void> syncRoles(Object roles) async {
     final team = _changeTeam();
-    final resolved = await _roles(roles, team);
+    final resolved = await _rolesToGive(roles, team);
     final type = _newType;
     await replaceHeld(
       this,

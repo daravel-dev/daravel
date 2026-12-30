@@ -401,10 +401,24 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       );
 
       setPermissionsTeamId(1);
-      // A role of another team given as an object is not held here, as
-      // Spatie's relation leaves it out.
+      // Nor is a role of another team given as an object. Spatie writes the
+      // row, which its relation then leaves out.
       final auditor = await Role.create('auditor', team: 2);
-      await ana.assignRole(auditor);
+      for (final given in <Object>[
+        auditor,
+        [admin, auditor],
+      ]) {
+        final refused = throwsA(isA<RoleDoesNotExist>());
+        await expectLater(ana.assignRole(given), refused);
+        await expectLater(ana.syncRoles(given), refused);
+      }
+      // A row that is there all the same can be taken away.
+      await DB.table('model_has_roles').insert({
+        'role_id': auditor.id,
+        'model_type': r'App\Models\User',
+        'model_id': ana.key,
+        'team_id': 1,
+      });
       expect(await ana.hasRole('auditor'), isFalse);
       await DB.table('model_has_roles').where('role_id', auditor.id).delete();
       expect(await ana.hasRole('admin'), isFalse, reason: 'given in team 2');
