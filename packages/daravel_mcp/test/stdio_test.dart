@@ -267,6 +267,37 @@ void main() {
     expect(stdio.lines, hasLength(1));
   });
 
+  test('what is cancelled while it waits takes no room', () async {
+    var users = 0;
+    final stdio = StdioHarness(
+      app,
+      server,
+      maxConcurrency: 1,
+      actingAs: () {
+        users++;
+        return null;
+      },
+    )..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+    await stdio.response(1);
+    stdio.send(request(2, 'tools/call', {'name': 'slow'}));
+    await slowStarted.future;
+    for (final id in [3, 4]) {
+      stdio
+        ..send(request(id, 'ping', {'x': 'y' * 1500}))
+        ..send(cancel(id));
+    }
+    stdio
+      ..send(request(5, 'ping', {'x': 'y' * 1500}))
+      ..send(cancel(2));
+    expect(await slowFinished.future, isTrue, reason: 'cancelled in time');
+    await stdio.close();
+    expect(
+      [for (final message in stdio.messages) (message! as Map)['id']],
+      [1, 5],
+    );
+    expect(users, 3);
+  });
+
   test(
     'what waits is read up to maxLineBytes, and all of it answered',
     () async {

@@ -101,6 +101,14 @@ final class McpStdioRunner {
           ahead.removeWhere(
             (message) => message is Map<String, Object?> && message['id'] == id,
           );
+          waiting.removeWhere((entry) {
+            final (payload, bytes) = entry;
+            if (payload is! Map<String, Object?> || ahead.contains(payload)) {
+              return false;
+            }
+            waitingBytes -= bytes;
+            return true;
+          });
           server.cancelRequest(session, id, params['reason']);
           return true;
         }
