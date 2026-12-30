@@ -230,6 +230,31 @@ void main() {
       expect(await limiter.attempts('k', minute), 32);
     });
 
+    test('from the wait too when it came after the question', () async {
+      for (var i = 0; i < 31; i++) {
+        expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+      }
+      // The coordinator counts the nine that are left as leased, and is asked
+      // for the wait before that lease is here.
+      final counted = Completer<void>();
+      final arrives = Completer<void>();
+      late final Future<RateLimitResult> last;
+      remote.beforeAnswer = (op) async {
+        if (op == 'availableIn') {
+          arrives.complete();
+          expect((await last).allowed, isTrue);
+        } else if (!counted.isCompleted) {
+          counted.complete();
+          await arrives.future;
+        }
+      };
+      last = limiter.attempt('k', 40, minute);
+      await counted.future;
+
+      expect(await limiter.availableIn('k', 40, minute), Duration.zero);
+      expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+    });
+
     test('for the limit only that it is of', () async {
       for (var i = 0; i < 32; i++) {
         expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);

@@ -1327,7 +1327,6 @@ final class ProcessRateLimitStore implements RateLimitStore {
     int maxAttempts,
     Duration decay,
   ) async {
-    final lease = _leases[key];
     return Duration(
       milliseconds: await _ask(
         RateLimitMessage(
@@ -1337,9 +1336,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
           decayMs: decay.inMilliseconds,
         ),
         () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
-        // The next attempt spends one of them, if it is of the same limit.
-        answered: (left) =>
-            lease?.limit == maxAttempts && _unspent(key, lease) > 0 ? 0 : left,
+        // The next attempt spends one of them, if it is of the same limit:
+        // also of a lease that came after the coordinator was asked.
+        answered: (left) {
+          final lease = _leases[key];
+          return lease?.limit == maxAttempts && _unspent(key, lease) > 0
+              ? 0
+              : left;
+        },
       ),
     );
   }
@@ -1655,8 +1659,10 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
 
   /// As in Laravel, [Limit.none] counts with the limits that have no key, so
   /// that these keep their counter where it stands in for one of them.
-  static bool _sharesKey(Limit limit, List<Limit> limits) =>
-      limits.where((other) => _keyOf(other) == _keyOf(limit)).length > 1;
+  static bool _sharesKey(Limit limit, List<Limit> limits) => limits
+      .where((other) => _keyOf(other) == _keyOf(limit))
+      .skip(1)
+      .isNotEmpty;
 
   static String _keyOf(Limit limit) => '${limit.key ?? ''}';
 

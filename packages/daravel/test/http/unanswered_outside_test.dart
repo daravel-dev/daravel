@@ -148,7 +148,7 @@ void main() {
       expect(waited, hasLength(3));
       final together = waited
           .where((duration) => !duration.isNegative)
-          .reduce((one, other) => one + other);
+          .fold(Duration.zero, (one, other) => one + other);
       // A timer may ring a moment early, and what is left is waited for.
       expect(together, lessThan(time * 1.5));
     });
