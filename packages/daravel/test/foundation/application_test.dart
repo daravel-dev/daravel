@@ -143,14 +143,20 @@ void main() {
     });
   }
 
-  test('empty shadow settings are unset', () async {
-    final app = _builder({
-      'UPSTREAM_SHADOW_SAMPLE': '',
-      'UPSTREAM_SHADOW_MAX_CONCURRENCY': '',
-    }).withUpstream(url: 'http://127.0.0.1:1').create();
-    addTearDown(app.shutdown);
-    await app.boot();
-  });
+  // The second is read with a sample above 0 only.
+  for (final sample in ['', '1']) {
+    test(
+      'empty shadow settings are unset, with the sample "$sample"',
+      () async {
+        final app = _builder({
+          'UPSTREAM_SHADOW_SAMPLE': sample,
+          'UPSTREAM_SHADOW_MAX_CONCURRENCY': '',
+        }).withUpstream(url: 'http://127.0.0.1:1').create();
+        addTearDown(app.shutdown);
+        await app.boot();
+      },
+    );
+  }
 
   group('two applications in one isolate (#889)', () {
     Application? appOf() => Container.currentOrNull?.make<Application>();
