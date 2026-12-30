@@ -2719,16 +2719,20 @@ final class QueryBuilder implements Subquery {
     Future<bool> write() async {
       // An update of no row may have come after a delete by another
       // connection: the row is asked for again, and inserted when it is gone.
-      // One that is there may hold the values already, which MySQL counts as
-      // none too, or have been inserted since: it is written once more. An
-      // update of none tells elsewhere that it is gone again.
       if (await q.exists()) {
         if (changes.isEmpty || await q.update(changes) > 0) {
           return true;
         }
-        if (await q.exists() &&
-            (await q.update(changes) > 0 ||
-                (dialect?.isMySqlFamily ?? false))) {
+        if (dialect?.isMySqlFamily ?? false) {
+          // One that holds the values already counts as none here, and is not
+          // written again, for its triggers. A locking read sees the row as it
+          // is, a plain one that of the transaction's snapshot.
+          if (await (q.clone()..lockForUpdate()).exists()) {
+            return true;
+          }
+        } else if (await q.exists() &&
+            // It has been inserted since, or a trigger leaves the update out.
+            (await q.update(changes) > 0 || await q.exists())) {
           return true;
         }
       }

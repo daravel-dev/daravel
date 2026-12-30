@@ -137,7 +137,9 @@ void conditionHoldTests(DatabaseOpener open) {
       db.listen((query) {
         if (query.sql.startsWith('SELECT EXISTS')) {
           seen++;
-          others.add(jobs().delete(1));
+          if (seen < 3) {
+            others.add(jobs().delete(1));
+          }
         } else if (query.sql.startsWith('UPDATE') && seen == 1) {
           others.add(jobs().insert({'id': 1, 'status': 'pending'}));
         }
@@ -145,6 +147,46 @@ void conditionHoldTests(DatabaseOpener open) {
       final done = await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
       expect(await Future.wait(others), [1, 1, 1]);
       expect(done, isTrue);
+      expect((await jobs().find(1))?['status'], 'new');
+      expect(await jobs().count(), 3);
+    });
+
+    test('a row that a trigger keeps as it is is no second row', () async {
+      switch (db.grammarFor().dialect) {
+        case SqlDialect.sqlite:
+          await db.unprepared(
+            'CREATE TRIGGER ch_kept BEFORE UPDATE ON ch_jobs '
+            'BEGIN SELECT RAISE(IGNORE); END',
+          );
+        case SqlDialect.postgres:
+          await db.unprepared(
+            'CREATE TRIGGER ch_kept BEFORE UPDATE ON ch_jobs FOR EACH ROW '
+            'EXECUTE FUNCTION suppress_redundant_updates_trigger()',
+          );
+        case _:
+          markTestSkipped('no trigger leaves an update out there');
+          return;
+      }
+      expect(
+        await jobs().updateOrInsert({'status': 'closed'}, {'id': 2}),
+        isTrue,
+      );
+      expect(await jobs().count(), 3);
+    });
+
+    test('writes the row that is gone behind the snapshot of its '
+        'transaction', () async {
+      if (db.grammarFor().dialect == SqlDialect.sqlite) {
+        markTestSkipped('one connection');
+        return;
+      }
+      final other = open();
+      addTearDown(other.closeAll);
+      await db.transaction(() async {
+        expect((await jobs().find(1))?['status'], 'open');
+        expect(await other.table('ch_jobs').delete(1), 1);
+        await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
+      });
       expect((await jobs().find(1))?['status'], 'new');
       expect(await jobs().count(), 3);
     });
