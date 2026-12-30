@@ -48,6 +48,21 @@ final class _Comment extends Model {
   ModelDefinition<_Comment> get modelDefinition => definition;
 }
 
+final class _Video extends Model {
+  static final ModelDefinition<_Video> definition = ModelDefinition<_Video>(
+    table: 'videos',
+    factory: _Video.new,
+    timestamps: false,
+    relations: {
+      'user': () =>
+          BelongsTo<_User>(() => _User.definition, foreignKey: 'channel_id'),
+    },
+  );
+
+  @override
+  ModelDefinition<_Video> get modelDefinition => definition;
+}
+
 void main() {
   late DatabaseManager db;
   var selects = 0;
@@ -169,6 +184,20 @@ void main() {
         [71],
       ],
     );
+  });
+
+  test('a collection of two models: each by its own relation', () async {
+    await db.statement(
+      'CREATE TABLE videos (id INTEGER PRIMARY KEY, channel_id INTEGER, '
+      'user_id INTEGER)',
+    );
+    await db.statement('INSERT INTO videos VALUES (5, 2, 1)');
+    final post = (await _Post.definition.query(db: db).find(10))!;
+    await post.load('user');
+    final video = (await _Video.definition.query(db: db).find(5))!;
+    await ModelCollection<Model>([post, video]).loadMissing(['user']);
+    expect(video.related<_User>('user').key, 2);
+    expect(post.related<_User>('user').key, 1);
   });
 
   test('nothing loaded yet: one query for each level, as with load', () async {

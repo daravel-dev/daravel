@@ -1418,13 +1418,12 @@ abstract base class Model extends _ModelHooks {
       if (own != null && !identical(own, running.transaction)) {
         return;
       }
-      // When it was refused, this one tries for itself.
+      await running.done.future;
       // When it was refused, this one tries for itself. Any other error, such
       // as that of a listener, may stand beside a row that was made.
       if (running.failure case (final error, final stack)?) {
         Error.throwWithStackTrace(error, stack);
       }
-      await running.done.future;
     }
   }
 
@@ -1489,12 +1488,12 @@ abstract base class Model extends _ModelHooks {
     );
     final Object? id;
     try {
+      id = await insert;
     } on Object catch (error, stack) {
       if (error is! QueryException) {
         running.failure = (error, stack);
       }
       rethrow;
-      id = await insert;
     } finally {
       if (identical(_inserting, running)) {
         _inserting = null;
@@ -2483,16 +2482,21 @@ abstract base class Model extends _ModelHooks {
     );
   }
 
-  /// Loads the path [relation] on those of [models], all of one definition,
-  /// that lack its first relation, and the rest of it under the others, as
-  /// Laravel's `loadMissingRelation`.
+  /// Loads the path [relation] on those of [models] that lack its first
+  /// relation, and the rest of it under the others, as Laravel's `loadMissingRelation`.
   @internal
   static Future<void> loadMissingOn(List<Model> models, String relation) async {
     if (models.isEmpty) {
       return;
     }
-    final (:root, :nested) = _rootOf(relation);
     final modelDefinition = models.first.modelDefinition;
+    if (models.any((m) => !identical(m.modelDefinition, modelDefinition))) {
+      for (final group in _byDefinition(models)) {
+        await loadMissingOn(group, relation);
+      }
+      return;
+    }
+    final (:root, :nested) = _rootOf(relation);
     final lacking = <Model>[];
     final having = <Model>[];
     for (final model in models) {
@@ -2510,16 +2514,21 @@ abstract base class Model extends _ModelHooks {
       return;
     }
     // Of a MorphTo each type has relations of its own.
-    final byDefinition = <ModelDefinition<Model>, Set<Model>>{};
     final children = modelDefinition.requireRelation(root).loadedModels(having);
-    for (final child in children) {
-      byDefinition
-          .putIfAbsent(child.modelDefinition, Set<Model>.identity)
-          .add(child);
+    for (final group in _byDefinition(children)) {
+      await loadMissingOn(group, nested);
     }
-    for (final group in byDefinition.values) {
-      await loadMissingOn([...group], nested);
+  }
+
+  /// Each of [models] once, in lists of one definition each.
+  static Iterable<List<Model>> _byDefinition(Iterable<Model> models) {
+    final groups = <ModelDefinition<Model>, Set<Model>>{};
+    for (final model in models) {
+      groups.putIfAbsent(model.modelDefinition, Set<Model>.identity).add(model);
     }
+    return [
+      for (final group in groups.values) [...group],
+    ];
   }
 
   /// Attaches [related] through a `BelongsToMany` relation [name].
@@ -3131,7 +3140,7 @@ final class _PendingInsert {
   /// Completed once it has ended, also when it was refused: its error belongs
   /// to the save that sent it, and would not reach one in another error zone.
   final Completer<void> done = Completer<void>();
-}
 
   /// Its error, unless the database refused it.
   (Object, StackTrace)? failure;
+}
