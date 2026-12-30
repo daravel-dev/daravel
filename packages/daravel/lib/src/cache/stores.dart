@@ -13,6 +13,7 @@ import '../foundation/file_mutex.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
+import 'package:collection/collection.dart' show HeapPriorityQueue;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -31,13 +32,16 @@ final class _Entry {
   _Entry(this.value, this.expiresAt);
   Object? value;
   int? expiresAt;
+
+  /// The time under which [MemoryStore._dues] has it, [expiresAt] or before.
+  int? dueAt;
 }
 
 /// Bounded LRU store in this isolate's memory (scope `isolate`).
 ///
-/// At capacity, expired entries go first (swept at most once per
-/// `maxEntries / 16` evictions), then the least recently used. Locks are
-/// apart from the values: [flush] keeps them, [flushLocks] releases them.
+/// At capacity, expired entries go first, and only when there is none the
+/// least recently used. Locks are apart from the values: [flush] keeps them,
+/// [flushLocks] releases them.
 final class MemoryStore
     implements
         TouchableCacheStore,
@@ -57,8 +61,11 @@ final class MemoryStore
   /// The most values kept before the least recently used are dropped.
   final int maxEntries;
 
-  /// Evictions left before the next sweep of expired entries.
-  int _evictionsBeforeSweep = 0;
+  /// The entries that expire, the soonest first, from the moment that the
+  /// store is full: one that never is keeps none. An entry that was given more
+  /// time is moved once it is the first, and what was removed is passed over
+  /// then, so only a value that is new, or ends sooner than it did, is added.
+  HeapPriorityQueue<({int at, String key})>? _dues;
 
   /// The lock count at which the next new lock sweeps the expired ones.
   int _lockSweepAt;
@@ -119,31 +126,79 @@ final class MemoryStore
       return false;
     }
     entry.expiresAt = _now + ttl.inMilliseconds;
+    _addDue(key, entry);
     return true;
   }
 
   void _store(String key, Object? value, Duration? ttl) {
-    _entries.remove(key);
-    _entries[key] = _Entry(
+    final before = _entries.remove(key);
+    final entry = _entries[key] = _Entry(
       value,
       ttl == null ? null : _now + ttl.inMilliseconds,
-    );
+    )..dueAt = before?.dueAt;
+    _addDue(key, entry);
     if (_entries.length <= maxEntries) {
       return;
     }
-    if (_evictionsBeforeSweep-- <= 0) {
-      // Expired entries before live ones; one pass per maxEntries / 16
-      // evictions keeps it amortised.
-      _removeExpiredEntries();
-      _evictionsBeforeSweep = max(1, maxEntries ~/ 16);
-    }
+    _removeDue();
     while (_entries.length > maxEntries) {
       final key = _entries.keys.first;
-      final entry = _entries.remove(key)!;
-      final exp = entry.expiresAt;
-      if (exp == null || exp > _now) {
-        _liveEvictions++;
-        onLiveEviction?.call(key);
+      _entries.remove(key);
+      _liveEvictions++;
+      onLiveEviction?.call(key);
+    }
+  }
+
+  void _addDue(String key, _Entry entry) {
+    final dues = _dues;
+    final at = entry.expiresAt;
+    if (dues == null || at == null) {
+      return;
+    }
+    if (entry.dueAt case final due? when due <= at) {
+      return;
+    }
+    if (dues.length > 2 * maxEntries + 16) {
+      _dues = null; // Mostly of removed entries: made anew when it is needed.
+      return;
+    }
+    entry.dueAt = at;
+    dues.add((at: at, key: key));
+  }
+
+  HeapPriorityQueue<({int at, String key})> _allDues() {
+    final dues = HeapPriorityQueue<({int at, String key})>(
+      (a, b) => a.at.compareTo(b.at),
+    );
+    for (final MapEntry(:key, value: entry) in _entries.entries) {
+      final at = entry.dueAt = entry.expiresAt;
+      if (at != null) {
+        dues.add((at: at, key: key));
+      }
+    }
+    return dues;
+  }
+
+  /// Removes expired entries until there is room, or none is left; a few more
+  /// than that, but never all at once when many have expired together.
+  void _removeDue() {
+    final dues = _dues ??= _allDues();
+    final now = _now;
+    var removed = 0;
+    while (dues.isNotEmpty &&
+        dues.first.at <= now &&
+        (_entries.length > maxEntries || removed < 16)) {
+      final (:at, :key) = dues.removeFirst();
+      final entry = _entries[key];
+      if (entry == null || entry.dueAt != at) {
+        continue;
+      }
+      final exp = entry.dueAt = entry.expiresAt;
+      if (exp != null && exp <= now) {
+        _entries.remove(key);
+        removed++;
+      } else if (exp != null) {
+        dues.add((at: exp, key: key));
       }
     }
   }
@@ -219,7 +274,10 @@ final class MemoryStore
 
   /// Removes every value; locks stay (see [flushLocks]).
   @override
-  Future<void> flush() async => _entries.clear();
+  Future<void> flush() async {
+    _entries.clear();
+    _dues = null;
+  }
 
   @override
   Future<void> flushLocks() async => _locks.clear();
