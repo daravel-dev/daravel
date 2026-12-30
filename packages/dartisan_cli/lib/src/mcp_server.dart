@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
@@ -596,14 +598,18 @@ final class McpServer {
   /// Serves newline-delimited JSON-RPC from [input] to [output] (the MCP
   /// stdio transport) until [input] closes.
   Future<void> serve(Stream<List<int>> input, IOSink output) async {
-    final lines = input.transform(utf8.decoder).transform(const LineSplitter());
+    // Each byte as a letter of its own, so that a line which is no UTF-8 ends
+    // here and is refused below, and the next one is served.
+    final lines = input
+        .transform(latin1.decoder)
+        .transform(const LineSplitter());
     await for (final line in lines) {
       if (line.trim().isEmpty) {
         continue;
       }
       Map<String, Object?>? response;
       try {
-        response = await handle(jsonDecode(line));
+        response = await handle(jsonDecode(utf8.decode(latin1.encode(line))));
       } on FormatException {
         response = _error(null, -32700, 'Parse error');
       }
@@ -1263,7 +1269,7 @@ List<Map<String, Object?>> readLogRecords(
   LogLevel? minLevel,
 }) {
   final dir = Directory(directory);
-  if (!dir.existsSync()) {
+  if (count < 1 || !dir.existsSync()) {
     return const [];
   }
   final files =
@@ -1275,31 +1281,69 @@ List<Map<String, Object?>> readLogRecords(
         ..sort((a, b) => b.path.compareTo(a.path));
   final records = <Map<String, Object?>>[];
   for (final file in files) {
-    final lines = file.readAsLinesSync();
-    for (final line in lines.reversed) {
-      if (records.length == count) {
-        return records.reversed.toList();
-      }
+    _fromLastLine(file, (line) {
       final Object? record;
       try {
         record = jsonDecode(line);
       } on FormatException {
-        continue;
+        return true;
       }
       if (record is! Map<String, Object?>) {
-        continue;
+        return true;
       }
       if (minLevel != null) {
         final level = LogLevel.values.asNameMap()[record['level']];
         // LogLevel runs from debug up to emergency.
         if (level == null || level.index < minLevel.index) {
-          continue;
+          return true;
         }
       }
       records.add(record);
+      return records.length < count;
+    });
+    if (records.length == count) {
+      break;
     }
   }
   return records.reversed.toList();
+}
+
+/// Gives [take] the lines of [file] from the last to the first, until it
+/// answers false. Only as much of the file is read: a log may be larger than
+/// the memory. Bytes that are no UTF-8 become U+FFFD.
+void _fromLastLine(File file, bool Function(String line) take) {
+  final open = file.openSync();
+  try {
+    // The end of a line whose beginning is not read yet, last part first.
+    final parts = <Uint8List>[];
+    String line() {
+      final bytes = BytesBuilder(copy: false);
+      parts.reversed.forEach(bytes.add);
+      parts.clear();
+      return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+    }
+
+    for (var from = open.lengthSync(); from > 0;) {
+      final size = min(from, 64 * 1024);
+      from -= size;
+      open.setPositionSync(from);
+      final block = open.readSync(size);
+      var end = block.length;
+      for (var i = end - 1; i >= 0; i--) {
+        if (block[i] == 0x0A) {
+          parts.add(Uint8List.sublistView(block, i + 1, end));
+          end = i;
+          if (!take(line())) {
+            return;
+          }
+        }
+      }
+      parts.add(Uint8List.sublistView(block, 0, end));
+    }
+    take(line());
+  } finally {
+    open.closeSync();
+  }
 }
 
 /// A rule value (`'required|email'`, a list, a [Rule], a [RuleBuilder]) as

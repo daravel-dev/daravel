@@ -1,0 +1,102 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// Bytes from the outside that are no UTF-8: on the input of the MCP server
+/// and in a log file.
+void main() {
+  late Directory dir;
+  setUp(() => dir = Directory.systemTemp.createTempSync('daravel_mcp_in_'));
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  test(
+    'a line that is no UTF-8 is a parse error, and the next is served',
+    () async {
+      final app = Application.configure(basePath: dir.path).withEnv({
+        'APP_ENV': 'local',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': ':memory:',
+      }).create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final file = File(p.join(dir.path, 'out'));
+      final output = file.openWrite();
+      await McpServer(app).serve(
+        Stream.fromIterable([
+          [0xFF, 0xFE, 0x0A],
+          // The two bytes of an é, one in each part.
+          [...utf8.encode('{"jsonrpc":"2.0","id":"'), 0xC3],
+          [0xA9, ...utf8.encode('","method":"ping"}\r\n')],
+          utf8.encode('{"jsonrpc":"2.0","id":2,"method":"ping"}'),
+        ]),
+        output,
+      );
+      await output.close();
+      expect(
+        [
+          for (final line in file.readAsLinesSync())
+            jsonDecode(line) as Map<String, Object?>,
+        ],
+        [
+          {
+            'jsonrpc': '2.0',
+            'id': null,
+            'error': {'code': -32700, 'message': 'Parse error'},
+          },
+          {'jsonrpc': '2.0', 'id': 'é', 'result': <String, Object?>{}},
+          {'jsonrpc': '2.0', 'id': 2, 'result': <String, Object?>{}},
+        ],
+      );
+    },
+  );
+
+  group('readLogRecords', () {
+    List<int> record(String message, {String level = 'error'}) =>
+        utf8.encode('${jsonEncode({'level': level, 'message': message})}\n');
+    List<Object?> read(int count, {LogLevel? minLevel}) => [
+      for (final r in readLogRecords(
+        dir.path,
+        count: count,
+        minLevel: minLevel,
+      ))
+        r['message'],
+    ];
+
+    test('reads past bytes that are no UTF-8', () {
+      File(p.join(dir.path, 'app.log')).writeAsBytesSync([
+        0xFF, 0xFE, 0x0A, //
+        ...record('first'),
+        ...utf8.encode('{"level":"error","message":"cut '), 0xC3, 0x0A,
+        ...record('last'),
+      ]);
+      expect(read(2), ['first', 'last']);
+    });
+
+    test('gives records of any length, in order, over all files', () {
+      // Longer than what is read at once, with letters of two bytes that lie
+      // across its borders at either parity.
+      final long = ['é' * 100000, 'x${'é' * 100000}'];
+      File(p.join(dir.path, 'app-2026-12-29.log')).writeAsBytesSync([
+        ...record('older'),
+        ...record('debug', level: 'debug'),
+      ]);
+      File(p.join(dir.path, 'app-2026-12-30.log')).writeAsBytesSync([
+        for (final text in long) ...record(text),
+        ...record('newest'),
+        // The last line, half written.
+        ...utf8.encode('{"level":"err'),
+      ]);
+      expect(read(3), [...long, 'newest']);
+      expect(read(1), ['newest']);
+      expect(read(4, minLevel: LogLevel.error), ['older', ...long, 'newest']);
+      expect(read(9), ['older', 'debug', ...long, 'newest']);
+      expect(read(0), isEmpty);
+      expect(read(-1), isEmpty);
+    });
+  });
+}

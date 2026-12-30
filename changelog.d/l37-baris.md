@@ -11,3 +11,5 @@
 - `dartisan test:stress` ends when the application stops answering: a request that gets no answer, or no further part of it, for 30 seconds is one without a response, and a probe before the rounds ends the command and names the route it asked. Both waited for ever.
 - `dartisan test:stress` leaves out only `auth_me`, with a note, when `/api/auth/register` answers something that is no JSON object or has no token, instead of saying that the application cannot be reached.
 - `dartisan test:stress` counts the unexpected statuses of a scenario that expects a 5xx: with `--expect=503`, two 503 and one 404, the 404 was not named.
+- `dartisan mcp:serve` answers a line that is no UTF-8 with a parse error and serves the next one; the server ended before.
+- The MCP tools `last_error` and `read_logs` read a log file from its end and only as far as they need, instead of the whole file into memory, and a byte that is no UTF-8 in it no longer makes them fail.
