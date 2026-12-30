@@ -50,7 +50,11 @@ void main() {
     });
   });
 
-  Future<void> laravel(int count) async {
+  Future<void> laravel(
+    int count, {
+    String queue = 'default',
+    int? reservedAt,
+  }) async {
     final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
     final payload = jsonEncode({
       'uuid': 'a',
@@ -61,9 +65,10 @@ void main() {
       await DB.table('jobs').insert([
         for (var i = at; i < count && i < at + 1000; i++)
           {
-            'queue': 'default',
+            'queue': queue,
             'payload': payload,
-            'attempts': 0,
+            'attempts': reservedAt == null ? 0 : 1,
+            'reserved_at': reservedAt,
             'available_at': now,
             'created_at': now,
           },
@@ -96,6 +101,22 @@ void main() {
       await laravel(2672);
       while (await driver.pop('default') == null &&
           driver.hasUnseen('default')) {}
+      Clock.travel(const Duration(seconds: 1));
+      await work(const WorkerOptions(stopWhenEmpty: true));
+      expect(_ran, 1);
+    });
+  });
+
+  test('and one that fell due in the part it had just read', () async {
+    await app.run(() async {
+      final driver = Queue.connection() as DatabaseQueue;
+      Clock.freeze();
+      await Queue.push(const _Known(), delay: const Duration(seconds: 1));
+      await laravel(8001);
+      for (var look = 0; look < 3; look++) {
+        expect(await driver.pop('default'), isNull);
+      }
+      expect(driver.hasUnseen('default'), isTrue);
       Clock.travel(const Duration(seconds: 1));
       await work(const WorkerOptions(stopWhenEmpty: true));
       expect(_ran, 1);

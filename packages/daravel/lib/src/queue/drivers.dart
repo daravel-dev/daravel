@@ -1261,14 +1261,22 @@ final class DatabaseQueue
     if (cursor != null) {
       // Below the cursor: only what became available since it was set,
       // a page at a time, so foreign rows in that window hide nothing.
+      cursor.began ??= now;
       for (var page = 1; ; page++) {
+        final since = cursor.seen;
         final rows = await _available(queue, now, stale)
             .where('id', '>', cursor.below)
             .where('id', '<=', cursor.through)
             .where((QueryBuilder q) {
-              q
-                  .where('available_at', '>', cursor!.since - _clockSlack)
-                  .whereNull('reserved_at', not: true, boolean: 'OR');
+              if (since == null) {
+                q
+                    .where('available_at', '>', cursor!.since - _clockSlack)
+                    .whereNull('reserved_at', not: true, boolean: 'OR');
+              } else {
+                q
+                    .where('available_at', '>', since)
+                    .orWhere('reserved_at', '>', since - retryAfter.inSeconds);
+              }
             })
             .orderBy('id')
             .limit(_maxPollBatch)
@@ -1279,9 +1287,20 @@ final class DatabaseQueue
         }
         if (rows.length < _maxPollBatch) {
           cursor.below = 0;
-          break;
+          if (cursor.began == now) {
+            cursor
+              ..seen = null
+              ..began = null;
+            break;
+          }
+          // It took several looks. Once more for what fell due meanwhile, in
+          // the part that they had read by then.
+          cursor
+            ..seen = cursor.began
+            ..began = now;
+        } else {
+          cursor.below = rows.last['id']!;
         }
-        cursor.below = rows.last['id']!;
         if (page == _maxPolls) {
           _unseen.add(queue);
           break;
@@ -2494,6 +2513,14 @@ final class _Cursor {
   /// Where the look at what became available below [through] goes on: the last
   /// one ended among foreign rows. From the start when 0.
   Object below = 0;
+
+  /// When that look began (seconds, the queue's clock); null when none is
+  /// under way.
+  int? began;
+
+  /// What that look asks for became available after this moment, which another
+  /// one has read already; null for all since the cursor was set.
+  int? seen;
 }
 
 /// [id] as a row id of `failed_jobs`: an `int`, or a string an `int`
