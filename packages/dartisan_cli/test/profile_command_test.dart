@@ -131,7 +131,7 @@ Application createApp() => _coded(Application.configure())
         router.get('/both', (Request _) async {
           await DB.select(
             'with recursive c(n) as (select 1 union all select n + 1 from c '
-            'where n < 200000) select count(*) as n from c',
+            'where n < 50000) select count(*) as n from c',
           );
           await Future<void>.delayed(const Duration(milliseconds: 100));
           return {'both': true};
