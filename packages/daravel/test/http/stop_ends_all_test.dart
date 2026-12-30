@@ -50,7 +50,7 @@ void main() {
         shared: false,
         handleSignals: false,
         drainGrace: Duration.zero,
-        shutdownTimeout: const Duration(hours: 1000),
+        shutdownTimeout: const Duration(days: 36500000),
         concurrency: concurrency,
         maxConcurrency: maxConcurrency,
       ),
@@ -184,7 +184,8 @@ void main() {
 
     Future<(ServerEngine, WebSocket)> connected() async {
       timers = [];
-      final engine = await make(drainSpread: const Duration(hours: 1000));
+      // So long that no draw is a short timer.
+      final engine = await make(drainSpread: const Duration(days: 36500000));
       await engine.start();
       final client = await WebSocket.connect(
         'ws://127.0.0.1:${engine.port}/socket',
