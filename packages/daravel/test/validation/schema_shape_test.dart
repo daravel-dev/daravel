@@ -54,6 +54,52 @@ void main() {
       });
     });
 
+    test('beside named keys without `map` too', () async {
+      const rules = {'prices.base': 'required|numeric', 'prices.*': 'numeric'};
+      for (final own in const [
+        <String, Object>{},
+        {'prices': 'required|array'},
+      ]) {
+        expect(property('prices', {...own, ...rules}), {
+          'type': 'object',
+          'properties': {
+            'base': {'type': 'number'},
+          },
+          'required': ['base'],
+          'additionalProperties': {'type': 'number'},
+        });
+        expect(
+          await Validator(
+            const {
+              'prices': {'base': 1, 'extra': 2.5},
+            },
+            {...own, ...rules},
+          ).passes(),
+          isTrue,
+        );
+      }
+    });
+
+    test('beside indexes it is a list, and indexes alone may be one', () async {
+      Object? type(Map<String, Object> rules) =>
+          (property('point', rules)! as Map<String, Object?>)['type'];
+      const indexes = {'point.0': 'required|numeric', 'point.1': 'numeric'};
+      expect(type({...indexes, 'point.*': 'numeric'}), 'array');
+      expect(type({...indexes, 'point': 'list'}), 'array');
+      expect(type({...indexes, 'point': 'map'}), 'object');
+      expect(type(indexes), ['array', 'object']);
+      expect(type({...indexes, 'point': 'nullable|array'}), [
+        'array',
+        'object',
+      ]);
+      expect(
+        await Validator(const {
+          'point': [1, 2.5],
+        }, indexes).passes(),
+        isTrue,
+      );
+    });
+
     test('without `map` it is a list, as before', () {
       for (final rule in ['array', 'list', 'required']) {
         expect(property('tags', {'tags': rule, 'tags.*': 'string'}), {

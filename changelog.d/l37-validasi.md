@@ -19,3 +19,4 @@
 - The JSON schema of a `regex` with a flag (`/^[a-z]+$/i`) has no `pattern`: the flag was lost, and the schema refused `ABC`. Nor has one that is no pattern of JSON Schema (`\_`), for which a validator refuses the whole document.
 - The JSON schema of `min`, `max`, `size` and `between` on a text or a list has whole numbers from zero on as its lengths: `min:1.5` gave `minLength: 1.5`, and `min:-1` a negative one, which are no JSON Schema.
 - The JSON schema of `present|nullable|confirmed` does not ask for `<field>_confirmation`: the server takes the field as `null` without it.
+- The JSON schema of a `*` beside named keys (`prices.base` and `prices.*`) is that of an object, whose `additionalProperties` the `*` is; it was that of an array, which the server refuses. Of indexes alone (`point.0`, `point.1`) it takes a list as well as an object, as the server does; it took an object only.

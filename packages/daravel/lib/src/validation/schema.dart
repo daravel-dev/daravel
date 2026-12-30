@@ -21,7 +21,8 @@ import 'rules.dart';
 /// ```
 ///
 /// Dotted keys become nested objects and `*` becomes array `items`, or the
-/// `additionalProperties` of an object where the field has the rule `map`.
+/// `additionalProperties` of an object where the field has the rule `map` or
+/// a named key beside the `*`. Indexes (`point.0`) may be of either.
 /// `required`, `present`, `accepted` and `declined` (without `sometimes`)
 /// list the field as required, and so does a required field below it:
 /// without `address`, the server refuses the missing `address.city`.
@@ -412,7 +413,9 @@ final class _Node {
       }
     }
     if (children.isNotEmpty || isRoot) {
-      schema['type'] = 'object';
+      schema['type'] = isRoot || _isObject
+          ? 'object'
+          : (schema['type'] == 'array' ? 'array' : ['array', 'object']);
       final properties = <String, Object?>{};
       final required = <String>[];
       for (final MapEntry(key: name, value: child) in children.entries) {
@@ -427,7 +430,7 @@ final class _Node {
       }
     }
     final itemNode = items;
-    if (itemNode != null && rules.any((rule) => rule is MapRule)) {
+    if (itemNode != null && _isObject) {
       schema['additionalProperties'] = itemNode.toSchema();
     } else if (itemNode != null) {
       schema['type'] = 'array';
@@ -519,9 +522,16 @@ final class _Node {
           type = other;
       }
     }
-    return type ??
-        (items != null ? 'array' : (children.isNotEmpty ? 'object' : null));
+    return type ?? (_isObject ? 'object' : (items != null ? 'array' : null));
   }
+
+  /// Whether what is named below is in an object. The indexes of a list are
+  /// names as well (`point.0`), of an object or a list.
+  bool get _isObject =>
+      children.keys.any((name) => !_index.hasMatch(name)) ||
+      rules.any((rule) => rule is MapRule);
+
+  static final _index = RegExp(r'^\d+$');
 
   void _applyBounds(Map<String, Object?> schema) {
     if (schema['format'] == 'binary') {
