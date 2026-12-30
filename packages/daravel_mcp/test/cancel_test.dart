@@ -127,6 +127,18 @@ void main() {
     );
   });
 
+  test('of the messages that nobody reads the last 1000 are kept', () async {
+    await boot();
+    final queue = await sessions();
+    for (var i = 0; i < 1005; i++) {
+      await queue.push(mcp.sessionId!, {'n': i});
+    }
+    expect(store.keys.where((key) => key.contains('.ev.')), hasLength(1000));
+    final kept = await queue.eventsAfter(mcp.sessionId!, 5);
+    expect(kept.events, hasLength(1000));
+    expect(kept.gap, isNull);
+  });
+
   group('two requests at once', () {
     test('each keep what they changed in the session', () async {
       await boot();
@@ -220,7 +232,10 @@ final class _Watched implements ReplacingCacheStore, TouchableCacheStore {
   Future<bool> touch(String key, Duration ttl) => _store.touch(key, ttl);
 
   @override
-  Future<bool> forget(String key) => _store.forget(key);
+  Future<bool> forget(String key) {
+    keys.remove(key);
+    return _store.forget(key);
+  }
 
   @override
   Future<int> increment(String key, [int by = 1]) => _store.increment(key, by);

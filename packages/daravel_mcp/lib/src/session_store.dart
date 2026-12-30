@@ -162,8 +162,12 @@ final class McpSessionStore {
     );
   }
 
+  /// The messages kept for a stream that has not read them, unless [replay]
+  /// is more: a session without one must not fill the cache.
+  static const int _unread = 1000;
+
   /// Queues [message] for the `GET` stream of session [id] and returns its
-  /// event number.
+  /// event number. The last 1000 are kept, or [replay] when that is more.
   Future<int> push(String id, Map<String, Object?> message) async {
     final seqKey = _key(id, 'seq');
     // A number without its message holds back every message after it.
@@ -171,6 +175,14 @@ final class McpSessionStore {
       final seq = await cache.increment(seqKey);
       await cache.touch(seqKey, ttl);
       await cache.put(_key(id, 'ev.$seq'), jsonEncode(message), ttl: ttl);
+      final old = seq - max(replay, _unread);
+      if (old > 0) {
+        try {
+          await cache.forget(_key(id, 'ev.$old'));
+        } on CacheUnreachableException {
+          // The message is queued; the old one ends by itself.
+        }
+      }
       return seq;
     });
   }
