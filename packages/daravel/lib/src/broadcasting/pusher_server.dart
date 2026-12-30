@@ -123,9 +123,6 @@ final class PusherServer {
   /// so a later client tries again.
   SharedResult<void>? _relaying;
 
-  /// How long the start of [_relaying] takes by now.
-  final Stopwatch _relayStarting = Stopwatch();
-
   /// When the relay last failed to start (wall clock: a pause between
   /// tries, not domain time).
   DateTime? _relayFailedAt;
@@ -188,10 +185,7 @@ final class PusherServer {
         DateTime.now().difference(failedAt) < relayRetryPause) {
       return null;
     }
-    _relayStarting
-      ..reset()
-      ..start();
-    return _relaying = SharedResult(() async {
+    Future<void> start() async {
       try {
         // Detached: the relay's loop (reads, LISTEN, heartbeats) outlives
         // the connection whose request starts it (Review #149). It stops
@@ -204,13 +198,21 @@ final class PusherServer {
           }
         }, name: 'broadcast relay').value;
         _relayFailedAt = null;
+        // Also for those who come after the limit below.
+        _relaying = SharedResult(() async {});
       } on Object {
         // Not kept: a client after the pause starts it again.
         _relayFailedAt = DateTime.now();
         _relaying = null;
         rethrow;
       }
-    });
+    }
+
+    // As long as a subscription may take, for all who wait together: a start
+    // that hangs refuses the clients, those that come later at once, and one
+    // that ends after all serves the next. No second start beside it: two
+    // would hand out each frame twice.
+    return _relaying = SharedResult(() => start().timeout(subscriptionLimit));
   }
 
   /// How long a subscription may take before its client is given up on
@@ -556,12 +558,7 @@ final class PusherServer {
         failure = 'paused after a failed start';
       } else {
         try {
-          // As long as a subscription may take, from when it began: a start
-          // that hangs refuses the clients, and one that ends after all
-          // serves the next. No second start beside it: two would hand out
-          // each frame twice.
-          final left = subscriptionLimit - _relayStarting.elapsed;
-          await relaying.value.timeout(left.isNegative ? Duration.zero : left);
+          await relaying.value;
         } on Object catch (error) {
           failure = error;
           onError?.call('Broadcast relay did not start', error);
