@@ -104,9 +104,9 @@ A route that writes (`POST`, `PUT`, `PATCH`, `DELETE`) runs as often as any othe
 and the command says how often before the first request. Each request runs in a
 transaction of the default connection that is rolled back. What it does elsewhere
 stays done each time: mail, jobs outside that database, files, another
-connection, calls to other services. An application without a database gets one
-request, unless `--times` asks for more. A database that is configured and does not
-answer ends the command.
+connection, calls to other services. An application without a database, with no
+connection set in the environment or in code, gets one request, unless `--times`
+asks for more. A database that is configured and does not answer ends the command.
 
 - A first answer that is an error (`401`, `404`, `419`, `422`, `500`) is not
   profiled; the command says what may be missing. Later answers of another kind
@@ -119,10 +119,16 @@ answer ends the command.
   transaction it rolls back, is not in the numbers. It is shown when it is more
   than a tenth of the whole.
 - An answer has a minute: after that the command stops the application and fails.
+- An answer whose body is a stream (server-sent events, a download, a proxied one)
+  is not measured: most of it is made after the route has answered. The command
+  says so and fails, as it does when the user of `--as` is gone meanwhile.
 - Rate limits do not count: the process keeps its own counters and forgets them
   before each request.
-- The values of headers, the bindings of queries and the texts and numbers
-  written into a statement are never shown.
+- The report shows no values of headers, no bindings of queries, and none of the
+  texts and numbers written into a statement. Where a setting of the server decides
+  where a text ends (a backslash before a quote, on MySQL and PostgreSQL), the rest
+  of the statement is left out too. What an application says when it does not start
+  is passed on as it is.
 - The numbers are those of the Dart VM, as with `serve --watch`, on the database
   of your `.env`; those of the compiled server are others. For throughput and
   latency under load, measure that one, as below.

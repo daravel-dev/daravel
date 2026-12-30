@@ -42,7 +42,7 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 untuk metodologinya.
 
 ## Ke mana waktu satu route habis
-<!-- sha256:3a0726515a74 -->
+<!-- sha256:e0c9639b61c8 -->
 
 "Halaman ini butuh 180 ms, habisnya di mana?" Di meja kerja Anda, `dartisan
 profile` menjawabnya untuk satu route:
@@ -111,9 +111,10 @@ Route yang menulis (`POST`, `PUT`, `PATCH`, `DELETE`) dijalankan sesering route
 lain, dan perintah ini menyebutkan berapa kali sebelum request pertama. Setiap
 request berjalan di dalam transaksi koneksi default yang di-rollback. Yang
 dilakukannya di tempat lain tetap terjadi setiap kali: mail, job di luar database
-itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database hanya
-mendapat satu request, kecuali `--times` meminta lebih. Database yang
-dikonfigurasi tetapi tidak menjawab menghentikan perintah ini.
+itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database, yaitu
+tanpa koneksi yang diatur di environment maupun di kode, hanya mendapat satu
+request, kecuali `--times` meminta lebih. Database yang dikonfigurasi tetapi tidak
+menjawab menghentikan perintah ini.
 
 - Jawaban pertama yang berupa error (`401`, `404`, `419`, `422`, `500`) tidak
   diprofil; perintah ini menyebutkan apa yang mungkin kurang. Jawaban berikutnya
@@ -127,10 +128,17 @@ dikonfigurasi tetapi tidak menjawab menghentikan perintah ini.
   bila lebih dari sepersepuluh keseluruhannya.
 - Satu jawaban diberi waktu satu menit: setelah itu perintah ini menghentikan
   aplikasi dan gagal.
+- Jawaban yang body-nya berupa stream (server-sent events, unduhan, hasil proxy)
+  tidak diukur: sebagian besar dibuat setelah route menjawab. Perintah ini
+  menyebutkannya dan gagal, begitu juga bila user dari `--as` hilang di tengah
+  jalan.
 - Rate limit tidak berlaku: proses itu menyimpan hitungannya sendiri dan
   melupakannya sebelum setiap request.
-- Nilai header, binding query, serta teks dan angka yang ditulis di dalam sebuah
-  statement tidak pernah ditampilkan.
+- Laporan tidak menampilkan nilai header, binding query, maupun teks dan angka yang
+  ditulis di dalam sebuah statement. Bila sebuah pengaturan server yang menentukan
+  di mana sebuah teks berakhir (backslash sebelum tanda kutip, di MySQL dan
+  PostgreSQL), sisa statement itu juga tidak ditampilkan. Yang dikatakan aplikasi
+  ketika tidak bisa mulai diteruskan apa adanya.
 - Angkanya adalah angka Dart VM, seperti pada `serve --watch`, dengan database di
   `.env` Anda; angka server hasil kompilasi lain lagi. Untuk throughput dan
   latensi di bawah beban, ukur server hasil kompilasi itu, seperti di bawah ini.
