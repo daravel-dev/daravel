@@ -377,6 +377,49 @@ void main() {
     },
   );
 
+  for (final (what, chunk, error) in [
+    ('too large', '{"a":1}', isA<PayloadTooLargeHttpException>()),
+    ('cut off', null, isA<ClientDisconnectedException>()),
+  ]) {
+    test(
+      'a stream that is $what after somebody asked for the fields',
+      () async {
+        final source = StreamController<List<int>>();
+        final request = streamed(source.stream, type: 'application/json')
+          ..maxBodyBytes = 5;
+        final read = expectLater(request.bodyStream().toList(), throwsA(error));
+        // Another one that asks at once: the stream has the body.
+        expect(await request.all(), isEmpty);
+        chunk == null
+            ? source.addError(const SocketException('Connection reset'))
+            : source.add(utf8.encode(chunk));
+        await read;
+        await expectLater(request.bytes(), throwsA(error));
+        await expectLater(request.body(), throwsA(error));
+        await expectLater(request.all(), throwsA(error));
+        request.replace({'b': 2});
+        expect(await request.all(), {'b': 2});
+        source.close().ignore();
+      },
+    );
+  }
+
+  test('what replace() gave stays when the stream is refused', () async {
+    final source = StreamController<List<int>>();
+    final request = streamed(source.stream, type: 'application/json')
+      ..maxBodyBytes = 5;
+    final read = expectLater(
+      request.bodyStream().toList(),
+      throwsA(isA<PayloadTooLargeHttpException>()),
+    );
+    request.replace({'b': 2});
+    source.add(utf8.encode('{"a":1}'));
+    await read;
+    expect(await request.body(), {'b': 2});
+    expect(await request.all(), {'b': 2});
+    source.close().ignore();
+  });
+
   test('refused unread after somebody asked for the fields', () async {
     const json = '{"a":1}';
     final request = streamed(

@@ -1118,7 +1118,8 @@ final class Request {
       refused = true;
       _ofBody
         ..abortRead = null
-        ..unreadable = (error, StackTrace.empty);
+        ..unreadable = (error, StackTrace.empty)
+        ..forgetEmpty();
       _refuseRest(subscription!);
       handOn();
       controller
@@ -1163,7 +1164,9 @@ final class Request {
               handOn();
               if (!refused) {
                 final failure = _bodyReadError(error);
-                _ofBody.unreadable ??= (failure, stackTrace);
+                _ofBody
+                  ..unreadable ??= (failure, stackTrace)
+                  ..forgetEmpty();
                 controller.addError(failure, stackTrace);
               }
             },
@@ -1370,13 +1373,9 @@ final class Request {
         if (stream != null) {
           _bodyStream = stream;
           _bodyBytes = null;
-          final body = _ofBody..isStreamedAway = false;
-          if (body.parsed == null) {
-            // Whoever asked for the fields meanwhile found none.
-            body
-              ..read = _BodyRead.not
-              ..input = null;
-          }
+          _ofBody
+            ..isStreamedAway = false
+            ..forgetEmpty();
         }
         rethrow;
       }
@@ -2233,6 +2232,15 @@ final class _BodyState {
     isReading = isParsing = false;
     _ended?.complete();
     _ended = null;
+  }
+
+  /// Whoever asked for the fields while a stream had the body found none. It
+  /// was refused since, or broke off: that is no empty body.
+  void forgetEmpty() {
+    if (parsed == null) {
+      read = _BodyRead.not;
+      input = null;
+    }
   }
 
   void throwIfUnparsable() {
