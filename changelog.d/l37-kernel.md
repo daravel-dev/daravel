@@ -15,6 +15,7 @@
 - `PrioritizedMiddleware`, `MiddlewarePriority` and `RunsAfterBindings` are new public names of `package:daravel/daravel.dart`.
 - A reporter registered with `exceptions.report` that throws no longer changes the answer: it is logged as an error (once a second) and the reporters after it are told. An error answer waits three seconds for its reporters at most (`exceptions.reportTimeout`), and a report that takes longer goes on after the answer.
 - Several limits of one named limiter that have the same key (or none) have a counter each. `RateLimiter.clear('orders:$id')` does not reach them: their keys end in `:attempts:<max>:decay:<milliseconds>`. Give each limit a key of its own with `by` when the application clears them. The counters that run during the upgrade start again.
+- Of two routes whose paths differ only in the names of their parameters, the first one registered answers, also when an earlier route has the parameter of the second (`/items/{id}/edit`, then `/items/{slug}`, then `/items/{id}`). Where the later one answered until now, register it first or give the first one a constraint; `dartisan route:explain GET /items/42` shows which one answers.
 
 ### Fixed
 
@@ -25,3 +26,4 @@
 - `ProcessRateLimitStore` with `blockedCacheTtl: Duration.zero` (or a `leaseTtl` of nothing) asked the coordinator without end once a limit was used up, and the request hung. A refusal remembered for one limit is no longer given to an attempt with another limit on the same key.
 - A named limiter with several limits for the same key, such as `[Limit.perMinute(2).by(id), Limit.perHour(10).by(id)]`, counted every request once for each of them in one counter, so half of the allowed requests got a 429, and the hour ended with the minute. Each limit counts by itself now, as in Laravel.
 - With several isolates, `RateLimiter.attempts`, `remaining`, `tooManyAttempts` and `availableIn` counted the hits that the worker had only reserved as attempts, and told an application that a limit was used up while its next attempt would have passed.
+- Which of two matching routes answered could change with an unrelated route: a route went ahead of one registered before it when some earlier route had a parameter of the same name in that place.

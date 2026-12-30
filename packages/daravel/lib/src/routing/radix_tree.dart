@@ -204,18 +204,16 @@ final class RadixTree<T extends Object> {
       }
       final param = paramName(segment);
       if (param != null) {
-        _Node<T>? child;
-        for (final candidate in node.params) {
-          if (candidate.name == param) {
-            child = candidate;
-            break;
-          }
-        }
-        if (child == null) {
-          child = _Node<T>()..name = param;
+        // Only the last one, or a route would come before those of another
+        // name that were registered between: the children are asked in turn.
+        final last = node.params.lastOrNull;
+        if (last != null && last.name == param) {
+          node = last;
+        } else {
+          final child = _Node<T>()..name = param;
           node.params.add(child);
+          node = child;
         }
-        node = child;
         literal = false;
         continue;
       }
@@ -266,7 +264,8 @@ final class RadixTree<T extends Object> {
         earlier.add((at, spanning));
         _spans = true;
       }
-      node = node.params.firstWhere((child) => child.name == name);
+      // The one [insert] has just put [value] under.
+      node = node.params.lastWhere((child) => child.name == name);
     }
   }
 
