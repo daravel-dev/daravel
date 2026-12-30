@@ -890,7 +890,9 @@ text and place; numbers in the text count only as a status or a code) comes more
 than five times a second, the rest is counted: one line a second then says how
 many were left out (`suppressed`) and has the stack trace once a minute, so that
 a page that fails for everybody does not fill the disk. A reporter (`e.report`)
-hears of each.
+hears of each. It never decides on the answer: one that throws is logged, and the
+answer waits for all reporters together for three seconds at most
+(`e.reportTimeout`); a report that takes longer goes on after it.
 
 ### An error page of your own
 

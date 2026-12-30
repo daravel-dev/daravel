@@ -936,7 +936,10 @@ sama (tipe, teks, dan tempatnya; angka di dalam teks hanya dibedakan bila berupa
 status atau kode) datang lebih dari lima kali per detik, sisanya hanya dihitung:
 satu baris per detik lalu menyebutkan berapa yang dilewati (`suppressed`) dan
 membawa stack trace sekali per menit, supaya halaman yang gagal untuk semua orang
-tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya.
+tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya. Reporter
+tidak pernah menentukan jawaban: yang melempar exception dicatat di log, dan
+jawaban menunggu semua reporter bersama-sama paling lama tiga detik
+(`e.reportTimeout`); laporan yang lebih lama diteruskan sesudah jawaban.
 
 ### Halaman error buatan sendiri
 

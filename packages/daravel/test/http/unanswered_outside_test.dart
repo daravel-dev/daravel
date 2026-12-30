@@ -70,4 +70,46 @@ void main() {
       expect(await ask(layer, '/orders'), 503, reason: 'down was seen');
     });
   });
+
+  group('a reporter', () {
+    Future<Response> answer(ExceptionHandler exceptions, Object error) =>
+        exceptions
+            .handle(error, StackTrace.current, Request.fake(path: '/x'))
+            .timeout(const Duration(seconds: 5));
+
+    test('that never ends keeps the answer back for its time only, and the '
+        'next error not at all', () async {
+      final heard = <Object>[];
+      final exceptions = ExceptionHandler()
+        ..reportTimeout = const Duration(milliseconds: 300)
+        ..report<Object>((error, stack, request) => never())
+        ..report<Object>((error, stack, request) => heard.add(error));
+      const gone = ServiceUnavailableHttpException();
+
+      expect((await answer(exceptions, gone)).status, 503);
+      final watch = Stopwatch()..start();
+      expect((await answer(exceptions, gone)).status, 503);
+
+      expect(watch.elapsedMilliseconds, lessThan(250));
+      expect(heard, [gone, gone], reason: 'the other reporter hears of each');
+    });
+
+    test('that fails does not take the place of the error', () async {
+      final heard = <Object>[];
+      final lines = StringBuffer();
+      final exceptions = ExceptionHandler()
+        ..logger = Logger(out: lines, err: lines)
+        ..report<Object>((error, stack, request) => throw StateError('offline'))
+        ..report<Object>(
+          (error, stack, request) async => throw StateError('offline'),
+        )
+        ..report<Object>((error, stack, request) => heard.add(error));
+      const missing = NotFoundHttpException();
+
+      expect((await answer(exceptions, missing)).status, 404);
+      expect(heard, [missing]);
+      expect('$lines', contains('reporter'));
+      expect('$lines', contains('offline'));
+    });
+  });
 }

@@ -45,9 +45,12 @@ final class _Renderer<T extends Object> {
 }
 
 final class _Reporter<T extends Object> {
-  const _Reporter(this.report);
+  _Reporter(this.report);
 
   final ExceptionReporter<T> report;
+
+  /// Whether an answer went out without it, and it has ended nothing since.
+  bool isLate = false;
 
   FutureOr<void> tryReport(
     Object error,
@@ -117,6 +120,10 @@ final class _SolutionProvider<T extends Object> {
 /// that one line a second as well. The line after some that were left out says
 /// how many (`suppressed`), and carries the stack trace once a minute. A
 /// reporter hears of each.
+///
+/// A reporter never decides on the answer: one that throws is logged and the
+/// next one is told, and the answer waits for them for [reportTimeout] at
+/// most.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -155,6 +162,12 @@ final class ExceptionHandler {
   /// a locator that finds nothing (a compiled executable) leaves the
   /// excerpts out.
   SourceLocator sourceLocator = const PackageSourceLocator();
+
+  /// How long an answer waits for the reporters of its error, all together.
+  /// One that takes longer goes on by itself, and until one of its reports
+  /// has ended no other answer waits for it: a monitoring service that hangs
+  /// costs a request this time once, and not each one.
+  Duration reportTimeout = const Duration(seconds: 3);
 
   /// Attaches the logger used for default reporting.
   set logger(Logger logger) => _logger = logger;
@@ -309,12 +322,69 @@ final class ExceptionHandler {
         }
       }
       if (!known) {
-        for (final reporter in _reporters) {
-          await reporter.tryReport(failure, trace, request);
-        }
+        await _tell(failure, trace, request);
       }
     } on Object {
       // Said above.
+    }
+  }
+
+  /// Tells every reporter of [error] ([reportTimeout]).
+  Future<void> _tell(
+    Object error,
+    StackTrace stackTrace,
+    Request request,
+  ) async {
+    final waited = Stopwatch()..start();
+    for (final reporter in _reporters) {
+      final FutureOr<void> told;
+      try {
+        told = reporter.tryReport(error, stackTrace, request);
+      } catch (failure, trace) {
+        _reporterFailed(failure, trace, request);
+        continue;
+      }
+      if (told is! Future<void>) {
+        continue;
+      }
+      final ended = told
+          .then<void>(
+            (_) {},
+            onError: (Object failure, StackTrace trace) =>
+                _reporterFailed(failure, trace, request),
+          )
+          .whenComplete(() => reporter.isLate = false);
+      if (reporter.isLate) {
+        continue;
+      }
+      await ended.timeout(
+        reportTimeout - waited.elapsed,
+        onTimeout: () {
+          reporter.isLate = true;
+          _reporterFailed(
+            TimeoutException('The report has not ended', reportTimeout),
+            null,
+            request,
+          );
+        },
+      );
+    }
+  }
+
+  /// Logs what became of a reporter, once a second: it fails for every error
+  /// there is.
+  void _reporterFailed(Object failure, StackTrace? trace, Request request) {
+    if (_admit((failure.runtimeType, 'reporter')) case final line?) {
+      _logger?.error(
+        'An exception reporter failed while handling ${request.methodText} '
+        '${request.path}; the answer does not depend on it',
+        error: failure,
+        stackTrace: line.traced ? trace : null,
+        context: <String, Object?>{
+          'request_id': request.id,
+          if (line.suppressed > 0) 'suppressed': line.suppressed,
+        },
+      );
     }
   }
 
@@ -323,8 +393,8 @@ final class ExceptionHandler {
     StackTrace stackTrace,
     Request request,
   ) async {
-    for (final reporter in _reporters) {
-      await reporter.tryReport(error, stackTrace, request);
+    if (_reporters.isNotEmpty) {
+      await _tell(error, stackTrace, request);
     }
     if (_dontReport.any((predicate) => predicate(error))) {
       return;

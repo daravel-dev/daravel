@@ -8159,6 +8159,7 @@ member ExceptionHandler.render method <T extends Object> -> void
 member ExceptionHandler.render(0) required FutureOr<Response?> Function(T, Request)
 member ExceptionHandler.report method <T extends Object> -> void
 member ExceptionHandler.report(0) required FutureOr<void> Function(T, StackTrace, Request)
+member ExceptionHandler.reportTimeout field var Duration
 member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
