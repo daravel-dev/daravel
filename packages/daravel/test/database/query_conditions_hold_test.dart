@@ -127,6 +127,28 @@ void conditionHoldTests(DatabaseOpener open) {
       expect(await jobs().count(), 3);
     });
 
+    test('writes the row that is deleted before its second update', () async {
+      if (db.grammarFor().dialect != SqlDialect.sqlite) {
+        markTestSkipped('two connections, whose order nothing decides');
+        return;
+      }
+      var seen = 0;
+      final others = <Future<Object?>>[];
+      db.listen((query) {
+        if (query.sql.startsWith('SELECT EXISTS')) {
+          seen++;
+          others.add(jobs().delete(1));
+        } else if (query.sql.startsWith('UPDATE') && seen == 1) {
+          others.add(jobs().insert({'id': 1, 'status': 'pending'}));
+        }
+      });
+      final done = await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
+      expect(await Future.wait(others), [1, 1, 1]);
+      expect(done, isTrue);
+      expect((await jobs().find(1))?['status'], 'new');
+      expect(await jobs().count(), 3);
+    });
+
     test('a row that holds the values already is no second row', () async {
       expect(
         await jobs().updateOrInsert({'id': 1}, {'status': 'open'}),
