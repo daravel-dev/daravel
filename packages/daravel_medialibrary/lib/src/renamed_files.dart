@@ -1,0 +1,98 @@
+import 'package:daravel/daravel.dart';
+
+import 'conversion.dart';
+import 'file_adder.dart';
+import 'media.dart';
+import 'media_library.dart';
+
+/// The name that [media]'s row has while its `file_name` is another one now;
+/// null when it is the same.
+String? nameBefore(Media media) {
+  final before = media.original['file_name'];
+  return before is String && before != media.fileName ? before : null;
+}
+
+/// Checks and cleans the new name of [media] as that of an upload, then copies
+/// its file and its conversions from [oldName] to it. The old ones stay for
+/// who reads the row as it was, until [dropOldNames].
+Future<void> copyToNewName(Media media, String oldName) async {
+  final config = MediaLibrary.config;
+  final name = sanitizeFileName(
+    media.fileName,
+    disallowed: config.disallowedExtensions,
+  );
+  media.setAttr('file_name', name);
+  final disk = Storage.disk(media.disk);
+  if (config.checkNameMatchesContent) {
+    final old = '${media.directory}/$oldName';
+    guardNameMatchesContent(
+      name,
+      media.mimeType ?? 'application/octet-stream',
+      mimeTypeOf(name) == 'application/octet-stream' && await disk.exists(old)
+          ? await readHeader(disk.readStream(old))
+          : const [],
+    );
+  }
+  final copied = <(Disk, String)>[];
+  // ignore: invalid_use_of_internal_member (asked for these files)
+  DB.manager.afterRollbackOn(Media.definition.connection, () async {
+    // ignore: invalid_use_of_internal_member (asked for these files)
+    if (!DatabaseManager.isRollbackUnknown) {
+      for (final (disk, path) in copied) {
+        await disk.delete(path);
+      }
+    }
+  });
+  for (final (disk, from, to) in _renamed(media, oldName)) {
+    // A conversion may not be made yet, and the application may have renamed
+    // the files itself. Other letters only: one file on some systems.
+    if (from.toLowerCase() != to.toLowerCase() && await disk.exists(from)) {
+      await disk.copy(from, to);
+      copied.add((disk, to));
+    }
+  }
+}
+
+/// Once the row of [media] with its new name is committed: deletes the files
+/// that [copyToNewName] left under [oldName].
+Future<void> dropOldNames(Media media, String oldName) {
+  final renamed = _renamed(media, oldName);
+  // ignore: invalid_use_of_internal_member (asked for these files)
+  return DB.manager.afterCommitOn(Media.definition.connection, () async {
+    final row = await Media.query().whereKey(media.id).first();
+    if (row == null || row.fileName == oldName) {
+      return; // Renamed back meanwhile.
+    }
+    for (final (disk, from, to) in renamed) {
+      if (from.toLowerCase() == to.toLowerCase()) {
+        if (await disk.exists(from)) {
+          await disk.move(from, to);
+        }
+      } else if (await disk.exists(to)) {
+        await disk.delete(from);
+      }
+    }
+  });
+}
+
+/// The files of [media] under [oldName] and under its name now.
+List<(Disk, String, String)> _renamed(Media media, String oldName) {
+  final directory = media.directory;
+  final conversions = Storage.disk(media.conversionsDisk);
+  return [
+    (
+      Storage.disk(media.disk),
+      '$directory/$oldName',
+      '$directory/${media.fileName}',
+    ),
+    for (final MapEntry(key: name, value: made)
+        in media.generatedConversions.entries)
+      if (made)
+        if (conversionOf(media, name) case final Conversion conversion)
+          (
+            conversions,
+            '$directory/conversions/${conversion.fileName(oldName)}',
+            '$directory/conversions/${conversion.fileName(media.fileName)}',
+          ),
+  ];
+}

@@ -99,10 +99,7 @@ abstract final class MediaLibrary {
   /// Spatie's `ConversionCollection` makes it; when the definitions need an
   /// attribute it lacks, those of the last model of its type are taken.
   static String conversionFileName(Media media, String conversion) {
-    final known =
-        _definitionFor(media, conversion) ??
-        _conversionCache[media.modelType]?[conversion];
-    return (known ?? Conversion(conversion)).fileName(media.fileName);
+    return conversionOf(media, conversion).fileName(media.fileName);
   }
 
   static Conversion? _definitionFor(Media media, String conversion) {
@@ -375,6 +372,13 @@ abstract final class MediaLibrary {
     }
   }
 }
+
+/// The definition of the conversion [name] of [media], as
+/// [MediaLibrary.conversionFileName] finds it.
+Conversion conversionOf(Media media, String name) =>
+    MediaLibrary._definitionFor(media, name) ??
+    MediaLibrary._conversionCache[media.modelType]?[name] ??
+    Conversion(name);
 
 /// Whether a `PerformConversionsJob` runs as it is dispatched: when the
 /// default queue connection is `sync`. A `Queue.route` of the job to

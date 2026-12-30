@@ -425,6 +425,13 @@ when the collection is empty. `Media.setNewOrder([3, 1, 2])` numbers the
 media in that order from 1 (or from its second argument), as Spatie's
 `setNewOrder`.
 
+`media.setAttr('file_name', 'new-name.jpg')` and `await media.save()` rename
+the file on its disk and its conversions too, as in Spatie. The new name is
+cleaned and checked as that of an upload (`FileCannotBeAdded`). In a
+transaction the files under the old name go when it commits. A query
+(`Media.query().where(...).update(...)`) and `saveQuietly()` change the row
+alone.
+
 Each of these reads is a query of its own, so a page of 20 models runs 20
 of them. Load the `media` relation with the page instead, as Spatie reads
 a loaded `media` relation: `getMedia`, `hasMedia`, `getFirstMedia`,

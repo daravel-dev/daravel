@@ -412,7 +412,7 @@ tidak terikat pada user atau model; otorisasi kedua route seperti upload
 lainnya.
 
 ## Membaca dan menghapus
-<!-- sha256:7105b2d2f80b -->
+<!-- sha256:61abbebc8b8e -->
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
@@ -440,6 +440,13 @@ disk S3. Disk tanpa temporary URL, seperti disk lokal, melempar
 saat collection kosong. `Media.setNewOrder([3, 1, 2])` memberi nomor urut
 media sesuai urutan itu mulai dari 1 (atau dari argumen keduanya), seperti
 `setNewOrder` milik Spatie.
+
+`media.setAttr('file_name', 'nama-baru.jpg')` lalu `await media.save()`
+juga mengganti nama berkas di disk-nya beserta konversinya, seperti Spatie.
+Nama baru dibersihkan dan diperiksa seperti nama unggahan
+(`FileCannotBeAdded`). Di dalam transaksi, berkas dengan nama lama baru
+dihapus setelah commit. Query (`Media.query().where(...).update(...)`) dan
+`saveQuietly()` hanya mengubah barisnya.
 
 Setiap pembacaan di atas adalah satu query tersendiri, jadi satu halaman
 berisi 20 model menjalankan 20 query. Muat relasi `media` bersama

@@ -470,7 +470,7 @@ final class FileAdder {
             ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
             : bytes;
       } else if (copyOnDisk) {
-        header = await _header(_open!());
+        header = await readHeader(_open!());
       } else {
         sniffed = await Sniffed.read(_open!(), max: config.maxFileSize);
         header = sniffed.header;
@@ -703,7 +703,7 @@ final class FileAdder {
     if (staged > limit) {
       throw fileTooBig(staged, limit);
     }
-    final stagedHeader = await _header(target.readStream(claim.path));
+    final stagedHeader = await readHeader(target.readStream(claim.path));
     final mimeType = detectMimeType(stagedHeader);
     _guardAccepted(mediaCollection, fileName, staged, mimeType);
     if (config.checkNameMatchesContent) {
@@ -738,7 +738,7 @@ final class FileAdder {
       if (size > limit) {
         throw fileTooBig(size, limit);
       }
-      final copiedHeader = await _header(target.readStream(media.path()));
+      final copiedHeader = await readHeader(target.readStream(media.path()));
       final copiedType = detectMimeType(copiedHeader);
       _guardAccepted(mediaCollection, fileName, size, copiedType);
       if (config.checkNameMatchesContent) {
@@ -821,22 +821,6 @@ final class FileAdder {
       yield chunk;
     }
     done(count);
-  }
-
-  /// The first [UploadedFile.headerLength] bytes of [source]; the rest is
-  /// not read.
-  static Future<Uint8List> _header(Stream<List<int>> source) async {
-    final header = BytesBuilder(copy: false);
-    await for (final chunk in source) {
-      header.add(chunk);
-      if (header.length >= UploadedFile.headerLength) {
-        break;
-      }
-    }
-    final bytes = header.takeBytes();
-    return bytes.length > UploadedFile.headerLength
-        ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
-        : bytes;
   }
 
   /// Keeps [added] and the newest other media of the collection, up to
@@ -941,6 +925,22 @@ String sanitizeFileName(String fileName, {List<String> disallowed = const []}) {
     }
   }
   return sanitized;
+}
+
+/// The first [UploadedFile.headerLength] bytes of [source]; the rest is not
+/// read. Not exported.
+Future<Uint8List> readHeader(Stream<List<int>> source) async {
+  final header = BytesBuilder(copy: false);
+  await for (final chunk in source) {
+    header.add(chunk);
+    if (header.length >= UploadedFile.headerLength) {
+      break;
+    }
+  }
+  final bytes = header.takeBytes();
+  return bytes.length > UploadedFile.headerLength
+      ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+      : bytes;
 }
 
 /// A [FileAdder] reading [open]'s stream once, when the media is stored.

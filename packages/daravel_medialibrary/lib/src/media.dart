@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 
 import 'loaded_media.dart';
 import 'media_library.dart';
+import 'renamed_files.dart';
 
 /// A row of `media` (Spatie's `Media` model): a file attached to a model.
 ///
@@ -345,8 +346,8 @@ final class Media extends Model {
   };
 }
 
-/// Fills `uuid` and `order_column` on create and removes the files after a
-/// delete, as Spatie's `HasUuid`, `IsSorted` and `MediaObserver` do.
+/// Fills `uuid` and `order_column` on create, renames the files with
+/// `file_name` and removes them after a delete, as Spatie's `HasUuid`, `IsSorted` and `MediaObserver` do.
 final class _MediaObserver extends ModelObserver<Media> {
   const _MediaObserver();
 
@@ -377,6 +378,22 @@ final class _MediaObserver extends ModelObserver<Media> {
       if (media.getAttr<Object?>(column) == null) {
         media.setAttr(column, const <Object?>[]);
       }
+    }
+    return null;
+  }
+
+  @override
+  Future<bool?> updating(Media media) async {
+    if (nameBefore(media) case final before?) {
+      await copyToNewName(media, before);
+    }
+    return null;
+  }
+
+  @override
+  Future<bool?> updated(Media media) async {
+    if (nameBefore(media) case final before?) {
+      await CancellationToken.uncancellable(() => dropOldNames(media, before));
     }
     return null;
   }
