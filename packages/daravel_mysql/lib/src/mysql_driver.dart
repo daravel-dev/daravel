@@ -1605,14 +1605,36 @@ final class MySqlDriver
     return AdvisoryLock(
       check: () => isOne("IS_USED_LOCK('$lockName') = CONNECTION_ID()"),
       join: (tx) async {
+        final session = my.MySQLConnection.ofTransaction;
+        if (session == null) {
+          throw StateError('AdvisoryLock.join belongs into a transaction.');
+        }
+        // As [inTime]: without a limit for queries nothing else ends it.
+        Future<Object?> ask(String sql) async {
+          final limit = connectTimeout + probeGrace;
+          final rows = await tx
+              .select(sql)
+              .timeout(
+                limit,
+                onTimeout: () {
+                  session.getSocket().destroy();
+                  throw TimeoutException('No answer to $sql', limit);
+                },
+              );
+          return rows.single.values.single;
+        }
+
         // Asked now: the migration may move its session to another database.
-        final current = await tx.select('SELECT DATABASE() AS name');
-        final work = _lockName('$name+', current.single['name']);
-        final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
-        if ('${rows.single['taken']}' != '1') {
+        final current = await ask('SELECT DATABASE() AS name');
+        final work = _lockName('$name+', current);
+        // The server counts how often a session takes one.
+        if (_joined[session]?.contains(work) ?? false) {
+          return true;
+        }
+        if ('${await ask("SELECT GET_LOCK('$work', 0) AS taken")}' != '1') {
           return false;
         }
-        _joined.add(work);
+        (_joined[session] ??= {}).add(work);
         return true;
       },
       release: end,
@@ -1630,27 +1652,24 @@ final class MySqlDriver
     return 'daravel:$name:$hash';
   }
 
-  /// The locks [AdvisoryLock.join] took on the sessions of transactions that
-  /// are under way: unlike a row lock they outlive the implicit commits of DDL,
+  /// The locks [AdvisoryLock.join] took on the session of each transaction that
+  /// is under way: unlike a row lock they outlive the implicit commits of DDL,
   /// and the transaction's end too, so [transaction] gives them back.
-  final Set<String> _joined = {};
+  /// Of all drivers: the one of the transaction need not be the lock's.
+  static final Map<my.MySQLConnection, Set<String>> _joined = {};
 
   /// Gives those of [_joined] back that are [connection]'s.
   Future<void> _leave(my.MySQLConnection connection) async {
+    final locks = _joined.remove(connection) ?? const {};
     try {
-      for (final lock in _joined.toList()) {
+      for (final lock in locks) {
         // The transaction has ended, and its caller waits for this.
-        final result = await connection.executeClosingAfter(
+        await connection.executeClosingAfter(
           "SELECT RELEASE_LOCK('$lock') AS answer",
           null,
           probeGrace,
           () => TimeoutException('No answer to RELEASE_LOCK', probeGrace),
         );
-        // 0 when another session has it: this was another transaction, and the
-        // one that took it is still under way. Null when nobody has.
-        if ('${result.rows.first.colByName('answer')}' != '0') {
-          _joined.remove(lock);
-        }
       }
     } on Object {
       // Broken or busy: its session ends, and the lock with it if it had it.

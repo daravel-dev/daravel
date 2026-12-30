@@ -21,7 +21,7 @@ void main() {
 
   MySqlDriver driver({
     int pool = 1,
-    Duration queryTimeout = const Duration(milliseconds: 300),
+    Duration? queryTimeout = const Duration(milliseconds: 300),
     StatementTimeoutMode mode = StatementTimeoutMode.client,
   }) => MySqlDriver(
     host: '127.0.0.1',
@@ -38,7 +38,7 @@ void main() {
 
   Future<MySqlDriver> open({
     int pool = 1,
-    Duration queryTimeout = const Duration(milliseconds: 300),
+    Duration? queryTimeout = const Duration(milliseconds: 300),
     StatementTimeoutMode mode = StatementTimeoutMode.client,
   }) async {
     server = await FakeMySql.start();
@@ -218,6 +218,77 @@ void main() {
       expect(server.texts, contains('COMMIT'));
       expect((await db.select('SELECT ? AS n', [3])).single['n'], 3);
     }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test(
+      'goes back from the connection that took it, and from no other: an '
+      'answer to another may come when the lock has been taken again',
+      () async {
+        final db = await open(pool: 2, queryTimeout: null);
+        addTearDown(db.close);
+        server.other = (_, text) => switch (text) {
+          _ when text.contains('DATABASE()') => MySqlReply.texts({'name': 'd'}),
+          _ when text.contains('GET_LOCK') => MySqlReply.texts({
+            text.contains('taken') ? 'taken' : 'answer': '1',
+          }),
+          _ when text.contains('RELEASE_LOCK') => MySqlReply.texts({
+            'answer': '1',
+          }),
+          _ => null,
+        };
+        final locks = [
+          for (final name in ['one', 'two'])
+            (await db.advisoryLock(name, wait: Duration.zero))!,
+        ];
+        addTearDown(() => Future.wait([for (final it in locks) it.release()]));
+        final joined = [Completer<void>(), Completer<void>()];
+        List<String> sent(String what) => [
+          for (final text in server.texts)
+            if (text.contains(what)) text.split(':')[1],
+        ];
+        await Future.wait([
+          for (final (i, lock) in locks.indexed)
+            db.transaction((tx) async {
+              expect(await lock.join(tx), isTrue);
+              // The same again is the same lock, and is not taken twice.
+              expect(await lock.join(tx), isTrue);
+              joined[i].complete();
+              await Future.wait([for (final it in joined) it.future]);
+            }),
+        ]);
+        expect(sent(' AS taken')..sort(), ['one+', 'two+']);
+        expect(sent('RELEASE_LOCK')..sort(), ['one+', 'two+']);
+        // Taken anew by the next transaction.
+        await db.transaction((tx) => locks.first.join(tx));
+        expect(sent(' AS taken'), hasLength(3));
+        expect(sent('RELEASE_LOCK'), hasLength(3));
+      },
+    );
+
+    test('is not waited for without an end by the transaction that joins it, '
+        'also without a limit for queries', () async {
+      final db = await open(queryTimeout: null);
+      addTearDown(db.close);
+      server.other = (_, text) => switch (text) {
+        _ when text.contains('DATABASE()') => MySqlReply.texts({'name': 'd'}),
+        _ when text.contains('GET_LOCK') => MySqlReply.texts({
+          text.contains('taken') ? 'taken' : 'answer': '1',
+        }),
+        _ => null,
+      };
+      final lock = (await db.advisoryLock('migrate', wait: Duration.zero))!;
+      addTearDown(lock.release);
+      for (final silent in ['DATABASE()', ' AS taken']) {
+        server.mutes = (_, text) => text.contains(silent);
+        expect(
+          await _end(db.transaction((tx) => lock.join(tx)), seconds: 9),
+          isA<TimeoutException>(),
+          reason: silent,
+        );
+        server.mutes = (_, _) => false;
+        // The one of the lock itself.
+        await untilOpen(1);
+      }
+    }, timeout: const Timeout(Duration(seconds: 40)));
 
     test('fails when the server does not answer to it', () async {
       final db = await open();

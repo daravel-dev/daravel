@@ -271,6 +271,19 @@ void main() {
       });
     });
 
+    test('gives back a lock that its transaction has joined twice', () async {
+      final db = await connect();
+      final lock = (await db.advisoryLock('ps_one', wait: Duration.zero))!;
+      addTearDown(lock.release);
+      await db.transaction((tx) async {
+        expect(await lock.join(tx), isTrue);
+        expect(await lock.join(tx), isTrue);
+      });
+      await other.transaction(
+        (tx) async => expect(await lock.join(tx), isTrue),
+      );
+    });
+
     // --- large ids
 
     test('gives the id of a row as it is, above 2^63 too', () async {

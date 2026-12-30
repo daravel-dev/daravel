@@ -160,6 +160,11 @@ class MySQLConnection {
   /// (work the callback left running does not join a later transaction).
   final Object _transactionZoneKey = Object();
 
+  /// Daravel: the connection of the [transactional] whose callback runs here.
+  static MySQLConnection? get ofTransaction =>
+      Zone.current[_ofTransaction] as MySQLConnection?;
+  static final Object _ofTransaction = Object();
+
   /// Daravel: the [inOneTurn] that has the turn now, and the zone key under
   /// which its commands know that they belong to it.
   Object? _sharedTurn;
@@ -1908,7 +1913,7 @@ class MySQLConnection {
     try {
       _boundaryLimit = limit;
       return await runZoned(() => _runTransaction(callback, rollbackLimit),
-          zoneValues: {_transactionZoneKey: gate});
+          zoneValues: {_transactionZoneKey: gate, _ofTransaction: this});
     } finally {
       _transactionGate = null;
       gate.complete();
