@@ -22,6 +22,7 @@ final class _Full {
   static Future<_Full> start() async {
     final full = _Full();
     final sessions = <FakeSession>{};
+    final answers = <FakeSession, FakeTransactions>{};
     full.server = await FakePostgres.start(
       onBatch: (session, last) async {
         if (last == '') {
@@ -39,6 +40,15 @@ final class _Full {
           }
           full.open++;
           sessions.add(session);
+          answers[session] = FakeTransactions(
+            replies: {
+              'select n': [
+                ...Reply.columns(const {'n': 23}),
+                ...Reply.row([Reply.int32(1)]),
+                ...Reply.done('SELECT 1'),
+              ],
+            },
+          );
           unawaited(
             session.socket.done.then(
               (_) => sessions.remove(session) ? full.open-- : 0,
@@ -49,14 +59,7 @@ final class _Full {
           return;
         }
         await Future<void>.delayed(full.work);
-        session.send(
-          Reply.result(
-            {'n': 23},
-            [
-              [Reply.int32(1)],
-            ],
-          ),
-        );
+        await answers[session]!.answer(session, last);
       },
     );
     addTearDown(full.server.stop);

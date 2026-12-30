@@ -799,6 +799,7 @@ final class PostgresDriver
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
     'The connection was closed: a read that shared it was not answered in time',
+    pgNoAnswer,
     pgNotSentAgain,
   ];
 

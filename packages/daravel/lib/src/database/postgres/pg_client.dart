@@ -23,6 +23,8 @@ import 'pg_errors.dart' show isPoolerInDoubt, lostByPooler, unknownCommit;
 /// the server, and it fails with a [TimeoutException]. A `timeout` that is the
 /// time a `work` had left comes with it: past it `PgWirePool` asks again, for
 /// what a request leaves behind when it has answered in time has no limit.
+/// One that still waits then for the statement before it is never sent, and
+/// fails with a [pg.PgException].
 abstract interface class PgSession {
   /// The rows of [sql], each value as the driver gives it.
   Future<List<Map<String, Object?>>> select(
@@ -171,6 +173,10 @@ final class PgSettings {
 /// The message of the [TimeoutException] of a statement whose time was over
 /// and whose cancel the server did not answer either: it may still run.
 const String pgNotCancelled = 'Query timed out and could not be canceled.';
+
+/// How a client begins to say that the server was ready without a word of what
+/// became of the statement: it may be done.
+const String pgNoAnswer = 'The server did not say that the statement is done';
 
 /// The message of the [TimeoutException] when no connection became free
 /// within the connect timeout, in both clients.

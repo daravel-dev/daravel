@@ -72,6 +72,7 @@ abstract final class _Call<T> {
   static const int _hasCaller = 1 << 17;
   static const int _isOwn = 1 << 18;
   static const int _hasForgotten = 1 << 19;
+  static const int _empty = 1 << 20;
 
   bool _is(int flag) => _flags & flag != 0;
 
@@ -262,6 +263,11 @@ abstract final class _Call<T> {
   set hasValue(bool value) => _set(_hasValue, value);
   int affected = 0;
   String tag = '';
+
+  /// Whether it has no tag of its own: the server found nothing in it to run,
+  /// or it only carries those it is [paying].
+  bool get isEmpty => _is(_empty);
+  set isEmpty(bool value) => _set(_empty, value);
 
   /// Whether it is the COMMIT of a transaction and the server has said that it
   /// is done: all is kept, though the word that it is ready never arrives.
@@ -907,7 +913,7 @@ final class PgWireConnection implements PgConnection {
       case 0x43: // C, CommandComplete
         _commandComplete(_expected(call), start, end);
       case 0x49: // I, EmptyQueryResponse
-        _expected(call);
+        _expected(call).isEmpty = true;
       case 0x5A: // Z, ReadyForQuery
         if (end - start != 1) {
           throw const FormatException('It is ready, but not how.');
@@ -1290,6 +1296,14 @@ final class PgWireConnection implements PgConnection {
     if (status == _failed && _status != _failed && call.error == null) {
       // The `E` that begins the error of a pooler, for one.
       throw const FormatException('A transaction has failed without an error.');
+    }
+    if (call.error == null &&
+        (call.cancellable
+            ? call.paying.isNotEmpty || call.tag.isEmpty && !call.isEmpty
+            : call.tag != 'COMMIT' && call.tag != 'ROLLBACK')) {
+      // Ready, and not a word of what became of it: it may be done or not, and
+      // the rows may not be all.
+      throw _Broken(pg.PgException('$pgNoAnswer; the connection was closed.'));
     }
     _status = status;
     if (status == _idle) {
@@ -1765,6 +1779,7 @@ final class PgWireConnection implements PgConnection {
                 transaction,
               )
               ..paying = owed
+              ..isEmpty = true
               ..work = call.work
               ..latest = latest;
         // Nothing can fail from here on: the script would wait for ever.
