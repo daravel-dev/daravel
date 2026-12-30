@@ -420,7 +420,7 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         'team_id': 1,
       });
       expect(await ana.hasRole('auditor'), isFalse);
-      await DB.table('model_has_roles').where('role_id', auditor.id).delete();
+      await ana.removeRole(auditor);
       expect(await ana.hasRole('admin'), isFalse, reason: 'given in team 2');
       expect(await ana.hasRole('agent'), isTrue);
       expect(await ana.hasExactRoles(['agent']), isTrue);
