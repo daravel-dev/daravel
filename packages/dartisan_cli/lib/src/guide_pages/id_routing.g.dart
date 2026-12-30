@@ -231,8 +231,10 @@ memindahkan path-nya. Halaman ini memuat Scalar dari jsDelivr, jadi browser
 butuh akses internet; JSON-nya tidak.
 
 `rulesToJsonSchema(rules)` adalah konversi yang dipakai untuk schema
-request: key bertitik menjadi bersarang, `*` menjadi item array, `nullable`
-menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
+request: key bertitik menjadi bersarang, `*` menjadi item array (atau
+`additionalProperties` dari objek di bawah rule `map`), `nullable` menambahkan
+`null`, juga ke nilai-nilai `in`, `confirmed` menambahkan field yang harus
+mengulang field ini, dan `min`/`max`/`between`/`size` dipetakan ke batas
 yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
 tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
 diperiksa, jadi `items.*.id` tidak membuat `items` wajib.

@@ -2,6 +2,7 @@
 
 - `Validator.validated()` throws the `ValidationException` of a run that failed, as in Laravel, where it gave the refused input. Before a run it runs the rules, as there; where a rule has to wait (`unique`, `exists`, `active_url`) or there is an `after` hook, it is a `StateError`: await `validate()`. `validate()`, `request.validate` and form requests are as before.
 - `exists` and `unique` ask the database for `false`, as the text `0`, as Laravel does. `unique` lets a `false` through only when no row holds it, and `exists` takes one that a row holds.
+- The OpenAPI document changes, and with it what `dartisan api:breaking` compares, for three kinds of rules: a wildcard below a `map` is the `additionalProperties` of an object, where it was the `items` of an array; `confirmed:repeat` asks for `repeat`, where it asked for `<field>_confirmation`; `nullable` with `in` has `null` among the values. The server takes what it took before.
 
 ### Fixed
 
@@ -11,3 +12,4 @@
 - `exists` refused every `false` and `unique` let every one through, whatever the table held.
 - `exists:users,NULL,active,1` looks in the column named like the field, as in Laravel and as `unique` did; it asked for a column `NULL`.
 - `ValidatedData.integer`, `maybeInteger`, `list<int>` and a `Field<int>` refuse a number beyond 64 bits (`1e20` under `numeric`), which they gave as 9223372036854775807.
+- The JSON schema of rules, and so the OpenAPI document and the input schema of an MCP tool, takes what the server takes for a wildcard below a `map`, `confirmed` with a field, and `nullable` beside `in`.

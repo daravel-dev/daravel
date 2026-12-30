@@ -216,7 +216,9 @@ off; `API_DOCS_PATH` moves it. The page loads Scalar from jsDelivr, so the
 browser needs internet access; the JSON does not.
 
 `rulesToJsonSchema(rules)` is the conversion used for the request schema:
-dotted keys nest, `*` becomes array items, `nullable` adds `null`, and
+dotted keys nest, `*` becomes array items (the `additionalProperties` of an
+object under the rule `map`), `nullable` adds `null`, to the values of `in` too,
+`confirmed` adds the field that has to repeat this one, and
 `min`/`max`/`between`/`size` map to the bound that fits the type. When
 `address.city` is required, `address` is too: without it, the server answers
 422. Below `*` only the elements that were sent are checked, so

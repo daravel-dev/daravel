@@ -18,14 +18,16 @@ import 'rules.dart';
 /// });
 /// ```
 ///
-/// Dotted keys become nested objects and `*` becomes array `items`.
+/// Dotted keys become nested objects and `*` becomes array `items`, or the
+/// `additionalProperties` of an object where the field has the rule `map`.
 /// `required`, `present`, `accepted` and `declined` (without `sometimes`)
 /// list the field as required, and so does a required field below it:
 /// without `address`, the server refuses the missing `address.city`.
-/// `nullable` adds `"null"` to its type, unless another rule refuses null
-/// anyway (`required|nullable`), `min`/`max`/`between`/`size` map to
-/// the length, value or item bounds of the field's type, and `confirmed`
-/// adds the `<field>_confirmation` property.
+/// `nullable` adds `"null"` to its type and to the values of `in`, unless
+/// another rule refuses null anyway (`required|nullable`),
+/// `min`/`max`/`between`/`size` map to the length, value or item bounds of the
+/// field's type, and `confirmed` adds the `<field>_confirmation` property, or
+/// the one it names (`confirmed:repeat`).
 ///
 /// A field that only some requests need (`required_if`, `exclude_if` before
 /// `required`, a rule in [Rules.when]) is optional here, and its
@@ -33,24 +35,25 @@ import 'rules.dart';
 /// is not seen.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   final root = _Node();
+  final confirming = <(_Node, String)>[];
   var order = 0;
   for (final MapEntry(key: path, value: parsed) in RuleParser.parseMap(
     rules,
   ).entries) {
-    var node = root;
-    for (final part in PathPattern.parse(path).parts) {
-      final parent = node;
-      final path = [
-        if (parent.path.isNotEmpty) parent.path,
-        part?.replaceAll('.', r'\.') ?? '*',
-      ].join('.');
-      node = part == null
-          ? (parent.items ??= _Node(parent, path))
-          : parent.children.putIfAbsent(part, () => _Node(parent, path));
-    }
-    node
+    final node = root.at(path)
       ..order = order++
       ..rules.addAll(parsed);
+    for (final rule in parsed) {
+      if (rule case ConfirmedRule(:final field?)) {
+        confirming.add((node, field));
+      }
+    }
+  }
+  for (final (node, field) in confirming) {
+    final other = root.at(field);
+    if (other.isBare) {
+      other.confirms = node;
+    }
   }
   return root.toSchema(isRoot: true);
 }
@@ -68,6 +71,50 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
+  /// The field that this one, without rules of its own, has to repeat.
+  _Node? confirms;
+
+  /// Whether no rule names this field or one below it.
+  bool get isBare => rules.isEmpty && children.isEmpty && items == null;
+
+  /// The field of a rule key, by its [key] from here; made when it is new.
+  _Node at(String key) {
+    var node = this;
+    for (final part in PathPattern.parse(key).parts) {
+      final parent = node;
+      final path = [
+        if (parent.path.isNotEmpty) parent.path,
+        part?.replaceAll('.', r'\.') ?? '*',
+      ].join('.');
+      node = part == null
+          ? (parent.items ??= _Node(parent, path))
+          : parent.children.putIfAbsent(part, () => _Node(parent, path));
+    }
+    return node;
+  }
+
+  /// The element of a list that holds this field, the innermost; the root
+  /// where none does.
+  _Node get _element {
+    var node = this;
+    while (node.parent != null && !identical(node.parent!.items, node)) {
+      node = node.parent!;
+    }
+    return node;
+  }
+
+  bool _isBelow(_Node above) =>
+      identical(this, above) || (parent?._isBelow(above) ?? false);
+
+  /// Whether each input has to repeat [of] here: it asks for that field, by a
+  /// rule that no exclude rule lifts, and wherever it does it holds this one.
+  bool _repeats(_Node of) =>
+      of.rules.any(_requires) &&
+      !of.rules.any(_canBe<SometimesRule>) &&
+      !of.rules.any(_canBe<ExcludeRule>) &&
+      of._excludedAbove(of.order).isEmpty &&
+      _isBelow(of._element);
+
   /// The place of the key among the rules: the validator goes through them
   /// in this order, and an exclude rule only stops what comes later.
   int order = 0;
@@ -83,6 +130,7 @@ final class _Node {
   /// or one above it, or with null there ([goneIsNull]).
   List<int> _demandsWithout(String gone, {bool goneIsNull = false}) => [
     if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
+    if (confirms case final of? when _repeats(of)) of.order,
     ..._demandsBelowWithout(gone, goneIsNull: goneIsNull),
   ];
 
@@ -289,9 +337,17 @@ final class _Node {
   static String _is(String other, List<String> values) =>
       '`$other` is ${_or(values)}';
 
-  bool get confirmed => rules.any((r) => r is ConfirmedRule);
+  /// Whether `<field>_confirmation` has to repeat this one.
+  bool get confirmed =>
+      rules.any((rule) => rule is ConfirmedRule && rule.field == null);
 
   Map<String, Object?> toSchema({bool isRoot = false}) {
+    if (confirms case final of?) {
+      return <String, Object?>{
+        'type': ?of.typeName,
+        'description': 'Must match `${of.path}`.',
+      };
+    }
     final schema = <String, Object?>{};
     final isArray = rules.any((r) => r is ArrayRule);
     List<Object?>? elements;
@@ -342,7 +398,9 @@ final class _Node {
       }
     }
     final itemNode = items;
-    if (itemNode != null) {
+    if (itemNode != null && rules.any((rule) => rule is MapRule)) {
+      schema['additionalProperties'] = itemNode.toSchema();
+    } else if (itemNode != null) {
       schema['type'] = 'array';
       schema['items'] = itemNode.toSchema();
     }
@@ -378,6 +436,11 @@ final class _Node {
         schema['type'] = [type, 'null'];
       } else if (type == null) {
         schema['nullable'] = true;
+      }
+      // `in` does not run on null, and a schema asks both.
+      if (schema['enum'] case final List<Object?> values
+          when !values.contains(null)) {
+        schema['enum'] = [...values, null];
       }
     }
     final description = [?schema['description'], ..._conditions].join(' ');
