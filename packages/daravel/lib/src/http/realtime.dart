@@ -1072,9 +1072,12 @@ Stream<List<int>> sseStream(
       }
     }
     stopListening();
-    await subscription?.cancel();
+    final source = subscription?.cancel();
     ending = true;
     handOnSoon();
+    // Not before the client is told: an `async*` source that waits lets go at
+    // its next yield only, which may never come.
+    await source;
   }
 
   void beat() {
@@ -1147,7 +1150,10 @@ Stream<List<int>> sseStream(
       stopListening();
       waiting.clear();
       rest = null;
-      await subscription?.cancel();
+      final source = subscription?.cancel();
+      if (!ending) {
+        await source; // else [finish] has let go of it
+      }
     },
   );
   return body = SseBody(controller.stream);
