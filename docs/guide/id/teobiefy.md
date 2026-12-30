@@ -1,5 +1,5 @@
 <!-- source: teobiefy.md -->
-<!-- sha256:a6f1ad326101 -->
+<!-- sha256:94f63460b988 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -493,7 +493,7 @@ ikut dikirim di request yang sama tidak melindungi apa pun yang belum
 dilindungi koneksi TLS.
 
 ## Profil payload
-<!-- sha256:c815d310ed19 -->
+<!-- sha256:fb10fc8c530b -->
 
 teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `withTeobiefyProfiles()` menambahkan profil dan middleware

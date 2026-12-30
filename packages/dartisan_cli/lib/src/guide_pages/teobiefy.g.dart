@@ -58,7 +58,7 @@ void apiRoutes(Router router) {
 the application's own authentication middleware.
 
 ```dotenv
-LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use
+LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use, four times that at most
 LIBSODIUM_PAYLOAD_V2_ENABLED=false    # true: seal the zstd bytes, enc_v: 2
 LIBSODIUM_LEGACY_KEY_ENABLED=false    # the old static key; keep it false
 LIBSODIUM_LEGACY_KEY=
@@ -68,7 +68,8 @@ TEOBIEFY_ZSTD=compressed              # stored: zstd frames of stored blocks, as
 
 `LIBSODIUM_STRICT_PAYLOAD=true` drops clear keys sent beside `data_enc`
 (the Laravel application merges them, the payload winning) and answers
-`406` to a clear body from a client that holds a session. Turn it on once
+`406` to a clear body from a client that holds a session: an object with
+fields, a list with entries, a text or a number. Turn it on once
 every client encrypts everything; off, the behaviour is Laravel's.
 
 These are the names the Laravel application reads, so one `.env` serves
@@ -78,7 +79,9 @@ both.
 
 `Teobiefy.handshake` validates `client_public_key` (base64 of 32 bytes,
 else `422`), derives the keys and keeps them in the cache under a random
-64-hex session id for `LIBSODIUM_SESSION_TTL` seconds after each use. The
+64-hex session id for `LIBSODIUM_SESSION_TTL` seconds after each use, and for
+four times that in all: two hours by default. A client that is still at work
+then gets the `409` of an expired session and shakes hands again. The
 answer is obiefy/api-response's envelope, as Laravel's:
 
 ```json
@@ -96,12 +99,19 @@ is open by design (public endpoints encrypt too), hence the rate limit.
 
 Sessions live in the default cache store, or in the `process` store when
 the default keeps a copy per isolate: with several workers, a handshake
-answered by one must hold on the others. The replay check keeps one small
-entry per encrypted request there for the session TTL, so size the store
-for the sessions plus the requests of one TTL: the in-memory stores hold
-10 000 entries and drop the least recently used beyond that, which
-would be sessions idle longer than that many requests; Redis has no such
-cap.
+answered by one must hold on the others. The in-memory stores hold 10 000
+entries and drop the least recently used beyond that, which would be sessions
+idle longer than that many requests; Redis has no such cap.
+
+The replay check keeps one small entry per encrypted request for as long as
+its session can live, so for four times the TTL. In the `database`, `file` or
+`redis` store size it for the requests of that time. With a cache in memory
+these entries have a store of their own on the coordinator, which every worker
+asks and which nothing that the application caches can push them out of. It
+holds 100 000. When it is full the oldest goes, **whose body would be accepted
+again** while its session lives, and the server logs a warning the first time:
+with more encrypted requests than that in two hours use `CACHE_STORE=redis` or
+`database`.
 
 ## The middleware
 
@@ -118,7 +128,13 @@ application lists them.
   key, unless `encryptResponse` leaves it in clear ([below](#answers-in-clear)).
   Other keys (`status`, `message`, `data_count`) stay in clear.
   Responses without `data`, and anything that is not JSON, pass as they
-  are.
+  are. JSON is what says so in its `content-type`, in whatever letter case.
+  One that the handler compressed, or passes on from another server in `gzip`
+  or `deflate`, is unpacked first; in any other `content-encoding`, or in
+  another character set than UTF-8, it cannot be sealed and is a `500`:
+  compress outside of this middleware. So is a part of a JSON file, which a
+  client asks for with `Range`. Several texts of JSON in one body
+  (`application/x-ndjson`) are no JSON here and pass in clear.
 - Without a session and without the legacy key the answer is `409` with
   `type: SESSION_KEY_REQUIRED`, never plain data; the client handshakes
   again and repeats the request. A clear body from such a client is
@@ -470,9 +486,10 @@ of 32 bytes or more is read as base64: 64 hex digits as a signing key are the
 the characters, write `base64:` and the base64 of them. The config check names
 a key of another length.
 
-Put `'teobiefy.profile'` on the routes or their group: the patterns, which
-match a route name or path as `route_profiles` in `config/teobiefy.php`, hold
-only where it runs. `'teobiefy.profile:encrypted,plain'` on a route sets
+Put `'teobiefy.profile'` on the routes or their group: the patterns hold only
+where it runs. They match a route name or path, as `route_profiles` in
+`config/teobiefy.php`, and the path as the router reads it, decoded and without
+a slash at its end. `'teobiefy.profile:encrypted,plain'` on a route sets
 the response and request profiles, as the `ResponseProfile` and
 `RequestProfile` attributes. The profiles are `plain`, `compressed`,
 `encrypted`, `compressed_encrypted`, `signed` and `compressed_signed`.

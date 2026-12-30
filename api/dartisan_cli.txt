@@ -588,7 +588,6 @@ lib dartisan_cli.dart analyzeErrors
 lib dartisan_cli.dart auditJson
 lib dartisan_cli.dart auditSarif
 lib dartisan_cli.dart backupSqlite
-lib dartisan_cli.dart bareSqliteType
 lib dartisan_cli.dart bodyLimitsCheck
 lib dartisan_cli.dart bootFailureHints
 lib dartisan_cli.dart buildBundleRoot
@@ -1744,8 +1743,6 @@ top auditSarif(version:) required String
 top backupSqlite function -> Future<int>
 top backupSqlite(0) required DatabaseManager
 top backupSqlite(1) required String
-top bareSqliteType function -> String
-top bareSqliteType(0) required String
 top bodyLimitsCheck function -> DoctorCheck
 top bodyLimitsCheck(0) required Application
 top bodyLimitsCheck(1) required ServeOptions

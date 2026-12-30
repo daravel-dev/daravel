@@ -594,7 +594,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:0a66fb4de0f1 -->
+<!-- sha256:276cd040e965 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
