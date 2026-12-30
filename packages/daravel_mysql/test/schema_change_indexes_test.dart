@@ -63,7 +63,7 @@ void main() {
     for (final length in [100, 120]) {
       await schema.table(table, (t) {
         t.string('email', length: length).unique().change();
-        t.string('name', length: length).index().change();
+        t.string('name', length: length).nullable().index().change();
       });
       expect(await indexes(), ['${table}_email_unique', '${table}_name_index']);
     }
