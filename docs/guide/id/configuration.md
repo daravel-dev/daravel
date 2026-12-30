@@ -129,7 +129,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:6faf961ffd1c -->
+<!-- sha256:f3f9e87f7b8a -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -138,7 +138,7 @@ setelah boot.
 | `APP_CIPHER` | `AES-256-CBC` | Cipher `Crypt` (seperti Laravel) |
 | `SIGNED_URL_DECODED_KEY` | `false` | `true` menandatangani URL baru dengan kunci hasil decode, seperti 1.28 dan sebelumnya ([Routing](routing.md#signed-url)) |
 | `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, tidak ada | Secret HS256 guard JWT (minimal 32 byte, minimal 16 di antaranya tersisa setelah byte nol di ujungnya dibuang), dan secret dari sebelum rotasinya atau rotasi `APP_KEY` (dipisah koma), yang memverifikasi tetapi tidak pernah menandatangani ([Autentikasi](auth.md#merotasi-secret-hs256)) |
-| `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` untuk platform container |
+| `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` dari platform container dipakai bila `APP_PORT` tidak diisi, dan host-nya lalu `0.0.0.0` kecuali `APP_HOST` diisi lain |
 | `APP_ISOLATES` | `auto` | Worker isolate HTTP; `auto` (atau `auto:MAX`), juga bila tidak diisi, untuk satu per prosesor yang boleh dipakai, ditahan oleh memori, VM, SQLite, dan state yang disimpan di setiap isolate (`CACHE_STORE=memory`, `QUEUE_CONNECTION=memory`, `PENNANT_STORE=array`, `SESSION_DRIVER=array`); angka menetapkannya, `1` untuk satu ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
@@ -161,7 +161,7 @@ setelah boot.
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, nama host dan id proses | Seberapa sering server membaca event server lain tanpa `NOTIFY` (PostgreSQL memilikinya), dan nama server ini |
 | `REVERB_SCALING_RECONCILE` | `30s` | Seberapa sering setiap server membandingkan anggota channel presence-nya dengan apa yang sudah diberitahukannya kepada client, lalu mengirim yang belum mereka terima; `0` untuk tidak pernah ([Broadcasting](broadcasting.md#beberapa-server)) |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
-| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
+| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel, tetapi koneksinya selalu memakai `utf8mb4`, apa pun isi `DB_CHARSET`. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
 | `DB_INIT_COMMANDS` | tidak ada | Statement yang dipisahkan `;` yang dijalankan setiap koneksi MySQL atau MariaDB baru setelah pengaturan session, seperti `PDO::MYSQL_ATTR_INIT_COMMAND` di Laravel (`init_commands` di options koneksi atau `DB_URL`) ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tanpa TLS | Pool koneksi per isolate (kosong dengan `APP_ISOLATES` auto atau tidak diisi, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
@@ -178,7 +178,7 @@ setelah boot.
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `DB_TERMINATE_ORPHANED_SESSIONS` | `true` | Apakah server mengakhiri sesi database milik worker isolate (`APP_ISOLATES` lebih dari 1) atau embedded worker yang dibunuhnya atau yang crash; atur `false` di belakang ProxySQL, MaxScale, atau PgBouncer dalam mode transaction atau statement ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `DB_LOG_CONNECTIONS` | `false` | Apakah koneksi database yang dibuka atau ditutup dicatat ke log, pada level `debug`; sejak 1.31.0, sebelumnya kedua baris itu selalu ditulis |
-| `CACHE_STORE`, `CACHE_PREFIX` | `process` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
+| `CACHE_STORE`, `CACHE_PREFIX` | `process`, `<nama aplikasi>_cache_` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
 | `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; bila penuh, id yang kedaluwarsa dibuang lebih dulu, tetapi tidak pada setiap id baru, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
 | `CACHE_PROCESS_L1_TTL` | `0` (mati) | Dengan store `process`, berapa lama setiap worker isolate memakai ulang nilai yang dibacanya (`250ms`) sebelum bertanya lagi ke coordinator, tidak pernah lebih lama dari TTL nilai itu sendiri; sesi driver `cache` selalu bertanya ke coordinator. Nilai yang bukan JSON biasa (`List<String>`, sebuah objek) lalu dipakai bersama di dalam satu isolate, bukan disalin: jangan ubah nilai itu setelah menyimpan atau membacanya |
@@ -218,7 +218,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
-| `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_BACKEND` (tidak diisi: `core` bila build-nya punya library itu, selain itu `relic`), `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dan `HTTP_NATIVE_SEND_TIMEOUT` (60 detik), dijelaskan di sana |
+| `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_BACKEND` (tidak diisi: `core` bila build-nya punya library itu, selain itu `relic`), `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dan `HTTP_NATIVE_SEND_TIMEOUT` (tidak diisi: `HTTP_SEND_TIMEOUT` yang berlaku), dijelaskan di sana |
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | Berapa lama body 1 MiB atau lebih menunggu isolate worker bagi `CompressResponseMiddleware`, termasuk waktu untuk menjalankan worker baru; lewat dari itu body dikirim tanpa kompresi. `0` tidak pernah menunggu worker yang sibuk, hanya worker yang baru dijalankannya, berapa pun lamanya ([Kompresi](responses.md#caching-dan-kompresi)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 | `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |
@@ -250,9 +250,9 @@ kosong adalah error (server tidak mau start tanpanya), `HASH_VERIFY=false`, `BCR
 adalah peringatan, sedangkan `APP_URL` yang masih `http`,
 `HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Guard default
 (`AUTH_GUARD`, `token` bila tidak diisi) yang tidak didaftarkan `withAuth` adalah
-peringatan, dan catatan dengan `--production`. Saran
-tuning (satu isolate di mesin dengan core lebih banyak, `LOG_LEVEL` di bawah
-`warning`, file SQLite yang dipakai bersama beberapa isolate, pool PostgreSQL
-dibandingkan `max_connections`) dicetak sebagai `[note]` dan tidak pernah
-menggagalkan; begitu pula `.env` yang tidak ada saat `APP_ENV` berasal dari
+peringatan, dan catatan dengan `--production`. Pool koneksi yang bisa membuka
+lebih dari 80% `max_connections` server adalah peringatan. Saran tuning (satu
+isolate di mesin dengan core lebih banyak, `LOG_LEVEL` di bawah `warning`,
+file SQLite yang dipakai bersama beberapa isolate) dicetak sebagai `[note]`
+dan tidak pernah menggagalkan; begitu pula `.env` yang tidak ada saat `APP_ENV` berasal dari
 environment OS, seperti di container.

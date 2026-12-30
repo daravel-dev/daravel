@@ -302,8 +302,8 @@ Application createApp() =>
 `SERVER_EMBED_WORKERS=indexer`) menjalankannya; nama yang tidak terdaftar
 membuat server berhenti saat start dengan error konfigurasi. Isolate-nya
 bernama `daravel-<name>` dan mendapat respawn, crash backoff, dan stop yang
-sama dengan queue worker. `EmbeddedWorkers.send(name, message)` sampai ke
-`control.messages`-nya. Coordinator service didaftarkan di coordinator
+sama dengan queue worker; satu-satunya pesan yang dikirim `serve` kepadanya
+adalah `stop`. Coordinator service didaftarkan di coordinator
 mana pun yang dimiliki proses (coordinator aplikasi sendiri dengan satu
 isolate dan di test, coordinator supervisor dengan beberapa isolate),
 sehingga worker memanggilnya dengan

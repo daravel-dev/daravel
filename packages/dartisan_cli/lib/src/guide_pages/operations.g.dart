@@ -283,8 +283,7 @@ Application createApp() =>
 `SERVER_EMBED_WORKERS=indexer`) starts it; a name nothing registered
 stops the server at start with a configuration error. The isolate is
 named `daravel-<name>` and gets the respawn, crash backoff and stop of the
-queue worker. `EmbeddedWorkers.send(name, message)` reaches its
-`control.messages`. A coordinator service is registered on whichever
+queue worker; the only message `serve` sends it is `stop`. A coordinator service is registered on whichever
 coordinator the process has (the application's own with one isolate and in
 tests, the supervisor's with several), so workers call it with
 `App.make<CoordinatorChannel>().call(name, op, args)`; a
