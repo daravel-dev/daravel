@@ -920,7 +920,7 @@ final class NativeCore implements Finalizable {
     final n = _cross(_in.bytes.length, 0);
     if (_isLeaving) _keepAlive();
     if (n == 0) return; // The helper posts to the port.
-    if (n == _broken) return _failed();
+    // Also [_broken]: listeners hear of that in a turn of its own too.
     _held = n;
     _heldFor = http;
     _schedule();
