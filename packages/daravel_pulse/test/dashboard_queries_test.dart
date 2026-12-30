@@ -73,16 +73,24 @@ void _tests({String? databaseUrl}) {
   });
 
   test('this file leaves the migrations of others alone', () async {
-    const other = '2020_01_01_000000_create_orders_table';
+    // A name that is nobody's, also on a server that others use.
+    final other =
+        'daravel_pulse_test_${pid}_${DateTime.now().microsecondsSinceEpoch}';
+    addTearDown(
+      () => app.run(
+        () => DB.table('migrations').where('migration', other).delete(),
+      ),
+    );
     await app.run(
       () => DB.table('migrations').insert({'migration': other, 'batch': 1}),
     );
     await remake();
-    await app.run(() async {
-      final records = DB.table('migrations').where('migration', other);
-      expect(await records.count(), 1);
-      await records.delete();
-    });
+    await app.run(
+      () async => expect(
+        await DB.table('migrations').where('migration', other).count(),
+        1,
+      ),
+    );
   });
 
   /// What one load of the page asks, but for the first, which also removes
