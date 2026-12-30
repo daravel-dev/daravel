@@ -45,4 +45,22 @@ void main() => forEachDatabase((open) {
       expect(await jobs().whereNone([], '=', 'closed').count(), 3);
     });
   });
+
+  group('find() beside an OR', () {
+    QueryBuilder either() =>
+        jobs().where('status', 'open').orWhere('status', 'pending');
+
+    test('gives the row of that id or none', () async {
+      expect(await either().find(999), isNull);
+      expect(await either().find(2), isNull);
+      expect((await either().find(3))?['id'], 3);
+    });
+
+    test('without an OR its SQL is as ever', () async {
+      final read = <String>[];
+      db.listen((query) => read.add(query.sql));
+      await jobs().where('status', 'open').find(1);
+      expect(read.single, isNot(contains('(')));
+    });
+  });
 });

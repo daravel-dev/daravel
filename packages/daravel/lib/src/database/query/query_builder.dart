@@ -1452,9 +1452,13 @@ final class QueryBuilder implements Subquery {
     return rows.first;
   }
 
-  /// The row whose [column] (`id`) is [id], or null.
+  /// The row whose [column] (`id`) is [id], or null. It has to meet the
+  /// query's own conditions too, all of them when they hold an `OR`.
   Future<Map<String, Object?>?> find(Object? id, {String column = 'id'}) =>
-      clone().where(column, id).first();
+      (clone()
+            .._nestWheresHoldingOr()
+            ..where(column, id))
+          .first();
 
   /// The value of [column] in the first row, or null.
   ///
