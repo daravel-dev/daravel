@@ -174,6 +174,17 @@ void main() {
               router.post('/check', (_) => null).rules(const {
                 'email': 'required',
               });
+              // The language a user has chosen, known after the middleware.
+              router.post('/own', (request) async {
+                App.setLocale('id');
+                await request.validate(const {'email': 'required'});
+                return null;
+              });
+              router.post('/attribute', (request) async {
+                request.attributes['locale'] = 'id';
+                await request.validate(const {'email': 'required'});
+                return null;
+              });
             },
           )
           .withMiddleware((middleware) {
@@ -241,6 +252,21 @@ void main() {
         (jsonDecode(indonesian.body) as Map)['message'],
         isNot('The email field is required.'),
       );
+    });
+
+    test('App.setLocale after the middleware is that of the validation '
+        'messages too', () async {
+      final client = TestClient(app);
+      final asked = await client.post('/api/check?lang=id', json: {});
+      final indonesian = (jsonDecode(asked.body) as Map)['message'];
+      for (final path in ['/api/own', '/api/attribute']) {
+        final chosen = await client.post('$path?lang=en', json: {});
+        expect(
+          (jsonDecode(chosen.body) as Map)['message'],
+          indonesian,
+          reason: path,
+        );
+      }
     });
   });
 
