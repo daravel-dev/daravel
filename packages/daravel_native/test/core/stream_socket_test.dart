@@ -2,14 +2,15 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:daravel_native/native_core.dart';
 import 'package:daravel_native/src/core/stream_socket.dart';
 import 'package:test/test.dart';
 
 import '../../../daravel/test/support/writes_in_parts.dart';
+import '../support/backend.dart';
 
-/// The `Socket` of a WebSocket on one that takes 64 KiB in a write, as on
-/// Windows. On the socket of the core it is in core_border_test.dart.
 typedef _Connect = Future<Socket> Function(InternetAddress host, int port);
+typedef _Raw = Future<RawSocket> Function(InternetAddress host, int port);
 
 /// What a socket in the state [open] says when [end] comes over it, in order.
 Future<String> _play(_Connect connect, String open, String end) async {
@@ -64,37 +65,44 @@ Future<String> _play(_Connect connect, String open, String end) async {
 }
 
 void main() {
+  final core = testCore();
   // `dart:io` leaves `done` open for a socket that is destroyed with nothing
   // on its way, and so does this one.
-  test('ends as the Socket of dart:io does', () async {
-    final ends = {
-      for (final open in [
-        'idle',
-        'not listened to',
-        'written',
-        'in a stream',
-        'held back',
-        'closed',
-      ])
-        for (final end in ['destroy', 'cancel', 'the peer leaves'])
-          (open, end): (
-            _play(Socket.connect, open, end),
-            _play(
-              (host, port) async =>
-                  StreamSocket(await RawSocket.connect(host, port)),
-              open,
-              end,
+  for (final (on, raw) in <(String, _Raw)>[
+    ('a socket of dart:io', RawSocket.connect),
+    ('one of the core', (host, port) => CoreSocket.connect(core!, host, port)),
+  ]) {
+    test('on $on it ends as the Socket of dart:io does', () async {
+      final ends = {
+        for (final open in [
+          'idle',
+          'not listened to',
+          'written',
+          'in a stream',
+          'held back',
+          'closed',
+        ])
+          for (final end in ['destroy', 'cancel', 'the peer leaves'])
+            (open, end): (
+              _play(Socket.connect, open, end),
+              _play(
+                (host, port) async => StreamSocket(await raw(host, port)),
+                open,
+                end,
+              ),
             ),
-          ),
-    };
-    for (final MapEntry(:key, :value) in ends.entries) {
-      final (theirs, ours) = await value.wait;
-      expect(ours, theirs, reason: '$key');
-    }
-    expect(await ends[('idle', 'destroy')]!.$2, 'end');
-    expect(await ends[('held back', 'destroy')]!.$2, contains('done'));
-  });
+      };
+      for (final MapEntry(:key, :value) in ends.entries) {
+        final (theirs, ours) = await value.wait;
+        expect(ours, theirs, reason: '$key');
+      }
+      expect(await ends[('idle', 'destroy')]!.$2, 'end');
+      expect(await ends[('held back', 'destroy')]!.$2, contains('done'));
+    }, skip: core == null && on.contains('core') ? 'No library of it.' : false);
+  }
 
+  // A socket that takes 64 KiB in a write, as on Windows. That of the core is
+  // in core_border_test.dart.
   test('what is larger than a socket takes in one write arrives whole, in '
       'its order, and before the end', () async {
     final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
