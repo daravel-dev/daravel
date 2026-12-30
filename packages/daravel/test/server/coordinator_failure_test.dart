@@ -123,6 +123,34 @@ Future<List<Object?>> _hooksInTheRootZone() async {
   });
 }
 
+/// The answers of a channel made in the root zone, whose hook throws while
+/// stderr does too: it is closed, or a flush is under way.
+Future<Object?> _hookWithoutStderr() async {
+  IOOverrides.global = _Stderr(_Closed());
+  return Zone.root.run(() async {
+    final coordinator = Coordinator()..register(_EchoService());
+    final channel = RemoteCoordinatorChannel(coordinator.listen())
+      ..onCallDuration = ((_, _) => throw StateError('recorder closed'));
+    try {
+      return await channel
+          .call('echo', 'get', {})
+          .timeout(const Duration(seconds: 3), onTimeout: () => 'no answer');
+    } finally {
+      channel.close();
+      coordinator.close();
+    }
+  });
+}
+
+final class _Closed implements Stdout {
+  @override
+  void writeln([Object? object = '']) =>
+      throw StateError('StreamSink is closed');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final class _Stderr extends IOOverrides {
   _Stderr(this.stderr);
 
@@ -393,6 +421,13 @@ void main() {
       ],
     ]);
   });
+
+  test(
+    'nor does it keep the answer from its caller when stderr is closed',
+    () async {
+      expect(await Isolate.run(_hookWithoutStderr), 'get');
+    },
+  );
 
   group('a hook of the channel that throws', () {
     late Coordinator coordinator;

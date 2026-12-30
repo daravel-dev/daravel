@@ -1757,8 +1757,13 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// in the root zone it would end the isolate.
   void _reportHook(Object error, StackTrace stackTrace) {
     if (identical(_zone.errorZone, Zone.root)) {
-      stderr.writeln('A hook of the coordinator channel failed: $error');
-      stderr.writeln('$stackTrace');
+      try {
+        stderr.writeln('A hook of the coordinator channel failed: $error');
+        stderr.writeln('$stackTrace');
+      } on Object {
+        // It is closed, or a flush is under way: nobody is left to tell, and
+        // the caller waits for its answer.
+      }
     } else {
       _zone.handleUncaughtError(error, stackTrace);
     }
