@@ -205,7 +205,8 @@ pun.
   yang dulu tidak berpengaruh kini menghentikan penelusuran di situ. Dan
   `whereAny([], ...)` tidak cocok dengan baris mana pun; sebelumnya diabaikan.
 - **Beri `Http` sebuah `when:` bila satu `POST` boleh dikirim dua kali** (`git grep -n "retry("`).
-  Tanpa itu `POST` atau `PATCH` tidak dikirim lagi begitu jawabannya sudah mulai datang.
+  Tanpa itu `POST` atau `PATCH` tidak dikirim lagi bila koneksinya gagal sesudah status dan semua
+  header jawabannya datang.
   `asForm()` mengirim `1` dan `0` untuk boolean, dan tidak mengirim apa pun untuk `null`.
 - **Job di queue `sync` dengan `retryUntil` gagal pada exception pertamanya**, dengan catatan di
   `failed_jobs`; sebelumnya job itu hilang.

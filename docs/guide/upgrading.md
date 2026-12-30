@@ -180,7 +180,8 @@ Look at these first. No compiler and no start reports them:
   limit that had no effect ends the walk there now. And `whereAny([], ...)` matches no row; it was
   left out.
 - **Give `Http` a `when:` where a `POST` may be asked twice** (`git grep -n "retry("`). Without one a
-  `POST` or `PATCH` is not sent again once its answer has begun. `asForm()` sends `1` and `0` for a
+  `POST` or `PATCH` is not sent again when the connection fails after the status and all headers
+  of its answer have come. `asForm()` sends `1` and `0` for a
   boolean, and nothing for `null`.
 - **A job of the `sync` queue with `retryUntil` fails at its first exception**, with a record in
   `failed_jobs`; it was lost.
