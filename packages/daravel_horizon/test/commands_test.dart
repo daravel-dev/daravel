@@ -356,6 +356,37 @@ void main() {
       expect(err, contains('not known'));
     });
 
+    for (final (what, value) in [
+      ('lost, as by cache:clear', null),
+      ('of a shape that cannot be read', '{"supervisors":{"s":["w1"]}}'),
+    ]) {
+      test('a status that is $what meanwhile is no proof either', () async {
+        await status(Duration.zero);
+        final key = HorizonSignals.statusKey('horizon');
+        final going = Timer(
+          const Duration(milliseconds: 1500),
+          () => unawaited(
+            value == null
+                ? signals.store.forget(key)
+                : signals.store.forever(key, value),
+          ),
+        );
+        addTearDown(going.cancel);
+        final (code, out, err) = await terminate();
+        expect(code, 1);
+        expect(out, isNot(contains('inactive')));
+        expect('cannot be read'.allMatches(err), hasLength(1));
+        expect(err, contains('not known'));
+      });
+    }
+
+    test('without any status there is nothing to wait for', () async {
+      await signals.store.forget(HorizonSignals.statusKey('horizon'));
+      final (code, out, _) = await terminate();
+      expect(code, 0);
+      expect(out, contains('Horizon is inactive.'));
+    });
+
     test('a Horizon that was gone before is not waited for', () async {
       await status(const Duration(seconds: 16));
       final (code, out, _) = await terminate();

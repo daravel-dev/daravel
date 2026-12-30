@@ -514,8 +514,12 @@ final class HorizonTerminateCommand extends _SignalCommand {
         );
         return 0;
       }
+      // A Horizon that stops says so: a status that is gone since it was seen, or
+      // cannot be read, is no proof that it did.
+      final unread = alive && at == 0;
       alive = true;
       if (!expired &&
+          !unread &&
           state['state'] == 'inactive' &&
           HorizonSignals.workersIn(state) == 0) {
         stdout.writeln('Horizon is inactive.');
@@ -528,7 +532,13 @@ final class HorizonTerminateCommand extends _SignalCommand {
           'it was killed, or cannot reach its store. Waiting for it still.',
         );
       }
-      silent = expired;
+      if (unread && !silent) {
+        stderr.writeln(
+          'The status of Horizon is gone or cannot be read. Waiting for it '
+          'still.',
+        );
+      }
+      silent = expired || unread;
       await Future<void>.delayed(const Duration(seconds: 1));
     }
     final limit = '${waitLimit.inMinutes} minutes';
