@@ -176,9 +176,11 @@ void main() {
       });
     }
 
-    test('gets 0 when the path of the server leads to another new one, which '
-        'the line names', () async {
-      expect((await outcome(program: three, before: one, now: two)).code, 0);
+    test('gets 1 when another new one serves, to which the path of the server '
+        'leads by now', () async {
+      final answer = await outcome(program: three, before: one, now: two);
+      expect(answer.code, 1);
+      expect(answer.message, allOf(contains(two), contains(three)));
     });
   });
 

@@ -327,7 +327,7 @@ final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 /// - 0: the new release serves, and the one before has stopped;
 /// - 1: the one before serves on: rolled back or refused, or started again
 ///   although another release asks, that of [program] (a path without links);
-///   the line says why;
+///   or a third one serves; the line says why;
 /// - 2: no such server runs here, it stops or ended meanwhile, the new
 ///   release has exited since it took over, a process that is to serve no more
 ///   could not be ended, whichever release serves, another swap came after this
@@ -482,14 +482,20 @@ Future<SwapAnswer> requestSwap(
       if (now.program case final String runs
           when now.swapped &&
               program != null &&
-              runs == before.program &&
-              !_isOfRelease(program, runs)) {
+              // Who asks from the release before asked for the next one.
+              ![
+                runs,
+                before.program,
+              ].any((one) => one is String && _isOfRelease(program, one))) {
+        final why = runs == before.program
+            ? 'Start the server anew by a path that a deploy moves, such as '
+                  '/srv/app/current/bin/server.'
+            : 'The path of the server leads to $runs by now.';
         return (
           code: code(now, serves: false),
           message:
               '${now.message} That is not the release that asks, $program. '
-              'Start the server anew by a path that a deploy moves, such as '
-              '/srv/app/current/bin/server.',
+              '$why',
         );
       }
       return (code: code(now, serves: now.swapped), message: now.message);
