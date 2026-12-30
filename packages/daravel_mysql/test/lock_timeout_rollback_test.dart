@@ -11,6 +11,9 @@ void main() {
   late FakeMySql server;
   late bool rollsBack;
 
+  /// How many of the next questions (`DO 0`) the server answers with an error.
+  late int refuses;
+
   /// Whether the server has a transaction open, and what it has saved.
   late bool isOpen;
   late List<String> pending;
@@ -20,6 +23,7 @@ void main() {
     server = await FakeMySql.start();
     addTearDown(server.close);
     isOpen = false;
+    refuses = 0;
     pending = [];
     saved = [];
     server.other = (command, text) {
@@ -35,6 +39,10 @@ void main() {
           pending.clear();
         }
         return MySqlReply.error(1205, 'Lock wait timeout exceeded');
+      }
+      if (text == 'DO 0' && refuses > 0) {
+        refuses--;
+        return MySqlReply.error(1317, 'Query execution was interrupted');
       }
       if (text == 'START TRANSACTION') {
         isOpen = true;
@@ -120,6 +128,47 @@ void main() {
         expect(saved, isEmpty);
       });
     }
+
+    test(
+      'nor when the question about it fails: it is asked again, $mode',
+      () async {
+        rollsBack = true;
+        final db = await open(mode);
+        Future<Object?> insert(QueryExecutor tx, int i) => tx
+            .execute('INSERT INTO t VALUES ($i)')
+            .then<Object?>((n) => n, onError: (Object e) => e);
+        final told = <Object?>[];
+        await expectLater(
+          db.transaction((tx) async {
+            await tx.execute('INSERT INTO t VALUES (1)');
+            await waitInVain(tx);
+            refuses = 2;
+            for (var i = 2; i < 6; i++) {
+              told.add(await insert(tx, i));
+            }
+          }),
+          throwsA(isEnded),
+        );
+        final interrupted = isA<MySQLServerException>().having(
+          (e) => e.errorCode,
+          'errorCode',
+          1317,
+        );
+        expect(told, [interrupted, interrupted, isEnded, isEnded]);
+        expect(saved, isEmpty);
+
+        // Nor is one saved whose last question has no answer.
+        await expectLater(
+          db.transaction((tx) async {
+            await waitInVain(tx);
+            refuses = 1;
+          }),
+          throwsA(interrupted),
+        );
+        expect(server.texts, isNot(contains('COMMIT')));
+        expect(saved, isEmpty);
+      },
+    );
 
     test('a transaction whose statement alone was undone goes on, and is asked '
         'about once, $mode', () async {

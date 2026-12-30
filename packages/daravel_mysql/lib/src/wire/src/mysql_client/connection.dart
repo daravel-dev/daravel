@@ -2013,8 +2013,10 @@ class MySQLConnection {
   /// does with `innodb_rollback_on_timeout`, and says so only in its next
   /// answer. A write that got that answer would be saved, whatever becomes of
   /// the rest. Only a transaction that has met a 1205 pays for this.
+  ///
+  /// When the question fails, its error is that of the statement that waits
+  /// for it, and the next one asks again.
   Future<void> _askWhetherEnded(MySQLServerException error) async {
-    _lockTimeout = null;
     final wasEnding = _isEnding;
     _isEnding = true; // No statement of the callback.
     try {
@@ -2027,6 +2029,7 @@ class MySQLConnection {
     } finally {
       _isEnding = wasEnding;
     }
+    _lockTimeout = null;
     if (transactionOpen) {
       _mayBeRolledBack = false;
       ends.answered(isOpen: true);
