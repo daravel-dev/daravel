@@ -49,12 +49,17 @@ final class Mailer {
   Future<SentMessage?> _send(Mailable mailable, _Delivery delivery) async {
     if (mailable is ShouldQueue) {
       final queued = mailable as ShouldQueue;
+      // They may go by whom it is for.
+      final (queue, connection, delay) = mailable.forDelivery(
+        delivery,
+        () => (queued.queue, queued.connection, queued.delay),
+      );
       await _queue(
         mailable,
         delivery,
-        queue: queued.queue,
-        connection: queued.connection,
-        delay: queued.delay,
+        queue: queue,
+        connection: connection,
+        delay: delay,
       );
       return null;
     }

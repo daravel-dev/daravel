@@ -42,6 +42,29 @@ final class StatementMail extends ReportMail with ShouldQueue {
   String? get queue => ready ? null : throw StateError('not ready');
 }
 
+/// Queued by whom it is for.
+final class RoutedMail extends ReportMail with ShouldQueue {
+  final List<String> asked = [];
+
+  @override
+  String? get queue {
+    asked.add('queue ${to.single.email}');
+    return null;
+  }
+
+  @override
+  String? get connection {
+    asked.add('connection ${to.single.email}');
+    return null;
+  }
+
+  @override
+  Duration? get delay {
+    asked.add('delay ${to.single.email}');
+    return hasTo('ana@staff.test') ? null : const Duration(hours: 1);
+  }
+}
+
 /// With an image in the text, and a file beside it.
 final class LogoMail extends Mailable {
   LogoMail({this.markdown = false, this.attach = true});
@@ -377,9 +400,31 @@ void main() {
       (m) => m.hasTo('budi@a.test') && m.hasCc('cc@a.test'),
     );
     fake.assertNotQueued<StatementMail>((m) => m.hasTo('ana@a.test'));
+    // As it was recorded, whatever the mailable was given since.
+    mail.addRecipients(to: [MailAddress('dewi@a.test')]);
+    fake.assertNotQueued<StatementMail>((m) => m.hasTo('dewi@a.test'));
+    fake.assertQueued<StatementMail>((m) => m.hasTo('all@a.test'));
     expect(fake.queuedMailables<StatementMail>((m) => m.to.length == 1), [
       mail,
     ]);
+  });
+
+  test('a queued mailable knows its recipients when it is asked for the '
+      'queue', () async {
+    final mailer = Mailer(
+      MailConfig(mailer: 'array', from: MailAddress('noreply@daravel.dev')),
+      ArrayTransport(),
+    );
+    final fake = mailer.fake();
+    final mail = RoutedMail();
+    await mailer.to('ana@staff.test').send(mail);
+    await mailer.to('budi@a.test').send(mail);
+    expect(mail.asked, [
+      for (final to in ['ana@staff.test', 'budi@a.test'])
+        for (final what in ['queue', 'connection', 'delay']) '$what $to',
+    ]);
+    expect(fake.queued.first.delay, isNull);
+    expect(fake.queued.last.delay, const Duration(hours: 1));
   });
 
   group('quoted-printable', () {
