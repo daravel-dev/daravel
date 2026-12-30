@@ -3125,8 +3125,9 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         final ana = await member('Ana');
         try {
           await ana.assignRole('admin');
-        } on QueryException {
-          return 'refused';
+        } on QueryException catch (error) {
+          // not_null_violation
+          return '${error.previous}'.contains('23502') ? 'refused' : error;
         }
         final row = await DB.table('model_has_roles').first();
         return row == null ? 'left out' : row['team_id'];
