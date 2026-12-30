@@ -14,6 +14,7 @@
 - The start fails when `m.priority([...])` puts `can` (or another `RunsAfterBindings`) before the middleware that the route bindings follow, on a route whose bound parameter it reads: that `can` got the id instead of the model and answered 403 to everybody. The message names the route and the two types; list them the other way round.
 - `PrioritizedMiddleware`, `MiddlewarePriority` and `RunsAfterBindings` are new public names of `package:daravel/daravel.dart`.
 - A reporter registered with `exceptions.report` that throws no longer changes the answer: it is logged as an error (once a second) and the reporters after it are told. An error answer waits three seconds for its reporters at most (`exceptions.reportTimeout`), and a report that takes longer goes on after the answer.
+- Several limits of one named limiter that have the same key (or none) have a counter each. `RateLimiter.clear('orders:$id')` does not reach them: their keys end in `:attempts:<max>:decay:<milliseconds>`. Give each limit a key of its own with `by` when the application clears them. The counters that run during the upgrade start again.
 
 ### Fixed
 
@@ -22,3 +23,4 @@
 - An exception reporter that hung (a monitoring service that does not answer) kept every error answer back for ever, also the 503 of a route timeout, and one that threw took the place of the error, so that a 404 failed as well.
 - When the `render()` of an exception threw, it was called a second time for the same error, with everything it does beside the page.
 - `ProcessRateLimitStore` with `blockedCacheTtl: Duration.zero` (or a `leaseTtl` of nothing) asked the coordinator without end once a limit was used up, and the request hung. A refusal remembered for one limit is no longer given to an attempt with another limit on the same key.
+- A named limiter with several limits for the same key, such as `[Limit.perMinute(2).by(id), Limit.perHour(10).by(id)]`, counted every request once for each of them in one counter, so half of the allowed requests got a 429, and the hour ended with the minute. Each limit counts by itself now, as in Laravel.

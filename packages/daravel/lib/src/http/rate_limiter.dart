@@ -1488,6 +1488,14 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
         final found = _signature(request);
         signature = found is Future<String> ? await found : found;
       }
+      // Two limits with one key would share its counter: a request would
+      // count twice, in a window as long as the first one's. As Laravel's
+      // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them.
+      if (limits.length > 1 && _sharesKey(limit, limits)) {
+        signature =
+            '$signature:attempts:${limit.maxAttempts}'
+            ':decay:${limit.decay.inMilliseconds}';
+      }
       final key = '$prefix${name ?? ''}:$signature';
       final result = await limiter.attempt(
         key,
@@ -1521,6 +1529,13 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
     final response = await next(request);
     return headers.isEmpty ? response : response.withHeaders(headers);
   }
+
+  static bool _sharesKey(Limit limit, List<Limit> limits) => limits.any(
+    (other) =>
+        !identical(other, limit) &&
+        !other.isUnlimited &&
+        '${other.key}' == '${limit.key}',
+  );
 
   /// The key of a limit without its own: the user's id when
   /// [userKeyResolver] finds one, else the matched route's domain and the

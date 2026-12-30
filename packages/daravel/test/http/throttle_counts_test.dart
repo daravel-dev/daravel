@@ -45,6 +45,57 @@ void main() {
     remote = _Remote(coordinator);
   });
 
+  group('limits of one limiter with the same key', () {
+    late RateLimiter limiter;
+    setUp(() => limiter = RateLimiter());
+
+    Future<int> send(String name) async {
+      try {
+        final response = await ThrottleMiddleware(
+          limiter: limiter,
+          limiterName: name,
+        ).handle(Request.fake(path: '/orders'), (_) async => Response());
+        return response.status;
+      } on ThrottleRequestsException {
+        return 429;
+      }
+    }
+
+    test('count a request once each', () async {
+      limiter.define(
+        'orders',
+        (_) => [
+          Limit.perMinute(2).by('customer-7'),
+          Limit.perHour(10).by('customer-7'),
+        ],
+      );
+
+      expect(
+        [for (var i = 0; i < 3; i++) await send('orders')],
+        [200, 200, 429],
+      );
+    });
+
+    test('also without a key of their own', () async {
+      limiter.define('api', (_) => [Limit.perMinute(2), Limit.perHour(10)]);
+
+      expect([for (var i = 0; i < 3; i++) await send('api')], [200, 200, 429]);
+    });
+
+    test('a limit whose key is its own keeps the counter that clear() '
+        'reaches', () async {
+      limiter.define(
+        'login',
+        (_) => [Limit.perMinute(1).by('a'), Limit.perMinute(5).by('b')],
+      );
+
+      expect(await send('login'), 200);
+      expect(await send('login'), 429);
+      await limiter.clear('login:a');
+      expect(await send('login'), 200);
+    });
+  });
+
   test('a refusal that is not remembered is told all the same', () async {
     final store = ProcessRateLimitStore(
       remote,
