@@ -58,6 +58,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     _withoutGlobalScopes = other._withoutGlobalScopes;
     _autoload = other._autoload;
     _only = other._only;
+    _within = other._within;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
   }
 
@@ -82,6 +83,9 @@ final class ModelQuery<T extends Model> implements Subquery {
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
   WhereClause Function()? _only;
+
+  // The loads of default relations this query is made by, when it is.
+  _DefaultLoad? _within;
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -1441,7 +1445,9 @@ final class ModelQuery<T extends Model> implements Subquery {
     return models;
   }
 
-  /// Eager loads [wants] (possibly nested `a.b.c`) onto [models].
+  /// Eager loads [wants] (possibly nested `a.b.c`) onto [models]. A default
+  /// relation ([ModelDefinition.withRelations]) is not loaded again on a row
+  /// that is reached while that very relation is being loaded on it.
   Future<void> loadRelationsOn(
     List<Model> models,
     Map<String, RelationConstraint?> wants, {
@@ -1471,12 +1477,24 @@ final class ModelQuery<T extends Model> implements Subquery {
           : (ModelQuery<Model> query) =>
                 query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
+      // What nobody asked for by name, but the definitions did.
+      _DefaultLoad? within;
+      var parents = models;
+      if (_within != null ||
+          own == null && _isDefault(entry.key, entry.value.keys)) {
+        within = _DefaultLoad(definition, entry.key, entry.value.keys, _within);
+        parents = within.take(models);
+        if (parents.isEmpty) {
+          continue;
+        }
+      }
       await relation.eagerLoad(
-        models,
+        parents,
         _db,
-        nested.isEmpty
+        nested.isEmpty && within == null
             ? own
             : (ModelQuery<Model> query) {
+                query._within = within;
                 refuseFuture(own?.call(query) as Object?);
                 // The children's own relations read these columns.
                 Relation.keepColumns(query.builder, query.tableName, [
@@ -1486,23 +1504,47 @@ final class ModelQuery<T extends Model> implements Subquery {
               },
       );
       if (autoload) {
-        Model.groupForAutoloading(relation.loadedModels(models));
+        Model.groupForAutoloading(relation.loadedModels(parents));
       }
       if (entry.value.isNotEmpty) {
         // Grouped by definition: a MorphTo loads posts and videos together,
         // and each needs its own relations.
         final byDefinition = <ModelDefinition<Model>, List<Model>>{};
-        for (final child in relation.loadedModels(models)) {
+        for (final child in relation.loadedModels(parents)) {
           byDefinition.putIfAbsent(child.modelDefinition, () => []).add(child);
         }
         for (final MapEntry(key: childDefinition, value: children)
             in byDefinition.entries) {
-          await childDefinition
-              .query(db: _db)
-              .loadRelationsOn(children, entry.value, autoload: autoload);
+          final query = childDefinition.query(db: _db).._within = within;
+          await query.loadRelationsOn(
+            children,
+            entry.value,
+            autoload: autoload,
+          );
         }
       }
     }
+  }
+
+  /// Whether the definition loads [name] by itself, with the relations
+  /// [nested] under it and no others.
+  bool _isDefault(String name, Iterable<String> nested) {
+    if (definition.withRelations.isEmpty) {
+      return false;
+    }
+    final under = <String>{};
+    var isNamed = false;
+    for (final relation in definition.withRelations) {
+      if (relation == name) {
+        isNamed = true;
+      } else if (relation.startsWith('$name.')) {
+        isNamed = true;
+        under.add(relation.substring(name.length + 1));
+      }
+    }
+    return isNamed &&
+        under.length == nested.length &&
+        under.containsAll(nested);
   }
 
   /// Runs the query and returns the models, with eager loaded relations and
@@ -2147,6 +2189,46 @@ final class ModelQuery<T extends Model> implements Subquery {
 /// A `with{Count,Sum,Avg,Min,Max,Exists}` column: relation, function,
 /// column, alias and constraint.
 typedef _Aggregate = (String, String, String, String, RelationConstraint?);
+
+/// The load of a relation that a definition names in `withRelations`, and the
+/// one it is part of. What it brings follows from the definitions and the
+/// row alone, so the same load on the same row inside itself would go on
+/// without end: two models that name each other. A tree whose rows name
+/// their children ends by itself, and is not cut.
+final class _DefaultLoad {
+  _DefaultLoad(this.definition, this.name, Iterable<String> nested, this.around)
+    : nested = {...nested};
+
+  final ModelDefinition<Model> definition;
+  final String name;
+
+  /// The relations asked for under it.
+  final Set<String> nested;
+  final _DefaultLoad? around;
+
+  List<Model> _models = const [];
+
+  /// The keys of the rows it loads on, made when it is met again.
+  late final Set<Object?> _keys = {for (final model in _models) model.key};
+
+  /// Those of [models] that it is not being loaded on already.
+  List<Model> take(List<Model> models) {
+    for (var outer = around; outer != null; outer = outer.around) {
+      if (identical(outer.definition, definition) &&
+          outer.name == name &&
+          outer.nested.length == nested.length &&
+          outer.nested.containsAll(nested)) {
+        final keys = outer._keys;
+        models = [
+          for (final model in models)
+            // Without its key a row cannot be told from the others.
+            if (model.key == null || !keys.contains(model.key)) model,
+        ];
+      }
+    }
+    return _models = models;
+  }
+}
 
 /// The settings of a [ModelQuery] that decide which rows it reaches, besides
 /// its where conditions: the trash flags, the global scopes left out, and
