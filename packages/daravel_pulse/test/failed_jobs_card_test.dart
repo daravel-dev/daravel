@@ -97,6 +97,25 @@ void main() {
     );
   });
 
+  test('nor does a count go on past what the card says', () async {
+    await fail([
+      ..._ids(1500),
+      for (var id = 1000001; id < 1000006; id++) id,
+    ], (_) => Duration.zero);
+    final counts = <String>[];
+    app.container.make<DatabaseManager>().listen((QueryExecuted query) {
+      final sql = query.sql.toLowerCase();
+      if (sql.contains('failed_jobs') && sql.contains('count(')) {
+        counts.add(sql);
+      }
+    });
+    final shown = await card();
+    expect(shown, containsPair('count', 500));
+    expect(shown, containsPair('more', true));
+    expect(counts, isNotEmpty);
+    expect(counts, everyElement(contains(' limit ')));
+  });
+
   test('those of the period are counted, the newest shown', () async {
     await fail(
       Iterable.generate(300, (i) => i + 1),

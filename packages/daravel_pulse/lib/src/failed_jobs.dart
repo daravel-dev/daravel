@@ -30,6 +30,12 @@ abstract final class FailedJobsCard {
   /// [from] or past [_counted] jobs. Only the jobs that the card shows and
   /// those around [from] are read; the ranges between are counted, and grow,
   /// as ids can be far apart. One that reaches too far is halved.
+  ///
+  /// Newest is by id, the order in which the failures were stored. Where that
+  /// is not the order of their times (workers whose clocks differ), a job near
+  /// [from] can be missed or be one too many, and the card can show others
+  /// than those that failed last. Nor is it one snapshot: what is deleted
+  /// meanwhile can still be counted, until the next load.
   static Future<Map<String, Object?>> _paged(
     FailedJobPages store,
     DateTime from,
@@ -48,7 +54,7 @@ abstract final class FailedJobsCard {
         jobs = await store.page(after: after, upTo: upTo, limit: _page);
         tooFar = false;
       } else if (shows) {
-        final there = await store.countBetween(after: after, upTo: upTo);
+        final there = await _count(store, after, upTo, _page + 1);
         tooFar = there > _page;
         if (there > 0 && !tooFar) {
           jobs = await store.page(after: after, upTo: upTo, limit: _page);
@@ -57,7 +63,7 @@ abstract final class FailedJobsCard {
         final lowest = await store.page(after: after, upTo: upTo, limit: 1);
         tooFar = lowest.isNotEmpty && _since(lowest, from).isEmpty;
         if (lowest.isNotEmpty && !tooFar) {
-          count += await store.countBetween(after: after, upTo: upTo);
+          count += await _count(store, after, upTo, _counted + 1 - count);
         }
       }
       final since = _since(jobs, from);
@@ -80,6 +86,28 @@ abstract final class FailedJobsCard {
       }
     }
     return _card(newest, math.min(count, _counted), more: count > _counted);
+  }
+
+  /// How many jobs have an id above [after] and at most [upTo], [most] at the
+  /// most: the database stops there. (A store of the application's own
+  /// counts them all.)
+  static Future<int> _count(
+    FailedJobPages store,
+    int after,
+    int upTo,
+    int most,
+  ) {
+    if (store is! DatabaseFailedJobProvider) {
+      return store.countBetween(after: after, upTo: upTo);
+    }
+    QueryBuilder table() =>
+        store.db.table(store.table, connection: store.connection);
+    final first = table()
+        .select(['id'])
+        .where('id', '>', after)
+        .where('id', '<=', upTo)
+        .limit(most);
+    return table().fromSub(first, 'first_jobs').count();
   }
 
   static List<FailedJob> _since(List<FailedJob> jobs, DateTime from) => [
