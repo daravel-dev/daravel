@@ -157,8 +157,11 @@ Each takes `.alias('q')`, `.withDefault(value)` and `.required()`. The
 names with an underscore (`enum_`, `in_`, `null_`) avoid Dart keywords.
 
 With both ends, `Filter.dateRange()` compares with the start of the last day,
-as `BETWEEN` does: to take in the whole of it, send the end with its time
-(`end_date=2026-12-31 23:59:59`).
+as `BETWEEN` does: send the end with its time to take in the day up to its
+last second (`end_date=2026-12-31 23:59:59`). A column with fractions of a
+second still has rows after that; there, declare the range half open, with
+`'from': Filter.gt('created_at', true)` and `'before': Filter.lt('created_at')`,
+and send the day after the last one (`from=2026-12-01&before=2027-01-01`).
 
 ### Scopes and sorts in the model
 

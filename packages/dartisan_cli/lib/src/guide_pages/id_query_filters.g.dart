@@ -163,8 +163,12 @@ Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
 keyword Dart.
 
 Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
-terakhir, seperti `BETWEEN`: agar seluruh hari itu ikut, kirim batas akhir
-beserta jamnya (`end_date=2026-12-31 23:59:59`).
+terakhir, seperti `BETWEEN`: kirim batas akhir beserta jamnya agar hari itu
+ikut sampai detik terakhirnya (`end_date=2026-12-31 23:59:59`). Kolom dengan
+pecahan detik masih punya baris sesudah itu; untuk kolom seperti itu,
+deklarasikan rentang setengah terbuka, dengan
+`'from': Filter.gt('created_at', true)` dan `'before': Filter.lt('created_at')`,
+lalu kirim hari sesudah hari terakhir (`from=2026-12-01&before=2027-01-01`).
 
 ### Scope dan sort di model
 

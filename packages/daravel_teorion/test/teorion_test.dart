@@ -240,6 +240,8 @@ final class CreatedPostFilter extends QueryFilter<Post> {
   @override
   Map<String, Filter> get filters => {
     'created': Filter.dateRange('created_at', 'start_date', 'end_date'),
+    'from': Filter.gt('created_at', true),
+    'before': Filter.lt('created_at'),
   };
 }
 
@@ -478,6 +480,18 @@ void teorionTests({String? databaseUrl}) {
     // Alone, each is a day.
     expect(await found('end_date=2026-12-31'), 3);
     expect(await found('start_date=2026-12-31'), 3);
+
+    // With fractions of a second, up to the next day and without it.
+    await app.run(() async {
+      await DB.table('posts').where('id', 1).update({
+        'created_at': '2026-12-31 23:59:59.500000',
+      });
+      await DB.table('posts').where('id', 2).update({
+        'created_at': '2027-01-01 00:00:00.000000',
+      });
+    });
+    expect(await found('$start&end_date=2026-12-31%2023:59:59'), 1);
+    expect(await found('from=2026-12-01&before=2027-01-01'), 2);
   });
 
   test('multiLike over no column adds no condition', () async {
