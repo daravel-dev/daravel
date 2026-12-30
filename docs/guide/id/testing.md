@@ -133,7 +133,7 @@ Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
 kecuali `env` memberikannya.
 
 ### Fake
-<!-- sha256:faafe371cc38 -->
+<!-- sha256:d521030ca86a -->
 
 Laravel memanggil assertion pada facade (`Queue::assertPushed`). Di sini
 `Queue.fake()` mengembalikan fake-nya, dan assertion adalah method dari objek
@@ -147,7 +147,7 @@ jobs.assertPushed<PublishPost>((job) => job.postId == 1);
 ```
 <!-- /include -->
 
-`Event.fake()`, `Mail.fake()`, dan `Notification.fake()` bekerja dengan cara
+`Event.fake()`, `Mail.fake()`, dan `Notifications.fake()` bekerja dengan cara
 yang sama. Semuanya berlaku untuk aplikasi pada scope saat ini, jadi panggil
 di dalam `app.run(...)` atau `db.test`. Untuk request dari `TestClient`:
 `final jobs = await app.run(() async => Queue.fake());`, lalu request-nya,
@@ -452,7 +452,7 @@ mengenainya tidak lolos secara kebetulan; nilainya null untuk Redis yang
 menolak koneksi, karena di sana tidak ada yang menghitung.
 
 ## Di browser (Playwright)
-<!-- sha256:cf4a6745de13 -->
+<!-- sha256:eaafdaa6edca -->
 
 `TestClient` menguji aplikasi dari dalam. Suite end-to-end mengujinya dari
 luar, seperti yang dilihat browser dan HTTP client: halaman tampil tanpa
@@ -469,7 +469,7 @@ dartisan test:e2e --serve       # menyalakan aplikasi dengan database baru, lalu
 
 `--serve` menjalankan `migrate:fresh --seed` pada `database/e2e.sqlite` dan
 `serve` di port 8000 (`--port`), dan memakai ulang server yang sudah
-berjalan di sana. `--serve` selalu memakai file SQLite tersebut
+berjalan di sana, kecuali bila `CI` diisi. `--serve` selalu memakai file SQLite tersebut
 (`E2E_DATABASE` menunjuk file lain), bukan database di `.env`, sehingga tidak
 bisa menghapus tabel yang dipakai bersama Laravel; proyek yang migrasinya
 membutuhkan PostgreSQL atau MySQL menguji server yang sudah berjalan dengan

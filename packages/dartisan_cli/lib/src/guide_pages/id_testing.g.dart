@@ -147,7 +147,7 @@ jobs.assertPushed<PublishPost>((job) => job.postId == 1);
 ```
 <!-- /include -->
 
-`Event.fake()`, `Mail.fake()`, dan `Notification.fake()` bekerja dengan cara
+`Event.fake()`, `Mail.fake()`, dan `Notifications.fake()` bekerja dengan cara
 yang sama. Semuanya berlaku untuk aplikasi pada scope saat ini, jadi panggil
 di dalam `app.run(...)` atau `db.test`. Untuk request dari `TestClient`:
 `final jobs = await app.run(() async => Queue.fake());`, lalu request-nya,
@@ -463,7 +463,7 @@ dartisan test:e2e --serve       # menyalakan aplikasi dengan database baru, lalu
 
 `--serve` menjalankan `migrate:fresh --seed` pada `database/e2e.sqlite` dan
 `serve` di port 8000 (`--port`), dan memakai ulang server yang sudah
-berjalan di sana. `--serve` selalu memakai file SQLite tersebut
+berjalan di sana, kecuali bila `CI` diisi. `--serve` selalu memakai file SQLite tersebut
 (`E2E_DATABASE` menunjuk file lain), bukan database di `.env`, sehingga tidak
 bisa menghapus tabel yang dipakai bersama Laravel; proyek yang migrasinya
 membutuhkan PostgreSQL atau MySQL menguji server yang sudah berjalan dengan

@@ -144,7 +144,7 @@ jobs.assertPushed<PublishPost>((job) => job.postId == 1);
 ```
 <!-- /include -->
 
-`Event.fake()`, `Mail.fake()` and `Notification.fake()` work the same way.
+`Event.fake()`, `Mail.fake()` and `Notifications.fake()` work the same way.
 They act on the application of the current scope, so call them inside
 `app.run(...)` or a `db.test`. For a request of a `TestClient`:
 `final jobs = await app.run(() async => Queue.fake());`, then the request,
@@ -448,7 +448,7 @@ dartisan test:e2e --serve       # starts the app on a fresh database, runs the s
 ```
 
 `--serve` runs `migrate:fresh --seed` on `database/e2e.sqlite` and `serve`
-on port 8000 (`--port`), and reuses a server already running there. It
+on port 8000 (`--port`), and reuses a server already running there, unless `CI` is set. It
 always uses that SQLite file (`E2E_DATABASE` names another one), never the
 database in `.env`, so it cannot wipe tables shared with Laravel; a project
 whose migrations need PostgreSQL or MySQL tests a running server with

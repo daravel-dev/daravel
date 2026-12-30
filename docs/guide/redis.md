@@ -479,4 +479,4 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `CACHE_STORE=redis` | `CACHE_STORE=redis with .withRedis()` | `RedisStore` | Numbers stored raw; cache:clear deletes the cache's keys, not the database (no FLUSHDB). |
 | `Cache::lock('report')->get(...) on Redis` | `Cache.lock('report') on CACHE_STORE=redis` | `RedisStore.acquireLock` | Laravel's RedisLock: the same keys and release script. |
 | `QUEUE_CONNECTION=redis` | `QUEUE_CONNECTION=redis` | `RedisQueue` | BLPOP wakes idle workers; keys under daravel:, apart from Laravel's queues:. |
-| `REVERB_SCALING_ENABLED=true (Redis)` | `REVERB_SCALING_DRIVER=redis` | `RedisBroadcastRelay` | Pub/Sub between servers; presence members shared across them. |
+| `REVERB_SCALING_ENABLED=true (Redis)` | `REVERB_SCALING_DRIVER=redis (with REVERB_SCALING_ENABLED=true)` | `RedisBroadcastRelay` | Pub/Sub between servers; presence members shared across them. |

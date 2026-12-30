@@ -123,7 +123,7 @@ barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
 setelah `cp .env.example .env` dan `migrate`.
 
 ### Paket
-<!-- sha256:2955f026c11e -->
+<!-- sha256:dbf5d2dae3d8 -->
 
 `dartisan pub:add` (alias `install`) memasang paket first-party dan
 menyambungkannya: dependency di `pubspec.yaml`, pemanggilan `.with*()` di
@@ -138,9 +138,10 @@ dartisan pub:search excel --online # juga pub.dev
 dartisan pub:add rbac activitylog  # beberapa sekaligus; rbac adalah alias permission
 ```
 
-Nama harus cocok persis dengan paket atau alias: salah ketik berhenti
-dengan "Did you mean …?" alih-alih menebak. Paket di luar Daravel dipasang
-lewat `dart pub add` setelah Anda konfirmasi, atau dengan `--yes`. Tanpa
+Nama harus cocok persis dengan paket atau alias: `daravel_…` yang salah
+ketik berhenti dengan "Did you mean …?". Nama lain dianggap paket pub.dev,
+juga alias yang salah ketik: paketnya dipasang lewat `dart pub add` setelah
+Anda konfirmasi, atau langsung dengan `--yes`. Tanpa
 terminal, `pub:add` tidak pernah bertanya: nama yang ambigu keluar dengan
 kode 64. Proyek yang memakai checkout lokal (`dartisan new --path-deps`
 atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
@@ -238,15 +239,17 @@ menemukan sisanya.
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
-<!-- sha256:25186d19be37 -->
+<!-- sha256:9f043e1f2fb5 -->
 
 `make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
-`make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command`, `make:test`, dan `make:e2e`. Masing-masing menulis file dari template dan menambahkannya ke
-registry yang sesuai di `bootstrap/`.
+`make:notification`, `make:observer --model=<Model>`, `make:query-filter`
+(daravel_teorion), `make:provider`, `make:command`, `make:test`, dan
+`make:e2e`. Masing-masing menulis file dari template dan menambahkannya ke
+registry-nya di `bootstrap/`, bila ada: untuk itu `make:policy` membutuhkan
+`--model`, dan `make:listener` membutuhkan `--event`.
 
 `dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`
 milik proyek tanpa mengompilasi aplikasi Anda. Karena itu generator selesai
@@ -279,7 +282,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:533677e12abd -->
+<!-- sha256:9ed4868a4eb7 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -292,7 +295,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `routes` | Method, URI, nama, action, middleware, rule validasi beserta JSON Schema-nya, respons yang didokumentasikan |
 | `schema` | Tabel beserta jumlah kolom dan baris, atau kolom satu tabel |
 | `models` | Model yang terdaftar beserta relasinya, atau atribut, key, dan relasi satu model |
-| `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik (kecuali `EXPLAIN` di MySQL, yang batasnya hanya berlaku untuk `SELECT`); `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
+| `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik (kecuali `EXPLAIN` di MySQL, yang batasnya hanya berlaku untuk `SELECT`); `GET_LOCK` ditolak di MySQL dan MariaDB. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
 | `read_logs`, `last_error` | Record terbaru dari file log (`LOG_STACK` dengan `daily` atau `single`), atau error terbaru |
 | `conventions` | Registry dan generator, model, query, validasi, waktu, format Laravel yang dikunci, test dan pemeriksaan; kodenya dikompilasi dan diuji bersama framework |
 | `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |

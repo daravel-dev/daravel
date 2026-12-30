@@ -423,7 +423,7 @@ meleset lebih dari sepuluh menit, sehingga request yang tersadap tidak bisa
 diputar ulang (Laravel Reverb 1.15 punya batas yang sama).
 
 ## Channel cache dan channel terenkripsi
-<!-- sha256:0c3474357342 -->
+<!-- sha256:cf0861eea482 -->
 
 Channel yang namanya diawali `cache-` (atau `private-cache-`,
 `presence-cache-`) menyimpan event terakhirnya selama 30 menit, seperti
@@ -466,8 +466,8 @@ await Broadcast.send(
 Echo.encryptedPrivate('orders.7').listen('.secret', (e) => { /* sudah didekripsi */ });
 ```
 
-Kunci yang sama berlaku untuk `BROADCAST_CONNECTION=reverb` atau `pusher`:
-Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
+Kunci yang sama berlaku untuk `BROADCAST_CONNECTION=reverb`, dan untuk
+`pusher` sebagai `PUSHER_ENCRYPTION_MASTER_KEY_BASE64`: Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
@@ -594,7 +594,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:170c4358716b -->
+<!-- sha256:61db09c1ac8e -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -647,8 +647,8 @@ ada di isolate itu diumumkan ke subscriber lain dengan
 keluar. Stream server-sent event mendapat `retry:` acak 1 sampai 5 detik
 sebelum berakhir saat shutdown, dengan alasan yang sama seperti drain
 spread. `/metrics` menghitung penolakan di `reverb_rejected_total{reason}`
-(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`) dan
-`reverb_rate_limited_total{app}`; client yang lambat ada di
+(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`,
+`presence_limit`, `presence_user`) dan `reverb_rate_limited_total{app}`; client yang lambat ada di
 `realtime_slow_clients_total`. `Channels.private('orders.7')`,
 `Channels.presence(...)` dan `Channels.encrypted(...)` menuliskan prefix-nya.
 
@@ -665,7 +665,7 @@ sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis mati)
 dijalankan lagi oleh client berikutnya.
 
 ## Beberapa aplikasi
-<!-- sha256:9a3c25b2dde1 -->
+<!-- sha256:b7fc370abad6 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -705,7 +705,8 @@ entri `config/reverb.php` Reverb dalam JSON (`app_id`, `key`, `secret`,
 `allowed_origins`, `max_connections`, `max_message_size`,
 `activity_timeout`, `rate_limiting`), dilayani di samping aplikasi
 `REVERB_APP_*`; dengan `REVERB_APPS_PROVIDER=database`, aplikasi dibaca dari
-tabel `reverb_apps` (`CreateReverbAppsTable`), dan setiap baris disimpan 60
+tabel `reverb_apps` (tambahkan `const CreateReverbAppsTable()` ke
+`bootstrap/migrations.dart`, lalu migrate), dan setiap baris disimpan 60
 detik di isolate yang membacanya (`REVERB_APPS_CACHE_TTL`). Pemeriksaan
 konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
 memperingatkan secret di bawah 32 byte.
@@ -791,7 +792,7 @@ bila queue tidak punya signal store sama sekali. `reverb:stats` membaca
 `/metrics` server (`METRICS_ENABLED=true`; `--url`, `--token`, `--json`).
 
 ## Dashboard Reverb
-<!-- sha256:c83106d6c625 -->
+<!-- sha256:d7a733797658 -->
 
 `withReverb()` menyajikan dashboard di `/reverb` dari aplikasi HTTP (bukan
 dari `reverb:start`):
@@ -813,8 +814,8 @@ origin, kuota, dan batas setiap aplikasi, tanpa secret-nya), dan **Workers**
 (koneksi per worker isolate). Tombol **Restart servers** mengirim
 `reverb:restart`. Angkanya berasal dari `/metrics`: dari aplikasi itu
 sendiri bila Echo tersambung ke port HTTP-nya, atau, bila `reverb:start`
-berjalan terpisah, dari server WebSocket di `REVERB_METRICS_URL`
-(`http://127.0.0.1:8080/metrics`, dengan `METRICS_TOKEN` bila di-set; hanya
+berjalan terpisah, dari server WebSocket bila `REVERB_METRICS_URL` diisi
+alamatnya (misalnya `http://127.0.0.1:8080/metrics`, dengan `METRICS_TOKEN` bila di-set; hanya
 http atau https, dibaca dalam 2 detik, dan ditampilkan sebagai "Metrics
 unreachable" bila tidak menjawab, tanpa URL atau token).
 Halaman ini diperbarui lewat server-sent events (`GET /reverb/api/stream`,

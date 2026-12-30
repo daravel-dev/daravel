@@ -459,8 +459,9 @@ await Broadcast.send(
 Echo.encryptedPrivate('orders.7').listen('.secret', (e) => { /* decrypted */ });
 ```
 
-The same key works with `BROADCAST_CONNECTION=reverb` or `pusher`: Laravel
-(with `encryption_master_key_base64`) and Daravel encrypt the same way.
+The same key works with `BROADCAST_CONNECTION=reverb`, and with `pusher` as
+`PUSHER_ENCRYPTION_MASTER_KEY_BASE64`: Laravel (with
+`encryption_master_key_base64`) and Daravel encrypt the same way.
 
 ## Several servers
 
@@ -624,8 +625,8 @@ it held are announced to the remaining subscribers with
 Server-sent event streams get a random `retry:` of 1 to 5 seconds before
 they end at shutdown, for the same reason as the drain spread.
 `/metrics` counts the refusals in `reverb_rejected_total{reason}`
-(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`) and
-`reverb_rate_limited_total{app}`; slow clients are in
+(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`,
+`presence_limit`, `presence_user`) and `reverb_rate_limited_total{app}`; slow clients are in
 `realtime_slow_clients_total`. `Channels.private('orders.7')`,
 `Channels.presence(...)` and `Channels.encrypted(...)` write the prefixes.
 
@@ -679,8 +680,9 @@ With [`daravel_reverb`](https://pub.dev/packages/daravel_reverb),
 (`app_id`, `key`, `secret`, `allowed_origins`, `max_connections`,
 `max_message_size`, `activity_timeout`, `rate_limiting`), served beside the
 application of `REVERB_APP_*`; with `REVERB_APPS_PROVIDER=database` they
-come from a `reverb_apps` table (`CreateReverbAppsTable`), each row kept 60
-seconds in the isolate that read it (`REVERB_APPS_CACHE_TTL`). The config
+come from a `reverb_apps` table (add `const CreateReverbAppsTable()` to
+`bootstrap/migrations.dart` and migrate), each row kept 60 seconds in the
+isolate that read it (`REVERB_APPS_CACHE_TTL`). The config
 check refuses duplicate ids or keys and origins that are not host names,
 and warns of secrets under 32 bytes.
 
@@ -782,8 +784,8 @@ origins, quota and limits of each application, never its secret) and
 **Workers** (connections per worker isolate). A **Restart servers** button
 sends `reverb:restart`. The numbers come from `/metrics`: the application's
 own when Echo connects to its HTTP port, or, with `reverb:start` apart, the
-WebSocket server's at `REVERB_METRICS_URL`
-(`http://127.0.0.1:8080/metrics`, with `METRICS_TOKEN` when set; http or
+WebSocket server's once `REVERB_METRICS_URL` names it (such as
+`http://127.0.0.1:8080/metrics`, with `METRICS_TOKEN` when set; http or
 https only, read within 2 seconds, and shown as "Metrics unreachable"
 when it does not answer, without the URL or the token). The page
 updates over server-sent events (`GET /reverb/api/stream`, every second);

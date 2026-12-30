@@ -134,9 +134,10 @@ dartisan pub:search excel --online # also pub.dev
 dartisan pub:add rbac activitylog  # several at once; rbac is an alias of permission
 ```
 
-A name must match a package or an alias exactly: a typo stops with
-"Did you mean …?" instead of guessing. A package that is not part of
-Daravel goes through `dart pub add` after you confirm it, or with `--yes`.
+A name must match a package or an alias exactly: a mistyped `daravel_…`
+stops with "Did you mean …?". Any other name is taken for a package of
+pub.dev, also a mistyped alias: it goes through `dart pub add` after you
+confirm it, or at once with `--yes`.
 Without a terminal, `pub:add` never asks: an ambiguous name exits with
 code 64. A project on a local checkout (`dartisan new --path-deps` or
 `--path`) gets the package from the same checkout, the database and Redis
@@ -235,9 +236,11 @@ mechanical, and `dart analyze` finds the rest.
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
-`make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command`, `make:test` and `make:e2e`. Each one writes the file
-from a template and adds it to the matching registry in `bootstrap/`.
+`make:notification`, `make:observer --model=<Model>`, `make:query-filter`
+(daravel_teorion), `make:provider`, `make:command`, `make:test` and
+`make:e2e`. Each one writes the file from a template and adds it to its
+registry in `bootstrap/`, when it has one: `make:policy` needs `--model` for
+that, `make:listener` needs `--event`.
 
 The global `dartisan` runs them, and `stub:publish`, in the project's own
 `dartisan_cli` without compiling your application, so they take about a
@@ -277,7 +280,7 @@ application, so agents see the application as it is, not a guess:
 | `routes` | Methods, URI, name, action, middleware, validation rules and their JSON Schema, documented response |
 | `schema` | Tables with column and row counts, or one table's columns |
 | `models` | The registered models and their relations, or one model's attributes, keys and relations |
-| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds (not an `EXPLAIN` on MySQL, whose limit is for `SELECT` only); `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
+| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds (not an `EXPLAIN` on MySQL, whose limit is for `SELECT` only); `GET_LOCK` is refused on MySQL and MariaDB. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the log files (`LOG_STACK` with `daily` or `single`), or the newest error |
 | `conventions` | Registries and generators, models, queries, validation, time, locked Laravel formats, tests and checks; its code is compiled and tested with the framework |
 | `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
