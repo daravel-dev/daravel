@@ -653,11 +653,15 @@ mendapat `pusher:error` dan koneksinya ditutup dengan `4100` (over
 capacity), sehingga Echo tersambung ulang setelah backoff; channel yang
 tertinggal karena `leave` gagal dicoba sekali lagi dan dicatat di log, dan
 tidak pernah membuat channel lain dari koneksi itu tetap ter-subscribe.
+Bila percobaan kedua pun gagal, driver `database` menghapus member itu pada
+heartbeat berikutnya yang sampai ke database.
 Hal yang sama terjadi bila penyimpanan itu tidak menjawab (menunggu kunci,
 atau macet): setelah 30 detik, atau begitu event channel itu yang menunggu
-subscription melebihi `REVERB_MAX_BUFFERED_BYTES`. Client yang pergi
-sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis mati)
-dijalankan lagi oleh client berikutnya.
+subscription melebihi `REVERB_MAX_BUFFERED_BYTES`; untuk unsubscribe atau
+client event, 30 detik setelah client mengirim pesan lain. Client yang pergi
+sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis atau
+database mati) dijalankan lagi oleh client berikutnya; selama proses mulainya
+macet, client ditolak dengan `4100` begitu proses itu sudah berjalan 30 detik.
 
 ## Beberapa aplikasi
 
