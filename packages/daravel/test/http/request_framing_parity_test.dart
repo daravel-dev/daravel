@@ -658,11 +658,18 @@ Future<_Served> _serve(
     heads.add(_Head(request, socket.sent));
     unawaited(_handle(request, records, framed: framed, asList: isPatient));
   });
-  var timedOut = false;
-  await socket.destroyed.future.timeout(
-    const Duration(seconds: 3),
-    onTimeout: () => timedOut = true,
-  );
+  // Three seconds, counted in looks that this isolate had: a machine that stood
+  // still for as long is no connection that stays open.
+  final givenUp = Completer<void>();
+  var looks = 0;
+  final looking = Timer.periodic(const Duration(milliseconds: 100), (_) {
+    if (++looks == 30) {
+      givenUp.complete();
+    }
+  });
+  await Future.any([socket.destroyed.future, givenUp.future]);
+  looking.cancel();
+  final timedOut = !socket.destroyed.isCompleted;
   await Future<void>.delayed(Duration.zero);
   unawaited(server.close(force: true).catchError((Object _) {}));
   final output = latin1
