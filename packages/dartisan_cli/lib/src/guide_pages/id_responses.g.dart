@@ -410,11 +410,12 @@ router.get(
   ),
 );
 
-// Byte yang sama, dari query builder.
+// Array tanpa pembungkus, dari query builder. Sebutkan kolomnya: DB.table
+// tidak mengenal kolom tersembunyi milik model, misalnya password.
 router.get(
   '/users/export',
   (request) => Response.stream(
-    DB.table('users').orderBy('id').streamJson(),
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').streamJson(),
     contentType: 'application/json',
   ),
 );

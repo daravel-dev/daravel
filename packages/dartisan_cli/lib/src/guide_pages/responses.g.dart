@@ -395,11 +395,12 @@ router.get(
   ),
 );
 
-// The same bytes, from the query builder.
+// A bare array, from the query builder. Name the columns: DB.table knows
+// nothing of a model's hidden ones, such as the password.
 router.get(
   '/users/export',
   (request) => Response.stream(
-    DB.table('users').orderBy('id').streamJson(),
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').streamJson(),
     contentType: 'application/json',
   ),
 );
