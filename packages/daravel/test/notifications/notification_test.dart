@@ -338,7 +338,15 @@ void main() {
     });
     await written.future;
     final rollback = migration.down(schema);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // Once the rollback waits for the table, however long that takes.
+    final waited = Stopwatch()..start();
+    while ((await DB.select(
+      'SELECT 1 FROM pg_locks WHERE NOT granted '
+      "AND relation = to_regclass('notifications')",
+    )).isEmpty) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 20)));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     commit.complete();
     await writing;
     await rollback;
