@@ -152,6 +152,48 @@ void main() {
     test('takes a key of another name when it is the only one', () async {
       expect(await left(staff, 'members_user_id_foreign'), isEmpty);
     });
+
+    test('refuses to choose between two', () async {
+      const staffKey = 'FOREIGN KEY (user_id) REFERENCES staff (id)';
+      const users = 'FOREIGN KEY (user_id) REFERENCES users (id)';
+      for (final keys in [
+        'CONSTRAINT must_be_user $users, $staff',
+        'CONSTRAINT a $staffKey, CONSTRAINT b $staffKey',
+        '$users, $staffKey',
+      ]) {
+        await expectLater(
+          left(keys, 'members_user_id_foreign'),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('[members_user_id_foreign]'),
+                contains('REFERENCES staff (id)'),
+              ),
+            ),
+          ),
+        );
+        expect(await schema.getForeignKeys('members'), hasLength(2));
+      }
+    });
+
+    test(
+      'takes the name as it is written before one in other letters',
+      () async {
+        const users =
+            'CONSTRAINT FK FOREIGN KEY (user_id) REFERENCES users (id)';
+        const fk = 'CONSTRAINT fk FOREIGN KEY (user_id) REFERENCES staff (id)';
+        expect(await left('$users, $fk', 'fk'), ['users']);
+        expect(await left('$users, $fk', 'FK'), ['staff']);
+        expect(await left(users, 'fk'), isEmpty);
+      },
+    );
+
+    test('takes both of a key that is written twice', () async {
+      const users = 'FOREIGN KEY (user_id) REFERENCES users (id)';
+      expect(await left('$users, $users', 'members_user_id_foreign'), isEmpty);
+    });
   });
 
   test(

@@ -977,32 +977,41 @@ final class SqliteTableRebuilder {
   void _changeForeignKeys(SqliteTableSql sql, Blueprint blueprint) {
     final table = blueprint.table;
     for (final name in blueprint.dropForeignKeys) {
-      bool called(SqliteClause key) =>
-          key.name != null && sqliteSameName(key.name!, name);
       bool on(List<String> columns) =>
           '${table}_${columns.join('_')}_foreign' == name;
       final keys = [
         for (final key in sql.constraints)
-          if (key.kind == SqliteClauseKind.foreignKey) (key, key.columns),
+          if (key.kind == SqliteClauseKind.foreignKey)
+            (key: key, columns: key.columns, column: null),
         for (final column in sql.columns)
           for (final key in column.clauses)
-            if (key.kind == SqliteClauseKind.foreignKey) (key, [column.name]),
+            if (key.kind == SqliteClauseKind.foreignKey)
+              (key: key, columns: [column.name], column: column),
       ];
       // The key of that name, else the one without a name on the columns the
       // name says, else one there that another tool gave another name.
-      final hasName = keys.any((k) => called(k.$1));
-      final hasPlain = keys.any((k) => k.$1.name == null && on(k.$2));
-      bool named(SqliteClause key, List<String> columns) =>
-          key.kind == SqliteClauseKind.foreignKey &&
-          (hasName
-              ? called(key)
-              : on(columns) && (!hasPlain || key.name == null));
-      sql.constraints.removeWhere((c) => named(c, c.columns));
-      for (final column in sql.columns) {
-        for (final clause in [...column.clauses]) {
-          if (named(clause, [column.name])) {
-            column.removeForeignKey(clause);
-          }
+      final plain = keys.where((k) => k.key.name == null);
+      final found = [
+        keys.where((k) => k.key.name == name),
+        keys.where((k) => sqliteSameName(k.key.name ?? '', name)),
+        plain.where((k) => on(k.columns)),
+        keys.where((k) => on(k.columns)),
+      ].firstWhere((k) => k.isNotEmpty, orElse: () => const []).toList();
+      // One that is written twice is one key.
+      if ({for (final k in found) (k.key.name, k.key.text.trim())}.length > 1) {
+        throw StateError(
+          'dropForeign() finds ${found.length} foreign keys on [$table] that '
+          '[$name] may mean: '
+          '${found.map((k) => k.key.text.trim()).join('; ')}. Give the name '
+          'of the one to drop; one without a name goes with its column, or '
+          'when the table is made again. Nothing was changed.',
+        );
+      }
+      for (final (:key, columns: _, :column) in found) {
+        if (column == null) {
+          sql.constraints.remove(key);
+        } else {
+          column.removeForeignKey(key);
         }
       }
     }
