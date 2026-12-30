@@ -300,6 +300,22 @@ void clusterRaceTests(RacingOpener open) {
     expect(await told(), ['-8'], reason: 'told once');
   });
 
+  test('a member whose row went with a try whose answer was lost is told of '
+      'with the next heartbeat', () async {
+    final (a, gate) = await server('a');
+    await join(a, '7.1', '7');
+    gate.losing = RegExp('^delete.*broadcast_members', caseSensitive: false);
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    expect(await rows(), 0);
+    gate.failing = 'broadcast_members';
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    gate.failing = null;
+    await a.beat();
+    expect(await told(), ['-7']);
+    await a.beat();
+    expect(await told(), ['-7'], reason: 'told once');
+  });
+
   test('a leave that came through at its second try is not made '
       'again', () async {
     final (a, gate) = await server('a');
