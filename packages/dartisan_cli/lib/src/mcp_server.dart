@@ -617,40 +617,53 @@ final class McpServer {
             return output.flush();
           });
     var commands = Future<void>.value();
-    final waiting = <Object?>{};
-    await for (final line in lines) {
-      if (line.trim().isEmpty) {
-        continue;
+    // By turn and not by id, which a client may use again.
+    final waiting = <Object, Object>{};
+    final reader = StreamIterator(lines);
+    try {
+      while (await reader.moveNext()) {
+        final line = reader.current;
+        if (line.trim().isEmpty) {
+          continue;
+        }
+        final Object? message;
+        try {
+          message = jsonDecode(utf8.decode(latin1.encode(line)));
+        } on FormatException {
+          await send(_error(null, -32700, 'Parse error'));
+          continue;
+        }
+        switch (message) {
+          case {
+            'id': final Object id,
+            'method': 'tools/call',
+            'params': {'name': 'run_command'},
+          }:
+            final turn = Object();
+            waiting[turn] = id;
+            commands = commands.then((_) async {
+              if (waiting.remove(turn) != null) {
+                await send(await handle(message));
+              }
+            });
+            // An answer that cannot be written ends the server also while no
+            // other line comes.
+            unawaited(
+              commands.then((_) {}, onError: (Object _) => reader.cancel()),
+            );
+          case {
+            'method': 'notifications/cancelled',
+            'params': {'requestId': final Object id},
+          }:
+            waiting.removeWhere((_, queued) => queued == id);
+          default:
+            await send(await handle(message));
+        }
       }
-      final Object? message;
-      try {
-        message = jsonDecode(utf8.decode(latin1.encode(line)));
-      } on FormatException {
-        await send(_error(null, -32700, 'Parse error'));
-        continue;
-      }
-      switch (message) {
-        case {
-          'id': final Object id,
-          'method': 'tools/call',
-          'params': {'name': 'run_command'},
-        }:
-          waiting.add(id);
-          commands = commands.then((_) async {
-            if (waiting.remove(id)) {
-              await send(await handle(message));
-            }
-          });
-        case {
-          'method': 'notifications/cancelled',
-          'params': {'requestId': final Object id},
-        }:
-          waiting.remove(id);
-        default:
-          await send(await handle(message));
-      }
+      await commands;
+    } finally {
+      await reader.cancel();
     }
-    await commands;
   }
 
   List<Map<String, Object?>> _tools() => [

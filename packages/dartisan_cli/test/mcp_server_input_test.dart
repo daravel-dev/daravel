@@ -9,6 +9,30 @@ import 'package:test/test.dart';
 
 /// Bytes from the outside that are no UTF-8: on the input of the MCP server
 /// and in a log file.
+/// A pipe whose reader has gone: every flush fails.
+final class _BrokenPipe implements IOSink {
+  @override
+  void writeln([Object? object = '']) {}
+
+  @override
+  Future<void> flush() async => throw const SocketException('Broken pipe');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+List<int> _command(Object id, String name) => utf8.encode(
+  '${jsonEncode({
+    'jsonrpc': '2.0',
+    'id': id,
+    'method': 'tools/call',
+    'params': {
+      'name': 'run_command',
+      'arguments': {'command': name},
+    },
+  })}\n',
+);
+
 void main() {
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('daravel_mcp_in_'));
@@ -127,6 +151,119 @@ void main() {
     expect(started, ['test', 'lint']);
     await ids.cancel();
     await output.close();
+  });
+
+  group('run_command', () {
+    late Application app;
+    late List<String> started;
+    late Completer<void> first;
+
+    setUp(() async {
+      app = Application.configure(basePath: dir.path).withEnv({
+        'APP_ENV': 'local',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': ':memory:',
+      }).create();
+      await app.boot();
+      started = [];
+      first = Completer<void>();
+    });
+    tearDown(() => app.shutdown());
+
+    McpServer server() => McpServer(
+      app,
+      allowWrite: true,
+      runner: DartisanRunner(() => app),
+      runCommand: (name, arguments) async {
+        started.add(name);
+        if (name == 'test') {
+          await first.future;
+        }
+        return (exitCode: 0, stdout: name, stderr: '');
+      },
+    );
+
+    /// The commands named in the answers, by id, to [lines] while `test`
+    /// runs; it ends after them.
+    Future<List<(Object?, String)>> answers(List<List<int>> lines) async {
+      final file = File(p.join(dir.path, 'out'));
+      final output = file.openWrite();
+      final input = StreamController<List<int>>();
+      final served = server().serve(input.stream, output);
+      lines.forEach(input.add);
+      await pumpEventQueue();
+      expect(started, ['test']);
+      first.complete();
+      await input.close();
+      await served.timeout(const Duration(seconds: 10));
+      await output.close();
+      return [
+        for (final line in file.readAsLinesSync())
+          if (jsonDecode(line) case {'id': final Object? id})
+            (
+              id,
+              ['test', 'migrate', 'lint'].firstWhere(
+                (name) => line.contains('\\"$name\\"'),
+                orElse: () => line,
+              ),
+            ),
+      ];
+    }
+
+    test('a cancelled one does not run when its id is used again', () async {
+      final cancel = utf8.encode(
+        '{"jsonrpc":"2.0","method":"notifications/cancelled",'
+        '"params":{"requestId":2}}\n',
+      );
+      expect(
+        await answers([
+          _command(1, 'test'),
+          _command(2, 'migrate'),
+          cancel,
+          _command(2, 'lint'),
+        ]),
+        [(1, 'test'), (2, 'lint')],
+      );
+      expect(started, ['test', 'lint']);
+    });
+
+    test('two of one id are both answered', () async {
+      expect(
+        await answers([
+          _command(1, 'test'),
+          _command(2, 'migrate'),
+          _command(2, 'lint'),
+        ]),
+        [(1, 'test'), (2, 'migrate'), (2, 'lint')],
+      );
+    });
+
+    test('an answer that nobody takes ends the server, and what waits does '
+        'not run', () async {
+      final input = StreamController<List<int>>();
+      final unhandled = <Object>[];
+      // As a value: an error does not leave its zone.
+      final ended = runZonedGuarded(
+        () => server()
+            .serve(input.stream, _BrokenPipe())
+            .then<Object?>((_) => null, onError: (Object error) => error),
+        (error, _) => unhandled.add(error),
+      )!;
+      input
+        ..add(_command(1, 'test'))
+        ..add(_command(2, 'migrate'));
+      await pumpEventQueue();
+      // The input stays open: the client is still there, but does not read.
+      first.complete();
+      await pumpEventQueue();
+      expect(unhandled, isEmpty);
+      expect(
+        await ended.timeout(const Duration(seconds: 5)),
+        isA<SocketException>(),
+      );
+      expect(started, ['test']);
+      unawaited(input.close());
+    });
   });
 
   group('readLogRecords', () {
