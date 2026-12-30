@@ -140,6 +140,30 @@ void main() {
     });
   });
 
+  test('a media that was read before another request renamed it', () async {
+    await app.run(() async {
+      final media = await photo();
+      final other = await Media.query().findOrFail(media.id);
+      await (other..setAttr('file_name', 'b.png')).save();
+      await (media..setAttr('file_name', 'c.png')).save();
+      expect(await files(), ['1/c.png', '1/conversions/c-thumb.jpg']);
+    });
+  });
+
+  test('a media that was read before its conversions were made', () async {
+    await app.run(() async {
+      final media = await photo();
+      await DB.table('media').update({'generated_conversions': '[]'});
+      final before = await Media.query().findOrFail(media.id);
+      await MediaLibrary.performConversions(
+        await Media.query().findOrFail(media.id),
+        now: true,
+      );
+      await (before..setAttr('file_name', 'b.png')).save();
+      expect(await files(), ['1/b.png', '1/conversions/b-thumb.jpg']);
+    });
+  });
+
   test('a name that no upload may have is refused', () async {
     await app.run(() async {
       final media = await photo();

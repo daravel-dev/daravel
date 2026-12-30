@@ -418,8 +418,8 @@ final class _MediaObserver extends ModelObserver<Media> {
 
   @override
   Future<bool?> updated(Media media) async {
-    if (nameBefore(media) case final before?) {
-      await CancellationToken.uncancellable(() => dropOldNames(media, before));
+    if (nameBefore(media) != null) {
+      await CancellationToken.uncancellable(() => dropOldNames(media));
     }
     return null;
   }
