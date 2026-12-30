@@ -215,10 +215,12 @@ final class ProductPage extends McpServerResourceTemplate {
 `read` returns a string (text of `mimeType`), bytes (`List<int>`, sent
 base64), `McpResourceContents` or a list of them, or any other JSON value.
 Templates follow RFC 6570 levels 1 and 2: `{name}` matches one value
-without `/`, `{+name}` may hold `/`. The variables are validated against
-`rules` (`-32602` with the errors); a URI that matches nothing, or a 404,
-is `-32002` (resource not found), and `-32602` to a client of 2026-07-28.
-Matching never backtracks, so a crafted URI cannot make it slow.
+without `/` or `\`, also not as `%2F` or `%5C`, and `{+name}` may hold them.
+The variables are validated against `rules` (`-32602` with the errors): give
+one that becomes a part of a path rules of its own, for `..` is a value too.
+A URI that matches nothing, or a 404, is `-32002` (resource not found), and
+`-32602` to a client of 2026-07-28. Matching never backtracks, so a crafted
+URI cannot make it slow.
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-prompt -->
 ```dart
