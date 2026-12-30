@@ -938,7 +938,8 @@ final class Scheduler {
   /// time (the run waits for it) unless its task travels the clock itself;
   /// a background tick runs beside the frozen clock and skips the ticks
   /// that come while it is still running.
-  Future<List<TaskRunResult>> run([DateTime? now]) => _track(_run(now));
+  Future<List<TaskRunResult>> run([DateTime? now]) =>
+      _track(_run(now, simulated: _isSimulated(now)));
 
   /// [results] of a run under way, which a drain waits for.
   Future<List<TaskRunResult>> _track(Future<List<TaskRunResult>> results) {
@@ -949,10 +950,14 @@ final class Scheduler {
   }
 
   /// [run]. With [notes], each minute task is noted there as it begins, and
-  /// one that is noted already is left out.
-  Future<List<TaskRunResult>> _run(DateTime? now, {_MinuteNotes? notes}) async {
+  /// one that is noted already is left out. [simulated]: [_isSimulated].
+  Future<List<TaskRunResult>> _run(
+    DateTime? now, {
+    _MinuteNotes? notes,
+    bool simulated = false,
+  }) async {
     final at = (now ?? _clock()).toUtc();
-    final since = _countsFrom(at);
+    final serverUntil = _serverLockEnd(at, simulated: simulated);
     final repeating = [
       for (final task in schedule.tasks)
         if (task.isRepeatable && task.isDue(at)) task,
@@ -974,7 +979,7 @@ final class Scheduler {
         result = await _runTask(
           task,
           at,
-          since: since,
+          serverUntil: serverUntil,
           starting: () => notes?.begin(task),
         );
       } on Object catch (error, stackTrace) {
@@ -1343,17 +1348,25 @@ final class Scheduler {
   /// Runs one task regardless of its schedule (`schedule:test`), as part of
   /// the run started at [at] (default: now), which names the minute of an
   /// `onOneServer` lock.
-  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) =>
-      _runTask(task, at ?? _clock());
+  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) => _runTask(
+    task,
+    at ?? _clock(),
+    serverUntil: _serverLockEnd(at ?? _clock(), simulated: _isSimulated(at)),
+  );
 
   /// [runTask]; [starting] is called right before the execution starts.
   Future<TaskRunResult> _runTask(
     ScheduledTask task,
     DateTime at, {
-    DateTime? since,
+    required DateTime serverUntil,
     void Function()? starting,
   }) async {
-    final begun = await _begin(task, at, since: since, starting: starting);
+    final begun = await _begin(
+      task,
+      at,
+      serverUntil: serverUntil,
+      starting: starting,
+    );
     final execution = begun.execution;
     if (execution == null) {
       return begun.skipped!;
@@ -1368,8 +1381,8 @@ final class Scheduler {
   /// ticks of one minute, whether this server took the `onOneServer` lock.
   /// A sub-minute tick passes its minute's end as [deadline]: one whose
   /// filters or locks answer after it does not start (`late`), as one whose
-  /// scheduler was stopped meanwhile does not (`stopping`). [since] is what
-  /// the `onOneServer` lock counts from ([_countsFrom] of [at]). [starting] is
+  /// scheduler was stopped meanwhile does not (`stopping`). [serverUntil] is
+  /// when the `onOneServer` lock ends ([_serverLockEnd]). [starting] is
   /// called right before the execution starts.
   ///
   /// A minute that it claimed for `onOneServer` is given back whenever nothing
@@ -1379,7 +1392,7 @@ final class Scheduler {
     DateTime at, {
     Map<ScheduledTask, bool>? servers,
     DateTime? deadline,
-    DateTime? since,
+    DateTime? serverUntil,
     void Function()? starting,
   }) async {
     Lock? claimed;
@@ -1391,7 +1404,7 @@ final class Scheduler {
         at,
         servers: servers,
         deadline: deadline,
-        since: since,
+        serverUntil: serverUntil ?? _serverLockEnd(at),
         starting: starting,
         onClaimed: (lock) => claimed = lock,
       );
@@ -1418,7 +1431,7 @@ final class Scheduler {
     DateTime at, {
     required Map<ScheduledTask, bool>? servers,
     required DateTime? deadline,
-    required DateTime? since,
+    required DateTime serverUntil,
     required void Function()? starting,
     required void Function(Lock server) onClaimed,
   }) async {
@@ -1466,19 +1479,9 @@ final class Scheduler {
       // schedules do not block each other) and is released when the run
       // ends.
       if (task.singleServer && servers?[task] != true) {
-        final left = (since ?? _countsFrom(at))
-            .add(_serverLockTime)
-            .difference(_clock());
+        final left = serverUntil.difference(_clock());
         if (left < const Duration(seconds: 1)) {
-          // The lock another server may have had is gone, and one taken now
-          // would be in the way of the next day's run.
-          logger?.warning(
-            'Scheduled task [${task.name}] came more than '
-            '${_serverLockTime.inHours} hours after its minute, held up by '
-            'the tasks before it, and does not run: another server may have '
-            'run it.',
-          );
-          return (skip: 'late', execution: null);
+          return _tooLate(task);
         }
         final server = store.lock(serverLockName(task, at), ttl: left);
         final owned = servers?[task] != false && await _acquire(task, server);
@@ -1514,6 +1517,19 @@ final class Scheduler {
     _running[execution] = lock;
     unawaited(execution.whenComplete(() => _running.remove(execution)));
     return (skip: null, execution: execution);
+  }
+
+  /// The `onOneServer` lock that another server may have had is gone, and one
+  /// taken now would be in the way of the next day's run.
+  ({String? skip, Future<TaskRunResult>? execution}) _tooLate(
+    ScheduledTask task,
+  ) {
+    logger?.warning(
+      'Scheduled task [${task.name}] came more than '
+      '${_serverLockTime.inHours} hours after its minute, held up by the '
+      'tasks before it, and does not run: another server may have run it.',
+    );
+    return (skip: 'late', execution: null);
   }
 
   /// How long the lock store has to answer whether a task has its lock. After
@@ -1576,11 +1592,35 @@ final class Scheduler {
   /// later than this claims nothing.
   static const Duration _serverLockTime = Duration(hours: 23);
 
-  /// When the run for [at] began, by the clock its lateness is measured with:
-  /// [at], but now for one asked for the time of another day (`run(time)`).
-  DateTime _countsFrom(DateTime at) {
-    final now = _clock();
-    return now.difference(at).abs() < _serverLockTime ? at : now;
+  /// Whether a run is asked for the time [now] of another minute than the
+  /// clock's.
+  bool _isSimulated(DateTime? now) =>
+      now != null &&
+      !_minuteStart(now.toUtc())
+          .isAtSameMomentAs(_minuteStart(_clock().toUtc()));
+
+  /// When the lock of the run for [at] ends: [_serverLockTime] after the start
+  /// of its minute, on every server alike. A [simulated] run has its time from
+  /// now on, but no longer than to the next minute of that name, which is not
+  /// its own.
+  DateTime _serverLockEnd(DateTime at, {bool simulated = false}) {
+    final minute = _minuteStart(at.toUtc());
+    if (!simulated) {
+      return minute.add(_serverLockTime);
+    }
+    final now = _clock().toUtc();
+    var next = DateTime.utc(
+      now.year,
+      now.month,
+      now.day,
+      minute.hour,
+      minute.minute,
+    );
+    if (!next.isAfter(now)) {
+      next = next.add(const Duration(days: 1));
+    }
+    final end = now.add(_serverLockTime);
+    return next.isBefore(end) ? next : end;
   }
 
   /// Dispatches a scheduler event; a listener that throws is logged and

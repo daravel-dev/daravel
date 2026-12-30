@@ -333,6 +333,48 @@ void main() {
       },
     );
 
+    test('a minute ends for each server at the same time, and a run for '
+        'another minute is not in the way of that one', () async {
+      await app.run(() async {
+        var now = at;
+        Scheduler server({Future<void>? held}) {
+          final schedule = Schedule();
+          schedule.call(() => held).everyMinute().named('before');
+          schedule
+              .call(() => ran.add('charge'))
+              .everyMinute()
+              .named('charge')
+              .onOneServer();
+          return Scheduler(
+            schedule,
+            environment: 'testing',
+            lockStore: Cache.store('database'),
+            clock: () => now,
+          );
+        }
+
+        void later(Duration time) => Clock.fake(now = now.add(time));
+        addTearDown(Clock.restore);
+        later(Duration.zero);
+        expect((await server().run()).last.ran, isTrue);
+        later(const Duration(seconds: 45));
+        final gate = Completer<void>();
+        final slow = server(held: gate.future).run();
+        later(const Duration(hours: 23, seconds: -30));
+        gate.complete();
+        expect((await slow).last.skipped, 'late');
+        expect(ran, ['charge']);
+
+        // Asked half an hour before for that minute, which is then its own.
+        later(const Duration(minutes: 29, seconds: 45));
+        final next = at.add(const Duration(days: 1));
+        expect((await server().run(at)).last.ran, isTrue);
+        later(next.difference(now));
+        expect((await server().run()).last.ran, isTrue);
+        expect(ran, ['charge', 'charge', 'charge']);
+      });
+    });
+
     test('a server that is hours late leaves what another one ran, and the '
         'next day is nobody\'s yet', () async {
       await app.run(() async {
