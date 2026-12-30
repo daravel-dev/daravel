@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::batch::SCRATCH;
 use crate::core::{BROKEN, Core};
 use crate::http::{End, Limits};
+use crate::pipe::ALLOWED;
 use crate::sim::{self, Stage};
 
 /// `usize` is a peer, in the order they came, or a request, by its place
@@ -1257,8 +1258,10 @@ impl Play {
             return Err(format!("record {kind} (error {number}) for peer {i} before the word that it is open"));
         }
         // One that Dart connected to: what it said comes before the error that it
-        // is gone, whether Dart pauses or not, as long as it wants them.
-        if kind == 6 && number != 0 && !p.is_client && !p.let_go && !p.deaf && p.seen < p.sent.len() {
+        // is gone, whether Dart pauses or not, as long as it wants them. Of one that
+        // refused what Dart said, so much of it: it may never end.
+        let owed = if p.got() < p.said { p.sent.len().min(ALLOWED) } else { p.sent.len() };
+        if kind == 6 && number != 0 && !p.is_client && !p.let_go && !p.deaf && p.seen < owed {
             return Err(format!("peer {i} is lost before its last words"));
         }
         match (kind, number) {

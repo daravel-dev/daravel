@@ -1,3 +1,6 @@
+/// So much is heard of a peer that takes nothing more.
+pub const ALLOWED: usize = PARTED;
+
 impl Pipes {
     pub fn look(&self, now: Instant, to: &mut impl std::hash::Hasher) {
         use std::hash::Hash;

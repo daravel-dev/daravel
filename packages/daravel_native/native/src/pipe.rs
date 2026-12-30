@@ -363,7 +363,8 @@ impl Pipes {
 
     /// The system takes nothing more for it, now or later. No event has to say
     /// so: the peer may have ended only what it reads, and send on. Dart hears
-    /// of it behind what the peer has said so far, as of any that is broken.
+    /// of it behind what the peer has said so far, as of any that is broken,
+    /// and of no more than [PARTED].
     fn refused(&mut self, k: usize, cx: &mut Cx) {
         let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
         p.broken = true;
@@ -541,6 +542,11 @@ impl Pipes {
         }
         let mut total = 0;
         loop {
+            // A peer that reads no more may send on for as long as it likes.
+            if p.out.failed.is_some() && p.late >= PARTED {
+                let error = p.refusal();
+                return self.lost(k, ENDED, error, cx);
+            }
             if total >= SCRATCH || !cx.has_room() {
                 cx.queue.push(p.lane(), Self::token(k).0);
                 return;
@@ -586,6 +592,9 @@ impl Pipes {
                 Ok(n) => {
                     cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
                     total += n;
+                    if p.out.failed.is_some() {
+                        p.late += n;
+                    }
                     *cx.budget = cx.budget.saturating_sub(n);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
@@ -748,6 +757,65 @@ mod tests {
             assert_eq!(turn(&[]), all, "{waits}, {pauses}, {said}");
             assert_eq!(core.sockets(false), 0);
         }
+    }
+
+    /// The same peer, and it never stops sending.
+    #[test]
+    fn a_peer_that_reads_no_more_and_sends_on_holds_nobody_up() {
+        use std::io::Write;
+        use std::os::unix::net::UnixListener;
+        let place = std::env::temp_dir().join(format!("dn-{}-flood", std::process::id()));
+        let l = UnixListener::bind(&place).unwrap();
+        let path = place.as_os_str().as_encoded_bytes();
+        let (mut poll, mut events) = (mio::Poll::new().unwrap(), mio::Events::with_capacity(8));
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let registry = poll.registry().try_clone().unwrap();
+        let id = 9u64.to_le_bytes();
+        let rec = [&id[..], &1000u32.to_le_bytes(), &[0, 0, path.len() as u8, 1], path].concat();
+        macro_rules! cx {
+            () => {
+                &mut Cx {
+                    registry: &registry,
+                    batch: &mut batch,
+                    scratch: &mut vec![0; SCRATCH],
+                    budget: &mut (4 * SCRATCH).clone(),
+                    queue: &mut queue,
+                    now: Instant::now(),
+                }
+            };
+        }
+        pipes.connect(&rec, cx!()).unwrap();
+        let (peer, _) = l.accept().unwrap();
+        std::fs::remove_file(&place).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        poll.poll(&mut events, Some(Duration::from_secs(1))).unwrap();
+        events.iter().for_each(|e| pipes.event(e.token().0, e, cx!()));
+        // As much as the system takes, and again whenever something was read.
+        let floods = || while (&peer).write(&[7; SCRATCH]).is_ok() {};
+        floods();
+        peer.shutdown(Shutdown::Read).unwrap();
+        pipes.write(&[&id[..], &1u32.to_le_bytes(), &[0; 4], &[1]].concat(), cx!()).unwrap();
+        let (mut to, mut heard, mut ends) = (vec![0; 1 << 20], 0, Vec::new());
+        for turn in 0.. {
+            let (mut at, n) = (0, batch.take(&mut to) as usize);
+            while at < n {
+                let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
+                match u32_at(at) {
+                    DATA => heard += u32_at(at + 20) as usize,
+                    ENDED => ends.push(u32_at(at + 16)),
+                    _ => {}
+                }
+                at += u32_at(at + 4) as usize;
+            }
+            if pipes.count(false) == 0 {
+                break;
+            }
+            assert!(turn < 100, "it goes on for ever, after {heard} bytes");
+            floods();
+            pipes.serve(Pipes::token(0).0, cx!());
+        }
+        assert_eq!(ends, [PIPE]);
+        assert!((PARTED..PARTED + SCRATCH).contains(&heard), "{heard}");
     }
 
     /// A server that vanished is noticed in a minute.
