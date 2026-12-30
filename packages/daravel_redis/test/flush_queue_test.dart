@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_test/daravel_test.dart';
@@ -27,6 +29,36 @@ void main() {
     expect(await cache.get<Object?>('x'), isNull);
     expect(await client.get('app:daravel:queue:{default}'), '7');
     expect(await client.get('app:daring'), '8');
+  });
+
+  test('a flush of the tiered store meets no key of the queue, whatever the '
+      'prefix', () async {
+    final redis = await TestRedis.start();
+    final base = Directory.systemTemp.createTempSync('daravel_tiered_queue');
+    final app = Application.configure(basePath: base.path).withRedis().withEnv({
+      'APP_ENV': 'testing',
+      'DB_DATABASE': ':memory:',
+      'REDIS_URL': redis.url,
+      'REDIS_CACHE_DB': '0',
+      'CACHE_STORE': 'tiered',
+      'CACHE_PREFIX': '',
+      'QUEUE_CONNECTION': 'redis',
+    }).create();
+    await app.boot();
+    addTearDown(() async {
+      await app.shutdown();
+      base.deleteSync(recursive: true);
+    });
+    final prefix = app.config.section<RedisConfig>().prefix;
+    final client = app.container.make<RedisManager>().connection();
+    final cache = app.container.make<CacheManager>().store();
+    await cache.put('x', 42);
+    await client.set('${prefix}daravel:queue:{default}', 7);
+
+    await cache.flush();
+
+    expect(await cache.get<Object?>('x'), isNull);
+    expect(await client.get('${prefix}daravel:queue:{default}'), '7');
   });
 
   group('boot warns when a flush of the cache deletes queued jobs:', () {
@@ -81,6 +113,11 @@ void main() {
       (
         'jobs elsewhere',
         {...together, 'CACHE_PREFIX': '', 'QUEUE_CONNECTION': 'database'},
+        false,
+      ),
+      (
+        'the tiered store, whose values are after a name of their own',
+        {...together, 'CACHE_PREFIX': '', 'CACHE_STORE': 'tiered'},
         false,
       ),
       (
