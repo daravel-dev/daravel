@@ -414,6 +414,12 @@ final class HttpClientFactory {
     void answered(int status) => guard?.leave(ClientResponse(status, ''), null);
 
     if (fake != null && diverted == null) {
+      try {
+        left(); // First, as for a real one: past it, nothing is sent.
+      } on TimeoutException {
+        guard?.excuse();
+        outOfTime(sent: false);
+      }
       var recorded = request;
       if (multipart != null) {
         // The fake records every part read, so tests can assert on them.
@@ -744,8 +750,10 @@ final class HttpClientFactory {
     final url = sent.uri.resolve(location);
     final step = (
       url,
-      _isSameOrigin(sent.uri, url) &&
-          _originHeaders.any((name) => sent.headers[name] != null),
+      // With a login of its own it is asked with credentials from anywhere.
+      url.userInfo.isNotEmpty ||
+          _isSameOrigin(sent.uri, url) &&
+              _originHeaders.any((name) => sent.headers[name] != null),
     );
     if (followed.contains(step)) {
       throw const io.RedirectException('Redirect loop detected', []);

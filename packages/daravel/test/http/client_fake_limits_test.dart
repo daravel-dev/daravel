@@ -107,6 +107,29 @@ void main() {
     );
   });
 
+  test('time that is up before anything was asked reaches no stub, and is no '
+      'failure of the service', () async {
+    final fake = http.fake({'*': Http.response('ok')});
+    PendingRequest late() =>
+        http.request().timeout(Duration.zero).breaker(failures: 1, share: 0);
+    final unsent = throwsA(
+      isA<ConnectionException>()
+          .having((e) => e.isTimeout, 'timeout', isTrue)
+          .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isFalse),
+    );
+    for (var i = 0; i < 2; i++) {
+      await expectLater(
+        late().attach('f', 'text', filename: 'f.txt').post('https://h.test/a'),
+        unsent,
+      );
+    }
+    await expectLater(
+      http.request().timeout(Duration.zero).get('https://i.test/b'),
+      unsent,
+    );
+    expect(fake.recorded, isEmpty);
+  });
+
   test('a stub that takes too long, or cancels, gives no answer', () async {
     final token = CancellationToken();
     http = HttpClientFactory();

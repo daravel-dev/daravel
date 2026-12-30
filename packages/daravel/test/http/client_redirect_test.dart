@@ -162,6 +162,22 @@ void main() {
     expect(header(got[1], 'authorization'), header(got[0], 'authorization'));
   });
 
+  test('a loop over another origin, with the login in the address', () async {
+    final to = <String, (int, String?)>{};
+    final (there, _) = await redirecting(to);
+    final (base, got) = await redirecting({
+      '/start': (302, '/account'),
+      '/account': (302, '$there/logout'),
+    });
+    final own = base.replaceFirst('//', '//ann:pw@');
+    to['/logout'] = (302, '$own/account');
+    await expectLater(
+      app.run(() => Http.get('$own/start')),
+      throwsA(isA<ConnectionException>()),
+    );
+    expect(got.map((r) => r.uri.path), ['/start', '/account']);
+  });
+
   test('a loop, a sixth redirect and one without an address are '
       'errors', () async {
     final (base, got) = await redirecting({
