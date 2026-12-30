@@ -90,6 +90,33 @@ void main() {
     expect(configured, ['first', 'third']);
   });
 
+  for (final (name, value) in [
+    ('UPSTREAM_SHADOW_SAMPLE', '0,01'),
+    ('UPSTREAM_SHADOW_SAMPLE', '1%'),
+    ('UPSTREAM_SHADOW_SAMPLE', 'NaN'),
+    ('UPSTREAM_SHADOW_MAX_CONCURRENCY', 'many'),
+  ]) {
+    test('$name=$value is refused, not taken for unset', () async {
+      final app = _builder({'UPSTREAM_SHADOW_SAMPLE': '1', name: value})
+          .withUpstream(url: 'http://127.0.0.1:1')
+          .create();
+      addTearDown(app.shutdown);
+      await expectLater(
+        app.boot(),
+        throwsA(isA<Exception>().having((e) => '$e', 'text', contains(name))),
+      );
+    });
+  }
+
+  test('empty shadow settings are unset', () async {
+    final app = _builder({
+      'UPSTREAM_SHADOW_SAMPLE': '',
+      'UPSTREAM_SHADOW_MAX_CONCURRENCY': '',
+    }).withUpstream(url: 'http://127.0.0.1:1').create();
+    addTearDown(app.shutdown);
+    await app.boot();
+  });
+
   group('two applications in one isolate (#889)', () {
     Application? appOf() => Container.currentOrNull?.make<Application>();
 

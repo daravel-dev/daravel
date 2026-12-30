@@ -1826,13 +1826,17 @@ final class Application {
       );
       container.instance<UpstreamProxy>(proxy);
       kernel.unmatched = proxy.forward;
+      final given = env.maybeString('UPSTREAM_SHADOW_SAMPLE')?.trim() ?? '';
       final sample =
           upstream.shadowSampleRate ??
-          double.tryParse(env.maybeString('UPSTREAM_SHADOW_SAMPLE') ?? '') ??
-          0;
-      if (sample < 0 || sample > 1) {
+          (given.isEmpty ? 0 : double.tryParse(given) ?? double.nan);
+      // NaN is neither.
+      if (!(sample >= 0 && sample <= 1)) {
         throw ConfigException(
-          'The shadow sample rate is a share from 0 to 1, not $sample.',
+          upstream.shadowSampleRate == null
+              ? 'UPSTREAM_SHADOW_SAMPLE is a share from 0 to 1, such as 0.01, '
+                    'not "$given".'
+              : 'The shadow sample rate is a share from 0 to 1, not $sample.',
         );
       }
       if (sample > 0) {
@@ -1842,10 +1846,7 @@ final class Application {
           sampleRate: sample,
           maxConcurrency:
               upstream.shadowMaxConcurrency ??
-              int.tryParse(
-                env.maybeString('UPSTREAM_SHADOW_MAX_CONCURRENCY') ?? '',
-              ) ??
-              4,
+              env.integer('UPSTREAM_SHADOW_MAX_CONCURRENCY', 4),
           ignoreKeys:
               upstream.shadowIgnoreKeys ??
               (env.maybeString('UPSTREAM_SHADOW_IGNORE_KEYS') ?? '')

@@ -2,6 +2,7 @@
 
 - `Container`: `instance`, `singleton`, `bind` and `scoped` for a type that was made an `alias` before take the place of that alias, as in Laravel, where `make` went on to resolve the target of the alias and nobody heard of it. An application that registers a type a second time after `alias` and relied on the target staying removes the second registration.
 - `withJobs`: the `configure` of every call runs, in order. Only that of the last call did; an application that calls it twice to replace the first one passes it once.
+- The boot refuses an `UPSTREAM_SHADOW_SAMPLE` or `UPSTREAM_SHADOW_MAX_CONCURRENCY` that is no number (`1%`, `0,01`). It took them for unset: no request was compared, or four at a time.
 
 ### Fixed
 
