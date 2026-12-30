@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show stderr;
 import 'dart:isolate';
 
 import 'package:meta/meta.dart';
@@ -1744,13 +1745,24 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     try {
       onCallTimeout?.call(service);
     } catch (error, stackTrace) {
-      _zone.handleUncaughtError(error, stackTrace);
+      _reportHook(error, stackTrace);
     }
   }
 
   /// The zone this was made in, which hears the errors of the hooks: the
-  /// sweeper runs in the root zone, where one would end the isolate.
+  /// sweeper runs in the root zone.
   final Zone _zone = Zone.current;
+
+  /// Reports the [error] of a hook, on stderr when nobody hears it in [_zone]:
+  /// in the root zone it would end the isolate.
+  void _reportHook(Object error, StackTrace stackTrace) {
+    if (identical(_zone.errorZone, Zone.root)) {
+      stderr.writeln('A hook of the coordinator channel failed: $error');
+      stderr.writeln('$stackTrace');
+    } else {
+      _zone.handleUncaughtError(error, stackTrace);
+    }
+  }
 
   void _onReply(Object? message) {
     if (message is CoordinatorHealth) {
@@ -1792,8 +1804,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         Duration(microseconds: ProcessClock.now - call.started),
       );
     } catch (error, stackTrace) {
-      // Reported: the caller has its answer all the same.
-      _zone.handleUncaughtError(error, stackTrace);
+      // The caller has its answer all the same.
+      _reportHook(error, stackTrace);
     }
     final error = reply.error;
     if (error != null) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -94,6 +95,49 @@ final class _CriticalService implements CoordinatorService, PrioritizedService {
   @override
   Future<Object?> handle(String op, Map<String, Object?> args) async =>
       op == 'hang' ? await Completer<Object?>().future : op;
+}
+
+/// The answers of a channel made in the root zone, whose hooks throw, and what
+/// was written to stderr.
+Future<List<Object?>> _hooksInTheRootZone() async {
+  // ignore: close_sinks
+  final errors = _Lines();
+  IOOverrides.global = _Stderr(errors);
+  return Zone.root.run(() async {
+    final coordinator = Coordinator()
+      ..register(_HangingService())
+      ..register(_EchoService());
+    final channel = RemoteCoordinatorChannel(coordinator.listen())
+      ..onCallDuration = ((_, _) => throw StateError('recorder closed'))
+      ..onCallTimeout = ((_) => throw StateError('recorder closed'));
+    final answers = [
+      await channel.call('echo', 'get', {}),
+      await channel
+          .call('hanging', 'get', {}, timeout: const Duration(milliseconds: 50))
+          .onError<CoordinatorTimeoutException>((_, _) => 'timed out'),
+      await channel.call('echo', 'get', {}),
+    ];
+    channel.close();
+    coordinator.close();
+    return [...answers, ...errors.lines];
+  });
+}
+
+final class _Stderr extends IOOverrides {
+  _Stderr(this.stderr);
+
+  @override
+  final Stdout stderr;
+}
+
+final class _Lines implements Stdout {
+  final List<String> lines = [];
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// A cache store whose backend is down: every call fails.
@@ -335,6 +379,19 @@ void main() {
       );
       expect(await channel.call('echo', 'get', {}, timeout: soon), 'get');
     });
+  });
+
+  test('a hook that throws does not end the isolate, though the channel was '
+      'made where nobody hears errors', () async {
+    expect(await Isolate.run(_hooksInTheRootZone), [
+      'get',
+      'timed out',
+      'get',
+      for (var i = 0; i < 3; i++) ...[
+        contains('recorder closed'),
+        contains('_hooksInTheRootZone'), // Its stack trace.
+      ],
+    ]);
   });
 
   group('a hook of the channel that throws', () {
