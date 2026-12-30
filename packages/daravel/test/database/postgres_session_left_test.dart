@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -132,6 +133,43 @@ void main() {
       expect(await isFree(918274), isTrue, reason: 'in a script');
     },
   );
+
+  for (final client in PostgresClient.values) {
+    test('bytes, a list and JSON are those of the call '
+        '(client ${client.name})', () async {
+      final db = await open(client);
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS left_values (b bytea, l int[], j jsonb)',
+      );
+      addTearDown(() => db.execute('DROP TABLE left_values'));
+      final release = Completer<void>();
+      final holds = db.transaction((tx) async {
+        await tx.select('SELECT 1');
+        await release.future;
+      });
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final list = [1, 2, 3];
+      final json = <String, Object?>{
+        'a': [1],
+      };
+      final insert = db.execute(
+        r'INSERT INTO left_values VALUES ($1, $2, $3)',
+        [bytes, list, json],
+      );
+      bytes[0] = 99;
+      list[0] = 99;
+      (json['a']! as List<Object?>)[0] = 99;
+      release.complete();
+      await holds;
+      await insert;
+      final row = (await db.select('SELECT * FROM left_values')).single;
+      expect(row['b'], [1, 2, 3]);
+      expect(row['l'], [1, 2, 3]);
+      expect(row['j'], {
+        'a': [1],
+      });
+    });
+  }
 
   test('a moment written in two pieces is that of each run', () async {
     final db = await open();

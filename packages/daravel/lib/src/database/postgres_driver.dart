@@ -1669,8 +1669,8 @@ final class PostgresDriver
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
-        // It asks for the connection first, and reads the values after that.
-        final values = List<Object?>.of(bindings, growable: false);
+        // It asks for the connection first, and sends the values after that.
+        final values = pgOwned(bindings);
         int? wait;
         final result = await _acquiring(
           () => pool.withConnection((connection) async {

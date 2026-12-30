@@ -229,6 +229,29 @@ List<Object?> pgParameters(List<Object?> bindings) => [
     },
 ];
 
+/// [bindings] of a statement that waits for its connection: what it is given now
+/// stays, whatever its caller does with the list, or with bytes, a list or a
+/// map in it.
+List<Object?> pgOwned(List<Object?> bindings) =>
+    List<Object?>.generate(bindings.length, (i) => _owned(bindings[i]));
+
+Object? _owned(Object? value) => switch (value) {
+  null || String() || num() || bool() => value,
+  // Before a list: only this is sent as bytes.
+  Uint8List() => Uint8List.fromList(value),
+  Map<String, Object?>() => {
+    for (final MapEntry(:key, :value) in value.entries) key: _owned(value),
+  },
+  // Its type says which array it is.
+  List<int>() => value.toList(),
+  List<double>() => value.toList(),
+  List<bool>() => value.toList(),
+  List<String>() => value.toList(),
+  List<DateTime>() => value.toList(),
+  List<Object?>() => [for (final item in value) _owned(item)],
+  _ => value,
+};
+
 /// A list of dates as an array of what each would be alone, in UTC; null
 /// when [list] is another one, or goes out like that by itself.
 ///
