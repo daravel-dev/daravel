@@ -487,10 +487,14 @@ final class Container {
   }
 
   /// Like [make] but returns `null` instead of throwing when [T] is unknown.
+  /// One that is known and needs something that is not throws as [make] does.
   T? tryMake<T extends Object>({String? name}) {
     try {
       return make<T>(name: name);
-    } on BindingResolutionException {
+    } on BindingResolutionException catch (error) {
+      if (error.key != _canonical(BindingKey(T, name))) {
+        rethrow;
+      }
       return null;
     }
   }

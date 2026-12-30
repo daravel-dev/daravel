@@ -70,6 +70,23 @@ void main() {
       expect(() => c.make<Counter>(), throwsA(isA<ScopeRequiredException>()));
     });
 
+    test('tryMake tells of a dependency that is missing, not of T', () {
+      final missing = throwsA(
+        isA<BindingResolutionException>().having(
+          (e) => e.key,
+          'key',
+          const BindingKey(Counter),
+        ),
+      );
+      final c = Container()
+        ..bind<B>((c) {
+          c.make<Counter>();
+          return B(A(c.make<B>()));
+        });
+      expect(c.tryMake<A>(), isNull);
+      expect(() => c.tryMake<B>(), missing);
+    });
+
     test('circular dependencies are detected', () {
       final c = Container()
         ..singleton<A>((c) => A(c.make<B>()))
