@@ -130,6 +130,28 @@ void main() {
     expect(oddLines, greaterThan(100));
   }, timeout: const Timeout(Duration(minutes: 5)));
 
+  test('an upgrade that is not taken out, and names like those that this file '
+      'puts in, are read alike as well', () async {
+    for (final sent in [
+      // More than the framing takes out of a head.
+      'GET /a HTTP/1.1\r\nHost: x\r\nConnection: ${'upgrade,' * 40}\r\n\r\n',
+      'GET /upgrade HTTP/1.1\r\nHost: x\r\nConnection: x000000, upgrade\r\n\r\n',
+      'POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 7\r\n\r\nupgrade'
+          'GET /b HTTP/1.1\r\nHost: x\r\nConnection: x000000, x000001, upgrade\r\n'
+          '\r\n',
+    ]) {
+      final bytes = latin1.encode(sent);
+      final plain = await _serve(
+        _lines(await _withoutUpgrades(bytes)),
+        framed: false,
+        isPatient: true,
+      );
+      final framed = await _serve(_lines(bytes), framed: true, isPatient: true);
+      expect(framed.records, isNotEmpty);
+      expect(framed.records, plain.records, reason: sent);
+    }
+  });
+
   test('a request that may be answered without dart:io is one that dart:io '
       'serves, and it reads the next one of the connection', () async {
     const next = 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n';
@@ -388,7 +410,11 @@ const _otherWord = 'xpgrade';
 /// `dart:io` says itself which request that is, the last it reads, and which
 /// words: those it names as an option of `Connection` when each has a name of
 /// its own. So nothing here has to read a head as it does.
+///
+/// The framing leaves an upgrade in where more than 256 bytes would go with it
+/// and no body gets lost: there it stays here as well.
 Future<Uint8List> _withoutUpgrades(Uint8List bytes) async {
+  final probe = _unusedLetter(bytes);
   var now = bytes;
   while (true) {
     final heads = (await _serve(
@@ -401,12 +427,18 @@ Future<Uint8List> _withoutUpgrades(Uint8List bytes) async {
     }
     final end = heads.last.end;
     final start = heads.length > 1 ? heads[heads.length - 2].end : 0;
+    if (end - start > 256 && !heads.last.hasBody) {
+      final framed = await _serve(_lines(bytes), framed: true, isPatient: true);
+      if (framed.heads.length == heads.length && framed.heads.last.isUpgrade) {
+        return now;
+      }
+    }
     final text = latin1.decode(now);
     final places = [
       for (final it in _upgradeWord.allMatches(text.substring(start, end)))
         start + it.start,
     ];
-    String name(int i) => 'x${'$i'.padLeft(_otherWord.length - 1, '0')}';
+    String name(int i) => '$probe${'$i'.padLeft(_otherWord.length - 1, '0')}';
     Uint8List renamed(Map<int, String> names) {
       final out = Uint8List.fromList(now);
       names.forEach((at, name) => out.setAll(at, latin1.encode(name)));
@@ -423,6 +455,14 @@ Future<Uint8List> _withoutUpgrades(Uint8List bytes) async {
         if (named.options.contains(name(i))) at: _otherWord,
     });
   }
+}
+
+/// A letter that stands before no six digits in [bytes].
+String _unusedLetter(Uint8List bytes) {
+  final text = latin1.decode(bytes).toLowerCase();
+  return 'abcdefghijklmnopqrstuvwxyz'
+      .split('')
+      .firstWhere((letter) => !text.contains(RegExp('$letter[0-9]{6}')));
 }
 
 /// [bytes], cut behind each LF: where a head ends, a piece does.
@@ -563,9 +603,12 @@ final class _Head {
     : options = request.headers['connection'] ?? const [],
       isToWebSocket =
           request.headers['upgrade']?.any(
-            (it) => it.toLowerCase().contains('websocket'),
+            (it) => it.toLowerCase() == 'websocket',
           ) ??
-          false;
+          false,
+      hasBody =
+          request.headers.contentLength > 0 ||
+          request.headers['transfer-encoding'] != null;
 
   /// How much of the stream had come.
   final int end;
@@ -573,6 +616,9 @@ final class _Head {
   /// What its `Connection` names.
   final List<String> options;
   final bool isToWebSocket;
+
+  /// Whether it announces one, which `dart:io` gives no upgrade.
+  final bool hasBody;
 
   /// Whether `dart:io` takes it for the last, without a body.
   bool get isUpgrade => options.any((it) => it.toLowerCase() == 'upgrade');
