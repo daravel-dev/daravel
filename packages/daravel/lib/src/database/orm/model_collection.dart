@@ -91,5 +91,5 @@ final class ModelCollection<T extends Model> extends DelegatingList<T>
   ];
 
   @override
-  Response toResponse(Request request) => Response.json(toJson());
+  Response toResponse(Request request) => Response.json(this);
 }
