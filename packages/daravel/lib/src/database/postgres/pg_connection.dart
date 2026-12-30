@@ -941,10 +941,10 @@ final class PgWireConnection implements PgConnection {
         if (_reads != null) {
           _follow(call, type);
         }
-        if (call.statement.hints.sessionLock) {
-          // It may have taken the lock before it failed, and keeps it.
-          _session.mayHaveLocked();
-        }
+        _session.failed(
+          call.statement.hints,
+          isFirst: !call.simple || _scriptAt == 0,
+        );
         call.error ??= error;
         _transaction?.failure = error;
       case 0x4E || 0x53 || 0x41: // N, S, A: a notice, a setting, a message

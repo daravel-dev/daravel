@@ -62,9 +62,12 @@ void main() {
         CREATE OR REPLACE PROCEDURE left_lock() LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_lock(918273); END $$;
       ''');
+        CREATE OR REPLACE PROCEDURE left_fail() LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_lock(918273); RAISE 'back'; END $$;
       addTearDown(
         () => db.unprepared(
-          'DROP PROCEDURE left_tune(); DROP PROCEDURE left_lock()',
+          'DROP PROCEDURE left_tune(); DROP PROCEDURE left_lock(); '
+          'DROP PROCEDURE left_fail()',
         ),
       );
     });
@@ -103,6 +106,41 @@ void main() {
   ]) {
     test(
       'a statement prepared with $how is gone, also after a rollback',
+
+    for (final (how, sql) in [
+      ('alone', 'CALL left_fail()'),
+      ('behind a comment', '/* of a job */ CALL left_fail()'),
+      ('in a script', 'SELECT 1; CALL left_fail()'),
+    ]) {
+      test('that fails leaves no advisory lock, $how', () async {
+        await expectLater(db.unprepared(sql), throwsA(isA<Exception>()));
+        expect(await isFree(918273), isTrue, reason: 'as a script');
+        if (how == 'in a script') {
+          return;
+        }
+        await expectLater(db.execute(sql), throwsA(isA<Exception>()));
+        expect(await isFree(918273), isTrue, reason: 'as a statement');
+        await expectLater(
+          db.transaction((tx) => tx.execute(sql)),
+          throwsA(isA<Exception>()),
+        );
+        expect(await isFree(918273), isTrue, reason: 'in a transaction');
+      });
+    }
+  });
+
+  test('a statement prepared in a DO that fails is gone', () async {
+    final db = await open();
+    const sql =
+        r"DO $$ BEGIN EXECUTE 'PREPARE left_report AS SELECT 42'; "
+        r"RAISE 'back'; END $$";
+    await expectLater(db.execute(sql), throwsA(isA<Exception>()));
+    await db.execute('PREPARE left_report AS SELECT 99');
+    await expectLater(
+      db.transaction((tx) => tx.execute(sql)),
+      throwsA(isA<Exception>()),
+    );
+    await db.execute('PREPARE left_report AS SELECT 99');
       () async {
         final db = await open();
         await expectLater(

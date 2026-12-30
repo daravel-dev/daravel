@@ -34,6 +34,11 @@ class SqlSessionHints {
   /// `LISTEN`, `RESET` and the like: a tag of their own, but not in a block.
   final bool stateWord;
 
+  /// `CALL` or `DO`, when the text begins with that word: the tag it would have
+  /// had when it fails. `CALL` too for a text that begins with no word, such as
+  /// one behind a comment.
+  final String? code;
+
   const SqlSessionHints({
     this.sessionSet = false,
     this.hold = false,
@@ -42,6 +47,7 @@ class SqlSessionHints {
     this.stateFunction = false,
     this.sessionLock = false,
     this.stateWord = false,
+    this.code,
   });
 
   static const none = SqlSessionHints();
@@ -143,6 +149,26 @@ bool _isCalled(String sql, int end) {
 bool _wordEquals(String sql, int start, int end, String lower) =>
     end - start == lower.length && _startsWith(sql, start, end, lower);
 
+/// See [SqlSessionHints.code].
+String? _codeOf(String sql) {
+  final start = _afterSpace(sql, 0);
+  if (start == sql.length || sql.codeUnitAt(start) == _paren) {
+    return null; // `(SELECT …) UNION …`
+  }
+  if (!_isWordChar(sql.codeUnitAt(start))) {
+    return 'CALL';
+  }
+  var end = start;
+  while (end < sql.length && _isWordChar(sql.codeUnitAt(end))) {
+    end++;
+  }
+  return _wordEquals(sql, start, end, 'call')
+      ? 'CALL'
+      : _wordEquals(sql, start, end, 'do')
+      ? 'DO'
+      : null;
+}
+
 /// Scans [sql] for [SqlSessionHints].
 SqlSessionHints scanSessionHints(String sql) {
   var sessionSet = false;
@@ -220,7 +246,9 @@ SqlSessionHints scanSessionHints(String sql) {
       if (_startsWith(sql, start, i, 'pg_')) sessionLock = true;
     }
   }
-  return (sessionSet ||
+  final code = _codeOf(sql);
+  return (code != null ||
+          sessionSet ||
           hold ||
           temp ||
           into ||
@@ -235,6 +263,7 @@ SqlSessionHints scanSessionHints(String sql) {
           stateFunction: stateFunction,
           sessionLock: sessionLock,
           stateWord: stateWord,
+          code: code,
         )
       : SqlSessionHints.none;
 }
@@ -279,9 +308,21 @@ class SessionStateTracker {
   }
 
   /// A session-level advisory lock may be held from now on.
-  void mayHaveLocked() {
+  void _mayHaveLocked() {
     _dirty = true;
     _holdsLocks = true;
+  }
+
+  /// A statement failed. What it did is undone, but for a lock that it took and
+  /// a statement that it prepared before. Unless it [isFirst] of its text,
+  /// nothing says what it was: then it may have been a `CALL`.
+  void failed(SqlSessionHints hints, {required bool isFirst}) {
+    final code = isFirst ? hints.code : 'CALL';
+    if (hints.sessionLock || code == 'CALL') {
+      _mayHaveLocked();
+    } else if (code == 'DO' && _changesSession('DO', hints)) {
+      _dirty = true;
+    }
   }
 
   /// A statement completed with the command [tag] (`UPDATE 3`, `SET`...).
@@ -309,7 +350,7 @@ class SessionStateTracker {
     if (hints.sessionLock || tag == 'CALL') {
       // Nothing here says what a procedure does: it may set what it likes, and
       // take a lock, which a rollback does not give back.
-      mayHaveLocked();
+      _mayHaveLocked();
     }
     if (_changesSession(tag, hints)) {
       // A prepared statement stays, whatever becomes of the transaction.
