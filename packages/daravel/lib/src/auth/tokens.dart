@@ -435,11 +435,17 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   /// Whether `tokenable_id`, a column of whole numbers unless the
   /// application made it a text, holds [id] as it is.
   Future<bool> _canHold(Object id) async {
-    if (id is! String || _whole.hasMatch(id)) {
+    if (id is! String) {
       return true;
     }
     final db = this.db;
-    if (db.dialectOf() == .sqlite && !_numeric.hasMatch(id)) {
+    final isSqlite = db.dialectOf() == .sqlite;
+    // SQLite keeps a number of more than 64 bits as a double, which is that of
+    // its neighbours too.
+    if (_whole.hasMatch(id) && (!isSqlite || int.tryParse(id) != null)) {
+      return true;
+    }
+    if (isSqlite && !_numeric.hasMatch(id)) {
       return true;
     }
     final texts = _texts[db] ??= <String>{};
