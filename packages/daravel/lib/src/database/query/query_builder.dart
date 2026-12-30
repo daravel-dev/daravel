@@ -2310,7 +2310,7 @@ final class QueryBuilder implements Subquery {
     final key = alias ?? _rowName(column);
     // Qualified, a join may need it; a union's rows have the name alone.
     final by = _ast.unions.isEmpty ? column : key;
-    final joined = alias == null && query._ast.joins.isNotEmpty;
+    final joined = query._ast.joins.isNotEmpty;
     Object? last;
     Object? kept;
     for (var page = 1; ; page++) {
@@ -2332,8 +2332,8 @@ final class QueryBuilder implements Subquery {
       final before = last;
       // Read before the callback, which may change the rows.
       last = rows.last[key];
-      if (joined) {
-        if (page == 1) {
+      if (joined || alias != null) {
+        if (page == 1 && alias == null) {
           query._refuseNamesake(OrderClause(by, 'ASC'), 'chunkById()');
         }
         // These rows lie behind the bound, or they are the same ones again.
@@ -2345,8 +2345,8 @@ final class QueryBuilder implements Subquery {
                 last is num && before is num && last < before)) {
           throw StateError(
             'The chunkById operation was aborted because the rows after '
-            '[$by] $before hold [$key] $last: it is the column of another '
-            'table. Select [$by] under an alias, and name that.',
+            '[$by] $before hold [$key] $last: it is another column. Select '
+            '[$by] under an alias, and name that.',
           );
         }
         if (page & (page - 1) == 0) {

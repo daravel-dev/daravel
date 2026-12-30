@@ -251,6 +251,26 @@ void cursorJoinTests(DatabaseOpener open) {
       }
     });
 
+    test('nor twice under an alias of another column', () async {
+      for (final query in [
+        posts(['cj_authors.id']),
+        // Without a join, too.
+        db.table('cj_posts').select(['cj_posts.author_id as id']),
+      ]) {
+        final done = <Object?>[];
+        await expectLater(
+          query.chunkById(
+            1,
+            (rows) => (done..addAll(rows)).length < 9,
+            column: 'cj_posts.id',
+            alias: 'id',
+          ),
+          throwsStateError,
+        );
+        expect(done, hasLength(1));
+      }
+    });
+
     test('does no chunk twice where only the database knows', () async {
       final done = <Object?>[];
       await expectLater(
