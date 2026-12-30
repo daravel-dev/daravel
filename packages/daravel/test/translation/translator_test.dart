@@ -285,6 +285,51 @@ void main() {
       );
     });
 
+    test(
+      'the fallback locale is that of the settings, for English too',
+      () async {
+        final french = Application.configure(basePath: base.path)
+            .withEnv(const {
+              'APP_ENV': 'testing',
+              'APP_FALLBACK_LOCALE': 'fr',
+              'DB_DATABASE': ':memory:',
+            })
+            .withTranslations(const {
+              'en': {
+                'validation': {'accepted': 'Please tick :attribute.'},
+              },
+              'fr': {
+                'validation': {
+                  'accepted': 'Cochez :attribute.',
+                  'invoice_open': 'La facture doit être ouverte.',
+                },
+              },
+            })
+            .create();
+        await french.boot();
+        addTearDown(french.shutdown);
+        await french.run(() async {
+          String message(String key, String locale) =>
+              ValidationMessages.resolve(
+                key,
+                locale: locale,
+                attribute: 'terms',
+              );
+          expect(message('accepted', 'de'), 'Cochez terms.');
+          expect(message('accepted', 'en'), 'Please tick terms.');
+          expect(
+            message('invoice_open', 'en'),
+            'La facture doit être ouverte.',
+          );
+          // Daravel has this one in English.
+          expect(
+            message('integer', 'en'),
+            'The terms field must be an integer.',
+          );
+        });
+      },
+    );
+
     test('App.setLocale after the middleware is that of the validation '
         'messages too', () async {
       final client = TestClient(app);

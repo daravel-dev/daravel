@@ -467,6 +467,9 @@ abstract final class ValidationMessages {
                   translations['en']![key]?.replaceFirst(' field must', ' must')
             : null) ??
         translations['en']![key] ??
+        (locale == 'en'
+            ? translationLine('validation.$key', locale: locale)
+            : null) ??
         (key.contains(' ') ? key : translations['en']!['custom']!);
     return _fill(template, attribute, parameters);
   }

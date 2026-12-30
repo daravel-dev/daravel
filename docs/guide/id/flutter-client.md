@@ -282,7 +282,7 @@ Di Flutter web, browser tidak bisa memasang header WebSocket dan
 mobile dan desktop.
 
 ## Manajemen state
-<!-- sha256:1bb2cb68ef18 -->
+<!-- sha256:afcb530b2512 -->
 
 `--state` menambahkan adapter di atas client. Adapter memakai paket
 `riverpod` dan `bloc` yang Dart murni, yang menjadi dasar `flutter_riverpod`
@@ -357,7 +357,9 @@ BlocProvider(
 Map `body`/`query` tanpa tipe tidak disertakan di adapter, karena map baru
 di setiap build tidak akan pernah dianggap sama. Route yang mendeklarasikan
 input-nya mendapat semua field; berikan objek map atau list yang sama ke
-sebuah provider di setiap build, kalau tidak ia mengambil data lagi tiap kali.
+sebuah provider di setiap build, kalau tidak ia mengambil data lagi tiap kali,
+dan objek baru bila isinya berubah: map yang diubah di tempat tetap dianggap
+sama.
 
 ## Mode watch
 <!-- sha256:fa9625c58b41 -->

@@ -8,7 +8,7 @@
 
 ### Upgrade notes
 
-- `SetLocaleMiddleware` no longer puts the locale into `request.attributes['locale']`: read `App.locale`. One that your own code puts there still decides for the validation messages of that request.
+- `SetLocaleMiddleware` no longer puts the locale into `request.attributes['locale']`: read `App.locale`. One that your own code puts there after the middleware still decides for the validation messages of that request; the middleware takes away one from before.
 
 ### Fixed
 
