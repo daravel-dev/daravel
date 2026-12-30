@@ -351,7 +351,8 @@ BlocProvider(
 
 Map `body`/`query` tanpa tipe tidak disertakan di adapter, karena map baru
 di setiap build tidak akan pernah dianggap sama. Route yang mendeklarasikan
-input-nya mendapat semua field.
+input-nya mendapat semua field; berikan objek map atau list yang sama ke
+sebuah provider di setiap build, kalau tidak ia mengambil data lagi tiap kali.
 
 ## Mode watch
 

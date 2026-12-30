@@ -691,6 +691,7 @@ final class _Generator {
         method: methodName,
         returnType: returnType,
         query: verb == 'GET',
+        untyped: inputClass == null,
         doc: '`$verb ${commentText(route.path)}`',
         params: [
           for (final param in required) _Param.parse(param, named: false),
@@ -1741,6 +1742,7 @@ final class _Op {
     required this.method,
     required this.returnType,
     required this.query,
+    required this.untyped,
     required this.doc,
     required this.params,
   });
@@ -1751,6 +1753,9 @@ final class _Op {
 
   /// A GET: a cached query (providers) and `load` rather than `submit`.
   final bool query;
+
+  /// A route that declares no input: its method takes a `query` or `body` map.
+  final bool untyped;
   final String doc;
   final List<_Param> params;
 
@@ -1761,9 +1766,11 @@ final class _Op {
   String get target => group.isEmpty ? method : '$group.$method';
 
   /// Parameters a state adapter exposes: not the untyped `query`/`body`
-  /// maps (a new map per build would never be equal, refetching forever).
-  List<_Param> get typed =>
-      params.where((p) => !p.type.startsWith('Map<')).toList();
+  /// maps (a new map per build would never be equal, refetching forever). A
+  /// map that the route declares stays: the client's method may require it.
+  List<_Param> get typed => untyped
+      ? params.where((p) => !p.type.startsWith('Map<')).toList()
+      : params;
 
   /// The client call with [value] reading each parameter (`event.id`).
   String call(String client, String Function(_Param) value) {
