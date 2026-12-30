@@ -224,13 +224,13 @@ final class Echo {
     _socketId = null;
     _release(socketId);
     _setState(EchoConnectionState.disconnected);
-    await subscription?.cancel();
-    final closed = socket?.sink.close(1000);
     if (opened) {
-      await closed;
+      await subscription?.cancel();
+      await socket?.sink.close(1000);
     } else {
       // Not open yet, and maybe never: closed if it opens after all.
-      closed?.ignore();
+      subscription?.cancel().ignore();
+      socket?.sink.close(1000).ignore();
       abort?.call();
     }
   }
@@ -634,7 +634,11 @@ final class Echo {
     if (decoded is! Map<String, Object?>) {
       return;
     }
-    _resetActivity();
+    // Pings begin with the established connection; what comes before it is
+    // [connectTimeout]'s.
+    if (_socketId != null) {
+      _resetActivity();
+    }
     final event = decoded['event'];
     final data = _data(decoded['data']);
     final channelName = decoded['channel'];

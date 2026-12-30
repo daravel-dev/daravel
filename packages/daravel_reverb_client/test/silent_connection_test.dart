@@ -175,6 +175,14 @@ void main() {
       expect(server.connections, hasLength(1));
     });
 
+    test('disconnect() ends although nothing of the WebSocket does', () async {
+      final socket = _Unclosable(ends: false);
+      final client = echo(connector: (_) => socket)..connect();
+      await client.disconnect().timeout(const Duration(seconds: 2));
+      expect(client.connectionState, EchoConnectionState.disconnected);
+      expect(socket.closed, isTrue);
+    });
+
     test('disconnect() ends although the upgrade is never answered, and a late '
         'answer is closed', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -310,6 +318,32 @@ void main() {
       });
     }
 
+    test('the ping of the connection before does not cut one that waits for '
+        'the close', () async {
+      final client = echo(
+        connect: const Duration(seconds: 5),
+        activity: const Duration(milliseconds: 100),
+        pong: const Duration(milliseconds: 100),
+      )..connect();
+      await until(() => client.socketId != null, 'connected');
+      server.greeting = (_) {
+        Timer(
+          const Duration(milliseconds: 500),
+          () => server.sockets.last.close(4009),
+        );
+        return {
+          'event': 'pusher:error',
+          'data': {'message': 'Forbidden'},
+        };
+      };
+      await server.drop();
+      await until(
+        () => client.connectionState == EchoConnectionState.disconnected,
+        'refused for good',
+      );
+      expect(server.connections, hasLength(2));
+    });
+
     test('another code is tried again', () async {
       refuse(4100);
       echo().connect();
@@ -416,16 +450,26 @@ void main() {
   });
 }
 
-/// A WebSocket that never opens, and fails when it is closed.
+/// A WebSocket that never opens, and fails when it is closed, or never
+/// [ends], and the listening to it neither.
 final class _Unclosable implements WebSocketChannel {
+  _Unclosable({this.ends = true});
+
+  final bool ends;
+
+  bool get closed => _sink.closed;
+
   @override
-  final Stream<Object?> stream = Stream.fromFuture(Completer<Object?>().future);
+  late final Stream<Object?> stream = ends
+      ? Stream.fromFuture(Completer<Object?>().future)
+      : StreamController<Object?>(onCancel: () => Completer<void>().future)
+            .stream;
 
   @override
   WebSocketSink get sink => _sink;
 
   // ignore: close_sinks
-  final WebSocketSink _sink = _UnclosableSink();
+  late final _UnclosableSink _sink = _UnclosableSink(ends: ends);
 
   @override
   final Future<void> ready = Completer<void>().future;
@@ -438,9 +482,19 @@ final class _Unclosable implements WebSocketChannel {
 }
 
 final class _UnclosableSink implements WebSocketSink {
+  _UnclosableSink({required this.ends});
+
+  final bool ends;
+  bool closed = false;
+
   @override
-  Future<void> close([int? closeCode, String? closeReason]) async =>
-      throw const SocketException('gone');
+  Future<void> close([int? closeCode, String? closeReason]) async {
+    closed = true;
+    if (!ends) {
+      return Completer<void>().future;
+    }
+    throw const SocketException('gone');
+  }
 
   @override
   Future<void> get done => Completer<void>().future;
