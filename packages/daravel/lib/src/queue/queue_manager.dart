@@ -2932,6 +2932,11 @@ final class QueueWorker {
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
   bool _looksOn = false;
 
+  /// The queues that such a look, or one before it, has read to their end
+  /// without a job. They wait until the others are through as well: beginning
+  /// again each time, two long ones would never end together.
+  final Set<String> _readThrough = {};
+
   /// While [run] runs: outside it a [stop] ends nothing.
   bool _running = false;
 
@@ -3036,6 +3041,7 @@ final class QueueWorker {
     }
     _stop = false;
     _restart = false;
+    _looksOn = false;
     _errors = 0;
     final started = DateTime.now().toUtc();
     final driver = manager.connection(options.connection);
@@ -3229,6 +3235,9 @@ final class QueueWorker {
   /// queues are those of [reassign] when set, else [WorkerOptions.queues].
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
+    if (!_looksOn) {
+      _readThrough.clear();
+    }
     _looksOn = false;
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
@@ -3236,6 +3245,9 @@ final class QueueWorker {
       return false;
     }
     for (final queue in _queues ?? options.queues) {
+      if (_readThrough.contains(queue)) {
+        continue;
+      }
       try {
         if (await _isPaused(queue, options)) {
           continue;
@@ -3247,9 +3259,14 @@ final class QueueWorker {
         final job = await driver.pop(queue);
         _recovered();
         if (job == null) {
-          _looksOn |= driver is DatabaseQueue && driver.hasUnseen(queue);
+          if (driver is DatabaseQueue && driver.hasUnseen(queue)) {
+            _looksOn = true;
+          } else {
+            _readThrough.add(queue);
+          }
           continue;
         }
+        _looksOn = false;
         final reserved = options.onReserved;
         if (reserved != null) {
           try {

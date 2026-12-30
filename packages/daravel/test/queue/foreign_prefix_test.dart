@@ -123,6 +123,24 @@ void main() {
     });
   });
 
+  test('two queues that never end their looks together: the worker '
+      'ends', () async {
+    await app.run(() async {
+      const both = ['default', 'other'];
+      for (final queue in both) {
+        await laravel(8000, queue: queue, reservedAt: 1);
+      }
+      await Queue.connection().pop('default');
+      await work(const WorkerOptions(queues: both, stopWhenEmpty: true));
+      expect(_ran, 0);
+
+      // What it did not look at again is looked at by the next one.
+      await Queue.push(const _Known(), queue: 'default');
+      await work(const WorkerOptions(queues: both, stopWhenEmpty: true));
+      expect(_ran, 1);
+    });
+  });
+
   test('so does one that sleeps for longer than retry_after', () async {
     await app.run(() async {
       await laravel(5336);
