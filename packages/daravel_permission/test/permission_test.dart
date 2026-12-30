@@ -1446,6 +1446,38 @@ void permissionTests({String? databaseUrl}) {
       });
     });
 
+    test(
+      'leaves the model there when its roles cannot be taken away',
+      () async {
+        final app = await migrated();
+        await app.run(() async {
+          await (await user('Budi'))
+              .delete(); // The tables are there, it knows.
+          final ana = await user('Ana');
+          final writer = await Role.create('writer');
+          final edit = await Permission.create('edit articles');
+          await writer.givePermissionTo(edit);
+          await ana.assignRole(writer);
+          final failed = throwsA(isA<QueryException>());
+
+          final schema = await Schema.builder();
+          await schema.dropIfExists('model_has_permissions');
+          await expectLater(ana.delete(), failed);
+          expect(await User.definition.query().count(), 1);
+          expect(await DB.table('model_has_roles').count(), 1);
+          await expectLater(edit.delete(), failed);
+          expect(await writer.permissionNames(), ['edit articles']);
+          // The same object can be deleted again.
+          await expectLater(ana.delete(), failed);
+
+          await schema.dropIfExists('model_has_roles');
+          await expectLater(writer.delete(), failed);
+          expect(await Role.query().count(), 1);
+          expect(await writer.permissionNames(), ['edit articles']);
+        });
+      },
+    );
+
     test('needs no permission tables', () async {
       final app = await migrated();
       await app.run(() async {

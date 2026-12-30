@@ -334,7 +334,7 @@ final class Role extends Model {
   Future<bool> save() => _saveAndForget(super.save);
 
   @override
-  Future<bool> delete() => CancellationToken.unbroken(() async {
+  Future<bool> delete() => deleteWhole(this, () async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {
@@ -480,7 +480,7 @@ final class Permission extends Model {
   Future<bool> save() => _saveAndForget(super.save);
 
   @override
-  Future<bool> delete() => CancellationToken.unbroken(() async {
+  Future<bool> delete() => deleteWhole(this, () async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {

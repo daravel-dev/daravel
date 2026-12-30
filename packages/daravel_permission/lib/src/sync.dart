@@ -29,9 +29,8 @@ Future<void> replaceHeld(
   // Cancelled with the work until the row is ours, and never after.
   final wait = CancellationToken();
   Future<void> replace() => DB.transaction(() async {
-    final definition = model.modelDefinition;
-    final main = DB.manager.config.defaultConnection;
-    if ((definition.connection ?? main) == main) {
+    if (_isBesidePivots(model)) {
+      final definition = model.modelDefinition;
       await DB
           .table(definition.table)
           .where(definition.primaryKey, model.key)
@@ -61,4 +60,29 @@ Future<void> replaceHeld(
     // ignore: invalid_use_of_internal_member (what a wait is for)
     wait.unfollow();
   }
+}
+
+/// Deletes [model] by [steps], its row and then what it holds: all of it,
+/// or nothing when one of them fails, and then [model] can be deleted again.
+///
+/// A model on another connection than the permission tables cannot be in one
+/// transaction with them: its row stays deleted when a later step fails.
+Future<bool> deleteWhole(Model model, Future<bool> Function() steps) =>
+    CancellationToken.unbroken(() async {
+      if (!_isBesidePivots(model)) {
+        return steps();
+      }
+      final existed = model.exists;
+      try {
+        return await DB.transaction(steps);
+      } on Object {
+        model.exists = existed;
+        rethrow;
+      }
+    });
+
+/// Whether [model] is on the connection of the permission tables.
+bool _isBesidePivots(Model model) {
+  final main = DB.manager.config.defaultConnection;
+  return (model.modelDefinition.connection ?? main) == main;
 }

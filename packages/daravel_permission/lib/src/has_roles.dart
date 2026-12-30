@@ -466,32 +466,33 @@ base mixin HasRoles on Model {
       ? _deleteWithGrants(super.forceDelete)
       : super.forceDelete();
 
-  Future<bool> _deleteWithGrants(Future<bool> Function() delete) =>
-      CancellationToken.unbroken(() async {
-        // The row delete() removes, whatever key the model holds now.
-        final id = keyForSaveQuery;
-        final quiet = _quiet;
-        if (!await delete()) {
-          return false;
-        }
-        final registrar = Container.currentOrNull
-            ?.tryMake<PermissionRegistrar>();
-        if (quiet || registrar == null || !await _hasTables(registrar)) {
-          return true;
-        }
-        var taken = 0;
-        for (final table in ['model_has_roles', 'model_has_permissions']) {
-          taken += await DB
-              .table(table)
-              .whereIn('model_type', _types)
-              .where('model_id', id)
-              .delete();
-        }
-        if (taken > 0) {
-          await registrar.forgetCachedPermissions();
-        }
+  Future<bool> _deleteWithGrants(Future<bool> Function() delete) => deleteWhole(
+    this,
+    () async {
+      // The row delete() removes, whatever key the model holds now.
+      final id = keyForSaveQuery;
+      final quiet = _quiet;
+      if (!await delete()) {
+        return false;
+      }
+      final registrar = Container.currentOrNull?.tryMake<PermissionRegistrar>();
+      if (quiet || registrar == null || !await _hasTables(registrar)) {
         return true;
-      });
+      }
+      var taken = 0;
+      for (final table in ['model_has_roles', 'model_has_permissions']) {
+        taken += await DB
+            .table(table)
+            .whereIn('model_type', _types)
+            .where('model_id', id)
+            .delete();
+      }
+      if (taken > 0) {
+        await registrar.forgetCachedPermissions();
+      }
+      return true;
+    },
+  );
 
   /// Whether the tables are there, asked until they are: an error for a
   /// missing one would end the caller's transaction on PostgreSQL.
