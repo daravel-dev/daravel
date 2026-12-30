@@ -1,5 +1,5 @@
 <!-- source: sqlite-replication.md -->
-<!-- sha256:79d95fd77a51 -->
+<!-- sha256:e73f1bd000b0 -->
 # Replikasi SQLite
 
 Container di Cloud Run, Fargate, atau Fly.io kehilangan disk-nya setiap
@@ -13,7 +13,7 @@ default satu detik.
 
 ```bash
 dart run bin/dartisan.dart db:replicate --disk=s3                 # sampai dihentikan
-dart run bin/dartisan.dart db:restore --disk=s3 --if-missing      # saat container menyala
+dart run bin/dartisan.dart db:restore --disk=s3 --if-missing --if-replica-exists      # saat container menyala
 dart run bin/dartisan.dart db:replicas --disk=s3                  # isi replika
 ```
 
@@ -22,7 +22,7 @@ Daravel. Replika disimpan di disk pada `replicas/<nama database>`
 (`--path`).
 
 ## Cara kerjanya
-<!-- sha256:4902eec9fcde -->
+<!-- sha256:484616a3bd4c -->
 
 Replicator mengambil snapshot database, lalu membaca write-ahead log saat
 SQLite menulisnya, dan meng-upload frame yang sudah di-commit pada setiap
@@ -47,7 +47,7 @@ pada saat yang sama:
 - **Bila replicator tidak bisa membuktikan bahwa semua frame sudah
   dibacanya, replicator memulai generasi baru** dengan snapshot baru. Ini
   terjadi bila log di-restart atau dipotong saat replicator tidak
-  mengawasinya, misalnya saat `db:replicate` mati. Snapshot-nya identik per
+  mengawasinya, dan setiap kali `db:replicate` dijalankan. Snapshot-nya identik per
   halaman (backup API SQLite), sehingga frame log tetap bisa diterapkan di
   atasnya.
 
@@ -58,10 +58,12 @@ database pada saat yang dikendalikannya, lalu mengikuti log baru tanpa
 snapshot baru. Untuk itu replicator menulis satu baris di tabel
 `_daravel_replication`, seperti Litestream dengan tabelnya sendiri. Setiap
 `--snapshot-hours` (24) dibuat generasi baru agar jumlah yang diputar ulang
-saat restore tetap terbatas, dan `--retain` (2) generasi disimpan.
+saat restore tetap terbatas, dan `--retain` (2) generasi disimpan: naikkan
+bila `db:replicate` menyala di setiap deploy dan `--at` harus menjangkau lebih
+jauh ke belakang.
 
 ## Restore
-<!-- sha256:18e778287ab7 -->
+<!-- sha256:97c0fc012aa2 -->
 
 ```bash
 dart run bin/dartisan.dart db:restore --disk=s3                         # keadaan terbaru
@@ -72,11 +74,13 @@ dart run bin/dartisan.dart db:restore --disk=s3 --to=copy.sqlite        # ke lok
 Hasil restore ditulis di samping target dan diperiksa dengan `PRAGMA
 integrity_check` sebelum menggantikan apa pun, dan file yang sudah ada
 tidak pernah diganti tanpa `--force`. Hentikan aplikasi sebelum memakai
-`--force`. `--if-missing` tidak melakukan apa-apa bila database sudah ada,
-cocok untuk perintah start sebuah container.
+`--force`. Untuk perintah start sebuah container, `--if-missing` tidak
+melakukan apa-apa bila database sudah ada, dan `--if-replica-exists` bila
+belum ada yang direplikasi, seperti pada deploy pertama; tanpa itu hasilnya
+error (exit code 1).
 
 ## Jaminan dan batasan
-<!-- sha256:0b153a981bc8 -->
+<!-- sha256:927735a942f5 -->
 
 Suite tes menulis baris dengan id berurutan dari isolate lain, dengan
 checkpoint di sela-selanya, dan melakukan restore sambil penulisan
@@ -86,8 +90,9 @@ replicator, sebagai proses dengan SIGKILL dan sebagai isolate, lalu
 memeriksa bahwa restore masih memuat setiap baris yang sudah
 dikonfirmasinya.
 
-- Satu replicator untuk satu database. Menjalankan dua tidak merusak apa
-  pun, tetapi keduanya akan saling men-checkpoint log.
+- Satu replicator untuk satu database. Dua replicator tidak merusak data
+  aplikasi, tetapi saling men-checkpoint log dan saling menghapus generasi,
+  sehingga restore bisa kehilangan yang terakhir ditulis.
 - Replika sama privatnya dengan disk-nya: pakai bucket privat. Snapshot
   dan segmen dikompresi, tidak dienkripsi; aktifkan server-side encryption
   pada bucket.

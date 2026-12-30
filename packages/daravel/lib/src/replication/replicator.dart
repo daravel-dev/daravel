@@ -682,6 +682,8 @@ Future<ReplicaRestore> restoreReplica(
     throw const ReplicationException('No snapshot to restore from.');
   }
   final temp = '$target.restoring';
+  // A new machine may not have the folder of the database yet.
+  File(target).parent.createSync(recursive: true);
   for (final leftover in [temp, '$temp-wal', '$temp-shm']) {
     if (File(leftover).existsSync()) {
       File(leftover).deleteSync();
