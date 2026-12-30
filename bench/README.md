@@ -32,7 +32,7 @@ default half the CPUs), `--threshold=0.10`, `--engine=native` (Daravel on
 | 5 | rate limiter (coordinator) | `GET /api/throttled` |
 | 6 | login (bcrypt cost 10 in the compute pool) | `POST /api/login` |
 | 9 | Zone scope and facade microbenchmark | `server --micro` |
-| 10 | startup to first `/up` and idle RSS | every isolate count |
+| 10 | startup to first `/up` (median and quartiles of 31 starts, after 10 that are not counted) and idle RSS | every isolate count |
 | 11 | overload: scenario 2 under `--overload-connections` (512) against three servers: no limit, `HTTP_MAX_IN_FLIGHT=--max-in-flight` (32), and `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` (50 ms) added | `GET /api/users/42` |
 | 12 | open loop: the capacity of scenario 2 is measured, then `--open-loop-factor` (1.5) times it is offered at a fixed rate to the same three servers, with up to `--overload-connections` | `GET /api/users/42` |
 | 13 | large result set: 1 000 rows of a 40-column table (`wide_rows`), decoded and encoded as JSON per request (`?php=1` adds the `json_encode` rewrite) | `GET /api/wide` |

@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:daravel_bench/bench_app.dart' show benchToken;
+import 'package:daravel_bench/bench_token.dart';
 import 'package:daravel_bench/load.dart';
+import 'package:daravel_bench/start_times.dart';
 import 'package:path/path.dart' as p;
 
 /// Benchmark harness (BLUEPRINT_V2 §10.2):
@@ -178,6 +179,12 @@ Future<void> main(List<String> args) async {
     }
     await baseline.stop();
 
+    final starts = await measureStarts(
+      exe('server'),
+      daravelEnv,
+      port,
+      cpus: options.serverCpus,
+    );
     final server = await _Server.start(
       exe('server'),
       daravelEnv,
@@ -189,7 +196,7 @@ Future<void> main(List<String> args) async {
     }
     startup.add({
       'isolates': isolates,
-      'startup_ms': server.startup.inMilliseconds,
+      ...startTimesJson(starts),
       'rss_idle_kb': await _rssKb(server.process.pid),
     });
     for (final (name, spec) in _scenarios) {
@@ -711,19 +718,17 @@ int _compare(
 }
 
 final class _Server {
-  _Server(this.process, this.startup);
+  _Server(this.process);
 
   final Process process;
-  final Duration startup;
 
-  /// Starts [executable] and waits until `/up` answers (startup time).
+  /// Starts [executable] and waits until `/up` answers.
   static Future<_Server> start(
     String executable,
     Map<String, String> env,
     int port, {
     String? cpus,
   }) async {
-    final watch = Stopwatch()..start();
     // `--server-cpus` (Linux): the server gets its own cores, apart from
     // the load generator.
     final process = cpus == null
@@ -755,7 +760,7 @@ final class _Server {
       await Future<void>.delayed(const Duration(milliseconds: 2));
     }
     client.close(force: true);
-    return _Server(process, watch.elapsed);
+    return _Server(process);
   }
 
   Future<void> stop() async {
