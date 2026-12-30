@@ -122,4 +122,22 @@ void main() {
       expect(await Queue.size('high'), 1);
     });
   });
+
+  test('a worker that goes on looks at its queues at once', () async {
+    await app.run(() async {
+      await Queue.push(const _Ping(), queue: 'high');
+      final worker = QueueWorker(Queue.manager)..pause();
+      final run = worker.run(
+        const WorkerOptions(
+          queues: ['high'],
+          sleep: Duration(seconds: 30),
+          maxJobs: 1,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      worker.resume();
+      await run.timeout(const Duration(seconds: 5));
+      expect(await Queue.size('high'), 0);
+    });
+  });
 }

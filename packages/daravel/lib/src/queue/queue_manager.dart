@@ -3045,7 +3045,10 @@ final class QueueWorker {
   void pause() => _paused = true;
 
   /// Takes jobs again after [pause].
-  void resume() => _paused = false;
+  void resume() {
+    _paused = false;
+    _wakeIdle();
+  }
 
   /// Whether [pause] is in effect.
   bool get paused => _paused;
