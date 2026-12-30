@@ -147,6 +147,41 @@ void main() {
     expect(await db.table('my_items').count(), 2);
   });
 
+  test('exists and unique ask for a boolean in a column of booleans, of '
+      'numbers and of texts', () async {
+    await db.table('my_items').insert([
+      {'name': 'a', 'qty': 1, 'active': false},
+      {'name': '0', 'qty': 2, 'active': false},
+    ]);
+    final container = Container()..instance<DatabaseManager>(db);
+    for (final (column, value, held) in const [
+      ('active', false, true),
+      ('active', true, false),
+      ('qty', false, false),
+      ('qty', true, true),
+      ('name', true, false),
+      ('name', false, true),
+    ]) {
+      Future<bool> passes(Object? value, String rule) => Validator(
+        {'field': value},
+        {'field': '$rule:my_items,$column'},
+        container: container,
+      ).passes();
+      final reason = '$column $value';
+      expect(await passes(value, 'exists'), held, reason: reason);
+      expect(await passes([value], 'exists'), held, reason: reason);
+      expect(await passes(value, 'unique'), !held, reason: reason);
+    }
+    // `a` is not it.
+    await db.table('my_items').where('name', '0').delete();
+    final validator = Validator(
+      {'name': false},
+      {'name': 'exists:my_items,name'},
+      container: container,
+    );
+    expect(await validator.passes(), isFalse);
+  });
+
   test('a TINYINT(1) reads as the number it holds, as in Laravel', () async {
     // A column that a PHP application counts in: 0, 1, 2, ...
     await db.statement('DROP TABLE IF EXISTS my_states');

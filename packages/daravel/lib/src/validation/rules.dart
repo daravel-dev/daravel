@@ -4041,8 +4041,8 @@ final class UniqueRule extends Rule {
     final db = container.make<DatabaseManager>();
     final col = _columnFor(c, column);
     // A list or a map from the request: Laravel's `where` binds the first
-    // value of it, flattened (`Builder::flattenValue`); an empty one, and
-    // `false`, match nothing. Binding the list itself failed (a 500).
+    // value of it, flattened (`Builder::flattenValue`); an empty one matches
+    // nothing. Binding the list itself failed (a 500).
     final value = _bindable(_firstFlat(c.value));
     if (value == _noMatch) {
       return null;
@@ -4061,17 +4061,16 @@ final class UniqueRule extends Rule {
   }
 }
 
-/// Stands for a request value no row can hold (`false`, an empty list), so
-/// no query is made for it.
+/// Stands for a request value no row can hold (an empty list), so no query is
+/// made for it.
 const Object _noMatch = Object();
 
-/// A scalar request value as a query binds it, as Laravel's PDO binding
-/// does in effect: `true` is `"1"` there, so `1` here (a boolean binding
-/// fails against a number column on PostgreSQL); `false` is `""`, which
-/// no key holds: [_noMatch].
+/// A scalar request value as a query binds it: a boolean as the text `1` or
+/// `0`, which columns of booleans, numbers and texts all take (Laravel's
+/// `DatabasePresenceVerifier::prepareValue`).
 Object? _bindable(Object? value) => switch (value) {
-  true => 1,
-  false => _noMatch,
+  true => '1',
+  false => '0',
   _ => value,
 };
 
@@ -4179,12 +4178,9 @@ final class ExistsRule extends Rule {
       if (distinct.isEmpty) {
         return null;
       }
-      final bindings = [
-        for (final v in distinct.values)
-          if (_bindable(v) case final b? when b != _noMatch) b,
-      ];
+      final bindings = [for (final v in distinct.values) ?_bindable(v)];
       if (bindings.length < distinct.length) {
-        // `false` or `null`: no row holds it.
+        // `null`: no row holds it.
         return 'exists';
       }
       final found = await _constrained(
@@ -4193,12 +4189,8 @@ final class ExistsRule extends Rule {
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
-    final scalar = _bindable(value);
-    if (scalar == _noMatch) {
-      return 'exists';
-    }
     final count = await _constrained(
-      db.table(_table(table)).where(_identifier(col), scalar),
+      db.table(_table(table)).where(_identifier(col), _bindable(value)),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

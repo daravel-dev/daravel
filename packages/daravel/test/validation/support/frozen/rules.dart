@@ -3311,9 +3311,10 @@ const Object _noMatch = Object();
 /// does in effect: `true` is `"1"` there, so `1` here (a boolean binding
 /// fails against a number column on PostgreSQL); `false` is `""`, which
 /// no key holds: [_noMatch].
+// FROZEN: a boolean is bound as text, and `false` is asked for (1.37).
 Object? _bindable(Object? value) => switch (value) {
-  true => 1,
-  false => _noMatch,
+  true => '1',
+  false => '0',
   _ => value,
 };
 
