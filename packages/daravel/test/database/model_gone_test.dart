@@ -27,6 +27,7 @@ final class _Draft extends Model {
   );
 
   static final List<String> heard = [];
+  static Future<void> Function(ModelEvent event, _Draft model)? act;
 
   @override
   ModelDefinition<_Draft> get modelDefinition => _Draft.definition;
@@ -38,6 +39,7 @@ final class _DraftEar extends ModelObserver<_Draft> {
   @override
   Future<bool?> handle(ModelEvent event, _Draft model) async {
     _Draft.heard.add(event.name);
+    await _Draft.act?.call(event, model);
     return null;
   }
 }
@@ -116,6 +118,28 @@ void main() {
     expect(await db.table('drafts').count(), 0);
     expect(_Draft.heard, isEmpty);
   });
+
+  for (final during in [ModelEvent.restoring, ModelEvent.saving]) {
+    test('restore() of a model that a ${during.name} observer deletes for '
+        'good writes nothing', () async {
+      final model = await _Draft.definition.query(db: db).create({
+        'id': 42,
+        'title': 'One',
+      });
+      await model.delete();
+      addTearDown(() => _Draft.act = null);
+      _Draft.act = (event, model) async {
+        if (event == during) {
+          await model.forceDelete();
+        }
+      };
+      _Draft.heard.clear();
+      expect(await model.restore(), isFalse);
+      expect(model.exists, isFalse);
+      expect(await db.table('drafts').count(), 0);
+      expect(_Draft.heard, isNot(contains('restored')));
+    });
+  }
 
   test('refresh() gives a model without a row back as it is', () async {
     final model = await papers().create({'title': 'One'});

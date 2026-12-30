@@ -133,6 +133,44 @@ void main() {
     );
   });
 
+  test('a collection of two databases: each from its own', () async {
+    final other = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'sqlite',
+        connections: {
+          'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        },
+      ),
+    );
+    addTearDown(other.closeAll);
+    for (final sql in const [
+      'CREATE TABLE users (id INTEGER PRIMARY KEY)',
+      'CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, '
+          'title TEXT)',
+      'INSERT INTO users VALUES (2), (3)',
+      "INSERT INTO posts VALUES (70, 2, 'other'), (71, 3, 'other')",
+    ]) {
+      await other.statement(sql);
+    }
+    final loaded = (await users().with_('posts').find(1))!;
+    final here = (await users().find(2))!;
+    final there = await _User.definition.query(db: other).orderBy('id').get();
+    await ModelCollection([loaded, there.first, here, there.last])
+        .loadMissing(['posts']);
+    expect(
+      [
+        for (final user in [loaded, there.first, here, there.last])
+          [for (final p in user.related<List<_Post>>('posts')) p.key],
+      ],
+      [
+        [10, 11],
+        [70],
+        [12],
+        [71],
+      ],
+    );
+  });
+
   test('nothing loaded yet: one query for each level, as with load', () async {
     final all = await users().get();
     selects = 0;

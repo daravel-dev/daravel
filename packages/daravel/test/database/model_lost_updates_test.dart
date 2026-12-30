@@ -829,7 +829,7 @@ void modelLostUpdateTests(DatabaseOpener open) {
       'a quiet save': (m) => m.saveQuietly(),
     };
     for (final MapEntry(key: name, value: write) in kinds.entries) {
-      for (final event in ['updated', 'saved']) {
+      for (final event in ['saving', 'updating', 'updated', 'saved']) {
         test('$name in $event', () async {
           final doc = await make({'title': 'a', 'slug': 'a', 'hits': 0});
           DocObserver.on[event] = (m) async {
@@ -847,6 +847,23 @@ void modelLostUpdateTests(DatabaseOpener open) {
         });
       }
     }
+
+    test('a quiet save in saving, when updating throws', () async {
+      final doc = await make({'title': 'a', 'slug': 'a', 'hits': 0});
+      DocObserver.on['saving'] = (m) async {
+        DocObserver.on.remove('saving');
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+        m.setAttr('hits', 1);
+      };
+      DocObserver.on['updating'] = (m) => throw StateError('updating');
+      doc.setAttr('title', 'b');
+      await expectLater(db.transaction(doc.save), throwsStateError);
+      DocObserver.on.clear();
+      await doc.save();
+      expect(await stored(doc, 'title'), 'b');
+      expect(await stored(doc, 'slug'), 'b');
+    });
 
     test('an increment in updated', () async {
       final doc = await make({'title': 'a', 'hits': 1});

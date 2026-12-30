@@ -142,6 +142,51 @@ void main() {
     );
   }
 
+  test('in one transaction, from a zone inside it: one row', () async {
+    final model = _Person.definition.query(db: db).make({'name': 'Ana'});
+    await db.transaction(() async {
+      final first = model.save();
+      await null;
+      await Future.wait([first, runZoned(model.save)]);
+    });
+    expect(await names(), ['Ana']);
+  });
+
+  test('in one transaction, a savepoint that is open already: neither waits '
+      'for ever', () async {
+    final model = _Person.definition.query(db: db).make({'name': 'Ana'});
+    await db
+        .transaction(() async {
+          final open = Completer<void>();
+          final go = Completer<void>();
+          final inside = db.transaction(() async {
+            open.complete();
+            await go.future;
+            await model.save();
+          });
+          await open.future;
+          final outside = model.save();
+          await pumpEventQueue();
+          go.complete();
+          await Future.wait([inside, outside]);
+        })
+        .timeout(const Duration(seconds: 5));
+    expect(await names(), contains('Ana'));
+  });
+
+  test('a refused insert sent in another error zone: both are told', () async {
+    final model = _Person.definition.query(db: db).make({'name': 'refused'});
+    final told = <Object>[];
+    runZonedGuarded(() => unawaited(model.save()), (error, _) {
+      told.add(error);
+    });
+    await expectLater(
+      model.save().timeout(const Duration(seconds: 5)),
+      throwsA(isA<QueryException>()),
+    );
+    expect(told.single, isA<QueryException>());
+  });
+
   test('a creating observer that saves the model itself: one row', () async {
     _Person.ears.add(
       _Ear((event, model) async {

@@ -1280,7 +1280,25 @@ abstract base class Model extends _ModelHooks {
   /// one from before when a transaction rolled the write back. It throws a
   /// [ModelNotFoundException] when neither has a row, and a [StateError]
   /// when both do. So do [increment] and a soft delete.
-  Future<bool> save() async {
+  Future<bool> save() => _unheard ? _save() : _saveHeard();
+
+  /// [_save] counted in [_writing] from its first observer on: one can save
+  /// the model itself before anything else is written, and what it wrote is
+  /// rolled back with the rest.
+  Future<bool> _saveHeard() async {
+    _writing++;
+    final bool saved;
+    try {
+      saved = await _save();
+    } on Object {
+      _endWrite(threw: true);
+      rethrow;
+    }
+    _endWrite();
+    return saved;
+  }
+
+  Future<bool> _save() async {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
@@ -1293,6 +1311,9 @@ abstract base class Model extends _ModelHooks {
       return false;
     }
     if (!exists) {
+      if (_restoring) {
+        return false;
+      }
       if (await _insert() case final saved?) {
         return saved;
       }
@@ -1375,25 +1396,24 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  // The insert that is on its way, and the zone it was sent in.
-  (Future<Object?>, Zone)? _inserting;
+  // The insert that is on its way.
+  _PendingInsert? _inserting;
 
   /// Waits for the insert that another [save] of this instance has sent. Not
-  /// in a transaction that one is no part of: it can wait for the very
-  /// connection this transaction holds.
+  /// in a transaction, or a savepoint, that one is no part of: it can wait
+  /// for the very connection this one holds.
   Future<void> _awaitInsert() async {
     while (true) {
       final running = _inserting;
-      if (running == null ||
-          !identical(running.$2, Zone.current) &&
-              database.inTransactionOn(modelDefinition.connection)) {
+      if (running == null) {
         return;
       }
-      try {
-        await running.$1;
-      } on Object {
-        // Told to the save that sent it; this one tries for itself.
+      final own = database.transactionOn(modelDefinition.connection);
+      if (own != null && !identical(own, running.transaction)) {
+        return;
       }
+      // When it was refused, this one tries for itself.
+      await running.done.future;
     }
   }
 
@@ -1453,7 +1473,9 @@ abstract base class Model extends _ModelHooks {
             idColumn: modelDefinition.primaryKey,
           )
         : _query().builder.insert(row);
-    final running = _inserting = (insert, Zone.current);
+    final running = _inserting = _PendingInsert(
+      database.transactionOn(modelDefinition.connection),
+    );
     final Object? id;
     try {
       id = await insert;
@@ -1461,6 +1483,7 @@ abstract base class Model extends _ModelHooks {
       if (identical(_inserting, running)) {
         _inserting = null;
       }
+      running.done.complete();
     }
     if (isCounted && id != null) {
       _writableAttributes[modelDefinition.primaryKey] = id;
@@ -1733,9 +1756,13 @@ abstract base class Model extends _ModelHooks {
   bool get isForceDeleting => _forceDeleting;
   bool _forceDeleting = false;
 
+  // Whether [restore] is at its [save], which inserts nothing then.
+  bool _restoring = false;
+
   /// Restores a soft-deleted model. One without a row, new or deleted for
   /// good, is left as it is: the result is `false`, nothing is written and
-  /// its observers hear nothing. [save] inserts one.
+  /// its observers hear nothing. [save] inserts one. It is `false` too, and
+  /// `restored` does not fire, when an observer deletes it for good meanwhile.
   Future<bool> restore() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
@@ -1752,8 +1779,21 @@ abstract base class Model extends _ModelHooks {
     } else if (!await _fire(ModelEvent.restoring)) {
       return false;
     }
+    // Not inserted when an observer deletes it for good, here or in save().
+    if (!exists) {
+      return false;
+    }
     setAttr(modelDefinition.deletedAt, null);
-    final saved = await save();
+    final bool saved;
+    _restoring = true;
+    try {
+      saved = await save();
+    } finally {
+      _restoring = false;
+    }
+    if (!exists) {
+      return false;
+    }
     if (!_unheard) {
       await _fire(ModelEvent.restored);
     }
@@ -2428,14 +2468,19 @@ abstract base class Model extends _ModelHooks {
       return;
     }
     final (:root, :nested) = _rootOf(relation);
-    final Model(:modelDefinition, :database) = models.first;
+    final modelDefinition = models.first.modelDefinition;
     final lacking = <Model>[];
     final having = <Model>[];
     for (final model in models) {
       (model.relationLoaded(root) ? having : lacking).add(model);
     }
-    if (lacking.isNotEmpty) {
-      await modelDefinition.eagerLoad(lacking, [relation], db: database);
+    // A list can hold models of more than one database.
+    final byDatabase = <DatabaseManager, List<Model>>{};
+    for (final model in lacking) {
+      byDatabase.putIfAbsent(model.database, () => []).add(model);
+    }
+    for (final MapEntry(key: db, value: group) in byDatabase.entries) {
+      await modelDefinition.eagerLoad(group, [relation], db: db);
     }
     if (nested == null || having.isEmpty) {
       return;
@@ -3051,3 +3096,15 @@ class RecordNotFound implements Exception {
 
 /// Convenience alias used by generated code.
 typedef Models<T extends Model> = ModelCollection<T>;
+
+/// An insert that a [Model.save] has sent.
+final class _PendingInsert {
+  _PendingInsert(this.transaction);
+
+  /// The level it is part of ([DatabaseManager.transactionOn]).
+  final Object? transaction;
+
+  /// Completed once it has ended, also when it was refused: its error belongs
+  /// to the save that sent it, and would not reach one in another error zone.
+  final Completer<void> done = Completer<void>();
+}

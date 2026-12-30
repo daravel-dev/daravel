@@ -727,6 +727,12 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _reachableScope(connection)?.callbackScope.isClosed == false;
 
+  /// The innermost open level (a transaction, or a savepoint of one) of this
+  /// zone on [connection]; null outside a transaction.
+  @internal
+  Object? transactionOn([String? connection]) =>
+      inTransactionOn(connection) ? _reachableScope(connection) : null;
+
   /// Whether [afterCommit] has an open transaction body to wait for in this
   /// zone, on whatever connection.
   @internal
