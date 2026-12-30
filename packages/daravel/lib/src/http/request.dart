@@ -1077,7 +1077,7 @@ final class Request {
   /// client chooses their size ([BodyChunks]), and what is done with each,
   /// down to a write to the disk, costs the same for a byte as for 64 KiB.
   Stream<List<int>> _guarded(Stream<List<int>> source) {
-    late final StreamSubscription<List<int>> subscription;
+    StreamSubscription<List<int>>? subscription;
     var refused = false;
     var total = 0;
     final controller = StreamController<List<int>>(sync: true);
@@ -1112,7 +1112,7 @@ final class Request {
       _ofBody
         ..abortRead = null
         ..unreadable = (error, StackTrace.empty);
-      _refuseRest(subscription);
+      _refuseRest(subscription!);
       handOn();
       controller
         ..addError(error)
@@ -1173,7 +1173,6 @@ final class Request {
           // Somebody listens to it already: an error of whoever reads this, not
           // of the zone.
           refused = true;
-          subscription = const Stream<List<int>>.empty().listen(null);
           _ofBody
             ..abortRead = null
             ..unreadable = (error, stackTrace);
@@ -1182,14 +1181,14 @@ final class Request {
             ..close();
         }
       }
-      ..onPause = (() => subscription.pause())
-      ..onResume = (() => subscription.resume())
+      ..onPause = (() => subscription?.pause())
+      ..onResume = (() => subscription?.resume())
       ..onCancel = () {
         if (refused) {
           return null;
         }
         _ofBody.abortRead = null;
-        return subscription.cancel();
+        return subscription!.cancel();
       };
     return controller.stream;
   }
