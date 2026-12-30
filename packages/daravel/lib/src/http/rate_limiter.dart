@@ -1664,7 +1664,8 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
       .skip(1)
       .isNotEmpty;
 
-  static String _keyOf(Limit limit) => '${limit.key ?? ''}';
+  /// In its plain spelling: all others are counted with it.
+  static String _keyOf(Limit limit) => plainSpelling('${limit.key ?? ''}');
 
   /// The key of a limit without its own: the user's id when
   /// [userKeyResolver] finds one, else the matched route's domain and the

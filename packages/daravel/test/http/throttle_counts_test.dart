@@ -81,6 +81,22 @@ void main() {
       );
     });
 
+    // All spellings of a key have one counter ([RateLimiter.storeKey]).
+    test('also when the keys are two spellings of one', () async {
+      limiter.define(
+        'login',
+        (_) => [
+          Limit.perMinute(2).by('Ana@x.io'),
+          Limit.perHour(10).by('ana@x.io'),
+        ],
+      );
+
+      expect(
+        [for (var i = 0; i < 3; i++) await send('login')],
+        [200, 200, 429],
+      );
+    });
+
     test('also without a key of their own', () async {
       limiter.define('api', (_) => [Limit.perMinute(2), Limit.perHour(10)]);
 
