@@ -147,6 +147,41 @@ final class _HoldsNothing
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// [inner] as a queue that knows a reservation by the id of its job only,
+/// and takes [slow] to say that it extended none.
+final class _HoldsLate implements ExtendingQueueDriver, ReclaimableQueueDriver {
+  _HoldsLate(this.inner, this.slow, this.reclaims);
+
+  final QueueDriver inner;
+  final Duration slow;
+  final List<Object> reclaims;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<DateTime?> extend(QueuedJob job) =>
+      Future<DateTime?>.delayed(slow, () => null);
+
+  @override
+  Future<bool> reclaim(String queue, Object jobId) async {
+    reclaims.add(jobId);
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Application fotApp() => _fotApp('90s');
 
 /// Workers whose queue gives a reserved job to another after 4 s.
@@ -609,6 +644,27 @@ void main() {
       ),
     );
     expect(mark, isNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a queue that says too late that it holds nothing: the job is left to '
+      'retry_after, as another worker may have it by then', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(() => Queue.push(const Blocks('slow'), queue: 'a'));
+    final reclaims = <Object>[];
+    // Killed after two seconds of four, and answered after five.
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      driverApp: short,
+      factory: shortRetryApp,
+      as: (queue) => _HoldsLate(queue, const Duration(seconds: 3), reclaims),
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(reclaims, isEmpty);
+    expect(timedOut().single['fate'], 'left to retry_after');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stop() waits until a job killed for its timeout meanwhile is marked '

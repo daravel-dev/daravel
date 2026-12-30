@@ -1457,13 +1457,9 @@ final class HorizonMaster {
         return;
       }
       final limit = _jobLimit(w);
-      // Judged before the mark is waited for: the reclaim margin (a
-      // heartbeat, at least a second) covers the moment that takes.
-      var past = _pastReclaimWindow(w);
       final marked = await w._marking!;
-      if (w._heldUntil case final held?) {
-        past = _pastWindow(held);
-      }
+      // Judged only now: the queue and the rule may have taken their time.
+      final past = _pastWindow(w._heldUntil ?? _reservationExpiry(w));
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
       // One that came too late may still be read in time, or not.
