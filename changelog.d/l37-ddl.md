@@ -9,6 +9,7 @@
 - MySQL and MariaDB: `Schema.create` sends one `CREATE TABLE` with the indexes in it, where it sent one `CREATE INDEX` after it for each. The tables come out the same; a test that compares the statements of `MySqlSchemaGrammar.compileCreate` does not.
 - `table.primary([...])` in `Schema.table` makes the key, and so does `.primary().change()` on PostgreSQL. Both were passed over without a word. A migration that has run stays as it is: to have the key, say it again in a new one. One that has not run yet, on a new database too, now fails when the table has another primary key or rows that are not unique.
 - `dartisan migrate:rollback --step=N` takes back the last N migrations, as `php artisan migrate:rollback --step=N` does, and no longer the last N batches. Without `--step` it is still the last batch. A script that means batches runs the command once for each, or calls `Migrator.rollback(steps: N)`, which counts batches as before.
+- `migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` end with an error, before they do anything, when two different migrations in `bootstrap/migrations.dart` have the same `name`. Give the one that has not run its own name, that of its file. A migration that is only listed twice is no error.
 
 ### Fixed
 
@@ -27,3 +28,4 @@
 - `table.primary(['role_id', 'user_id'])` in `Schema.table` gives the table that primary key, as in Laravel. On every database the migration ran without an error and made none, so the same pair was taken twice. On PostgreSQL `.primary().change()` of a column did nothing either.
 - PostgreSQL: `dropUnique()` drops the unique key of a table that Laravel made, which is a constraint there and not only an index. It was refused with `cannot drop index ... because constraint ... on table ... requires it`.
 - `dartisan migrate:rollback --step=1` takes back one migration, as in Laravel. It took back the whole last batch: after a first `migrate`, every table of the application.
+- Two migrations of one `name`, as a copied file has them, are refused. The second never ran (`Nothing to migrate`, or `Skipped: ... another process has done it meanwhile`), and a rollback ran its `down()` in place of the first one's, which dropped the wrong table.

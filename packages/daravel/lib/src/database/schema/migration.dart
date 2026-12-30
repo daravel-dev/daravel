@@ -277,7 +277,26 @@ final class Migrator {
   /// Runs all pending migrations in one new batch; returns their names.
   Future<List<String>> run() => locked(_run);
 
+  /// [migrations] by name. The `migrations` table cannot tell two of one name
+  /// apart: the second would never run, and a rollback would undo what it
+  /// makes in place of the first. (One that is listed twice does no harm.)
+  Map<String, Migration> _byName() {
+    final byName = <String, Migration>{};
+    for (final migration in migrations) {
+      final other = byName[migration.name] ??= migration;
+      if (other.runtimeType != migration.runtimeType) {
+        throw StateError(
+          'Two migrations have the name [${migration.name}]: '
+          '${other.runtimeType} and ${migration.runtimeType}. Give the one '
+          'that has not run its own, that of its file. Nothing was done.',
+        );
+      }
+    }
+    return byName;
+  }
+
   Future<List<String>> _run() async {
+    _byName();
     await install();
     final ran = await _ranNames();
     final pending = migrations.where((m) => !ran.contains(m.name)).toList();
@@ -339,6 +358,7 @@ final class Migrator {
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
   Future<List<String>> fresh() => locked(() async {
+    _byName();
     final schema = SchemaBuilder(await _db.executor());
     // A `locked` around this may have begun long ago.
     await _ensureLocked('No table was dropped.');
@@ -373,7 +393,7 @@ final class Migrator {
   }
 
   Future<List<String>> _rollbackNames(List<String> names) async {
-    final byName = <String, Migration>{for (final m in migrations) m.name: m};
+    final byName = _byName();
     final rolledBack = <String>[];
     for (final name in names) {
       final migration = byName[name];
