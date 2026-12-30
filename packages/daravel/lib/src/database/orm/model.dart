@@ -1248,6 +1248,11 @@ abstract base class Model extends _ModelHooks {
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
+  /// A new model saved again before its first [save] is done is inserted
+  /// once: the second waits for the insert and writes what the row does not
+  /// hold yet. (Not when it is called in a transaction that the first is no
+  /// part of: that inserts its own.)
+  ///
   /// The generated columns of `ModelDefinition.generated` are left out of
   /// the insert and the update: the database computes them. A model whose
   /// only changes are to them writes nothing. A value the model holds for
@@ -1287,7 +1292,10 @@ abstract base class Model extends _ModelHooks {
       return false;
     }
     if (!exists) {
-      return _insert();
+      if (await _insert() case final saved?) {
+        return saved;
+      }
+      // Another save() made the row: the rest is an update of it.
     }
     if (_hasUnsaved) {
       _requireKey();
@@ -1366,8 +1374,31 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// The insert of [save].
-  Future<bool> _insert() async {
+  // The insert that is on its way, and the zone it was sent in.
+  (Future<Object?>, Zone)? _inserting;
+
+  /// Waits for the insert that another [save] of this instance has sent. Not
+  /// in a transaction that one is no part of: it can wait for the very
+  /// connection this transaction holds.
+  Future<void> _awaitInsert() async {
+    while (true) {
+      final running = _inserting;
+      if (running == null ||
+          !identical(running.$2, Zone.current) &&
+              database.inTransactionOn(modelDefinition.connection)) {
+        return;
+      }
+      try {
+        await running.$1;
+      } on Object {
+        // Told to the save that sent it; this one tries for itself.
+      }
+    }
+  }
+
+  /// The insert of [save]; null when another save of this instance made the
+  /// row since it was called.
+  Future<bool?> _insert() async {
     // Before the event, as Laravel's performInsert() does.
     _setGeneratedKey();
     if (modelDefinition.uniqueIds.isNotEmpty) {
@@ -1378,6 +1409,13 @@ abstract base class Model extends _ModelHooks {
     } else if (!await _fire(ModelEvent.creating)) {
       return false;
     }
+    if (_inserting != null) {
+      await _awaitInsert();
+    }
+    if (exists) {
+      return null;
+    }
+    // No turn from here until the insert is sent.
     if (modelDefinition.timestamps) {
       // Each column the model did not set, as Laravel's
       // updateTimestamps() stamps it: one set, even to null, is kept.
@@ -1407,17 +1445,25 @@ abstract base class Model extends _ModelHooks {
       }
     });
     final row = isPlain ? _forWrite(values) : _forDriver(values);
-    if (modelDefinition.keyType == .autoInt) {
-      final id = await _query().builder.insertGetId(
-        row,
-        idColumn: modelDefinition.primaryKey,
-      );
-      if (id != null) {
-        _writableAttributes[modelDefinition.primaryKey] = id;
-        values[modelDefinition.primaryKey] = id;
+    final isCounted = modelDefinition.keyType == .autoInt;
+    final insert = isCounted
+        ? _query().builder.insertGetId(
+            row,
+            idColumn: modelDefinition.primaryKey,
+          )
+        : _query().builder.insert(row);
+    final running = _inserting = (insert, Zone.current);
+    final Object? id;
+    try {
+      id = await insert;
+    } finally {
+      if (identical(_inserting, running)) {
+        _inserting = null;
       }
-    } else {
-      await _query().builder.insert(row);
+    }
+    if (isCounted && id != null) {
+      _writableAttributes[modelDefinition.primaryKey] = id;
+      values[modelDefinition.primaryKey] = id;
     }
     exists = true;
     _wasRead = false;

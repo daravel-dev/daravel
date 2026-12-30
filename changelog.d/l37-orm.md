@@ -3,6 +3,7 @@
 - `save()` of a model whose primary key was changed throws a `ModelNotFoundException` when its row is not there any more, and the model keeps the key it had. It returned `true` and took the new key. A `save()` that leaves the key alone still returns `true` for a row that is gone, as in Laravel.
 - `restore()` of a query, and `update()`, `delete()`, `forceDelete()`, `increment()` and `decrement()` after `onlyTrashed()`, throw a `StateError` on a model without `softDeletes`, before anything is sent. They wrote every row the query matched.
 - `restore()` of a model that has no row, new or deleted for good, returns `false` and writes nothing; `restoring` and `restored` do not fire. It inserted the model. Call `save()` to insert it.
+- A new model that is saved again before its first `save()` is done (a forgotten `await`, `Future.wait([m.save(), m.save()])`) is one row: the second save waits for the insert and is an update after it. Its `saving` and `creating` observers have run by then, `created` fires once. It inserted a second row.
 
 ### Fixed
 
@@ -12,3 +13,4 @@
 - Two `withoutEvents()` (or `saveQuietly()`, `updateQuietly()`, `deleteQuietly()`) on one model that ran at once and did not end in the reverse order left its events off: no observer heard of that instance any more. The first to end also turned them on while the other still ran. They are off now until the last of them is done.
 - With `withRelationshipAutoloading()` or `Model.automaticallyEagerLoad`, a `load()` right after a `refresh()` could load nothing: a sibling's load had brought the relation, the refresh dropped it, and the load still took it for there, so `related()` after it threw.
 - A save whose observer saved more of the same model and then threw, in a transaction that this rolled back, left the model taking the observer's columns for stored: saved again, with a retried transaction or later, it wrote only its own columns and the observer's were lost without a word. The next save writes them all. The same goes for what an `increment()` or a soft delete in such an observer wrote.
+- Two `save()` calls at once on one new model inserted it twice, and both returned `true`; the instance kept the key of one of the rows. So did a `creating` observer that saved the model itself, or was refused for the key it had just got. The row is made once now.
