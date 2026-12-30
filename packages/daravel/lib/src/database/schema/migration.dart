@@ -279,16 +279,18 @@ final class Migrator {
 
   /// [migrations] by name. The `migrations` table cannot tell two of one name
   /// apart: the second would never run, and a rollback would undo what it
-  /// makes in place of the first. (One that is listed twice does no harm.)
+  /// makes in place of the first. Two of one class may differ as well; only the
+  /// same object, a `const` one that is listed twice, is one migration.
   Map<String, Migration> _byName() {
     final byName = <String, Migration>{};
     for (final migration in migrations) {
       final other = byName[migration.name] ??= migration;
-      if (other.runtimeType != migration.runtimeType) {
+      if (!identical(other, migration)) {
         throw StateError(
           'Two migrations have the name [${migration.name}]: '
           '${other.runtimeType} and ${migration.runtimeType}. Give the one '
-          'that has not run its own, that of its file. Nothing was done.',
+          'that has not run its own, that of its file, or list it once if '
+          'they are the same. Nothing was done.',
         );
       }
     }
@@ -296,10 +298,10 @@ final class Migrator {
   }
 
   Future<List<String>> _run() async {
-    _byName();
+    final all = _byName().values;
     await install();
     final ran = await _ranNames();
-    final pending = migrations.where((m) => !ran.contains(m.name)).toList();
+    final pending = all.where((m) => !ran.contains(m.name)).toList();
     if (pending.isEmpty) {
       return const <String>[];
     }

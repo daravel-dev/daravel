@@ -42,11 +42,35 @@ void main() {
     expect(await schema.getTables(), containsAll(['users', 'orders']));
   });
 
-  test('one that is listed twice runs once', () async {
-    final migrator = Migrator(db, const [_Users(), _Users()]);
-    expect(await migrator.run(), ['create']);
-    expect(await migrator.rollback(), ['create']);
+  test('two of one class are refused as well', () async {
+    await Migrator(db, const [_Named('users')]).run();
+    final both = Migrator(db, const [_Named('orders'), _Named('users')]);
+    await schema.create('orders', (t) => t.id());
+    await expectLater(both.rollback(), throwsStateError);
+    expect(await schema.getTables(), containsAll(['users', 'orders']));
   });
+
+  for (final lock in ['', 'off']) {
+    test('one that is listed twice runs once'
+        '${lock.isEmpty ? '' : ', without the lock too'}', () async {
+      final db = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: ':memory:',
+              options: {'migration_lock_timeout': lock},
+            ),
+          },
+        ),
+      );
+      addTearDown(db.closeAll);
+      final migrator = Migrator(db, const [_Users(), _Users()]);
+      expect(await migrator.run(), ['create']);
+      expect(await migrator.rollback(), ['create']);
+    });
+  }
 }
 
 final class _Users extends Migration {
@@ -76,4 +100,19 @@ final class _Orders extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) => schema.drop('orders');
+}
+
+final class _Named extends Migration {
+  const _Named(this.table);
+
+  final String table;
+
+  @override
+  String get name => 'create';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create(table, (t) => t.id());
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.drop(table);
 }
