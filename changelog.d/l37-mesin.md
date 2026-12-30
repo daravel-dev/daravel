@@ -14,6 +14,7 @@
 - A request that asks for an upgrade to a protocol whose name only contains `websocket` (`websocket-v2`, `websocket/13`) is served with its body, as one that asks for any other upgrade the server does not know. It was handled as if it had no body.
 - A `ServerTransport` is given no body in any answer to a `HEAD`. One held in memory came with its bytes, also when the server answered itself (`503`, `431`, `400`); both engines of `daravel_native` left them out by themselves.
 - An answer of the server itself (`503`, `431`, `400`) that a `ServerTransport` cannot write ends its connection (`ServerTransportExchange.abort`), as any other does.
+- A `ServerTransportExchange.abort` that throws after a failed answer is no uncaught error any more.
 
 ### Upgrade notes
 

@@ -418,6 +418,34 @@ void main() {
       expect(exchange.aborted, isTrue);
     });
 
+    test('an answer that cannot be written, on a connection that cannot be '
+        'ended either, is no uncaught error', () async {
+      final uncaught = <Object>[];
+      late final ServerEngine engine;
+      await runZonedGuarded(() async {
+        final (serving, fake) = await serve();
+        engine = serving;
+        for (final (headers, status) in [
+          (const {'content-length': 'x'}, 400),
+          (const <String, String>{}, 200),
+        ]) {
+          final exchange = _FakeExchange('GET', '/ok', headers: headers)
+            ..failWrite = true
+            ..failAbort = true;
+          expect((await fake.send(exchange)).status, status);
+          await pumpEventQueue();
+          expect(exchange.aborted, isTrue);
+        }
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, isEmpty);
+      expect(engine.uncaughtErrors, 0);
+      expect(engine.inFlight, 0);
+      expect(
+        memory.records.where((it) => it.message.contains('Request scope')),
+        isEmpty,
+      );
+    });
+
     test('a status without a body declares no length', () async {
       final (_, fake) = await serve();
       final response = await fake.send(_FakeExchange('GET', '/none'));

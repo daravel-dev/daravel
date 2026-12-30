@@ -495,9 +495,19 @@ extension _TransportServing on ServerEngine {
         (_) => _count(exchange, end, isLast: close),
         // Client gone, or an answer that was not written whole: it ends its
         // connection.
-        onError: (Object _) => exchange.abort(),
+        onError: (Object _) => _abort(exchange),
       ),
     );
+  }
+}
+
+/// Ends the connection of [exchange], whose answer failed. One that cannot be
+/// ended either is gone, and nobody is left to tell.
+void _abort(ServerTransportExchange exchange) {
+  try {
+    exchange.abort();
+  } on Object {
+    // See above.
   }
 }
 
@@ -553,7 +563,7 @@ final class _Serving {
   /// [run] could not end the request.
   void failed(Object error, StackTrace stackTrace) {
     release();
-    exchange.abort();
+    _abort(exchange);
     engine.logger.error(
       'Request scope failed for ${request.id}',
       error: error,
@@ -781,7 +791,7 @@ final class _Serving {
         '${ServerEngine.writeFailureText(error)}',
       );
       // A response that was not written whole ends its connection.
-      exchange.abort();
+      _abort(exchange);
     }
     await _after(response);
   }
