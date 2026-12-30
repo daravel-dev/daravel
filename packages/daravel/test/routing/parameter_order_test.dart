@@ -1,8 +1,9 @@
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-/// Of two routes whose paths differ only in the names of their parameters
-/// the first that was registered answers, whatever else is registered.
+/// The names of the parameters have no part in which route answers: of two
+/// routes whose paths differ only in them the first that was registered does,
+/// whatever else is registered.
 void main() {
   String? answering(void Function(Router r) routes, String path) {
     final router = Router();
@@ -50,6 +51,75 @@ void main() {
     expect(answering(routes, '/shops/a/items/7'), 'one');
   });
 
+  group('fixed text goes before a parameter', () {
+    void routes(Router r) {
+      get(r, '/items/{id}/{action}', 'action');
+      get(r, '/items/{slug}/history', 'history');
+      get(r, '/items/{id}/edit', 'edit');
+    }
+
+    test('of a route whose parameter has the same name', () {
+      expect(answering(routes, '/items/42/edit'), 'edit');
+    });
+
+    test('of a route whose parameter has another name', () {
+      expect(answering(routes, '/items/42/history'), 'history');
+      expect(answering(routes, '/items/42/other'), 'action');
+    });
+
+    test('behind one that takes several segments', () {
+      void routes(Router r) {
+        r.get('/{any}', (_) => null)
+          ..name('any')
+          ..where('any', '.*');
+        r.get('/{page}/{action}', (_) => null)
+          ..name('action')
+          ..where('page', '.+');
+        r.get('/{place}/edit', (_) => null)
+          ..name('edit')
+          ..where('place', '.+');
+      }
+
+      expect(answering(routes, '/docs/edit'), 'edit');
+      expect(answering(routes, '/docs/start/edit'), 'edit');
+      expect(answering(routes, '/docs/start/show'), 'action');
+      expect(answering(routes, '/docs'), 'any');
+    });
+  });
+
+  test('of two that take the rest of the path, whatever they are called', () {
+    void routes(Router r) {
+      r.get('/files/{number*}', (_) => null)
+        ..name('number')
+        ..where('number', '[0-9/]+');
+      get(r, '/files/{path*}', 'path');
+    }
+
+    expect(answering(routes, '/files/1/2'), 'number');
+    expect(answering(routes, '/files/a/b'), 'path');
+  });
+
+  // It took 10,000 branches, one per change of the name, and seconds here.
+  test('many routes with names in turn are found as fast as with one', () {
+    Duration misses(List<String> names) {
+      final tree = RadixTree<int>();
+      for (var i = 0; i < 10000; i++) {
+        tree.insert('/items/{${names[i % names.length]}}/p$i', i);
+      }
+      expect(tree.lookup('/items/42/p9999')!.params, {names.last: '42'});
+      final watch = Stopwatch()..start();
+      for (var i = 0; i < 500; i++) {
+        if (tree.lookup('/items/42/missing') != null) {
+          fail('no route has it');
+        }
+      }
+      return watch.elapsed;
+    }
+
+    final one = misses(['id']);
+    expect(misses(['id', 'slug']), lessThan(one * 10 + _room));
+  });
+
   test('with a parameter that takes several segments', () {
     void routes(Router r) {
       get(r, '/files/{id}/edit', 'edit');
@@ -64,3 +134,6 @@ void main() {
     expect(answering(routes, '/files/a'), 'name');
   });
 }
+
+/// For a machine that stands still meanwhile.
+const Duration _room = Duration(milliseconds: 500);
