@@ -122,18 +122,25 @@ abstract class Mailable {
   ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
   _delivery = const (to: [], cc: [], bcc: []);
 
+  /// The message that an assertion of `Mail.fake()` looks at, while
+  /// [asRecorded] runs.
+  MailMessage? _recorded;
+
   /// The recipients: [Envelope.to] and those added; with those of
   /// `Mail.to(...)` while a message is made for them, and in an assertion of
   /// `Mail.fake()`.
   List<MailAddress> get to =>
+      _recorded?.to ??
       List.unmodifiable([...envelope().to, ..._to, ..._delivery.to]);
 
   /// Every carbon copy recipient, as [to].
   List<MailAddress> get cc =>
+      _recorded?.cc ??
       List.unmodifiable([...envelope().cc, ..._cc, ..._delivery.cc]);
 
   /// Every blind carbon copy recipient, as [to].
   List<MailAddress> get bcc =>
+      _recorded?.bcc ??
       List.unmodifiable([...envelope().bcc, ..._bcc, ..._delivery.bcc]);
 
   /// Adds recipients, who get it each time it is sent.
@@ -161,6 +168,19 @@ abstract class Mailable {
       return read();
     } finally {
       _delivery = outer;
+    }
+  }
+
+  /// Runs [read] with the recipients of [message], and no others: what the
+  /// mailable was given since is not in it.
+  @internal
+  T asRecorded<T>(MailMessage message, T Function() read) {
+    final outer = _recorded;
+    _recorded = message;
+    try {
+      return read();
+    } finally {
+      _recorded = outer;
     }
   }
 

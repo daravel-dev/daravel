@@ -68,7 +68,6 @@ final class Mailer {
     if (fake != null) {
       final sent = _render(message);
       fake.sent.add((mailable: mailable, sent: sent));
-      fake._deliveries[sent.message] = delivery;
       return sent;
     }
     return sendMessage(message);
@@ -123,7 +122,6 @@ final class Mailer {
     final fake = _fake;
     if (fake != null) {
       fake.queued.add((mailable: mailable, message: message, delay: delay));
-      fake._deliveries[message] = delivery;
       return;
     }
     await Container.current.make<QueueManager>().push(
@@ -283,17 +281,12 @@ final class MailFake {
   final List<({Mailable mailable, MailMessage message, Duration? delay})>
   queued = [];
 
-  /// Whom each message was for, beside the recipients of its mailable.
-  final Expando<_Delivery> _deliveries = Expando();
-
-  /// Whether [where] holds for [mail] as it was when [message] was made.
-  bool _matches<M extends Mailable>(
+  /// Whether [where] holds for [mail] with the recipients of [message].
+  static bool _matches<M extends Mailable>(
     M mail,
     MailMessage message,
     bool Function(M mail)? where,
-  ) =>
-      where == null ||
-      mail.forDelivery(_deliveries[message] ?? _ownOnly, () => where(mail));
+  ) => where == null || mail.asRecorded(message, () => where(mail));
 
   /// The sent mailables of type [M] (matching [where]).
   List<M> sentMailables<M extends Mailable>([bool Function(M mail)? where]) => [
