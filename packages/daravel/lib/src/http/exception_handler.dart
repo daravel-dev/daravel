@@ -163,7 +163,8 @@ final class ExceptionHandler {
   /// excerpts out.
   SourceLocator sourceLocator = const PackageSourceLocator();
 
-  /// How long an answer waits for the reporters of its error, all together.
+  /// How long an answer waits for the reporters of its error, all together,
+  /// with those of the errors that its renderers throw.
   /// One that takes longer goes on by itself, and until one of its reports
   /// has ended no other answer waits for it: a monitoring service that hangs
   /// costs a request this time once, and not each one.
@@ -215,7 +216,9 @@ final class ExceptionHandler {
     if (request.attributes[rethrowAttribute] == true) {
       Error.throwWithStackTrace(error, stackTrace);
     }
-    await _report(error, stackTrace, request);
+    // One for the answer: a renderer that fails is reported as well.
+    final waited = Stopwatch();
+    await _report(error, stackTrace, request, waited);
     Object failure;
     StackTrace trace;
     // Whether the exception's own `render` has had its turn: not again then.
@@ -236,7 +239,7 @@ final class ExceptionHandler {
       // Once: a page that fails for its own 404 as well is a page that
       // fails.
       try {
-        await _report(failure, trace, request);
+        await _report(failure, trace, request, waited);
         known = true;
         return await _render(failure, trace, request);
       } catch (third, thirdTrace) {
@@ -245,7 +248,14 @@ final class ExceptionHandler {
         trace = thirdTrace;
       }
     }
-    await _reportRenderer(failure, trace, request, error: error, known: known);
+    await _reportRenderer(
+      failure,
+      trace,
+      request,
+      waited,
+      error: error,
+      known: known,
+    );
     return _fallback(error, stackTrace, request, selfRender: !rendered);
   }
 
@@ -323,7 +333,8 @@ final class ExceptionHandler {
   Future<void> _reportRenderer(
     Object failure,
     StackTrace trace,
-    Request request, {
+    Request request,
+    Stopwatch waited, {
     required Object error,
     required bool known,
   }) async {
@@ -345,20 +356,22 @@ final class ExceptionHandler {
         }
       }
       if (!known) {
-        await _tell(failure, trace, request);
+        await _tell(failure, trace, request, waited);
       }
     } on Object {
       // Said above.
     }
   }
 
-  /// Tells every reporter of [error] ([reportTimeout]).
+  /// Tells every reporter of [error]. [waited] runs while the answer waits
+  /// for them, up to [reportTimeout].
   Future<void> _tell(
     Object error,
     StackTrace stackTrace,
     Request request,
+    Stopwatch waited,
   ) async {
-    final waited = Stopwatch()..start();
+    waited.start();
     for (final reporter in _reporters) {
       final FutureOr<void> told;
       try {
@@ -392,6 +405,7 @@ final class ExceptionHandler {
         },
       );
     }
+    waited.stop();
   }
 
   /// Logs what became of a reporter, once a second: it fails for every error
@@ -415,9 +429,10 @@ final class ExceptionHandler {
     Object error,
     StackTrace stackTrace,
     Request request,
+    Stopwatch waited,
   ) async {
     if (_reporters.isNotEmpty) {
-      await _tell(error, stackTrace, request);
+      await _tell(error, stackTrace, request, waited);
     }
     if (_dontReport.any((predicate) => predicate(error))) {
       return;

@@ -86,9 +86,24 @@ void main() {
 
   group('a reporter', () {
     Future<Response> answer(ExceptionHandler exceptions, Object error) =>
-        exceptions
-            .handle(error, StackTrace.current, Request.fake(path: '/x'))
-            .timeout(const Duration(seconds: 5));
+        exceptions.handle(error, StackTrace.current, Request.fake(path: '/x'));
+
+    /// What [body] gives, and the timers that it started.
+    Future<(Response, List<Duration>)> timed(
+      Future<Response> Function() body,
+    ) async {
+      final timers = <Duration>[];
+      final response = await runZoned(
+        body,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            timers.add(duration);
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      ).timeout(const Duration(seconds: 30));
+      return (response, timers);
+    }
 
     test('that never ends keeps the answer back for its time only, and the '
         'next error not at all', () async {
@@ -99,12 +114,43 @@ void main() {
         ..report<Object>((error, stack, request) => heard.add(error));
       const gone = ServiceUnavailableHttpException();
 
-      expect((await answer(exceptions, gone)).status, 503);
-      final watch = Stopwatch()..start();
-      expect((await answer(exceptions, gone)).status, 503);
+      // The timers say how long an answer waits, however slow the machine.
+      final (first, waited) = await timed(() => answer(exceptions, gone));
+      expect(first.status, 503);
+      expect(waited, hasLength(1));
+      final (second, waitedAgain) = await timed(() => answer(exceptions, gone));
+      expect(second.status, 503);
+      expect(waitedAgain, isEmpty);
 
-      expect(watch.elapsedMilliseconds, lessThan(250));
       expect(heard, [gone, gone], reason: 'the other reporter hears of each');
+    });
+
+    test('that never ends has its time once for an answer, also where the '
+        'renderers fail one after the other', () async {
+      const time = Duration(milliseconds: 300);
+      final exceptions = ExceptionHandler()
+        ..reportTimeout = time
+        ..report<StateError>((error, stack, request) => never())
+        ..report<NotFoundHttpException>((error, stack, request) => never())
+        ..report<ArgumentError>((error, stack, request) => never())
+        ..render<StateError>(
+          (error, request) => throw const NotFoundHttpException(),
+        )
+        ..render<NotFoundHttpException>(
+          (error, request) => throw ArgumentError(),
+        );
+
+      final (response, waited) = await timed(
+        () => answer(exceptions, StateError('broken')),
+      );
+
+      expect(response.status, 500);
+      expect(waited, hasLength(3));
+      final together = waited
+          .where((duration) => !duration.isNegative)
+          .reduce((one, other) => one + other);
+      // A timer may ring a moment early, and what is left is waited for.
+      expect(together, lessThan(time * 1.5));
     });
 
     test('that fails does not take the place of the error', () async {
