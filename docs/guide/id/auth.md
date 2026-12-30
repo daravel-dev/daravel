@@ -22,7 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
-<!-- sha256:410c596f4159 -->
+<!-- sha256:2392c630ab84 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -163,7 +163,7 @@ sendiri yang bertanya ke database seperti itu bisa berbuat sama:
 apakah dua teks dihitung sebagai satu.
 
 ## JWT
-<!-- sha256:b8215b67ace5 -->
+<!-- sha256:88fec84345ca -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau [EdDSA atau ES256](#es256) dengan `JWT_PUBLIC_KEY` /
