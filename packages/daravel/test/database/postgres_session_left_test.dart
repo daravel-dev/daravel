@@ -42,6 +42,11 @@ void main() {
     return driver;
   }
 
+  /// It came to the `RAISE`, and so past what it left before.
+  final failed = throwsA(
+    isA<Exception>().having((e) => '$e', 'text', contains('P0001')),
+  );
+
   /// Whether another session can take the advisory lock [key] now.
   Future<bool> isFree(int key) async {
     final other = await open();
@@ -113,17 +118,14 @@ void main() {
       ('in a script', 'SELECT 1; CALL left_fail()'),
     ]) {
       test('that fails leaves no advisory lock, $how', () async {
-        await expectLater(db.unprepared(sql), throwsA(isA<Exception>()));
+        await expectLater(db.unprepared(sql), failed);
         expect(await isFree(918273), isTrue, reason: 'as a script');
         if (how == 'in a script') {
           return;
         }
-        await expectLater(db.execute(sql), throwsA(isA<Exception>()));
+        await expectLater(db.execute(sql), failed);
         expect(await isFree(918273), isTrue, reason: 'as a statement');
-        await expectLater(
-          db.transaction((tx) => tx.execute(sql)),
-          throwsA(isA<Exception>()),
-        );
+        await expectLater(db.transaction((tx) => tx.execute(sql)), failed);
         expect(await isFree(918273), isTrue, reason: 'in a transaction');
       });
     }
@@ -134,12 +136,9 @@ void main() {
     const sql =
         r"DO $$ BEGIN EXECUTE 'PREPARE left_report AS SELECT 42'; "
         r"RAISE 'back'; END $$";
-    await expectLater(db.execute(sql), throwsA(isA<Exception>()));
+    await expectLater(db.execute(sql), failed);
     await db.execute('PREPARE left_report AS SELECT 99');
-    await expectLater(
-      db.transaction((tx) => tx.execute(sql)),
-      throwsA(isA<Exception>()),
-    );
+    await expectLater(db.transaction((tx) => tx.execute(sql)), failed);
     await db.execute('PREPARE left_report AS SELECT 99');
   });
 

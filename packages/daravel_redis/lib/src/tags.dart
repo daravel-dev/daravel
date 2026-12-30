@@ -52,8 +52,14 @@ final class RedisTaggedCacheStore
   Future<String> itemKey(String key) async => _value(key);
 
   /// Lists [key] under every tag, expiring after [ttl] (never when null);
-  /// [onlyNew] keeps an expiry already set (`ZADD NX`).
-  Future<void> _addEntry(String key, {Duration? ttl, bool onlyNew = false}) {
+  /// [onlyNew] keeps an expiry already set (`ZADD NX`), [onlyListed] lists
+  /// nothing new (`ZADD XX`).
+  Future<void> _addEntry(
+    String key, {
+    Duration? ttl,
+    bool onlyNew = false,
+    bool onlyListed = false,
+  }) {
     final score = ttl == null ? -1 : _expiry(ttl);
     return Future.wait([
       for (final name in names)
@@ -61,6 +67,7 @@ final class RedisTaggedCacheStore
           'ZADD',
           _tag(name),
           if (onlyNew) 'NX',
+          if (onlyListed) 'XX',
           score,
           _entry(key),
         ]),
@@ -186,10 +193,12 @@ end''');
     return true;
   }
 
-  /// A key that is there is on the tags' lists already; its expiry there
-  /// follows. One that is not leaves nothing.
+  /// A key that is there is on the tags' lists already, and gets its new
+  /// expiry there before the value does, as with a `put`. One that is not
+  /// leaves nothing.
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    await _addEntry(key, ttl: ttl, onlyListed: true);
     if (!await store.replace(_value(key), value, ttl: ttl)) {
       return false;
     }

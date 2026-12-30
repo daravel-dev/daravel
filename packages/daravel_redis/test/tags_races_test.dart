@@ -135,6 +135,25 @@ void main() {
     });
   }
 
+  test('a value without an end that is replaced by one with an end leaves '
+      'the list with it', () async {
+    final store = on(direct) as RedisTaggedCacheStore;
+    await store.forever('k', 1);
+    expect(await store.replace('k', 2, ttl: minute), isTrue);
+    expect(await store.replace('none', 2, ttl: minute), isFalse);
+    final listed =
+        (await direct.command([
+              'ZRANGE',
+              '${prefix}tag:products:entries',
+              0,
+              -1,
+              'WITHSCORES',
+            ]))!
+            as List;
+    expect(listed, hasLength(2));
+    expect(int.parse('${listed.last}'), greaterThan(0));
+  });
+
   test('a put does not shorten the entry of a newer forever', () async {
     final other = on(direct);
     final writing = await held(

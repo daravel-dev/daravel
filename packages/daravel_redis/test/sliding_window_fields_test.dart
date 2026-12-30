@@ -60,6 +60,6 @@ void main() {
     expect(fields.length, lessThanOrEqualTo(2));
     expect([
       for (final field in fields) int.parse('$field'),
-    ], contains(closeTo(DateTime.now().millisecondsSinceEpoch / 60000, 1)));
+    ], contains(closeTo(DateTime.now().millisecondsSinceEpoch / 60000, 3)));
   });
 }

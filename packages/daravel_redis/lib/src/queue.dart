@@ -1019,8 +1019,8 @@ return 1''');
   final Map<int?, RedisConnection> _blocking = {};
   final Map<int?, Future<void>> _waiting = {};
 
-  /// How many calls of [waitForWork] wait for a token.
-  int _waiters = 0;
+  /// How many calls of [waitForWork] wait for a token, by slot.
+  final Map<int?, int> _waiters = {};
 
   /// `BLPOP` on the queues' notify lists, on connections of their own, for
   /// [maxWait] at most and no longer than until the next delayed job is
@@ -1053,7 +1053,9 @@ return 1''');
       final key = _notify(queue);
       groups.putIfAbsent(client.slot(key), () => []).add(key);
     }
-    _waiters++;
+    for (final slot in groups.keys) {
+      _waiters[slot] = (_waiters[slot] ?? 0) + 1;
+    }
     try {
       await Future.any([
         for (final MapEntry(key: slot, value: keys) in groups.entries)
@@ -1061,7 +1063,9 @@ return 1''');
         Future<void>.delayed(wait),
       ]);
     } finally {
-      _waiters--;
+      for (final slot in groups.keys) {
+        _waiters[slot] = _waiters[slot]! - 1;
+      }
     }
   }
 
@@ -1076,7 +1080,7 @@ return 1''');
         // Seconds, with decimals (Redis 6+); never 0, which blocks forever.
         max(0.01, wait.inMilliseconds / 1000).toStringAsFixed(3),
       ], timeout: wait + const Duration(seconds: 5));
-      if (token case [final String key, _] when _waiters == 0) {
+      if (token case [final String key, _] when _waiters[slot] == 0) {
         // It outlasted the worker's own wait. That one has a job, or looks at
         // the queue: the word goes back, for whoever waits next.
         unawaited(
