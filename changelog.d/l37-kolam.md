@@ -10,3 +10,4 @@
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a statement that SQL has prepared (`PREPARE`) in a transaction that is rolled back is gone from the pooled connection. The next `PREPARE` of that name on it failed with `42P05`.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): an advisory lock of the session that a statement took before it failed is given back. It was held for as long as the pooled connection lived.
 - PostgreSQL (`DB_PGSQL_CLIENT=package`): bytes, lists and maps that are changed while their query waits for a connection are stored as they were in the call, as with `DB_PGSQL_CLIENT=daravel`.
+- PostgreSQL (`DB_PGSQL_CLIENT=package`): when two columns of a result have one name, the last gives the type as well as the value. An enum behind a `macaddr` of the same name came as `6f:6b`.

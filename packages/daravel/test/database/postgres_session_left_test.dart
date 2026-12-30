@@ -169,6 +169,27 @@ void main() {
         'a': [1],
       });
     });
+
+    test('the last of two columns with one name gives value and type '
+        '(client ${client.name})', () async {
+      final db = await open(client);
+      await db.unprepared(
+        "DROP TYPE IF EXISTS left_mood; CREATE TYPE left_mood AS ENUM ('ok')",
+      );
+      addTearDown(() => db.execute('DROP TYPE left_mood'));
+      const sql = "SELECT NULL::macaddr AS v, 'ok'::left_mood AS v";
+      const alone = "SELECT 'ok'::left_mood AS v";
+      expect(
+        '${(await db.select(sql)).single['v']}',
+        '${(await db.select(alone)).single['v']}',
+      );
+      expect(
+        (await db.select(
+          "SELECT 'ok'::left_mood AS v, '08:00:2b:01:02:03'::macaddr AS v",
+        )).single['v'],
+        '08:00:2b:01:02:03',
+      );
+    });
   }
 
   test('a moment written in two pieces is that of each run', () async {

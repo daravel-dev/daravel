@@ -598,11 +598,14 @@ final class _PackageSession implements PgSession {
   }
 
   List<Map<String, Object?>> _maps(pg.Result result) {
-    final text = <String, int>{
-      for (final column in result.schema.columns)
-        if (_textTypes.contains(column.typeOid))
-          column.columnName ?? '': column.typeOid,
-    };
+    final text = <String, int>{};
+    for (final column in result.schema.columns) {
+      final name = column.columnName ?? '';
+      // Of two with one name the last gives the value, and so its type.
+      _textTypes.contains(column.typeOid)
+          ? text[name] = column.typeOid
+          : text.remove(name);
+    }
     // `ResultRow.toColumnMap` for the first row; a later one starts as a
     // copy of it, in one block, and every value is written over, so no
     // hash table grows (#750).
