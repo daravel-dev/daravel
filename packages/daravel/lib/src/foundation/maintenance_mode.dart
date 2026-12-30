@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -21,15 +22,25 @@ final class MaintenanceMode {
 
   /// The stored options, or `null` when the application is up.
   Map<String, Object?>? read() {
-    try {
-      final decoded = jsonDecode(File(path).readAsStringSync());
-      return decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    } on PathNotFoundException {
-      return null;
-    } on FormatException {
-      return <String, Object?>{};
+    for (var attempt = 1; ; attempt++) {
+      try {
+        final decoded = jsonDecode(File(path).readAsStringSync());
+        return decoded is Map<String, Object?> ? decoded : <String, Object?>{};
+      } on PathNotFoundException {
+        return null;
+      } on FormatException {
+        return <String, Object?>{};
+      } on FileSystemException {
+        // Windows lets nobody open a file at the moment [_write] replaces it.
+        if (!Platform.isWindows || attempt == _attempts) {
+          rethrow;
+        }
+        sleep(const Duration(milliseconds: 1));
+      }
     }
   }
+
+  static const int _attempts = 50;
 
   /// Takes the application down: [secret] lets visitors through with a
   /// cookie, [retry] sets `Retry-After`, [refresh] the `Refresh` header,
@@ -50,18 +61,43 @@ final class MaintenanceMode {
     ),
   );
 
-  void _write(Map<String, Object?> payload) => File(path)
-    ..parent.createSync(recursive: true)
-    ..writeAsStringSync(jsonEncode(payload));
+  /// Beside the file, and then in its place: a server reads it meanwhile, and
+  /// one that is cut off would say that nobody has a secret and no path stays
+  /// up.
+  void _write(Map<String, Object?> payload) {
+    final text = jsonEncode(payload);
+    final whole = File('$path.$pid-${Random.secure().nextInt(1 << 32)}.tmp')
+      ..parent.createSync(recursive: true);
+    try {
+      whole.writeAsStringSync(text, flush: true);
+      for (var attempt = 1; ; attempt++) {
+        try {
+          whole.renameSync(path);
+          return;
+        } on FileSystemException {
+          // Windows replaces no file that somebody has open.
+          if (attempt == _attempts) {
+            break;
+          }
+          sleep(const Duration(milliseconds: 1));
+        }
+      }
+      File(path).writeAsStringSync(text);
+    } finally {
+      if (whole.existsSync()) {
+        whole.deleteSync();
+      }
+    }
+  }
 
   /// Returns whether the application was down.
   bool deactivate() {
-    final file = File(path);
-    if (!file.existsSync()) {
+    try {
+      File(path).deleteSync();
+      return true;
+    } on PathNotFoundException {
       return false;
     }
-    file.deleteSync();
-    return true;
   }
 }
 

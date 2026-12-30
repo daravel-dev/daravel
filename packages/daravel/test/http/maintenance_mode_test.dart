@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -331,4 +333,55 @@ void main() {
       'template': null,
     });
   });
+
+  test('who reads while the options are written gets the old or the new '
+      'ones, never none', () async {
+    mode.activate(secret: 's0', except: ['/api/status']);
+    final path = mode.path;
+    final writing = Isolate.run(_writing(path));
+    var done = false;
+    unawaited(writing.whenComplete(() => done = true));
+    var reads = 0;
+    while (!done) {
+      final options = mode.read();
+      expect(options?['secret'], startsWith('s'), reason: 'read $reads');
+      reads++;
+      await Future<void>.delayed(const Duration(microseconds: 100));
+    }
+    await writing;
+    expect(mode.read()!['secret'], 's100');
+    // Nothing is left beside it.
+    expect(File(path).parent.listSync().map((e) => e.path), [path]);
+  });
+
+  test('up is no error when another one was faster', () async {
+    // Of two that see the file, one deletes it.
+    final deleted = IOOverrides.runZoned(
+      mode.deactivate,
+      createFile: (path) => _Gone(),
+    );
+    expect(deleted, isFalse);
+  });
+}
+
+void Function() _writing(String path) => () {
+  for (var i = 1; i <= 100; i++) {
+    MaintenanceMode(path).activate(secret: 's$i', except: ['/api/status']);
+  }
+};
+
+/// A file that another process deletes once it was seen.
+final class _Gone implements File {
+  @override
+  bool existsSync() => true;
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      throw const PathNotFoundException(
+        'down',
+        OSError('No such file or directory', 2),
+      );
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
