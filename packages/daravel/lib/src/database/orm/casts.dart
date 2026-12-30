@@ -609,14 +609,19 @@ Object? _setDateTime(Object? value, String Function(DateTime) write) =>
 /// [Cast.dateTimeIn] write [value] in [format], in UTC or on the wall clock
 /// of their zone; any other cast writes what [Cast.set] writes.
 @internal
-Object? setWithDateFormat(Cast cast, Object? value, String format) {
-  String write(DateTime date) => formatPhpDate(date, format);
-  return switch (cast) {
-    DateTimeCast() || DateTimeFormatCast() => _setDateTime(value, write),
-    final ZonedDateTimeCast zoned => zoned._setWith(value, write),
-    _ => cast.set(value),
-  };
-}
+Object? setWithDateFormat(Cast cast, Object? value, String format) =>
+    switch (cast) {
+      DateTimeCast() || DateTimeFormatCast() => _setDateTime(
+        value,
+        (date) => formatPhpDate(date, format),
+      ),
+      // From the instant: a format can name the offset, or be `U`.
+      ZonedDateTimeCast(:final _location) && final zoned => zoned._setWith(
+        value,
+        (_, instant) => _formatPhpDate(instant, format, _location),
+      ),
+      _ => cast.set(value),
+    };
 
 /// Reads and writes dates without a time.
 final class DateCast extends Cast {
@@ -697,13 +702,15 @@ DateTime? _readInZone(Object? raw, tz.Location zone) {
   }
 }
 
+/// Writes [instant], whose wall clock in a zone is [wall].
+typedef _ZonedWriter = String Function(DateTime wall, DateTime instant);
+
+String _wallDateTime(DateTime wall, DateTime _) => formatDateTime(wall);
+String _wallDate(DateTime wall, DateTime _) => formatDate(wall);
+
 /// [instant] on the wall clock of [zone], as [write] formats it; an
 /// [ArgumentError] when that falls outside the years 1 to 9999.
-String _writeInZone(
-  DateTime instant,
-  tz.Location zone,
-  String Function(DateTime) write,
-) {
+String _writeInZone(DateTime instant, tz.Location zone, _ZonedWriter write) {
   final wall = _wallClockOf(instant, zone);
   if (wall.year < 1 || wall.year > 9999) {
     throw ArgumentError.value(
@@ -712,23 +719,19 @@ String _writeInZone(
       'Outside the years 1 to 9999 in ${zone.name}',
     );
   }
-  return write(wall);
+  return write(wall, instant);
 }
 
 /// [value] for a zoned cast to write: the instant a date string names,
 /// read as [_readInZone] reads it, or [value] itself, left to the
 /// database, for a string it does not read or cannot write in [zone].
-Object _writeStringInZone(
-  String value,
-  tz.Location zone,
-  String Function(DateTime) write,
-) {
+Object _writeStringInZone(String value, tz.Location zone, _ZonedWriter write) {
   final instant = _readInZone(value, zone);
   if (instant == null) {
     return value;
   }
   final wall = _wallClockOf(instant, zone);
-  return wall.year < 1 || wall.year > 9999 ? value : write(wall);
+  return wall.year < 1 || wall.year > 9999 ? value : write(wall, instant);
 }
 
 /// [Cast.dateTimeIn]: a [DateTime] attribute stored as the wall clock of
@@ -754,15 +757,14 @@ final class ZonedDateTimeCast extends Cast {
   }
 
   @override
-  Object? set(Object? value) => _setWith(value, formatDateTime);
+  Object? set(Object? value) => _setWith(value, _wallDateTime);
 
-  Object? _setWith(Object? value, String Function(DateTime) write) =>
-      switch (value) {
-        null => null,
-        DateTime() => _writeInZone(value, _location, write),
-        String() => _writeStringInZone(value, _location, write),
-        _ => value,
-      };
+  Object? _setWith(Object? value, _ZonedWriter write) => switch (value) {
+    null => null,
+    DateTime() => _writeInZone(value, _location, write),
+    String() => _writeStringInZone(value, _location, write),
+    _ => value,
+  };
 
   /// [value] in [format], on the wall clock of [zone]: what `toJson`
   /// writes. Null without a [format].
@@ -803,8 +805,8 @@ final class ZonedDateCast extends Cast {
   @override
   Object? set(Object? value) => switch (value) {
     null => null,
-    DateTime() => _writeInZone(value, _location, formatDate),
-    String() => _writeStringInZone(value, _location, formatDate),
+    DateTime() => _writeInZone(value, _location, _wallDate),
+    String() => _writeStringInZone(value, _location, _wallDate),
     _ => value,
   };
 
