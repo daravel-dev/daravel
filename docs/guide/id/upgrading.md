@@ -1,28 +1,33 @@
 <!-- source: upgrading.md -->
 <!-- sha256:41b412630407 -->
-# Upgrade ke 1.36
+# Upgrade ke 1.37
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.35.x dan akan pindah
-ke 1.36. Semua perubahan yang tidak kompatibel di 1.36 disebutkan di sini.
-Setiap butir diawali dengan apa yang harus dikerjakan atau apa yang kini berlaku,
-dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya. Daftar
-lengkapnya ada di
-[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.36 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.35. Aplikasi yang
-masih di 1.34 mengerjakan [Upgrade ke 1.35](#upgrade-ke-135) di bawah lebih dulu;
-sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.36 dalam satu langkah.
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.36.x dan akan pindah
+ke 1.37. Yang disebutkan di sini adalah apa yang perlu dikerjakan sendiri, lalu apa
+yang bisa mengejutkan. Setiap butir diawali dengan apa yang harus dikerjakan atau apa
+yang kini berlaku, dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya.
+Daftar lengkapnya ada di bagian "Upgrading can change what an application sees" pada
+[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md); baca di
+sana catatan package tambahan yang Anda pakai. 1.37 mensyaratkan Dart 3.14 atau lebih
+baru, sama seperti 1.36. Aplikasi yang masih di 1.36.0 membaca juga catatan 1.36.1 di
+sana, dan yang masih di 1.35 mengerjakan [Upgrade ke 1.36](#upgrade-ke-136) di bawah
+lebih dulu; sesudah itu Anda bisa langsung pindah ke 1.37 dalam satu langkah.
 
-Periksa dua hal lebih dulu. Compiler dan start tidak melaporkannya, dan test hanya
-melaporkannya bila melewati tempatnya:
+Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
 
-- **Closure `async` yang membangun query.** Kini ditolak. Sebelumnya, kondisi yang
-  ditambahkan setelah `await` pertamanya tidak ikut ke dalam query
-  ([di bawah](#136-yang-gagal-saat-berjalan)).
-- **Hook `Gate.after` yang mengembalikan `true`.** Hook itu tidak lagi membuka apa yang
-  ditolak policy, jadi user yang mengandalkannya mendapat `403`
-  ([di bawah](#136-yang-gagal-saat-berjalan)).
+- **`dartisan migrate:rollback --step=N` di dalam skrip.** Yang dibatalkan kini N
+  migration, seperti di Laravel, bukan lagi N batch
+  ([di bawah](#137-yang-memberi-hasil-lain-tanpa-error)).
+- **`truncate()` di PostgreSQL.** Kini ditolak untuk tabel yang dirujuk foreign key;
+  sebelumnya tabel-tabel yang merujuknya ikut dikosongkan
+  ([di bawah](#137-yang-gagal-saat-berjalan)).
+- **Route dengan `throttle` dan `auth` atau `can`, dan beberapa route yang bisa menjawab
+  path yang sama.** Middleware berjalan dalam urutan Laravel, dan route lain bisa jadi
+  yang menjawab ([di bawah](#137-yang-memberi-hasil-lain-tanpa-error)).
+- **Pembayaran Stripe dalam UGX, BHD, JOD, KWD, OMR, atau TND.** Yang ditagihkan terlalu
+  sedikit ([di bawah](#137-yang-memberi-hasil-lain-tanpa-error)).
 
-Di 1.36 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
+Di 1.37 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
 pun.
 
 ## Langkah-langkahnya
@@ -41,7 +46,7 @@ pun.
    dartisan doctor
    ```
 
-   Bila dikerjakan sendiri, tulis `^1.36.0` di `pubspec.yaml` untuk `daravel` dan
+   Bila dikerjakan sendiri, tulis `^1.37.0` di `pubspec.yaml` untuk `daravel` dan
    semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
    `dart pub upgrade`.
 2. Perbaiki apa yang disebut perintah-perintah itu. `doctor` membuat setiap singleton
@@ -53,23 +58,232 @@ pun.
 4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
    `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
 5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy.
-   1.36 tidak membawa migration sendiri.
-6. Restart server pada deploy pertama 1.36, juga bila deploy Anda biasanya memakai swap
-   (`SIGHUP`, `systemctl reload`):
+   1.37 tidak membawa migration sendiri.
+6. Restart server pada deploy pertama 1.37, juga bila deploy Anda biasanya memakai swap
+   (`serve:swap`, `SIGHUP`, `systemctl reload`):
 
    ```bash
    sudo systemctl daemon-reload     # when the unit file has changed
    sudo systemctl restart api api-queue api-schedule
    ```
 
-   Swap mengganti proses-proses server, bukan supervisor-nya, dan supervisor dari 1.35
-   tidak bisa memberi tahu `bin/server serve:swap` bagaimana swap itu berakhir. Mulai
-   deploy berikutnya perintah itu bisa Anda pakai, asalkan `bin/server.dart` meneruskan
-   argumennya (`Application.serveWith(createApp, arguments: args)`)
-   ([Deployment](deployment.md#menunggu-hasilnya)).
+   Swap mengganti proses-proses server, bukan supervisor-nya, padahal supervisor 1.37
+   membawa perbaikan sendiri. Dengan `CACHE_STORE=file`, hentikan semua proses 1.36
+   sebelum proses 1.37 dimulai: keduanya tidak saling menunggu lock, jadi selama
+   dua-duanya berjalan, satu lock bisa diambil dua proses, atau dua hit terhitung satu.
 
-## Yang berubah di 1.36
-<!-- sha256:7a3e519db81b -->
+## Yang berubah di 1.37
+
+### 1.37: yang bisa menghentikan start
+
+- **Beri nama lain pada command buatan sendiri yang bernama `profile`**
+  (`git grep -n "'profile'" -- bootstrap lib`). `dartisan` kini punya command itu, dan
+  dengan dua command bernama sama tidak ada satu pun command `dartisan` yang berjalan
+  (`Duplicate command "profile"`).
+- **Beri nama sendiri-sendiri pada dua migration yang `name`-nya sama**: untuk yang belum
+  pernah dijalankan, nama file-nya. `migrate`, `migrate:rollback`, `migrate:reset`, dan
+  `migrate:fresh` berhenti sebelum melakukan apa pun; sebelumnya yang kedua tidak pernah
+  dijalankan.
+- **Jangan tulis key yang sama dua kali di migration lama**: `table.unique(['email'])`
+  sesudah `.unique().change()`, atau `ADD PRIMARY KEY` sesudah `table.primary([...])`. Kini
+  yang pertama juga membuat key-nya, jadi yang kedua gagal di database baru (CI,
+  `migrate:fresh`). Hapus salah satunya.
+- **Pakai queue `database` atau `redis` bersama scheduler yang tertanam.**
+  `--embed-scheduler` (`SERVER_EMBED_SCHEDULER=true`) tidak mau start dengan
+  `QUEUE_CONNECTION=memory` atau `QUEUE_UNIQUE_LOCK_STORE=memory`: di sana job dari
+  jadwal hilang.
+- **Berikan queued listener satu kali saja.** Listener yang sama di dua panggilan
+  `withEvents` menghentikan start (`Queued listener [...] is registered twice.`);
+  sebelumnya hanya panggilan terakhir yang berlaku.
+- **Letakkan apa yang mendahului route binding sebelum `can` di `m.priority([...])`**
+  (`git grep -n "priority(\["`). Bila terbalik, policy menerima id, bukan model, dan
+  menjawab `403` kepada semua orang; kini start menyebutkan route-nya.
+- **Tulis angka dari 0 sampai 1 di `UPSTREAM_SHADOW_SAMPLE`** (`0.01`). `1%` dan `0,01`
+  sebelumnya dianggap tidak diisi.
+- **Dengan `APP_PROCESSES` atau `SERVER_SWAP`, tunggu sampai server melayani sebelum deploy
+  melakukan swap.** `SIGHUP` atau `serve:swap` yang datang lebih awal ditolak, dan server
+  yang port-nya dipakai program lain tidak mau start.
+- **`CreatePermissionTables` dari `daravel_permission` melempar error** bila `permissions`
+  ada tetapi tabel lainnya ada yang tidak, atau, di MySQL dan MariaDB, foreign key-nya ada
+  yang tidak. Pesannya menyebutkan apa yang kurang.
+- **Yang tidak bisa dikompilasi lagi**: `switch` atas `SchemaDifferenceKind` tanpa case untuk
+  `missingKey` dan `extraKey`, dan model yang meng-override `loadMissing` dengan
+  `List<String>` (kini `List<Object>`). `dart analyze` menyebutkan keduanya.
+
+### 1.37: yang gagal saat berjalan
+
+- **Tulis `truncate(cascade: true)` bila tabel-tabel yang merujuk ke tabel ini juga
+  dimaksud** (`git grep -n "truncate("`). Di PostgreSQL `truncate()` tidak lagi menambahkan
+  `CASCADE`, yang di Laravel ditambahkan: tabel yang dirujuk foreign key menghasilkan
+  `QueryException`, dan tidak ada yang dikosongkan. Periksa dulu apa yang selama ini
+  dikosongkan panggilan seperti itu.
+- **Pilih kolom pengurut dari sebuah join, dan beri alias pada kolom lain yang namanya
+  sama**: `select(['posts.id', 'authors.id as author_id'])`. `cursorPaginate()` atas join
+  menghasilkan `CursorOrderError`, dan `chunkById()` menghasilkan `StateError`, bila
+  baris-barisnya memuat kolom tabel lain dengan nama itu; sebelumnya keduanya melanjutkan
+  dari nilai yang salah.
+- **Periksa `DB.transaction(timeout:)` di sekeliling pekerjaan yang lama.** Body yang selesai
+  sesudah waktunya di-rollback, juga bila ia membuat isolate sibuk; sebelumnya di-commit.
+- **Keluarkan SQL yang mengakhiri transaksi dari test yang memakai `refreshDatabase`**
+  (`COMMIT`; di MySQL dan MariaDB juga `CREATE`, `ALTER`, `DROP`, atau `TRUNCATE`). Test itu
+  kini gagal; sebelumnya baris-barisnya tertinggal untuk test berikutnya.
+- **Await `validate()` sebelum `validated()`** (`git grep -n "validated()"`). Sesudah validasi
+  yang gagal, `validated()` melempar `ValidationException`, dan sebelum validasinya selesai
+  `StateError`; sebelumnya ia memberikan input apa adanya. `request.validate` dan form
+  request tetap seperti semula.
+- **`restore()`, dan penulisan sesudah `onlyTrashed()`, pada model tanpa `softDeletes`**
+  menghasilkan `StateError`. Sebelumnya semua baris yang cocok dengan query ikut ditulis.
+- **`save()` dengan primary key yang diganti, padahal barisnya sudah tidak ada**, melempar
+  `ModelNotFoundException`; sebelumnya mengembalikan `true`.
+- **`catch` di sekeliling query yang menunggu `QueryException` dari listener `DB.listen`
+  Anda sendiri** tidak lagi menerimanya: apa yang dilempar listener keluar apa adanya.
+- **Berikan `timeout` yang cukup pada panggilan ke service coordinator buatan sendiri.** Dengan
+  satu isolate, panggilan itu kini juga berakhir sesudah satu detik, sama seperti dengan
+  beberapa isolate; sebelumnya ia menunggu.
+- **Berikan semua penerima dan lampiran lewat constructor `MailMessage`.** Daftar-daftarnya
+  tidak bisa diubah lagi.
+- **Test dengan `Http.fake`**: stub yang lebih panjang dari `maxResponseSize()`, atau yang
+  stream-nya tidak selesai dalam `timeout()`, gagal seperti jawaban sungguhan.
+  `expectNoImports()` gagal untuk direktori yang tidak ada.
+- **Bulatkan harga sebelum sampai ke `Payment.checkout`** (`daravel_payments`), dan beri ongkos
+  kirim baris sendiri. Jumlah dengan desimal lebih banyak daripada yang dimiliki mata
+  uangnya, dan di Stripe `items` yang totalnya tidak sama dengan `amount`, menghasilkan
+  `ArgumentError` ([Payments](payments.md)).
+- **Jalankan semua proses yang memakai folder cache `file` sebagai satu user.** Lock atau entri
+  yang tidak boleh dibaca atau dihapus proses itu menghasilkan `FileSystemException`;
+  sebelumnya dianggap sudah beres.
+
+### 1.37: yang memberi hasil lain, tanpa error
+
+- **Ubah skrip yang memakai `migrate:rollback --step=N`** (`git grep -n "rollback.*--step"`, dan
+  di CI Anda). `N` menghitung migration, seperti di Laravel. Tanpa `--step` tetap batch
+  terakhir; jalankan sekali untuk setiap batch yang Anda maksud.
+- **Periksa urutan `throttle`, `auth`, dan `can`** (`dartisan route:list` menunjukkan urutan yang
+  berjalan). Ketiganya berjalan dalam urutan `$middlewarePriority` Laravel, bagaimanapun
+  route menuliskannya. Tamu menerima `401` sebelum `throttle` menghitung, jadi limit yang
+  harus menghitung tamu memerlukan route tanpa `auth`; dan apa yang ditolak policy ikut
+  terhitung dalam limit. Middleware buatan sendiri yang ditulis di antara `throttle` dan
+  `auth` kini berjalan sesudah `auth`: tulis ia sebelum keduanya bila ia menyiapkan
+  sesuatu untuk mencari user (tenant, misalnya). `m.priority([...])` mempertahankan urutan
+  Anda sendiri; yang disebut di situ berjalan sebelum semua yang lain, jadi awali dengan
+  `EncryptCookiesMiddleware` dan `StartSessionMiddleware` bila route-nya memakai session
+  ([Routing](routing.md)).
+- **Jalankan `dartisan route:explain GET /items/42` bila dua route bisa menjawab satu path.**
+  Nama parameter tidak lagi menentukan: teks tetap didahulukan dari parameter, lalu route
+  yang didaftarkan lebih dulu, dan di antara beberapa route dengan `where('page', '.+')`
+  yang masih punya bagian lebih banyak di belakangnya.
+- **Beri setiap limit dari satu limiter key sendiri dengan `by`** bila Anda menghapusnya dengan
+  `RateLimiter.clear`, atau bila salah satunya hanya kadang-kadang dikembalikan. Limit
+  dengan key yang sama dihitung terpisah, seperti di Laravel; hitungan yang sedang berjalan
+  mulai lagi dari awal.
+- **Hapus `withEvents`, `withSchedule`, `withRateLimits`, atau `withJobs` yang kedua** bila
+  maksudnya mengganti yang pertama
+  (`git grep -nE "\.with(Events|Schedule|RateLimits|Jobs)\("`). Kini semuanya berlaku, jadi
+  listener yang diberikan dua kali berjalan dua kali.
+- **Tulis lagi `.unique().change()`, `.index().change()`, dan `table.primary([...])` dari
+  migration lama di migration baru**
+  (`git grep -nE "(unique|index|primary)\(\)\.change\(|\.primary\(\["`). Di sebagian besar
+  database ketiganya tidak membuat key, tanpa pemberitahuan, dan migration yang sudah
+  berjalan tidak dijalankan lagi. `dartisan schema:diff` menyebutkan key yang tidak ada di
+  database. Di database baru, migration lama kini membuatnya, jadi untuk primary key
+  periksa dulu apakah sudah ada ([Database](database.md)).
+- **Perbaiki baris yang ditulis `Cast.dateTimeIn(zone)` dengan offset di `dateFormat`** (`P`,
+  `O`, `T`, `e`, `U`, `c`), satu kali, sebelum baris baru ditulis: nilainya meleset sebesar
+  offset zona itu (`git grep -n "dateTimeIn("`). Caranya ada di changelog.
+- **Cari baris tanpa induk yang dibuat lewat query sebuah relasi**
+  (`git grep -n "relatedQuery"`): `create`, `firstOrCreate`, dan yang lain membiarkan foreign
+  key-nya `NULL`. Kini mereka mengisinya, mengalahkan apa yang disebut attributes.
+- **`chunk()`, `chunkById()`, dan `lazy()` mematuhi `limit()` dan `offset()` dari query-nya.** Limit
+  yang dulu tidak berpengaruh kini menghentikan penelusuran di situ. Dan
+  `whereAny([], ...)` tidak cocok dengan baris mana pun; sebelumnya diabaikan.
+- **Beri `Http` sebuah `when:` bila satu `POST` boleh dikirim dua kali** (`git grep -n "retry("`).
+  Tanpa itu `POST` atau `PATCH` tidak dikirim lagi begitu jawabannya sudah mulai datang.
+  `asForm()` mengirim `1` dan `0` untuk boolean, dan tidak mengirim apa pun untuk `null`.
+- **Job di queue `sync` dengan `retryUntil` gagal pada exception pertamanya**, dengan catatan di
+  `failed_jobs`; sebelumnya job itu hilang.
+- **Naikkan `HTTP_SEND_TIMEOUT` bila client Anda berhenti membaca lebih dari lima menit** (unduhan
+  yang dijeda, pemutar media), atau isi dengan `0`. Di Linux server memutus koneksinya;
+  sebelumnya ia menunggu selamanya.
+- **Isi `DB_TERMINATE_ORPHANED_SESSIONS=false` di belakang pooler** (ProxySQL, MaxScale, PgBouncer
+  dalam mode transaction), juga untuk server dengan satu isolate dan worker yang tertanam.
+- **MySQL dan MariaDB: atur zona waktu dengan `DB_TIMEZONE`**, bukan dengan `SET time_zone` di luar
+  `DB.transaction`: yang itu tidak berpengaruh pada query berikutnya.
+- **Tanyakan di assertion `Mail.fake()` siapa yang menerima mail**:
+  `assertSent<WelcomeMail>((m) => m.hasTo('ana@example.com'))`. Penerima dari `Mail.to(...)`
+  tidak lagi ditambahkan ke mailable-nya sendiri.
+- **Task dengan `onOneServer()` memegang lock-nya selama 23 jam**; sebelumnya satu jam, seperti di
+  Laravel. Task yang berjalan setiap menit punya sampai 1.380 lock di penyimpanan lock.
+- **Drop sendiri tabel `notifications`, `sessions`, `activity_log`, atau `media` yang berisi baris**
+  bila rollback memang harus menghilangkannya: `migrate:rollback` membiarkannya, dan
+  mencetak perintah SQL-nya.
+- **`App.locale`, bukan `request.attributes['locale']`**, memuat locale dari
+  `SetLocaleMiddleware` (`git grep -n "attributes\['locale'\]"`).
+- **`daravel_payments`: cari pembayaran dalam UGX, BHD, JOD, KWD, OMR, dan TND.** Stripe menarik
+  seperseratus atau sepersepuluh dari jumlahnya, dan pesanannya ditandai lunas. Checkout
+  dalam mata uang ini yang dimulai sebelum upgrade dan dibayar sesudahnya menjadi
+  `amountMismatch`.
+- **`daravel_session`: pertahankan nama cookie dengan `SESSION_COOKIE`** bila `APP_NAME` memuat
+  huruf beraksen atau tanda seperti `'` atau `.`; tanpa itu pengunjung login sekali lagi.
+  Telusuri juga pola di `csrfExcept`: `*` di tengah kini berlaku.
+- **`dartisan schema:diff` bisa keluar dengan 1 untuk database yang dulu lolos**: kini ia juga
+  membandingkan key, index, foreign key, dan check.
+
+### 1.37: nama baru
+
+- **`listDirectory`, `SafeDirectories`, `PhpEnum`, `PrioritizedMiddleware`, `MiddlewarePriority`, dan
+  `RunsAfterBindings`** adalah nama baru di `package:daravel`, `diagnosisLine` di
+  `database_driver.dart`-nya, dan `ProfileCommand` di `package:dartisan_cli`. Ganti nama milik
+  Anda, atau sembunyikan nama dari package itu di import, bila `dart analyze` melaporkan
+  bentrokan.
+
+## Kembali ke 1.36
+
+Kode Anda kembali bersama package-nya: `truncate(cascade: true)`, `listDirectory`, dan nama baru
+lainnya tidak bisa dikompilasi dengan 1.36.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya lalu restart server, worker, dan scheduler
+  ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)), bukan dengan swap: supervisor-nya
+  akan tetap yang dari 1.37. Dengan `CACHE_STORE=file`, hentikan dulu semua proses.
+- **Di `.env`** tidak ada yang harus dihapus: 1.36 mengabaikan `HTTP_SEND_TIMEOUT` dan
+  `PULSE_WORK_QUERY_THRESHOLD`.
+- **Di project**, kembalikan revisi dari sebelum upgrade, beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang dibuat dengan
+  1.37 tidak boleh di-deploy lagi: build ulang.
+- **Di skrip**, `migrate:rollback --step=N` kembali menghitung batch.
+
+1.37 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan worker dari
+kedua versi bisa berjalan berdampingan di satu database dan satu Redis selama Anda berpindah, dan
+juga selama Anda kembali.
+
+## Upgrade ke 1.36
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.35.x, baik yang berhenti di 1.36
+maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak kompatibel di 1.36
+disebutkan di sini. Setiap butir diawali dengan apa yang harus dikerjakan atau apa yang
+kini berlaku, dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya. 1.36
+mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.35. Aplikasi yang masih di 1.34
+mengerjakan [Upgrade ke 1.35](#upgrade-ke-135) di bawah lebih dulu.
+
+Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
+1.36, tulis sendiri `">=1.36.0 <1.37.0"` untuk semua package Daravel, lalu jalankan
+`dart pub upgrade`: `^1.36.0` juga mengambil versi sesudahnya. 1.36 tidak membawa
+migration sendiri, dan tidak ada pengaturan yang harus diubah.
+
+Restart server pada deploy pertama, jangan memakai swap: supervisor dari 1.35 tidak bisa
+memberi tahu `bin/server serve:swap` bagaimana swap itu berakhir. Mulai deploy berikutnya
+perintah itu bisa Anda pakai, asalkan `bin/server.dart` meneruskan argumennya
+(`Application.serveWith(createApp, arguments: args)`)
+([Deployment](deployment.md#menunggu-hasilnya)).
+
+Periksa dua hal lebih dulu. Compiler dan start tidak melaporkannya, dan test hanya
+melaporkannya bila melewati tempatnya:
+
+- **Closure `async` yang membangun query.** Kini ditolak. Sebelumnya, kondisi yang
+  ditambahkan setelah `await` pertamanya tidak ikut ke dalam query
+  ([di bawah](#136-yang-gagal-saat-berjalan)).
+- **Hook `Gate.after` yang mengembalikan `true`.** Hook itu tidak lagi membuka apa yang
+  ditolak policy, jadi user yang mengandalkannya mendapat `403`
+  ([di bawah](#136-yang-gagal-saat-berjalan)).
 
 ### 1.36: yang bisa menghentikan start
 <!-- sha256:90e6d44ab8e2 -->
@@ -244,7 +458,7 @@ pun.
   `encryptStringSync()` pada `Encrypter`. Hapus milik Anda
   (`git grep -nE "extension (.* )?on (ColumnDefinition|Blueprint|Encrypter)" -- '*.dart'`).
 
-## Kembali ke 1.35
+### Kembali ke 1.35
 <!-- sha256:33c942453525 -->
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru, misalnya
