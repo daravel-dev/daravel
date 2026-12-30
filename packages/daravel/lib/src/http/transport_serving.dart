@@ -92,7 +92,15 @@ extension _TransportServing on ServerEngine {
         // what a request that asked for the stop waits for. It cannot wait
         // for the close itself, which waits for that request. The close may
         // fail at once, before it is awaited below.
-        final closing = _ofListener(listener.close)..ignore();
+        final closing = _ofListener(() async {
+          try {
+            await listener.close();
+          } on Object {
+            // Before a handler that ends now gives its turn to another.
+            _isCutOff = true;
+            rethrow;
+          }
+        })..ignore();
         if (!_closed.isCompleted) {
           _closed.complete();
         }

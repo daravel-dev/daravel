@@ -1082,6 +1082,36 @@ void main() {
       expect(engine.stopCensus!.hasLosses, isTrue);
     });
 
+    test('a transport whose close fails: nor when the handler in front ends '
+        'at that moment', () async {
+      final transport = _FakeTransport('fake-broken-at-once')
+        ..closeError = StateError('no such listener');
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-broken-at-once',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      transport.onClose = release.complete;
+      await engine.stop();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+    });
+
     test('a transport that tells of its failed close where it was bound ends '
         'the stop at once', () async {
       final transport = _FakeTransport('fake-zone')..closesWithBound = true;
@@ -1169,6 +1199,9 @@ final class _FakeTransport implements ServerTransport {
   bool closesWithBound = false;
   late final Completer<void> closing;
   Object? closeError;
+
+  /// Called as the listener is asked to close.
+  void Function()? onClose;
   bool forceCloseHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
@@ -1222,15 +1255,18 @@ final class _FakeTransport implements ServerTransport {
     }
     _onExchange = onExchange;
     return listener = _FakeListener(
-      closing: () => closesWithBound
-          ? closing.future
-          : closeHangs
-          ? Completer<void>().future
-          : closeError != null
-          ? Future<void>.error(closeError!)
-          : closeUntilAnswered
-          ? Future.wait(_answers)
-          : Future<void>.value(),
+      closing: () {
+        onClose?.call();
+        return closesWithBound
+            ? closing.future
+            : closeHangs
+            ? Completer<void>().future
+            : closeError != null
+            ? Future<void>.error(closeError!)
+            : closeUntilAnswered
+            ? Future.wait(_answers)
+            : Future<void>.value();
+      },
       forceCloseHangs: forceCloseHangs,
     );
   }
@@ -1290,6 +1326,7 @@ final class _FakeExchange implements ServerTransportExchange {
   final Headers _headers;
   final Object? unreadable;
   bool failWrite = false;
+  bool failAbort = false;
 
   /// Whether a streamed body is written, to its end.
   bool readsBody = false;
@@ -1331,5 +1368,10 @@ final class _FakeExchange implements ServerTransportExchange {
   }
 
   @override
-  void abort() => aborted = true;
+  void abort() {
+    aborted = true;
+    if (failAbort) {
+      throw const SocketException('gone already');
+    }
+  }
 }
