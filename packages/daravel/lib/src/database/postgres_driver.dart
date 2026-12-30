@@ -14,6 +14,7 @@ import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/shared_result.dart';
 import 'advisory_lock.dart';
 import 'body_ends.dart';
 import 'column_rows.dart';
@@ -1019,11 +1020,25 @@ final class PostgresDriver
     return outcome.ended;
   }
 
+  /// The [connect] under way, for all that ask for it meanwhile.
+  SharedResult<void>? _connecting;
+
   @override
   Future<void> connect() async {
     if (_pool != null) {
       return;
     }
+    final connecting = _connecting ??= SharedResult(_connect);
+    try {
+      await connecting.value;
+    } finally {
+      if (identical(_connecting, connecting)) {
+        _connecting = null;
+      }
+    }
+  }
+
+  Future<void> _connect() async {
     final settings = PgSettings(
       endpoint: _endpoint,
       sslMode: _pgSslMode,
@@ -1080,6 +1095,7 @@ final class PostgresDriver
     // A connect() under way runs on (up to connectTimeout), then closes its
     // pool and fails with "Connection closed".
     _opening = null;
+    _connecting = null;
     final pool = _pool;
     _pool = null;
     if (pool == null) {
