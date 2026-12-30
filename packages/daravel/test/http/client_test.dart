@@ -147,6 +147,33 @@ void main() {
       });
     });
 
+    test('an interim answer is not taken for the answer', () async {
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      hints.listen(
+        (socket) => socket.listen((_) async {
+          socket.write(
+            'HTTP/1.1 103 Early Hints\r\nlink: </a.css>; rel=preload\r\n\r\n',
+          );
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.write(
+            'HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n',
+          );
+        }, onError: (Object _) {}),
+      );
+      await app.run(
+        () => expectLater(
+          Http.post('http://127.0.0.1:${hints.port}/', json: {'a': 1}),
+          throwsA(
+            isA<ConnectionException>()
+                .having((e) => e.message, 'message', contains('103'))
+                .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue),
+          ),
+        ),
+      );
+    });
+
     test('sends headers, query and bodies; reads the response', () async {
       await app.run(() async {
         final base = 'http://127.0.0.1:${server.port}';

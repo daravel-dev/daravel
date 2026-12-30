@@ -106,6 +106,27 @@ void main() {
       expect(open, 0, reason: 'the upstream connection was aborted');
     });
 
+    test('an interim answer is not taken for the answer', () async {
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      hints.listen(
+        (socket) => socket.listen((_) async {
+          socket.write(
+            'HTTP/1.1 103 Early Hints\r\nlink: </a.css>; rel=preload\r\n\r\n',
+          );
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.write('HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok');
+        }, onError: (Object _) {}),
+      );
+      await start('http://127.0.0.1:${hints.port}', const {});
+      final reply = await raw(
+        engine.port!,
+        'GET /legacy/page HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
+      );
+      expect(reply, startsWith('HTTP/1.1 502'));
+    });
+
     test('a header with bytes past ASCII reaches the upstream, a cookie as '
         'PHP reads it', () async {
       final seen = <String, List<String>?>{};

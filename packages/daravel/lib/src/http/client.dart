@@ -477,9 +477,19 @@ final class HttpClientFactory {
       }
     }
 
-    Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) {
+    Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) async {
       final time = left(); // First: past it, nothing is sent.
-      return _unlessCancelled(sent.close().timeout(time), token);
+      final answer = await _unlessCancelled(sent.close().timeout(time), token);
+      if (answer.statusCode < 200) {
+        // A 103, say, before the answer: dart:io takes it for the answer, and
+        // the one that follows for a mistake of the server.
+        _closeUnread(answer);
+        throw io.HttpException(
+          'The server sent an interim answer (${answer.statusCode}), behind '
+          'which the client cannot read',
+        );
+      }
+      return answer;
     }
 
     io.HttpClientRequest? outgoing;

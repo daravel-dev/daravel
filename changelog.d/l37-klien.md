@@ -18,6 +18,7 @@
 - HTTP client: a JSON `Content-Type` that the caller has set (`application/vnd.api+json`) is sent with a `json:` body; it was replaced by `application/json`. `ClientRequest.isJson` knows such a type too, as in Laravel.
 - HTTP client: an answer that is not compressed as its `Content-Encoding` says throws a `ConnectionException`, as in Laravel, which `retry()` and `breaker()` see; a `FormatException` of `dart:io` came out.
 - HTTP client: an attached file that grows while it is sent, such as a log, goes out as long as it was at first. The upload failed with "Content size exceeds specified contentLength".
+- HTTP client and `withUpstream`: a `103 Early Hints` (or another status below 200) that a server sends before its answer is no longer taken for the answer. `dart:io` cannot read on behind one, so the client throws a `ConnectionException` that says so, where it gave a response with status 103 and no body that `throwIfFailed()` let pass, and the proxy answers 502 and closes the connection. Turn early hints off for such a server.
 
 ### Upgrade notes
 

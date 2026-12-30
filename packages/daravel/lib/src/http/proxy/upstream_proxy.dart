@@ -155,6 +155,17 @@ final class UpstreamProxy {
         }
         return sending.close();
       }).timeout(left);
+      if (answer.statusCode < 200) {
+        // A 103, say: dart:io gives it as the answer, and not the one behind
+        // it. Its connection is of no more use.
+        unawaited(
+          answer.detachSocket().then<void>(
+            (socket) => socket.destroy(),
+            onError: (Object _) {},
+          ),
+        );
+        throw const HttpException(502, 'Bad Gateway');
+      }
       answered = true;
     } on TimeoutException {
       throw const HttpException(504, 'Gateway Timeout');
