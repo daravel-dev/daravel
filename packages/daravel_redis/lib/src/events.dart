@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 
 import 'client.dart';
 import 'connection.dart';
+import 'resp.dart';
 
 /// One stream entry: its id and fields.
 typedef _Entry = ({String id, Map<String, String> fields});
@@ -63,7 +64,11 @@ final class RedisEventStream {
   /// live ones, each once and in order.
   Stream<SseEvent> listen({String? lastEventId}) {
     final tails = _tails[client] ??= {};
-    final tail = tails[key] ??= _Tail(client, key, () => tails.remove(key));
+    final tail = tails[key] ??= _Tail(client, key, (tail) {
+      if (identical(tails[key], tail)) {
+        tails.remove(key);
+      }
+    });
     late final StreamController<SseEvent> out;
     StreamSubscription<_Entry>? live;
     // A header that is no stream id (`abc`, a part over 64 bits) is no
@@ -71,6 +76,7 @@ final class RedisEventStream {
     final from = lastEventId != null && _isId(lastEventId) ? lastEventId : null;
     var last = from;
     var caughtUp = false;
+    var ended = false;
     final waiting = <_Entry>[];
 
     void emit(_Entry entry) {
@@ -99,6 +105,12 @@ final class RedisEventStream {
         live = tail.entries.listen(
           (entry) => caughtUp ? emit(entry) : waiting.add(entry),
           onError: out.addError,
+          onDone: () {
+            ended = true;
+            if (caughtUp) {
+              unawaited(out.close());
+            }
+          },
         );
         try {
           // Live events start after this point; the catch-up reaches it.
@@ -115,10 +127,14 @@ final class RedisEventStream {
         waiting
           ..forEach(emit)
           ..clear();
+        if (ended) {
+          unawaited(out.close());
+        }
       },
       onCancel: () async {
         await live?.cancel();
-        await out.close();
+        // Not awaited: its end is told once this is over.
+        unawaited(out.close());
       },
     );
     return out.stream;
@@ -218,7 +234,7 @@ final class _Tail {
 
   final RedisClient client;
   final String key;
-  final void Function() _onIdle;
+  final void Function(_Tail tail) _onIdle;
   late final StreamController<_Entry> _controller;
   final Completer<void> _started = Completer<void>();
   RedisConnection? _connection;
@@ -258,14 +274,19 @@ final class _Tail {
               _controller.add(entry);
             }
           }
-        } on CacheUnreachableException {
+        } on Object catch (error) {
+          if (error is! CacheUnreachableException && !_isElsewhere(error)) {
+            rethrow;
+          }
           // Gone, or it cannot serve now (it loads its data set after the
-          // restart that ended the last connection).
+          // restart that ended the last connection), or another master of the
+          // cluster has the stream.
           final connection = _connection;
           _connection = null;
           await connection?.close();
           if (!_stopped) {
             await Future<void>.delayed(const Duration(milliseconds: 200));
+            await _findMaster();
           }
         }
       }
@@ -275,13 +296,33 @@ final class _Tail {
       }
       if (!_stopped) {
         _controller.addError(error, stack);
+        // Nothing comes after it: the next listener begins anew.
+        unawaited(_controller.close());
+        await _stop();
+      }
+    }
+  }
+
+  /// Whether [error] says that the stream moves to another master, or has.
+  static bool _isElsewhere(Object error) =>
+      error is RedisCommandException &&
+      const {'MOVED', 'ASK', 'TRYAGAIN'}.contains(error.code);
+
+  /// Reads the slot map of a cluster again: nothing else may ask for this
+  /// slot, and corrects it.
+  Future<void> _findMaster() async {
+    if (client case final RedisClusterClient cluster) {
+      try {
+        await cluster.refresh();
+      } on CacheUnreachableException {
+        // No node answers: the next round asks again.
       }
     }
   }
 
   Future<void> _stop() async {
     _stopped = true;
-    _onIdle();
+    _onIdle(this);
     final connection = _connection;
     _connection = null;
     await connection?.close();
