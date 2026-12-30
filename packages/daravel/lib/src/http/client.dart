@@ -550,17 +550,6 @@ final class HttpClientFactory {
         headers: headers,
         bodyBytes: bytes,
       );
-    } on _BodyError catch (error) {
-      // An attachment failed to read (or gave another length than it
-      // said): its own error, not a connection one.
-      guard?.excuse();
-      outgoing?.abort();
-      Error.throwWithStackTrace(error.error, error.stackTrace);
-    } on _SinkError catch (error) {
-      // The disk or file failed: its own error, not a connection one.
-      guard?.excuse();
-      outgoing?.abort();
-      Error.throwWithStackTrace(error.error, error.stackTrace);
     } on OperationCancelledException {
       // Nobody waits for the answer. Not a ConnectionException: that one is
       // tried again.
@@ -1467,6 +1456,16 @@ final class PendingRequest {
       } on ConnectionException catch (e, s) {
         error = e;
         stackTrace = s;
+      } on _BodyError catch (e) {
+        // An attachment failed to read (or gave another length than it
+        // said): its own error, not a connection one.
+        guard?.excuse();
+        Error.throwWithStackTrace(e.error, e.stackTrace);
+      } on _SinkError catch (e) {
+        // The disk or file failed, maybe with a ConnectionException of its
+        // own. The server has answered: a retry would ask it twice.
+        guard?.excuse();
+        Error.throwWithStackTrace(e.error, e.stackTrace);
       } on OperationCancelledException catch (e) {
         if (e.reason is PastDeadline) {
           guard?.cutOff();
