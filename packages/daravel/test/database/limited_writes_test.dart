@@ -969,6 +969,17 @@ void main() {
       }
     });
 
+    test("nor is an order in MariaDB's own comment lost", () {
+      final query = jobs()
+          .selectRaw('id, 10 - id AS n')
+          .orderByRaw('/*M! n */')
+          .limit(1);
+      expect(
+        () => QueryGrammar.forDialect(.mariadb).compileDelete(query.ast),
+        throwsUnsupportedError,
+      );
+    });
+
     test('with a limit', () {
       final query = jobs().where('status', 'x').orderBy('id').limit(3).ast;
       final [sqlite, postgres, mysql, mariadb] = [

@@ -1573,7 +1573,7 @@ abstract class QueryGrammar {
         _ => '${order.column}',
       };
       return Projection.namesIn(
-        Projection.withoutComments(sql.toLowerCase(), dialect: dialect),
+        Projection.withoutComments(sql, dialect: dialect).toLowerCase(),
       ).any(aliases.contains);
     });
   }
