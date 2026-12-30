@@ -40,7 +40,15 @@ Future<Response?> _redirectInvalid(
       request.expectsJson) {
     return null;
   }
-  var input = flashableInput(await request.all());
+  Map<String, Object?> sent;
+  try {
+    sent = await request.all();
+  } on HttpException {
+    // The body is what the application refuses with an error of its own: the
+    // visitor gets the form back without it.
+    sent = request.queryInput;
+  }
+  var input = flashableInput(sent);
   for (final key in dontFlash) {
     input = _forget(input, key)! as Map<String, Object?>;
   }

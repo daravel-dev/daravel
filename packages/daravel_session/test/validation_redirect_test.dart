@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:io' hide HttpException;
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
@@ -37,6 +37,16 @@ void main() {
               return {'ok': true};
             }
 
+            r.post('/import', (request) async {
+              try {
+                await request.all();
+              } on HttpException {
+                throw ValidationException.withMessages({
+                  'file': ['The file cannot be read.'],
+                });
+              }
+              return {'ok': true};
+            });
             r.post('/items', save);
             r.put('/items', save);
             r.get(
@@ -104,6 +114,23 @@ void main() {
     });
     expect(next.jsonMap['old'], 'Ana');
     expect(next.jsonMap['password'], isNull, reason: 'never flashed');
+  });
+
+  test('so it does when the body is what could not be read', () async {
+    final failed = await client.post(
+      '/import?name=Ana&password=secret',
+      form: {for (var i = 0; i < 2000; i++) 'row$i': '1'},
+      headers: {...browser, 'referer': 'http://localhost/form'},
+    );
+    expect(failed.status, 302);
+    expect(failed.headers.first('location'), 'http://localhost/form');
+    final cookie = failed.headers.all('set-cookie').first.split(';').first;
+    final next = await client.get('/form', headers: {'cookie': cookie});
+    expect(next.jsonMap['errors'], {
+      'file': ['The file cannot be read.'],
+    });
+    expect(next.jsonMap['old'], 'Ana', reason: 'the query can be read');
+    expect(next.jsonMap['password'], isNull);
   });
 
   test('a PHP session holds a ViewErrorBag, not an array', () async {
