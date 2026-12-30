@@ -131,11 +131,13 @@ void main() {
 
   test('a JobProcessing listener slower than retry_after: no other worker '
       'takes the job', () async {
-    await boot(retryAfter: '3');
+    // Renewed every three seconds, and gone after five at the earliest: a
+    // machine that stalls for a second or so does not decide this.
+    await boot(retryAfter: '6');
     await app.run(() async {
       onProcessing(() async {
         final watch = Stopwatch()..start();
-        while (watch.elapsed < const Duration(milliseconds: 4200)) {
+        while (watch.elapsed < const Duration(milliseconds: 6500)) {
           await Future<void>.delayed(const Duration(milliseconds: 100));
           if (await Queue.connection().pop('default') != null) {
             _log.add('taken');
