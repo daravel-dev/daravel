@@ -486,6 +486,10 @@ abstract base class Model extends _ModelHooks {
   // can have put the row back to any of them.
   Set<Object?> _keysWritten = const {};
   int _writing = 0;
+
+  // The columns written meanwhile by the inner ones: a rollback takes them
+  // back too.
+  Set<String> _columnsWritten = const {};
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
   bool _relationsShared = false;
@@ -1220,13 +1224,25 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Ends a write counted in [_writing]. When it [threw], the row can have
-  /// any key it had since the outermost one began.
+  /// any key it had since the outermost one began, and lack what was written
+  /// since then.
   void _endWrite({bool threw = false}) {
     if (threw && _keysWritten.isNotEmpty) {
       _unsureKeys = {...?_unsureKeys, ..._keysWritten};
     }
+    if (threw && _columnsWritten.isNotEmpty) {
+      _unsure = {..._unsure, ..._columnsWritten};
+    }
     if (--_writing == 0) {
       _keysWritten = const {};
+      _columnsWritten = const {};
+    }
+  }
+
+  /// Keeps [columns], just written, when an observer of another write did.
+  void _noteInner(Iterable<String> columns, {int outer = 0}) {
+    if (_writing > outer) {
+      _columnsWritten = {..._columnsWritten, ...columns};
     }
   }
 
@@ -1421,6 +1437,7 @@ abstract base class Model extends _ModelHooks {
     final before = _written;
     _written = _row.isEmpty ? written : {..._row, ...written};
     _settle(written.keys);
+    _noteInner(written.keys);
     _dropUnwrittenGenerated();
     _writing++;
     try {
@@ -1618,6 +1635,7 @@ abstract base class Model extends _ModelHooks {
           .builder
           .update(_forWrite(written));
       _markSaved(written);
+      _noteInner(written.keys);
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
@@ -1989,6 +2007,8 @@ abstract base class Model extends _ModelHooks {
       if (!wasUnsaved || given.containsKey(column)) {
         _settle([column]);
       }
+      // This one is counted already.
+      _noteInner([column, if (stamped) definition.updatedAt], outer: 1);
       if (!_unheard) {
         await _fire(ModelEvent.updated);
       }

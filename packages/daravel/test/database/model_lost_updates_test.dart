@@ -822,6 +822,83 @@ void modelLostUpdateTests(DatabaseOpener open) {
     expect(writes, isEmpty);
   });
 
+  group('what an observer wrote in a transaction that its error rolls back '
+      'is written by the next save:', () {
+    final kinds = <String, Future<void> Function(Doc)>{
+      'a save': (m) => m.save(),
+      'a quiet save': (m) => m.saveQuietly(),
+    };
+    for (final MapEntry(key: name, value: write) in kinds.entries) {
+      for (final event in ['updated', 'saved']) {
+        test('$name in $event', () async {
+          final doc = await make({'title': 'a', 'slug': 'a', 'hits': 0});
+          DocObserver.on[event] = (m) async {
+            DocObserver.on.clear();
+            m.setAttr('slug', 'b');
+            await write(m);
+            throw StateError(event);
+          };
+          doc.setAttr('title', 'b');
+          await expectLater(db.transaction(doc.save), throwsStateError);
+          expect(await stored(doc, 'slug'), 'a');
+          await doc.save();
+          expect(await stored(doc, 'title'), 'b');
+          expect(await stored(doc, 'slug'), 'b');
+        });
+      }
+    }
+
+    test('an increment in updated', () async {
+      final doc = await make({'title': 'a', 'hits': 1});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        await m.increment('hits', 2);
+        throw StateError('updated');
+      };
+      doc.setAttr('title', 'b');
+      await expectLater(db.transaction(doc.save), throwsStateError);
+      expect(await stored(doc, 'hits'), 1);
+      await doc.save();
+      expect(doc.getAttr<Object>('hits'), 3);
+      expect(await stored(doc, 'hits'), 3);
+    });
+
+    test('a save in the updated of an increment', () async {
+      final doc = await make({'slug': 'a', 'hits': 1});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+        throw StateError('updated');
+      };
+      await expectLater(
+        db.transaction(() => doc.increment('hits')),
+        throwsStateError,
+      );
+      await doc.save();
+      expect(await stored(doc, 'slug'), 'b');
+      expect(await stored(doc, 'hits'), 2);
+    });
+
+    test('and not once more after that', () async {
+      final doc = await make({'title': 'a', 'slug': 'a'});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+      };
+      doc.setAttr('title', 'b');
+      await doc.save();
+      DocObserver.on['updated'] = (m) => throw StateError('updated');
+      doc.setAttr('title', 'c');
+      await expectLater(doc.save(), throwsStateError);
+      DocObserver.on.clear();
+      writes.clear();
+      await doc.save();
+      expect(writes.single, isNot(contains('slug')));
+    });
+  });
+
   test('a save that nobody hears of asks once whether it has owners to '
       'touch', () async {
     final doc = await Unheard.definition.query(db: db).create({'title': 'a'});
