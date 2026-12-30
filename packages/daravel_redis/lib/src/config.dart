@@ -504,7 +504,7 @@ final class RedisConfig implements ConfigSection {
         ConfigIssue(
           ConfigIssueLevel.warning,
           'cache:clear deletes queued jobs: the cache and the queue are in '
-          'one Redis database, and the keys of the queue '
+          'one Redis database, and keys of the queue '
           '(${redis.queueNamespace}:...) begin with CACHE_PREFIX '
           '("${config.section<CacheConfig>().prefix}"). Set a CACHE_PREFIX '
           'that they do not begin with'
@@ -539,7 +539,9 @@ final class RedisConfig implements ConfigSection {
     final engine = redis.queueEngine == RedisQueueEngine.stream
         ? 'stream'
         : 'queue';
-    return '${redis.queueNamespace}:$engine:{'.startsWith(prefix);
+    final jobKeys = '${redis.queueNamespace}:$engine:{';
+    // Or the keys of one queue, when the prefix goes on into its name.
+    return jobKeys.startsWith(prefix) || prefix.startsWith(jobKeys);
   }
 
   @override

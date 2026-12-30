@@ -21,3 +21,4 @@
 - An `onOneServer()` or plain task with a short `withoutOverlapping(expiresAfter: ...)` could run beside itself when the cache store was slow just before it began: its lock had ended by then, and another scheduler had it. The task is left out there (`ScheduledTaskSkipped` with the reason `overlap`).
 - Horizon: a job that was released just as Horizon stopped its worker for the job's `timeout` had an exception counted that it never threw, and with `maxExceptions` failed one exception early.
 - `horizon:terminate --wait` said that Horizon is inactive, and ended with 0, when the status of a Horizon that it was waiting for went out of the cache store (`cache:clear`) or could not be read. It waits on, and says so.
+- `daravel_redis`: the warning that `cache:clear` deletes queued jobs also comes for a `CACHE_PREFIX` that goes on into the name of a queue (`daravel:queue:{orders}`).

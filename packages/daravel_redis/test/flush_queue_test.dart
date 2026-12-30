@@ -85,6 +85,11 @@ void main() {
         true,
       ),
       (
+        'the keys of one queue as the prefix',
+        {...together, 'CACHE_PREFIX': 'daravel:queue:{orders}'},
+        true,
+      ),
+      (
         'no prefix, in a cluster',
         {
           ...both,
