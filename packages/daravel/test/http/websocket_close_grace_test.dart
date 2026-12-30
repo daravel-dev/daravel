@@ -138,6 +138,77 @@ void main() {
     await clock.elapse(const Duration(milliseconds: 2));
     expect(done, isTrue);
   });
+
+  group('addStream ends', () {
+    late StreamController<Object?> source;
+    late Future<dynamic> added;
+    setUp(() {
+      source = StreamController<Object?>();
+      added = socket.addStream(source.stream);
+      addTearDown(() => unawaited(source.close()));
+    });
+
+    /// That [added] ended, and the source was let go.
+    Future<void> ended() async {
+      await added.timeout(const Duration(seconds: 2));
+      expect(source.hasListener, isFalse);
+    }
+
+    test('when the connection is destroyed while a frame waits', () async {
+      for (var i = 0; i < 3; i++) {
+        source.add(Uint8List(frame));
+      }
+      await pumpEventQueue();
+      expect(socket.bufferedBytes, greaterThan(0));
+      socket.abandon();
+      await ended();
+    });
+
+    test('when the connection is destroyed and the source is '
+        'silent', () async {
+      await pumpEventQueue();
+      socket.abandon();
+      await ended();
+    });
+
+    test('when the socket is closed and the source is silent', () async {
+      source.add(Uint8List(10));
+      await pumpEventQueue();
+      unawaited(socket.close(1000));
+      await clock.elapse(Duration.zero);
+      await ended();
+      expect(peer.closedWith, 1000);
+    });
+
+    test('with the error of the source', () async {
+      source.addError(StateError('it failed'));
+      await expectLater(added, throwsStateError);
+      expect(source.hasListener, isFalse);
+    });
+
+    test('at once on a socket that is closed already', () async {
+      socket.abandon();
+      final late = StreamController<Object?>();
+      addTearDown(() => unawaited(late.close()));
+      await socket.addStream(late.stream).timeout(const Duration(seconds: 2));
+      expect(late.hasListener, isFalse);
+    });
+
+    test('after its last frame, no faster than the socket takes '
+        'them', () async {
+      for (var i = 0; i < 6; i++) {
+        source.add(Uint8List(frame));
+      }
+      unawaited(source.close());
+      await pumpEventQueue();
+      expect(socket.bufferedBytes, frame, reason: 'one waits, no more');
+      for (var i = 0; i < 6; i++) {
+        await peer.read(frame);
+      }
+      await ended();
+      expect(peer.delivered + peer.held, 6 * frame);
+    });
+  });
 }
 
 /// Fake time: timers fire when [elapse] passes their time, in order.

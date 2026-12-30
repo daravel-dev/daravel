@@ -593,10 +593,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'and SIGTERM in an isolate of its own, until the process ends',
   ),
   'http/buffered_web_socket.dart': (
-    3,
+    4,
     'per WebSocket connection: the application\'s listen, the server\'s '
         'read for a handler that returned without listening, or an empty '
-        'stream for a listen after that read ended',
+        'stream for a listen after that read ended; and the stream the '
+        'application adds, cancelled when the socket closes',
   ),
   'http/websocket_guard.dart': (
     3,
