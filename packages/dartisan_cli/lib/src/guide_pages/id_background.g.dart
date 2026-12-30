@@ -317,18 +317,19 @@ final class PublishPost extends Job {
 <!-- /include -->
 
 Job didaftarkan berdasarkan nama di `bootstrap/jobs.dart`
-(`JobDefinition('publish-post', (json) => PublishPost(...))`), karena
-Daravel tidak memakai reflection. Driver: `sync`, `database` (tabel `jobs` /
-`failed_jobs` dari Laravel), dan `memory`. Retry, backoff, timeout, unique
-job, job middleware, `queue:work`, `queue:failed`, `queue:retry`, dan
+(`JobDefinition('publish-post', (json) => PublishPost(...))`), karena Daravel
+tidak memakai reflection. Driver: `sync`, `database` (tabel `jobs` /
+`failed_jobs` dari Laravel), dan `memory`. Retry, backoff, timeout, unique job,
+job middleware, `queue:work`, `queue:failed`, `queue:retry`, dan
 `queue:restart` didukung. Dispatch di dalam transaksi secara default ditunda
 sampai commit. Driver `sync` menjalankan job di dalam dispatch-nya dan tidak
-pernah mencobanya lagi: seperti di Laravel, job gagal pada exception pertamanya,
-berapa pun `tries` atau `retryUntil`-nya. Job berjalan di
-isolate yang men-dispatch: loop yang men-dispatch lewat driver ini tanpa I/O
-nyata (me-retry job yang langsung gagal lagi pada store di memori) dapat
-membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
-(`timeout`, batas waktu) baru menyala setelah loop selesai.
+pernah mencobanya lagi: seperti di Laravel, job gagal pada exception
+pertamanya, berapa pun `tries` atau `retryUntil`-nya. Berbeda dengan Laravel,
+dispatch-nya tidak melempar exception itu: job dicatat gagal dan `dispatch`
+selesai. Job berjalan di isolate yang men-dispatch: loop yang men-dispatch
+lewat driver ini tanpa I/O nyata (me-retry job yang langsung gagal lagi pada
+store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
+di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
 

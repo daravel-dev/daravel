@@ -20,3 +20,4 @@
 
 - `ServerEngine.stop(force: true)` no longer spreads the close of WebSockets: all clients of a server that is stopped so may connect elsewhere at the same moment. A stop without `force` spreads it as before.
 - A `ServerTransport` of your own: `ServerTransportResponse.bytes` is empty in every answer to a `HEAD`, and `contentLength` is the length to declare. One that counted the bytes for that declares 0 now.
+- A client or proxy that asks for an upgrade to anything but a WebSocket on a request with a body gets a `400` when its `Connection` line has more than 256 bytes to take out. No known one writes such a line; before, its body was left out without a word.

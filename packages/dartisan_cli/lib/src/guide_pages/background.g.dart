@@ -287,17 +287,18 @@ final class PublishPost extends Job {
 
 Jobs are registered by name in `bootstrap/jobs.dart`
 (`JobDefinition('publish-post', (json) => PublishPost(...))`), because
-Daravel does not use reflection. Drivers: `sync`, `database` (Laravel's
-`jobs` / `failed_jobs` tables) and `memory`. Retries, backoff, timeouts,
-unique jobs, job middleware, `queue:work`, `queue:failed`, `queue:retry` and
-`queue:restart` are supported. Dispatch inside a transaction is deferred
-until commit by default. The `sync` driver runs a job inside its dispatch and
-never tries it again: as in Laravel it fails at its first exception, whatever
-its `tries` or `retryUntil`. It does so
-in the dispatching isolate: a loop that dispatches through it without real
-I/O (retrying jobs that fail again at once against an in-memory store) can
-keep the isolate busy with microtasks, so a timer around that loop (a
-`timeout`, a time budget) does not fire until the loop ends.
+Daravel does not use reflection. Drivers: `sync`, `database` (Laravel's `jobs`
+/ `failed_jobs` tables) and `memory`. Retries, backoff, timeouts, unique jobs,
+job middleware, `queue:work`, `queue:failed`, `queue:retry` and `queue:restart`
+are supported. Dispatch inside a transaction is deferred until commit by
+default. The `sync` driver runs a job inside its dispatch and never tries it
+again: as in Laravel it fails at its first exception, whatever its `tries` or
+`retryUntil`. Unlike in Laravel the dispatch does not throw that exception: the
+job is recorded as failed and `dispatch` returns. It runs in the dispatching
+isolate: a loop that dispatches through it without real I/O (retrying jobs that
+fail again at once against an in-memory store) can keep the isolate busy with
+microtasks, so a timer around that loop (a `timeout`, a time budget) does not
+fire until the loop ends.
 
 ### Attempts, timeouts and `retry_after`
 
