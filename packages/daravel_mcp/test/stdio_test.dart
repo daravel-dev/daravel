@@ -283,6 +283,72 @@ void main() {
     },
   );
 
+  group('an answer', () {
+    McpServerDefinition returning(Object? Function() handle) =>
+        McpServerDefinition(
+          name: 'odd',
+          tools: [
+            McpServerTool.from(
+              name: 'odd',
+              description: 'Returns what the test says.',
+              handle: (input, context) => handle(),
+            ),
+          ],
+        );
+
+    test('with a date in it is the one that HTTP gives', () async {
+      final stdio = StdioHarness(
+        app,
+        returning(() => {'at': DateTime.utc(2026, 12, 30)}),
+      )..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+      await stdio.response(1);
+      stdio.send(request(2, 'tools/call', {'name': 'odd'}));
+      final result = (await stdio.response(2))['result']! as Map;
+      expect(result['structuredContent'], {
+        'at': '2026-12-30T00:00:00.000000Z',
+      });
+      await stdio.close();
+    });
+
+    for (final version in ['2025-11-25', '2025-03-26']) {
+      test('that has no JSON is an error in $version, and the next request is '
+          'answered', () async {
+        final stdio = StdioHarness(
+          app,
+          returning(() => throw McpError(-32000, 'odd', data: double.nan)),
+        )..send(request(1, 'initialize', {'protocolVersion': version}));
+        await stdio.response(1);
+        final call = request(2, 'tools/call', {'name': 'odd'});
+        stdio.send(version == '2025-03-26' ? [call, request(3, 'ping')] : call);
+        stdio.send(request(4, 'ping'));
+        await stdio.response(4);
+        await stdio.close();
+        final answers = [
+          for (final line in stdio.messages)
+            if (line is List<Object?>) ...line else line,
+        ].cast<Map<String, Object?>>();
+        final failed = answers.singleWhere((a) => a['id'] == 2);
+        expect(failed['error'], containsPair('code', -32603));
+        expect(answers.map((a) => a['id']), contains(4));
+      });
+    }
+
+    test('comes also when the user cannot be looked up', () async {
+      var down = true;
+      final stdio = StdioHarness(
+        app,
+        server,
+        actingAs: () => down ? throw StateError('no database') : Member(1),
+      )..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+      expect((await stdio.response(1))['error'], containsPair('code', -32603));
+      down = false;
+      stdio.send(request(2, 'initialize', {'protocolVersion': '2025-11-25'}));
+      expect((await stdio.response(2))['result'], isNotNull);
+      await stdio.close();
+      expect(stdio.lines.join(), isNot(contains('no database')));
+    });
+  });
+
   test('garbage, long lines and batches in modern revisions', () async {
     final stdio = StdioHarness(app, server)
       ..raw('not json\n')
