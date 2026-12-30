@@ -116,6 +116,23 @@ void main() {
     );
   }
 
+  test(
+    'an advisory lock taken by a statement that failed is given back',
+    () async {
+      final db = await open();
+      const sql = 'SELECT 1 / (pg_try_advisory_lock(918274)::int - 1)';
+      await expectLater(db.select(sql), throwsA(isA<Exception>()));
+      expect(await isFree(918274), isTrue, reason: 'alone');
+      await expectLater(
+        db.transaction((tx) => tx.select(sql)),
+        throwsA(isA<Exception>()),
+      );
+      expect(await isFree(918274), isTrue, reason: 'in a transaction');
+      await expectLater(db.unprepared(sql), throwsA(isA<Exception>()));
+      expect(await isFree(918274), isTrue, reason: 'in a script');
+    },
+  );
+
   test('a moment written in two pieces is that of each run', () async {
     final db = await open();
     const sql = "SELECT 'no'\n'w'::timestamptz AS at";
