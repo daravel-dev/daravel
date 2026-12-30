@@ -366,11 +366,11 @@ class HasMany<R extends Model> extends Relation<R> {
   final String localKey;
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => Relation._ofKey(
-    related.query(db: db),
-    foreignKey,
-    parent.attributes[localKey],
-  );
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
+    final key = parent.attributes[localKey];
+    return Relation._ofKey(related.query(db: db), foreignKey, key)
+      ..giveNew({foreignKey: key});
+  }
 
   /// How many parents one eager load query reads the rows of.
   int get _batchSize => 500;
@@ -1387,9 +1387,11 @@ class MorphMany<R extends Model> extends HasMany<R> {
   final String morphType;
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => super
-      .queryFor(parent, db)
-      .where(morphType, Relation.morphClassOf(parent.modelDefinition));
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
+    final type = Relation.morphClassOf(parent.modelDefinition);
+    return super.queryFor(parent, db).where(morphType, type)
+      ..giveNew({morphType: type});
+  }
 
   @override
   Future<void> eagerLoad(

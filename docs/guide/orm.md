@@ -447,6 +447,13 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+What the query of a `hasMany`, `hasOne`, `morphMany` or `morphOne` relation
+makes belongs to the parent, as in Laravel:
+`user.relatedQuery<Post>('posts').create({'title': 'Hello'})` sets `user_id`,
+and so do `make`, `firstOrNew`, `firstOrCreate`, `createOrFirst` and
+`updateOrCreate`. A model made by the query of a `belongsToMany` is not
+attached: `attach` it.
+
 `attach`, `detach`, `sync`, `toggle` and `updateExistingPivot` take keys or
 models. Of a model they use the column the pivot points at: the relation's
 `relatedKey`, `id` unless you name another.

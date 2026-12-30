@@ -470,6 +470,13 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+Model yang dibuat oleh query relasi `hasMany`, `hasOne`, `morphMany`, atau
+`morphOne` menjadi milik induknya, seperti di Laravel:
+`user.relatedQuery<Post>('posts').create({'title': 'Hello'})` mengisi
+`user_id`, begitu juga `make`, `firstOrNew`, `firstOrCreate`, `createOrFirst`,
+dan `updateOrCreate`. Model yang dibuat oleh query `belongsToMany` tidak
+dipasang: pakai `attach`.
+
 `attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
 model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
 relasinya, yaitu `id` kecuali Anda menyebut yang lain.

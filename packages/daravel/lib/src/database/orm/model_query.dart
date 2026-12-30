@@ -59,6 +59,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     _autoload = other._autoload;
     _only = other._only;
     _within = other._within;
+    _given = other._given;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
   }
 
@@ -86,6 +87,9 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   // The loads without a constraint that this query is part of.
   _PlainLoad? _within;
+
+  // What each model this query makes is given ([giveNew]).
+  Map<String, Object?> _given = const {};
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -1229,6 +1233,11 @@ final class ModelQuery<T extends Model> implements Subquery {
   @internal
   void holdOnly(WhereClause Function() condition) => _only = condition;
 
+  /// Has every model that this query makes hold [values], over what its
+  /// caller gives: the foreign key of the parent a relation's query is of.
+  @internal
+  void giveNew(Map<String, Object?> values) => _given = {..._given, ...values};
+
   /// The builder this query runs: a copy with the global scopes, the soft
   /// delete constraint and the `withCount` columns applied. The query itself
   /// is left as it is, so it can be extended and run again.
@@ -1853,16 +1862,24 @@ final class ModelQuery<T extends Model> implements Subquery {
   // Writes
   // ---------------------------------------------------------------------------
 
-  /// Creates and saves a model.
+  /// Creates and saves a model. Of the query of a `hasMany`, `hasOne`,
+  /// `morphMany` or `morphOne` relation
+  /// (`user.relatedQuery<Post>('posts').create({...})`) it belongs to the
+  /// parent, as in Laravel, whatever [attributes] say; so does one that
+  /// [make], [firstOrNew], [firstOrCreate], [createOrFirst] and
+  /// [updateOrCreate] make.
   Future<T> create([Map<String, Object?> attributes = const {}]) async {
-    final model = definition.newInstance(attributes, _db);
+    final model = make(attributes);
     await model.save();
     return model;
   }
 
   /// Creates without saving.
-  T make([Map<String, Object?> attributes = const {}]) =>
-      definition.newInstance(attributes, _db);
+  T make([Map<String, Object?> attributes = const {}]) {
+    final model = definition.newInstance(attributes, _db);
+    _given.forEach(model.setAttr);
+    return model;
+  }
 
   /// The row matching [attributes], or one created with [values] too;
   /// when another request creates it first, that row (through
@@ -2128,6 +2145,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
       .._only = _only
+      .._given = _given
       .._withoutNamedScopes.addAll(_withoutNamedScopes);
     final alias = _tableAlias;
     if (alias != null) {
