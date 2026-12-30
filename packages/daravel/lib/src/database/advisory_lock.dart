@@ -89,6 +89,8 @@ final class AdvisoryLock {
   /// the work goes on. Whoever takes the lock then is held up here for as
   /// long as that work can still commit. To be asked before anything is read
   /// in [tx], so that what is read is what the other process committed.
+  /// Only in the body of [tx] itself, not in that of another transaction begun
+  /// in it: the lock is given back at the end of the one whose body asks.
   Future<bool> join(QueryExecutor tx) async => await _join?.call(tx) ?? true;
 
   /// Lets the lock go. Never throws: the lock ends with its connection, and

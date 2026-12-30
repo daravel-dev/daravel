@@ -1634,7 +1634,11 @@ final class MySqlDriver
         if ('${await ask("SELECT GET_LOCK('$work', 0) AS taken")}' != '1') {
           return false;
         }
-        (_joined[session] ??= {}).add(work);
+        if (!(_joined[session] ??= {}).add(work)) {
+          // Another join of this transaction was as fast, and it is given back
+          // once.
+          await ask("SELECT RELEASE_LOCK('$work') AS answer");
+        }
         return true;
       },
       release: end,

@@ -360,6 +360,32 @@ void main() {
       }
     }, timeout: const Timeout(Duration(seconds: 40)));
 
+    test('that two ask for at once is taken once', () async {
+      final db = await open(queryTimeout: const Duration(seconds: 1));
+      addTearDown(db.close);
+      server.other = (_, text) => switch (text) {
+        _ when text.contains('DATABASE()') => MySqlReply.texts({'name': 'd'}),
+        _ when text.contains('GET_LOCK') => MySqlReply.texts({
+          text.contains('taken') ? 'taken' : 'answer': '1',
+        }),
+        _ when text.contains('RELEASE_LOCK') => MySqlReply.texts({
+          'answer': '1',
+        }),
+        _ => null,
+      };
+      final lock = (await db.advisoryLock('migrate', wait: Duration.zero))!;
+      addTearDown(lock.release);
+      expect(
+        await db.transaction(
+          (tx) => Future.wait([lock.join(tx), lock.join(tx), lock.join(tx)]),
+        ),
+        [true, true, true],
+      );
+      int sent(String what) =>
+          server.texts.where((text) => text.contains(what)).length;
+      expect(sent('RELEASE_LOCK'), sent(' AS taken'));
+    });
+
     test('fails when the server does not answer to it', () async {
       final db = await open();
       addTearDown(db.close);
