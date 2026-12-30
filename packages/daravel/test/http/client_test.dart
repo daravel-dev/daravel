@@ -109,6 +109,9 @@ void main() {
           'type': request.headers.contentType?.mimeType,
           'body': body,
         });
+        if (request.uri.path == '/damaged') {
+          request.response.headers.set('content-encoding', 'gzip');
+        }
         if (request.uri.path == '/slow') {
           await Future<void>.delayed(const Duration(seconds: 2));
         }
@@ -121,6 +124,28 @@ void main() {
       });
     });
     tearDown(() => server.close(force: true));
+
+    test('an answer that is not compressed as it says is a failed '
+        'connection', () async {
+      await app.run(() async {
+        final url = 'http://127.0.0.1:${server.port}/damaged';
+        final file = File(
+          '${Directory.systemTemp.createTempSync('daravel_gz').path}/a',
+        );
+        addTearDown(() => file.parent.deleteSync(recursive: true));
+        final failed = throwsA(
+          isA<ConnectionException>()
+              .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue)
+              .having((e) => e.isTimeout, 'isTimeout', isFalse),
+        );
+        await expectLater(Http.get(url), failed);
+        await expectLater(Http.sinkToFile(file).get(url), failed);
+        expect(file.parent.listSync(), isEmpty);
+        received.clear();
+        await expectLater(Http.retry(2, delay: Duration.zero).get(url), failed);
+        expect(received, hasLength(2));
+      });
+    });
 
     test('sends headers, query and bodies; reads the response', () async {
       await app.run(() async {

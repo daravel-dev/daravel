@@ -16,6 +16,7 @@
 - `withUpstream`: a request with a header that holds bytes past ASCII reaches Laravel, each such byte as `%XX` (`dart:io` sends no others). It was answered 500: a visitor whose cookie a script had set to `José`, or whose city a proxy in front had added as `São Paulo`, saw no page of the Laravel application.
 - HTTP client: `asForm()` sends a `json:` map as Laravel does, with `http_build_query`: `items[0][price]=p_1` for lists and maps, `1` and `0` for booleans, and nothing for `null`. The other side got `[{price: p_1}]`, `true` and the text `null`.
 - HTTP client: a JSON `Content-Type` that the caller has set (`application/vnd.api+json`) is sent with a `json:` body; it was replaced by `application/json`. `ClientRequest.isJson` knows such a type too, as in Laravel.
+- HTTP client: an answer that is not compressed as its `Content-Encoding` says throws a `ConnectionException`, as in Laravel, which `retry()` and `breaker()` see; a `FormatException` of `dart:io` came out.
 
 ### Upgrade notes
 

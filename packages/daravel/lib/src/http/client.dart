@@ -535,7 +535,7 @@ final class HttpClientFactory {
         redirected?.call();
         // To its end, so that the connection can be used again.
         await _readBody(
-          incoming,
+          _decoded(incoming),
           restFor(incoming),
           null,
           request.url,
@@ -573,9 +573,10 @@ final class HttpClientFactory {
         }
       });
       _refuseDeclared(incoming, maxBytes, request.url, last);
+      final body = _decoded(incoming);
       if (sink != null && incoming.statusCode ~/ 100 == 2) {
         final written = await _sinkBody(
-          incoming,
+          body,
           rest,
           maxBytes,
           request.url,
@@ -593,7 +594,7 @@ final class HttpClientFactory {
         );
       }
       final bytes = await _readBody(
-        incoming,
+        body,
         rest,
         maxBytes,
         request.url,
@@ -843,6 +844,17 @@ final class HttpClientFactory {
   /// How long a failed download waits for its sink to remove what it
   /// wrote.
   static const Duration _sinkCleanup = Duration(seconds: 2);
+
+  /// The body of [incoming]. One that is not compressed as its
+  /// `Content-Encoding` says fails with a [FormatException] in dart:io: it is
+  /// a failure of the server like any other, as in Laravel.
+  static Stream<List<int>> _decoded(io.HttpClientResponse incoming) =>
+      incoming.handleError(
+        (Object _) => throw const io.HttpException(
+          'The body is not compressed as its Content-Encoding says',
+        ),
+        test: (error) => error is FormatException,
+      );
 
   /// Closes the connection of a response whose body nobody listens to.
   static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
