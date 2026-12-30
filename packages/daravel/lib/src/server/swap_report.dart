@@ -113,7 +113,7 @@ final class SwapReport {
 
   /// The swap is over, and the server serves on [ports] and runs [program],
   /// but for the processes [down], which have exited since and do not listen
-  /// again yet. The pids [left] of the release before could not be ended.
+  /// again yet. The pids [left] still run, though they are to serve no more.
   void ended({
     required bool swapped,
     required String message,
@@ -329,9 +329,10 @@ final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 ///   although another release asks, that of [program] (a path without links);
 ///   the line says why;
 /// - 2: no such server runs here, it stops or ended meanwhile, the new
-///   release has exited since it took over, a process of the one before could
-///   not be ended, or [timeout] is over (by default
-///   what the launcher gives a swap, and 10 seconds);
+///   release has exited since it took over, a process that is to serve no more
+///   could not be ended, whichever release serves, another swap came after this
+///   one and without [program] nothing tells which release asks, or [timeout]
+///   is over (by default what the launcher gives a swap, and 10 seconds);
 /// - 64: several run and [port] names none.
 ///
 /// [signal] sends the launcher its `SIGHUP`, or returns why it cannot.
@@ -442,6 +443,13 @@ Future<SwapAnswer> requestSwap(
   final lock = File(p.setExtension(file.path, '.lock'));
   final limit = timeout ?? before.limit + const Duration(seconds: 10);
   final waited = Stopwatch()..start();
+  int code(_Reported now, {required bool serves}) => now.left.isNotEmpty
+      ? 2
+      : !serves
+      ? 1
+      : now.down.isEmpty
+      ? 0
+      : 2;
   while (true) {
     // Asked first: a launcher writes the outcome before it gives the lock up.
     final held = await _isHeld(lock);
@@ -450,17 +458,21 @@ Future<SwapAnswer> requestSwap(
       return stopping;
     }
     if (now != null && now.id == before.id && now.swaps > before.swaps) {
-      if (now.program case final String runs
-          when program != null && now.swaps > before.swaps + 1) {
+      if (now.swaps > before.swaps + 1) {
         // Another swap was over before this looked, and the file tells of the
         // last one only: what runs now tells the rest.
+        final runs = now.program;
+        if (program == null || runs is! String) {
+          return (
+            code: 2,
+            message:
+                'Another swap came after the one asked for, and nothing tells '
+                'here how that one ended: the server runs $runs. ${now.message}',
+          );
+        }
         final serves = _isOfRelease(program, runs);
         return (
-          code: !serves
-              ? 1
-              : now.down.isEmpty && now.left.isEmpty
-              ? 0
-              : 2,
+          code: code(now, serves: serves),
           message:
               'Another swap came after the one asked for: '
               '${serves ? 'the release that asks serves' : '$program does not serve'}'
@@ -473,21 +485,14 @@ Future<SwapAnswer> requestSwap(
               runs == before.program &&
               !_isOfRelease(program, runs)) {
         return (
-          code: 1,
+          code: code(now, serves: false),
           message:
               '${now.message} That is not the release that asks, $program. '
               'Start the server anew by a path that a deploy moves, such as '
               '/srv/app/current/bin/server.',
         );
       }
-      return (
-        code: !now.swapped
-            ? 1
-            : now.down.isEmpty && now.left.isEmpty
-            ? 0
-            : 2,
-        message: now.message,
-      );
+      return (code: code(now, serves: now.swapped), message: now.message);
     }
     if (!held || (now != null && now.id != before.id)) {
       return (

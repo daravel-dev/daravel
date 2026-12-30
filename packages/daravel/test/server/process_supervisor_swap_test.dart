@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -511,34 +512,79 @@ void main() {
     });
   });
 
-  test('serve:swap learns that a process of the release before does not end, '
-      'whatever it is sent', () async {
-    final base = await Directory.systemTemp.createTemp('daravel_swap_');
-    addTearDown(() => deleteTempDirectory(base));
-    Directory(p.join(base.path, 'storage')).createSync();
-    final report = await SwapReport.open(
-      base.path,
-      port: port,
-      limit: const Duration(seconds: 20),
-      logger: Logger(minimumLevel: .critical),
-    );
-    addTearDown(report!.close);
-    final manager = supervisor()..report = report;
-    addTearDown(manager.stop);
-    unkillable.add(port);
-    await manager.start();
-    addTearDown(() => children.first.exit(-9));
-    final answer = await requestSwap(
+  group('serve:swap learns', () {
+    late Directory base;
+    late ProcessSupervisor manager;
+
+    setUp(() async {
+      base = await Directory.systemTemp.createTemp('daravel_swap_');
+      addTearDown(() => deleteTempDirectory(base));
+      Directory(p.join(base.path, 'storage')).createSync();
+      final report = await SwapReport.open(
+        base.path,
+        port: port,
+        limit: const Duration(seconds: 20),
+        logger: Logger(minimumLevel: .critical),
+      );
+      addTearDown(report!.close);
+      manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..report = report;
+      addTearDown(manager.stop);
+      addTearDown(() {
+        for (final child in children) {
+          child.exit(-9);
+        }
+      });
+    });
+
+    Future<SwapAnswer> ask() => requestSwap(
       [base.path],
       signal: (_) {
         manager.swap().ignore();
         return null;
       },
     );
-    expect(children.first.signals.last, ProcessSignal.sigkill);
-    expect(manager.generation, 1);
-    expect(answer.code, 2);
-    expect(answer.message, contains('1000 of the release before still runs'));
+
+    test('that a process of the release before does not end, whatever it is '
+        'sent, also once the next swap is rolled back', () async {
+      unkillable.add(port);
+      await manager.start();
+      final answer = await ask();
+      expect(children.first.signals.last, ProcessSignal.sigkill);
+      expect(manager.generation, 1);
+      expect(answer.code, 2);
+      expect(answer.message, contains('But pid 1000 still runs'));
+      // It has its port still.
+      final next = await ask();
+      expect(manager.generation, 1);
+      expect(next.message, contains('Swap rolled back: port $port'));
+      expect(next.message, contains('But pid 1000 still runs'));
+      expect(next.code, 2);
+    });
+
+    test('that a process of a release that was rolled back does not '
+        'end', () async {
+      await manager.start();
+      unkillable.add(port + 2);
+      ready[port + 3] = 503;
+      final answer = await ask();
+      expect(manager.generation, 0);
+      expect(answer.message, contains('Swap rolled back: process 1'));
+      expect(answer.message, contains('But pid 1002 still runs'));
+      expect(answer.code, 2);
+    });
+
+    test('after a rollback too which process does not listen', () async {
+      await manager.start();
+      ready[port + 2] = 503;
+      silent.add(port); // The one that is started again in its place.
+      children[0].exit(1);
+      expect((await ask()).code, 1);
+      final file = File(
+        p.join(base.path, 'storage', 'framework', 'server-$port.json'),
+      );
+      expect(jsonDecode(file.readAsStringSync()), containsPair('down', [0]));
+    });
   });
 
   test('a swap is over once the processes it had to kill have ended', () async {

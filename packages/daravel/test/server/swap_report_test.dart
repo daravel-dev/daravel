@@ -190,16 +190,23 @@ void main() {
     /// Release 2 asks; its swap ends as [first], the one after as [second].
     Future<SwapAnswer> outcome(
       ({bool swapped, String runs}) first,
-      ({bool swapped, String runs}) second,
-    ) async {
+      ({bool swapped, String runs}) second, {
+      String? program = two,
+      List<int> left = const [],
+    }) async {
       final report = await launcher(program: one);
       return ask(
-        program: two,
+        program: program,
         launcher: () {
           for (final (:swapped, :runs) in [first, second]) {
             report
               ..swapping()
-              ..ended(swapped: swapped, message: 'Over.', program: runs);
+              ..ended(
+                swapped: swapped,
+                message: 'Over.',
+                program: runs,
+                left: left,
+              );
           }
         },
       );
@@ -222,6 +229,43 @@ void main() {
       expect(answer.code, 0);
       expect(answer.message, contains(two));
     });
+
+    for (final runs in [two, three]) {
+      test('gets 2 when a process still runs that should not, whether it '
+          'serves (${runs == two}) or not', () async {
+        final last = (swapped: runs == three, runs: runs);
+        final answer = await outcome(
+          (swapped: true, runs: two),
+          last,
+          left: [1000],
+        );
+        expect(answer.code, 2);
+      });
+    }
+
+    test('gets 2 when it does not say which it is: nothing tells whether it '
+        'serves', () async {
+      final answer = await outcome(
+        (swapped: false, runs: one),
+        (swapped: true, runs: three),
+        program: null,
+      );
+      expect(answer.code, 2);
+      expect(answer.message, contains(three));
+    });
+  });
+
+  test('2 when a process of the release that was rolled back still '
+      'runs', () async {
+    final report = await launcher();
+    expect(
+      await ask(
+        launcher: () => report
+          ..swapping()
+          ..ended(swapped: false, message: 'One is left.', left: [1000]),
+      ),
+      (code: 2, message: 'One is left.'),
+    );
   });
 
   test('2 when the new release has taken over and does not listen any '

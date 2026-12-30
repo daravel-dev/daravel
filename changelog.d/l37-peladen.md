@@ -8,8 +8,8 @@
 - `APP_PROCESSES` and `SERVER_SWAP`: a `SIGHUP` (or `serve:swap`) before every process of a server that starts listens is refused with a warning. It was taken, and could end with both generations stopped. A deploy that starts the server and swaps it at once has to wait until it serves.
 - `APP_PROCESSES` and `SERVER_SWAP`: a server whose port another program has does not start: it waits up to 10 seconds for the port, with a warning, and fails then. It said that it listened, and stopped with exit code 1 some seconds later.
 - A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
-- `serve:swap` ends with 2, no longer with 0, when a process of the release before still runs two seconds after it was killed, and says which one.
-- `serve:swap`: when another swap was over before it looked, a deploy no longer gets the outcome of that one, but 0 when its own release serves and 1 when another does.
+- `serve:swap` ends with 2, no longer with 0 or 1, when a process that is to serve no more (of the release before, or of one that was rolled back) still runs two seconds after it was killed, and says which one, also after a later swap that is rolled back.
+- `serve:swap`: when another swap was over before it looked, a deploy no longer gets the outcome of that one, but 0 when its own release serves and 1 when another does, and 2 where it does not know its own release: run from source.
 - With one isolate (`APP_ISOLATES=1`) a call to an asynchronous service of the coordinator ends with a `CoordinatorTimeoutException` after its `timeout` (one second unless told otherwise), as with several isolates. It waited for as long as the service took. Give a call that needs longer a longer `timeout`. The services of the framework answer at once and are not concerned.
 - `Broadcaster.subscribe` throws a `StateError` once the application has closed it, where it opened a port that kept the isolate alive.
 

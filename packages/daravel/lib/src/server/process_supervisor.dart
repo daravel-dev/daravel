@@ -207,9 +207,6 @@ final class ProcessSupervisor {
   /// one before too.
   String? _sameAgain;
 
-  /// The pids that the last swap could not end.
-  List<int> _left = const [];
-
   final Future<Process> Function(
     String executable,
     List<String> arguments, {
@@ -1128,6 +1125,25 @@ final class ProcessSupervisor {
     } finally {
       _swapping = false;
     }
+    // Whatever the outcome: another swap may end before a deploy looks.
+    final down = [..._down.keys];
+    final left = [for (final child in _outgoing) child.pid];
+    void tell(String message, {required bool swapped}) => report?.ended(
+      swapped: swapped,
+      message: [
+        message,
+        if (down.isNotEmpty)
+          'But process ${down.join(', ')} has exited since and does not '
+              'listen again yet: the log of the server tells why.',
+        if (left.isNotEmpty)
+          'But pid ${left.join(', ')} still runs, though it was to end: it may '
+              'answer requests.',
+      ].join(' '),
+      ports: ports,
+      program: _executable,
+      down: down,
+      left: left,
+    );
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
         final again = _sameAgain;
@@ -1137,32 +1153,11 @@ final class ProcessSupervisor {
             '${processes == 1 ? 'port' : 'ports'} $_range. It runs '
             '$_executable${again == null ? '' : ' again: $again leads there'}.';
         logger.info(message);
-        final down = [..._down.keys], left = _left;
-        report?.ended(
-          swapped: true,
-          message: [
-            message,
-            if (down.isNotEmpty)
-              'But process ${down.join(', ')} has exited since and does not '
-                  'listen again yet: the log of the server tells why.',
-            if (left.isNotEmpty)
-              'But pid ${left.join(', ')} of the release before still runs, '
-                  'though it was killed.',
-          ].join(' '),
-          ports: ports,
-          program: _executable,
-          down: down,
-          left: left,
-        );
+        tell(message, swapped: true);
       case SwapRolledBack(:final reason):
         final message = 'Swap rolled back: $reason.';
         logger.error(message);
-        report?.ended(
-          swapped: false,
-          message: message,
-          ports: ports,
-          program: _executable,
-        );
+        tell(message, swapped: false);
     }
     onSwap?.call(outcome);
     return outcome;
@@ -1276,10 +1271,6 @@ final class ProcessSupervisor {
         _tellTakenOver(index, child),
     ]);
     await _retire([...old.where(_outgoing.contains)]);
-    _left = [
-      for (final child in old)
-        if (_outgoing.contains(child)) child.pid,
-    ];
     return Swapped(generation, watch.elapsed);
   }
 
