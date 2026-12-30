@@ -61,7 +61,8 @@ export 'src/openapi.dart';
 export 'src/package_registry.dart';
 export 'src/profile_command.dart' show ProfileCommand;
 export 'src/pub_commands.dart' hide checkoutNeeds;
-export 'src/project_commands.dart' hide sharedReadsCheck, unixSocketCheck;
+export 'src/project_commands.dart'
+    hide endBuild, sharedReadsCheck, unixSocketCheck;
 export 'src/stubs.dart';
 export 'src/generator.dart';
 export 'src/global_runner.dart';
