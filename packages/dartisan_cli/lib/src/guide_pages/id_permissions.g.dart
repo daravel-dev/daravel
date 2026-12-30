@@ -448,9 +448,9 @@ tipe, alias morph dan class-nya, dihitung sebagai dua di sana); cabut yang
 tidak boleh berlaku sebelum Anda mematikan team. Yang diberikan sejak saat itu
 tidak menyebut team. Di pivot yang di-upgrade `AddPermissionTeamFields`, ia
 masuk ke team `1`, default kolom team-nya. Di pivot yang dibuat selagi team
-menyala, oleh Laravel atau Daravel, kolom itu tidak punya default: PostgreSQL
-menolak barisnya, MySQL dan MariaDB menulisnya dengan team `0`, dan SQLite
-melewatkannya tanpa error. Beri dulu kolom team di kedua pivot sebuah default.
+menyala, oleh Laravel atau Daravel, kolom itu tidak punya default: PostgreSQL,
+MySQL, dan MariaDB menolak barisnya, dan SQLite melewatkannya tanpa error. Beri
+dulu kolom team di kedua pivot sebuah default.
 
 Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
 global bernama sama, karena SQL tidak menganggap dua null sama. Kedua

@@ -3274,8 +3274,10 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         try {
           await ana.assignRole('admin');
         } on QueryException catch (error) {
-          // not_null_violation
-          return '${error.previous}'.contains('23502') ? 'refused' : error;
+          // not_null_violation, and MySQL's name for a missing default.
+          return '${error.previous}'.contains(RegExp('23502|1364'))
+              ? 'refused'
+              : error;
         }
         final row = await DB.table('model_has_roles').first();
         return row == null ? 'left out' : row['team_id'];
@@ -3290,8 +3292,7 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       });
       expect(await givenWithoutTeams(), switch (dialect) {
         SqlDialect.sqlite => 'left out',
-        SqlDialect.postgres => 'refused',
-        _ => 0,
+        _ => 'refused',
       });
     });
 
