@@ -441,32 +441,30 @@ limiter.define(
 ```
 <!-- /include -->
 
-Respons membawa `X-RateLimit-Limit` dan `X-RateLimit-Remaining`; request
-yang terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
-`Retry-After` dan `X-RateLimit-Reset`. `throttle:60,1` (tanpa limiter
-bernama) menghitung per klien seperti Laravel: domain route yang cocok dan
-alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
-route di bawah batas itu pada satu domain berbagi bucket klien yang sama;
-limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Batas yang
-hanya kadang-kadang dikembalikan sebuah limiter memerlukan key sendiri (atau
-`Limit.none()` sebagai gantinya, bila keduanya tanpa key): beberapa batas
-dengan key yang sama dalam satu list dihitung dengan nama lain daripada satu
-batas saja. Batasnya
-dibagi oleh setiap isolate dalam proses melalui coordinator. Seperti
-Laravel, sebuah jendela dimulai pada hit pertama dan di-reset setelah
-`decay`. Dengan beberapa isolate, key dengan batas longgar (32 percobaan
-atau lebih) dilayani dari lease lokal kecil yang membesar untuk key yang
-ramai dan mengembalikan hit yang tidak
-terpakai: batasnya tidak pernah terlampaui (hit yang di-lease satu worker
-bisa sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat
-worker itu berhenti menerima request), dan coordinator tidak lagi dilibatkan
-di setiap request: request bersamaan untuk satu key di satu worker berbagi
-satu permintaan lease.
-Sebuah lease berakhir paling lambat bersama jendelanya, dan perubahan jam
-sistem tidak mengakhiri maupun memperpanjang jendela. `limiter.clear` langsung
-memulai hitungan sebuah key dari awal; selama paling lama 200 ms worker lain
-masih bisa memakai hit yang sudah mereka lease sebelumnya (jumlahnya tidak
-pernah lebih dari satu batas) atau menjawab `429` dari memori.
+Respons membawa `X-RateLimit-Limit` dan `X-RateLimit-Remaining`; request yang
+terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
+`Retry-After` dan `X-RateLimit-Reset`. `throttle:60,1` (tanpa limiter bernama)
+menghitung per pengguna seperti Laravel, dan tamu per domain route yang cocok
+dan alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
+route di bawah batas itu berbagi bucket pengguna yang sama; limiter bernama
+memakai key dari `Limit.by(...)`-nya sendiri. Batas yang hanya kadang-kadang
+dikembalikan sebuah limiter memerlukan key sendiri (atau `Limit.none()` sebagai
+gantinya, bila keduanya tanpa key): beberapa batas dengan key yang sama dalam
+satu list dihitung dengan nama lain daripada satu batas saja. Batasnya dibagi
+oleh setiap isolate dalam proses melalui coordinator. Seperti Laravel, sebuah
+jendela dimulai pada hit pertama dan di-reset setelah `decay`. Dengan beberapa
+isolate, key dengan batas longgar (32 percobaan atau lebih) dilayani dari lease
+lokal kecil yang membesar untuk key yang ramai dan mengembalikan hit yang tidak
+terpakai: batasnya tidak pernah terlampaui (hit yang di-lease satu worker bisa
+sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat worker
+itu berhenti menerima request), dan coordinator tidak lagi dilibatkan di setiap
+request: request bersamaan untuk satu key di satu worker berbagi satu
+permintaan lease. Sebuah lease berakhir paling lambat bersama jendelanya, dan
+perubahan jam sistem tidak mengakhiri maupun memperpanjang jendela.
+`limiter.clear` langsung memulai hitungan sebuah key dari awal; selama paling
+lama 200 ms worker lain masih bisa memakai hit yang sudah mereka lease
+sebelumnya (jumlahnya tidak pernah lebih dari satu batas) atau menjawab `429`
+dari memori.
 
 Coordinator menyimpan hitungan untuk sekitar 100.000 key. Setiap kali
 kelebihannya mencapai 6.250 key, jendela yang sudah berakhir dibuang. Hanya bila
@@ -899,7 +897,8 @@ Parameter hanya satu label dan masuk ke `request.routeParams` sebelum parameter
 path, sehingga `{tenant}` yang di-bind menjadi cakupan model sesudahnya. Route
 dengan domain dicoba lebih dulu, dan host dicocokkan tanpa port serta tanpa
 membedakan huruf besar. Alamat IPv6 tidak cocok dengan domain mana pun. Di
-belakang proxy, `TrustProxies` menentukan host yang dipakai.
+belakang proxy, `TRUSTED_PROXIES` dan `TRUSTED_HEADERS` menentukan host yang
+dipakai.
 
 `router.url()` menghasilkan URL absolut pada host itu, dengan skema dari base
 URL. Parameter host harus berupa nilai yang memang dilayani route: 1 sampai 63
@@ -1059,7 +1058,7 @@ dan shutdown masuk ke stderr. Output dari detached task milik aplikasi
 (`runDetached`) selama boot tidak dialihkan dan bisa masuk ke stdout. Jika
 laporan dibaca oleh sebuah tool, gunakan `--output=<path>`: file tersebut
 hanya berisi laporan, berupa JSON dengan `--json` atau teks tanpanya. Perintah ini juga tersedia lewat
-`run_command` di `mcp:serve`.
+`run_command` di `mcp:serve --allow-write`.
 
 CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.
 Service provider dapat menjalankan query database. Perintah ini memanggil

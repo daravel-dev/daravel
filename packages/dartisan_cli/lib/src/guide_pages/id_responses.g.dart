@@ -31,9 +31,9 @@ return Response.json({'theme': theme})
 Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
 tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
 singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
-adanya: middleware `EncryptCookies` dari Laravel belum punya padanan,
-sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
-terenkripsinya.
+adanya, dan cookie yang dienkripsi Laravel terbaca sebagai payload
+terenkripsinya, kecuali di route dalam group `web` dari
+[`daravel_session`](sessions.md#cookie).
 
 ## API resource
 
@@ -410,11 +410,12 @@ router.get(
   ),
 );
 
-// Byte yang sama, dari query builder.
+// Array tanpa pembungkus, dari query builder. Sebutkan kolomnya: DB.table
+// tidak mengenal kolom tersembunyi milik model, misalnya password.
 router.get(
   '/users/export',
   (request) => Response.stream(
-    DB.table('users').orderBy('id').streamJson(),
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').streamJson(),
     contentType: 'application/json',
   ),
 );
@@ -693,9 +694,10 @@ void sessionRoutes(Router router) {
   frame-nya berubah.
 - `publish` menerima seluruh state sesering state itu dihitung. Event yang
   sama dengan event terakhir yang dikirim dengan namanya tidak dikirim ke
-  mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
-  tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
-  phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
+  mana pun. Berikan `changeKey:` pada channel untuk membandingkan hal lain,
+  misalnya data tanpa field yang selalu berubah:
+  `SseStateChannel(changeKey: (event) => (event.event, phaseOf(event)))`.
+  Kunci itu dibandingkan dengan `==`, jadi kembalikan
   string atau record, bukan map. Nama yang diberikan dua kali dalam satu
   `publish` memakai yang terakhir. Seluruh daftar diperiksa dan di-encode
   sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa

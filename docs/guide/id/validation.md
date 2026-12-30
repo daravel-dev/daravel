@@ -305,9 +305,9 @@ atau host dengan escape persen tidak dikonversi, sehingga gagal di keduanya,
 di sini tanpa lookup. `email:dns` justru mengonversinya (punycode), seperti
 egulias.
 
-Keduanya membuat server mencari nama yang dikirim pengguna. Setiap lookup
-menambah latensi request (paling lama 2 detik, lalu aturannya gagal), jadi
-letakkan route yang memakainya di balik rate limit. Lookup berjalan lewat
+Keduanya membuat server mencari nama yang dikirim pengguna. Satu lookup bisa
+memakan waktu sampai 2 detik, dan `email:dns` bisa perlu beberapa lookup
+berturut-turut, jadi letakkan route yang memakainya di balik rate limit. Lookup berjalan lewat
 `DnsResolver` yang terdaftar di container (bawaannya `SystemDnsResolver`);
 di test, daftarkan `FakeDnsResolver` dari `daravel_test`, padanan
 `fakeDnsLookups` di Laravel. Dua perbedaan dari PHP: lookup sistem juga

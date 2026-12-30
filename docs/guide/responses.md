@@ -27,8 +27,8 @@ return Response.json({'theme': theme})
 Laravel's defaults (`path=/`, `httponly`, `samesite=lax`); without
 `maxAge` the cookie lasts for the browser session (`30.days` is Daravel's
 duration shorthand, see [Helpers](helpers.md#time)). Values are sent as
-given: Laravel's `EncryptCookies` middleware has no counterpart yet, so a
-cookie Laravel encrypted reads as its encrypted payload.
+given, and a cookie Laravel encrypted reads as its encrypted payload, except
+on routes in the `web` group of [`daravel_session`](sessions.md#cookies).
 
 ## API resources
 
@@ -391,11 +391,12 @@ router.get(
   ),
 );
 
-// The same bytes, from the query builder.
+// A bare array, from the query builder. Name the columns: DB.table knows
+// nothing of a model's hidden ones, such as the password.
 router.get(
   '/users/export',
   (request) => Response.stream(
-    DB.table('users').orderBy('id').streamJson(),
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').streamJson(),
     contentType: 'application/json',
   ),
 );
@@ -660,9 +661,10 @@ void sessionRoutes(Router router) {
 - A subscriber gets the last frame of each event name first, in the order
   the names first came, then only the events whose frame changed.
 - `publish` takes the whole state as often as it is computed. An event that
-  is the same as the last one sent under its name goes nowhere. Pass
-  `changeKey:` to compare something else, such as the data without a
-  volatile field: `changeKey: (event) => (event.event, phaseOf(event))`.
+  is the same as the last one sent under its name goes nowhere. Give the
+  channel a `changeKey:` to compare something else, such as the data without a
+  volatile field:
+  `SseStateChannel(changeKey: (event) => (event.event, phaseOf(event)))`.
   The key is compared with `==`, so return a string or a record, not a map.
   A name given twice in one `publish` keeps the last. The whole list is
   checked and encoded before anything changes, so a `publish` that throws

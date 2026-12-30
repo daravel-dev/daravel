@@ -413,27 +413,25 @@ limiter.define(
 
 Responses carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`; a limited
 request gets `429 {"message": "Too Many Attempts."}` with `Retry-After` and
-`X-RateLimit-Reset`. `throttle:60,1` (no named limiter) counts per client as
-Laravel does: the matched route's domain and the client address, never the
-`Host` header the client sends, so every route under that limit on one
-domain shares the client's bucket; a named limiter keys by its own
-`Limit.by(...)`. A limit that a limiter returns only sometimes needs a key of
-its own (or `Limit.none()` in its place, where neither has a key): limits with
-the same key in one list count under other names than one alone does.
-Limits are shared by every isolate of the process
-through the coordinator. Like Laravel, a window starts with the first hit
-and resets `decay` later. With several isolates, keys with generous limits
-(32 or more attempts) are served from small local leases that grow on hot
-keys and give unused hits back: the limit is never exceeded (a hit leased by
-one worker may briefly be unavailable to another, for at most 200 ms, even
-when that worker goes quiet), and the coordinator is no longer on every
-request: concurrent requests for one key on one worker share a single lease
-request.
-A lease ends with its window at the latest, and a change of the system's clock
-neither ends a window nor makes it longer. `limiter.clear` starts the count of
-a key again at once; for at most 200 ms the other workers may still spend what
-they had leased of it before (never more than one limit between them) or answer
-`429` from memory.
+`X-RateLimit-Reset`. `throttle:60,1` (no named limiter) counts per user as
+Laravel does, and a guest by the matched route's domain and the client address,
+never the `Host` header the client sends, so every route under that limit
+shares the user's bucket; a named limiter keys by its own `Limit.by(...)`. A
+limit that a limiter returns only sometimes needs a key of its own (or
+`Limit.none()` in its place, where neither has a key): limits with the same key
+in one list count under other names than one alone does. Limits are shared by
+every isolate of the process through the coordinator. Like Laravel, a window
+starts with the first hit and resets `decay` later. With several isolates, keys
+with generous limits (32 or more attempts) are served from small local leases
+that grow on hot keys and give unused hits back: the limit is never exceeded (a
+hit leased by one worker may briefly be unavailable to another, for at most 200
+ms, even when that worker goes quiet), and the coordinator is no longer on
+every request: concurrent requests for one key on one worker share a single
+lease request. A lease ends with its window at the latest, and a change of the
+system's clock neither ends a window nor makes it longer. `limiter.clear`
+starts the count of a key again at once; for at most 200 ms the other workers
+may still spend what they had leased of it before (never more than one limit
+between them) or answer `429` from memory.
 
 The coordinator keeps the counts of about 100,000 keys. Every 6,250 keys past
 that, it drops the windows that are over. Only if more than 100,000 are left does
@@ -826,7 +824,8 @@ router.get('/health', health).domain('api.example.com');
 A parameter is one label and lands in `request.routeParams` before the path's,
 so a bound `{tenant}` scopes the models after it. Routes with a domain are tried
 first, and the host is matched without its port or case. An IPv6 address matches
-no domain. Behind a proxy, `TrustProxies` decides which host counts.
+no domain. Behind a proxy, `TRUSTED_PROXIES` and `TRUSTED_HEADERS` decide which
+host counts.
 
 `router.url()` answers an absolute URL on that host, with the scheme of the base
 URL. A host parameter has to be one the route answers: 1 to 63 letters, digits,
@@ -972,7 +971,7 @@ messages go to stderr. Output written by the application's own detached
 tasks (`runDetached`) during boot is not redirected and can reach stdout.
 When a tool reads the report, give `--output=<path>`: the file holds the
 report alone, as JSON with `--json` or as text without it. The command is also available through `run_command`
-in `mcp:serve`.
+in `mcp:serve --allow-write`.
 
 The CLI boots the application fully, as for `route:list`. Service providers
 may query the database. The command calls
