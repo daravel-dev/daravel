@@ -1463,7 +1463,13 @@ final class ModelQuery<T extends Model> implements Subquery {
     }
     for (final entry in byRoot.entries) {
       final relation = definition.requireRelation(entry.key);
-      final own = rootConstraints[entry.key];
+      final asked = rootConstraints[entry.key];
+      // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
+      // out would bring the same rows again for each batch of parents.
+      final own = asked == null
+          ? null
+          : (ModelQuery<Model> query) =>
+                query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
       await relation.eagerLoad(
         models,
