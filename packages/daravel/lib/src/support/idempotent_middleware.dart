@@ -672,22 +672,30 @@ final class IdempotentMiddleware implements Middleware {
       );
     });
     Future<void> write() async {
-      if (await cache.add(record, value, ttl: ttl)) {
-        return;
-      }
-      limit.throwIfCancelled();
-      final Object? there;
-      try {
-        there = await cache.getIntact(record);
-      } on DamagedCacheEntryException {
-        return; // Of a run too.
-      }
-      final stored = _decode(there);
-      if (there == null ||
-          there == _ended ||
-          stored != null && replaces(stored)) {
+      for (var isAgain = false; ; isAgain = true) {
+        if (await cache.add(record, value, ttl: ttl)) {
+          return;
+        }
         limit.throwIfCancelled();
-        await cache.put(record, value, ttl: ttl);
+        final Object? there;
+        try {
+          there = await cache.getIntact(record);
+        } on DamagedCacheEntryException {
+          return; // Of a run too.
+        }
+        limit.throwIfCancelled();
+        if (there == null && !isAgain) {
+          // It has ended since. Not `put` yet: a request that ran meanwhile
+          // may have written its own record by now, which stays.
+          continue;
+        }
+        final stored = _decode(there);
+        if (there == null ||
+            there == _ended ||
+            stored != null && replaces(stored)) {
+          await cache.put(record, value, ttl: ttl);
+        }
+        return;
       }
     }
 

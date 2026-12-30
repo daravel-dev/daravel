@@ -198,6 +198,17 @@ void main() {
       );
     }
 
+    test('the answer of a request that ran meanwhile is not replaced by '
+        'that of one that lost its lock', () async {
+      await boot(const Duration(seconds: 2));
+      // The record of the one that ran meanwhile.
+      const newer = '{"f":"of the other","s":201,"h":{},"b":""}';
+      meanwhile = () => store.overtaking = newer;
+      expect(await order(), (201, '{"order":1}', false));
+      expect(store.overtaking, isNull);
+      expect(await store.get(store.overtakenKey!), newer);
+    });
+
     test('an entry that is damaged by the end of the run stays: it is of a '
         'run too', () async {
       await boot(const Duration(seconds: 2));
@@ -251,6 +262,12 @@ final class _HangingStore
   /// Whether each value is there and cannot be read, until the next [put].
   bool damaged = false;
 
+  /// What another request writes under the next key that `add` is asked for:
+  /// `add` finds an entry there that ends before it is read, and this comes
+  /// right after that read.
+  String? overtaking;
+  String? overtakenKey;
+
   /// Whether a lock was gone when it was to be extended.
   bool lockLost = false;
 
@@ -263,11 +280,18 @@ final class _HangingStore
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> getStrict(String key) async => damaged
-      ? throw const DamagedCacheEntryException('in a test')
-      : ended
-      ? null
-      : await _memory.get(key);
+  Future<Object?> getStrict(String key) async {
+    if (overtaking case final newer? when key == overtakenKey) {
+      overtaking = null;
+      await _memory.put(key, newer);
+      return null;
+    }
+    return damaged
+        ? throw const DamagedCacheEntryException('in a test')
+        : ended
+        ? null
+        : await _memory.get(key);
+  }
 
   @override
   Future<Object?> get(String key) => getStrict(key);
@@ -275,6 +299,10 @@ final class _HangingStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (ended || damaged) {
+      return false;
+    }
+    if (overtaking != null) {
+      overtakenKey = key;
       return false;
     }
     if (hangs) {
