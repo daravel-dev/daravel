@@ -352,6 +352,22 @@ void main() {
   });
 
   group('manifest (static:hash)', () {
+    test('writing it hashes a file again whose size and time are as before '
+        '(a deployment that keeps the times)', () {
+      final file = File(p.join(public, 'neo.css'));
+      final files = StaticFiles(public)..scan();
+      final old = files.version('neo.css')!;
+      final time = file.lastModifiedSync();
+      write('public/neo.css', 'x' * file.lengthSync());
+      file.setLastModifiedSync(time);
+      files.writeManifest();
+      expect(files.version('neo.css'), isNot(old));
+      expect(
+        File(p.join(public, StaticFiles.manifestName)).readAsStringSync(),
+        isNot(contains(old)),
+      );
+    });
+
     test('a recorded version is used while size and time match', () async {
       final files = StaticFiles(public)..scan();
       final real = files.version('neo.css')!;
