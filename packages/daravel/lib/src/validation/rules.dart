@@ -4043,12 +4043,13 @@ final class UniqueRule extends Rule {
     // A list or a map from the request: Laravel's `where` binds the first
     // value of it, flattened (`Builder::flattenValue`); an empty one, and
     // `false`, match nothing. Binding the list itself failed (a 500).
-    final value = _bindable(_firstFlat(c.value));
+    var query = db.table(_table(table));
+    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(query));
     if (value == _noMatch) {
       return null;
     }
     // The builder quotes identifiers for the connection's dialect.
-    var query = db.table(_table(table)).where(_identifier(col), value);
+    query = query.where(_identifier(col), value);
     final ignoreFrom = this.ignoreFrom;
     final skipped = ignoreFrom != null
         ? _ofField(c, _Reading.key, ignoreFrom, skippedKey)
@@ -4069,11 +4070,22 @@ const Object _noMatch = Object();
 /// does in effect: `true` is `"1"` there, so `1` here (a boolean binding
 /// fails against a number column on PostgreSQL); `false` is `""`, which
 /// no key holds: [_noMatch].
-Object? _bindable(Object? value) => switch (value) {
-  true => 1,
+///
+/// With [mysql] a number, and so `true`, is its text, as in Laravel's
+/// `DatabasePresenceVerifier::prepareValue`: there a column of texts is
+/// turned into numbers to be compared with one.
+Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
+  true => mysql ? '1' : 1,
   false => _noMatch,
+  final int number when mysql => '$number',
+  final double number when mysql =>
+    number.abs() < 9007199254740992.0 && number == number.truncateToDouble()
+        ? '${number.toInt()}'
+        : '$number',
   _ => value,
 };
+
+bool _isMySql(QueryBuilder query) => query.dialect?.isMySqlFamily ?? false;
 
 /// Laravel's `Builder::flattenValue` for `where`: a list or a map gives its
 /// first value, depth first; an empty one gives [_noMatch]. Other values
@@ -4153,6 +4165,8 @@ final class ExistsRule extends Rule {
       final Map<Object?, Object?> map => map.values.toList(),
       final other => other,
     };
+    final query = db.table(_table(table));
+    final mysql = _isMySql(query);
     if (value is List<Object?>) {
       // 13.x validateExists (1039-1059) and getMultiCount: every distinct
       // value (array_unique compares as text) must be found, counted with
@@ -4181,24 +4195,24 @@ final class ExistsRule extends Rule {
       }
       final bindings = [
         for (final v in distinct.values)
-          if (_bindable(v) case final b? when b != _noMatch) b,
+          if (_bindable(v, mysql: mysql) case final b? when b != _noMatch) b,
       ];
       if (bindings.length < distinct.length) {
         // `false` or `null`: no row holds it.
         return 'exists';
       }
       final found = await _constrained(
-        db.table(_table(table)).whereIn(_identifier(col), bindings),
+        query.whereIn(_identifier(col), bindings),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
-    final scalar = _bindable(value);
+    final scalar = _bindable(value, mysql: mysql);
     if (scalar == _noMatch) {
       return 'exists';
     }
     final count = await _constrained(
-      db.table(_table(table)).where(_identifier(col), scalar),
+      query.where(_identifier(col), scalar),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

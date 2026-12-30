@@ -662,10 +662,12 @@ final class Validator {
   /// Copies [source] along [path] from its segment [at] on, so nothing the
   /// caller holds changes. An element of a list leaves a gap, or the
   /// indexes after it would shift.
+  ///
+  /// A map that code made (`FormRequest.prepare`) may have keys of any type.
   Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
-    if (source is Map<String, Object?> && source.containsKey(segment.key)) {
+    if (source is Map<Object?, Object?> && source.containsKey(segment.key)) {
       final own = _own.contains(source) ? source : _maps.copy(source);
       _own.add(own);
       if (last) {

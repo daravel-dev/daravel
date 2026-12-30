@@ -205,8 +205,12 @@ final class ModelUserProvider<T extends Authenticatable>
   }
 
   /// Whether [typed] is [stored], but for what a plain spelling leaves out;
-  /// what is neither a text nor a number is what the database says.
+  /// what is neither a text nor a number is what the database says, but for
+  /// a truth value, which MySQL compares with a text as the number 1 or 0.
   static bool _sameSpelling(Object? typed, Object? stored) {
+    if (typed is bool && stored is String) {
+      return _withoutZeros(plainSpelling(stored)) == (typed ? '1' : '0');
+    }
     final a = _spelling(typed);
     if (a == null) {
       return true;
@@ -322,13 +326,25 @@ final class ModelUserProvider<T extends Authenticatable>
     final row = definition.query().withoutGlobalScopes().whereKey(
       model.keyForSaveQuery,
     );
-    await row.database.transaction(() async {
+    final now = await row.database.transaction(() async {
       final stored = await row.lockForUpdate().first() as T?;
       if (stored?.authPassword == hashed && user.authPassword == hashed) {
         model.forceFill(hash);
         await model.save();
+        return null;
       }
+      return stored?.authPassword;
     }, connection: definition.connection);
+    // Another login with this password has stored its hash first. The session
+    // of this one is made with the hash of [user], and has to fit the stored.
+    if (now != null &&
+        now != hashed &&
+        await hasher.checkLogin(plain, now) &&
+        !model.isDirty()) {
+      model
+        ..forceFill(<String, Object?>{user.authPasswordName: now})
+        ..syncOriginal();
+    }
   }
 }
 

@@ -396,7 +396,7 @@ middleware ini.
 ```
 
 ## Streaming array JSON besar
-<!-- sha256:4652f5e915bb -->
+<!-- sha256:afa1d0948348 -->
 
 `Response.streamJson` adalah `response()->streamJson()` dari Laravel: item
 sebuah stream dikirim sebagai satu array JSON, di-encode begitu tiba,
@@ -417,11 +417,12 @@ router.get(
   ),
 );
 
-// Byte yang sama, dari query builder.
+// Array tanpa pembungkus, dari query builder. Sebutkan kolomnya: DB.table
+// tidak mengenal kolom tersembunyi milik model, misalnya password.
 router.get(
   '/users/export',
   (request) => Response.stream(
-    DB.table('users').orderBy('id').streamJson(),
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').streamJson(),
     contentType: 'application/json',
   ),
 );

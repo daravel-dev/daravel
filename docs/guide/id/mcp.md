@@ -175,7 +175,7 @@ sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 
 ## Resource, template, dan prompt
-<!-- sha256:3c6e8ab4ccf5 -->
+<!-- sha256:8bc7b42aa301 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-resources -->
 ```dart
@@ -223,8 +223,10 @@ final class ProductPage extends McpServerResourceTemplate {
 `read` mengembalikan string (teks dengan `mimeType`), byte (`List<int>`,
 dikirim base64), `McpResourceContents` atau list-nya, atau nilai JSON lain.
 Template mengikuti RFC 6570 level 1 dan 2: `{name}` cocok dengan satu nilai
-tanpa `/`, `{+name}` boleh berisi `/`. Variabelnya divalidasi dengan
-`rules` (`-32602` beserta error-nya); URI yang tidak cocok dengan apa pun,
+tanpa `/` atau `\`, juga tidak sebagai `%2F` atau `%5C`, dan `{+name}` boleh
+berisi keduanya. Variabelnya divalidasi dengan `rules` (`-32602` beserta
+error-nya): beri variabel yang menjadi bagian dari sebuah path aturan
+sendiri, karena `..` juga sebuah nilai. URI yang tidak cocok dengan apa pun,
 atau 404, menjadi `-32002` (resource tidak ditemukan), dan `-32602` untuk
 client 2026-07-28. Pencocokan tidak pernah backtrack, sehingga URI yang
 direkayasa tidak bisa membuatnya lambat.
@@ -413,7 +415,7 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 ```
 
 ## Keamanan
-<!-- sha256:66d62042a6f0 -->
+<!-- sha256:574db31888b4 -->
 
 - **Origin.** Request browser yang `Origin`-nya bukan origin `APP_URL`,
   tidak ada di `MCP_ALLOWED_ORIGINS` (`*` untuk semua), dan bukan
@@ -422,7 +424,8 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
   `Origin` (client desktop, server lain) diterima.
 - **Batas.** Body di atas `MCP_MAX_BODY` (4 MiB) menjadi 413, JSON yang
   lebih dalam dari `MCP_MAX_JSON_DEPTH` (64) menjadi 400 sebelum di-decode,
-  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`.
+  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`, begitu juga
+  `initialize` yang `clientInfo` dan `capabilities`-nya melebihi 64 KB.
   `dartisan mcp:app` memakai pengaturan yang sama: baris di atas batas body
   menjadi parse error tanpa disimpan utuh, sedangkan JSON yang lebih dalam
   atau batch yang lebih besar menjadi `-32600`.

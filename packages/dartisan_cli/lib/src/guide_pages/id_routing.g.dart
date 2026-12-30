@@ -420,7 +420,12 @@ yang terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
 bernama) menghitung per klien seperti Laravel: domain route yang cocok dan
 alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
 route di bawah batas itu pada satu domain berbagi bucket klien yang sama;
-limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Batasnya
+limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Limiter yang
+mengembalikan beberapa batas memberi masing-masing key sendiri, dengan sebuah
+kata di depannya: `by('minute|$ip')` dan `by('day|$ip')`. Batas-batas dalam
+satu list yang key-nya sama, atau tanpa key, juga dihitung sendiri-sendiri,
+tetapi dengan nama tersendiri (lihat di bawah), yang tidak dimiliki batas yang
+dikembalikan sendirian. Batasnya
 dibagi oleh setiap isolate dalam proses melalui coordinator. Seperti
 Laravel, sebuah jendela dimulai pada hit pertama dan di-reset setelah
 `decay`. Dengan beberapa isolate, key dengan batas longgar (32 percobaan
@@ -508,7 +513,10 @@ SHA-1 dari key itu, 40 karakter (`RateLimiter.storeKey`).
 key yang dihitung middleware (nama limiter, titik dua, lalu nilai
 `Limit.by`) membaca dan menghapus counter yang sama:
 `limiter.clear('login:$email|${request.ip}')` setelah login berhasil, atau
-`limiter.attempts(...)`. Sejak 1.28.0 counter disimpan di bawah hash: counter
+`limiter.attempts(...)`. Ini tidak berlaku untuk batas-batas yang dikembalikan
+bersama oleh satu limiter dengan key yang sama atau tanpa key: key-nya berakhir
+dengan `:attempts:<max>:decay:<milliseconds>`, jadi beri key sendiri bila kode
+Anda menanyakannya. Sejak 1.28.0 counter disimpan di bawah hash: counter
 yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 

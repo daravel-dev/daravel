@@ -207,7 +207,7 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     // A number only where it is the same text again: `007` is another key
     // than `7` where keys are texts.
     final number = int.tryParse(id);
-    final model = '$number' == id ? number! : id;
+    final model = number != null && '$number' == id ? number : id;
     if (!await canHoldModelId('model_has_roles', model)) {
       stderr.writeln(
         'Not a key that model_has_roles can hold: $id. Its column model_id '

@@ -289,4 +289,33 @@ void main() {
       );
     });
   });
+
+  test('a field of a map that code made, whatever the type of its keys, is '
+      'left out too', () async {
+    final data = <String, Object?>{
+      'profile': <Object?, Object?>{'name': 'Ana', 'temporary': 42, 7: 'x'},
+      'rows': [
+        <dynamic, dynamic>{'id': 1, 'secret': 's'},
+      ],
+      'counts': <String, int>{'a': 1, 'b': 2},
+    };
+    final validator = Validator(data, {
+      'profile.temporary': 'exclude',
+      'profile': 'map',
+      'rows.*.secret': 'exclude',
+      'rows': 'required',
+      'counts.a': 'exclude',
+      'counts': 'map',
+      'note': 'required_with:profile.temporary',
+    });
+    final validated = await validator.validate();
+    expect(validated.toMap(), {
+      'profile': {'name': 'Ana', 7: 'x'},
+      'rows': [
+        {'id': 1},
+      ],
+      'counts': {'b': 2},
+    });
+    expect((data['profile']! as Map)['temporary'], 42);
+  });
 }

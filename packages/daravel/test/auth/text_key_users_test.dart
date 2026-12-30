@@ -34,7 +34,9 @@ final class CreateMembers extends Migration {
 
 /// Users whose key is a text, some of which read as a number.
 void main() {
-  const ids = ['7', '0007', '+7', '0x7', '7abc', 'ana'];
+  // The two long ones are one number for SQLite, which keeps them as a double.
+  const long = ['9223372036854775808', '9223372036854775809'];
+  const ids = ['7', '0007', '+7', '0x7', '7abc', 'ana', 'null', ...long];
   late Application app;
 
   setUp(() async {
@@ -63,6 +65,21 @@ void main() {
       for (final id in ids) {
         await Member.definition.query().create({'id': id, 'name': 'n$id'});
       }
+    });
+  });
+
+  test('the tokens are those of the user as they were asked for', () async {
+    await app.run(() async {
+      final guard = App.make<AuthManager>().guard('api') as TokenGuard<Member>;
+      final ana = (await Member.definition.query().find('ana'))!;
+      final abc = (await Member.definition.query().find('7abc'))!;
+      await guard.issue(ana, 'of ana');
+      await guard.issue(abc, 'of 7abc');
+
+      final asked = guard.tokens(ana);
+      ana.setAttr('id', '7abc');
+
+      expect([for (final token in await asked) token.name], ['of ana']);
     });
   });
 
@@ -100,7 +117,7 @@ void main() {
         'one', () async {
       await app.run(() async {
         final other = await guard().issue(await member('7'), 'phone');
-        for (final id in ['0007', '+7']) {
+        for (final id in ['0007', '+7', ...long]) {
           final user = await member(id);
           await expectLater(
             guard().issue(user, 'phone'),
