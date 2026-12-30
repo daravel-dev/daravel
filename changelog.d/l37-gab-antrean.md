@@ -5,6 +5,9 @@
 - Horizon: a queue with `Duration.zero` in `waits` no longer sends `LongWaitDetected`, where each waiting job did. To be told of any wait give it `Duration(seconds: 1)`.
 - Under Horizon the minute that listeners of a job's events have at least ends earlier for a job with a short `timeout`: Horizon goes on killing the worker once the job, with its listeners, takes longer than its `timeout` plus `HORIZON_KILL_GRACE` since it was reserved. A handler that begins only after a `JobProcessing` listener was given up has no more than what is left of that.
 - Two schedulers that work at the same time with the same host name and the same cache store and prefix (containers with a fixed `hostname:`, cloned machines, two servers with an embedded scheduler on one machine) leave out each minute what the other one has begun; before, only a scheduler in its first minute did. A task without `onOneServer()` that has to run on each of them then runs on one: give the machines host names, or the applications a `CACHE_PREFIX`, of their own.
+- `CronExpression.next()` with a local time answers another moment: `next(DateTime(2026, 12, 30, 9))` for `0 10 * * *` is 10:00 local time now, where it was 10:00 UTC. An application that keeps that moment, or compares it with one it has kept, passes a time in UTC (`time.toUtc()`, or `DateTime.utc(...)` with the fields it means) to go on reading the expression in UTC.
+- Horizon, `HORIZON_STORE=database`: a completed job is in the metrics one snapshot later than before, so five minutes later with a `horizon:snapshot` every five minutes. A snapshot counts the jobs that were there at the one before it.
+- The 23 hours of an `onOneServer()` task are for a scheduler that comes to its minute late by its own clock. `Scheduler.run(time)` with a time of another minute is a run of its own, as before: who hands it an old minute runs the task, also when a server ran it then and its lock has ended.
 
 ### Fixed
 
