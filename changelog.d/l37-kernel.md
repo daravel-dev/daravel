@@ -27,3 +27,4 @@
 - A named limiter with several limits for the same key, such as `[Limit.perMinute(2).by(id), Limit.perHour(10).by(id)]`, counted every request once for each of them in one counter, so half of the allowed requests got a 429, and the hour ended with the minute. Each limit counts by itself now, as in Laravel.
 - With several isolates, `RateLimiter.attempts`, `remaining`, `tooManyAttempts` and `availableIn` counted the hits that the worker had only reserved as attempts, and told an application that a limit was used up while its next attempt would have passed.
 - Which of two matching routes answered could change with an unrelated route: a route went ahead of one registered before it when some earlier route had a parameter of the same name in that place.
+- `cache.headers` dropped every `Cache-Control` line of an answer but the first: an answer with `max-age=60` and, on a second line, `no-store` was sent as `max-age=60, private`.

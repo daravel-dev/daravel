@@ -144,7 +144,8 @@ final class CacheHeadersMiddleware implements Middleware {
 
   String _cacheControl(Headers headers) {
     final directives = <String, String?>{};
-    for (final part in (headers.first('cache-control') ?? '').split(',')) {
+    // Every line of the field, which one takes the place of below.
+    for (final part in headers.all('cache-control').join(',').split(',')) {
       final directive = part.trim();
       if (directive.isNotEmpty) {
         final eq = directive.indexOf('=');
