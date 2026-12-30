@@ -1299,6 +1299,9 @@ abstract base class Model extends _ModelHooks {
   }
 
   Future<bool> _save() async {
+    // Of this save alone, not of those that its observers make.
+    final restoring = _restoring;
+    _restoring = false;
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
@@ -1311,7 +1314,7 @@ abstract base class Model extends _ModelHooks {
       return false;
     }
     if (!exists) {
-      if (_restoring) {
+      if (restoring) {
         return false;
       }
       if (await _insert() case final saved?) {
@@ -1756,13 +1759,15 @@ abstract base class Model extends _ModelHooks {
   bool get isForceDeleting => _forceDeleting;
   bool _forceDeleting = false;
 
-  // Whether [restore] is at its [save], which inserts nothing then.
+  // Whether the [save] that begins now is that of [restore], which inserts
+  // nothing.
   bool _restoring = false;
 
   /// Restores a soft-deleted model. One without a row, new or deleted for
   /// good, is left as it is: the result is `false`, nothing is written and
   /// its observers hear nothing. [save] inserts one. It is `false` too, and
-  /// `restored` does not fire, when an observer deletes it for good meanwhile.
+  /// `restored` does not fire, when an observer deletes this instance for good
+  /// meanwhile. A row that somebody else deletes goes unseen, as in [save].
   Future<bool> restore() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');

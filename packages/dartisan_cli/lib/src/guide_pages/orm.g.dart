@@ -467,7 +467,8 @@ detaches what the other attached, if both had a row to detach in common. Two
 that only attach do not see each other, as in Laravel, and neither does a
 `sync` in a transaction that goes on seeing what it read first (`REPEATABLE
 READ`, MySQL's default). Where only one of the two lists may remain, begin the
-transaction around each `sync` by reading the parent with `lockForUpdate()`.
+transaction around each `sync` by reading the parent with `lockForUpdate()`,
+before anything else. On PostgreSQL that holds in `READ COMMITTED`, its default.
 
 `load` and `loadMissing` load relations onto models you already have.
 `loadMissing(['posts.comments'])` loads the comments of the posts that lack

@@ -1942,12 +1942,19 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   /// The row matching [attributes] updated with [values], or created with
   /// both; safe against a concurrent create (Laravel 12's
-  /// `updateOrCreate`).
+  /// `updateOrCreate`). Of the query of a relation, a key of the parent that
+  /// [attributes] name is the parent's in [values] too; one named in [values]
+  /// alone moves the row, as in Laravel.
   Future<T> updateOrCreate(
     Map<String, Object?> attributes,
     Map<String, Object?> values,
   ) async {
-    final changes = {...values};
+    final changes = {
+      for (final MapEntry(:key, :value) in values.entries)
+        key: attributes.containsKey(key) && _given.containsKey(key)
+            ? _given[key]
+            : value,
+    };
     final model = await firstOrCreate(attributes, values);
     if (!model.wasRecentlyCreated) {
       await model.update(changes);
@@ -2198,7 +2205,8 @@ typedef _Aggregate = (String, String, String, String, RelationConstraint?);
 /// load on the same rows inside itself would go on without end: two models
 /// whose `withRelations` name each other. Any other rows, some of the same
 /// among them, can end by themselves: a tree of which one query read more
-/// than one level is not cut.
+/// than one level is not cut. Not those that are deeper inside loads like
+/// theirs than these have rows: each has come back to itself on its way.
 final class _PlainLoad {
   _PlainLoad(this.definition, this.name, this.nested, this.around, this.models);
 
@@ -2210,24 +2218,32 @@ final class _PlainLoad {
   final _PlainLoad? around;
   final List<Model> models;
 
-  /// The keys of the rows it loads on, made when it is met again.
-  late final Set<Object?> _keys = {for (final model in models) model.key};
+  /// The rows it loads on, made when it is met again: by their keys, and one
+  /// without a key by all it holds.
+  late final Set<Object?> _rows = {
+    for (final model in models) model.key ?? '${model.attributes}',
+  };
 
   /// Whether it is part of the same load on the same rows.
   bool get isAgain {
+    var depth = 1;
+    Set<Object?>? rows;
     for (var outer = around; outer != null; outer = outer.around) {
-      if (identical(outer.definition, definition) &&
-          outer.name == name &&
-          outer.nested.length == nested.length &&
-          nested.every(outer.nested.contains) &&
-          // Without its key a row cannot be told from the others.
-          !_keys.contains(null) &&
-          outer._keys.length == _keys.length &&
-          outer._keys.containsAll(_keys)) {
+      if (!identical(outer.definition, definition) ||
+          outer.name != name ||
+          outer.nested.length != nested.length ||
+          !nested.every(outer.nested.contains)) {
+        continue;
+      }
+      if (outer._rows.length == _rows.length &&
+          outer._rows.containsAll(_rows)) {
         return true;
       }
+      depth++;
+      (rows ??= {..._rows}).addAll(outer._rows);
     }
-    return false;
+    // Rings of 5, 7 and 11 rows are the same rows after 385 levels only.
+    return rows != null && depth > rows.length;
   }
 }
 

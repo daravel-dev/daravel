@@ -424,7 +424,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:85b3a8512748 -->
+<!-- sha256:637b22b7304a -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -495,7 +495,8 @@ saling melihat, seperti di Laravel, begitu pula `sync` dalam transaksi yang
 terus melihat apa yang pertama kali dibacanya (`REPEATABLE READ`, default
 MySQL). Bila hanya satu dari kedua daftar itu yang boleh tersisa, awali
 transaksi yang membungkus setiap `sync` dengan membaca induknya memakai
-`lockForUpdate()`.
+`lockForUpdate()`, sebelum membaca apa pun yang lain. Di PostgreSQL itu berlaku
+pada `READ COMMITTED`, default-nya.
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `loadMissing(['posts.comments'])` memuat komentar dari post yang belum

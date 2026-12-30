@@ -30,7 +30,7 @@ final class _Post extends Model {
     table: 'posts',
     factory: _Post.new,
     timestamps: false,
-    fillable: ['title', 'body'],
+    fillable: ['title', 'body', 'user_id'],
   );
 
   @override
@@ -132,6 +132,19 @@ void main() {
     final post = await posts().create({'title': 'a'});
     final taken = await posts().createOrFirst({'title': 'a', 'user_id': 1});
     expect(taken.key, post.key);
+  });
+
+  test('updateOrCreate() does not give the row it found to the parent that '
+      'the attributes name', () async {
+    final made = await posts().create({'title': 'a'});
+    final asked = {'title': 'a', 'user_id': 1};
+    final found = await posts().updateOrCreate(asked, {...asked, 'body': 'x'});
+    expect(found.key, made.key);
+    expect(found.getAttr<String>('body'), 'x');
+    expect(await owners(), [2]);
+    // Named among the values alone it is moved, as in Laravel.
+    await posts().updateOrCreate({'title': 'a'}, {'user_id': 1});
+    expect(await owners(), [1]);
   });
 
   test('a query of the model alone gives nothing', () async {

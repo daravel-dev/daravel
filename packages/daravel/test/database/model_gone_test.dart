@@ -141,6 +141,48 @@ void main() {
     });
   }
 
+  test('nor one that an observer restores itself and then deletes for '
+      'good', () async {
+    final model = await _Draft.definition.query(db: db).create({
+      'id': 42,
+      'title': 'One',
+    });
+    await model.delete();
+    addTearDown(() => _Draft.act = null);
+    var once = true;
+    _Draft.act = (event, model) async {
+      if (event == ModelEvent.saving && once) {
+        once = false;
+        await model.restore();
+        await model.forceDelete();
+      }
+    };
+    expect(await model.restore(), isFalse);
+    expect(model.exists, isFalse);
+    expect(await db.table('drafts').count(), 0);
+  });
+
+  test('an observer of restore() that deletes the model for good can save it '
+      'again', () async {
+    final model = await _Draft.definition.query(db: db).create({
+      'id': 42,
+      'title': 'One',
+    });
+    await model.delete();
+    addTearDown(() => _Draft.act = null);
+    var once = true;
+    _Draft.act = (event, model) async {
+      if (event == ModelEvent.saving && once) {
+        once = false;
+        await model.forceDelete();
+        expect(await model.saveQuietly(), isTrue);
+      }
+    };
+    await model.restore();
+    expect(model.exists, isTrue);
+    expect(await db.table('drafts').whereNull('deleted_at').count(), 1);
+  });
+
   test('refresh() gives a model without a row back as it is', () async {
     final model = await papers().create({'title': 'One'});
     model.setAttr('title', 'Two');

@@ -238,6 +238,41 @@ void main() {
     expect(folder.related<List<_Folder>>('children'), isEmpty);
   });
 
+  test('rings of several lengths end once each was walked', () async {
+    // Together they are back where they began after 5 * 7 * 11 levels.
+    await db.table('folders').delete();
+    var first = 1;
+    final firsts = <int>[];
+    for (final length in [5, 7, 11]) {
+      firsts.add(first);
+      await db.table('folders').insert([
+        for (var i = 0; i < length; i++)
+          {'id': first + i, 'parent_id': first + (i + length - 1) % length},
+      ]);
+      first += length;
+    }
+    selects = 0;
+    final all = await _Folder.definition
+        .query(db: db)
+        .whereIn('id', firsts)
+        .get();
+    expect(selects, lessThanOrEqualTo(24));
+    var folder = all.last;
+    for (var i = 1; i < 11; i++) {
+      folder = folder.related<List<_Folder>>('children').single;
+      expect(folder.key, firsts.last + i);
+    }
+  });
+
+  test('a row without a key beside one that is its own parent', () async {
+    await db.statement('DROP TABLE folders');
+    await db.statement('CREATE TABLE folders (id INTEGER, parent_id INTEGER)');
+    await db.statement('INSERT INTO folders VALUES (8, 8), (NULL, 8)');
+    final folder = (await _Folder.definition.query(db: db).find(8))!;
+    final children = folder.related<List<_Folder>>('children');
+    expect(children.map((f) => f.key), unorderedEquals([8, null]));
+  });
+
   test('rows that are each other\'s parent end too', () async {
     final folder = (await _Folder.definition.query(db: db).find(8))!;
     final child = folder.related<List<_Folder>>('children').single;

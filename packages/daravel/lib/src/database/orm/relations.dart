@@ -1139,9 +1139,10 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   ///
   /// Not seen are a sync that detaches nothing in common with the other, as
   /// in Laravel, and one in a transaction that goes on reading what it read
-  /// first (`REPEATABLE READ`, which MySQL has by default): both lists stay.
-  /// Lock the parent's row first, before the pivot is read, in a transaction
-  /// around each sync, where that matters.
+  /// first (`REPEATABLE READ`, which MySQL has by default): what is left is
+  /// neither list then. Lock the parent's row first, before anything else is
+  /// read, in a transaction around each sync, where that matters; on
+  /// PostgreSQL one that is `READ COMMITTED`, its default.
 
   Future<Map<String, List<Object?>>> sync(
     Model parent,
