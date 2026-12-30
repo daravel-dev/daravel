@@ -182,11 +182,17 @@ void conditionHoldTests(DatabaseOpener open) {
       }
       final other = open();
       addTearDown(other.closeAll);
+      // MariaDB 11.6 and later refuse the update (1020: try restarting
+      // transaction), so there it is written at the second attempt.
+      var isFirst = true;
       await db.transaction(() async {
-        expect((await jobs().find(1))?['status'], 'open');
-        expect(await other.table('ch_jobs').delete(1), 1);
+        if (isFirst) {
+          isFirst = false;
+          expect((await jobs().find(1))?['status'], 'open');
+          expect(await other.table('ch_jobs').delete(1), 1);
+        }
         await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
-      });
+      }, attempts: 2);
       expect((await jobs().find(1))?['status'], 'new');
       expect(await jobs().count(), 3);
     });
