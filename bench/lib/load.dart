@@ -7,6 +7,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel_bench/load_connection.dart';
+import 'package:daravel_bench/raw_clock.dart';
 
 /// One benchmark request shape.
 final class LoadSpec {
@@ -165,11 +166,11 @@ Future<LoadResult> runLoad(
   ]);
   final cpuBefore = serverCpu?.call();
   final clientBefore = clientCpu?.call();
-  final watch = Stopwatch()..start();
+  final watch = RawClock();
   final parts = await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, duration),
   ]);
-  final elapsed = watch.elapsed;
+  final elapsed = Duration(microseconds: watch.elapsedMicroseconds);
   final cpuAfter = serverCpu?.call();
   final clientAfter = clientCpu?.call();
   return LoadResult(
@@ -248,8 +249,7 @@ Future<_WorkerResult> _worker(
   Duration patience,
 ) async {
   final requests = _Requests(spec, port, Isolate.current.hashCode);
-  // Not the wall clock, which a virtual machine may set while it runs.
-  final clock = Stopwatch()..start();
+  final clock = RawClock();
   final end = duration.inMicroseconds;
   final latencies = <int>[];
   var ok = 0;
@@ -362,7 +362,7 @@ Future<_WorkerResult> _openWorker(
   var shed = 0;
   var outstanding = 0;
   var closed = false;
-  final clock = Stopwatch()..start();
+  final clock = RawClock();
 
   /// The status of one answer, or null without one.
   Future<int?> ask(LoadConnection connection) async {
