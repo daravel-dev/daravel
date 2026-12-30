@@ -140,6 +140,33 @@ void main() {
     });
   }
 
+  test('an increment whose observer deleted the model and failed: it can be '
+      'saved', () async {
+    // It has no `deleted_at` before the delete, nor once that is undone.
+    final model = await _Invoice.definition.query(db: db).create({
+      'title': 'One',
+      'changed_by': 0,
+    });
+    _Invoice.act = (event, model) async {
+      if (event == ModelEvent.updating) {
+        await model.delete();
+        throw StateError('a deadlock');
+      }
+    };
+    await expectLater(
+      db.transaction(() => model.increment('changed_by')),
+      throwsStateError,
+    );
+    _Invoice.act = null;
+    expect(await model.save(), isTrue);
+    expect(await row(), {
+      'id': 1,
+      'title': 'One',
+      'changed_by': 0,
+      'deleted_at': null,
+    });
+  });
+
   test(
     'a save() after a delete() that was rolled back deletes nothing',
     () async {

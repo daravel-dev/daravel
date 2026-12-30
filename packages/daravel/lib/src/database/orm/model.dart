@@ -1581,7 +1581,7 @@ abstract base class Model extends _ModelHooks {
 
   /// Whether a save has something to write ([_changesToRow]).
   bool get _hasUnsaved =>
-      _unsure.isNotEmpty || _attributes.keys.any(_isUnsaved);
+      _unsure.any(_attributes.containsKey) || _attributes.keys.any(_isUnsaved);
 
   /// Whether the model holds a value for [key] that the row does not.
   bool _isUnsaved(String key) =>
