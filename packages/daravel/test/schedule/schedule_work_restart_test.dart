@@ -147,6 +147,7 @@ void main() {
   });
 
   test('also when it comes to them hours later', () async {
+    cache = CacheRepository(_SharedStore());
     Clock.fake(now = DateTime.utc(2027, 1, 4, 7, 31));
     addTearDown(Clock.restore);
     final held = Completer<void>();
@@ -170,6 +171,26 @@ void main() {
     next.stop();
     await [oldWorks, nextWorks].wait.timeout(const Duration(seconds: 5));
     expect(ran, ['a', 'b']);
+  });
+
+  test('in the store of one process the notes do not push out what the '
+      'application keeps there', () async {
+    final lost = <String>[];
+    cache = CacheRepository(
+      MemoryStore(maxEntries: 30, clock: () => now, onLiveEviction: lost.add),
+    );
+    await cache.forever('app', 'kept');
+    minutely('a');
+    final worker = scheduler();
+    final working = worker.work(tick: const Duration(milliseconds: 2));
+    for (var minutes = 1; minutes <= 40; minutes++) {
+      await until(minutes);
+      now = now.add(const Duration(minutes: 1));
+    }
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(lost, isEmpty);
+    expect(await cache.get<String>('app'), 'kept');
   });
 
   test('a store that cannot be read is said once, not each minute', () async {
@@ -358,6 +379,8 @@ void main() {
 /// A store that is down.
 final class _DownStore implements CacheStore {
   @override
+  StateScope get scope => StateScope.cluster;
+  @override
   Object? noSuchMethod(Invocation invocation) =>
       Future<Never>.error(StateError('the store is down'));
 }
@@ -365,7 +388,25 @@ final class _DownStore implements CacheStore {
 /// A store that never answers.
 final class _SilentStore implements CacheStore {
   @override
+  StateScope get scope => StateScope.cluster;
+  @override
   Object? noSuchMethod(Invocation invocation) => invocation.memberName == #get
       ? Completer<Object?>().future
       : Completer<void>().future;
+}
+
+/// A store that outlives the process, as `file`, `database` and `redis` do.
+final class _SharedStore implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+
+  @override
+  StateScope get scope => StateScope.cluster;
+  @override
+  Future<Object?> get(String key) => _inner.get(key);
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _inner.put(key, value, ttl: ttl);
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }

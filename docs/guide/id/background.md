@@ -938,8 +938,8 @@ menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
 hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
 default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
 `database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
-host yang berbeda. Catatan itu disimpan satu hari. Bila sebuah task tidak dapat
-dikenali, task itu dijalankan lagi daripada tidak sama sekali: store yang sedang
+host yang berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik
+satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi daripada tidak sama sekali: store yang sedang
 mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
 `named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
 ini.

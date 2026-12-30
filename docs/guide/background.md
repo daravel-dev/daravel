@@ -839,8 +839,8 @@ scheduler does not wait for one that the old one still runs: a task that needs
 the result of an earlier one has to check for it. The notes are in the default
 cache store, which has to outlive the process (`file`, `database` or
 `redis`); machines that share it need host names of their own. They are kept
-for a day. Where a task cannot be recognised it runs again rather than not at
-all: a store that is down, a new container (it has another host name), a
+for a day, in a store of one process for two minutes. Where a task cannot be
+recognised it runs again rather than not at all: a store that is down, a new container (it has another host name), a
 closure without a name (give it one with `named()`), an old scheduler that a
 slow task held up for longer than a day.
 `onOneServer()` keeps a task to one run in all of these.

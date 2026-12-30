@@ -2111,10 +2111,19 @@ final class _MinuteNotes {
 
   /// For a day: a scheduler that is held up on one task comes to the others of
   /// its minute much later. The next day has the same names, with another minute.
+  ///
+  /// In a store that ends with this process no other scheduler finds them: a
+  /// day of them there would only push out what the application keeps in it.
   Future<void> _write(String name) async {
     try {
       await _store
-          .put(_key(name), _minute, ttl: const Duration(days: 1))
+          .put(
+            _key(name),
+            _minute,
+            ttl: _store.isShared(instances: false)
+                ? const Duration(days: 1)
+                : const Duration(minutes: 2),
+          )
           .timeout(_patience);
     } on Object catch (error) {
       _onUnnoted(error);
