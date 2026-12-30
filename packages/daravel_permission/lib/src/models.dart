@@ -272,12 +272,10 @@ final class Role extends Model {
   }
 
   Future<void> _give(List<Permission> permissions) async {
-    for (final permission in permissions) {
-      await insertPivot('role_has_permissions', {
-        'permission_id': permission.id,
-        'role_id': id,
-      });
-    }
+    await insertPivots('role_has_permissions', [
+      for (final permission in permissions)
+        {'permission_id': permission.id, 'role_id': id},
+    ]);
     await PermissionRegistrar.current.forgetCachedPermissions();
   }
 

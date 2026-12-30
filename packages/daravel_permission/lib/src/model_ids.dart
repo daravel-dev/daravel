@@ -81,3 +81,14 @@ Future<int> insertPivot(String table, Map<String, Object?> row) =>
     DB.manager.dialectOf().isMySqlFamily
     ? DB.table(table).upsert(row, [row.keys.first], const [])
     : DB.table(table).insertOrIgnore(row);
+
+/// Inserts [rows] by [insertPivot]: all of them, or none when one is refused.
+Future<void> insertPivots(String table, List<Map<String, Object?>> rows) {
+  Future<void> insert() async {
+    for (final row in rows) {
+      await insertPivot(table, row);
+    }
+  }
+
+  return rows.length > 1 ? DB.transaction(insert) : insert();
+}

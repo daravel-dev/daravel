@@ -137,14 +137,15 @@ base mixin HasRoles on Model {
       await ensureHoldsModelId('model_has_roles', _id);
     }
     await CancellationToken.unbroken(() async {
-      for (final role in roles) {
-        await insertPivot('model_has_roles', {
-          'role_id': role.id,
-          'model_type': type,
-          'model_id': _id,
-          ..._teamColumn(team),
-        });
-      }
+      await insertPivots('model_has_roles', [
+        for (final role in roles)
+          {
+            'role_id': role.id,
+            'model_type': type,
+            'model_id': _id,
+            ..._teamColumn(team),
+          },
+      ]);
       await PermissionRegistrar.current.forgetCachedPermissions();
     });
   }
@@ -293,14 +294,15 @@ base mixin HasRoles on Model {
       await ensureHoldsModelId('model_has_permissions', _id);
     }
     await CancellationToken.unbroken(() async {
-      for (final permission in permissions) {
-        await insertPivot('model_has_permissions', {
-          'permission_id': permission.id,
-          'model_type': type,
-          'model_id': _id,
-          ..._teamColumn(team),
-        });
-      }
+      await insertPivots('model_has_permissions', [
+        for (final permission in permissions)
+          {
+            'permission_id': permission.id,
+            'model_type': type,
+            'model_id': _id,
+            ..._teamColumn(team),
+          },
+      ]);
       await PermissionRegistrar.current.forgetCachedPermissions();
     });
   }

@@ -60,12 +60,13 @@ void main() {
   group('with a user and a role', () {
     late Application app;
     late _User user;
+    late Role writer;
 
     setUp(() async {
       app = await boot(const [_CreateUsers(), CreatePermissionTables()]);
       addTearDown(app.shutdown);
       await app.run(() async {
-        await Role.create('writer');
+        writer = await Role.create('writer');
         user = await _User.definition.query().create({'name': 'Ann'});
         await user.assignRole('writer');
       });
@@ -85,6 +86,38 @@ void main() {
 
         expect(await DB.table('model_has_roles').count(), 0);
         expect(await DB.table('model_has_permissions').count(), 0);
+      });
+    });
+
+    test('of several permissions, one of them gone, none is given', () async {
+      await app.run(() async {
+        final publish = await Permission.create('publish');
+        final gone = await Permission.create('gone');
+        await DB.table('permissions').where('id', gone.id).delete();
+
+        for (final (table, give) in [
+          ('role_has_permissions', writer.givePermissionTo),
+          ('model_has_permissions', user.givePermissionTo),
+        ]) {
+          await expectLater(give([publish, gone]), throwsA(isA<Exception>()));
+          // Or a check goes on with what the cache says of before.
+          expect(await DB.table(table).count(), 0, reason: table);
+        }
+      });
+    });
+
+    test('nor of several roles', () async {
+      await app.run(() async {
+        final editor = await Role.create('editor');
+        final gone = await Role.create('gone');
+        await DB.table('roles').where('id', gone.id).delete();
+
+        await expectLater(
+          user.assignRole([editor, gone]),
+          throwsA(isA<Exception>()),
+        );
+
+        expect(await DB.table('model_has_roles').count(), 1);
       });
     });
   });
