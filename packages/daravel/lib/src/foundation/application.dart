@@ -4461,7 +4461,7 @@ final class Application {
 
   /// Why `serveWith` would refuse the queue settings with [options] once
   /// booted (a queue, or the values or locks of `QUEUE_UNIQUE_LOCK_STORE`,
-    /// kept in one isolate, with several isolates or the embedded queue
+  /// kept in one isolate, with several isolates or the embedded queue
   /// worker; a queue also with the embedded scheduler), or null. With
   /// `APP_PROCESSES` the process that starts the others refuses it before it
   /// starts them. For `dartisan doctor`.

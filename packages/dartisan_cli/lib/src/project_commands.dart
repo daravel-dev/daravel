@@ -983,7 +983,7 @@ final class DoctorCommand extends DaravelCommand {
     if (root != null) {
       final env = File(p.join(root, '.env'));
       final example = File(p.join(root, '.env.example'));
-            final appEnv =
+      final appEnv =
           Platform.environment['APP_ENV'] ??
           (env.existsSync()
               ? parseEnvKeys(env.readAsStringSync())['APP_ENV']
