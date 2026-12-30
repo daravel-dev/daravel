@@ -1,5 +1,5 @@
 <!-- source: http-client.md -->
-<!-- sha256:0ac89eae90fe -->
+<!-- sha256:607323e39a4b -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -66,6 +66,9 @@ Future<Object?> createCharge(String apiKey) async {
   `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
   menambahkan alamat yang path-nya rahasia untuk panggilan itu.
   Seperti di Laravel, setiap respons gagal diulang secara default.
+  `POST` atau `PATCH` yang koneksinya gagal setelah jawabannya mulai datang tidak
+  diulang: pihak lain mungkin sudah menjalankannya. `when:` Anda sendiri dapat
+  menghendakinya.
   `backoff:` menggantikan jeda tetap (`Http.exponentialBackoff()`, atau
   `Http.backoffSequence([...])` untuk `retry(3, [100, 200])` di Laravel),
   `jitter:` (0 sampai 1) menyebar jeda, dan

@@ -791,7 +791,7 @@ dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
 Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
-<!-- sha256:d1a98f7f3c40 -->
+<!-- sha256:1b298de3d6a7 -->
 
 ```dart
 return Response.download('storage/report.xlsx', name: 'Report.xlsx');
@@ -814,8 +814,9 @@ seperti yang dibutuhkan penampil PDF dan pemutar iOS, serta 304 untuk
 detik yang sama. `etag` Anda sendiri di `headers:` menggantikan milik kami untuk
 semua ini. `deleteFileAfterSend` menghapus file setelah terkirim dan tidak
 menawarkan range, karena range kecil pertama dari penampil akan menghapusnya.
-File lain yang sementara itu menggantikannya tidak dihapus; tetap beri setiap
-request nama file sendiri.
+File lain yang sementara itu menggantikannya tidak dikirim dan tidak dihapus
+sejauh terlihat dari ukuran dan waktunya, jadi tanpa jaminan: beri setiap request
+nama file sendiri.
 
 Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk

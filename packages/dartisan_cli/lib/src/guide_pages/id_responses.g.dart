@@ -802,8 +802,9 @@ seperti yang dibutuhkan penampil PDF dan pemutar iOS, serta 304 untuk
 detik yang sama. `etag` Anda sendiri di `headers:` menggantikan milik kami untuk
 semua ini. `deleteFileAfterSend` menghapus file setelah terkirim dan tidak
 menawarkan range, karena range kecil pertama dari penampil akan menghapusnya.
-File lain yang sementara itu menggantikannya tidak dihapus; tetap beri setiap
-request nama file sendiri.
+File lain yang sementara itu menggantikannya tidak dikirim dan tidak dihapus
+sejauh terlihat dari ukuran dan waktunya, jadi tanpa jaminan: beri setiap request
+nama file sendiri.
 
 Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk
