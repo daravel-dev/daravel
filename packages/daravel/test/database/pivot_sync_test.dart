@@ -407,6 +407,22 @@ void main() {
     );
 
     test(
+      'a row the pivot holds twice, and one that is gone, end a sync',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 1, 2], const {});
+        // A trigger that keeps a row: no delete ever reaches it.
+        await DB.statement(
+          'CREATE TRIGGER kept BEFORE DELETE ON label_reader '
+          'WHEN OLD.label_id = 2 BEGIN SELECT RAISE(IGNORE); END',
+        );
+        await labels().sync(reader, db, [3]);
+        expect(await attached(), [2, 3]);
+      }),
+    );
+
+    test(
       'inside a transaction: sync and toggle take a savepoint of it',
       () => app.run(() async {
         final reader = (await Reader.definition.query().find(1))!;
