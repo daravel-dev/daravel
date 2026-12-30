@@ -1069,7 +1069,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       var made = changes;
       if (made.detach.isNotEmpty) {
         final detached = <Object?>[];
-        while (true) {
+        for (var tries = 1; ; tries++) {
           final deleted = await _delete(
             parent,
             db,
@@ -1091,6 +1091,12 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
           if (isSame || made.detach.isEmpty) {
             break;
           }
+          if (tries == _syncTries) {
+            throw StateError(
+              'The rows of $pivotTable that a sync() was to detach were '
+              'others each of the $tries times it looked.',
+            );
+          }
         }
         made = (attach: made.attach, detach: detached, kept: made.kept);
       }
@@ -1110,6 +1116,9 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     });
   }
 
+  /// How often [_apply] looks for the rows to detach.
+  static const int _syncTries = 5;
+
   Future<List<Object?>> _currentKeys(Model parent, DatabaseManager db) async =>
       (await _parentPivot(parent, db).pluck(relatedPivotKey)) as List<Object?>;
 
@@ -1124,10 +1133,16 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   ///
   /// When a row it is to detach is gone by then, another sync of [parent]
   /// came first: the keys are read again and what that one attached is
-  /// detached too, so the later of the two holds. Two that detach nothing
-  /// in common do not see each other, and leave what both attached, as in
-  /// Laravel: lock the parent's row in a transaction around both where that
-  /// matters.
+  /// detached too, so the later of the two holds. `detached` can then name a
+  /// key whose row the other one deleted: the database tells how many went,
+  /// not which. A [StateError] when the rows are others each time it looks.
+  ///
+  /// Not seen are a sync that detaches nothing in common with the other, as
+  /// in Laravel, and one in a transaction that goes on reading what it read
+  /// first (`REPEATABLE READ`, which MySQL has by default): both lists stay.
+  /// Lock the parent's row first, before the pivot is read, in a transaction
+  /// around each sync, where that matters.
+
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,

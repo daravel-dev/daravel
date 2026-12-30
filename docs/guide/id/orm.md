@@ -8,7 +8,7 @@ relasinya; [Database](database.md) menunjukkan model lengkap dan query
 builder-nya.
 
 ## Definisi
-<!-- sha256:c71df16d53cf -->
+<!-- sha256:c13c31d0eac7 -->
 
 ```dart
 final class User extends Model {
@@ -48,9 +48,8 @@ nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default). Dua model yang `withRelations`-nya saling menyebut dimuat sampai
-ada baris yang kembali muncul selagi baris itu sendiri sedang dimuat,
-sedangkan Laravel terus memuat tanpa akhir; pada salinan baris itu relasinya
-tidak dimuat. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+baris-baris yang sama muncul lagi, sedangkan Laravel terus memuat tanpa
+akhir; pada salinan terakhir itu relasinya tidak dimuat. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
@@ -425,7 +424,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:a49238fdba04 -->
+<!-- sha256:85b3a8512748 -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -492,9 +491,11 @@ relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 Bila dua request menjalankan `sync` pada relasi yang sama bersamaan, yang
 belakangan juga melepas apa yang dipasang oleh yang lain, asalkan ada baris
 yang sama-sama harus dilepas keduanya. Dua `sync` yang hanya memasang tidak
-saling melihat, seperti di Laravel: baca induknya dengan `lockForUpdate()`
-dalam transaksi yang membungkus `sync` bila hanya satu dari kedua daftar itu
-yang boleh tersisa.
+saling melihat, seperti di Laravel, begitu pula `sync` dalam transaksi yang
+terus melihat apa yang pertama kali dibacanya (`REPEATABLE READ`, default
+MySQL). Bila hanya satu dari kedua daftar itu yang boleh tersisa, awali
+transaksi yang membungkus setiap `sync` dengan membaca induknya memakai
+`lockForUpdate()`.
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `loadMissing(['posts.comments'])` memuat komentar dari post yang belum

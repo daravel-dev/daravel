@@ -49,9 +49,9 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `createdAt` / `updatedAt` / `deletedAt` column names, `perPage`, `touches`,
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
 name stored in polymorphic columns, `App\Models\User` by default). Two
-models whose `withRelations` name each other load until a row comes back
-that is being loaded already, where Laravel goes on without end; that copy
-of the row has the relation not loaded. With
+models whose `withRelations` name each other load until the same rows come
+back, where Laravel goes on without end; those last copies have the relation
+not loaded. With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
@@ -464,9 +464,10 @@ models. Of a model they use the column the pivot points at: the relation's
 
 When two requests `sync` the same relation at once, the later one also
 detaches what the other attached, if both had a row to detach in common. Two
-that only attach do not see each other, as in Laravel: read the parent with
-`lockForUpdate()` in a transaction around the `sync` where only one of the two
-lists may remain.
+that only attach do not see each other, as in Laravel, and neither does a
+`sync` in a transaction that goes on seeing what it read first (`REPEATABLE
+READ`, MySQL's default). Where only one of the two lists may remain, begin the
+transaction around each `sync` by reading the parent with `lockForUpdate()`.
 
 `load` and `loadMissing` load relations onto models you already have.
 `loadMissing(['posts.comments'])` loads the comments of the posts that lack

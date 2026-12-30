@@ -423,6 +423,28 @@ void main() {
     );
 
     test(
+      'rows that are others at each look end a sync with an error',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1], const {});
+        await DB.statement(
+          'CREATE TRIGGER moved BEFORE DELETE ON label_reader BEGIN '
+          'UPDATE label_reader SET label_id = 3 - OLD.label_id '
+          'WHERE label_id = OLD.label_id; SELECT RAISE(IGNORE); END',
+        );
+        var deletes = 0;
+        db.listen((event) {
+          if (event.sql.startsWith('DELETE') && ++deletes > 30) {
+            throw UnsupportedError('a sync without end');
+          }
+        });
+        await expectLater(labels().sync(reader, db, [3]), throwsStateError);
+        expect(await attached(), [1]);
+      }),
+    );
+
+    test(
       'inside a transaction: sync and toggle take a savepoint of it',
       () => app.run(() async {
         final reader = (await Reader.definition.query().find(1))!;
