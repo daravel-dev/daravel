@@ -1128,6 +1128,41 @@ void main() {
       expect(said, isNot(contains(startsWith('Shutdown timeout reached'))));
     });
 
+    test('who waits for a handler when the time of the stop is over is not '
+        'shed, also before the timer has said so', () async {
+      final transport = _FakeTransport('fake-late-turn')..closeHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-late-turn',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+          shutdownTimeout: Duration(milliseconds: 100),
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      final stopping = engine.stop();
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      sleep(const Duration(milliseconds: 150));
+      release.complete();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+      await stopping;
+    });
+
     test('a transport that tells of its failed close where it was bound ends '
         'the stop at once', () async {
       final transport = _FakeTransport('fake-zone')..closesWithBound = true;

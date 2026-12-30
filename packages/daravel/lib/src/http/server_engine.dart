@@ -2214,7 +2214,7 @@ final class ServerEngine {
   /// sent away from the line, or its turn came when nothing [_isOver] starts.
   /// Nobody reads it where the connections are closed already.
   Response _notLetIn(Request request) {
-    if (!_forced && !_isOverdue && !_isCutOff) {
+    if (!_isOver) {
       _countShed(request.method, request.path);
     }
     return _refusal();
