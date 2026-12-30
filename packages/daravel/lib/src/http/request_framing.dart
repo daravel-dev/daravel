@@ -946,10 +946,11 @@ final class RequestFraming {
           _plain = false;
         }
       case _Header.upgrade:
+        // The whole word, as WebSocketTransformer.isUpgradeRequest asks for it.
         if (latin1
-            .decode(Uint8List.sublistView(bytes, 0, length))
-            .toLowerCase()
-            .contains('websocket')) {
+                .decode(Uint8List.sublistView(bytes, 0, length))
+                .toLowerCase() ==
+            'websocket') {
           _isToWebSocket = _keepsUpgrade = true;
           _upgradeLines = const [];
         }

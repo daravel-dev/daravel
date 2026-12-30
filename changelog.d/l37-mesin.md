@@ -10,6 +10,7 @@
 - The answer to an upload that was not read says `Connection: close` when it is streamed too. The connection was closed behind it without a word.
 - With `HTTP_MAX_CONCURRENCY=auto`, a handler that waited for a quiet pool and worked a moment later is counted once. It counted twice, so with a second pool that has a queue the limit stayed up to twice as high as meant.
 - A request that asks for an upgrade to anything but a WebSocket, in a `Connection` line with more than 256 bytes to take out (spaces, or the word again and again), and that has a body is answered `400`. It was handled as if it had no body.
+- A request that asks for an upgrade to a protocol whose name only contains `websocket` (`websocket-v2`, `websocket/13`) is served with its body, as one that asks for any other upgrade the server does not know. It was handled as if it had no body.
 - A `ServerTransport` is given no body in any answer to a `HEAD`. One held in memory came with its bytes, also when the server answered itself (`503`, `431`, `400`); both engines of `daravel_native` left them out by themselves.
 - An answer of the server itself (`503`, `431`, `400`) that a `ServerTransport` cannot write ends its connection (`ServerTransportExchange.abort`), as any other does.
 

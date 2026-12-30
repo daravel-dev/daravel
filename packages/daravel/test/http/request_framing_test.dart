@@ -721,6 +721,23 @@ void main() {
         // One to a WebSocket stays as it came.
         final socket = '${lines}Upgrade: websocket\r\n\r\n$body';
         expect(handOn(socket, const []), socket);
+        // And only that is one: dart:io asks for the whole word.
+        for (final other in ['websocket-v2', 'websocket/13']) {
+          final named = '${lines}Upgrade: $other\r\n';
+          expect(
+            handOn('$named\r\n$body$follow', const []),
+            '$named$marker\r\n$end',
+          );
+          // With less to take out, that is done.
+          expect(
+            handOn(
+              'GET /a HTTP/1.1\r\n$line${fields}Upgrade: $other\r\n\r\n'
+              '$body$follow',
+              const [],
+            ),
+            'GET /a HTTP/1.1\r\n${fields}Upgrade: $other\r\n\r\n$body$follow',
+          );
+        }
       }
       // The next head of the connection starts anew.
       expect(
