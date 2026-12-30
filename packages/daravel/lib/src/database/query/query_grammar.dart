@@ -362,33 +362,33 @@ abstract class QueryGrammar {
     Compilation c,
   );
 
-  /// The paths above those of [values], each once and the shorter first:
-  /// PostgreSQL and MySQL write nothing below an object that is not there,
-  /// and say nothing of it. None from an item of a list on, which is found by
-  /// its number and not made.
-  static List<List<String>> _jsonParents(List<(List<String>, Object?)> values) {
-    final made = <String>{};
-    return [
-      for (final (index, (path, _)) in values.indexed)
-        for (final parent in _parentsOf(path))
-          if (!_within(parent, values.take(index), orSame: true) &&
-              made.add(parent.join('->')))
-            parent,
-    ];
-  }
-
-  /// Those above the path of [values] at [index] that lie in a value written
-  /// before it: they can be made after that alone, which replaces what the
-  /// column holds there.
-  static List<List<String>> _jsonParentsWithin(
+  /// The paths above those of [values], the shorter first, by the value they
+  /// are made before: PostgreSQL and MySQL write nothing below an object that
+  /// is not there, and say nothing of it. None from an item of a list on,
+  /// which is found by its number and not made.
+  ///
+  /// All are made before the first value, but those that lie in a value
+  /// written earlier: they can be made after that alone, which replaces what
+  /// the column holds there. Each is made once, and again only after a value
+  /// that replaces it.
+  static List<List<List<String>>> _jsonParents(
     List<(List<String>, Object?)> values,
-    int index,
-  ) => index == 0
-      ? const []
-      : [
-          for (final parent in _parentsOf(values[index].$1))
-            if (_within(parent, values.take(index))) parent,
-        ];
+  ) {
+    final parents = [for (final _ in values) <List<String>>[]];
+    final there = <String>{};
+    for (final (index, (path, _)) in values.indexed) {
+      for (final parent in _parentsOf(path)) {
+        if (there.add(parent.join('->'))) {
+          parents[_within(parent, values.take(index)) ? index : 0].add(parent);
+        }
+      }
+      final written = path.join('->');
+      there
+        ..removeWhere((other) => other.startsWith('$written->'))
+        ..add(written);
+    }
+    return parents;
+  }
 
   static Iterable<List<String>> _parentsOf(List<String> path) sync* {
     for (var i = 1; i < path.length; i++) {
@@ -401,15 +401,13 @@ abstract class QueryGrammar {
     }
   }
 
-  /// Whether [path] is below that of one of [written], or with [orSame] one of
-  /// them.
+  /// Whether [path] is below that of one of [written].
   static bool _within(
     List<String> path,
-    Iterable<(List<String>, Object?)> written, {
-    bool orSame = false,
-  }) {
+    Iterable<(List<String>, Object?)> written,
+  ) {
     for (final (above, _) in written) {
-      if (above.length < path.length + (orSame ? 1 : 0) &&
+      if (above.length < path.length &&
           [for (var i = 0; i < above.length; i++) above[i] == path[i]]
               .every((same) => same)) {
         return true;
@@ -1934,19 +1932,29 @@ final class PostgresQueryGrammar extends QueryGrammar {
     List<(List<String>, Object?)> values,
     Compilation c,
   ) {
-    var sql = "coalesce($column::jsonb, '{}'::jsonb)";
-    String made(List<String> parent, String from) {
-      final keys = parent.map((key) => '"$key"').join(',');
-      final own = parent.map((key) => "->'$key'").join();
-      return "jsonb_set($sql, '{$keys}', coalesce($from$own, '{}'::jsonb))";
+    // [sql] with the [parents] that [from] does not have.
+    String made(String sql, String from, List<List<String>> parents) {
+      for (final parent in parents) {
+        final keys = parent.map((key) => '"$key"').join(',');
+        final own = parent.map((key) => "->'$key'").join();
+        sql = "jsonb_set($sql, '{$keys}', coalesce($from$own, '{}'::jsonb))";
+      }
+      return sql;
     }
 
-    for (final parent in QueryGrammar._jsonParents(values)) {
-      sql = made(parent, '$column::jsonb');
-    }
+    final parents = QueryGrammar._jsonParents(values);
+    var sql = made(
+      "coalesce($column::jsonb, '{}'::jsonb)",
+      '$column::jsonb',
+      parents.first,
+    );
     for (final (index, (path, value)) in values.indexed) {
-      for (final parent in QueryGrammar._jsonParentsWithin(values, index)) {
-        sql = made(parent, sql);
+      if (index > 0 && parents[index].isNotEmpty) {
+        // Named, not repeated: it would double with each parent, and a raw
+        // value in it be worked out as often. The offset keeps it apart.
+        sql =
+            '(select ${made('v', 'v', parents[index])} '
+            'from (select $sql as v offset 0) as made)';
       }
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
@@ -2173,14 +2181,14 @@ final class MySqlQueryGrammar extends QueryGrammar {
       }
     }
 
-    make(QueryGrammar._jsonParents(values));
+    final parents = QueryGrammar._jsonParents(values);
+    make(parents.first);
     final pairs = <String>[];
     for (final (index, value) in values.indexed) {
-      final parents = QueryGrammar._jsonParentsWithin(values, index);
-      if (parents.isNotEmpty) {
+      if (index > 0 && parents[index].isNotEmpty) {
         sql = 'json_set($sql, ${pairs.join(', ')})';
         pairs.clear();
-        make(parents);
+        make(parents[index]);
       }
       pairs.add(pair(value));
     }

@@ -102,8 +102,9 @@ void main() {
           r'$1::jsonb)';
       expect(
         both(SqlDialect.postgres),
-        "jsonb_set(jsonb_set($set, '{\"ui\",\"theme\"}', "
-        "coalesce($set->'ui'->'theme', '{}'::jsonb)), "
+        "jsonb_set((select jsonb_set(v, '{\"ui\",\"theme\"}', "
+        "coalesce(v->'ui'->'theme', '{}'::jsonb)) "
+        'from (select $set as v offset 0) as made), '
         "'{\"ui\",\"theme\",\"name\"}', \$2::jsonb)",
       );
       expect(both(SqlDialect.postgres), isNot(contains(ui)));
@@ -114,6 +115,39 @@ void main() {
         r"""'$."ui"."theme"', json_extract('{}', '$')), """
         r"""'$."ui"."theme"."name"', ?)""",
       );
+    });
+
+    test('an object in a value of the same update is made once', () {
+      String deep(SqlDialect dialect, int keys) {
+        final grammar = QueryGrammar.forDialect(dialect);
+        return grammar.jsonUpdate(grammar.wrap('meta'), [
+          (['n'], RawExpression('made_by(?)', [1])),
+          for (var i = 0; i < keys; i++) (['n', 'a', 'b', 'k$i'], i),
+        ], Compilation(grammar));
+      }
+
+      for (final dialect in [SqlDialect.postgres, SqlDialect.mysql]) {
+        final [one, two, three] = [
+          for (final keys in [1, 2, 3]) deep(dialect, keys),
+        ];
+        expect('made_by('.allMatches(three), hasLength(1), reason: three);
+        expect(three.length - two.length, two.length - one.length);
+      }
+      expect('json_insert('.allMatches(deep(.mysql, 9)), hasLength(1));
+      expect('(select '.allMatches(deep(.postgres, 9)), hasLength(2));
+    });
+
+    test('and again after a value that replaces it', () {
+      final grammar = QueryGrammar.forDialect(SqlDialect.mysql);
+      final sql = grammar.jsonUpdate(grammar.wrap('meta'), [
+        (['n', 'a', 'x'], 1),
+        (['n'], {'size': 12}),
+        (['n', 'a', 'y'], 2),
+        (['n', 'a', 'z'], 3),
+        (['n', 'a'], {'size': 13}),
+        (['n', 'a', 'w'], 4),
+      ], Compilation(grammar));
+      expect('json_insert('.allMatches(sql), hasLength(2), reason: sql);
     });
 
     test('and is as ever for one key, and for the items of a list', () {

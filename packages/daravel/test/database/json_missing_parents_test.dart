@@ -113,4 +113,52 @@ void jsonParentTests(DatabaseOpener open) {
       });
     }
   });
+
+  test('and many far below it', () async {
+    await db.table('jp_rows').where('id', 1).update({
+      'meta->n->a->b->gone': 1,
+      'meta->n': {'size': 12},
+      for (var i = 0; i < 10; i++) 'meta->n->a->b->k$i': i,
+      'meta->n->a': {'size': 13},
+      'meta->n->a->b->last': 14,
+      'meta->n->a->c->last': 15,
+    });
+    expect((await meta(1))['n'], {
+      'size': 12,
+      'a': {
+        'size': 13,
+        'b': {'last': 14},
+        'c': {'last': 15},
+      },
+    });
+    await db.table('jp_rows').where('id', 2).update({
+      'meta->n': {'size': 12},
+      for (var i = 0; i < 10; i++) 'meta->n->a->b->k$i': i,
+    });
+    expect((await meta(2))['n'], {
+      'size': 12,
+      'a': {
+        'b': {for (var i = 0; i < 10; i++) 'k$i': i},
+      },
+    });
+  });
+
+  test('a raw value above others is worked out once for each row', () async {
+    if (db.grammarFor().dialect != SqlDialect.postgres) {
+      return;
+    }
+    await db.statement('DROP SEQUENCE IF EXISTS jp_calls');
+    await db.statement('CREATE SEQUENCE jp_calls');
+    addTearDown(() => db.statement('DROP SEQUENCE jp_calls'));
+    await db.table('jp_rows').update({
+      'meta->n': RawExpression("jsonb_build_object('t', nextval('jp_calls'))"),
+      for (var i = 0; i < 4; i++) 'meta->n->a->b->k$i': i,
+    });
+    expect(
+      {(await meta(1))['n'], (await meta(2))['n']}.map((n) => (n! as Map)['t']),
+      unorderedEquals([1, 2]),
+    );
+    final next = await db.select("SELECT nextval('jp_calls') AS n");
+    expect(next.single['n'], 3);
+  });
 }
