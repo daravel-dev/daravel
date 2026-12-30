@@ -133,4 +133,35 @@ void main() {
     expect(result.degraded, isFalse);
     expect(remote.ops.where((op) => op == 'acquire'), hasLength(1));
   });
+
+  test('what a worker has leased and not spent is not counted as '
+      'attempts', () async {
+    final limiter = RateLimiter(
+      store: ProcessRateLimitStore(
+        remote,
+        leaseTtl: const Duration(seconds: 10),
+        timeout: const Duration(seconds: 2),
+      ),
+    );
+
+    for (var i = 0; i < 32; i++) {
+      expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+    }
+
+    expect(await limiter.attempts('k', minute), 32);
+    expect(await limiter.remaining('k', 40, minute), 8);
+    expect(await limiter.tooManyAttempts('k', 40, minute), isFalse);
+    expect(await limiter.availableIn('k', 40, minute), Duration.zero);
+
+    for (var i = 0; i < 8; i++) {
+      expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+    }
+    expect((await limiter.attempt('k', 40, minute)).allowed, isFalse);
+    expect(await limiter.attempts('k', minute), 40);
+    expect(await limiter.tooManyAttempts('k', 40, minute), isTrue);
+    expect(
+      await limiter.availableIn('k', 40, minute),
+      greaterThan(Duration.zero),
+    );
+  });
 }

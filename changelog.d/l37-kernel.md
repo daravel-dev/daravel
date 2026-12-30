@@ -24,3 +24,4 @@
 - When the `render()` of an exception threw, it was called a second time for the same error, with everything it does beside the page.
 - `ProcessRateLimitStore` with `blockedCacheTtl: Duration.zero` (or a `leaseTtl` of nothing) asked the coordinator without end once a limit was used up, and the request hung. A refusal remembered for one limit is no longer given to an attempt with another limit on the same key.
 - A named limiter with several limits for the same key, such as `[Limit.perMinute(2).by(id), Limit.perHour(10).by(id)]`, counted every request once for each of them in one counter, so half of the allowed requests got a 429, and the hour ended with the minute. Each limit counts by itself now, as in Laravel.
+- With several isolates, `RateLimiter.attempts`, `remaining`, `tooManyAttempts` and `availableIn` counted the hits that the worker had only reserved as attempts, and told an application that a limit was used up while its next attempt would have passed.

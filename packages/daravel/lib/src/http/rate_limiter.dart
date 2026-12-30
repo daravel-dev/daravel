@@ -1209,9 +1209,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
 
   /// Asks the coordinator, or [own] when it does not answer: [attempt] counts
   /// there meanwhile. Throws instead when [failClosed].
-  Future<int> _ask(RateLimitMessage message, int Function() own) async {
+  Future<int> _ask(
+    RateLimitMessage message,
+    int Function() own, {
+    int Function(int answer)? answered,
+  }) async {
     try {
-      return await _call(message) as int;
+      final answer = await _call(message) as int;
+      return answered == null ? answer : answered(answer);
     } on CoordinatorException catch (error) {
       if (failClosed) {
         rethrow;
@@ -1225,7 +1230,21 @@ final class ProcessRateLimitStore implements RateLimitStore {
   Future<int> attempts(String key, Duration decay) => _ask(
     RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
     () => _own.attemptsSync(key, decay),
+    answered: (counted) {
+      final spent = counted - _unspent(key);
+      return spent < 0 ? 0 : spent;
+    },
   );
+
+  /// The hits of [key] that the coordinator counts as made, and this worker
+  /// still holds: no attempt yet. Those another worker holds stay counted
+  /// until it spends them or gives them back ([leaseTtl]).
+  int _unspent(String key) {
+    final lease = _leases[key];
+    return lease == null || ProcessClock.now >= lease.grant._end
+        ? 0
+        : lease.tokens;
+  }
 
   @override
   Future<Duration> availableIn(
@@ -1241,6 +1260,8 @@ final class ProcessRateLimitStore implements RateLimitStore {
         decayMs: decay.inMilliseconds,
       ),
       () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
+      // The next attempt spends one of them.
+      answered: (left) => _unspent(key) > 0 ? 0 : left,
     ),
   );
 
