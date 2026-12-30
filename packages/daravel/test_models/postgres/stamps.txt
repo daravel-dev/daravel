@@ -2,11 +2,11 @@
 # somebody last compared the two: see tool/models.dart.
 
 packages/daravel/lib/src/database/postgres/pg_connection.dart
-  4f8c01e6db7b PgWireConnection._message: Recovery.Read Recovery.Cut Reads.Read Reads.Lost RecoveryTrace.Heeds
+  161e54c45869 PgWireConnection._message: Recovery.Read Recovery.Cut Reads.Read Reads.Lost RecoveryTrace.Heeds
   ea7dbe510dfe PgWireConnection._commandComplete: Recovery.Read Kept.Alter Kept.AlterElsewhere Kept.Commit Kept.Rollback
   90048acef60c PgWireConnection._noteTag: Recovery.OfOwnEnd
   3dbbffeca25c PgWireConnection._noteRollback: Recovery.OfOwnEnd
-  f819b0055d94 PgWireConnection._ready: Recovery.Ready Recovery.CancelEnds
+  ee09875006df PgWireConnection._ready: Recovery.Ready Recovery.CancelEnds
   d8e3c4e2655b PgWireConnection._isSentAgain: Recovery.Ready Recovery.Again
   8ae2415dc8bc PgWireConnection._runsWithoutFront: Recovery.RefusedForUs Recovery.Again
   137e54689d25 PgWireConnection._wouldRunAgain: Recovery.RefusedForUs Recovery.LostWrite
@@ -18,7 +18,7 @@ packages/daravel/lib/src/database/postgres/pg_connection.dart
   f508b5a36a09 PgWireConnection._enter: Recovery.Send
   51f611b9330e PgWireConnection._check: Recovery.OfOwnEnd Recovery.OfWork
   5ea8a14a33ee PgWireConnection._next: Recovery.Send
-  8b36629e6dc4 PgWireConnection._start: Recovery.Send
+  0d227bcca6d0 PgWireConnection._start: Recovery.Send
   57d74a7c6eb1 PgWireConnection._send: Recovery.Hand
   e4e03dbb1246 PgWireConnection._writeTo: Recovery.Message Recovery.Hand Kept.Run RecoveryTrace.Sent
   e7e34408cc84 PgWireConnection._frontOf: Recovery.Message
@@ -41,7 +41,7 @@ packages/daravel/lib/src/database/postgres/pg_connection.dart
   e25aa0c75d06 PgWireConnection._readFinished: Reads.Read ReadsTrace.Observe
   23c667a7860f PgWireConnection._takeNoMore: Reads.Elsewhere
   967b5fad61de PgWireConnection._readsHeldUp: Reads.Hold
-  a3f7c3339b5c PgWireConnection._readsLate: Reads.Late
+  5df3725ecdd3 PgWireConnection._readsLate: Reads.Late
   5da80d90ada0 PgWireConnection._readsLost: Reads.Lost
   7aed68f52228 PgWireConnection.reset: Recovery.Checkout
   5f3cf668b92b PgWireConnection.transaction: Recovery.OfWork Recovery.OfOwnEnd Recovery.LostCommit Recovery.Early
@@ -55,9 +55,9 @@ packages/daravel/lib/src/database/postgres/pg_connection.dart
 packages/daravel/lib/src/database/postgres/pg_pool.dart
   1e3709a10d07 PgWirePool.takeReady: Recovery.Checkout
   a11cda561c6d PgWirePool.acquire: Recovery.Checkout
-  e5f3ed05eb5f PgWirePool._acquire: Recovery.Checkout
-  11e7d409d0e1 PgWirePool._whileWanted: Recovery.Checkout
-  bfdab29cd531 PgWirePool._madeReady: Recovery.Checkout
+  025b308fefa1 PgWirePool._acquire: Recovery.Checkout
+  44b7c45a9096 PgWirePool._whileWanted: Recovery.Checkout
+  c99985f73ac8 PgWirePool._madeReady: Recovery.Checkout
   48af4831d8e8 PgWirePool.giveBack: Recovery.Back Reads.End
   92497a629a2f PgWirePool._mayStay: Recovery.Back Reads.End
   9ff2536ee8aa PgWirePool.leave: Reads.End
@@ -80,7 +80,7 @@ packages/daravel/lib/src/database/postgres_driver.dart
   519fd275374f PostgresDriver.isRetryable: Recovery.OfWork Recovery.Retry
   2149325d68c3 PostgresDriver.isUnreachable: Recovery.LostWrite Recovery.LostCommit
   c387631eb565 PostgresDriver.hasEnded: Recovery.LostWrite
-  7c415ec03bd8 PostgresDriver.mayStillRun: Recovery.LostWrite
+  245a13064a6c PostgresDriver.mayStillRun: Recovery.LostWrite
   93750a204c79 PostgresDriver.transaction: Recovery.Checkout Recovery.Back
   7e0f951c5841 PostgresDriver._failedOn: Recovery.LostWrite Recovery.Back
   ec64ac763c30 PostgresDriver._neverSent: Recovery.LostWrite
@@ -96,5 +96,5 @@ packages/daravel/lib/src/database/transaction_level.dart
   3749bdab274b TransactionLevel.throwIfGivenUp: Recovery.Withdraw Recovery.Checkout
 
 packages/daravel/lib/src/database/database_manager.dart
-  2ef9c02558c1 DatabaseManager.transaction: Recovery.Retry Recovery.OfOwnEnd
+  8556e99fecb4 DatabaseManager.transaction: Recovery.Retry Recovery.OfOwnEnd
   5dddda40394d DatabaseManager._checkedBody: Recovery.Early Recovery.Returns

@@ -197,3 +197,7 @@ a savepoint is not recorded, and `Kept` has no recorded runs: for it there are
   code, it sends none for a transaction that has failed.
 - `isSpent`, the limit on how many reads are cancelled for others, is a matter
   of cost and not in `Reads`.
+- A server or pooler that says it is ready, and nothing of what became of the
+  statement, is not drawn. The client closes the connection then and calls the
+  statement one that may have run: for the caller the same as an answer lost
+  with the connection, which is drawn.

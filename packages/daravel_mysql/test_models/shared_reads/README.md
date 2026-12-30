@@ -258,6 +258,8 @@ application's.
   out behind the last answer then, and that nobody may answer it (`AskLate`).
   What the count says is in `Limit`, without a KILL, callers who leave or a
   statement alone, whose answer has a rule of its own (`_BufferedReply`).
+- Nothing about the `COMMIT` behind a statement on a connection that was not
+  opened in autocommit: such a connection never shares its reads.
 - Each caller has work of its own. That several belong to the same, and one look
   ends the waits of them all, is not in it, nor what an application does when its
   work is cancelled. `time_storm_test.dart` has both.
