@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
@@ -30,6 +31,9 @@ void main() {
 
   for (final (ms, seconds) in [(500, 1), (1000, 1), (1500, 2), (2001, 3)]) {
     test('a throttle per $ms ms holds, for $seconds s', () async {
+      // A window ends with a whole second, which may be over at once.
+      Clock.travelTo(DateTime.utc(2026, 12, 30, 9));
+      addTearDown(Clock.restore);
       final limiter = RedisDurationLimiter(
         client,
         '${prefix}api',
