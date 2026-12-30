@@ -931,7 +931,7 @@ final class DatabaseManager {
 
   /// A raw SQL expression (never bound; use `?` for embedded bindings).
   RawExpression raw(String sql, [List<Object?> bindings = const []]) =>
-      RawExpression(sql, bindings);
+      RawExpression(sql, [...bindings]);
 
   /// Runs a raw query. [bindings] may be a `List` (`?` placeholders) or a
   /// `Map` (`:name` placeholders); see [SqlBindings].

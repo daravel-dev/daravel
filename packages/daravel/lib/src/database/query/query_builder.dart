@@ -195,7 +195,9 @@ final class QueryBuilder implements Subquery {
   /// Adds a raw select expression with [bindings]:
   /// `selectRaw('price * ? as total', [1.1])`.
   QueryBuilder selectRaw(String sql, [List<Object?> bindings = const []]) =>
-      addSelect([RawExpression(sql, bindings)]);
+      addSelect([
+        RawExpression(sql, [...bindings]),
+      ]);
 
   /// Adds `(subquery) AS alias` to the select list (`selectSub`), or
   /// `EXISTS(subquery) AS alias` when [exists].
@@ -550,7 +552,7 @@ final class QueryBuilder implements Subquery {
     String sql, [
     List<Object?> bindings = const [],
     String boolean = 'AND',
-  ]) => _add(RawWhere(sql, bindings, boolean));
+  ]) => _add(RawWhere(sql, [...bindings], boolean));
 
   /// [whereRaw] joined with `OR`.
   QueryBuilder orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
@@ -1041,7 +1043,7 @@ final class QueryBuilder implements Subquery {
         null,
         null,
         boolean: SqlTokens.boolean(boolean),
-        raw: RawExpression(sql, bindings),
+        raw: RawExpression(sql, [...bindings]),
       ),
     );
     return this;
@@ -1077,7 +1079,9 @@ final class QueryBuilder implements Subquery {
 
   /// A raw `ORDER BY` expression with `?` [bindings].
   QueryBuilder orderByRaw(String sql, [List<Object?> bindings = const []]) {
-    _ast.orders.add(OrderClause('', '', raw: RawExpression(sql, bindings)));
+    _ast.orders.add(
+      OrderClause('', '', raw: RawExpression(sql, [...bindings])),
+    );
     return this;
   }
 
