@@ -69,6 +69,24 @@ void main() {
     expect(await failed('all', [null], 'exists:flags,enabled'), ['exists']);
   });
 
+  test('in a list false is 0 and nothing else, in any order', () async {
+    for (final (list, held) in const [
+      ([false, 0], true),
+      ([0, false], true),
+      ([false, '0'], true),
+      ([false, null], false),
+      ([null, false], false),
+      ([false, ''], false),
+      (['', false], false),
+    ]) {
+      expect(
+        await failed('all', list, 'exists:flags,enabled'),
+        held ? isEmpty : ['exists'],
+        reason: '$list',
+      );
+    }
+  });
+
   test('false is no key and no word', () async {
     expect(await failed('id', false, 'exists:flags,id'), ['exists']);
     expect(await failed('id', false, 'unique:flags,id'), isEmpty);

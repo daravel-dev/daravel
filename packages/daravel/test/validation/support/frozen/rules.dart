@@ -3412,7 +3412,12 @@ final class ExistsRule extends Rule {
       }
       final distinct = <String, Object?>{};
       for (final v in value) {
-        distinct.putIfAbsent(_phpText(v), () => v);
+        // FROZEN: `null` is refused, and `false` and `0` are one (1.37).
+        final value = _bindable(v);
+        if (value == null) {
+          return 'exists';
+        }
+        distinct.putIfAbsent(_phpText(value), () => value);
       }
       if (distinct.isEmpty) {
         return null;

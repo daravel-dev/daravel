@@ -4171,7 +4171,12 @@ final class ExistsRule extends Rule {
       // of a map: these places are secret.
       final distinct = LinkedHashMap<String, Object?>(hashCode: secretHash);
       for (final v in value) {
-        distinct.putIfAbsent(_phpText(v), () => v);
+        // As it is bound, so `false` and `0` are one. No row holds `null`.
+        final value = _bindable(v);
+        if (value == null) {
+          return 'exists';
+        }
+        distinct.putIfAbsent(_phpText(value), () => value);
         // Each value is a placeholder, and drivers cap them (SQLite 32 766,
         // PostgreSQL 65 535): above this many, the rule fails, where Laravel
         // gets a database error.
@@ -4182,13 +4187,8 @@ final class ExistsRule extends Rule {
       if (distinct.isEmpty) {
         return null;
       }
-      final bindings = [for (final v in distinct.values) ?_bindable(v)];
-      if (bindings.length < distinct.length) {
-        // `null`: no row holds it.
-        return 'exists';
-      }
       final found = await _constrained(
-        db.table(_table(table)).whereIn(_identifier(col), bindings),
+        db.table(_table(table)).whereIn(_identifier(col), [...distinct.values]),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
