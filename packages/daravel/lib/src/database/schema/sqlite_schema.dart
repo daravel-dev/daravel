@@ -1027,7 +1027,9 @@ final class SqliteTableRebuilder {
       final plain = keys.where((k) => k.key.name == null);
       final found = [
         keys.where((k) => k.key.name == name),
-        keys.where((k) => sqliteSameName(k.key.name ?? '', name)),
+        keys.where(
+          (k) => k.key.name != null && sqliteSameName(k.key.name!, name),
+        ),
         plain.where((k) => on(k.columns)),
         keys.where((k) => on(k.columns)),
       ].firstWhere((k) => k.isNotEmpty, orElse: () => const []).toList();

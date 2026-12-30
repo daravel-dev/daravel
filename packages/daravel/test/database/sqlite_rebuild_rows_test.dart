@@ -229,6 +229,12 @@ void main() {
       },
     );
 
+    test('takes no key for a name that is empty', () async {
+      const users = 'FOREIGN KEY (user_id) REFERENCES users (id)';
+      expect(await left(users, ''), ['users']);
+      expect(await left('$users, $staff', ''), hasLength(2));
+    });
+
     test('takes both of a key that is written twice', () async {
       const users = 'FOREIGN KEY (user_id) REFERENCES users (id)';
       expect(await left('$users, $users', 'members_user_id_foreign'), isEmpty);
