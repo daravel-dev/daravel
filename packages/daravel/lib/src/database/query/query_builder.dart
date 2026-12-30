@@ -885,13 +885,20 @@ final class QueryBuilder implements Subquery {
     String operator,
     Object? value,
     String boolean,
-  ) => columns.isEmpty
-      ? whereRaw('0 = 1', const [], boolean)
-      : whereNested((q) {
-          for (final column in columns) {
-            q.orWhere(column, operator, value);
-          }
-        }, boolean);
+  ) {
+    if (columns.isEmpty) {
+      // An `OR` that adds no row would still take the conditions after it
+      // away from those before.
+      return SqlTokens.boolean(boolean) == 'OR' && _ast.wheres.isNotEmpty
+          ? this
+          : whereRaw('0 = 1', const [], boolean);
+    }
+    return whereNested((q) {
+      for (final column in columns) {
+        q.orWhere(column, operator, value);
+      }
+    }, boolean);
+  }
 
   QueryBuilder _noneOf(
     List<String> columns,

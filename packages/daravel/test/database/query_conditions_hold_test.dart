@@ -37,6 +37,14 @@ void conditionHoldTests(DatabaseOpener open) {
       expect(await jobs().whereAny([], '=', 'closed').get(), isEmpty);
     });
 
+    test('orWhereAny() leaves the conditions around it as they are', () async {
+      QueryBuilder open() => jobs().where('status', 'open');
+      final query = open().orWhereAny([], '=', 1).where('id', 3);
+      expect(await query.delete(), 1);
+      expect(await jobs().orderBy('id').pluck('id'), [1, 2]);
+      expect(open().orWhereAny([], '=', 1).toSql(), open().toSql());
+    });
+
     test('orWhereAny() adds no row to the others', () async {
       final query = jobs().where('id', 2).orWhereAny([], '=', 'open');
       expect(await query.pluck('id'), [2]);
