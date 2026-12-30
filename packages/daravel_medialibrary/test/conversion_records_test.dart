@@ -188,6 +188,23 @@ void _tests(Map<String, String> Function(String dir) env) {
     });
   });
 
+  test('nor when a conversion of it fails: deleted while its original was '
+      'written', () async {
+    await app.run(() async {
+      final waiting = disk.hold('held');
+      final added = scan
+          .addMediaFromBytes(_png(), fileName: 'a-held.png')
+          .toMediaCollection('broken at once')
+          .then<Object?>((media) => media, onError: (Object error) => error);
+      await waiting;
+      await (await Media.query().first())!.delete();
+      disk.release();
+      expect(await added, isA<ImageConversionException>());
+      expect(await disk.files('', true), isEmpty);
+      expect(await Media.query().count(), 0);
+    });
+  });
+
   test('the file of a conversion is named by the definition for its own '
       'media', () async {
     await app.run(() async {
@@ -248,6 +265,11 @@ final class _Scan extends Model with InteractsWithMedia {
 
   @override
   void registerMediaConversions([Media? media]) {
+    if (media?.collectionName == 'broken at once') {
+      addMediaConversion('thumb').width(20).nonQueued();
+      addMediaConversion('preview').width(0).nonQueued();
+      return;
+    }
     addMediaConversion('thumb').width(20).queued();
     if (media?.collectionName == 'broken') {
       addMediaConversion('preview').width(0).queued();

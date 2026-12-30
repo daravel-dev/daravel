@@ -608,24 +608,41 @@ final class FileAdder {
       () => _forgetFiles(media),
     );
     rememberLoadedMedia(_subject, media);
-    await _applyCollectionSizeLimit(collection, media);
-    await performUploadConversions(media, _subject);
+    try {
+      await _applyCollectionSizeLimit(collection, media);
+      await performUploadConversions(media, _subject);
+    } on Object {
+      try {
+        await _rowOf(media);
+      } on Object {
+        // The error that stopped the conversions is the one thrown.
+      }
+      rethrow;
+    }
     // A queued conversion on the sync queue updated another instance of
     // the row.
+    final stored = await _rowOf(media);
+    if (stored == null) {
+      return media;
+    }
+    rememberOwner(stored, _subject);
+    rememberLoadedMedia(_subject, stored);
+    return stored;
+  }
+
+  /// The row of [media] now. When it was deleted while its file was written,
+  /// as by a newer upload to a single-file collection, whoever did found no
+  /// file to delete: the files go here, and the answer is null.
+  Future<Media?> _rowOf(Media media) async {
     final stored = await Media.query().whereKey(media.id).first();
     if (stored == null) {
-      // Deleted while its file was written, as by a newer upload to a
-      // single-file collection: whoever did found no file to delete.
       forgetLoadedMedia(_subject, {media.id});
       // ignore: invalid_use_of_internal_member (asked for these files)
       await DB.manager.afterCommitOn(
         Media.definition.connection,
         media.removeFiles,
       );
-      return media;
     }
-    rememberOwner(stored, _subject);
-    rememberLoadedMedia(_subject, stored);
     return stored;
   }
 
