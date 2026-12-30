@@ -10466,6 +10466,7 @@ member Migrator.locked(onWait:) optional void Function()?
 member Migrator.migrations field final List<Migration>
 member Migrator.reset method -> Future<List<String>>
 member Migrator.rollback method -> Future<List<String>>
+member Migrator.rollback(migrations:) optional int?
 member Migrator.rollback(steps:) optional int = 1
 member Migrator.run method -> Future<List<String>>
 member Migrator.status method -> Future<List<MigrationStatus>>
@@ -11413,6 +11414,8 @@ member MySqlSchemaGrammar.compileChange(1) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumn method -> String
 member MySqlSchemaGrammar.compileColumn(0) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumns method -> String
+member MySqlSchemaGrammar.compileCreate method -> List<String>
+member MySqlSchemaGrammar.compileCreate(0) required Blueprint
 member MySqlSchemaGrammar.compileDropForeign method -> String
 member MySqlSchemaGrammar.compileDropForeign(0) required String
 member MySqlSchemaGrammar.compileDropForeign(1) required String

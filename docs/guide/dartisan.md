@@ -200,7 +200,7 @@ mechanical, and `dart analyze` finds the rest.
 | Command | What it does |
 | :-- | :-- |
 | `migrate [--seed [--force]]`, `migrate:status` | Migrations (seeding is refused in production without `--force`) |
-| `migrate:rollback [--step] [--force]`, `migrate:reset [--force]` | Roll back the last batches, or everything (refused in production without `--force`) |
+| `migrate:rollback [--step=N] [--force]`, `migrate:reset [--force]` | Roll back the last batch, or with `--step` the last N migrations as in Laravel, or everything (refused in production without `--force`) |
 | `migrate:fresh [--seed] [--force]` | Drops every table and migrates again (refused in production without `--force`) |
 | `db:seed [--class] [--force]` | Runs seeders (refused in production without `--force`) |
 | `db:show`, `db:table <table> [--limit]` | Tables, columns and rows |

@@ -302,9 +302,17 @@ final class Migrator {
     return migrated;
   }
 
-  /// Rolls back the last [steps] batches; returns the migration names.
-  Future<List<String>> rollback({int steps = 1}) =>
-      locked(() => _rollback(steps));
+  /// Rolls back the last [steps] batches, or the last [migrations] whatever
+  /// their batch (`migrate:rollback --step`); returns the migration names.
+  Future<List<String>> rollback({int steps = 1, int? migrations}) => locked(
+    () async =>
+        migrations == null ? _rollback(steps) : _rollbackLast(migrations),
+  );
+
+  Future<List<String>> _rollbackLast(int count) async {
+    await install();
+    return _rollbackNames((await _recordedLastFirst()).take(count).toList());
+  }
 
   Future<List<String>> _rollback(int steps) async {
     await install();

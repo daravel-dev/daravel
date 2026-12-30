@@ -1039,14 +1039,14 @@ final class MigrateStatusCommand extends DaravelCommand {
   });
 }
 
-/// `dartisan migrate:rollback` — rolls back the last batch(es).
+/// `dartisan migrate:rollback` — rolls back the last batch, or the last
+/// `--step` migrations.
 final class MigrateRollbackCommand extends DaravelCommand {
   /// The `dartisan migrate:rollback` command.
   MigrateRollbackCommand(super.createApp) {
     argParser.addOption(
       'step',
-      defaultsTo: '1',
-      help: 'Number of batches to roll back.',
+      help: 'Number of migrations to roll back, in place of the last batch.',
     );
     addForceFlag(argParser);
   }
@@ -1059,9 +1059,9 @@ final class MigrateRollbackCommand extends DaravelCommand {
 
   @override
   Future<int> run() => withApp((app) async {
-    final stepValue = argResults!['step'] as String;
-    final steps = int.tryParse(stepValue);
-    if (steps == null || steps < 1) {
+    final stepValue = argResults!['step'] as String?;
+    final steps = stepValue == null ? null : int.tryParse(stepValue);
+    if (stepValue != null && (steps == null || steps < 1)) {
       usageException('--step must be a positive integer, got "$stepValue".');
     }
     if (refuseInProduction(app, argResults!, name)) {
@@ -1070,7 +1070,7 @@ final class MigrateRollbackCommand extends DaravelCommand {
     final migrator = App.make<Migrator>();
     final rolledBack = await migrateLocked(
       migrator,
-      () => migrator.rollback(steps: steps),
+      () => migrator.rollback(migrations: steps),
     );
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');

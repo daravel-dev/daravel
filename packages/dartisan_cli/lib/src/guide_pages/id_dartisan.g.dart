@@ -207,7 +207,7 @@ menemukan sisanya.
 | Command | Fungsinya |
 | :-- | :-- |
 | `migrate [--seed [--force]]`, `migrate:status` | Migrasi (seeding ditolak di produksi tanpa `--force`) |
-| `migrate:rollback [--step] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau semuanya (ditolak di produksi tanpa `--force`) |
+| `migrate:rollback [--step=N] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau dengan `--step` N migration terakhir seperti di Laravel, atau semuanya (ditolak di produksi tanpa `--force`) |
 | `migrate:fresh [--seed] [--force]` | Menghapus semua tabel lalu migrasi lagi (ditolak di produksi tanpa `--force`) |
 | `db:seed [--class] [--force]` | Menjalankan seeder (ditolak di produksi tanpa `--force`) |
 | `db:show`, `db:table <table> [--limit]` | Tabel, kolom, dan baris |

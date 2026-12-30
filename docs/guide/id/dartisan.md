@@ -206,12 +206,12 @@ menemukan sisanya.
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database
-<!-- sha256:f3e45e2e33b2 -->
+<!-- sha256:539217a1f972 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `migrate [--seed [--force]]`, `migrate:status` | Migrasi (seeding ditolak di produksi tanpa `--force`) |
-| `migrate:rollback [--step] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau semuanya (ditolak di produksi tanpa `--force`) |
+| `migrate:rollback [--step=N] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau dengan `--step` N migration terakhir seperti di Laravel, atau semuanya (ditolak di produksi tanpa `--force`) |
 | `migrate:fresh [--seed] [--force]` | Menghapus semua tabel lalu migrasi lagi (ditolak di produksi tanpa `--force`) |
 | `db:seed [--class] [--force]` | Menjalankan seeder (ditolak di produksi tanpa `--force`) |
 | `db:show`, `db:table <table> [--limit]` | Tabel, kolom, dan baris |

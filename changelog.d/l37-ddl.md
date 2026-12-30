@@ -1,9 +1,14 @@
+### Added
+
+- `Migrator.rollback(migrations: 2)` takes back the last two migrations, whatever their batch.
+
 ### Upgrade notes
 
 - SQLite: a migration that drops a column and adds one of the same name in one `Schema.table` gives an empty column, or its default, as PostgreSQL and MySQL do. Where the change rebuilt the table, the new column had the old values. Rename the column instead, or leave out the drop, to keep them.
 - `.unique().change()` and `.index().change()` make the index that they made only on SQLite before (`unique()`) or nowhere (`index()`). A migration that has run stays as it is: where the column was to be unique, add `table.unique(['email'])` in a new migration. One that has not run yet, on a new database too, now fails when the rows it finds are not unique. An index on just that column, of any name, is left as it is and no second one is made.
 - MySQL and MariaDB: `Schema.create` sends one `CREATE TABLE` with the indexes in it, where it sent one `CREATE INDEX` after it for each. The tables come out the same; a test that compares the statements of `MySqlSchemaGrammar.compileCreate` does not.
 - `table.primary([...])` in `Schema.table` makes the key, and so does `.primary().change()` on PostgreSQL. Both were passed over without a word. A migration that has run stays as it is: to have the key, say it again in a new one. One that has not run yet, on a new database too, now fails when the table has another primary key or rows that are not unique.
+- `dartisan migrate:rollback --step=N` takes back the last N migrations, as `php artisan migrate:rollback --step=N` does, and no longer the last N batches. Without `--step` it is still the last batch. A script that means batches runs the command once for each, or calls `Migrator.rollback(steps: N)`, which counts batches as before.
 
 ### Fixed
 
@@ -21,3 +26,4 @@
 - The documentation of `table.uuid()` says that it makes an ordinary column, as Laravel's: the primary key is `table.uuid('id').primary()`. It called it a primary key, and a table made by it had none.
 - `table.primary(['role_id', 'user_id'])` in `Schema.table` gives the table that primary key, as in Laravel. On every database the migration ran without an error and made none, so the same pair was taken twice. On PostgreSQL `.primary().change()` of a column did nothing either.
 - PostgreSQL: `dropUnique()` drops the unique key of a table that Laravel made, which is a constraint there and not only an index. It was refused with `cannot drop index ... because constraint ... on table ... requires it`.
+- `dartisan migrate:rollback --step=1` takes back one migration, as in Laravel. It took back the whole last batch: after a first `migrate`, every table of the application.
