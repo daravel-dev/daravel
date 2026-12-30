@@ -147,6 +147,49 @@ void main() {
     expect(await db.table('my_items').count(), 2);
   });
 
+  test('exists and unique compare a number with a text as texts, and with a '
+      'number as numbers', () async {
+    await db.statement('DROP TABLE IF EXISTS my_codes');
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_codes'));
+    await db.statement(
+      'CREATE TABLE my_codes (id BIGINT PRIMARY KEY, code VARCHAR(40), '
+      'price DECIMAL(8, 2), rate DOUBLE)',
+    );
+    await db.statement(
+      "INSERT INTO my_codes VALUES (9007199254740992, 'abc', 1.50, 0.1), "
+      "(7, '12x', 2, 3), (8, '5', 3, 1e20), (1, '1x', 1, 1)",
+    );
+    final container = Container()..instance<DatabaseManager>(db);
+    for (final (column, value, held) in const [
+      ('code', 0, false),
+      ('code', 0.0, false),
+      ('code', 12, false),
+      ('code', true, false),
+      ('id', true, true),
+      ('code', 5, true),
+      ('code', 5.0, true),
+      ('id', 7, true),
+      ('id', 7.0, true),
+      ('id', 7.5, false),
+      ('id', 9007199254740992, true),
+      ('id', 9007199254740993, false),
+      ('price', 1.5, true),
+      ('price', 2, true),
+      ('rate', 0.1, true),
+      ('rate', 1e20, true),
+    ]) {
+      Future<bool> passes(Object? value, String rule) => Validator(
+        {'field': value},
+        {'field': '$rule:my_codes,$column'},
+        container: container,
+      ).passes();
+      final reason = '$column $value';
+      expect(await passes(value, 'exists'), held, reason: reason);
+      expect(await passes([value], 'exists'), held, reason: reason);
+      expect(await passes(value, 'unique'), !held, reason: reason);
+    }
+  });
+
   test('a TINYINT(1) reads as the number it holds, as in Laravel', () async {
     // A column that a PHP application counts in: 0, 1, 2, ...
     await db.statement('DROP TABLE IF EXISTS my_states');
