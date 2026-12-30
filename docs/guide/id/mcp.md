@@ -415,7 +415,7 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 ```
 
 ## Keamanan
-<!-- sha256:66d62042a6f0 -->
+<!-- sha256:574db31888b4 -->
 
 - **Origin.** Request browser yang `Origin`-nya bukan origin `APP_URL`,
   tidak ada di `MCP_ALLOWED_ORIGINS` (`*` untuk semua), dan bukan
@@ -424,7 +424,8 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
   `Origin` (client desktop, server lain) diterima.
 - **Batas.** Body di atas `MCP_MAX_BODY` (4 MiB) menjadi 413, JSON yang
   lebih dalam dari `MCP_MAX_JSON_DEPTH` (64) menjadi 400 sebelum di-decode,
-  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`.
+  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`, begitu juga
+  `initialize` yang `clientInfo` dan `capabilities`-nya melebihi 64 KB.
   `dartisan mcp:app` memakai pengaturan yang sama: baris di atas batas body
   menjadi parse error tanpa disimpan utuh, sedangkan JSON yang lebih dalam
   atau batch yang lebih besar menjadi `-32600`.
