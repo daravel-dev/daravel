@@ -51,8 +51,9 @@ void main() {
         'CONSTRAINT "posts_user_id_foreign" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE)',
       );
       expect(
-        const MySqlSchemaGrammar().compileCreate(posts).first,
+        const MySqlSchemaGrammar().compileCreate(posts).single,
         'CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `user_id` BIGINT UNSIGNED NOT NULL, `title` VARCHAR(255) NOT NULL, '
+        'INDEX `posts_title_index` (`title`), '
         'CONSTRAINT `posts_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE) '
         'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
       );

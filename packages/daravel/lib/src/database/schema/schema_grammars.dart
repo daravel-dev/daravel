@@ -377,6 +377,32 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     return ' NOT NULL';
   }
 
+  /// One statement with the indexes in it, but for a vector index. MySQL
+  /// commits each statement, so a process that ended between the table and a
+  /// `CREATE UNIQUE INDEX` left a table without it, and
+  /// `Schema.createIfNotExists` passed over that table ever after.
+  @override
+  List<String> compileCreate(Blueprint blueprint) {
+    final indexes = [...columnIndexes(blueprint), ...blueprint.indexes];
+    final parts = <String>[
+      for (final column in blueprint.columns) compileColumn(column),
+      if (blueprint.primaryKey case final key?) compilePrimaryKey(key),
+      for (final index in indexes)
+        if (!index.vector)
+          '${index.unique ? 'UNIQUE ' : ''}INDEX '
+              '${wrap(index.nameFor(blueprint.table))} '
+              '(${index.columns.map(wrap).join(', ')})',
+      for (final key in blueprint.foreignKeys)
+        compileForeignClause(blueprint.table, key),
+    ];
+    return <String>[
+      'CREATE TABLE ${wrap(blueprint.table)} (${parts.join(', ')})'
+          '${tableOptions(blueprint)}',
+      for (final index in indexes)
+        if (index.vector) compileIndex(blueprint.table, index),
+    ];
+  }
+
   @override
   bool get enumAsCheck => false;
 
