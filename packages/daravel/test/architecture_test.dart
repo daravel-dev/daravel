@@ -690,6 +690,9 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'broadcasting/cluster.dart:_asking':
+      'each completed with no error, in the finally of a read or as the loop '
+      'ends',
   'broadcasting/cluster.dart:_returning':
       'each completed with no error, in the finally of _restore',
   'broadcasting/pusher_server.dart:_leaveFailed': 'completed with no error',

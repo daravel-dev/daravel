@@ -289,8 +289,11 @@ void clusterRaceTests(RacingOpener open) {
         );
       }
     }
-    await a.beat().onError((_, _) {}); // it is away still
+    // It is away still, for transactions as well.
+    gate.failing = RegExp('broadcast_members|begin');
+    await expectLater(a.beat(), throwsStateError);
     gate.failing = null;
+    expect(await rows(), 4);
     await a.beat();
     expect(await rows(), 1);
     // The other connection of that user is on the channel still.
