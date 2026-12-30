@@ -424,7 +424,7 @@ final class Container {
     if (scope != null) {
       // What the scope was given under the alias itself is nearer.
       final scopedInstance =
-          (identical(key, requested) ? null : scope._get(requested)) ??
+          (identical(key, requested) ? null : scope._given(requested)) ??
           scope._get(key);
       if (scopedInstance != null) {
         if (_building != null) {
@@ -482,6 +482,7 @@ final class Container {
           .._ensureActive();
         final created = _build(key, binding);
         scope._put(key, created);
+        (scope._made ??= {}).add(key);
         return created;
     }
   }
@@ -1051,7 +1052,18 @@ final class Scope {
   /// Whether [dispose] has already run.
   bool get disposed => _disposed;
 
+  /// Those of [_instances] that a [Container.scoped] binding made, which
+  /// nobody [put] there. Null until there is one: most requests have none.
+  Set<BindingKey>? _made;
+
   Object? _get(BindingKey key) => _instances[key];
+
+  /// [_get], for what was [put] only: what a binding made is not nearer than
+  /// the alias that took its place since.
+  Object? _given(BindingKey key) => switch (_instances[key]) {
+    final given? when !(_made?.contains(key) ?? false) => given,
+    _ => null,
+  };
 
   void _put(BindingKey key, Object value) {
     _ensureActive();
@@ -1083,6 +1095,7 @@ final class Scope {
     final key = BindingKey(T, name);
     _refuseSingleton(key);
     _put(key, instance);
+    _made?.remove(key);
   }
 
   /// [get] for the framework's records of the work itself (the log context,

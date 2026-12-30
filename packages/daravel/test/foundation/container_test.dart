@@ -390,5 +390,19 @@ void extraTests() {
       });
       expect(c.make<Greeter>().greet(), 'hello');
     });
+
+    test('what a scoped binding made does not outlast its alias', () async {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..scoped<Greeter>((c) => LoudGreeter(EnglishGreeter()));
+      await c.runScoped('request', (scope) {
+        expect(c.make<Greeter>(), isA<LoudGreeter>());
+        c.alias<Greeter, EnglishGreeter>();
+        expect(c.make<Greeter>(), isA<EnglishGreeter>());
+        final own = LoudGreeter(EnglishGreeter());
+        scope.put<Greeter>(own);
+        expect(c.make<Greeter>(), same(own));
+      });
+    });
   });
 }
