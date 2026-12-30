@@ -88,7 +88,7 @@ import '../../daravel/test/database/transaction_timeout_test.dart'
     show transactionTimeoutTests;
 import '../../daravel/test/database/where_like_test.dart' show whereLikeTests;
 import '../../daravel/test/queue/clear_unique_locks_test.dart'
-    show clearRaceTests;
+    show AfterClearRead, clearGateTests, clearRaceTests;
 import '../../daravel/test/queue/database_queue_claim_race_test.dart'
     show GatedDriver, databaseQueueClaimRaceTests;
 import '../../daravel/test/queue/database_queue_rq2_test.dart'
@@ -154,7 +154,19 @@ void main() {
   group('the way of a query', () => queryPathTests(open));
   group('queries of an unusual shape', () => queryFindingTests(open));
   group('a plain find', () => plainFindTests(open));
-  group('a queue that is cleared', () => clearRaceTests(open));
+  group('a queue that is cleared', () {
+    clearRaceTests(open);
+    clearGateTests(
+      (after) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) =>
+              AfterClearRead(MySqlDriver.fromConfig(name, connection), after),
+        },
+      ),
+      open,
+    );
+  });
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
   group(
     'cache replace beside another writer',

@@ -1685,9 +1685,22 @@ final class DatabaseQueue
     }
     var cleared = 0;
     do {
-      for (int page; (page = await _clearWaiting(rows)) > 0;) {
-        cleared += page;
-      }
+      // By ranges of ids: with a limit alone, each page would go through the
+      // ordinary jobs before its first unique one again.
+      Object? after;
+      do {
+        QueryBuilder range() =>
+            after == null ? rows() : rows().where('id', '>', after);
+        final end = (await range()
+            .select(['id'])
+            .orderBy('id')
+            .offset(_maxPollBatch - 1)
+            .first())?['id'];
+        cleared += await _clearWaiting(
+          end == null ? range() : range().where('id', '<=', end),
+        );
+        after = end;
+      } while (after != null);
       final stale = _now - retryAfter.inSeconds;
       cleared += await rows()
           .where(
@@ -1707,14 +1720,15 @@ final class DatabaseQueue
   /// and with whatever white space; the decoded one says whether it does.
   static const String _uniquePayload = '%"uniqueOwner"%';
 
-  /// Deletes the first page of [rows] that wait and may have a unique lock,
-  /// and gives those locks back; how many rows there were. They are held from
-  /// the read on: no worker takes one, and no other clear deletes it, that
-  /// this one gives the lock of back.
-  Future<int> _clearWaiting(QueryBuilder Function() rows) => db.transaction(
+  /// Deletes those of [rows] that wait and may have a unique lock, and gives
+  /// those locks back; how many rows there were. They are held from the read
+  /// on: no worker takes one, and no other clear deletes it, that this one
+  /// gives the lock of back.
+  Future<int> _clearWaiting(QueryBuilder rows) => db.transaction(
     () async {
       final stale = _now - retryAfter.inSeconds;
-      final page = await rows()
+      final page = await rows
+          .clone()
           .select(['id', 'payload'])
           .where('payload', 'like', _uniquePayload)
           .where(
@@ -1722,7 +1736,6 @@ final class DatabaseQueue
                 q.whereNull('reserved_at').orWhere('reserved_at', '<=', stale),
           )
           .orderBy('id')
-          .limit(_maxPollBatch)
           .lockForUpdate()
           .get();
       if (page.isEmpty) {

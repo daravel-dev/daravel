@@ -81,40 +81,120 @@ void clearRaceTests(DatabaseOpener open) {
     expect(given, ['waiting', 'released']);
     expect(await queue.size('default'), 0);
   });
+}
 
-  test('one that a worker takes while two clears look at it is left to that '
-      'worker', () async {
-    // Two managers cannot share a SQLite database in memory; there the clears
-    // wait for the transaction itself.
-    final alone = db.dialectOf() == SqlDialect.sqlite;
-    final other = alone ? db : open();
-    if (!alone) {
-      addTearDown(other.closeAll);
+/// A driver that tells [after] of each look of a clear at the payloads, before
+/// the clear hears of it.
+final class AfterClearRead extends _AfterRead implements DatabaseDriver {
+  AfterClearRead(DatabaseDriver super._inner, super._after) : _driver = _inner;
+
+  final DatabaseDriver _driver;
+
+  @override
+  String get name => _driver.name;
+  @override
+  bool get isConnected => _driver.isConnected;
+  @override
+  Future<void> connect() => _driver.connect();
+  @override
+  Future<void> close() => _driver.close();
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _driver.transaction((tx) => body(_AfterRead(tx, _after)));
+}
+
+final class _AfterRead implements QueryExecutor {
+  _AfterRead(this._inner, this._after);
+
+  final QueryExecutor _inner;
+  final Future<void> Function() _after;
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    final rows = await _inner.select(sql, bindings);
+    if (sql.toLowerCase().contains(' like ')) {
+      await _after();
     }
-    await push('taken');
-    await push('waiting');
-    late final Future<List<int>> clears;
-    // The clears begin outside of the transaction of the worker.
-    final outside = Zone.current;
-    await other.transaction(() async {
-      final job = await DatabaseQueue(other).pop('default');
-      expect(job?.payload.uniqueKey, 'taken');
-      final began = Completer<void>();
-      addTearDown(
-        db.listen((_) => began.isCompleted ? null : began.complete()),
-      );
-      clears = outside.run(
-        () => [queue.clear('default'), queue.clear('default')].wait,
-      );
-      if (!alone) {
-        // Both have read, or wait for the row, when the worker commits.
-        await began.future.timeout(patience);
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+    return rows;
+  }
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+}
+
+/// Two clears and a worker, on a server that has row locks. [open] opens a
+/// database whose driver is an [AfterClearRead], [plain] one that waits for
+/// nobody.
+void clearGateTests(
+  DatabaseManager Function(Future<void> Function() after) open,
+  DatabaseOpener plain,
+) {
+  test('nobody gets between the look of a clear at a job and its '
+      'removal', () async {
+    const patience = Duration(seconds: 20);
+    final other = plain();
+    addTearDown(other.closeAll);
+    await const CreateJobsTable().up(
+      await freshSchema(other, ['jobs', 'job_batches', 'failed_jobs']),
+    );
+    late final Object first;
+    var looks = 0;
+    final secondLook = Completer<void>();
+    final goOn = Completer<void>();
+    QueuedJob? taken;
+    final db = open(() async {
+      looks++;
+      if (looks == 1) {
+        final free = await other.select(
+          'SELECT id FROM jobs WHERE id = ? FOR UPDATE SKIP LOCKED',
+          [first],
+        );
+        if (free.isNotEmpty) {
+          // Nothing holds what this clear has read. The other one reads it
+          // too, and then a worker takes it.
+          await secondLook.future.timeout(patience);
+          taken = await DatabaseQueue(other).pop('default');
+        } // Else the other one waits for this clear, or comes after it.
+        goOn.complete();
+      } else if (looks == 2) {
+        secondLook.complete();
+        await goOn.future.timeout(patience);
       }
     });
-    final counts = await clears.timeout(patience);
+    addTearDown(db.closeAll);
+    final given = <String?>[];
+    final queue = DatabaseQueue(db)
+      ..onCleared = (payload) async => given.add(payload.uniqueKey);
+    Future<Object> push(String key) => queue.push(
+      JobPayload.forJob(
+        const _Invoice(1),
+        uniqueKey: key,
+        uniqueOwner: 'dispatch-$key',
+      ),
+      queue: 'default',
+    );
+    first = await push('first');
+    await push('second');
+    final counts = await [
+      queue.clear('default'),
+      queue.clear('default'),
+    ].wait.timeout(patience);
+    expect(looks, greaterThanOrEqualTo(2));
+    expect(given, [if (taken == null) 'first', 'second']);
     expect(counts.fold(0, (sum, count) => sum + count), 2);
-    expect(given, ['waiting']);
     expect(await queue.size('default'), 0);
   });
 }
@@ -211,7 +291,26 @@ void main() {
     }
   }
 
-  group('beside others:', () => forEachDatabase(clearRaceTests));
+  group('beside others:', () {
+    forEachDatabase(clearRaceTests);
+    final url = Platform.environment['DARAVEL_TEST_PG'];
+    if (url != null && url.isNotEmpty) {
+      group('pgsql', tags: 'integration', () {
+        clearGateTests(
+          (after) => DatabaseManager(
+            postgresFromUrl(url).config,
+            drivers: {
+              'pgsql': (name, connection) => AfterClearRead(
+                PostgresDriver.fromConfig(name, connection),
+                after,
+              ),
+            },
+          ),
+          () => postgresFromUrl(url),
+        );
+      });
+    }
+  });
 
   group('database:', () {
     test('one whose worker is gone is a job that waits', () async {
@@ -282,6 +381,65 @@ void main() {
         expect(await Queue.connection().clear('default'), 1);
         expect(await Queue.push(const _Invoice(1)), isNotNull);
       });
+    });
+
+    test('ordinary jobs before the unique ones are read once', () async {
+      final db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await const CreateJobsTable().up(SchemaBuilder(await db.executor()));
+      const ordinary = 1500;
+      final payloads = [
+        for (var i = 0; i < ordinary; i++) '{"uuid":"ordinary"}',
+        for (var i = 0; i < 2500; i++)
+          JobPayload.forJob(
+            _Invoice(i),
+            uniqueKey: 'invoice-$i',
+            uniqueOwner: 'dispatch-$i',
+          ).encode(),
+      ];
+      for (var at = 0; at < payloads.length; at += 500) {
+        await db.table('jobs').insert([
+          for (final payload in payloads.skip(at).take(500))
+            {
+              'queue': 'default',
+              'payload': payload,
+              'attempts': 0,
+              'available_at': 0,
+              'created_at': 0,
+            },
+        ]);
+      }
+      await db.statement('CREATE TABLE seen AS SELECT * FROM jobs');
+      final looks = <(String, List<Object?>)>[];
+      final stop = db.listen((event) {
+        if (event.sql.contains(' LIKE ') && event.sql.startsWith('SELECT')) {
+          looks.add((event.sql, event.bindings));
+        }
+      });
+      var given = 0;
+      final queue = DatabaseQueue(db)..onCleared = (_) async => given++;
+      expect(await queue.clear('default'), payloads.length);
+      stop();
+      expect(given, 2500);
+      // Which rows each look had to go through: those it asks for with any
+      // payload, and without its limit.
+      var read = 0;
+      for (final (sql, bindings) in looks) {
+        final limited = sql.endsWith('LIMIT ?');
+        final rows = await db.select(sql.replaceAll('"jobs"', '"seen"'), [
+          for (final (i, value) in bindings.indexed)
+            if (value case final String text when text.contains('unique'))
+              '%'
+            else if (limited && i == bindings.length - 1)
+              payloads.length
+            else
+              value,
+        ]);
+        read += rows
+            .where((row) => '${row['payload']}'.contains('ordinary'))
+            .length;
+      }
+      expect(read, ordinary);
     });
 
     test('more than are read at once', () async {
