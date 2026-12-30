@@ -559,6 +559,9 @@ void main() {
         );
         final watch = Stopwatch()..start();
         await queue.waitForWork(['default'], const Duration(seconds: 10));
+        // The push has woken it, to look when the job is due.
+        expect(await queue.pop('default'), isNull);
+        await queue.waitForWork(['default'], const Duration(seconds: 10));
         expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
         expect(await queue.pop('default'), isNotNull);
       });

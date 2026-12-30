@@ -117,6 +117,9 @@ final class RedisQueue
   /// worker would hold the same reservation. A hash whose id is nowhere (the
   /// list was evicted) is written anew, without the reservation it had.
   ///
+  /// A delayed job that is due before the others wakes a worker too: it waits
+  /// until the first of them is due, and has to look again.
+  ///
   /// 0 when it waits for its first attempt: a retry pushed it and died before
   /// it deleted the record. -1 when it was attempted: whoever recorded its
   /// failure may be about to remove it, so it does not count as queued.
@@ -143,6 +146,10 @@ end
 redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', '0', 'available_at', ARGV[4])
 if tonumber(ARGV[4]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
+  if redis.call('ZRANGE', KEYS[2], '0', '0')[1] == ARGV[1] then
+    redis.call('RPUSH', KEYS[3], '1')
+    redis.call('LTRIM', KEYS[3], '-100', '-1')
+  end
 else
   if ARGV[5] then
     redis.call('HSET', KEYS[4], 'entry', redis.call('XADD', KEYS[1], '*', 'id', ARGV[1]))
@@ -363,6 +370,10 @@ end
 redis.call('HSET', KEYS[5], 'available_at', ARGV[2])
 if tonumber(ARGV[2]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+  if redis.call('ZRANGE', KEYS[2], 0, 0)[1] == ARGV[1] then
+    redis.call('RPUSH', KEYS[4], 1)
+    redis.call('LTRIM', KEYS[4], -100, -1)
+  end
 else
   if ARGV[4] == 'stream' then
     redis.call('HSET', KEYS[5], 'entry', redis.call('XADD', KEYS[1], '*', 'id', ARGV[1]))

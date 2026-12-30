@@ -17,6 +17,7 @@
 - `daravel_redis`: a cluster node that knows no slots is no longer taken at its word: the next one is asked, and a slot map that is known stays. Clearing the cache there said that it was done and had deleted nothing, and `CACHE_STORE=tiered` took itself for informed of every write.
 - `daravel_redis`: `Redis.throttle` with a period under a second limited nothing (`EXPIRE` of 0 deletes the counter), and one of 1.5 seconds was one of 1.
 - `daravel_redis`: server-sent events (`Redis.events`) go on after their stream has moved to another cluster master, from the last event sent; they stopped for good with the first `MOVED`. After a failover the slot map is read again for them.
+- `daravel_redis`: a delayed job that is due before all others wakes a waiting worker, which then waits until it is due; so does one released with a delay. A worker that already waited slept on for its whole `--sleep`.
 - `daravel_redis`: `increment` or `decrement` of a tagged counter that had expired made one that never expires, and that no flush of its tag found once `cache:prune-stale-tags` had run.
 - `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.
 - `daravel_redis`: a `RedisBroadcastRelay` closed while it starts leaves no subscription and no heartbeat timer behind, and two starts at once are one.
