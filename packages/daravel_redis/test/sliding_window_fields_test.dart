@@ -46,4 +46,20 @@ void main() {
     }
     expect(most, lessThanOrEqualTo(2));
   });
+
+  test('a limit whose window becomes longer keeps two as well', () async {
+    final store = RedisStore(client, prefix: prefix);
+    for (final (ms, times) in [(200, 2), (3000, 1), (60000, 1)]) {
+      for (var i = 0; i < times; i++) {
+        await store.hitSlidingWindow('api', 1000, Duration(milliseconds: ms));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+    final fields =
+        (await client.command(['HKEYS', '${prefix}api']))! as List<Object?>;
+    expect(fields.length, lessThanOrEqualTo(2));
+    expect([
+      for (final field in fields) int.parse('$field'),
+    ], contains(closeTo(DateTime.now().millisecondsSinceEpoch / 60000, 1)));
+  });
 }

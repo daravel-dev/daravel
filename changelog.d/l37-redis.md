@@ -20,6 +20,6 @@
 - `daravel_redis`: a delayed job that is due before all others wakes a waiting worker, which then waits until it is due; so does one released with a delay. Whoever takes a job while others have a delay, or when several were due at once, wakes another worker for the next. A worker that already waited slept on for its whole `--sleep`.
 - `daravel_redis`: `increment` or `decrement` of a tagged counter that had expired made one that never expires, and that no flush of its tag found once `cache:prune-stale-tags` had run.
 - `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.
-- `daravel_redis`: a `RedisBroadcastRelay` closed while it starts leaves no subscription and no heartbeat timer behind, and two starts at once are one.
+- `daravel_redis`: a `RedisBroadcastRelay` closed while it starts leaves no subscription, no heartbeat and no timer behind, and two starts at once are one.
 - `daravel_redis`: `HORIZON_STORE=redis`: a monitored tag lets go of jobs older than its retention also while new ones come, and its count is that of the jobs it can list; the list of a busy tag grew for ever.
-- `daravel_redis`: the counter of a sliding rate limit keeps two windows; one that was hit at intervals longer than a window, and shorter than two, grew by a field every few hits for as long as it was used.
+- `daravel_redis`: the counter of a sliding rate limit keeps two windows; one that was hit at intervals longer than a window, and shorter than two, grew by a field every few hits for as long as it was used, and one whose window was made longer kept those of the shorter one.

@@ -572,7 +572,9 @@ end
 redis.call('HINCRBY', KEYS[1], index, 1)
 if redis.call('HLEN', KEYS[1]) > 2 then
   for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
-    if tonumber(field) < index - 1 then
+    -- Higher ones are of a window that was shorter.
+    local of = tonumber(field)
+    if of ~= index and of ~= index - 1 then
       redis.call('HDEL', KEYS[1], field)
     end
   end
