@@ -115,6 +115,60 @@ void main() {
     });
   });
 
+  test('a message committed late is delivered also behind hundreds of ids that '
+      'never come', () async {
+    await reading((delivered, commit, _) async {
+      // Every second id, as servers that write to a database each leave them.
+      final even = [for (var id = 2; id <= 3002; id += 2) id];
+      await commit(even);
+      await until(() => delivered.length == even.length);
+      await commit([1]);
+      await until(() => delivered.length > even.length);
+      expect(delivered.last, '1');
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(delivered, hasLength(even.length + 1), reason: 'none twice');
+    });
+  });
+
+  test('messages between hundreds of ids that never came are deleted a while '
+      'after they were read', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      final errors = <Object>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(milliseconds: 10),
+        onError: errors.add,
+      );
+      await relay.start((_, _) {});
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      await commit([for (var id = 2; id <= 3002; id += 2) id]);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // The first look remembers what there is, the second one deletes that.
+      relay.kept = const Duration(milliseconds: 300);
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (await db.table('broadcast_messages').count() > 0 &&
+          errors.isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await relay.close();
+      expect(errors, isEmpty);
+      expect(await db.table('broadcast_messages').count(), 0);
+    });
+  });
+
   test('a message under way as the reader starts is delivered, those sent '
       'before are not', () async {
     await reading(before: [...ids(1, 40), ...ids(42, 200)], (

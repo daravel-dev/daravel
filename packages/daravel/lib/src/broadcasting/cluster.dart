@@ -947,8 +947,13 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
   /// The most gaps remembered, the oldest forgotten first: with servers
   /// that write to a database each (`auto_increment_increment`), most ids
-  /// never come.
-  static const int _mostGaps = 500;
+  /// never come, and each frame leaves a gap. Those of a minute, with 80
+  /// frames a second.
+  static const int _mostGaps = 5000;
+
+  /// The most gaps named in one statement: SQLite takes no expression with
+  /// more than 1000 levels.
+  static const int _gapsAtOnce = 500;
 
   /// The most frames read at once.
   static const int _batch = 1000;
@@ -1145,10 +1150,21 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   Future<void> _prune() async {
     final seen = _seen;
     _seen = (after: 0, highest: _highest, gaps: [..._gaps]);
-    final frames = _messages
-        .where('id', '>', seen.after)
-        .where('id', '<=', seen.highest);
-    for (final gap in seen.gaps) {
+    // In the order of their ids, as they were passed.
+    final parts = DatabaseChannelState._chunks(seen.gaps, _gapsAtOnce).toList();
+    var after = seen.after;
+    for (var i = 0; i < parts.length - 1; i++) {
+      final gaps = parts[i];
+      await _deleteBetween(after, gaps.last.last, gaps);
+      after = gaps.last.last;
+    }
+    await _deleteBetween(after, seen.highest, parts.lastOrNull ?? const []);
+  }
+
+  /// Deletes the frames above [after], up to [last], that are in no gap.
+  Future<void> _deleteBetween(int after, int last, List<_Gap> gaps) async {
+    final frames = _messages.where('id', '>', after).where('id', '<=', last);
+    for (final gap in gaps) {
       frames.whereNotBetween('id', gap.first, gap.last);
     }
     await frames.delete();
@@ -1166,14 +1182,18 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
     final now = DateTime.now();
     var fresh = 0;
-    if (_missing(now) case (final missing, :final all)) {
-      final rows = await missing.orderBy('id').limit(_batch).get();
-      for (final row in rows) {
-        _found((row['id']! as num).toInt());
-        fresh++;
-        hand(row);
+    if (_missing(now) case (final parts, :final all)) {
+      var more = false;
+      for (final missing in parts) {
+        final rows = await missing.orderBy('id').limit(_batch).get();
+        for (final row in rows) {
+          _found((row['id']! as num).toInt());
+          fresh++;
+          hand(row);
+        }
+        more = more || rows.length == _batch;
       }
-      if (all && rows.length < _batch) {
+      if (all && !more) {
         // Given up once they were looked for after that time, not before: a
         // frame may have come since the last look.
         _gaps.removeWhere((gap) => now.difference(gap.since) > kept);
@@ -1204,9 +1224,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     }
   }
 
-  /// The frames of the ids that were not there, to be looked for [now], and
-  /// whether these are all of them; null when there are none.
-  (QueryBuilder, {bool all})? _missing(DateTime now) {
+  /// The frames of the ids that were not there, to be looked for [now], in
+  /// statements of [_gapsAtOnce], and whether these are all of them; null when
+  /// there are none.
+  (List<QueryBuilder>, {bool all})? _missing(DateTime now) {
     if (_gaps.isEmpty) {
       return null;
     }
@@ -1223,19 +1244,28 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     if (wanted.isEmpty) {
       return null;
     }
-    final frames = _messages.where((QueryBuilder query) {
-      query.whereIn('id', [
-        for (final gap in wanted)
-          if (gap.first == gap.last) gap.first,
-      ]);
-      for (final gap in wanted) {
-        if (gap.first != gap.last) {
-          query.orWhereBetween('id', gap.first, gap.last);
-        }
-      }
-    });
-    return (frames, all: all);
+    return (
+      [
+        for (final gaps in DatabaseChannelState._chunks(wanted, _gapsAtOnce))
+          _within(gaps),
+      ],
+      all: all,
+    );
   }
+
+  /// The frames with the ids in [gaps].
+  QueryBuilder _within(List<_Gap> gaps) =>
+      _messages.where((QueryBuilder query) {
+        query.whereIn('id', [
+          for (final gap in gaps)
+            if (gap.first == gap.last) gap.first,
+        ]);
+        for (final gap in gaps) {
+          if (gap.first != gap.last) {
+            query.orWhereBetween('id', gap.first, gap.last);
+          }
+        }
+      });
 
   /// [id] was there after all: what is left of its gap is still missing.
   void _found(int id) {
