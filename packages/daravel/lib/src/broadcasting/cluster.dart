@@ -939,6 +939,24 @@ final class DatabaseChannelState implements ChannelState {
   }
 }
 
+/// The wait of all who asked the relay for one read: until it is over, or
+/// took a second.
+final class _Asked {
+  _Asked() {
+    _limit = Timer(const Duration(seconds: 1), done.complete);
+  }
+
+  final Completer<void> done = Completer<void>();
+  late final Timer _limit;
+
+  void complete() {
+    _limit.cancel();
+    if (!done.isCompleted) {
+      done.complete();
+    }
+  }
+}
+
 /// A connection whose state is made up for, and what is known of it.
 typedef _Late = ({String channel, String socket, _Present? present});
 
@@ -1038,8 +1056,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       poll > const Duration(seconds: 1) ? poll : const Duration(seconds: 1);
   Completer<void>? _wake;
 
-  /// Who waits for the next read to be over ([caughtUp]).
-  List<Completer<void>> _asking = [];
+  /// Those who wait for what the next read brings ([caughtUp]), and those the
+  /// reads of now are for.
+  _Asked? _asked;
+  _Asked? _asking;
   int _highest = 0;
 
   /// The ids below [_highest] that were not there, by when they were passed.
@@ -1156,15 +1176,19 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     var lastBeat = DateTime.now();
     var lastPrune = DateTime.now();
     while (!_closed) {
-      final asking = _asking;
-      _asking = [];
+      if (_asking == null) {
+        _asking = _asked;
+        _asked = null;
+      }
       try {
         final int fresh;
+        var more = false;
         try {
-          fresh = await _read(deliver);
+          (fresh, :more) = await _read(deliver);
         } finally {
-          for (final asked in asking) {
-            asked.complete();
+          if (!more) {
+            _asking?.complete();
+            _asking = null;
           }
         }
         _wait = fresh > 0 ? poll : _slower(_wait);
@@ -1184,25 +1208,25 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       // Notified servers still read once a second, in case one was missed.
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
-    for (final asked in _asking) {
-      asked.complete();
-    }
+    _asking?.complete();
+    _asked?.complete();
     await wakeups?.cancel();
   }
 
   /// Completes once the frames there are now were handed out, or could not be
-  /// read: with a read that begins at once, for all who ask meanwhile.
+  /// read: with a read that begins at once, or as many as it takes. All who
+  /// ask meanwhile wait for the same, a second at most, also when the relay
+  /// stands still.
   @internal
   Future<void> caughtUp() {
     if (!_running || _closed) {
       return Future<void>.value();
     }
-    final asked = Completer<void>();
-    _asking.add(asked);
+    final asked = _asked ??= _Asked();
     if (_wake case final wake? when !wake.isCompleted) {
       wake.complete();
     }
-    return asked.future;
+    return asked.done.future;
   }
 
   /// [error], and what to do when it is a table missing on a [connection] of
@@ -1217,8 +1241,8 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   }
 
   Future<void> _sleep(Duration duration) async {
-    if (_asking.isNotEmpty) {
-      return; // since the read before
+    if (_asking != null || _asked != null) {
+      return; // there was more, or somebody asked since the read before
     }
     final wake = _wake = Completer<void>();
     final timer = Timer(duration, () {
@@ -1262,8 +1286,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     await frames.delete();
   }
 
-  /// Reads the frames not seen yet; returns how many there were.
-  Future<int> _read(
+  /// Reads the frames not seen yet; returns how many there were, and whether
+  /// there may be more.
+  Future<(int, {bool more})> _read(
     void Function(String channel, String envelope) deliver,
   ) async {
     void hand(Map<String, Object?> row) {
@@ -1288,7 +1313,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           if (all) {
             _lookedAt = DateTime.fromMillisecondsSinceEpoch(0);
           }
-          return fresh;
+          return (fresh, more: true);
         }
       }
       if (all) {
@@ -1309,7 +1334,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       fresh++;
       hand(row);
     }
-    return fresh;
+    return (fresh, more: rows.length == _batch);
   }
 
   /// Remembers the ids between [before] and [id], when there are any.

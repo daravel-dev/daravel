@@ -168,13 +168,11 @@ final class PusherServer {
   /// Completes when what the other servers had sent by now has arrived, with
   /// the database, where that takes until its next read: the last event of a
   /// cache channel is known before it, and older ones came after it, then it
-  /// once more. A read that takes long is not waited for.
+  /// once more. So they do still when it takes over a second, or when that
+  /// event was kept and is not sent yet: the two are not one step.
   Future<void> _relayCaughtUp() async {
     if (relay case final DatabaseBroadcastRelay relay) {
-      await relay.caughtUp().timeout(
-        const Duration(seconds: 1),
-        onTimeout: () {},
-      );
+      await relay.caughtUp();
     }
   }
 
