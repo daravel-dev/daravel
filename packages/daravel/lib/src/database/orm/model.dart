@@ -1337,11 +1337,14 @@ abstract base class Model extends _ModelHooks {
           setAttr(modelDefinition.updatedAt, _now());
         }
         final changes = _changesToRow();
-        final key = keyForSaveQuery;
-        final affected = await _query()
-            .whereKey(key)
-            .builder
-            .update(_forDriver(changes));
+        final written = _forDriver(changes);
+        var key = keyForSaveQuery;
+        var affected = await _query().whereKey(key).builder.update(written);
+        // Another save of this model has given the row its new key meanwhile.
+        while (affected == 0 && '$key' != '$keyForSaveQuery') {
+          key = keyForSaveQuery;
+          affected = await _query().whereKey(key).builder.update(written);
+        }
         if (changes[modelDefinition.primaryKey] case final newKey?) {
           // The new key is this model's once its row has it: the row that
           // has it already is another one's.

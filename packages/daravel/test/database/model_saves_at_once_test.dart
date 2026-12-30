@@ -174,6 +174,32 @@ void main() {
     expect(await names(), contains('Ana'));
   });
 
+  for (var turns = 0; turns < 24; turns += 4) {
+    test('a stored one with a new key, saved again $turns turns later: the row '
+        'has both', () async {
+      final model = await _Person.definition.query(db: db).create({
+        'name': 'Ana',
+      });
+      // As over a network: a statement is on its way for some turns.
+      addTearDown(
+        db.obstruct(
+          (_, {required holdsConnection}) => pumpEventQueue(times: 3),
+        ),
+      );
+      model.setAttr('id', 7);
+      final first = model.save();
+      for (var turn = 0; turn < turns; turn++) {
+        await null;
+      }
+      model.setAttr('name', 'Eva');
+      expect(await Future.wait([first, model.save()]), [true, true]);
+      final row = (await db.table('people').get()).single;
+      expect((row['id'], row['name']), (7, 'Eva'));
+      expect(model.keyForSaveQuery, 7);
+      expect(model.isDirty(), isFalse);
+    });
+  }
+
   test('a refused insert sent in another error zone: both are told', () async {
     final model = _Person.definition.query(db: db).make({'name': 'refused'});
     final told = <Object>[];
