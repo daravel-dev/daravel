@@ -823,20 +823,44 @@ final class ProcessSupervisor {
     }
   }
 
-  /// Tells [child] of the generation that a swap starts that it takes over; a
-  /// [StateError] when it cannot be told. It would serve then, but its
-  /// embedded workers would wait for ever, with those of the generation before
-  /// gone.
-  Future<void> _tellTakenOver(int index, Process child) async {
+  /// Writes [word] to [child]: why it does not hear, or null once it is
+  /// written.
+  Future<Object?> _write(Process child, String word) async {
     try {
       child.stdin.done.ignore();
-      child.stdin.writeln(_takenOver);
+      child.stdin.writeln(word);
       await child.stdin.flush().timeout(const Duration(seconds: 2));
+      return null;
     } on Object catch (error) {
+      return error;
+    }
+  }
+
+  /// Fails when child [index] of the generation that a swap starts could not
+  /// be told that it takes over. It would serve then, but its embedded workers
+  /// would wait for ever, with those of the generation before gone. Asked of
+  /// all of them before any is told: the workers of one that was told have
+  /// begun, and no rollback undoes what they do.
+  Future<void> _askToHear(int index, Process child) async {
+    // A release that does not know the word collects its garbage.
+    if (await _write(child, _doYouHear) case final error?) {
       throw StateError(
         'process $index of generation ${_generation + 1} could not be told '
         'that it takes over ($error)',
       );
+    }
+  }
+
+  /// Tells [child], which serves as [index] now, that it has taken over. One
+  /// that hears no more is replaced, as after a crash: its workers would never
+  /// start.
+  Future<void> _tellTakenOver(int index, Process child) async {
+    if (await _write(child, _takenOver) case final error?) {
+      logger.error(
+        'Process $index (pid ${child.pid}) could not be told that it has taken '
+        'over ($error); stopping it.',
+      );
+      unawaited(_end(child));
     }
   }
 
@@ -1204,11 +1228,9 @@ final class ProcessSupervisor {
       if (failed.isCompleted) {
         throw StateError(await failed.future);
       }
-      // Before the old ones are asked to stop: a tick that these leave out is
-      // the first of the new ones.
       await Future.wait([
         for (final MapEntry(key: index, value: child) in _incoming.entries)
-          _tellTakenOver(index, child),
+          _askToHear(index, child),
       ]);
       if (failed.isCompleted) {
         throw StateError(await failed.future);
@@ -1246,7 +1268,14 @@ final class ProcessSupervisor {
     _down.clear();
     _inVain = 0;
     _moveLogs(executable);
-    await _retire(old);
+    _outgoing.addAll(old);
+    // Before the old ones are asked to stop: a tick that these leave out is
+    // the first of the new ones.
+    await Future.wait([
+      for (final MapEntry(key: index, value: child) in _children.entries)
+        _tellTakenOver(index, child),
+    ]);
+    await _retire([...old.where(_outgoing.contains)]);
     _left = [
       for (final child in old)
         if (_outgoing.contains(child)) child.pid,
@@ -1517,6 +1546,9 @@ final class SwapRolledBack extends SwapOutcome {
 /// What a [ProcessSupervisor] writes to a child that has taken over.
 const String _takenOver = 'taken over';
 
+/// What it writes before, to learn whether the child can be written to.
+const String _doYouHear = 'do you hear';
+
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
 /// stopped, crashed or was killed. The parent writes when a child that a swap
@@ -1537,9 +1569,10 @@ Future<void> Function() watchSupervisorParent(
   }
   final subscription = stdin.listen(
     (written) {
-      if (String.fromCharCodes(written).contains(_takenOver)) {
+      final words = String.fromCharCodes(written);
+      if (words.contains(_takenOver)) {
         onTakenOver?.call();
-      } else {
+      } else if (words.trim() != _doYouHear) {
         MemoryProbe.current.collect();
       }
     },

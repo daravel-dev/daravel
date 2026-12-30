@@ -77,6 +77,10 @@ void main() {
   /// Ports whose children cannot be written to.
   final deaf = <int>{};
 
+  /// Ports whose children cannot be told that they take over, though they could
+  /// be written to before.
+  final deafened = <int>{};
+
   /// Ports whose children no signal ends.
   final unkillable = <int>{};
 
@@ -105,6 +109,7 @@ void main() {
     guarded.clear();
     redirected.clear();
     deaf.clear();
+    deafened.clear();
     unkillable.clear();
     heldStarts.clear();
     holdStart = Completer<void>();
@@ -243,6 +248,7 @@ void main() {
             stubborn: stubborn,
             unkillable: unkillable.contains(at),
             deaf: deaf.contains(at),
+            deafened: deafened.contains(at),
           );
           children.add(child);
           await serve(child);
@@ -406,8 +412,29 @@ void main() {
     expect(manager.generation, 0);
     expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
     expect(children.skip(2).map((c) => c.exited), everyElement(isTrue));
+    // The one that could be told has not begun either.
+    expect(
+      children.skip(2).map((c) => c.told.toString()),
+      everyElement(isNot(contains('taken over'))),
+    );
     deaf.clear();
     expect(await manager.swap(), isA<Swapped>());
+  });
+
+  test('a new child that is deaf only once the others have been told is '
+      'replaced: they have begun', () async {
+    final manager = await started();
+    deafened.add(port + 3);
+    expect(await manager.swap(), isA<Swapped>());
+    expect(children[2].told.toString(), contains('taken over'));
+    expect(children[2].signals, isEmpty);
+    expect(children[3].signals, [_stopSignal]);
+    await pumpUntil(() => children.length == 5);
+    expect(children[4].environment['APP_PORT'], '${port + 3}');
+    expect(
+      children[4].environment.keys,
+      isNot(contains('DARAVEL_PROCESS_TAKES_OVER')),
+    );
   });
 
   group('another program on a port of the first start', () {
@@ -552,7 +579,7 @@ void main() {
       for (final child in first) {
         child.onKill = () => expect(
           fresh.map((child) => '${child.told}'),
-          everyElement('taken over\n'),
+          everyElement(endsWith('\ntaken over\n')),
         );
       }
       ready[port + 2] = 200;
@@ -1670,6 +1697,7 @@ final class _FakeChild implements Process {
     this.stubborn = false,
     this.unkillable = false,
     this.deaf = false,
+    this.deafened = false,
   });
 
   /// Whether no signal ends it.
@@ -1677,6 +1705,9 @@ final class _FakeChild implements Process {
 
   /// Whether what is written to it fails.
   final bool deaf;
+
+  /// Whether that begins when it is told that it takes over.
+  final bool deafened;
 
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
@@ -1719,7 +1750,10 @@ final class _FakeChild implements Process {
 
   @override
   // ignore: close_sinks
-  late final IOSink stdin = _Told(told, isBroken: deaf);
+  late final IOSink stdin = _Told(
+    told,
+    isBroken: () => deaf || deafened && told.toString().contains('taken over'),
+  );
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
@@ -1738,11 +1772,11 @@ final class _Told implements IOSink {
   _Told(this._told, {required this.isBroken});
 
   final StringBuffer _told;
-  final bool isBroken;
+  final bool Function() isBroken;
 
   @override
   Future<void> flush() async {
-    if (isBroken) {
+    if (isBroken()) {
       throw const SocketException('Write failed (OS Error: Broken pipe)');
     }
   }
