@@ -96,6 +96,26 @@ void main() {
     });
   });
 
+  for (final (how, sql) in [
+    ('PREPARE', 'PREPARE left_report AS SELECT 42'),
+    ('DO', r"DO $$ BEGIN EXECUTE 'PREPARE left_report AS SELECT 42'; END $$"),
+  ]) {
+    test(
+      'a statement prepared with $how is gone, also after a rollback',
+      () async {
+        final db = await open();
+        await expectLater(
+          db.transaction((tx) async {
+            await tx.execute(sql);
+            throw StateError('back');
+          }),
+          throwsStateError,
+        );
+        await db.execute('PREPARE left_report AS SELECT 99');
+      },
+    );
+  }
+
   test('a moment written in two pieces is that of each run', () async {
     final db = await open();
     const sql = "SELECT 'no'\n'w'::timestamptz AS at";

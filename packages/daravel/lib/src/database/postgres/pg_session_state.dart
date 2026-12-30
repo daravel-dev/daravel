@@ -250,7 +250,8 @@ SqlSessionHints scanSessionHints(String sql) {
 ///
 /// Inside a transaction block state is only pending: it is kept when the
 /// block commits and dropped when it rolls back, as the server rolls it back
-/// too. Session-level advisory locks are not transactional and count at once.
+/// too. Session-level advisory locks and prepared statements are not
+/// transactional and count at once.
 class SessionStateTracker {
   bool _dirty = false;
   bool _holdsLocks = false;
@@ -311,7 +312,9 @@ class SessionStateTracker {
       mayHaveLocked();
     }
     if (_changesSession(tag, hints)) {
-      if (_inTransaction) {
+      // A prepared statement stays, whatever becomes of the transaction.
+      final stays = tag == 'PREPARE' || tag == 'DO' && hints.stateWord;
+      if (_inTransaction && !stays) {
         _pendingDirty = true;
       } else {
         _dirty = true;
