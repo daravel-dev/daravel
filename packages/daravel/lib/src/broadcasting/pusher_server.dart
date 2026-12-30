@@ -123,6 +123,9 @@ final class PusherServer {
   /// so a later client tries again.
   SharedResult<void>? _relaying;
 
+  /// How long the start of [_relaying] takes by now.
+  final Stopwatch _relayStarting = Stopwatch();
+
   /// When the relay last failed to start (wall clock: a pause between
   /// tries, not domain time).
   DateTime? _relayFailedAt;
@@ -174,6 +177,9 @@ final class PusherServer {
         DateTime.now().difference(failedAt) < relayRetryPause) {
       return null;
     }
+    _relayStarting
+      ..reset()
+      ..start();
     return _relaying = SharedResult(() async {
       try {
         // Detached: the relay's loop (reads, LISTEN, heartbeats) outlives
@@ -509,7 +515,12 @@ final class PusherServer {
         failure = 'paused after a failed start';
       } else {
         try {
-          await relaying.value;
+          // As long as a subscription may take, from when it began: a start
+          // that hangs refuses the clients, and one that ends after all
+          // serves the next. No second start beside it: two would hand out
+          // each frame twice.
+          final left = subscriptionLimit - _relayStarting.elapsed;
+          await relaying.value.timeout(left.isNegative ? Duration.zero : left);
         } on Object catch (error) {
           failure = error;
           onError?.call('Broadcast relay did not start', error);

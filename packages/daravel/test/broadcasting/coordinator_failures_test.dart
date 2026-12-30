@@ -421,6 +421,31 @@ void main() {
       await Future.wait(sessions);
     });
 
+    test('a relay whose start stands still refuses who waits for it, and '
+        'serves again once it has started', () async {
+      relay.delay = const Duration(milliseconds: 1500);
+      pusher.subscriptionLimit = const Duration(milliseconds: 500);
+      final clients = await Future.wait([connect(), connect()]);
+      for (final client in clients) {
+        final refused = await client.next().timeout(const Duration(seconds: 5));
+        expect(refused['event'], 'pusher:error');
+        await client.ended;
+        expect(client.socket.closeCode, 4100);
+      }
+      // Its time is over: nobody waits as long for it again.
+      final watch = Stopwatch()..start();
+      final late = await connect();
+      expect((await late.next())['event'], 'pusher:error');
+      expect(watch.elapsedMilliseconds, lessThan(400));
+      await late.ended;
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      final after = await connect();
+      expect((await after.next())['event'], 'pusher:connection_established');
+      expect(relay.starts, 1, reason: 'never two at once');
+      await after.socket.close();
+      await Future.wait(sessions);
+    });
+
     test('after a failed start, clients are refused without a new try for '
         'the pause; the first after it starts the relay again', () async {
       relay.failures = 1;
