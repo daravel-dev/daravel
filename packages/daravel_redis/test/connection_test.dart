@@ -349,7 +349,8 @@ void main() {
     await client.command(['PING']);
     final before = redis.connections;
     redis.answer = (args, connection) => switch (args.first) {
-      _ when connection <= before => "-READONLY You can't write.",
+      _ when connection <= before =>
+        "-READONLY You can't write against a read only replica.",
       'EVALSHA' => '-NOSCRIPT No matching script.',
       'EVAL' => ':7',
       _ => null,
