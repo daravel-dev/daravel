@@ -3355,9 +3355,10 @@ final class _MySqlExecutor
     }
   }
 
-  /// The session settings that say what the server checks of a write.
+  /// The session settings that say what the server checks of a write, also right
+  /// behind the version of a comment that is run (`/*!50000sql_mode`).
   static final RegExp _checks = RegExp(
-    r'\b(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
+    r'(?<![a-z_$])(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
     caseSensitive: false,
   );
 
@@ -3377,7 +3378,7 @@ final class _MySqlExecutor
       _timeZone.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
 
   static final RegExp _timeZone = RegExp(
-    r'\btime_zone\b',
+    r'(?<![a-z_$])time_zone\b',
     caseSensitive: false,
   );
 
@@ -3399,7 +3400,7 @@ final class _MySqlExecutor
   /// `USE` as a word that is not part of an index hint, also right behind the
   /// version of a comment that is run (`/*!50000USE`).
   static final RegExp _use = RegExp(
-    r'(?<![a-z_$])use\b(?!\s+(?:index|key)\b)',
+    r'(?<![a-z_$])use\b(?!\s+(?:index|key)(?![\w$\u0080-\uffff]))',
     caseSensitive: false,
   );
 
