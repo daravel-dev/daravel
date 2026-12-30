@@ -726,7 +726,9 @@ minutes is some 30 times what the conversions of a media at the default
 three to five conversions of a 40 MP photo); raise it with the pixel
 limit, or set 0 for no limit, as in 1.29. In code the limit is
 `MediaLibraryConfig(conversionTimeout:)`, where null sets no limit. A
-`convertImage` call has no limit. With the wait bounded by the queue
+`convertImage` call has no limit. The job of queued conversions may take a
+minute more than the limit, for the wait and the files, and an hour without
+one; `queue:work --timeout` goes before that. With the wait bounded by the queue
 alone, a `nonQueued()` upload behind files that each run to the timeout
 waits for all of them, two at a time: at the defaults up to 32 x 120
 seconds, about an hour. `HTTP_REQUEST_TIMEOUT` (30 seconds by default)

@@ -226,6 +226,21 @@ void main() {
     });
   });
 
+  test('the job of queued conversions has the time that they have', () async {
+    for (final (seconds, limit) in [
+      (null, const Duration(minutes: 3)),
+      ('300', const Duration(minutes: 6)),
+      ('0', const Duration(hours: 1)),
+    ]) {
+      final app = build({'MEDIA_CONVERSION_TIMEOUT': ?seconds});
+      await app.boot();
+      apps.add(app);
+      await app.run(() {
+        expect(PerformConversionsJob(1).timeout, limit, reason: seconds);
+      });
+    }
+  });
+
   test('queued conversions wait for the worker', () async {
     final app = await migrated({'QUEUE_CONNECTION': 'database'});
     await app.run(() async {

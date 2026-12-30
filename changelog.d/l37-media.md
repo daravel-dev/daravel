@@ -6,6 +6,7 @@
 - `daravel_medialibrary`: `MediaLibrary.performConversions`, a `PerformConversionsJob` and `media:regenerate` read the row of the media again, locked, in a short transaction when they record what they made. The conversions that an upload makes itself do not.
 - `daravel_medialibrary`: `setCustomProperty` and `forgetCustomProperty` of a `Media` take a name with a dot for a path (`crop.x` is `x` in `crop`), as Spatie does. A row that has such a name as one key keeps it: reading finds it, and forgetting removes it.
 - `daravel_medialibrary`: saving a `Media` with another `file_name` renames its file and its conversions, cleans the new name and refuses (`FileCannotBeAdded`) one that an upload may not have. An application that renamed the files itself before the save may go on so; one that did it afterwards finds them renamed.
+- `daravel_medialibrary`: a `PerformConversionsJob` may run for `MEDIA_CONVERSION_TIMEOUT` and a minute (3 minutes by default; an hour with `MEDIA_CONVERSION_TIMEOUT=0`) instead of one minute. `queue:work --timeout` still goes before that; look at it if your workers set it, and at how long a deployment waits for a worker to end.
 
 ### Fixed
 
@@ -23,4 +24,5 @@
 - `daravel_medialibrary`: a stream or a download without a length that passes `MEDIA_MAX_FILE_SIZE` within its first 64 KiB is refused at once, before a row is written. It read on for the rest of those, so one that stalled there kept the caller waiting, or failed with another error. Only for a limit below 64 KiB.
 - `daravel_medialibrary`: `setCustomProperty('crop.x', 1)` stores `{"crop": {"x": 1}}`, as in Laravel. It stored a key `crop.x`, which `getCustomProperty('crop.x')` and `hasCustomProperty` did not find, and `forgetCustomProperty('crop.x')` left the value in `crop` where it was.
 - `daravel_medialibrary`: a new `file_name` of a media reaches its files. Only the row was changed, so every URL of that media led nowhere, and `media:clean` deleted its conversions as obsolete.
+- `daravel_medialibrary`: queued conversions have the time that `MEDIA_CONVERSION_TIMEOUT` gives them. Their job was cut off after one minute, the wait for a turn included, so on a slow or busy worker all three tries were, and the conversions never came.
 - `daravel_medialibrary`: conversions that were written are recorded also when the work was cancelled meanwhile, by a job past its limit or a request past `HTTP_REQUEST_TIMEOUT`.

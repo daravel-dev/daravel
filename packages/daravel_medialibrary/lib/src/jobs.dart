@@ -58,6 +58,15 @@ final class PerformConversionsJob extends Job {
   @override
   int get tries => 3;
 
+  /// What the conversions may take once it is their turn
+  /// (`MEDIA_CONVERSION_TIMEOUT`), and a minute more to wait for that, to read
+  /// the original and to write; an hour when they have no limit.
+  @override
+  Duration get timeout => switch (MediaLibrary.config.conversionTimeout) {
+    final limit? => limit + super.timeout,
+    null => const Duration(hours: 1),
+  };
+
   @override
   Map<String, Object?> toJson() => {
     'media_id': mediaId,
