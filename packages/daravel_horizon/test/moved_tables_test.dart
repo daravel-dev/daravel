@@ -331,16 +331,20 @@ void _tests(TestServer server) {
         throwsA(isA<QueryException>()),
       );
       final ofSession = logged();
-      final errors = <Object>[];
       final relaying = DatabaseBroadcastRelay(
         db,
         state: DatabaseChannelState(db, server: 'a', connection: 'second'),
         connection: 'second',
-        onError: errors.add,
       );
-      await relaying.start((_, _) {});
+      // It does not start without its place among the messages, and says why.
+      Object? refused;
+      try {
+        await relaying.start((_, _) {});
+      } on Object catch (error) {
+        refused = error;
+      }
       await relaying.close();
-      return (horizon: ofHorizon, session: ofSession, relay: '${errors.first}');
+      return (horizon: ofHorizon, session: ofSession, relay: '$refused');
     });
 
     test('and nothing of the kind for a column', () async {
@@ -350,7 +354,7 @@ void _tests(TestServer server) {
         relay: 'ALTER TABLE broadcast_messages RENAME COLUMN id TO renamed',
       );
       expect(texts.horizon, contains('Horizon dropped 1 record(s)'));
-      expect(texts.relay, isNotEmpty);
+      expect(texts.relay, contains('broadcast_messages'));
       for (final text in [texts.horizon, texts.session, texts.relay]) {
         expect(text, isNot(contains('delete from migrations')));
         expect(text, isNot(contains('dartisan migrate')));
