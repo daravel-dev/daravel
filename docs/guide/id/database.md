@@ -758,7 +758,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:d461ce8a7c3a -->
+<!-- sha256:95df8d2db86d -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -3802,7 +3802,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:23d0eee53c27 -->
+<!-- sha256:3ed38ef261ee -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan

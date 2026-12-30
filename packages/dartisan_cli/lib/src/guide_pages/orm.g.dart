@@ -51,7 +51,11 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 name stored in polymorphic columns, `App\Models\User` by default). Two
 models whose `withRelations` name each other load until the same rows come
 back, where Laravel goes on without end; those last copies have the relation
-not loaded. With
+not loaded. Name one way of such a pair there and load the other with `with_`:
+where several relations lead back to where they came from (`children` and
+`parent` of one model, or users, posts and comments that all name each
+other), each is followed again inside the others, and one `find()` can take
+thousands of queries. With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 

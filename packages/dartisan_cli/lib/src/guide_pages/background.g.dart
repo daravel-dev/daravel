@@ -387,12 +387,15 @@ fire until the loop ends.
   timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
   to clean up. The attempt stays one that ran out of time when a middleware
   catches it, or throws something else: only `ctx.delete()` there drops the
-  job.
+  job. A job that called `ctx.delete()` and then throws stays deleted too.
 - The listeners of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` and
   `JobFailed`, and `failed()`, come on top of that: each event, and the hook,
   is waited for as long as the job's `timeout` (that of `--timeout`, when the
   worker has one), and a minute at least. Then the
   worker logs an error and goes on without them, as it does when one throws.
+  Under Horizon that time ends earlier: it kills a worker whose job is not
+  over at its `timeout` plus `HORIZON_KILL_GRACE`, counted from the
+  reservation, listeners included.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -504,8 +507,9 @@ fire until the loop ends.
   `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
   extends its reservation every half `retry_after`, so a long job, or one that
   waits for a slow `JobProcessing` listener, is not run twice at once. Before
-  the handler begins it does so for as long as the job's `timeout`, no longer;
-  and again while listeners of `JobExceptionOccurred` run, before the failure
+  the handler begins it does so for as long as a listener is waited for (the
+  job's `timeout`, a minute at least), no longer; and again while listeners of
+  `JobExceptionOccurred` run, before the failure
   is recorded or the job released.
   The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the
@@ -842,10 +846,11 @@ scheduler does not wait for one that the old one still runs: a task that needs
 the result of an earlier one has to check for it. The notes are in the default
 cache store, which has to outlive the process (`file`, `database` or
 `redis`); machines that share it need host names of their own. They are kept
-for a day. Where a task cannot be recognised it runs again rather than not at
-all: a store that is down, a new container (it has another host name), a
-closure without a name (give it one with `named()`), an old scheduler that a
-slow task held up for longer than a day.
+for a day, in a store of one process for two minutes. Where a task cannot be
+recognised it runs again rather than not at all: a store that is down, a new
+container (it has another host name), a closure without a name (give it one
+with `named()`), an old scheduler that a slow task held up for longer than a
+day.
 `onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler

@@ -42,7 +42,7 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 untuk metodologinya.
 
 ## Ke mana waktu satu route habis
-<!-- sha256:67836f7a2f31 -->
+<!-- sha256:b0b4014c062e -->
 
 "Halaman ini butuh 180 ms, habisnya di mana?" Di meja kerja Anda, `dartisan
 profile` menjawabnya untuk satu route:

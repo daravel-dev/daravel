@@ -1,5 +1,5 @@
 <!-- source: medialibrary.md -->
-<!-- sha256:9654fcaebd2d -->
+<!-- sha256:5f145bad55c0 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -31,7 +31,7 @@ post lama yang bernomor sama. Untuk mulai dari awal pakailah `migrate:fresh`,
 yang menghapus semua tabel.
 
 ## Model
-<!-- sha256:f8e6e97aa70e -->
+<!-- sha256:0a040da7b60a -->
 
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 `MediaObserver`, yang menghapus media beserta file-nya bersama model
@@ -542,7 +542,7 @@ rentangnya saling tumpang-tindih, dan penyebab puncak yang lebih tinggi
 belum dipisahkan.
 
 ### Batas
-<!-- sha256:d7d1f33468a3 -->
+<!-- sha256:88efd3636e19 -->
 
 File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel:
 men-decode-nya memakan waktu 2 detik dan memori 2 GiB. Karena itu ukuran

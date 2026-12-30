@@ -406,7 +406,9 @@ connection, then `dartisan migrate`. The old tables stay until you drop them.
 
 Every store keeps completed and silenced jobs for 60 minutes, failed jobs
 and the jobs of monitored tags for 7 days, and the last 24 snapshots per
-job name and per queue. `withHorizon` has no parameter for these times.
+job name and per queue. `withHorizon` has no parameter for these times. The
+`database` store keeps the counts behind its snapshots for two and a half
+hours: take a snapshot each hour at least, or it misses jobs.
 
 The `database` and `redis` stores let a dashboard in another process, or on
 another machine, read what the workers recorded. Both buffer the records

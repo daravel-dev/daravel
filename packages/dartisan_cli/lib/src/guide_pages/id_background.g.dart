@@ -406,13 +406,17 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
   bersih-bersih. Percobaan itu tetap percobaan yang kehabisan waktu bila
   middleware menangkapnya, atau melempar exception lain: hanya `ctx.delete()`
-  di sana yang membuang job.
+  di sana yang membuang job. Job yang memanggil `ctx.delete()` lalu melempar
+  exception juga tetap terhapus.
 - Listener `JobProcessing`, `JobProcessed`, `JobExceptionOccurred`, dan
   `JobFailed`, serta `failed()`, mendapat waktu di luar itu: setiap event, dan
   hook tersebut, ditunggu selama `timeout` job (atau `--timeout`, bila worker
   memakainya), dan paling sedikit satu menit.
   Setelah itu worker mencatat error dan melanjutkan tanpa menunggunya, seperti
   ketika salah satunya melempar exception.
+  Di bawah Horizon waktu itu berakhir lebih awal: Horizon membunuh worker yang
+  job-nya belum selesai pada `timeout` ditambah `HORIZON_KILL_GRACE`, dihitung
+  sejak reservasi, termasuk listener-nya.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -557,7 +561,8 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
   lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
   dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
-  berlangsung paling lama selama `timeout` job tersebut; begitu pula selagi
+  berlangsung paling lama selama listener ditunggu (`timeout` job tersebut,
+  sedikitnya satu menit); begitu pula selagi
   listener `JobExceptionOccurred` berjalan, sebelum kegagalan dicatat atau job
   di-release. Job dari worker yang
   berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga
@@ -929,9 +934,9 @@ menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
 hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
 default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
 `database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
-host yang berbeda. Catatan itu disimpan satu hari. Bila sebuah task tidak dapat
-dikenali, task itu dijalankan lagi daripada tidak sama sekali: store yang sedang
-mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+host yang berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik
+satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi
+daripada tidak sama sekali: store yang sedang mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
 `named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
 ini.
 

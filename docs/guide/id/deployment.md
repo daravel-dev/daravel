@@ -670,7 +670,7 @@ Perintah yang menentukan sendiri jumlah prosesnya (`serve --processes=1`,
 `reverb:start`) mengabaikan pengaturan ini, begitu juga `serve --watch`.
 
 #### Menunggu hasilnya
-<!-- sha256:4b1a84191e0f -->
+<!-- sha256:6ace30e30ca3 -->
 
 `bin/server serve:swap` (sejak 1.36.0) mengirim `SIGHUP`, menunggu sampai swap
 selesai, termasuk drain proses lama, lalu mencetak satu baris. Script deploy

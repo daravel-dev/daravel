@@ -406,7 +406,7 @@ dua heartbeat sebelum dianggap hilang, bila itu lebih lama dari empat
 heartbeat (7 detik dengan nilai default).
 
 ## Store
-<!-- sha256:350fa7f94d10 -->
+<!-- sha256:a23bd89090a6 -->
 
 `HORIZON_STORE` menentukan tempat Horizon menyimpan yang ditampilkan
 dashboard: job yang selesai (nama, queue, tag, waktu jalan, worker, baris

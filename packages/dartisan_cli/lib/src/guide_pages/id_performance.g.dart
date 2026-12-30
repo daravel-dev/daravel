@@ -136,6 +136,10 @@ menghentikan perintah ini.
   tidak diukur: sebagian besar dibuat setelah route menjawab. Perintah ini
   menyebutkannya dan gagal, begitu juga bila user dari `--as` hilang di tengah
   jalan.
+- Route yang mengakhiri transaksi di sekelilingnya dengan SQL sendiri (`COMMIT`; di
+  MySQL dan MariaDB juga `CREATE`, `ALTER`, `DROP`, atau `TRUNCATE`) tidak bisa
+  di-rollback: perintah ini berhenti pada request pertama yang begitu, dan menyebutkan
+  bahwa yang ditulisnya tetap ada.
 - Rate limit tidak berlaku: proses itu menyimpan hitungannya sendiri dan
   melupakannya sebelum setiap request.
 - Laporan tidak menampilkan nilai header, binding query, maupun teks dan angka yang

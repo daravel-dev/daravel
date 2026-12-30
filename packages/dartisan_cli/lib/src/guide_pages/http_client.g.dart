@@ -66,8 +66,11 @@ Future<Object?> createCharge(String apiKey) async {
   `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
   adds an address whose path is a secret to that call.
   As in Laravel, every failed response is retried by default.
-  A `POST` or `PATCH` whose connection fails after its answer has begun is not:
-  the other side may have done what it asked. A `when:` of your own can say so.
+  A `POST` or `PATCH` whose connection fails once the status and all headers of
+  its answer have come is not: the other side may have done what it asked. A
+  `when:` of your own can say so. One that fails before that, a timeout without
+  an answer too, is sent again, though it may have been done as well: the two
+  `when:` below do not.
   `backoff:` replaces the fixed delay (`Http.exponentialBackoff()`, or
   `Http.backoffSequence([...])` for Laravel's `retry(3, [100, 200])`),
   `jitter:` (0 to 1) spreads the waits, and `when: Http.retryOnConnectionOr5xx`

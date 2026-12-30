@@ -1,5 +1,5 @@
 <!-- source: upgrading.md -->
-<!-- sha256:41b412630407 -->
+<!-- sha256:39a1eaea36a0 -->
 # Upgrade ke 1.37
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.36.x dan akan pindah
@@ -31,7 +31,7 @@ Di 1.37 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengu
 pun.
 
 ## Langkah-langkahnya
-<!-- sha256:59bf882eca8c -->
+<!-- sha256:3789e7c95ac0 -->
 
 1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang
    bisa ditemukan:
@@ -73,8 +73,10 @@ pun.
    dua-duanya berjalan, satu lock bisa diambil dua proses, atau dua hit terhitung satu.
 
 ## Yang berubah di 1.37
+<!-- sha256:1da9711e361c -->
 
 ### 1.37: yang bisa menghentikan start
+<!-- sha256:2953eb67d388 -->
 
 - **Beri nama lain pada command buatan sendiri yang bernama `profile`**
   (`git grep -n "'profile'" -- bootstrap lib`). `dartisan` kini punya command itu, dan
@@ -111,6 +113,7 @@ pun.
   `List<String>` (kini `List<Object>`). `dart analyze` menyebutkan keduanya.
 
 ### 1.37: yang gagal saat berjalan
+<!-- sha256:c27516b3e085 -->
 
 - **Tulis `truncate(cascade: true)` bila tabel-tabel yang merujuk ke tabel ini juga
   dimaksud** (`git grep -n "truncate("`). Di PostgreSQL `truncate()` tidak lagi menambahkan
@@ -160,6 +163,7 @@ pun.
   sebelumnya dianggap sudah beres.
 
 ### 1.37: yang memberi hasil lain, tanpa error
+<!-- sha256:a280ba46bdaa -->
 
 - **Ubah skrip yang memakai `migrate:rollback --step=N`** (`git grep -n "rollback.*--step"`, dan
   di CI Anda). `N` menghitung migration, seperti di Laravel. Tanpa `--step` tetap batch
@@ -243,6 +247,7 @@ pun.
   membandingkan key, index, foreign key, dan check.
 
 ### 1.37: nama baru
+<!-- sha256:59d73cfb2c66 -->
 
 - **`listDirectory`, `SafeDirectories`, `PhpEnum`, `PrioritizedMiddleware`, `MiddlewarePriority`, dan
   `RunsAfterBindings`** adalah nama baru di `package:daravel`, `diagnosisLine` di
@@ -251,6 +256,7 @@ pun.
   bentrokan.
 
 ## Kembali ke 1.36
+<!-- sha256:ae5296ac0fc6 -->
 
 Kode Anda kembali bersama package-nya: `truncate(cascade: true)`, `listDirectory`, dan nama baru
 lainnya tidak bisa dikompilasi dengan 1.36.
@@ -270,6 +276,7 @@ kedua versi bisa berjalan berdampingan di satu database dan satu Redis selama An
 juga selama Anda kembali.
 
 ## Upgrade ke 1.36
+<!-- sha256:6a4028c1042c -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.35.x, baik yang berhenti di 1.36
 maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak kompatibel di 1.36
@@ -473,7 +480,7 @@ melaporkannya bila melewati tempatnya:
   (`git grep -nE "extension (.* )?on (ColumnDefinition|Blueprint|Encrypter)" -- '*.dart'`).
 
 ### Kembali ke 1.35
-<!-- sha256:33c942453525 -->
+<!-- sha256:7c2d09460016 -->
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru, misalnya
 `Cast.encrypted`, `uniqueIds`, atau `useCurrentOnUpdate()`, tidak bisa dikompilasi dengan 1.35,

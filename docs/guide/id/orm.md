@@ -8,7 +8,7 @@ relasinya; [Database](database.md) menunjukkan model lengkap dan query
 builder-nya.
 
 ## Definisi
-<!-- sha256:c13c31d0eac7 -->
+<!-- sha256:3e9012790bed -->
 
 ```dart
 final class User extends Model {
