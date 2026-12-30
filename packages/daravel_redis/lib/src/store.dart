@@ -254,7 +254,7 @@ final class RedisStore
   ) async {
     var batch = <String>[];
     await for (final key in client.scan(
-      match: '${_escape('$prefix$flushPrefix')}*',
+      match: '${_escape('$prefix${shapePrefix(flushPrefix)}')}*',
     )) {
       batch.add(key);
       if (batch.length >= 500) {

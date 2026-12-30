@@ -500,7 +500,46 @@ final class RedisConfig implements ConfigSection {
             'Redis connection [$name] reaches ${connection.host} without TLS; '
             'use rediss:// or REDIS_TLS=true outside a private network.',
           ),
+      if (_flushTakesJobs(config))
+        ConfigIssue(
+          ConfigIssueLevel.warning,
+          'cache:clear deletes queued jobs: the cache and the queue are in '
+          'one Redis database, and the keys of the queue '
+          '(${redis.queueNamespace}:...) begin with CACHE_PREFIX '
+          '("${config.section<CacheConfig>().prefix}"). Set a CACHE_PREFIX '
+          'that they do not begin with'
+          '${redis.connection('cache').mode == RedisMode.cluster ? '' : ', or another REDIS_CACHE_DB than REDIS_DB'}.',
+        ),
     ];
+  }
+
+  /// Whether a flush of the cache, which deletes what begins with the cache's
+  /// prefix, meets the keys of the queue.
+  static bool _flushTakesJobs(ConfigRepository config) {
+    if (!config.hasSection<CacheConfig>() ||
+        !config.hasSection<QueueConfig>()) {
+      return false;
+    }
+    final redis = config.section<RedisConfig>();
+    final cache = config.section<CacheConfig>();
+    final jobs = redis.connection();
+    final values = redis.connection('cache');
+    if (cache.defaultStore != 'redis' ||
+        config.section<QueueConfig>().defaultConnection != 'redis' ||
+        jobs.mode != RedisMode.cluster && jobs.database != values.database) {
+      return false;
+    }
+    // `RedisStore.shapePrefix`.
+    final compat = config.hasSection<AppConfig>()
+        ? config.section<AppConfig>().laravelCompat
+        : AppConfig.defaultLaravelCompat;
+    final prefix = cache.prefix.isNotEmpty && compat <= 10
+        ? '${cache.prefix}:'
+        : cache.prefix;
+    final engine = redis.queueEngine == RedisQueueEngine.stream
+        ? 'stream'
+        : 'queue';
+    return '${redis.queueNamespace}:$engine:{'.startsWith(prefix);
   }
 
   @override
