@@ -3,11 +3,11 @@
 
 packages/daravel/lib/src/http/rate_limiter.dart
   8346b452821a MemoryRateLimitStore._now: Quota.acquireSync Direct.serve
-  5b26d45e32ed MemoryRateLimitStore.acquireSync: Quota.acquireSync Timing.refused
-  03f8ad97c668 MemoryRateLimitStore._bucket: Quota.acquireSync
-  aff8c96ef4d1 MemoryRateLimitStore._giveBack: Quota.GiveBack
-  a047ba338e60 MemoryRateLimitStore.attemptSync: Direct.serve Direct.serveB
-  7993aa03a5f4 MemoryRateLimitStore.clear: Quota.clear
+  2b4c22db9eb4 MemoryRateLimitStore.acquireSync: Quota.acquireSync Timing.refused
+  ecffc35d680c MemoryRateLimitStore._bucket: Quota.acquireSync
+  1e180ae37bcd MemoryRateLimitStore._giveBack: Quota.GiveBack
+  da28841c6af7 MemoryRateLimitStore.attemptSync: Direct.serve Direct.serveB
+  3b1a85619e13 MemoryRateLimitStore.clear: Quota.clear
   6536125c83a3 MemoryRateLimitStore.flush: Quota.clear
   a1621b1168ec RateLimitGrant._end: Quota.spend Timing.block
   ff3f002c5daa RateLimitMessage.expiresWithCall: Direct.serve Quota.GiveBack Quota.clear
@@ -27,7 +27,7 @@ packages/daravel/lib/src/http/rate_limiter.dart
   19067f558633 ProcessRateLimitStore.retireExpired: Quota.retire Timing.blocked
   466693ba6e9b ProcessRateLimitStore._retire: Quota.retire Quota.giveBack
   f8bdef648dbb ProcessRateLimitStore._release: Quota.giveBack Quota.giveBackOld
-  2e40e62d3069 ProcessRateLimitStore.clear: Quota.clear
+  d809bd146914 ProcessRateLimitStore.clear: Quota.clear
   808e48e4137e ProcessRateLimitStore.flush: Quota.clear
 
 packages/daravel/lib/src/foundation/process_clock.dart

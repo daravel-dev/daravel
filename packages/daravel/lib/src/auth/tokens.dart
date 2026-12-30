@@ -308,13 +308,22 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   Future<bool> tokenCan(String ability) async =>
       (await currentAccessToken())?.can(ability) ?? false;
 
-  /// Issues a token for [user] (`$user->createToken()` in Sanctum).
+  /// Issues a token for [user] (`$user->createToken()` in Sanctum). A user
+  /// whose key is a text gets none while `tokenable_id` is a column of whole
+  /// numbers, which takes `0007` for 7, another user: an [ArgumentError].
   Future<NewAccessToken> issue(
     Authenticatable user,
     String name, {
     List<String> abilities = const <String>['*'],
     DateTime? expiresAt,
   }) async {
+    if (!await _canHold(user.authIdentifier)) {
+      throw ArgumentError(
+        '$table.tokenable_id is a column of whole numbers, which would take '
+        "the text that is this user's key for the key of another one. Make "
+        "it a text: table.string('tokenable_id', length: 36).change().",
+      );
+    }
     // Sanctum 4: prefix + 40 random chars + crc32b(entropy).
     final entropy = secureRandomString(40);
     final secret = '$tokenPrefix$entropy${crc32b(utf8.encode(entropy))}';
@@ -372,18 +381,21 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Deletes every token of [user].
   Future<int> revokeAll(Authenticatable user) =>
-      CancellationToken.uncancellable(() => _ownedBy(user).delete());
+      CancellationToken.uncancellable(
+        () async => await (await _ownedBy(user))?.delete() ?? 0,
+      );
 
   /// Deletes one token of [user] by id.
   Future<int> revoke(Authenticatable user, Object tokenId) =>
       CancellationToken.uncancellable(
-        () => _ownedBy(user).where('id', tokenId).delete(),
+        () async =>
+            await (await _ownedBy(user))?.where('id', tokenId).delete() ?? 0,
       );
 
   /// Lists the tokens of [user] (newest first).
   Future<List<PersonalAccessToken>> tokens(Authenticatable user) async {
-    final rows = await _ownedBy(user).orderBy('id', 'desc').get();
-    return rows.map(PersonalAccessToken.fromRow).toList();
+    final rows = await (await _ownedBy(user))?.orderBy('id', 'desc').get();
+    return [...?rows?.map(PersonalAccessToken.fromRow)];
   }
 
   /// Deletes tokens expired for longer than [olderThan]
@@ -406,9 +418,55 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     return query.delete();
   }
 
-  QueryBuilder _ownedBy(Authenticatable user) => _query()
-      .where('tokenable_type', users.morphClass)
-      .where('tokenable_id', user.authIdentifier);
+  /// The tokens of [user]; null when the table can hold none of theirs.
+  Future<QueryBuilder?> _ownedBy(Authenticatable user) async =>
+      await _canHold(user.authIdentifier)
+      ? _query()
+            .where('tokenable_type', users.morphClass)
+            .where('tokenable_id', user.authIdentifier)
+      : null;
+
+  /// A whole number as its column writes it: `007` is another text.
+  static final RegExp _whole = RegExp(r'^(?:0|-?[1-9][0-9]*)$');
+
+  /// A text that SQLite keeps as a number in a column of numbers; every
+  /// other one it keeps as it is.
+  static final RegExp _numeric = RegExp(
+    r'^\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*$',
+  );
+
+  static final RegExp _numberType = RegExp(
+    'int|serial|num|dec|real|double|float',
+  );
+
+  /// The tables of each database whose `tokenable_id` is known to be a text.
+  static final Expando<Set<String>> _texts = Expando<Set<String>>();
+
+  /// Whether `tokenable_id`, a column of whole numbers unless the
+  /// application made it a text, holds [id] as it is.
+  Future<bool> _canHold(Object id) async {
+    if (id is! String || _whole.hasMatch(id)) {
+      return true;
+    }
+    final db = this.db;
+    if (db.dialectOf() == .sqlite && !_numeric.hasMatch(id)) {
+      return true;
+    }
+    final texts = _texts[db] ??= <String>{};
+    if (texts.contains(table)) {
+      return true;
+    }
+    final schema = SchemaBuilder(await db.executor());
+    for (final column in await schema.getColumns(table)) {
+      if (column.name.toLowerCase() == 'tokenable_id') {
+        if (_numberType.hasMatch(column.type.toLowerCase())) {
+          return false;
+        }
+        texts.add(table);
+      }
+    }
+    return true;
+  }
 
   bool _isValid(PersonalAccessToken token) {
     final now = _clock();

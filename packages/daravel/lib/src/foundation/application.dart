@@ -114,6 +114,7 @@ import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
 import 'native_memory.dart';
+import 'plain_spelling.dart';
 import 'processors.dart';
 import 'safe_directories.dart';
 import 'serve_guard.dart';

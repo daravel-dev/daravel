@@ -151,7 +151,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       ),
     ) =>
       text,
-    _ => int.tryParse(text) ?? text,
+    _ => switch (int.tryParse(text)) {
+      // `0007` is another key than `7` where keys are texts.
+      final number? when '$number' == text => number,
+      _ => text,
+    },
   };
 
   /// Whether [stored], from a session or a remember cookie, is of the password

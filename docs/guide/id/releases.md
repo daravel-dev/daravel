@@ -1,5 +1,5 @@
 <!-- source: releases.md -->
-<!-- sha256:69d9c44252a6 -->
+<!-- sha256:21f3f79e3108 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -11,6 +11,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.36.1` | Daravel 1.36.1. Rate limit menghitung berbagai ejaan satu key sebagai satu, dan user hanya ditemukan lewat ejaan itu, id berupa teks tidak pernah dibaca sebagai angka, password yang diganti saat seseorang login tetap berlaku, JWT tanpa jti bisa dicabut, role ditolak untuk model yang key-nya tidak muat di tabelnya, dan daravel_teobiefy mengenkripsi JSON apa pun cara penulisan tipenya |
 | `1.36.0` | Daravel 1.36.0. Server satu proses berpindah ke rilis baru tanpa menolak request dan memberi tahu skrip deploy hasilnya, kolom terenkripsi seperti di Laravel, policy yang dapat menjawab 404, query model sebagai subquery, character set dan collation di migration, dan memori unggahan besar dikembalikan ke sistem |
 | `1.35.0` | Daravel 1.35.0. Path, kolom, aturan validasi, dan jawaban makin sama dengan Laravel, database atau Redis yang hilang diketahui sesudah sekitar satu menit, db:transfer menyalin setiap nilai sampai digit terakhir, channel presence di beberapa server memperbaiki daftar anggota yang salah, dan MCP 2026-07-28 |
 | `1.34.1` | Daravel 1.34.1. Nama yang panjang, potongan body yang sangat kecil, dan kunci yang bertabrakan tidak lagi membuat request lambat di luar proporsi ukurannya, decodeUntrustedJson untuk JSON yang di-decode aplikasi sendiri, aturan distinct dan in_array tetap cepat di samping aturan exclude, callback channel yang menjawab dengan Set atau Iterable kosong tidak menerima siapa pun, dan catatan tentang role milik user yang sudah dihapus menyebutkan apa yang ditemukan query-nya dan apa yang tidak |

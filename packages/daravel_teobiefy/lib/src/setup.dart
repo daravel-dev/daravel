@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
 import 'middleware.dart';
+import 'nonces.dart';
 import 'profiles.dart';
 import 'route_patterns.dart';
 import 'sessions.dart';
@@ -191,12 +192,14 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
                   ? cache.store('process')
                   : store,
               ttl: config.sessionTtl,
+              nonces: teobiefyNonces(c),
             ),
             config,
             zstdEncoder: zstdEncoder,
           );
         }),
       )
+      .withTeobiefyNonces()
       .withMiddleware(
         (middleware) => middleware.alias(
           'teobiefy',
@@ -270,8 +273,6 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
           final config = c
               .make<ConfigRepository>()
               .section<TeobiefyProfilesConfig>();
-          final cache = c.make<CacheManager>();
-          final store = cache.store();
           return TeobiefyProfiles(
             config,
             encryption: TeobiefyKeyRing(
@@ -285,13 +286,12 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
               legacyKey: config.signingKey,
             ),
             // A nonce must be seen by every worker.
-            replayStore: store.store.scope == StateScope.isolate
-                ? cache.store('process')
-                : store,
+            replayStore: teobiefyNonces(c),
             zstdEncoder: zstdEncoder,
           );
         }),
       )
+      .withTeobiefyNonces()
       .withMiddleware(
         (middleware) => middleware.aliasFactory('teobiefy.profile', (params) {
           final response = params.isEmpty

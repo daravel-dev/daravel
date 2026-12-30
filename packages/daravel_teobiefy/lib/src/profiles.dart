@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
+import 'json_answer.dart';
 import 'route_patterns.dart';
 import 'setup.dart';
 import 'zstd_decoder.dart';
@@ -653,6 +654,12 @@ TeobiefyProfile resolveTeobiefyProfile(
     request.path,
     request.path.replaceFirst(RegExp('^/'), ''),
     ?route?.path.replaceFirst(RegExp('^/'), ''),
+    // The path as the router reads it, for which `/orders/7/` and
+    // `/orders/%37` are `/orders/7`.
+    ...() {
+      final path = _asRouted(request.path);
+      return ['/$path', path];
+    }(),
   ];
   for (final MapEntry(key: pattern, value: profile) in routeProfiles.entries) {
     if (candidates.any(
@@ -663,6 +670,21 @@ TeobiefyProfile resolveTeobiefyProfile(
   }
   return fallback;
 }
+
+/// [path] without the slashes around it, each segment decoded, but for one
+/// that has a slash in it then: that is no part of the path.
+String _asRouted(String path) => path
+    .replaceAll(RegExp(r'^/+|/+$'), '')
+    .split('/')
+    .map((segment) {
+      try {
+        final decoded = Uri.decodeComponent(segment);
+        return decoded.contains('/') ? segment : decoded;
+      } on Object {
+        return segment;
+      }
+    })
+    .join('/');
 
 /// `teobiefy.profile`: applies payload profiles to a route's request and
 /// response (`PayloadDecryptMiddleware` and `ApiResponse`).
@@ -773,30 +795,15 @@ final class TeobiefyProfileMiddleware implements Middleware {
     TeobiefyProfiles profiles,
     TeobiefyProfile profile,
   ) async {
-    if (!(response.headers.first('content-type') ?? '').contains('json')) {
+    final answer = await JsonAnswer.of(response);
+    if (answer == null) {
       return response;
     }
-    // Read once: a stream body cannot be read twice.
-    final raw = await response.bodyBytes();
-    Response unchanged() => Response(
-      status: response.status,
-      headers: response.headers,
-      body: BytesBody(raw),
-    );
-    final Object? json;
-    try {
-      json = jsonDecode(utf8.decode(raw));
-    } on FormatException {
-      return unchanged();
-    }
+    final json = answer.json;
     if (json is! Map<String, Object?> || !json.containsKey('data')) {
-      return unchanged();
+      return answer.unchanged();
     }
     final envelope = await profiles.transformResponse(json, profile);
-    return Response(
-      status: response.status,
-      headers: response.headers,
-      body: BytesBody(Uint8List.fromList(utf8.encode(jsonEncode(envelope)))),
-    );
+    return answer.sealed(utf8.encode(jsonEncode(envelope)));
   }
 }

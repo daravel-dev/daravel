@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'model_ids.dart';
 import 'morph_types.dart';
 import 'wildcard.dart';
 
@@ -762,6 +763,17 @@ final class PermissionRegistrar {
     Object? team,
   ) async {
     final types = morphTypesOf(type);
+    final rolesHeld = await canHoldModelId('model_has_roles', id);
+    final permissionsHeld = await canHoldModelId('model_has_permissions', id);
+    // The rows of the model; none of a table that cannot hold its key.
+    QueryBuilder ofModel(QueryBuilder query, String table) {
+      query.whereIn('$table.model_type', types);
+      final held = table == 'model_has_roles' ? rolesHeld : permissionsHeld;
+      return held
+          ? query.where('$table.model_id', id)
+          : query.whereIn('$table.model_id', const <Object?>[]);
+    }
+
     // The roles, the permissions given directly and those the roles give,
     // in one statement (UNION ALL), so that all three are read at one
     // moment. Role names and permission names are in columns of their own
@@ -772,60 +784,67 @@ final class PermissionRegistrar {
     // away and then given a permission) would combine permissions the
     // model never held together. A writer that bumps no cache version, as
     // Laravel's own does not, cannot be told from here.
-    final roleQuery = DB
-        .table('model_has_roles')
-        .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-        .whereIn('model_has_roles.model_type', types)
-        .where('model_has_roles.model_id', id)
-        .where('roles.guard_name', guard)
-        .select([
+    final roleQuery =
+        ofModel(
+          DB
+              .table('model_has_roles')
+              .join('roles', 'roles.id', '=', 'model_has_roles.role_id'),
+          'model_has_roles',
+        ).where('roles.guard_name', guard).select([
           DB.raw("'r' AS kind"),
           'roles.id',
           'roles.name as role_name',
           DB.raw('NULL AS permission_name'),
         ]);
-    final directQuery = DB
-        .table('model_has_permissions')
-        .join(
-          'permissions',
-          'permissions.id',
-          '=',
-          'model_has_permissions.permission_id',
-        )
-        .whereIn('model_has_permissions.model_type', types)
-        .where('model_has_permissions.model_id', id)
-        .where('permissions.guard_name', guard)
-        .select([
+    final directQuery =
+        ofModel(
+          DB
+              .table('model_has_permissions')
+              .join(
+                'permissions',
+                'permissions.id',
+                '=',
+                'model_has_permissions.permission_id',
+              ),
+          'model_has_permissions',
+        ).where('permissions.guard_name', guard).select([
           DB.raw("'p' AS kind"),
           DB.raw('NULL AS id'),
           DB.raw('NULL AS role_name'),
           'permissions.name as permission_name',
         ]);
-    final viaRolesQuery = DB
-        .table('role_has_permissions')
-        .join(
-          'permissions',
-          'permissions.id',
-          '=',
-          'role_has_permissions.permission_id',
-        )
-        .join('roles', 'roles.id', '=', 'role_has_permissions.role_id')
-        .join(
-          'model_has_roles',
-          'model_has_roles.role_id',
-          '=',
-          'role_has_permissions.role_id',
-        )
-        .whereIn('model_has_roles.model_type', types)
-        .where('model_has_roles.model_id', id)
-        .where('roles.guard_name', guard)
-        .where('permissions.guard_name', guard)
-        .select([
-          DB.raw("'p' AS kind"),
-          DB.raw('NULL AS id'),
-          DB.raw('NULL AS role_name'),
-          'permissions.name as permission_name',
-        ]);
+    final viaRolesQuery =
+        ofModel(
+              DB
+                  .table('role_has_permissions')
+                  .join(
+                    'permissions',
+                    'permissions.id',
+                    '=',
+                    'role_has_permissions.permission_id',
+                  )
+                  .join(
+                    'roles',
+                    'roles.id',
+                    '=',
+                    'role_has_permissions.role_id',
+                  )
+                  .join(
+                    'model_has_roles',
+                    'model_has_roles.role_id',
+                    '=',
+                    'role_has_permissions.role_id',
+                  ),
+              'model_has_roles',
+            )
+            .where('roles.guard_name', guard)
+            .where('permissions.guard_name', guard)
+            .select([
+              DB.raw("'p' AS kind"),
+              DB.raw('NULL AS id'),
+              DB.raw('NULL AS role_name'),
+              'permissions.name as permission_name',
+            ]);
     if (teams) {
       // As Spatie's relations: given in this team, and a role of this team
       // or a global one. No team: none (every pivot row has one).

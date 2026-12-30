@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/detached.dart';
+import '../foundation/plain_spelling.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
@@ -227,6 +228,12 @@ final class RateLimitResult {
 
 /// Backing store of attempt counters (ADR-003 scopes). A [RateLimiter]
 /// gives it [RateLimiter.storeKey] of each key, never the key itself.
+///
+/// What it is given for a key that is not in its plain spelling has a `~`
+/// and 40 characters more behind that, which tell how the key was written.
+/// What stands before the `~` is one count for all spellings, and [clear]
+/// forgets of it what was written as its key is. A store that takes the
+/// whole text for its key counts each spelling by itself.
 abstract interface class RateLimitStore {
   /// Where the counters live: one isolate, the process, or the cluster.
   StateScope get scope;
@@ -240,7 +247,8 @@ abstract interface class RateLimitStore {
   /// Time until an attempt is possible again (zero when not limited).
   Future<Duration> availableIn(String key, int maxAttempts, Duration decay);
 
-  /// Forgets the attempts of [key].
+  /// Forgets the attempts of [key], and none that were written in another
+  /// way.
   Future<void> clear(String key);
 
   /// Forgets every attempt.
@@ -267,10 +275,47 @@ abstract interface class AlgorithmRateLimitStore implements RateLimitStore {
 final class _Bucket {
   _Bucket(this.endsAt, this.resetAtMs, this.generation);
 
+  /// What it has counted, of every spelling but those in [_own].
   int hits = 0;
 
+  /// Whether [hits] has attempts whose key was in its plain spelling.
+  bool _plain = false;
+
+  /// The one other spelling that [hits] has attempts of; empty for several.
+  String? _spelling;
+
+  /// The counts of those spellings that were cleared while [hits] had
+  /// attempts of others: each goes on by itself until the window ends.
+  Map<String, _Bucket>? _own;
+
+  /// The count that the attempts of [key] are part of.
+  _Bucket of(String key) => _own?[key] ?? this;
+
+  /// Counts [count] attempts of [key].
+  void add(String key, int count) {
+    hits += count;
+    if (!isSpelledKey(key)) {
+      _plain = true;
+    } else if (_spelling != key) {
+      _spelling = _spelling == null ? key : '';
+    }
+  }
+
+  /// Whether nothing would be forgotten with it but attempts of [key].
+  bool isOnlyOf(String key) =>
+      _own == null &&
+      (isSpelledKey(key)
+          ? !_plain && (_spelling == null || _spelling == key)
+          : _spelling == null);
+
   /// How much it has counted, in steps that double: 0, 1, 2 to 3, 4 to 7...
-  int get step => hits.bitLength;
+  int get step {
+    var all = hits;
+    for (final own in _own?.values ?? const <_Bucket>[]) {
+      all += own.hits;
+    }
+    return all.bitLength;
+  }
 
   /// One more than the highest [step].
   static const int steps = 65;
@@ -415,7 +460,7 @@ final class MemoryRateLimitStore implements RateLimitStore {
         retryAfter: _left(bucket.endsAt, now),
       );
     }
-    bucket.hits += cost;
+    bucket.add(key, cost);
     return RateLimitResult(
       allowed: true,
       limit: maxAttempts,
@@ -436,7 +481,9 @@ final class MemoryRateLimitStore implements RateLimitStore {
     final bucket = _bucket(key, decay, now);
     final free = maxAttempts - bucket.hits;
     final granted = free <= 0 ? 0 : (want < free ? want : free);
-    bucket.hits += granted;
+    if (granted > 0) {
+      bucket.add(key, granted);
+    }
     return RateLimitGrant._(
       granted,
       bucket.hits,
@@ -457,26 +504,29 @@ final class MemoryRateLimitStore implements RateLimitStore {
 
   /// [releaseSync] to the window of [generation], when the caller knows it.
   int _giveBack(String key, int count, int resetAtMs, int? generation) {
-    final bucket = _buckets[key];
-    if (bucket == null ||
-        (generation == null
-            ? bucket.resetAtMs != resetAtMs
-            : bucket.generation != generation)) {
-      return 0;
+    final shared = _buckets[sharedKey(key)];
+    // Leased before [key] was cleared, maybe: from the count of all then.
+    for (final bucket in [shared?.of(key), shared]) {
+      if (bucket != null &&
+          (generation == null
+              ? bucket.resetAtMs == resetAtMs
+              : bucket.generation == generation)) {
+        bucket.hits = bucket.hits > count ? bucket.hits - count : 0;
+        return bucket.hits;
+      }
     }
-    bucket.hits = bucket.hits > count ? bucket.hits - count : 0;
-    return bucket.hits;
+    return 0;
   }
 
   /// The attempts of [key] in the current window.
   int attemptsSync(String key, Duration decay) {
-    final bucket = _buckets[key];
+    final bucket = _buckets[sharedKey(key)]?.of(key);
     return bucket == null || _now() >= bucket.endsAt ? 0 : bucket.hits;
   }
 
   /// The time until [key] may try again.
   Duration availableInSync(String key, int maxAttempts, Duration decay) {
-    final bucket = _buckets[key];
+    final bucket = _buckets[sharedKey(key)]?.of(key);
     final now = _now();
     if (bucket == null || now >= bucket.endsAt || bucket.hits < maxAttempts) {
       return Duration.zero;
@@ -503,15 +553,34 @@ final class MemoryRateLimitStore implements RateLimitStore {
   ) async => availableInSync(key, maxAttempts, decay);
 
   @override
-  Future<void> clear(String key) async => _buckets.remove(key);
+  Future<void> clear(String key) async => _forget(key);
+
+  void _forget(String key) {
+    final shared = sharedKey(key);
+    final bucket = _buckets[shared];
+    if (bucket == null) {
+      return;
+    }
+    if (bucket.isOnlyOf(key) || _now() >= bucket.endsAt) {
+      _buckets.remove(shared);
+      return;
+    }
+    (bucket._own ??= {})[key] = _Bucket(
+      bucket.endsAt,
+      bucket.resetAtMs,
+      ++_generations,
+    );
+  }
 
   @override
   Future<void> flush() async => _buckets.clear();
 
-  /// The live bucket of [key], starting a new window when the previous one
-  /// expired; keeps keys in least-recently-used order for eviction.
+  /// The count that [key] is part of, starting a new window when the
+  /// previous one expired; keeps keys in least-recently-used order for
+  /// eviction.
   _Bucket _bucket(String key, Duration decay, int now) {
-    var bucket = _buckets.remove(key);
+    final shared = sharedKey(key);
+    var bucket = _buckets.remove(shared);
     if (bucket == null || now >= bucket.endsAt) {
       final date = _clock == null
           ? Clock.now().millisecondsSinceEpoch
@@ -522,11 +591,11 @@ final class MemoryRateLimitStore implements RateLimitStore {
         ++_generations,
       );
     }
-    _buckets[key] = bucket;
+    _buckets[shared] = bucket;
     if (_buckets.length > maxKeys + maxKeys ~/ 16) {
       _makeRoom(bucket, now);
     }
-    return bucket;
+    return bucket.of(key);
   }
 
   /// Takes windows away until there are no more than [maxKeys], in the order
@@ -1271,11 +1340,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
   /// Throws instead when [failClosed].
   @override
   Future<void> clear(String key) async {
-    _leases.remove(key);
+    if (_leases[key] case final lease?) {
+      // Other spellings may go on in its window: without what is not spent.
+      _retire(key, lease, usedUp: false);
+    }
     _batch.remove(key);
     _blocked.remove(key);
     _acquiring.remove(key);
-    _own._buckets.remove(key);
+    _own._forget(key);
     try {
       await _call(RateLimitMessage('clear', key));
     } on CoordinatorException catch (error) {
@@ -1307,15 +1379,30 @@ final class RateLimiter {
   final RateLimitStore store;
   final Map<String, LimitResolver> _limiters = <String, LimitResolver>{};
 
-  /// The key [store] counts [key] under: its SHA-1 in hex, 40 characters
-  /// however long [key] is. A key often comes from the request
-  /// (`Limit.by('$email|${request.ip}')`), so the client would choose how
-  /// much memory it holds; Laravel's `ThrottleRequests` hashes its keys
-  /// too. Every method of the limiter takes the key as written and hashes
-  /// it the same way, so `clear('login:$email|$ip')` still reaches the
-  /// counter the `login` limiter of the throttle middleware keeps.
-  static String storeKey(String key) =>
-      sha1.convert(utf8.encode(key)).toString();
+  /// What all spellings of [key] are counted under: the SHA-1 of its plain
+  /// one in hex, 40 characters however long [key] is. A key often comes from
+  /// the request (`Limit.by('$email|${request.ip}')`), so the client would
+  /// choose how much memory it holds; Laravel's `ThrottleRequests` hashes
+  /// its keys too. Every method of the limiter takes the key as written and
+  /// hashes it the same way, so `clear('login:$email|$ip')` still reaches
+  /// the counter the `login` limiter of the throttle middleware keeps.
+  ///
+  /// Keys that differ only in case, accents and other marks, wide and narrow
+  /// forms, blanks around their parts, zeros or a plus before a number or in
+  /// what is not seen are one: `Ana@x.io` counts as `ana@x.io`, whom a
+  /// database may find by both.
+  static String storeKey(String key) => _hash(plainSpelling(key));
+
+  static String _hash(String text) =>
+      sha1.convert(utf8.encode(text)).toString();
+
+  /// What [store] is given for [key]: its [storeKey], and how it was written
+  /// when that is not the plain spelling.
+  static String _keyOf(String key) {
+    final plain = plainSpelling(key);
+    final shared = _hash(plain);
+    return plain == key ? shared : spelledKey(shared, _hash(key));
+  }
 
   /// Registers a named limiter (`RateLimiter::for('api', fn)`).
   void define(String name, LimitResolver resolver) =>
@@ -1363,7 +1450,7 @@ final class RateLimiter {
     bool failClosed = false,
   }) async {
     final store = this.store;
-    final stored = storeKey(key);
+    final stored = _keyOf(key);
     final result =
         algorithm != RateLimitAlgorithm.fixedWindow &&
             store is AlgorithmRateLimitStore &&
@@ -1380,7 +1467,7 @@ final class RateLimiter {
   /// this server counted by itself, as [attempt] does; a store that fails
   /// closed throws.
   Future<int> attempts(String key, Duration decay) =>
-      store.attempts(storeKey(key), decay);
+      store.attempts(_keyOf(key), decay);
 
   /// Whether [key] reached [maxAttempts].
   Future<bool> tooManyAttempts(
@@ -1397,12 +1484,17 @@ final class RateLimiter {
 
   /// The time until [key] may try again.
   Future<Duration> availableIn(String key, int maxAttempts, Duration decay) =>
-      store.availableIn(storeKey(key), maxAttempts, decay);
+      store.availableIn(_keyOf(key), maxAttempts, decay);
 
   /// Forgets the attempts of [key] (after a successful login, say). While
   /// the store cannot be reached this does not throw, unless the store fails
   /// closed: the count there then stays until its window ends.
-  Future<void> clear(String key) => store.clear(storeKey(key));
+  ///
+  /// Attempts of the same window whose key was written in another way
+  /// ([storeKey]) stay counted for whoever writes it so: with `Ana@x.io`,
+  /// who has signed in, `ana@x.io` is not let off, who may be another
+  /// person.
+  Future<void> clear(String key) => store.clear(_keyOf(key));
 
   /// Forgets every attempt.
   Future<void> flush() => store.flush();

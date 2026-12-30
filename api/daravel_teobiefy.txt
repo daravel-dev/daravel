@@ -72,6 +72,7 @@ ctor TeobiefyService.new(1) required TeobiefyConfig
 ctor TeobiefyService.new(zstdEncoder:) optional FutureOr<Uint8List> Function(Uint8List)?
 ctor TeobiefySessions.new generative
 ctor TeobiefySessions.new(0) required CacheRepository
+ctor TeobiefySessions.new(nonces:) optional CacheRepository?
 ctor TeobiefySessions.new(prefix:) optional String = 'libsodium:session-key:'
 ctor TeobiefySessions.new(ttl:) optional Duration = const Duration(seconds: 1800)
 ctor ZstdFormatException.new const generative
@@ -284,6 +285,8 @@ member TeobiefySessions.establish(0) required String
 member TeobiefySessions.find method -> Future<({Uint8List rx, Uint8List tx})?>
 member TeobiefySessions.find(0) required String?
 member TeobiefySessions.header field static const String
+member TeobiefySessions.maxAge getter -> Duration
+member TeobiefySessions.nonces field final CacheRepository
 member TeobiefySessions.prefix field final String
 member TeobiefySessions.ttl field final Duration
 member TeobiefySessions.useNonce method -> Future<bool>

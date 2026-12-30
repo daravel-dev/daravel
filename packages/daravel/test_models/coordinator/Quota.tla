@@ -84,14 +84,14 @@ giveBack(i) ==
   /\ GiveBack(w[i]) /\ UNCHANGED old
 giveBackOld == old # Idle /\ old' = Idle /\ GiveBack(old) /\ UNCHANGED w
 
-\* Worker 2 clears the key: its lease goes, and an answer on its way is given
-\* back when it comes. Meanwhile it asks anew.
+\* Worker 2 clears the key: it gives its lease back, and an answer on its way
+\* when it comes. Meanwhile it asks anew.
 clear ==
   /\ CanClear /\ ~cleared /\ reset # 0
   /\ w[2].phase \in {"idle","held","reply"}
   /\ cleared' = TRUE /\ reset' = 0 /\ hits' = 0 /\ spent' = 0 /\ admitted' = 0
   /\ batch' = [batch EXCEPT ![2] = 1]
-  /\ LET flight == w[2].phase = "reply" \* flight fence
+  /\ LET flight == w[2].phase \in {"held","reply"} \* flight fence
      IN old' = IF flight THEN w[2] ELSE Idle
   /\ w' = IF old' = Idle /\ w[2].phase = "reply" THEN w
           ELSE [w EXCEPT ![2] = Idle]

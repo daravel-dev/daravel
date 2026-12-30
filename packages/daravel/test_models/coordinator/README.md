@@ -43,7 +43,7 @@ for a pull request that changes a file here; no test suite does.
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
 | `Window` | 27,614 | one key, limit 3, two workers, leases of 1 to 2, a window of 3 ticks, 6 ticks |
-| `Clear` | 33,275 | the same with one `clear`, 3 ticks |
+| `Clear` | 41,491 | the same with one `clear`, 3 ticks |
 | `Direct` | 111 | one attempt, one competitor, a limit of 1, five moments in time |
 | `Timing` | 64 | one lease, one refusal or one call |
 | `Locks` | 2,264 | one lock, two owners, a call that acquires, refreshes or releases |
@@ -121,9 +121,9 @@ for a pull request that changes a file here; no test suite does.
 
 ## What it does not say
 
-- Nothing about the services of an application, several keys, the local copies
-  of the cache (`ProcessStore`'s near copies), other stores, or how long
-  anything takes.
+- Nothing about the services of an application, several keys, several
+  spellings of one (their counts have tests), the local copies of the cache
+  (`ProcessStore`'s near copies), other stores, or how long anything takes.
 - One attempt waits for each answer. In the code several can: each spends one of
   the hits that it brings, as the first does, until the window ends and also
   when the lease is over by then.

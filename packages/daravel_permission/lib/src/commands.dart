@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
 import 'exceptions.dart';
+import 'model_ids.dart';
 import 'models.dart';
 import 'morph_types.dart';
 import 'registrar.dart';
@@ -192,7 +193,8 @@ abstract base class _AssignmentCommand extends DaravelCommand {
 
   /// The key that [text] names: a number in decimal digits, or a text such
   /// as a uuid. Not `0x7`, `+7` or `-7`, which Dart reads as a number, and
-  /// so as another key than the one that was meant.
+  /// so as another key than the one that was meant. `007` is a text: another
+  /// key than `7` where keys are texts.
   Object _key(String text) {
     final number = int.tryParse(text);
     if (number != null && !RegExp(r'^[0-9]+$').hasMatch(text)) {
@@ -201,7 +203,7 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         usage,
       );
     }
-    return number ?? text;
+    return '$number' == text ? number! : text;
   }
 
   /// What to say when [apply] changed nothing; null when that is fine.
@@ -237,6 +239,13 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     }
     final type = argResults!['model'] as String;
     final model = _key(id);
+    if (!await canHoldModelId('model_has_roles', model)) {
+      stderr.writeln(
+        'Not a key that model_has_roles can hold: $id. Its column model_id '
+        'holds whole numbers. Nothing was changed.',
+      );
+      return 1;
+    }
     final changed = await apply(type, model, role, team: team);
     await PermissionRegistrar.current.forgetCachedPermissions();
     if (changed == 0) {
@@ -269,7 +278,7 @@ final class PermissionAssignCommand extends _AssignmentCommand {
     if (Relation.requiresMorphMap && Relation.morphedModel(stored) == null) {
       throw StateError('No morph map defined for model [$type].');
     }
-    return DB.table('model_has_roles').insertOrIgnore({
+    return insertPivot('model_has_roles', {
       'role_id': role.id,
       'model_type': stored,
       'model_id': id,
