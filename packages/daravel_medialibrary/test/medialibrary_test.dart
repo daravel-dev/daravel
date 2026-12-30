@@ -650,12 +650,19 @@ void main() {
         final ghost = await post
             .addMediaFromBytes(jpeg(20, 20), fileName: 'ghost.jpg')
             .toMediaCollection();
-        // Removed by another query: the save matches no row and the model
-        // takes the key all the same, as in Laravel.
+        // Removed by another query: the save matches no row, and the model
+        // does not take the key.
+        final row = {...ghost.attributes};
         await Media.query().where('id', ghost.id).delete();
         ghost.setAttr('id', id);
-        await ghost.save();
-        await expectLater(ghost.delete(), throwsStateError, reason: '$id');
+        await expectLater(
+          ghost.save(),
+          throwsA(isA<ModelNotFoundException>()),
+          reason: '$id',
+        );
+        // One that was read with it all the same.
+        final read = Media.definition.hydrate({...row, 'id': id});
+        await expectLater(read.delete(), throwsStateError, reason: '$id');
       }
       expect(folder('invoices').existsSync(), isTrue);
       expect(folder('${second.id}').existsSync(), isTrue);

@@ -886,9 +886,11 @@ listed types, where Laravel reads the distinct types from the table.
   do: `save()`, `delete()` (a soft delete too), `forceDelete()`,
   `refresh()` and `fresh()` (a model that holds no such key goes by its
   current one). A key changed on the model and not saved is written to
-  that row by `save()`, not used to find the row. As in Laravel, a save
-  marks the model saved without counting the rows it changed: when another
-  query removed the row first, the model takes the new key all the same.
+  that row by `save()`, not used to find the row. When another query
+  removed the row first, a save that changes the key throws a
+  `ModelNotFoundException` and the model keeps the key it had (Laravel takes
+  the new one, which can be another row's); a save that leaves the key alone
+  writes nothing and returns `true`, as in Laravel.
   A soft delete writes
   `deleted_at` (and `updated_at` with timestamps) and marks only those
   saved, as Laravel does: the model's other unsaved changes stay dirty,

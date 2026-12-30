@@ -929,9 +929,12 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   delete), `forceDelete()`, `refresh()`, dan `fresh()` (model yang tidak
   menyimpan key tersebut memakai key yang sekarang). Key yang diubah pada
   model dan belum disimpan ditulis ke baris itu oleh `save()`, tidak
-  dipakai untuk mencari barisnya. Seperti di Laravel, save menandai model
-  tersimpan tanpa menghitung baris yang diubah: bila query lain sudah
-  menghapus baris itu lebih dulu, model tetap mengambil key yang baru.
+  dipakai untuk mencari barisnya. Bila query lain sudah
+  menghapus baris itu lebih dulu, save yang mengubah key melempar
+  `ModelNotFoundException` dan model tetap memegang key lamanya (Laravel
+  mengambil key yang baru, yang bisa jadi milik baris lain); save yang tidak
+  mengubah key tidak menulis apa pun dan mengembalikan `true`, seperti di
+  Laravel.
   Soft delete menulis
   `deleted_at` (dan `updated_at` bila timestamps aktif) dan hanya
   menandai kolom itu tersimpan, seperti di Laravel: perubahan lain yang
