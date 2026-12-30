@@ -1666,16 +1666,19 @@ abstract base class Model extends _ModelHooks {
   bool get isForceDeleting => _forceDeleting;
   bool _forceDeleting = false;
 
-  /// Restores a soft-deleted model.
+  /// Restores a soft-deleted model. One without a row, new or deleted for
+  /// good, is left as it is: the result is `false`, nothing is written and
+  /// its observers hear nothing. [save] inserts one.
   Future<bool> restore() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
     }
-    if (exists) {
-      _requireKey();
-      if (_unsureKeys != null) {
-        await _requireRow();
-      }
+    if (!exists) {
+      return false;
+    }
+    _requireKey();
+    if (_unsureKeys != null) {
+      await _requireRow();
     }
     if (_unheard) {
       await null;
