@@ -205,17 +205,25 @@ void main() {
         ),
       );
       expect(result.errors, 0);
-      final [first, second, ...] = server.requests;
+      final first = server.requests.first;
       expect(first.line, 'POST /api/users?x=1 HTTP/1.1');
       expect(first.headers['host'], '127.0.0.1:${server.port}');
       expect(first.headers['authorization'], 'Bearer token');
       expect(first.headers['content-type'], startsWith('application/json'));
       final bodies = [
-        for (final request in [first, second])
+        for (final request in server.requests)
           jsonDecode(request.body) as Map<String, Object?>,
       ];
       expect(bodies.first['name'], 'Bénch');
-      expect(bodies.last['i'], (bodies.first['i']! as int) + 1);
+      // Each is one more than the one before it, but for the first after the
+      // warm-up, which on a busy machine is as short as one request: the
+      // measured load counts from a number of its own.
+      final turns = [for (final body in bodies) body['i']! as int];
+      expect(turns, hasLength(greaterThan(2)));
+      expect([
+        for (var n = 1; n < turns.length; n++)
+          if (turns[n] != turns[n - 1] + 1) n,
+      ], hasLength(lessThan(2)));
     },
   );
 
