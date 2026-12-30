@@ -283,6 +283,29 @@ final class PusherServer {
     String? exceptSocket,
     BroadcastApp? app,
   }) async {
+    final failed = await publishEach(
+      event,
+      channels,
+      data,
+      exceptSocket: exceptSocket,
+      app: app,
+    );
+    if (failed.firstOrNull case (channel: _, :final error, :final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  /// [publish], with the channels it failed on, and why, in place of an
+  /// error: the clients of the others have the event.
+  @internal
+  Future<List<({String channel, Object error, StackTrace stackTrace})>>
+  publishEach(
+    String event,
+    List<String> channels,
+    Object? data, {
+    String? exceptSocket,
+    BroadcastApp? app,
+  }) async {
     for (final channel in channels) {
       if (_scopedName(channel)) {
         throw ArgumentError.value(
@@ -293,16 +316,23 @@ final class PusherServer {
       }
     }
     final text = data is String ? data : jsonEncode(data);
-    // Channels at once: each is its own round trip, and only the order
-    // within a channel matters.
-    await Future.wait([
-      for (final channel in channels)
-        _send(topicOf(app, channel), {
+    final failed = <({String channel, Object error, StackTrace stackTrace})>[];
+    Future<void> send(String channel) async {
+      try {
+        await _send(topicOf(app, channel), {
           'event': event,
           'channel': channel,
           'data': text,
-        }, exceptSocket),
-    ]);
+        }, exceptSocket);
+      } on Object catch (error, stackTrace) {
+        failed.add((channel: channel, error: error, stackTrace: stackTrace));
+      }
+    }
+
+    // Channels at once: each is its own round trip, and only the order
+    // within a channel matters.
+    await Future.wait([for (final channel in channels) send(channel)]);
+    return failed;
   }
 
   /// One frame, encoded once, to every connection on [topic] ([topicOf])

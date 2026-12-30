@@ -231,16 +231,25 @@ final class BroadcastManager {
             'and REVERB_APP_SECRET.',
           );
         }
-        try {
-          await server.publish(
-            event,
-            channels,
-            data,
-            exceptSocket: exceptSocket,
-          );
-        } on CoordinatorException catch (error, stackTrace) {
-          _shedOrRethrow(event, channels, error, stackTrace);
+        final failed = await server.publishEach(
+          event,
+          channels,
+          data,
+          exceptSocket: exceptSocket,
+        );
+        // Told by their reason, with the channels it was: the others have the
+        // event. An error that is no reason to drop it comes first.
+        final shed = <String, List<String>>{};
+        for (final (channel: _, :error, :stackTrace) in failed) {
+          if (_shedReason(error) == null || inRetryableJob) {
+            // Rethrown with the stack of the call that failed, not this one.
+            Error.throwWithStackTrace(error, stackTrace);
+          }
         }
+        for (final (:channel, :error, stackTrace: _) in failed) {
+          (shed[_shedReason(error)!] ??= []).add(channel);
+        }
+        shed.forEach((reason, channels) => _shed(event, channels, reason));
       case 'reverb' || 'pusher':
         await _post(event, channels, data, exceptSocket);
       case 'log':
@@ -257,6 +266,14 @@ final class BroadcastManager {
     }
   }
 
+  /// Why a broadcast that failed with [error] may be dropped, or null when it
+  /// may not.
+  static String? _shedReason(Object error) => switch (error) {
+    CoordinatorTimeoutException() => 'timeout',
+    CoordinatorOverloaded() => 'overloaded',
+    _ => null,
+  };
+
   /// A broadcast through this server is best effort: when the coordinator
   /// cannot take it (it sheds bulk calls, [CoordinatorOverloaded], or does
   /// not answer in time, [CoordinatorTimeoutException]), it never fails
@@ -270,21 +287,7 @@ final class BroadcastManager {
   /// cannot be retried, so there it is dropped and told as in a request. Any other error (a bad channel, a programming error) is
   /// rethrown everywhere. The other connections (`reverb`, `pusher`,
   /// `log`, `null`) are unchanged.
-  void _shedOrRethrow(
-    String event,
-    List<String> channels,
-    CoordinatorException error,
-    StackTrace stackTrace,
-  ) {
-    final reason = switch (error) {
-      CoordinatorTimeoutException() => 'timeout',
-      CoordinatorOverloaded() => 'overloaded',
-      _ => null,
-    };
-    if (reason == null || inRetryableJob) {
-      // Rethrown with the stack of the call that failed, not this one.
-      Error.throwWithStackTrace(error, stackTrace);
-    }
+  void _shed(String event, List<String> channels, String reason) {
     _shedSinceWarning++;
     final now = DateTime.now();
     final last = _lastShedWarning;
