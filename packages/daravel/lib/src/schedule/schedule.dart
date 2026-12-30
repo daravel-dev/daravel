@@ -1455,6 +1455,7 @@ final class Scheduler {
       return (skip: 'late', execution: null);
     }
     Lock? lock;
+    DateTime? lockUntil;
     if (task.overlapProtected || task.singleServer) {
       final store = lockStore;
       if (store == null) {
@@ -1499,10 +1500,11 @@ final class Scheduler {
         onClaimed(server);
       }
       if (task.overlapProtected) {
-        lock = store.lock(
-          overlapLockName(task),
-          ttl: task._withoutOverlapping ?? const Duration(hours: 24),
-        );
+        final ttl = task._withoutOverlapping ?? const Duration(hours: 24);
+        lock = store.lock(overlapLockName(task), ttl: ttl);
+        if (ttl > Duration.zero) {
+          lockUntil = _clock().add(ttl);
+        }
         if (!await _acquire(task, lock)) {
           return (skip: _stop ? 'stopping' : 'overlap', execution: null);
         }
@@ -1527,6 +1529,11 @@ final class Scheduler {
       // So did the time of the lock that another server may have had.
       await _releaseLogged(task, lock);
       return _tooLate(task);
+    }
+    if (_past(lockUntil)) {
+      // Or that of a short overlap lock, which another run may have by now.
+      await _releaseLogged(task, lock);
+      return (skip: 'overlap', execution: null);
     }
     starting?.call();
     final execution = _execute(task, releaseLock: lock);

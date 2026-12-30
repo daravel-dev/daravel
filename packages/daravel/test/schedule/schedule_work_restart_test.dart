@@ -193,6 +193,40 @@ void main() {
     expect(await cache.get<String>('app'), 'kept');
   });
 
+  test('a task whose overlap lock ended while the notes were read does not '
+      'run: another server may have the lock by now', () async {
+    final skipped = <String>[];
+    final events = EventDispatcher()
+      ..listen<ScheduledTaskSkipped>((event) => skipped.add(event.reason));
+    schedule
+        .call(() async => ran.add('a'))
+        .everyMinute()
+        .named('a')
+        .withoutOverlapping(expiresAfter: const Duration(seconds: 1));
+    schedule
+        .call(() async => ran.add('b'))
+        .everyMinute()
+        .named('b')
+        .withoutOverlapping(expiresAfter: Duration.zero);
+    final slow = _SlowStore(
+      () => now = now.add(const Duration(milliseconds: 1800)),
+    );
+    final worker = Scheduler(
+      schedule,
+      environment: 'testing',
+      lockStore: CacheRepository(MemoryStore()),
+      signalStore: CacheRepository(slow),
+      events: events,
+      clock: () => now,
+    );
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(ran, ['b'], reason: 'a lock without an end has not ended');
+    expect(skipped, ['overlap']);
+  });
+
   test('a store that cannot be read is said once, not each minute', () async {
     minutely('a');
     final log = MemoryHandler();
@@ -406,6 +440,26 @@ final class _SharedStore implements CacheStore {
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) =>
       _inner.put(key, value, ttl: ttl);
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A store whose readings take time: [_onRead] moves the clock.
+final class _SlowStore implements CacheStore {
+  _SlowStore(this._onRead);
+  final void Function() _onRead;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+  @override
+  Future<Object?> get(String key) async {
+    _onRead();
+    return null;
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {}
   @override
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
