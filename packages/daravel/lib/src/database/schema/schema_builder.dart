@@ -110,6 +110,11 @@ final class SchemaBuilder {
           ? PostgresValueChecks(_executor, g)
           : null;
       final checks = await valueChecks?.plan(blueprint);
+      final indexes = [
+        for (final index in _changedIndexes(blueprint))
+          if (!index.vector || !g.skipsVectorIndex)
+            (index, g.compileIndex(blueprint.table, index)),
+      ];
       final alter = g.compileAlter(blueprint);
       // [SchemaGrammar.compileAlter] drops, renames, then does the rest.
       final renamed =
@@ -125,9 +130,60 @@ final class SchemaBuilder {
       ]) {
         await _executor.execute(statement);
       }
+      // Asked now that indexes and columns have been dropped and renamed.
+      for (final (index, statement) in indexes) {
+        if (!await _hasIndex(g, blueprint.table, index)) {
+          await _executor.execute(statement);
+        }
+      }
       // Beside the lines of `migrate`, not in a log nobody has open.
       valueChecks?.notices.forEach(stderr.writeln);
     });
+  }
+
+  /// What `unique()` and `index()` of a changed column ask for, as Laravel's
+  /// `Blueprint::addFluentIndexes`.
+  static List<IndexDefinition> _changedIndexes(Blueprint blueprint) => [
+    for (final column in blueprint.changedColumns) ...[
+      if (column.isUnique) IndexDefinition([column.name], unique: true),
+      if (column.hasIndex)
+        IndexDefinition(
+          [column.name],
+          unique: false,
+          vector: column.type == .vector,
+        ),
+    ],
+  ];
+
+  /// Whether [table] has an index on just the column of [index], a unique one
+  /// if it is, of whatever name. Laravel does not ask, and a second `change()`
+  /// of a unique column fails there.
+  Future<bool> _hasIndex(
+    SchemaGrammar g,
+    String table,
+    IndexDefinition index,
+  ) async {
+    final column = index.columns.single;
+    final rows = g.dialect == .postgres
+        ? await _executor.select(
+            'SELECT 1 AS found FROM pg_index i JOIN pg_attribute a '
+            r'ON a.attrelid = i.indrelid AND a.attname = $2::text '
+            r'WHERE i.indrelid = to_regclass($1::text) '
+            'AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum '
+            'AND i.indpred IS NULL AND i.indisvalid'
+            '${index.unique ? ' AND i.indisunique' : ''} LIMIT 1',
+            [g.wrap(table), column],
+          )
+        : await _executor.select(
+            'SELECT index_name AS name FROM information_schema.statistics '
+            'WHERE table_schema = DATABASE() AND table_name = ? '
+            'GROUP BY index_name '
+            'HAVING COUNT(*) = 1 AND MAX(column_name) = ? '
+            'AND MAX(sub_part) IS NULL'
+            '${index.unique ? ' AND MAX(non_unique) = 0' : ''} LIMIT 1',
+            [...g.tableBindings(table), column],
+          );
+    return rows.isNotEmpty;
   }
 
   /// Drops [table]; fails when it does not exist.

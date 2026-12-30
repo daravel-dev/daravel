@@ -913,16 +913,19 @@ final class SqliteTableRebuilder {
         }
       }
       sql.columns[at] = _define(change, sql, old: old);
-      if (change.isUnique &&
-          !indexes.any(
-            (i) =>
-                i.unique &&
-                !i.partial &&
-                i.columns.length == 1 &&
-                i.columns.first != null &&
-                sqliteSameName(i.columns.first!, change.name),
-          )) {
+      bool has({required bool unique}) => indexes.any(
+        (i) =>
+            (i.unique || !unique) &&
+            !i.partial &&
+            i.columns.length == 1 &&
+            i.columns.first != null &&
+            sqliteSameName(i.columns.first!, change.name),
+      );
+      if (change.isUnique && !has(unique: true)) {
         addIndex('${table}_${change.name}_unique', [change.name], unique: true);
+      }
+      if (change.hasIndex && !has(unique: false)) {
+        addIndex('${table}_${change.name}_index', [change.name], unique: false);
       }
     }
     for (final added in blueprint.addedColumns) {

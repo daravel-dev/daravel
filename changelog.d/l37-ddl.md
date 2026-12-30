@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - SQLite: a migration that drops a column and adds one of the same name in one `Schema.table` gives an empty column, or its default, as PostgreSQL and MySQL do. Where the change rebuilt the table, the new column had the old values. Rename the column instead, or leave out the drop, to keep them.
+- `.unique().change()` and `.index().change()` make the index that they made only on SQLite before (`unique()`) or nowhere (`index()`). A migration that has run stays as it is: where the column was to be unique, add `table.unique(['email'])` in a new migration. One that has not run yet, on a new database too, now fails when the rows it finds are not unique. An index on just that column, of any name, is left as it is and no second one is made.
 
 ### Fixed
 
@@ -12,3 +13,4 @@
 - `Migrator.fresh()` inside `Migrator.locked()` asks whether it still has the lock before it drops the tables, and ends with a `MigrationLockException` when not. A process whose lock connection had broken dropped the tables that the next one was making.
 - `migrate:rollback` and `migrate:reset` that waited for a migration of a process that had lost the migration lock end with a `MigrationLockException` when that migration is newer than the one they are about to take back. They took back the older one and left the newer recorded on tables that were gone. Run the command again: it finds the last batch.
 - `migrate:rollback` deletes the row of the migration it took back and no other. On MySQL and MariaDB, whose collation takes `create_A` and `create_a` for one name, the row of the other went too, and the next `migrate` ran it again.
+- `table.string('email').unique().change()` makes the unique index on PostgreSQL, MySQL and MariaDB, as in Laravel. The migration ran without an error and the column took the same value twice. `.index().change()` makes its index on every database.
