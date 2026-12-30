@@ -149,6 +149,12 @@ pun.
   kirim baris sendiri. Jumlah dengan desimal lebih banyak daripada yang dimiliki mata
   uangnya, dan di Stripe `items` yang totalnya tidak sama dengan `amount`, menghasilkan
   `ArgumentError` ([Payments](payments.md)).
+- **Tulis `{+name}` di template URI resource MCP yang nilainya memuat `/`.** `{name}` tidak lagi
+  cocok dengan nilai yang memuat `/` atau `\`, juga tidak sebagai `%2F` atau `%5C`
+  ([MCP](mcp.md)).
+- **Sediakan tabel `cache_locks`** (`CreateCacheTable`, atau migration milik Laravel) dengan
+  `MCP_SESSION_STORE=database`, dan untuk `daravel_livekit` dengan `CACHE_STORE=database`:
+  keduanya kini mengambil lock.
 - **Jalankan semua proses yang memakai folder cache `file` sebagai satu user.** Lock atau entri
   yang tidak boleh dibaca atau dihapus proses itu menghasilkan `FileSystemException`;
   sebelumnya dianggap sudah beres.
@@ -201,6 +207,11 @@ pun.
   `asForm()` mengirim `1` dan `0` untuk boolean, dan tidak mengirim apa pun untuk `null`.
 - **Job di queue `sync` dengan `retryUntil` gagal pada exception pertamanya**, dengan catatan di
   `failed_jobs`; sebelumnya job itu hilang.
+- **Hapus token kedaluwarsa lewat guard yang masa berlakunya paling lama**
+  (`git grep -n "pruneExpired"`) bila dua guard memakai user dan tabel yang sama.
+  `pruneExpired()` juga menghapus apa yang melewati masa berlaku guard-nya
+  (`AUTH_TOKEN_EXPIRATION`), jadi pemanggilan pertama bisa menghapus banyak baris, termasuk
+  yang dibuat Laravel.
 - **Naikkan `HTTP_SEND_TIMEOUT` bila client Anda berhenti membaca lebih dari lima menit** (unduhan
   yang dijeda, pemutar media), atau isi dengan `0`. Di Linux server memutus koneksinya;
   sebelumnya ia menunggu selamanya.

@@ -134,6 +134,11 @@ Look at these first. No compiler and no start reports them:
   shipping cost a line of its own. An amount with more decimals than the currency has, and
   with Stripe `items` that do not add up to the `amount`, are an `ArgumentError`
   ([Payments](payments.md)).
+- **Write `{+name}` in the URI template of an MCP resource whose values hold a `/`.** `{name}`
+  matches none with a `/` or `\` in it any more, also not as `%2F` or `%5C` ([MCP](mcp.md)).
+- **Have the table `cache_locks`** (`CreateCacheTable`, or Laravel's own migration) with
+  `MCP_SESSION_STORE=database`, and for `daravel_livekit` with `CACHE_STORE=database`: both take
+  a lock now.
 - **Run every process that uses the folder of a `file` cache as one user.** A lock or an entry
   that the process may not read or delete is a `FileSystemException`; it was taken for done.
 
@@ -178,6 +183,10 @@ Look at these first. No compiler and no start reports them:
   boolean, and nothing for `null`.
 - **A job of the `sync` queue with `retryUntil` fails at its first exception**, with a record in
   `failed_jobs`; it was lost.
+- **Prune expired tokens with the guard that lets them live longest**
+  (`git grep -n "pruneExpired"`) where two guards share the users and the table. `pruneExpired()`
+  also deletes what is past the lifetime of its guard (`AUTH_TOKEN_EXPIRATION`), so the first
+  run can delete many rows, those of Laravel too.
 - **Set `HTTP_SEND_TIMEOUT` higher where clients stop reading for longer than five minutes** (a paused
   download, a player), or to `0`. On Linux the server disconnects them; it waited for ever.
 - **Set `DB_TERMINATE_ORPHANED_SESSIONS=false` behind a pooler** (ProxySQL, MaxScale, PgBouncer in
