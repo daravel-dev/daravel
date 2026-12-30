@@ -1160,7 +1160,13 @@ final class Request {
       }
       ..onPause = (() => subscription.pause())
       ..onResume = (() => subscription.resume())
-      ..onCancel = () => refused ? null : subscription.cancel();
+      ..onCancel = () {
+        if (refused) {
+          return null;
+        }
+        _ofBody.abortRead = null;
+        return subscription.cancel();
+      };
     return controller.stream;
   }
 

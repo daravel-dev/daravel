@@ -106,6 +106,19 @@ void main() {
     expect(await request.input<int>('a'), 1);
   });
 
+  test('a stream that was cancelled is not refused later', () async {
+    final source = StreamController<List<int>>();
+    addTearDown(source.close);
+    final request = streamed(source.stream);
+    final errors = <Object>[];
+    final reading = request.bodyStream().listen((_) {}, onError: errors.add);
+    source.add([1]);
+    await pumpEventQueue();
+    await reading.cancel();
+    request.abortBodyRead(const PayloadTooLargeHttpException());
+    expect(request.bodyRefusedWhileReading, isFalse);
+  });
+
   test('two who ask at the same moment get the same body', () async {
     for (final (type, text) in [
       ('application/json', '{"a":1,"b":2}'),
