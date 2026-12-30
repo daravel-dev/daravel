@@ -1112,6 +1112,22 @@ void main() {
       expect(engine.shedRequests, 0);
     });
 
+    test('a transport whose close ends with a time that was over: its own, '
+        'and not that of the stop', () async {
+      final transport = _FakeTransport('fake-own-timeout')
+        ..closeError = TimeoutException('the backend did not close');
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-own-timeout',
+      );
+      await engine.stop();
+      expect(fake.listener.forced, isTrue);
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      final said = [for (final it in memory.records) it.message];
+      expect(said, contains('Error while closing server'));
+      expect(said, isNot(contains(startsWith('Shutdown timeout reached'))));
+    });
+
     test('a transport that tells of its failed close where it was bound ends '
         'the stop at once', () async {
       final transport = _FakeTransport('fake-zone')..closesWithBound = true;

@@ -117,10 +117,14 @@ extension _TransportServing on ServerEngine {
               }
             }),
             forced.future,
-          ]).timeout(left.isNegative ? Duration.zero : left);
-        } on TimeoutException {
-          _isOverdue = true;
-          logger.warning(ServerEngine._timeoutReached);
+          ]).timeout(
+            left.isNegative ? Duration.zero : left,
+            // Not caught: the transport's close may fail with one of its own.
+            onTimeout: () {
+              _isOverdue = true;
+              logger.warning(ServerEngine._timeoutReached);
+            },
+          );
         } finally {
           if (identical(_grace, forced)) {
             _grace = null;
