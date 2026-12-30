@@ -188,6 +188,21 @@ void main() {
     });
   });
 
+  test('nor may a file have it that the application has renamed '
+      'itself', () async {
+    await app.run(() async {
+      final text = await card
+          .addMediaFromBytes(utf8.encode('<p >x'), fileName: 'b.txt')
+          .toMediaCollection('texts');
+      await disk.move('1/b.txt', '1/README');
+      await expectLater(
+        (text..setAttr('file_name', 'README')).save(),
+        throwsA(isA<FileCannotBeAdded>()),
+      );
+      expect((await Media.query().first())!.fileName, 'b.txt');
+    });
+  });
+
   test('files that the application has renamed itself stay', () async {
     await app.run(() async {
       final media = await photo();

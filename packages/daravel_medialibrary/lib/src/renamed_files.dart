@@ -32,13 +32,21 @@ Future<void> copyToNewName(Media media, String readName) async {
   final oldName = _oldNames[media] = row?.fileName ?? readName;
   final disk = Storage.disk(media.disk);
   if (config.checkNameMatchesContent) {
-    final old = '${media.directory}/$oldName';
+    var header = const <int>[];
+    if (mimeTypeOf(name) == 'application/octet-stream') {
+      // Under its new name when the application has renamed it itself.
+      for (final fileName in [oldName, name]) {
+        final path = '${media.directory}/$fileName';
+        if (await disk.exists(path)) {
+          header = await readHeader(disk.readStream(path));
+          break;
+        }
+      }
+    }
     guardNameMatchesContent(
       name,
       media.mimeType ?? 'application/octet-stream',
-      mimeTypeOf(name) == 'application/octet-stream' && await disk.exists(old)
-          ? await readHeader(disk.readStream(old))
-          : const [],
+      header,
     );
   }
   final copied = <(Disk, String)>[];
