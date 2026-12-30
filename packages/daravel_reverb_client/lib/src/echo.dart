@@ -298,15 +298,23 @@ final class Echo {
 
   void _unsubscribe(String name) {
     final now = _up.elapsed;
-    // A refusal takes no longer than a pong.
+    // A refusal takes no longer than a pong. While the timer runs, one is
+    // known, and each of them waits for its turn.
+    while (_againTimer == null &&
+        _left.isNotEmpty &&
+        now - _left.values.first > pongTimeout) {
+      _left.remove(_left.keys.first);
+    }
     _left
-      ..removeWhere((_, sent) => now - sent > pongTimeout)
+      ..remove(name)
       ..[name] = now;
-    _send({
-      'event': 'pusher:unsubscribe',
-      'data': {'channel': name},
-    });
+    _sendUnsubscribe(name);
   }
+
+  void _sendUnsubscribe(String name) => _send({
+    'event': 'pusher:unsubscribe',
+    'data': {'channel': name},
+  });
 
   /// Leaves every channel.
   void leaveAll() {
@@ -586,7 +594,6 @@ final class Echo {
       return;
     }
     _againTimer = Timer(_delay(_again++), () {
-      _againTimer = null;
       final refused = _refused;
       _refused = false;
       if (!refused) {
@@ -600,7 +607,11 @@ final class Echo {
         }
       }
       if (_undoing case final name?) {
-        _unsubscribe(name);
+        // It keeps its place, or each would wait for all the others.
+        _sendUnsubscribe(name);
+      }
+      _againTimer = null;
+      if (_undoing != null) {
         _sendAgain();
       }
     });
@@ -899,13 +910,14 @@ base class EchoChannel {
   void _receive(String event, Object? raw) {
     switch (event) {
       case 'pusher_internal:subscription_succeeded':
+        if (_sent == null) {
+          // Of a subscription before, or sent twice ([_sendAgain]) and
+          // confirmed twice.
+          return;
+        }
         _pending = false;
         _sent = null;
         _echo._again = 0;
-        if (_subscribed) {
-          // Sent twice ([_sendAgain]), and confirmed twice.
-          return;
-        }
         _subscribed = true;
         if (_cancelled) {
           // Left while subscribing: leave now, and tell no listener.

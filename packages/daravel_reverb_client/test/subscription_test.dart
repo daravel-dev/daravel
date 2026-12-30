@@ -2,11 +2,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
 import 'package:test/test.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'fake_pusher.dart';
 
@@ -374,13 +376,13 @@ void main() {
       'data': '{}',
     });
 
+    WebSocket? connection;
     test('a channel left before its confirmation is undone when that comes '
         'late, also when the limit refuses that, too', () async {
       // The server takes its time over `a`: an unsubscribe before that finds
       // nothing. `b` it refuses, and then an unsubscribe twice.
       final there = <Object>{};
       var refusals = 0;
-      WebSocket? connection;
       server.intercept = (frame, socket) {
         connection = socket;
         final channel = (frame['data']! as Map<String, Object?>)['channel']!;
@@ -419,6 +421,100 @@ void main() {
       final sent = server.received.length;
       await Future<void>.delayed(const Duration(milliseconds: 500));
       expect(server.received, hasLength(sent));
+    });
+
+    test('a late confirmation of the subscription before is not one of a '
+        'channel that has sent none', () async {
+      server.intercept = (frame, socket) {
+        connection = socket;
+        final data = frame['data']! as Map<String, Object?>;
+        if (data['channel'] == 'b' && subscribes('b') == 1) {
+          refuse(socket);
+        }
+        return true;
+      };
+      var answer = Completer<Map<String, Object?>>()
+        ..complete({'auth': 'key:signature'});
+      final client = echo(auth: EchoAuth.custom((_, _) => answer.future))
+        ..private('orders')
+        ..connect();
+      await until(() => subscribes('private-orders') == 1, 'sent');
+      client.channel('b');
+      await until(() => subscribes('private-orders') == 2, 'sent again');
+      confirm(connection!, 'private-orders');
+      await until(
+        () => client.channels['private-orders']!.subscribed,
+        'subscribed',
+      );
+      answer = Completer();
+      client.leave('orders');
+      final errors = <Object>[];
+      var told = 0;
+      final joined = client.private('orders')
+        ..subscribedTo(() => told++)
+        ..error(errors.add);
+      confirm(connection!, 'private-orders');
+      await settle();
+      expect((told, joined.subscribed), (0, false));
+      answer.completeError(const EchoAuthException('private-orders', 401));
+      await until(() => errors.isNotEmpty, 'refused');
+      expect((told, joined.subscribed), (0, false));
+      // It can be asked for again.
+      answer = Completer()..complete({'auth': 'key:signature'});
+      client.private('orders');
+      await until(() => subscribes('private-orders') == 3, 'asked again');
+    });
+
+    test('a channel that waits for its turn is not forgotten, however long '
+        'the limit holds', () async {
+      final taken = <Object?>[];
+      var open = false;
+      final client = echo(pong: const Duration(milliseconds: 150))
+        ..channel('a')
+        ..channel('b')
+        ..channel('c')
+        ..connect();
+      await until(
+        () => client.channels.values.every((c) => c.subscribed),
+        'subscribed',
+      );
+      server.intercept = (frame, socket) {
+        if (frame['event'] != 'pusher:unsubscribe') {
+          return false;
+        }
+        final channel = (frame['data']! as Map<String, Object?>)['channel'];
+        // `a` is taken at once, and then nothing for a while.
+        if (open || taken.isEmpty) {
+          taken.add(channel);
+        } else {
+          refuse(socket);
+        }
+        return true;
+      };
+      client
+        ..leave('a')
+        ..leave('b');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      client.leave('c');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(taken, ['a']);
+      open = true;
+      await until(() => taken.toSet().containsAll(['b', 'c']), 'both undone');
+    });
+
+    test('what leaving costs grows with the channels, not with their '
+        'square', () async {
+      final client = Echo.reverb(
+        key: 'app-key',
+        host: 'ws://nowhere.invalid',
+        connector: (_) => _InMemory(),
+      );
+      clients.add(client);
+      final channels = [for (var i = 0; i < 20000; i++) client.channel('c$i')];
+      await until(() => channels.every((c) => c.subscribed), 'subscribed');
+      final watch = Stopwatch()..start();
+      client.leaveAll();
+      expect(watch.elapsedMilliseconds, lessThan(700));
     });
 
     test('channels left at once are all undone in the end', () async {
@@ -731,6 +827,50 @@ void main() {
       expect(subscribes('private-orders.7'), 1);
     });
   });
+}
+
+/// A connection without a socket, whose server confirms every subscription.
+final class _InMemory implements WebSocketChannel, WebSocketSink {
+  _InMemory() {
+    _say({
+      'event': 'pusher:connection_established',
+      'data': {'socket_id': '1.1'},
+    });
+  }
+
+  final StreamController<Object?> _incoming = StreamController();
+
+  void _say(Map<String, Object?> frame) => _incoming.add(jsonEncode(frame));
+
+  @override
+  Stream<Object?> get stream => _incoming.stream;
+
+  @override
+  WebSocketSink get sink => this;
+
+  @override
+  Future<void> get ready async {}
+
+  @override
+  void add(Object? frame) {
+    final Map<String, Object?> sent =
+        jsonDecode(frame! as String) as Map<String, Object?>;
+    if (sent['event'] == 'pusher:subscribe') {
+      _say({
+        'event': 'pusher_internal:subscription_succeeded',
+        'channel': (sent['data']! as Map<String, Object?>)['channel'],
+        'data': '{}',
+      });
+    }
+  }
+
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) async {
+    unawaited(_incoming.close());
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// Always the largest number: the jitter adds all it can.
