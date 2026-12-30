@@ -741,8 +741,9 @@ that the migrations build has none.
 
 Some differences are expected with a database that Laravel 12 made: its
 `json()` is `json` on PostgreSQL, where a migration here makes `jsonb`; its
-newer `cache` tables have `expiration` as a `bigint`, where the migration of
-the framework makes an `integer`; and it leaves a generated column nullable
+`cache` tables have `expiration` as an `integer` when it made them before
+12.55, as those of Daravel before 1.37 do, where the migration of the
+framework makes a `bigint` now; and it leaves a generated column nullable
 on SQLite, MySQL and MariaDB.
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it

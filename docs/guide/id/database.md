@@ -798,9 +798,9 @@ sedangkan yang dibangun migrasi tidak punya.
 
 Beberapa perbedaan memang wajar pada database buatan Laravel 12: `json()`-nya
 adalah `json` di PostgreSQL, sedangkan migrasi di sini membuat `jsonb`; tabel
-`cache` yang lebih baru memakai `bigint` untuk `expiration`, sedangkan migrasi
-framework membuat `integer`; dan kolom generated dibiarkan nullable di SQLite,
-MySQL, dan MariaDB.
+`cache` yang dibuatnya sebelum 12.55 memakai `integer` untuk `expiration`, begitu
+juga yang dibuat Daravel sebelum 1.37, sedangkan migrasi framework kini membuat
+`bigint`; dan kolom generated dibiarkan nullable di SQLite, MySQL, dan MariaDB.
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
