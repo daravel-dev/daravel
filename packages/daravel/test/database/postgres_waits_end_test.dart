@@ -33,7 +33,9 @@ void main() {
 
   test('a connection that opens for one that waited takes no longer than the '
       'connect timeout, and is for the next then', () async {
+    const limit = Duration(seconds: 3);
     final server = FakeTransactions();
+    final gate = Completer<void>();
     var logins = 0;
     final fake = await FakePostgres.start(
       onBatch: (session, last) async {
@@ -41,13 +43,16 @@ void main() {
           return server.answer(session, last);
         }
         if (++logins == 2) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
+          await gate.future;
         }
         session.send(Reply.trusted);
       },
     );
     addTearDown(fake.stop);
-    final pool = PgWirePool(settings(fake.port), (_, _) {});
+    final pool = PgWirePool(
+      settings(fake.port, connectTimeout: limit),
+      (_, _) {},
+    );
     addTearDown(() => pool.close(force: true));
 
     final first = await pool.acquire();
@@ -56,12 +61,19 @@ void main() {
       pool.acquire().whenComplete(watch.stop),
       throwsA(isA<TimeoutException>()),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    // The connection that opens from now on has the whole time for itself, so
+    // it still has as much of it when the first gives up as this waits: the
+    // room of all that is below.
+    await Future<void>.delayed(limit ~/ 2);
     first.isSpent = true;
     await pool.giveBack(first, pgNow(), null);
-    final next = pool.acquire();
     await waits;
-    expect(watch.elapsedMilliseconds, inInclusiveRange(900, 1300));
+    expect(
+      watch.elapsed,
+      allOf(greaterThan(limit * 0.9), lessThan(limit * 1.4)),
+    );
+    final next = pool.acquire();
+    gate.complete();
 
     // It was no fault of the connection: it opens for whoever waits.
     final got = await next;

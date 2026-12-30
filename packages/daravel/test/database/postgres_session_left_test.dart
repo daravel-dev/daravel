@@ -58,7 +58,7 @@ void main() {
       db = await open();
       await db.unprepared(r'''
         CREATE OR REPLACE PROCEDURE left_tune() LANGUAGE plpgsql AS $$
-        BEGIN SET work_mem = '64MB'; END $$;
+        BEGIN SET work_mem = '7777kB'; END $$;
         CREATE OR REPLACE PROCEDURE left_lock() LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_lock(918273); END $$;
       ''');
@@ -77,9 +77,16 @@ void main() {
 
     test('leaves no setting', () async {
       final before = await workMem();
+      // One that no database has by default: else it could stay unseen.
+      const set = '7777kB';
       await db.execute('CALL left_tune()');
+      expect(before, isNot(set));
       expect(await workMem(), before);
-      await db.transaction((tx) => tx.execute('CALL left_tune()'));
+      await db.transaction((tx) async {
+        await tx.execute('CALL left_tune()');
+        final within = (await tx.select('SHOW work_mem')).single['work_mem'];
+        expect(within, set);
+      });
       expect(await workMem(), before);
     });
 
