@@ -223,6 +223,26 @@ void main() {
       expect(await session(db), before);
     });
 
+    test('opened with autocommit off is closed when a call has turned it on, '
+        'so that the next one that fails leaves nothing', () async {
+      await other.unprepared('DROP PROCEDURE IF EXISTS ps_fails');
+      addTearDown(() => other.unprepared('DROP PROCEDURE IF EXISTS ps_fails'));
+      await other.unprepared(
+        "CREATE PROCEDURE ps_fails() BEGIN INSERT INTO ps_rows VALUES (2, 'two'); "
+        'SELECT nothing; END',
+      );
+      final db = await connect(initCommands: off);
+      await db.unprepared('SET autocommit = 1');
+      await expectLater(
+        db.execute('CALL ps_fails()'),
+        throwsA(isA<MySQLServerException>()),
+      );
+      expect(await bodies(other), ['one']);
+      final before = await session(db);
+      await db.unprepared('SET autocommit = 0');
+      expect(await session(db), before);
+    });
+
     test('opened with autocommit off has DB.transaction as always', () async {
       final db = await connect(initCommands: off);
       final before = await session(db);
