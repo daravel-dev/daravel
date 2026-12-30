@@ -13,6 +13,10 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.36.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.36.2` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.36 requires Dart 3.14 or later.
+
+Most applications have nothing to change. Read the upgrade notes first when the application serves MCP resources with a URI template, or took the export of a table over from the guide.
+
 ### Added
 
 ### Changed
