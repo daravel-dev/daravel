@@ -57,13 +57,17 @@ void main() {
     expect(photo.customProperties['tags'], ['a', 'c', 'd']);
   });
 
-  test('a key with a dot of its own, as it was stored before, is found', () {
+  test('a key with a dot of its own, as it was stored before, is found and '
+      'changed', () {
     final photo = media({'crop.x': 1, 'none': null});
     expect(photo.getCustomProperty('crop.x'), 1);
     expect(photo.hasCustomProperty('crop.x'), isTrue);
     expect(photo.getCustomProperty('none', 'x'), 'x');
     expect(photo.hasCustomProperty('none'), isFalse);
     expect(photo.hasCustomProperty('crop'), isFalse);
+    photo.setCustomProperty('crop.x', 2);
+    expect(photo.getCustomProperty('crop.x'), 2);
+    expect(photo.customProperties, {'crop.x': 2, 'none': null});
     photo.forgetCustomProperty('crop.x');
     expect(photo.customProperties, {'none': null});
   });

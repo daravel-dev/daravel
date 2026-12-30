@@ -163,26 +163,34 @@ final class Media extends Model {
   }
 
   /// Sets the custom property at the dot [path] (`crop.x`), as Laravel's
-  /// `Arr::set()`; call [save] to store it.
+  /// `Arr::set()`; call [save] to store it. A property that has [path] itself
+  /// for its key, as reading finds first, is the one that changes.
   Media setCustomProperty(String path, Object? value) {
+    final properties = customProperties;
     setAttr(
       'custom_properties',
-      _changed(customProperties, path.split('.'), (map, key) {
+      _changed(properties, _keysOf(path, properties), (map, key) {
         map[key] = value;
       }),
     );
     return this;
   }
 
+  static List<String> _keysOf(String path, Map<String, Object?> properties) =>
+      properties.containsKey(path) ? [path] : path.split('.');
+
   /// Removes the custom property at the dot [path], as Laravel's
   /// `Arr::forget()`; call [save] to store it.
   Media forgetCustomProperty(String path) {
     final properties = customProperties;
     if (!identical(_property(path), _absent)) {
-      final keys = properties.containsKey(path) ? [path] : path.split('.');
       setAttr(
         'custom_properties',
-        _changed(properties, keys, (map, key) => map.remove(key)),
+        _changed(
+          properties,
+          _keysOf(path, properties),
+          (map, key) => map.remove(key),
+        ),
       );
     }
     return this;
