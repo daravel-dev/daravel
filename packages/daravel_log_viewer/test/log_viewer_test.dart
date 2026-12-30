@@ -1213,8 +1213,20 @@ void main() {
         body('reload'),
         stringContainsInOrder([
           'state.source?.close(); state.source = null;',
-          'if (await page() && ',
+          'state.loading = true;',
+          'if (!await page()) return;',
+          'state.loading = false;',
           'setLive(true)',
+        ]),
+      );
+      // Turned on while the first page is on its way, it waits for that: its
+      // end is where the tail begins.
+      expect(
+        page.substring(page.indexOf('function setLive(on) {')),
+        stringContainsInOrder([
+          "setAttribute('aria-pressed', String(on));",
+          'if (!on || !state.file || state.loading) return;',
+          'new EventSource(',
         ]),
       );
       expect(

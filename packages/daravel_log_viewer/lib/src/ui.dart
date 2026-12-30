@@ -88,7 +88,7 @@ pre{margin:0;padding:10px 12px;background:var(--soft);border-radius:6px;overflow
 'use strict';
 const base = document.body.dataset.base;
 const levels = ['emergency','alert','critical','error','warning','notice','info','debug'];
-const state = {file: new URLSearchParams(location.search).get('file'), next: null, asked: 0, levels: new Set(), search: '', source: null};
+const state = {file: new URLSearchParams(location.search).get('file'), next: null, asked: 0, loading: false, levels: new Set(), search: '', source: null};
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const qs = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString();
 const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -154,7 +154,10 @@ async function reload() {
   state.source?.close(); state.source = null;
   state.next = state.size = null;
   byId('list').replaceChildren();
-  if (await page() && byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
+  state.loading = true;
+  if (!await page()) return;
+  state.loading = false;
+  if (byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
 }
 
 async function page() {
@@ -188,7 +191,8 @@ async function page() {
 function setLive(on) {
   byId('live').setAttribute('aria-pressed', String(on));
   state.source?.close(); state.source = null;
-  if (!on || !state.file) return;
+  // The tail begins where the first page ends: reload() comes back here.
+  if (!on || !state.file || state.loading) return;
   const source = new EventSource(base + '/api/tail?' + qs({file: state.file, from: state.size, levels: [...state.levels].join(','), search: state.search}));
   source.addEventListener('entry', (e) => {
     state.size = Number(e.lastEventId) || state.size;
