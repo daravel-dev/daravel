@@ -69,6 +69,33 @@ void main() {
     expect(store.reads, asked);
   });
 
+  test('a cancellation that has been followed does not cancel the next call '
+      'of that id', () async {
+    await boot();
+    await (await sessions()).flagCancel(mcp.sessionId!, 5, 'enough');
+    expect((await mcp.post(slow(5, 3000))).status, 202);
+    final again = await mcp.post(slow(5, 200));
+    expect(again.status, 200, reason: 'nobody has cancelled this one');
+  });
+
+  test('a cancellation that the store does not take is logged', () async {
+    await boot();
+    store.refuse = '.cancel.';
+    final response = await mcp.notify('notifications/cancelled', {
+      'requestId': 99,
+    });
+    expect(response.status, 202);
+    expect(logged, [contains('cancel')]);
+  });
+
+  test('the key of a cancellation is short, however long the id', () async {
+    await boot();
+    final id = 'a' * 1000;
+    await (await sessions()).flagCancel(mcp.sessionId!, id, 'enough');
+    expect(store.keys.map((k) => k.length), everyElement(lessThan(200)));
+    expect(await (await sessions()).cancelFlag(mcp.sessionId!, id), 'enough');
+  });
+
   test('a change of the session is saved before the stream says so', () async {
     await boot(version: '2025-03-26');
     final hold = store.hold = Completer<void>();

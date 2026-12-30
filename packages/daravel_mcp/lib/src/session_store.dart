@@ -227,15 +227,30 @@ final class McpSessionStore {
   /// running it.
   Future<void> flagCancel(String id, Object? requestId, Object? reason) =>
       cache.put(
-        _key(id, 'cancel.${jsonEncode(requestId)}'),
+        _cancelKey(id, requestId),
         reason is String ? reason : 'Cancelled by the client.',
         ttl: const Duration(minutes: 10),
       );
 
   /// The reason request [requestId] was cancelled from another isolate,
-  /// or null.
+  /// or null. It is given once: it was for that request, not for a later
+  /// one of the same id.
   Future<String?> cancelFlag(String id, Object? requestId) async {
-    final reason = await _read(_key(id, 'cancel.${jsonEncode(requestId)}'));
-    return reason is String ? reason : null;
+    final key = _cancelKey(id, requestId);
+    final reason = await _read(key);
+    if (reason is! String) {
+      return null;
+    }
+    try {
+      await cache.forget(key);
+    } on CacheUnreachableException {
+      // It ends by itself.
+    }
+    return reason;
   }
+
+  /// With a hash of [requestId], which a client may make as long as it
+  /// likes, and the key column of a database not.
+  String _cancelKey(String id, Object? requestId) =>
+      _key(id, 'cancel.${sha256.convert(utf8.encode(jsonEncode(requestId)))}');
 }

@@ -403,9 +403,17 @@ final class McpHttpEndpoint {
       onRemoteCancel: store == null || sessionId == null
           ? null
           : (id, reason) => background.add(
-              store!
-                  .flagCancel(sessionId, id, reason)
-                  .catchError((Object _) {}),
+              store!.flagCancel(sessionId, id, reason).catchError((
+                Object error,
+                StackTrace stackTrace,
+              ) {
+                Log.error(
+                  'MCP request of ${server.name} could not be cancelled '
+                  'in another isolate',
+                  error: error,
+                  stackTrace: stackTrace,
+                );
+              }),
             ),
       onRequest: store == null || sessionId == null || isInitialize
           ? null
