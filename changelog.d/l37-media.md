@@ -2,6 +2,7 @@
 
 - `daravel_medialibrary`: `media:clean` leaves directories without a row that it deleted before, and prints each as `Left` with the reason: those with a file written within the last hour (the next run takes them), empty ones, and those that hold more than one file or a directory other than `conversions` and `responsive-images`. A directory whose id has a row on another disk stays without a word, as with Spatie, so what is left of a media that was moved to another disk is deleted by hand.
 - `daravel_medialibrary`: a single-file or `onlyKeepLatest` collection always keeps the file that was just added, also when `setOrder` puts it before the others, and of the others the last in order. With `onlyKeepLatest(n)` of more than one, a file that is still being written does not count: the collection may hold one more than `n` until the next file is added.
+- `daravel_medialibrary`: `MediaLibrary.performConversions`, a `PerformConversionsJob` and `media:regenerate` read the row of the media again, locked, in a short transaction when they record what they made. The conversions that an upload makes itself do not.
 
 ### Fixed
 
@@ -11,3 +12,6 @@
 - `daravel_medialibrary`: a collection with `singleFile()` or `onlyKeepLatest` no longer deletes the file that was just added when `setOrder` puts it before the others. The caller got a media that was gone, and the old file stayed.
 - `daravel_medialibrary`: an upload that fails no longer costs an older file in a collection with `onlyKeepLatest(n)`. While it was being written it counted among the newest, so another upload deleted a good file for it. Uploads of a known size that run in another isolate or process still count.
 - `daravel_medialibrary`: a file whose media is deleted while it is being written, as by a newer upload to a single-file collection, is deleted too. It stayed on the disk, and nothing knew of it.
+- `daravel_medialibrary`: two workers that make different conversions of one media at the same time (a job and `media:regenerate`) both record theirs in `generated_conversions`. The later one wrote what it had read before, so `hasGeneratedConversion` said no for a file that was there, and `availableUrl` gave the original.
+- `daravel_medialibrary`: when a conversion fails, or the disk that it is written to, those written before it are recorded. Their files were there and the row said nothing of them.
+- `daravel_medialibrary`: conversions of a media that is deleted while they are made leave no files behind.

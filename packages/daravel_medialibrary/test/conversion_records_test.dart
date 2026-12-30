@@ -1,0 +1,274 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_medialibrary/daravel_medialibrary.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:image/image.dart' as img;
+import 'package:test/test.dart';
+
+/// What `generated_conversions` says after conversions that fail, or that two
+/// workers make at the same time. On SQLite, and
+/// with `DARAVEL_TEST_PG` and `DARAVEL_TEST_MYSQL` on those servers: they drop
+/// and create the tables `scans` and `media`.
+void main() {
+  final pg = Platform.environment['DARAVEL_TEST_PG'];
+  final mysql = Platform.environment['DARAVEL_TEST_MYSQL'];
+  tearDownAll(Concurrency.shutdown);
+  group('SQLite', () => _tests((dir) => {'DB_DATABASE': '$dir/app.sqlite'}));
+  group(
+    'PostgreSQL',
+    () => _tests((_) => {'DB_CONNECTION': 'pgsql', 'DB_URL': pg!}),
+    skip: pg == null ? 'no PostgreSQL server given' : false,
+  );
+  group('MySQL', () {
+    _tests((_) {
+      final uri = Uri.parse(mysql!);
+      final user = uri.userInfo.split(':');
+      return {
+        'DB_CONNECTION': 'mysql',
+        'DB_HOST': uri.host,
+        'DB_PORT': '${uri.hasPort ? uri.port : 3306}',
+        'DB_DATABASE': uri.pathSegments.isEmpty ? '' : uri.pathSegments.first,
+        'DB_USERNAME': user.first,
+        'DB_PASSWORD': user.length > 1 ? user[1] : '',
+      };
+    });
+  }, skip: mysql == null ? 'no MySQL server given' : false);
+}
+
+void _tests(Map<String, String> Function(String dir) env) {
+  late Directory dir;
+  late Application app;
+  late _GatedDisk disk;
+  late _Scan scan;
+
+  setUp(() async {
+    dir = Directory.systemTemp.createTempSync('media_records_');
+    app = Application.configure(basePath: dir.path)
+        .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+        .withMediaLibrary()
+        .withEnv({
+          'APP_ENV': 'testing',
+          'LOG_LEVEL': 'error',
+          'QUEUE_CONNECTION': 'sync',
+          'MEDIA_DISK': 'gated',
+          ...env(dir.path),
+        })
+        .withModels([_Scan.definition])
+        .create();
+    await app.boot();
+    await app.run(() async {
+      disk = _GatedDisk(LocalDisk('gated', '${dir.path}/gated'));
+      App.make<StorageManager>().extend('gated', () => disk);
+      final schema = SchemaBuilder(await DB.manager.connection());
+      for (final migration in const [_CreateScans(), CreateMediaTable()]) {
+        await migration.down(schema);
+        await migration.up(schema);
+      }
+      Queue.fake();
+      scan = await _Scan.definition.query().create({'title': 'A'});
+    });
+  });
+
+  tearDown(() async {
+    await app.shutdown();
+    dir.deleteSync(recursive: true);
+  });
+
+  /// A media without conversions yet.
+  Future<Media> add(String collection) => scan
+      .addMediaFromBytes(_png(), fileName: 'a.png')
+      .toMediaCollection(collection);
+
+  Future<Media> read(Media media) => Media.query().findOrFail(media.id);
+
+  test('two workers that each make a conversion of a media record '
+      'both', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      final (a, b) = (await read(media), await read(media));
+      await MediaLibrary.performConversions(a, only: ['thumb'], now: true);
+      await MediaLibrary.performConversions(b, only: ['preview'], now: true);
+      expect((await read(media)).generatedConversions, {
+        'thumb': true,
+        'preview': true,
+      });
+      expect(b.generatedConversions, {'thumb': true, 'preview': true});
+    });
+  });
+
+  test('the record is written beside what else was not saved', () async {
+    await app.run(() async {
+      final media = await read(await add('plain'));
+      final other = await read(media);
+      await MediaLibrary.performConversions(other, only: ['thumb'], now: true);
+      media
+        ..setCustomProperty('alt', 'A')
+        ..markAsConversionNotGenerated('old');
+      await MediaLibrary.performConversions(
+        media,
+        only: ['preview'],
+        now: true,
+      );
+      final row = await read(media);
+      expect(row.generatedConversions, {
+        'thumb': true,
+        'preview': true,
+        'old': false,
+      });
+      expect(row.getCustomProperty('alt'), 'A');
+    });
+  });
+
+  test('conversions made before one that fails are recorded', () async {
+    await app.run(() async {
+      final media = await add('broken');
+      await expectLater(
+        MediaLibrary.performConversions(media, now: true),
+        throwsA(isA<ImageConversionException>()),
+      );
+      final row = await read(media);
+      expect(await disk.exists(row.path('thumb')), isTrue);
+      expect(row.generatedConversions, {'thumb': true});
+    });
+  });
+
+  test('conversions written before the disk fails are recorded', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      disk.failing = 'preview';
+      await expectLater(
+        MediaLibrary.performConversions(media, now: true),
+        throwsA(isA<StorageException>()),
+      );
+      expect((await read(media)).generatedConversions, {'thumb': true});
+    });
+  });
+
+  test('a media deleted while it is converted leaves no file', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      final waiting = disk.hold('preview');
+      final made = MediaLibrary.performConversions(
+        await read(media),
+        now: true,
+      );
+      await waiting;
+      await (await read(media)).delete();
+      disk.release();
+      await made;
+      expect(await disk.files('', true), isEmpty);
+      expect(await disk.directories(), isEmpty);
+      expect(await Media.query().count(), 0);
+    });
+  });
+}
+
+Uint8List _png() => img.encodePng(img.Image(width: 60, height: 40));
+
+final class _Scan extends Model with InteractsWithMedia {
+  static final ModelDefinition<_Scan> definition = ModelDefinition<_Scan>(
+    table: 'scans',
+    factory: _Scan.new,
+    fillable: ['title'],
+  );
+
+  @override
+  ModelDefinition<_Scan> get modelDefinition => definition;
+
+  @override
+  void registerMediaConversions([Media? media]) {
+    addMediaConversion('thumb').width(20).queued();
+    if (media?.collectionName == 'broken') {
+      addMediaConversion('preview').width(0).queued();
+    } else {
+      addMediaConversion('preview').width(30).queued();
+    }
+  }
+}
+
+final class _CreateScans extends Migration {
+  const _CreateScans();
+
+  @override
+  String get name => '2026_01_01_000000_create_scans';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('scans', (table) {
+    table.id();
+    table.string('title');
+    table.timestamps();
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('scans');
+}
+
+/// A local disk that fails, or waits, at the write of a conversion.
+final class _GatedDisk implements Disk {
+  _GatedDisk(this._inner);
+
+  final LocalDisk _inner;
+
+  /// The conversion whose write fails.
+  String? failing;
+
+  String? _held;
+  final Completer<void> _reached = Completer<void>();
+  final Completer<void> _released = Completer<void>();
+
+  /// Until the write of [conversion] waits for [release].
+  Future<void> hold(String conversion) {
+    _held = conversion;
+    addTearDown(release);
+    return _reached.future;
+  }
+
+  void release() {
+    if (!_released.isCompleted) {
+      _released.complete();
+    }
+  }
+
+  @override
+  String get name => 'gated';
+
+  @override
+  Future<void> put(String path, Object contents) async {
+    if (failing case final name? when path.contains('-$name.')) {
+      throw const StorageException('The disk is full.');
+    }
+    if (_held case final name? when path.contains('-$name.')) {
+      _reached.complete();
+      await _released.future;
+    }
+    await _inner.put(path, contents);
+  }
+
+  @override
+  Future<Uint8List> getBytes(String path) => _inner.getBytes(path);
+
+  @override
+  Future<bool> exists(String path) => _inner.exists(path);
+
+  @override
+  Future<bool> delete(Object paths) => _inner.delete(paths);
+
+  @override
+  Future<bool> deleteDirectory(String path) => _inner.deleteDirectory(path);
+
+  @override
+  Future<List<String>> files([String directory = '', bool recursive = false]) =>
+      _inner.files(directory, recursive);
+
+  @override
+  Future<List<String>> directories([
+    String directory = '',
+    bool recursive = false,
+  ]) => _inner.directories(directory, recursive);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

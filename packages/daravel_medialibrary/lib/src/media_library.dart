@@ -7,6 +7,7 @@ import 'conversion.dart';
 import 'conversion_gate.dart';
 import 'interacts_with_media.dart';
 import 'jobs.dart';
+import 'loaded_media.dart';
 import 'media.dart';
 import 'presigned_upload.dart';
 
@@ -196,6 +197,7 @@ abstract final class MediaLibrary {
       onlyMissing: onlyMissing,
       urgent: urgent,
       maxQueue: maxQueue,
+      newRow: checkedUpload,
     );
     if (queued.isNotEmpty) {
       final job = PerformConversionsJob(
@@ -231,11 +233,14 @@ abstract final class MediaLibrary {
     required bool onlyMissing,
     required bool urgent,
     required int? maxQueue,
+    required bool newRow,
   }) async {
     if (conversions.isEmpty) {
       return;
     }
     final target = Storage.disk(media.conversionsDisk);
+    final made = <String>[];
+    (Object, StackTrace)? problem;
     final toMake = <Conversion>[];
     for (final conversion in conversions) {
       if (onlyMissing &&
@@ -270,29 +275,82 @@ abstract final class MediaLibrary {
         timeout: config.conversionTimeout,
         urgent: urgent,
       );
+      problem = failure;
       for (final (index, bytes) in converted.indexed) {
         final name = toMake[index].name;
-        // With the type of what was written, as Spatie's `ContentType` of
-        // a conversion.
-        await target.putWithOptions(
-          media.path(name),
-          bytes,
-          DiskWriteOptions(
-            contentType: detectMimeType(
-              bytes.length > UploadedFile.headerLength
-                  ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
-                  : bytes,
+        try {
+          // With the type of what was written, as Spatie's `ContentType` of
+          // a conversion.
+          await target.putWithOptions(
+            media.path(name),
+            bytes,
+            DiskWriteOptions(
+              contentType: detectMimeType(
+                bytes.length > UploadedFile.headerLength
+                    ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+                    : bytes,
+              ),
             ),
-          ),
-        );
-        media.markAsConversionGenerated(name);
-      }
-      if (failure != null) {
-        Error.throwWithStackTrace(failure.$1, failure.$2);
+          );
+        } on Object catch (error, stackTrace) {
+          problem = (error, stackTrace);
+          break;
+        }
+        made.add(name);
       }
     }
-    if (media.isDirty()) {
+    try {
+      await _record(media, made, newRow: newRow);
+    } on Object {
+      // What stopped the conversions is the error to tell.
+      if (problem == null) {
+        rethrow;
+      }
+    }
+    if (problem != null) {
+      Error.throwWithStackTrace(problem.$1, problem.$2);
+    }
+  }
+
+  /// Saves [media] with the conversions [made] recorded beside those that
+  /// another worker recorded since the row was read; with [newRow], that of an
+  /// upload under way, there are none to look for. When the row is gone, the
+  /// files of [made] go too.
+  static Future<void> _record(
+    Media media,
+    List<String> made, {
+    required bool newRow,
+  }) async {
+    if (made.isEmpty || newRow) {
+      made.forEach(media.markAsConversionGenerated);
+      if (media.isDirty()) {
+        await media.save();
+      }
+      return;
+    }
+    final gone = await DB.transaction(() async {
+      final row = await Media.query()
+          .whereKey(savedMediaId(media))
+          .lockForUpdate()
+          .first();
+      if (row == null) {
+        return true;
+      }
+      media.setAttr('generated_conversions', {
+        ...row.generatedConversions,
+        if (media.isDirty('generated_conversions'))
+          ...media.generatedConversions,
+        for (final name in made) name: true,
+      });
       await media.save();
+      return false;
+    }, connection: Media.definition.connection);
+    if (gone) {
+      final disk = Storage.disk(media.conversionsDisk);
+      await disk.delete([for (final name in made) media.path(name)]);
+      if ((await disk.files(media.directory, true)).isEmpty) {
+        await disk.deleteDirectory(media.directory);
+      }
     }
   }
 }
