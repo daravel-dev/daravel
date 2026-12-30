@@ -130,6 +130,18 @@ void main() {
     expect(await recorded(), ['create_A']);
     expect(await schema.hasTable('users'), isTrue);
   });
+
+  test('a migration that is recorded twice is no longer recorded once it is '
+      'taken back, as in Laravel', () async {
+    final migrator = Migrator(db, const [_Table('users')]);
+    await migrator.run();
+    await db.table('migrations').insert({'migration': 'users', 'batch': 2});
+    expect(await migrator.rollback(migrations: 1), ['users']);
+    expect(await recorded(), isEmpty);
+    // With a row left, this would make nothing.
+    expect(await migrator.run(), ['users']);
+    expect(await schema.hasTable('users'), isTrue);
+  });
 }
 
 final class _Table extends Migration {

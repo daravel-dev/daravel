@@ -362,6 +362,10 @@ final class Migrator {
   }
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
+  ///
+  /// Inside [locked] it asks whether the lock is still held before the first
+  /// drop. One that is lost while the tables are dropped is not noticed until
+  /// the first migration: a process that has begun meanwhile may lose tables.
   Future<List<String>> fresh() => locked(() async {
     _byName();
     final schema = SchemaBuilder(await _db.executor());
@@ -537,8 +541,10 @@ final class Migrator {
       row['migration'] as String,
   ];
 
-  /// Deletes the row of [name] by its id: a collation of the database may
-  /// take the name of another migration for the same.
+  /// Deletes what is recorded of [name], by id: a collation of the database
+  /// may take the name of another migration for the same. A name that is there
+  /// twice goes with both rows, as in Laravel: its tables are gone, and with a
+  /// row left the next run would not make them.
   Future<void> _forget(String name) async {
     final rows = await _ledger()
         .select(['id', 'migration'])
