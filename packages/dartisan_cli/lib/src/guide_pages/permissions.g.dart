@@ -82,7 +82,11 @@ await user.revokePermissionTo('posts.publish');
 `syncRoles` and `syncPermissions` run in a transaction that locks the model's
 own row first, so of two for one model at the same moment the later one waits
 and replaces what the other gave. A model whose table is on another connection
-than the permission tables has no such lock: it may keep what both gave.
+than the permission tables has no such lock: it may keep what both gave. So may
+one that is synced on PostgreSQL in a transaction of yours with the isolation
+level `REPEATABLE READ`: it does not see what was committed since it began.
+On MySQL and MariaDB a sync in a transaction of yours can also keep changes of
+other models waiting until you commit, so keep that transaction short.
 
 As in Spatie, a role or a permission exists before it is given:
 `assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
@@ -405,7 +409,7 @@ that the index covers. MariaDB keeps it out of `SELECT *`; on such an
 older MySQL a role has it among its attributes, and Laravel's
 `$role->replicate()` copies it, which the server refuses to insert: write
 `$role->replicate(['global_role'])` there (Daravel's leaves it out by
-itself while `PERMISSION_TEAMS` is on). A `global_role` column
+itself for a role that has a team column). A `global_role` column
 that is not that one (the application's) is refused before anything is
 changed, never indexed. A team column named `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any

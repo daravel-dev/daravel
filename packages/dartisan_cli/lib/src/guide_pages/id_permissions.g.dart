@@ -83,7 +83,12 @@ await user.revokePermissionTo('posts.publish');
 mengunci baris model itu sendiri, jadi dari dua sync untuk satu model pada saat
 yang sama, yang belakangan menunggu lalu mengganti apa yang diberikan yang
 lain. Model yang tabelnya ada di koneksi lain daripada tabel permission tidak
-punya kunci itu: ia bisa tetap memegang pemberian keduanya.
+punya kunci itu: ia bisa tetap memegang pemberian keduanya. Begitu juga model
+yang di-sync di PostgreSQL dalam transaksi Anda sendiri dengan isolation level
+`REPEATABLE READ`: transaksi itu tidak melihat apa yang di-commit sejak ia
+mulai. Di MySQL dan MariaDB, sync dalam transaksi Anda sendiri juga bisa
+membuat perubahan pada model lain menunggu sampai Anda commit, jadi buatlah
+transaksi itu singkat.
 
 Seperti di Spatie, role atau permission harus ada sebelum diberikan:
 `assignRole` melempar `RoleDoesNotExist` dan `givePermissionTo` melempar
@@ -430,7 +435,7 @@ global) yang dicakup index itu. MariaDB menyembunyikannya dari
 `SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya, dan
 `$role->replicate()` di Laravel ikut menyalinnya, yang ditolak server saat
 insert: tulis `$role->replicate(['global_role'])` di sana (milik Daravel
-melewatkannya sendiri selama `PERMISSION_TEAMS` menyala). Kolom
+melewatkannya sendiri untuk role yang punya kolom team). Kolom
 `global_role` yang bukan kolom itu (milik aplikasi) ditolak sebelum ada
 yang diubah, tidak pernah diberi index. Kolom team bernama `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) ditolak di semua database, sebelum ada
