@@ -504,7 +504,7 @@ void main() {
     test('a slow one is a finding by itself', () {
       final report = ProfileReport(
         _data(
-          cpuUs: 4000,
+          cpuUs: 36000,
           queries: const [
             ProfiledQuery('select * from "orders"', count: 1, timeMs: 8),
           ],
@@ -536,6 +536,110 @@ void main() {
         'an HTTP call, a timer, a lock, a file or work in another isolate',
       ),
     );
+  });
+
+  test('the time of queries that run at once is counted once', () {
+    expect(lengthOf(const []), 0);
+    expect(
+      lengthOf(const [
+        (from: 50, to: 60),
+        (from: 0, to: 40),
+        (from: 10, to: 20),
+        (from: 30, to: 45),
+        (from: 45, to: 47),
+      ]),
+      57,
+    );
+    const query = ProfiledQuery('select 1', count: 2, timeMs: 80);
+    final report = ProfileReport(
+      _of(const [
+        ProfiledAnswer(
+          latencyUs: 100000,
+          waitUs: 100000,
+          databaseUs: 40000,
+          queries: [query],
+        ),
+      ]),
+    );
+    expect(
+      report.findings.last.sentence,
+      startsWith('The answer waits 60.0 ms for something that is not the'),
+    );
+  });
+
+  group('the biggest part of the time is on the first line', () {
+    const query = ProfiledQuery('select 1', count: 1, timeMs: 40);
+    ProfileReport report({
+      required int cpu,
+      required int wait,
+      List<ProfiledQuery> queries = const [query],
+      List<ProfileStack> stacks = const [],
+    }) => ProfileReport(
+      _data(
+        latencies: const [100000],
+        cpuUs: cpu,
+        waitUs: wait,
+        queries: queries,
+        stacks: stacks,
+      ),
+    );
+
+    test('a wait that is not for the database, and the slowest query second: '
+        'one of SQLite is no waiting', () {
+      expect(
+        _first(report(cpu: 40000, wait: 60000)),
+        'GET /orders takes 100 ms: 60.0 ms of it is waiting, and not for the '
+        'database; the slowest query takes 40.0 ms.',
+      );
+      const many = ProfiledQuery('select 1', count: 25, timeMs: 30);
+      expect(
+        _first(report(cpu: 40000, wait: 60000, queries: const [many])),
+        endsWith('; the slowest query takes 30.0 ms in 25 runs.'),
+      );
+    });
+
+    test('what is outside the application, and then what stands out', () {
+      expect(
+        _first(report(cpu: 40000, wait: 0)),
+        'GET /orders takes 100 ms: 60.0 ms of it is outside the application; '
+        'the slowest query takes 40.0 ms.',
+      );
+      expect(
+        _first(
+          report(
+            cpu: 40000,
+            wait: 0,
+            queries: const [],
+            stacks: const [
+              ProfileStack([_burn], 9),
+            ],
+          ),
+        ),
+        endsWith(
+          'outside the application; 40.0 ms is CPU in burn '
+          '(lib/reports.dart:12).',
+        ),
+      );
+    });
+
+    test('the CPU, when it is more than what nothing explains', () {
+      expect(
+        _first(report(cpu: 55000, wait: 45000)),
+        'GET /orders takes 100 ms: 55.0 ms CPU; 45.0 ms waiting; the slowest '
+        'query takes 40.0 ms.',
+      );
+      expect(
+        _first(report(cpu: 65000, wait: 35000, queries: const [])),
+        'GET /orders takes 100 ms: 65.0 ms CPU; 35.0 ms waiting.',
+      );
+    });
+
+    test('the query itself, when it is the biggest', () {
+      expect(
+        _first(report(cpu: 70000, wait: 30000)),
+        'GET /orders takes 100 ms: 40.0 ms of it is one query.',
+      );
+    });
   });
 
   test('without anything that stands out, the first line is the split', () {

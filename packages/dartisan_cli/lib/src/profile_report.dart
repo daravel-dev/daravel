@@ -107,6 +107,7 @@ final class ProfiledAnswer {
     required this.latencyUs,
     this.apartUs = 0,
     this.waitUs = 0,
+    this.databaseUs = 0,
     this.cpuUs = 0,
     this.queries = const [],
     this.stacks = const [],
@@ -121,6 +122,11 @@ final class ProfiledAnswer {
 
   /// How long no code of it ran.
   final int waitUs;
+
+  /// How long a server ran a query for it or had no connection free, two at
+  /// once counted once ([lengthOf]). SQLite runs in the application: an
+  /// answer does not wait for it.
+  final int databaseUs;
 
   /// The CPU time of the process meanwhile, all its threads.
   final int cpuUs;
@@ -174,6 +180,22 @@ final class ProfileData {
 
   /// How long one sample of the CPU stands for, in microseconds.
   final int tickUs;
+}
+
+/// How long the [spans] are together, where some lie over others.
+int lengthOf(Iterable<({int from, int to})> spans) {
+  var length = 0;
+  int? end;
+  for (final (:from, :to) in [
+    ...spans,
+  ]..sort((a, b) => a.from.compareTo(b.from))) {
+    final start = end == null ? from : math.max(from, end);
+    if (to > start) {
+      length += to - start;
+      end = to;
+    }
+  }
+  return length;
 }
 
 /// The samples of the CPU, on the clock of what was recorded.
@@ -272,7 +294,12 @@ enum ProfileOwner {
 /// Something that stands out.
 final class ProfileFinding {
   /// A finding that costs an answer [ms].
-  const ProfileFinding(this.ms, this.clause, this.sentence);
+  const ProfileFinding(
+    this.ms,
+    this.clause,
+    this.sentence, {
+    this.explained = true,
+  });
 
   /// What it costs one answer.
   final double ms;
@@ -282,6 +309,9 @@ final class ProfileFinding {
 
   /// What it is and what to do.
   final String sentence;
+
+  /// Whether it says what takes the time, and not only what does not.
+  final bool explained;
 }
 
 /// Where the time of one route goes, from what was measured to the screen.
@@ -571,7 +601,7 @@ final class ProfileReport {
   }
 
   Iterable<ProfileFinding> _waitFindings() sync* {
-    final other = waitingMs - queryMs;
+    final other = waitingMs - _mean((answer) => answer.databaseUs);
     if (other >= 2 && other >= medianMs * .3) {
       yield ProfileFinding(
         other,
@@ -579,6 +609,7 @@ final class ProfileReport {
         'The answer waits ${_ms(other)} for something that is not the '
             'database: an HTTP call, a timer, a lock, a file or work in '
             'another isolate.',
+        explained: false,
       );
     }
   }
@@ -586,13 +617,25 @@ final class ProfileReport {
   static bool _hashes(ProfileStack stack) =>
       stack.frames.any((frame) => _hashing.hasMatch(frame.library));
 
-  /// The one sentence that answers "where does it go?".
+  /// The one sentence that answers "where does it go?": the biggest part of
+  /// the time. When that is one that nothing explains, what is known to be
+  /// slow comes second.
   String get headline {
     final takes = '${data.method} ${data.path} takes ${_ms(medianMs)}';
+    var second = '';
     if (findings.firstOrNull case final first? when first.ms >= medianMs * .2) {
-      // The database can be asked for several things at once.
-      final ms = first.ms > medianMs ? medianMs : first.ms;
-      return '$takes: ${_ms(ms)} of it is ${first.clause}.';
+      final outside = outsideMs > first.ms;
+      if (first.explained && !outside) {
+        // The database can be asked for several things at once.
+        final ms = first.ms > medianMs ? medianMs : first.ms;
+        return '$takes: ${_ms(ms)} of it is ${first.clause}.';
+      }
+      second = _second;
+      final ms = outside ? outsideMs : first.ms;
+      if (ms >= cpuMs) {
+        final clause = outside ? 'outside the application' : first.clause;
+        return '$takes: ${_ms(ms)} of it is $clause$second.';
+      }
     }
     final most = shares.entries.fold<MapEntry<ProfileOwner, double>?>(
       null,
@@ -609,7 +652,18 @@ final class ProfileReport {
     ];
     return parts.length == 1
         ? '$takes, all of it CPU$where.'
-        : '$takes: ${parts.join('; ')}.';
+        : '$takes: ${parts.join('; ')}$second.';
+  }
+
+  /// The slowest query, or else what stands out.
+  String get _second {
+    if (queries.firstOrNull case final query?
+        when query.timeMs >= medianMs / 10) {
+      final runs = query.count > 1.05 ? ' in ${_count(query.count)} runs' : '';
+      return '; the slowest query takes ${_ms(query.timeMs)}$runs';
+    }
+    final known = findings.where((finding) => finding.explained).firstOrNull;
+    return known == null ? '' : '; ${_ms(known.ms)} is ${known.clause}';
   }
 
   /// The screen, [width] columns wide.

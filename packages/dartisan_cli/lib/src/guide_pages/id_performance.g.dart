@@ -81,9 +81,11 @@ CPU by owner (estimated from samples)
 
 Perintah ini menjalankan aplikasi Anda di prosesnya sendiri, di port kosong mesin
 ini, memanaskan route itu, memintanya 200 kali satu per satu (`--times`), lalu
-membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: apa
-yang paling mahal, atau pembagian CPU dan menunggu (*waiting*) bila tidak ada yang
-menonjol. Baris itu berbicara tentang jawaban median dan diukur pada separuh
+membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: yang
+paling mahal dari semua yang menonjol, atau pembagian CPU dan menunggu (*waiting*)
+bila tidak ada yang menonjol. Bila bagian yang lebih besar adalah waktu yang tidak
+bisa dijelaskan, yaitu menunggu sesuatu yang bukan database atau waktu di luar
+aplikasi, itu disebut dulu dan query paling lambat menyusul. Baris itu berbicara tentang jawaban median dan diukur pada separuh
 jawaban yang di tengah, jadi satu jawaban yang luar biasa lambat tidak menjelaskan
 apa-apa di sini. *Waiting* adalah waktu ketika tidak ada kode request yang
 berjalan: query ke server database, panggilan HTTP, timer. *CPU* adalah yang

@@ -8,7 +8,7 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
-import 'profile_report.dart' show statementText;
+import 'profile_report.dart' show lengthOf, statementText;
 
 /// What the process that `dartisan profile` starts writes on a line of its
 /// own as soon as it runs, before its process id: `dart run` is not always
@@ -354,6 +354,12 @@ final class _Recorder implements Middleware {
         ..count += 1
         ..time += query.time
         ..poolWait += query.poolWait;
+      final now = Timeline.now;
+      answered.asked.add((
+        connection: query.connectionName,
+        from: now - (query.time + query.poolWait).inMicroseconds,
+        to: now,
+      ));
       if (_trace) {
         final stack = '${StackTrace.current}';
         statement.places[stack] = (statement.places[stack] ?? 0) + 1;
@@ -407,6 +413,11 @@ final class _Recorder implements Middleware {
             'to': answer.to,
             'apart_us': answer.apart.inMicroseconds,
             'wait_us': answer.waited.inMicroseconds,
+            'database_us': lengthOf([
+              for (final (:connection, :from, :to) in answer.asked)
+                // It runs in this process, and nothing waits for it.
+                if (dialects[connection] != .sqlite) (from: from, to: to),
+            ]),
             'cpu_us': answer.cpu,
             'queries': [
               for (final MapEntry(key: query, value: statement)
@@ -448,6 +459,9 @@ final class _Answered {
 
   /// By connection and text.
   final Map<(String, String), _Statement> statements = {};
+
+  /// From when to when a query ran, or waited for a connection.
+  final List<({String connection, int from, int to})> asked = [];
 }
 
 final class _Statement {

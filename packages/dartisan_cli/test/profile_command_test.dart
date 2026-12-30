@@ -128,6 +128,20 @@ Application createApp() => _coded(Application.configure())
           await Future<void>.delayed(const Duration(milliseconds: 40));
           return {'waited': true};
         });
+        router.get('/both', (Request _) async {
+          await DB.select(
+            'with recursive c(n) as (select 1 union all select n + 1 from c '
+            'where n < 200000) select count(*) as n from c',
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          return {'both': true};
+        });
+        router.get('/asleep', (Request _) async {
+          Future<Object?> sleep() => DB.select('select pg_sleep(0.1)');
+          await Future.wait([sleep(), sleep()]);
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          return {'asleep': true};
+        });
         router.post('/notes', (Request request) async {
           await DB.statement('insert into notes (body) values (?)', ['a note']);
           return {'notes': await DB.table('notes').count()};
@@ -374,6 +388,42 @@ void main() {
       );
     },
   );
+
+  // What the first of the findings about waiting says, in milliseconds.
+  double waits(String out) => double.parse(
+    RegExp(
+      r'The answer waits ([\d.]+) ms for something that is not the database',
+    ).firstMatch(out)![1]!,
+  );
+
+  test('a query of SQLite takes nothing from what the answer waits for '
+      'something else', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/both',
+      '--times=10',
+    ]);
+    expect(code, 0, reason: err);
+    expect(waits(out), greaterThanOrEqualTo(98));
+  });
+
+  final postgres = Platform.environment['DARAVEL_TEST_PG'];
+  test('two queries that a server runs at once are one wait for it', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/asleep',
+      '--times=10',
+    ], database: 'DB_CONNECTION=pgsql\nDB_URL=$postgres\n');
+    expect(code, 0, reason: err);
+    expect(waits(out), inInclusiveRange(140, 200));
+    expect(
+      out.split('\n').first,
+      matches(
+        r'is waiting, and not for the database; the slowest query takes '
+        r'\d+ ms in 2 runs\.$',
+      ),
+    );
+  }, skip: postgres == null ? 'needs DARAVEL_TEST_PG' : false);
 
   test('a route that writes says how often it runs, and leaves nothing '
       'behind; outside local and testing it is refused', () async {

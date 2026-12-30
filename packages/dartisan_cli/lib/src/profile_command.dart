@@ -413,6 +413,7 @@ final class ProfileCommand extends DaravelCommand {
             latencyUs: max(0, got.micros - (answer['apart_us']! as int)),
             apartUs: answer['apart_us']! as int,
             waitUs: answer['wait_us']! as int,
+            databaseUs: answer['database_us']! as int,
             cpuUs: answer['cpu_us']! as int,
             stacks: samples.between(
               answer['from']! as int,

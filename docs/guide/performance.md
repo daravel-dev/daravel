@@ -76,8 +76,10 @@ CPU by owner (estimated from samples)
 It starts your application in a process of its own, on a free port of this
 machine, warms the route up, asks it 200 times one request after the other
 (`--times`) and reads what the CPU did from the Dart VM. The first line is the
-answer: what costs most, or the split into CPU and waiting when nothing stands
-out. It speaks of the median answer, and is measured on the middle half of them,
+answer: what costs most of all that stands out, or the split into CPU and waiting
+when nothing does. When a bigger part is time that nothing explains, waiting for
+something that is not the database or time outside the application, that comes
+first and the slowest query second. It speaks of the median answer, and is measured on the middle half of them,
 so one that was exceptionally slow explains nothing here. *Waiting* is the time in
 which no code of the request ran: a query to a database server, an HTTP call, a
 timer. *CPU* is what the process used in the rest of the time, and for a password

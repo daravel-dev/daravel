@@ -42,7 +42,7 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 untuk metodologinya.
 
 ## Ke mana waktu satu route habis
-<!-- sha256:e0c9639b61c8 -->
+<!-- sha256:d73d33026f2a -->
 
 "Halaman ini butuh 180 ms, habisnya di mana?" Di meja kerja Anda, `dartisan
 profile` menjawabnya untuk satu route:
@@ -80,9 +80,11 @@ CPU by owner (estimated from samples)
 
 Perintah ini menjalankan aplikasi Anda di prosesnya sendiri, di port kosong mesin
 ini, memanaskan route itu, memintanya 200 kali satu per satu (`--times`), lalu
-membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: apa
-yang paling mahal, atau pembagian CPU dan menunggu (*waiting*) bila tidak ada yang
-menonjol. Baris itu berbicara tentang jawaban median dan diukur pada separuh
+membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: yang
+paling mahal dari semua yang menonjol, atau pembagian CPU dan menunggu (*waiting*)
+bila tidak ada yang menonjol. Bila bagian yang lebih besar adalah waktu yang tidak
+bisa dijelaskan, yaitu menunggu sesuatu yang bukan database atau waktu di luar
+aplikasi, itu disebut dulu dan query paling lambat menyusul. Baris itu berbicara tentang jawaban median dan diukur pada separuh
 jawaban yang di tengah, jadi satu jawaban yang luar biasa lambat tidak menjelaskan
 apa-apa di sini. *Waiting* adalah waktu ketika tidak ada kode request yang
 berjalan: query ke server database, panggilan HTTP, timer. *CPU* adalah yang
