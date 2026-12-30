@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 
+import 'answers.dart';
 import 'config.dart';
 import 'modern.dart';
 import 'protocol.dart';
@@ -368,7 +369,7 @@ final class McpHttpEndpoint {
 
     // Notifications collected before the response type is decided, then
     // the live stream.
-    final early = <Map<String, Object?>>[];
+    final early = <SseEvent>[];
     final firstNotification = Completer<void>();
     StreamController<Object?>? live;
     final wantsStream = streaming && acceptsStream && hasRequests;
@@ -380,14 +381,17 @@ final class McpHttpEndpoint {
     final inTransaction = wantsStream && _inTransaction;
     bool drains() => drain?.isDraining ?? false;
     void notify(Map<String, Object?> message) {
+      // Written here, where one without JSON is the handler's error: in the
+      // stream it would end that, and the answer with it.
+      final event = SseEvent(Response.encodeJson(message), event: 'message');
       final stream = live;
       if (stream != null) {
         if (!stream.isClosed) {
-          stream.add(SseEvent(message, event: 'message'));
+          stream.add(event);
         }
         return;
       }
-      early.add(message);
+      early.add(event);
       if (!firstNotification.isCompleted && !inTransaction && !drains()) {
         firstNotification.complete();
       }
@@ -500,9 +504,7 @@ final class McpHttpEndpoint {
             }
           },
         );
-        for (final message in early) {
-          controller.add(SseEvent(message, event: 'message'));
-        }
+        early.forEach(controller.add);
         live = controller;
         unawaited(
           work
@@ -513,7 +515,12 @@ final class McpHttpEndpoint {
                 } finally {
                   for (final response in responses) {
                     if (!controller.isClosed) {
-                      controller.add(SseEvent(response, event: 'message'));
+                      controller.add(
+                        SseEvent(
+                          encodeAnswer(server, response),
+                          event: 'message',
+                        ),
+                      );
                     }
                   }
                 }

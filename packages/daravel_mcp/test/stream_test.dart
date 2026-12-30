@@ -215,6 +215,48 @@ void main() {
     });
   });
 
+  for (final version in ['2025-11-25', '2026-07-28']) {
+    test('a call of $version that streams is answered, also when its result or '
+        'its log message has no JSON', () async {
+      final app = buildApp(
+        server: McpServerDefinition(
+          name: 'odd',
+          tools: [
+            McpServerTool.from(
+              name: 'result',
+              description: 'Streams, then returns what has no JSON.',
+              handle: (input, context) async {
+                context.progress(1);
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                throw McpError(-32050, 'odd', data: double.nan);
+              },
+            ),
+            McpServerTool.from(
+              name: 'log',
+              description: 'Streams, then reports what has no JSON.',
+              handle: (input, context) async {
+                context.progress(1);
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                context.progress(2, total: double.nan);
+                return 'done';
+              },
+            ),
+          ],
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      final mcp = McpTestClient(TestClient(app), protocolVersion: version);
+      await mcp.initialize();
+      final result = await mcp.callTool('result', const {}, 'p');
+      expect(result.streamed, isTrue);
+      result.assertError(McpErrorCode.internalError);
+      final log = await mcp.callTool('log', const {}, 'p');
+      expect(log.streamed, isTrue);
+      log.assertToolFailed();
+    });
+  }
+
   test('ending the session ends its stream', () async {
     final mcp = McpTestClient(
       TestClient(app, transport: TestTransport.inProcess),

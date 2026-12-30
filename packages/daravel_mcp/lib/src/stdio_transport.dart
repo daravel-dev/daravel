@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'answers.dart';
 import 'config.dart';
 import 'modern.dart';
 import 'protocol.dart';
@@ -76,17 +77,6 @@ final class McpStdioRunner {
 
     void write(Map<String, Object?> message) =>
         writeLine(Response.encodeJson(message));
-
-    // The JSON of an answer, as over HTTP. One that has none (a NaN in it) is
-    // an error to the client, who would wait for it otherwise.
-    String encode(Map<String, Object?> answer) {
-      try {
-        return Response.encodeJson(answer);
-      } on Object catch (error, stackTrace) {
-        _report(error, stackTrace);
-        return Response.encodeJson(_failure(answer['id']));
-      }
-    }
 
     final container = Container.current;
     final running = <Future<void>>{};
@@ -168,16 +158,16 @@ final class McpStdioRunner {
           );
         });
       } on Object catch (error, stackTrace) {
-        _report(error, stackTrace);
+        logFailure(server, error, stackTrace);
         // Of [actingAs]: nothing has been answered yet.
         answers ??= [
           for (final message in payload is List<Object?> ? payload : [payload])
             if (message case {'id': final Object id, 'method': String _}
                 when payload is List<Object?> || ahead.remove(message))
-              _failure(id),
+              failureOf(id),
         ];
       }
-      final lines = answers!.map(encode);
+      final lines = answers!.map((answer) => encodeAnswer(server, answer));
       if (payload is! List<Object?>) {
         lines.forEach(writeLine);
       } else if (lines.isNotEmpty) {
@@ -256,15 +246,6 @@ final class McpStdioRunner {
     }
     await writing;
   }
-
-  static Map<String, Object?> _failure(Object? id) =>
-      jsonRpcError(id, McpErrorCode.internalError, 'Internal error');
-
-  void _report(Object error, StackTrace stackTrace) => Log.error(
-    'MCP message of ${server.name} failed',
-    error: error,
-    stackTrace: stackTrace,
-  );
 
   /// The lines of [input] (without `\n`), each at most [limit] bytes; a
   /// longer one yields null once and is skipped to its end.
