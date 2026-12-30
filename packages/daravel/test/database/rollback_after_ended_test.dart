@@ -44,7 +44,7 @@ void rollbackAfterEndedTests(DatabaseOpener open) {
 
   test('also when a ROLLBACK comes after what has saved', () async {
     for (final sqls in [
-      ['COMMIT', 'BEGIN', 'ROLLBACK'],
+      ['COMMIT; BEGIN', 'ROLLBACK'],
       ['COMMIT; BEGIN; ROLLBACK'],
     ]) {
       await db.table('ra_items').delete();

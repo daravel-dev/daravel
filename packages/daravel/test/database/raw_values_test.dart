@@ -149,6 +149,24 @@ void rawValueTests(DatabaseOpener open) {
     });
     expect('${row['held_at']}', startsWith('2027-01-01'));
   });
+
+  test('a binding behind a text with a quote and a comment, in raw '
+      'SQL', () async {
+    final isMySql = db.dialectOf(null).isMySqlFamily;
+    final text = isMySql ? r"'it\'s ?'" : "'it''s ?'";
+    final comment = isMySql ? '#' : '--';
+    for (final (value, bindings) in [
+      ('?', [3]),
+      (':score', {'score': 3}),
+    ]) {
+      final row = (await db.select(
+        "SELECT $text AS quoted, score $comment it's a ?\n"
+        'FROM rv_events WHERE score = $value',
+        bindings,
+      )).single;
+      expect(row, {'quoted': "it's ?", 'score': 3}, reason: value);
+    }
+  });
 }
 
 void main() => forEachDatabase(rawValueTests);
