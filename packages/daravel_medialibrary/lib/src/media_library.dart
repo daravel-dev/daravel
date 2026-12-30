@@ -215,7 +215,6 @@ abstract final class MediaLibrary {
       onlyMissing: onlyMissing,
       urgent: urgent,
       maxQueue: maxQueue,
-      newRow: checkedUpload,
     );
     if (queued.isNotEmpty) {
       final job = PerformConversionsJob(
@@ -251,7 +250,6 @@ abstract final class MediaLibrary {
     required bool onlyMissing,
     required bool urgent,
     required int? maxQueue,
-    required bool newRow,
   }) async {
     if (conversions.isEmpty) {
       return;
@@ -320,10 +318,8 @@ abstract final class MediaLibrary {
     try {
       // Their files are there, also when the work was cancelled meanwhile.
       await (made.isEmpty
-          ? _record(media, made, newRow: newRow)
-          : CancellationToken.uncancellable(
-              () => _record(media, made, newRow: newRow),
-            ));
+          ? _record(media, made)
+          : CancellationToken.uncancellable(() => _record(media, made)));
     } on Object {
       // What stopped the conversions is the error to tell.
       if (problem == null) {
@@ -336,16 +332,10 @@ abstract final class MediaLibrary {
   }
 
   /// Saves [media] with the conversions [made] recorded beside those that
-  /// another worker recorded since the row was read; with [newRow], that of an
-  /// upload under way, there are none to look for. When the row is gone, the
+  /// another worker recorded since the row was read. When the row is gone, the
   /// files of [made] go too.
-  static Future<void> _record(
-    Media media,
-    List<String> made, {
-    required bool newRow,
-  }) async {
-    if (made.isEmpty || newRow) {
-      made.forEach(media.markAsConversionGenerated);
+  static Future<void> _record(Media media, List<String> made) async {
+    if (made.isEmpty) {
       if (media.isDirty()) {
         await media.save();
       }

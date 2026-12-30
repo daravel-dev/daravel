@@ -101,6 +101,24 @@ void _tests(Map<String, String> Function(String dir) env) {
     });
   });
 
+  test('an upload that makes one itself leaves the record of a worker beside '
+      'it', () async {
+    await app.run(() async {
+      final waiting = disk.hold('thumb');
+      final added = add('thumb at once');
+      await waiting;
+      final row = (await Media.query().first())!;
+      await MediaLibrary.performConversions(row, only: ['preview'], now: true);
+      disk.release();
+      final media = await added;
+      expect(media.generatedConversions, {'preview': true, 'thumb': true});
+      expect(
+        (await read(media)).generatedConversions,
+        media.generatedConversions,
+      );
+    });
+  });
+
   test('the record is written beside what else was not saved', () async {
     await app.run(() async {
       final media = await read(await add('plain'));
@@ -270,7 +288,10 @@ final class _Scan extends Model with InteractsWithMedia {
       addMediaConversion('preview').width(0).nonQueued();
       return;
     }
-    addMediaConversion('thumb').width(20).queued();
+    final thumb = addMediaConversion('thumb').width(20).queued();
+    if (media?.collectionName == 'thumb at once') {
+      thumb.nonQueued();
+    }
     if (media?.collectionName == 'broken') {
       addMediaConversion('preview').width(0).queued();
     } else {
