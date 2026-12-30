@@ -317,7 +317,9 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     List<String> abilities = const <String>['*'],
     DateTime? expiresAt,
   }) async {
-    if (!await _canHold(user.authIdentifier)) {
+    // Read once, as in [_ownedBy].
+    final owner = user.authIdentifier;
+    if (!await _canHold(owner)) {
       throw ArgumentError(
         '$table.tokenable_id is a column of whole numbers, which would take '
         "the text that is this user's key for the key of another one. Make "
@@ -333,7 +335,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     final hash = _hash(secret);
     final row = <String, Object?>{
       'tokenable_type': users.morphClass,
-      'tokenable_id': user.authIdentifier,
+      'tokenable_id': owner,
       'name': name,
       'token': hash,
       'abilities': jsonEncode(abilities),
@@ -355,7 +357,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     final token = PersonalAccessToken(
       id: id,
       tokenableType: users.morphClass,
-      tokenableId: user.authIdentifier,
+      tokenableId: owner,
       name: name,
       tokenHash: hash,
       abilities: abilities,
@@ -404,12 +406,15 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
       _query().where('expires_at', '<', _clock().subtract(olderThan)).delete();
 
   /// The tokens of [user]; null when the table can hold none of theirs.
-  Future<QueryBuilder?> _ownedBy(Authenticatable user) async =>
-      await _canHold(user.authIdentifier)
-      ? _query()
-            .where('tokenable_type', users.morphClass)
-            .where('tokenable_id', user.authIdentifier)
-      : null;
+  Future<QueryBuilder?> _ownedBy(Authenticatable user) async {
+    // Read once: the caller may change the model meanwhile.
+    final id = user.authIdentifier;
+    return await _canHold(id)
+        ? _query()
+              .where('tokenable_type', users.morphClass)
+              .where('tokenable_id', id)
+        : null;
+  }
 
   /// A whole number as its column writes it: `007` is another text.
   static final RegExp _whole = RegExp(r'^(?:0|-?[1-9][0-9]*)$');
