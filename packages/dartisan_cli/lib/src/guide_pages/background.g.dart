@@ -515,8 +515,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   either, sends no `JobProcessed` for it, and leaves its unique lock to the
   worker that has the job. On Redis that goes for a job, too, that was only put
   back into the queue meanwhile. The try is used up: a job with `tries: 1` then
-  fails with `MaxAttemptsExceededException` without having run. When the other
-  worker has finished by then, the job
+  fails with `MaxAttemptsExceededException` without having run. Each further try
+  makes up for one such loss; no number of them promises that a job runs. When
+  the other worker has finished by then, the job
   is not in the queue any more, as after a `queue:clear`, and both send
   `JobProcessed` (also when the other worker failed it). When the job of such a
   worker fails, it announces nothing (`failed()`, `JobFailed`): that is for the
@@ -603,9 +604,11 @@ does not stop:
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
 - `queue:clear` on the `database` queue gives back the unique locks of the jobs
-  that waited; a job that a worker has keeps its lock until it is done, and one
-  that is pushed meanwhile stays, with its lock. On Redis the locks stay until
-  `uniqueFor` ends, as in Laravel.
+  that waited; a job that a worker has reserved keeps its lock until it is done,
+  and one that is pushed meanwhile stays, with its lock. A reservation older than
+  `retry_after` counts as a job that waits: a worker that blocks its isolate for
+  that long may be running it still, and the same id can then be dispatched
+  beside it. On Redis the locks stay until `uniqueFor` ends, as in Laravel.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the

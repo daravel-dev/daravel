@@ -332,7 +332,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:9c6876a83887 -->
+<!-- sha256:5bdbbc107b1c -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -569,7 +569,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   memegang job itu. Di Redis hal ini berlaku pula untuk job yang sementara itu
   baru dikembalikan ke antrean. Percobaannya sudah terpakai: job dengan
   `tries: 1` lalu gagal dengan `MaxAttemptsExceededException` tanpa pernah
-  berjalan. Bila saat itu worker lain tersebut sudah selesai, job-nya
+  berjalan. Setiap percobaan tambahan menutup satu kehilangan seperti itu;
+  berapa pun jumlahnya tidak menjamin bahwa sebuah job berjalan. Bila saat itu
+  worker lain tersebut sudah selesai, job-nya
   sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
   mengirim `JobProcessed` (juga bila worker lain itu menggagalkannya). Bila job
   worker seperti ini gagal, ia tidak mengumumkan apa-apa (`failed()`,
@@ -661,8 +663,11 @@ berhenti:
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
-  masih menunggu; job yang sedang dipegang worker menyimpan kuncinya sampai
-  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya. Di
+  masih menunggu; job yang sedang direservasi worker menyimpan kuncinya sampai
+  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya.
+  Reservasi yang lebih tua dari `retry_after` dihitung sebagai job yang
+  menunggu: worker yang memblokir isolate-nya selama itu mungkin masih
+  menjalankannya, dan id yang sama lalu dapat di-dispatch di sampingnya. Di
   Redis kunci-kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
   Laravel.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
