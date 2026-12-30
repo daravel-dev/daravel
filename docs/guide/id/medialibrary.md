@@ -773,7 +773,11 @@ naikkan bersama batas piksel, atau pakai 0 untuk tanpa batas, seperti di
 dengan null untuk tanpa batas. Panggilan `convertImage` tidak punya batas
 waktu. Job konversi yang diantrekan boleh berjalan satu menit lebih lama dari
 batas itu, untuk menunggu giliran dan menulis berkas, dan satu jam bila tanpa
-batas; `queue:work --timeout` didahulukan. Karena menunggu giliran hanya dibatasi antrean, upload
+batas; `queue:work --timeout` didahulukan. Dengan default itu 180 detik, di atas
+`QUEUE_RETRY_AFTER` yang 90, jadi setiap worker mencatat satu peringatan (`may run
+for 180s`). Job itu tidak berjalan dua kali karenanya, sebab worker menjaga
+reservasinya; agar peringatannya hilang, setel `QUEUE_RETRY_AFTER` di atasnya,
+misalnya 200. Karena menunggu giliran hanya dibatasi antrean, upload
 `nonQueued()` di belakang file-file yang masing-masing berjalan sampai
 timeout menunggu semuanya, dua sekaligus: dengan default sampai 32 x 120
 detik, sekitar satu jam. `HTTP_REQUEST_TIMEOUT` (default 30 detik)
