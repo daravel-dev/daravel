@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
+import 'package:daravel_reverb_client/src/auth_support.dart';
 import 'package:daravel_reverb_client/src/secretbox.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
@@ -212,6 +213,68 @@ void main() {
       token.completeError(StateError('no session'));
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(given.sent, 0);
+    });
+
+    test('a request without any answer is ended at the timeout', () async {
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(silent.close);
+      var open = 0;
+      silent.listen((socket) {
+        open++;
+        socket.listen(
+          (_) {},
+          onError: (Object _) {},
+          onDone: () {
+            open--;
+            socket.destroy();
+          },
+        );
+      });
+      final auth = EchoAuth.endpoint(
+        'http://127.0.0.1:${silent.port}/broadcasting/auth',
+        timeout: const Duration(milliseconds: 200),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (open > 0 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(open, 0);
+    });
+
+    test('shared by many connections: however many of them close, one that '
+        'is there goes on, and one that is gone does not', () async {
+      final tokens = <Completer<String>>[];
+      var sent = 0;
+      final auth = EchoAuth.bearer(
+        () {
+          tokens.add(Completer());
+          return tokens.last.future;
+        },
+        endpoint: url(),
+        client: http_testing.MockClient((_) async {
+          sent++;
+          return http.Response('{"auth":"key:sig"}', 200);
+        }),
+      );
+      final shared = auth as ClosableEchoAuth;
+      final gone = auth.authorize('1.1', 'private-orders');
+      final ended = expectLater(gone, throwsA(refused(0, 'closed')));
+      shared.close('1.1');
+      // Another connection with the same id.
+      final there = auth.authorize('1.1', 'private-orders');
+      for (var i = 0; i < 40; i++) {
+        shared.close('2.$i');
+      }
+      tokens[0].complete('old');
+      await ended;
+      expect(sent, 0);
+      tokens[1].complete('new');
+      expect(await there, {'auth': 'key:sig'});
+      expect(sent, 1);
     });
 
     group('an answer without an end', () {
