@@ -155,10 +155,13 @@ final class ProfileCommand extends DaravelCommand {
       fail(refused.message);
       return 1;
     } on TimeoutException {
+      final stopped = await server?.stop() ?? true;
       fail(
         '$method ${_shownPath(path)} did not answer within '
-        '${limit.inSeconds} seconds, and the application was stopped.',
+        '${limit.inSeconds} seconds, and the application '
+        '${stopped ? 'was stopped' : 'could not be stopped: it is process ${server?._pid}'}.',
       );
+      server = null;
       return 1;
     } on vm.RPCError catch (error) {
       fail(
@@ -782,31 +785,45 @@ final class _Server {
     );
   }
 
-  Future<void> stop() async {
+  /// Ends the application; false when it could not be seen to end.
+  Future<bool> stop() async {
     await _service.dispose().timeout(
       const Duration(seconds: 5),
       onTimeout: () {},
     );
-    await _end(_process, _pid);
+    return _end(_process, _pid);
   }
 
   /// Ends [process] and the application, [own], that it runs or started:
-  /// with its standard input, or by force when that is not enough.
-  static Future<void> _end(Process process, int own) async {
+  /// with its standard input, or by force when that is not enough. A signal
+  /// is no end yet, so this waits until neither is there any more.
+  static Future<bool> _end(Process process, int own) async {
     try {
       await process.stdin.close().timeout(const Duration(seconds: 1));
     } on Object {
       // It ended before.
     }
-    await process.exitCode.timeout(
-      const Duration(seconds: 8),
-      onTimeout: () {
-        if (own != process.pid) {
-          Process.killPid(own, ProcessSignal.sigkill);
-        }
-        process.kill(ProcessSignal.sigkill);
-        return -1;
-      },
-    );
+    Future<bool> ended(Duration limit) => process.exitCode
+        .then((_) => true)
+        .timeout(limit, onTimeout: () => false);
+    if (await ended(const Duration(seconds: 8))) {
+      return true;
+    }
+    // The application first: who started it ends with it.
+    Process.killPid(own, ProcessSignal.sigkill);
+    if (!await ended(const Duration(seconds: 3))) {
+      process.kill(ProcessSignal.sigkill);
+      if (!await ended(const Duration(seconds: 3))) {
+        return false;
+      }
+    }
+    final watch = Stopwatch()..start();
+    while (Process.killPid(own, ProcessSignal.sigkill)) {
+      if (watch.elapsed > const Duration(seconds: 5)) {
+        return false;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return true;
   }
 }
