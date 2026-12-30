@@ -309,6 +309,40 @@ void main() {
     await client.socket.close();
   });
 
+  test('what waits behind an unsubscribe that stands still does not wait '
+      'for ever', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 200);
+    final client = await connect();
+    client.subscribe('news');
+    await client.next();
+    state.hang('leave');
+    client.socket
+      ..add('{"event":"pusher:unsubscribe","data":{"channel":"news"}}')
+      ..add('{"event":"pusher:ping"}');
+    await client.ended.timeout(const Duration(seconds: 3));
+    expect(client.socket.closeCode, 4100);
+    await sessions.single.timeout(const Duration(seconds: 3));
+  });
+
+  test('messages that each wait for less than the limit are all '
+      'handled', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 600);
+    state.joinWaits = () =>
+        Future<void>.delayed(const Duration(milliseconds: 150));
+    final client = await connect();
+    for (var i = 0; i < 8; i++) {
+      client.subscribe('c$i');
+    }
+    for (var i = 0; i < 8; i++) {
+      expect((await client.next())['channel'], 'c$i');
+    }
+    // Nothing waits any more: no limit is left over.
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    client.socket.add('{"event":"pusher:ping"}');
+    expect((await client.next())['event'], 'pusher:pong');
+    await client.socket.close();
+  });
+
   test('what a client sent before it closed is still handled', () async {
     final other = await connect();
     await other.subscribePrivate('private-room');

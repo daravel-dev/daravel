@@ -1335,8 +1335,8 @@ final class _Connection {
   ListQueue<Object?>? _waiting;
   int _waitingSize = 0;
 
-  /// Ends a wait that may have no end: for a message that holds up a full
-  /// [_waiting], or the end of the connection.
+  /// Ends a wait that may have no end: for a message that holds up others
+  /// ([_waiting]), or the end of the connection.
   Timer? _patience;
 
   /// The subscription on its way.
@@ -1377,11 +1377,13 @@ final class _Connection {
           final List<int> bytes => bytes.length,
           _ => 0,
         };
+    // A client event or an unsubscribe waits for the relay or the shared
+    // state as a subscription does, whose limit comes first.
+    _patience ??= Timer(_server.subscriptionLimit, _fail);
     // About one of the largest messages is read ahead; the rest waits in
     // the socket, as all of it would without the look for its end.
     if (_waitingSize > _app.maxMessageSize && !_reading.isPaused) {
       _reading.pause();
-      _patience ??= Timer(_server.subscriptionLimit, _fail);
     }
   }
 
@@ -1405,12 +1407,14 @@ final class _Connection {
   void _next() {
     final waiting = _waiting;
     if (waiting != null && waiting.isNotEmpty) {
-      if (_reading.isPaused) {
-        // It goes on: each message has that long, not all of them together.
-        _patience?.cancel();
-        _patience = Timer(_server.subscriptionLimit, _fail);
-      }
-      _handle(waiting.removeFirst());
+      final next = waiting.removeFirst();
+      // It goes on: each message has that long, not all of them together. The
+      // last one has no limit before another waits for it, or the end does.
+      _patience?.cancel();
+      _patience = waiting.isEmpty && !_over
+          ? null
+          : Timer(_server.subscriptionLimit, _fail);
+      _handle(next);
       if (waiting.isEmpty) {
         _waitingSize = 0;
         _resume();
@@ -1425,8 +1429,6 @@ final class _Connection {
 
   void _resume() {
     if (_reading.isPaused) {
-      _patience?.cancel();
-      _patience = null;
       _reading.resume();
     }
   }
