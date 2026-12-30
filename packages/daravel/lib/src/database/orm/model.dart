@@ -1280,22 +1280,22 @@ abstract base class Model extends _ModelHooks {
   /// one from before when a transaction rolled the write back. It throws a
   /// [ModelNotFoundException] when neither has a row, and a [StateError]
   /// when both do. So do [increment] and a soft delete.
-  Future<bool> save() => _unheard ? _save() : _saveHeard();
+  Future<bool> save() => _unheard ? _save() : _counted(_save);
 
-  /// [_save] counted in [_writing] from its first observer on: one can save
+  /// [write] counted in [_writing] from its first observer on: one can save
   /// the model itself before anything else is written, and what it wrote is
   /// rolled back with the rest.
-  Future<bool> _saveHeard() async {
+  Future<bool> _counted(Future<bool> Function() write) async {
     _writing++;
-    final bool saved;
+    final bool done;
     try {
-      saved = await _save();
+      done = await write();
     } on Object {
       _endWrite(threw: true);
       rethrow;
     }
     _endWrite();
-    return saved;
+    return done;
   }
 
   Future<bool> _save() async {
@@ -1674,7 +1674,9 @@ abstract base class Model extends _ModelHooks {
   /// A soft delete writes `deleted_at` (and `updated_at` with timestamps)
   /// and marks only those saved, as Laravel's `runSoftDelete`: other
   /// unsaved changes stay dirty and are not written.
-  Future<bool> delete() async {
+  Future<bool> delete() => _counted(_deleteRow);
+
+  Future<bool> _deleteRow() async {
     if (!exists) {
       return false;
     }
@@ -1708,7 +1710,9 @@ abstract base class Model extends _ModelHooks {
           .builder
           .update(_forWrite(written));
       _markSaved(written);
-      _noteInner(written.keys);
+      // Not for the delete itself, which is counted: a save() after one that
+      // failed is no delete.
+      _noteInner(written.keys, outer: 1);
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
@@ -1726,10 +1730,10 @@ abstract base class Model extends _ModelHooks {
   /// Its observers hear `forceDeleting`, then `deleting` and `deleted` as of
   /// any delete, with [isForceDeleting] true, then `forceDeleted`. A
   /// [delete] the model overrides is not called, where Laravel calls it.
-  Future<bool> forceDelete() async {
-    if (!modelDefinition.softDeletes) {
-      return delete();
-    }
+  Future<bool> forceDelete() =>
+      modelDefinition.softDeletes ? _counted(_forceDeleteRow) : delete();
+
+  Future<bool> _forceDeleteRow() async {
     if (!exists) {
       return false;
     }
@@ -1768,7 +1772,9 @@ abstract base class Model extends _ModelHooks {
   /// its observers hear nothing. [save] inserts one. It is `false` too, and
   /// `restored` does not fire, when an observer deletes this instance for good
   /// meanwhile. A row that somebody else deletes goes unseen, as in [save].
-  Future<bool> restore() async {
+  Future<bool> restore() => _counted(_restoreRow);
+
+  Future<bool> _restoreRow() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
     }
