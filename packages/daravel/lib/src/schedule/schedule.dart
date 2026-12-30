@@ -980,6 +980,7 @@ final class Scheduler {
           task,
           at,
           serverUntil: serverUntil,
+          hasBegun: () async => await notes?.hasBegun(task) ?? false,
           starting: () => notes?.begin(task),
         );
       } on Object catch (error, stackTrace) {
@@ -1359,12 +1360,14 @@ final class Scheduler {
     ScheduledTask task,
     DateTime at, {
     required DateTime serverUntil,
+    Future<bool> Function()? hasBegun,
     void Function()? starting,
   }) async {
     final begun = await _begin(
       task,
       at,
       serverUntil: serverUntil,
+      hasBegun: hasBegun,
       starting: starting,
     );
     final execution = begun.execution;
@@ -1382,8 +1385,9 @@ final class Scheduler {
   /// A sub-minute tick passes its minute's end as [deadline]: one whose
   /// filters or locks answer after it does not start (`late`), as one whose
   /// scheduler was stopped meanwhile does not (`stopping`). [serverUntil] is
-  /// when the `onOneServer` lock ends ([_serverLockEnd]). [starting] is
-  /// called right before the execution starts.
+  /// when the `onOneServer` lock ends ([_serverLockEnd]). [hasBegun] tells, once
+  /// nothing else is awaited, whether another scheduler of this machine has run
+  /// it meanwhile, and [starting] is called right before the execution starts.
   ///
   /// A minute that it claimed for `onOneServer` is given back whenever nothing
   /// starts, for another server, or the next tick here.
@@ -1393,6 +1397,7 @@ final class Scheduler {
     Map<ScheduledTask, bool>? servers,
     DateTime? deadline,
     DateTime? serverUntil,
+    Future<bool> Function()? hasBegun,
     void Function()? starting,
   }) async {
     Lock? claimed;
@@ -1405,6 +1410,7 @@ final class Scheduler {
         servers: servers,
         deadline: deadline,
         serverUntil: serverUntil ?? _serverLockEnd(at),
+        hasBegun: hasBegun,
         starting: starting,
         onClaimed: (lock) => claimed = lock,
       );
@@ -1432,6 +1438,7 @@ final class Scheduler {
     required Map<ScheduledTask, bool>? servers,
     required DateTime? deadline,
     required DateTime serverUntil,
+    required Future<bool> Function()? hasBegun,
     required void Function()? starting,
     required void Function(Lock server) onClaimed,
   }) async {
@@ -1500,6 +1507,10 @@ final class Scheduler {
           return (skip: _stop ? 'stopping' : 'overlap', execution: null);
         }
       }
+    }
+    if (await hasBegun?.call() ?? false) {
+      await _releaseLogged(task, lock);
+      return (skip: 'another scheduler', execution: null);
     }
     if (_stop) {
       // Stopped while its locks were awaited: start nothing new.

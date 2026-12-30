@@ -322,6 +322,30 @@ void main() {
     expect(ran, ['a', 'a', 'b']);
   });
 
+  test('a task whose filter took long does not run after the new scheduler '
+      'ran it', () async {
+    final filter = Completer<void>();
+    var asked = 0;
+    minutely('charge');
+    schedule.tasks.last.when(() async {
+      if (asked++ == 0) {
+        await filter.future;
+      }
+      return true;
+    });
+    minutely('last');
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await process(() => ran.length == 2);
+    expect(ran, ['charge', 'last']);
+    filter.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    await oldWorks.timeout(const Duration(seconds: 5));
+    expect(asked, 2);
+    expect(ran, ['charge', 'last']);
+  });
+
   test('sub-minute tasks go on after a restart within the minute', () async {
     schedule.call(() => ran.add('tick')).everyTenSeconds().named('t');
     await process(() => ran.isNotEmpty);
