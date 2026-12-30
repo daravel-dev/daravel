@@ -1,0 +1,85 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// A worker's way to the coordinator: the hop and the leases of supervisor
+/// mode, with the calls counted.
+final class _Remote implements CoordinatorChannel {
+  _Remote(Coordinator coordinator)
+    : _local = LocalCoordinatorChannel(coordinator);
+
+  final LocalCoordinatorChannel _local;
+  final List<String> ops = [];
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) async {
+    ops.add(op);
+    // Ends a store that would ask for ever.
+    if (ops.length > 200) {
+      throw CoordinatorException('asked 200 times');
+    }
+    await Future<void>.delayed(Duration.zero);
+    return _local.call(service, op, args, timeout: timeout);
+  }
+}
+
+void main() {
+  const minute = Duration(minutes: 1);
+  late Coordinator coordinator;
+  late _Remote remote;
+
+  setUp(() {
+    coordinator = Coordinator()..register(RateLimitService());
+    remote = _Remote(coordinator);
+  });
+
+  test('a refusal that is not remembered is told all the same', () async {
+    final store = ProcessRateLimitStore(
+      remote,
+      blockedCacheTtl: Duration.zero,
+      timeout: const Duration(seconds: 2),
+    );
+
+    var refused = 0;
+    for (var i = 0; i < 33; i++) {
+      final result = await store.attempt('k', 32, minute);
+      expect(result.degraded, isFalse);
+      refused += result.allowed ? 0 : 1;
+    }
+    expect(refused, 1);
+
+    final asked = remote.ops.length;
+    final both = await Future.wait([
+      store.attempt('k', 32, minute),
+      store.attempt('k', 32, minute),
+    ]);
+    expect(both.map((r) => r.allowed), [false, false]);
+    expect(remote.ops.length - asked, 1, reason: 'one question for both');
+  });
+
+  test('a lease that is over as it comes still serves who asked', () async {
+    final store = ProcessRateLimitStore(
+      remote,
+      leaseTtl: const Duration(microseconds: 1),
+      timeout: const Duration(seconds: 2),
+    );
+
+    final result = await store.attempt('k', 32, minute);
+
+    expect(result.allowed, isTrue);
+    expect(result.degraded, isFalse);
+    expect(remote.ops.where((op) => op == 'acquire'), hasLength(1));
+  });
+}
