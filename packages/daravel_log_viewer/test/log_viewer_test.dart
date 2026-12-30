@@ -1284,6 +1284,30 @@ void main() {
       expect(file.existsSync(), isFalse);
     });
 
+    test('a delete without a file name deletes nothing', () async {
+      app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
+      final file = File(p.join(logs, 'daravel-2026-10-28.log'))
+        ..writeAsStringSync('${jsonLine(1)}\n');
+      for (final query in ['', '?file=', '?name=old.log']) {
+        final (status, _, _) = await get(
+          '/log-viewer/api/files$query',
+          method: 'DELETE',
+        );
+        expect(status, 404, reason: query);
+        expect(file.existsSync(), isTrue, reason: query);
+      }
+    });
+
+    test(
+      'the page sends the CSRF token of the session with a delete',
+      () async {
+        app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
+        final (_, _, page) = await get('/log-viewer');
+        expect(page, contains("{method: 'DELETE', headers: xsrf()}"));
+        expect(page, contains("{'X-XSRF-TOKEN': decodeURIComponent(m[1])}"));
+      },
+    );
+
     test('closed outside local, every route, middleware or not; the '
         'options still apply once allowed', () async {
       LogViewer.auth(null);

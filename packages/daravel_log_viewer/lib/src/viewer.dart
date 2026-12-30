@@ -342,7 +342,8 @@ abstract final class LogViewer {
     if (!_config.allowDelete) {
       return _json({'message': 'Deleting log files is disabled.'}, status: 403);
     }
-    final file = _file(request);
+    // Named, always: without a name the others take the newest file.
+    final file = PathGuard(directory).resolve(request.query['file'] ?? '');
     await file.delete();
     return Response(status: 204);
   }

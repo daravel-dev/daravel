@@ -1,5 +1,5 @@
 <!-- source: log-viewer.md -->
-<!-- sha256:bed960bbf19e -->
+<!-- sha256:533b4b68ad4d -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
@@ -14,7 +14,8 @@ dartisan pub:add log-viewer
 ```
 
 `pub:add` menambahkan dependency, pemanggilan `.withLogViewer()` di bawah
-(tanpa middleware: tambahkan sebelum halaman ini dipakai di luar local),
+(definisikan gate-nya, [di bawah](#siapa-yang-boleh-melihat), sebelum halaman
+ini dipakai di luar local),
 dan pengaturan `LOG_VIEWER_*` ke `.env.example`. Dengan
 `dart pub add daravel_log_viewer`, daftarkan sendiri:
 
@@ -38,12 +39,13 @@ LOG_STACK=console,daily
 ```
 
 ## Siapa yang boleh melihat
-<!-- sha256:cd156a0695db -->
+<!-- sha256:df20fb323521 -->
 
 Log mengungkap banyak hal tentang sebuah aplikasi. Viewer hanya terbuka di
 `APP_ENV=local`. Di tempat lain (termasuk `testing` dan staging), setiap
 route, termasuk unduh, hapus, dan tail langsung, menjawab 403 kecuali gate
-`viewLogViewer` mengizinkan user yang login:
+`viewLogViewer` mengizinkan user yang login (dari guard default: dengan session,
+set `AUTH_GUARD=web`):
 
 ```dart
 // bootstrap/policies.dart
@@ -87,7 +89,7 @@ adanya: bersama entri di atasnya, atau, mulai 1 MB, sebagai entri
 tersendiri. Baris yang lebih panjang dari 4 MB dipotong di situ.
 
 ## Data rahasia
-<!-- sha256:0017b6419c59 -->
+<!-- sha256:555876219efb -->
 
 Logger sudah mengganti nilai key `LOG_REDACT` saat entri ditulis. Viewer
 juga menyembunyikan, sebelum entri keluar dari server, nilai key
@@ -98,8 +100,7 @@ memperhitungkan `-` dan `_`, seperti `LOG_REDACT`: `api_key` mencakup
 `X-Api-Key` dan `apiKey`): di context
 pada kedalaman berapa pun, dan di teks seperti `password=...`,
 `"token": "..."`, `Authorization: Bearer ...`, atau `Cookie: a=1; b=2`.
-Password di dalam URL (`pgsql://app:...@db/shop`) juga disembunyikan,
-kecuali `LOG_VIEWER_MASK_KEYS` kosong.
+Password di dalam URL (`pgsql://app:...@db/shop`) juga disembunyikan.
 
 Di dalam teks, nilai yang diapit tanda kutip atau kurung disembunyikan
 sampai akhir, sedangkan nilai tanpa keduanya hanya sampai spasi, koma, atau
@@ -135,10 +136,10 @@ keluar dari folder dijawab 404.
 | `LOG_VIEWER_MAX_SCAN_MB` | `64` | seberapa banyak isi file yang dibaca satu halaman terfilter sebelum menawarkan untuk lanjut |
 
 ## API
-<!-- sha256:1f6c663f2408 -->
+<!-- sha256:0997cb06cc8f -->
 
-Halaman ini memakai endpoint JSON di bawah path-nya, yang juga bisa
-dipakai tool lain (di balik middleware yang sama):
+Halaman ini memakai endpoint di bawah path-nya, yang juga bisa dipakai tool
+lain (di balik gate yang sama):
 
 | | |
 | :-- | :-- |

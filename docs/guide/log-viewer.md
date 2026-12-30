@@ -10,8 +10,8 @@ millisecond, in the same memory as those of a small one.
 dartisan pub:add log-viewer
 ```
 
-`pub:add` adds the dependency, the `.withLogViewer()` call below (without
-middleware: add it before the page leaves local) and the `LOG_VIEWER_*`
+`pub:add` adds the dependency, the `.withLogViewer()` call below (define
+its gate, [below](#who-can-see-it), before the page leaves local) and the `LOG_VIEWER_*`
 settings to `.env.example`. With `dart pub add daravel_log_viewer` you
 register it yourself:
 
@@ -39,7 +39,8 @@ LOG_STACK=console,daily
 Logs say a lot about an application. The viewer is open in
 `APP_ENV=local` only; anywhere else (`testing` and staging too) every route,
 downloads, deletes and the live tail included, answers 403 unless the
-`viewLogViewer` gate allows the signed-in user:
+`viewLogViewer` gate allows the signed-in user (of the default guard: with
+sessions, set `AUTH_GUARD=web`):
 
 ```dart
 // bootstrap/policies.dart
@@ -88,7 +89,7 @@ matched as parts of a key, ignoring case, `-` and `_` as `LOG_REDACT` does:
 `api_key` covers `X-Api-Key` and `apiKey`): in the context at any depth, and
 in text such as `password=...`, `"token": "..."`, `Authorization: Bearer ...`
 or `Cookie: a=1; b=2`. The password in a URL (`pgsql://app:...@db/shop`) is
-hidden too, unless `LOG_VIEWER_MASK_KEYS` is empty.
+hidden too.
 
 In a text, a value in quotes or brackets is hidden to its end, one without
 them up to the first space, comma or `;`: the rest of a password with a space
@@ -122,8 +123,8 @@ hidden files and links out of the folder answer 404.
 
 ## The API
 
-The page uses JSON endpoints under its path, which tools can use too
-(behind the same middleware):
+The page uses endpoints under its path, which tools can use too (behind the
+same gate):
 
 | | |
 | :-- | :-- |

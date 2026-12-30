@@ -110,9 +110,10 @@ let typing;
 byId('search').addEventListener('input', (e) => { clearTimeout(typing); typing = setTimeout(() => { state.search = e.target.value.trim(); reload(); }, 300); });
 byId('live').addEventListener('click', () => setLive(byId('live').getAttribute('aria-pressed') !== 'true'));
 byId('download').addEventListener('click', () => { location.href = base + '/api/download?' + qs({file: state.file}); });
+const xsrf = () => { const m = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/); return m ? {'X-XSRF-TOKEN': decodeURIComponent(m[1])} : {}; };
 byId('delete').addEventListener('click', async () => {
   if (!state.file || !window.confirm('Delete ' + state.file + '?')) return;
-  const r = await fetch(base + '/api/files?' + qs({file: state.file}), {method: 'DELETE'});
+  const r = await fetch(base + '/api/files?' + qs({file: state.file}), {method: 'DELETE', headers: xsrf()});
   if (r.ok) { state.file = null; loadFiles(); } else { status('Delete failed (' + r.status + ')'); }
 });
 
