@@ -560,7 +560,8 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
   lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
   dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
-  berlangsung paling lama selama `timeout` job tersebut; begitu pula selagi
+  berlangsung paling lama selama listener ditunggu (`timeout` job tersebut,
+  sedikitnya satu menit); begitu pula selagi
   listener `JobExceptionOccurred` berjalan, sebelum kegagalan dicatat atau job
   di-release. Job dari worker yang
   berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga

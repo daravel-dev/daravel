@@ -500,8 +500,9 @@ fire until the loop ends.
   `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
   extends its reservation every half `retry_after`, so a long job, or one that
   waits for a slow `JobProcessing` listener, is not run twice at once. Before
-  the handler begins it does so for as long as the job's `timeout`, no longer;
-  and again while listeners of `JobExceptionOccurred` run, before the failure
+  the handler begins it does so for as long as a listener is waited for (the
+  job's `timeout`, a minute at least), no longer; and again while listeners of
+  `JobExceptionOccurred` run, before the failure
   is recorded or the job released.
   The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the

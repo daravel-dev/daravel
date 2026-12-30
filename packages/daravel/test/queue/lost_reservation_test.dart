@@ -171,8 +171,9 @@ void main() {
   });
 
   test('a listener that never returns does not keep the job for ever: not '
-      'longer than the job may run', () async {
+      'longer than it is waited for', () async {
     await boot();
+    Queue.manager.processor.listenerPatience = const Duration(seconds: 1);
     await app.run(() async {
       final hangs = Completer<void>();
       onProcessing(() => hangs.future);

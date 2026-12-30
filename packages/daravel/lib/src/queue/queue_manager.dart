@@ -436,7 +436,7 @@ final class JobProcessor {
       _hold(
         driver,
         queued,
-        patience: timeout ?? queued.payload.timeout,
+        patience: _patienceFor(timeout ?? queued.payload.timeout),
         every: extendEvery,
         onExtended: onReservationExtended,
       ),
@@ -3337,7 +3337,9 @@ final class QueueWorker {
         final reservation = processor._hold(
           driver,
           job,
-          patience: options.timeout ?? job.payload.timeout,
+          patience: processor._patienceFor(
+            options.timeout ?? job.payload.timeout,
+          ),
           every: options.extendEvery,
           onExtended: options.onReservationExtended,
         );

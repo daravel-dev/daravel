@@ -153,6 +153,27 @@ void main() {
     });
   }
 
+  test('a JobProcessing listener slower than retry_after, within its time: '
+      'no other worker gets the job', () {
+    return app.run(() async {
+      final driver = DatabaseQueue(
+        app.container.make<DatabaseManager>(),
+        retryAfter: const Duration(seconds: 2),
+      );
+      processor.listenerPatience = const Duration(seconds: 20);
+      QueuedJob? other;
+      listen<JobProcessing>(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 3500));
+        other = await driver.pop('default');
+      });
+      await Queue.push(const _Mail());
+      await QueueWorker(Queue.manager)
+          .runNextJob(driver, const WorkerOptions());
+      expect(other, isNull);
+      expect(_log, ['ran', 'processed']);
+    });
+  });
+
   test('also for a job that a supervisor has failed before it ran', () {
     return app.run(() async {
       _hook = () async {
