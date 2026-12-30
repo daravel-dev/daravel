@@ -93,8 +93,9 @@ unchanged.
   are not exceptions here.
 - **Queues and jobs.** The pending jobs of each queue in `PULSE_QUEUES`, the
   `failed_jobs` rows of the period (from every worker process, as they come
-  from the table; past 500 the card says `500+`), and the slow or failed jobs
-  this server's isolates ran.
+  from the table), and the slow or failed jobs this server's isolates ran. Past
+  500 failed jobs the card says `500+`; a store of your own that is no
+  `FailedJobPages` is counted whole.
 - **Workers.** Each isolate, the requests it answered, those in flight, and
   the process's memory.
 - **Reverb.** With Pusher clients connected ([Broadcasting](broadcasting.md#watching-the-server)),

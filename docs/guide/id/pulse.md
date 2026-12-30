@@ -71,7 +71,7 @@ tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
 utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
-<!-- sha256:5c210a611d3e -->
+<!-- sha256:25d3afac350a -->
 
 - **Request.** Jumlah, server error (5xx), request lambat, dan waktu
   rata-rata, dengan grafik sepanjang periode. Polling dashboard sendiri
@@ -99,8 +99,9 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   dan SQLite tidak punya pool.
 - **Queue dan job.** Job yang menunggu di setiap queue pada `PULSE_QUEUES`,
   baris `failed_jobs` dalam periode itu (dari semua proses worker, karena
-  diambil dari tabel; di atas 500 kartunya menulis `500+`), dan job lambat atau
-  gagal yang dijalankan isolate server ini.
+  diambil dari tabel), dan job lambat atau gagal yang dijalankan isolate server
+  ini. Di atas 500 job gagal kartunya menulis `500+`; store buatan sendiri yang
+  bukan `FailedJobPages` dihitung seluruhnya.
 - **Worker.** Setiap isolate, request yang sudah dijawabnya, request yang
   sedang berjalan, dan memori proses.
 - **Reverb.** Saat ada client Pusher yang tersambung ([Broadcasting](broadcasting.md#memantau-server)),

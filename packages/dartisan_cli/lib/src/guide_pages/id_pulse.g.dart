@@ -99,8 +99,9 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   dan SQLite tidak punya pool.
 - **Queue dan job.** Job yang menunggu di setiap queue pada `PULSE_QUEUES`,
   baris `failed_jobs` dalam periode itu (dari semua proses worker, karena
-  diambil dari tabel; di atas 500 kartunya menulis `500+`), dan job lambat atau
-  gagal yang dijalankan isolate server ini.
+  diambil dari tabel), dan job lambat atau gagal yang dijalankan isolate server
+  ini. Di atas 500 job gagal kartunya menulis `500+`; store buatan sendiri yang
+  bukan `FailedJobPages` dihitung seluruhnya.
 - **Worker.** Setiap isolate, request yang sudah dijawabnya, request yang
   sedang berjalan, dan memori proses.
 - **Reverb.** Saat ada client Pusher yang tersambung ([Broadcasting](broadcasting.md#memantau-server)),
