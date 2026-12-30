@@ -354,6 +354,37 @@ void main() {
     expect(File(path).parent.listSync().map((e) => e.path), [path]);
   });
 
+  test(
+    'down that cannot replace the options says so and keeps the old ones',
+    () {
+      mode.activate(secret: 's0', except: ['/api/status']);
+      // Windows replaces no file that somebody has open.
+      final reader = File(mode.path).openSync();
+      addTearDown(reader.closeSync);
+      expect(
+        () => mode.activate(secret: 's1'),
+        throwsA(
+          isA<FileSystemException>().having((e) => e.path, 'path', mode.path),
+        ),
+      );
+      expect(mode.read()!['secret'], 's0');
+      expect(File(mode.path).parent.listSync().map((e) => e.path), [mode.path]);
+    },
+    testOn: 'windows',
+  );
+
+  test('the options keep the permissions that the file had', () {
+    int permissions() => File(mode.path).statSync().mode & 0x1ff;
+    mode.activate(secret: 's0');
+    final plain = File('${mode.path}.plain')..createSync();
+    // One that is new is as open as any file: the server may be another user.
+    expect(permissions(), plain.statSync().mode & 0x1ff);
+    expect(Process.runSync('chmod', ['600', mode.path]).exitCode, 0);
+    mode.activate(secret: 's1');
+    expect(permissions(), 0x180);
+    expect(mode.read()!['secret'], 's1');
+  }, testOn: '!windows');
+
   test('up is no error when another one was faster', () async {
     // Of two that see the file, one deletes it.
     final deleted = IOOverrides.runZoned(

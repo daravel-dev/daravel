@@ -1,7 +1,8 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
-import 'dart:math';
 
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 /// Maintenance mode state in `storage/framework/down`, the file and JSON
@@ -63,32 +64,68 @@ final class MaintenanceMode {
 
   /// Beside the file, and then in its place: a server reads it meanwhile, and
   /// one that is cut off would say that nobody has a secret and no path stays
-  /// up.
+  /// up. One that cannot be replaced stays as it is, and this throws.
+  ///
+  /// The folder in which it is written is of this user alone, for the secret;
+  /// the file then has the permissions of the one it replaces, or those of any
+  /// new file.
   void _write(Map<String, Object?> payload) {
-    final text = jsonEncode(payload);
-    final whole = File('$path.$pid-${Random.secure().nextInt(1 << 32)}.tmp')
-      ..parent.createSync(recursive: true);
+    final folder = (File(
+      path,
+    ).parent..createSync(recursive: true)).createTempSync('down.');
     try {
-      whole.writeAsStringSync(text, flush: true);
+      final whole = File(p.join(folder.path, 'down'))
+        ..writeAsStringSync(jsonEncode(payload), flush: true);
+      _keepPermissions(whole);
       for (var attempt = 1; ; attempt++) {
         try {
           whole.renameSync(path);
           return;
-        } on FileSystemException {
+        } on FileSystemException catch (error) {
           // Windows replaces no file that somebody has open.
-          if (attempt == _attempts) {
-            break;
+          if (!Platform.isWindows || attempt == _attempts) {
+            throw FileSystemException(
+              'The maintenance file could not be replaced and is as it was',
+              path,
+              error.osError,
+            );
           }
           sleep(const Duration(milliseconds: 1));
         }
       }
-      File(path).writeAsStringSync(text);
     } finally {
-      if (whole.existsSync()) {
-        whole.deleteSync();
-      }
+      folder.deleteSync(recursive: true);
     }
   }
+
+  void _keepPermissions(File whole) {
+    if (Platform.isWindows) {
+      return;
+    }
+    final before = File(path).statSync();
+    final mode = before.mode & 0x1ff;
+    if (before.type == FileSystemEntityType.notFound ||
+        whole.statSync().mode & 0x1ff == mode) {
+      return;
+    }
+    final name = whole.path.toNativeUtf8();
+    try {
+      if (_chmod(name, mode) != 0) {
+        throw FileSystemException(
+          'The maintenance file could not be given its permissions',
+          path,
+        );
+      }
+    } finally {
+      malloc.free(name);
+    }
+  }
+
+  static final int Function(Pointer<Utf8>, int) _chmod =
+      DynamicLibrary.process().lookupFunction<
+        Int Function(Pointer<Utf8>, Uint32),
+        int Function(Pointer<Utf8>, int)
+      >('chmod');
 
   /// Returns whether the application was down.
   bool deactivate() {
