@@ -346,31 +346,35 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
 
     end = finish;
     _adding.add(end);
-    source = stream.listen(
-      (data) {
-        if (_closing) {
-          return;
-        }
-        try {
-          add(data);
-        } on Object catch (error, stackTrace) {
-          finish(error, stackTrace);
-          return;
-        }
-        // Pull no faster than the socket sends.
-        final feed = _feed;
-        if (!_closing && feed != null && _queue.isNotEmpty) {
-          source?.pause(feed.drained());
-        }
-      },
-      onError: finish,
-      onDone: finish,
-    );
+    try {
+      source = stream.listen(
+        (data) {
+          if (_closing) {
+            return;
+          }
+          try {
+            add(data);
+          } on Object catch (error, stackTrace) {
+            finish(error, stackTrace);
+            return;
+          }
+          // Pull no faster than the socket sends.
+          final feed = _feed;
+          if (!_closing && feed != null && _queue.isNotEmpty) {
+            source?.pause(feed.drained());
+          }
+        },
+        onError: finish,
+        onDone: finish,
+      );
+    } on Object catch (error, stackTrace) {
+      finish(error, stackTrace); // listened to before
+    }
     if (_closing) {
       finish();
     }
     if (added.isCompleted) {
-      source.cancel().ignore(); // it ended as it was listened to
+      source?.cancel().ignore(); // it ended as it was listened to
     }
     return added.future;
   }

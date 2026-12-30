@@ -205,6 +205,12 @@ void main() {
       expect(source.hasListener, isFalse);
     });
 
+    test('with an error, not a throw, when the source cannot be listened '
+        'to', () async {
+      final again = socket.addStream(source.stream);
+      await expectLater(again, throwsStateError);
+    });
+
     test('at once on a socket that is closed already', () async {
       socket.abandon();
       final late = StreamController<Object?>();
