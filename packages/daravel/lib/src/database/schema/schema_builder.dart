@@ -118,6 +118,18 @@ final class SchemaBuilder {
             (index, g.compileIndex(blueprint.table, index)),
       ];
       final alter = g.compileAlter(blueprint);
+      if (g.dialect == .postgres && blueprint.dropIndexes.isNotEmpty) {
+        // Laravel's unique() is a constraint there, and its index goes only
+        // with it.
+        final constraints = await _uniqueConstraints(g, blueprint.table);
+        for (final (i, name) in blueprint.dropIndexes.indexed) {
+          if (constraints.contains(name)) {
+            alter[blueprint.dropForeignKeys.length + i] =
+                'ALTER TABLE ${g.wrap(blueprint.table)} '
+                'DROP CONSTRAINT ${g.wrap(name)}';
+          }
+        }
+      }
       // [SchemaGrammar.compileAlter] drops, renames, then does the rest.
       final renamed =
           blueprint.dropForeignKeys.length +
@@ -197,6 +209,16 @@ final class SchemaBuilder {
             [...g.tableBindings(table), column],
           );
     return rows.isNotEmpty;
+  }
+
+  /// The names of the unique constraints of [table] on PostgreSQL.
+  Future<Set<Object?>> _uniqueConstraints(SchemaGrammar g, String table) async {
+    final rows = await _executor.select(
+      'SELECT conname::text AS name FROM pg_constraint '
+      r"WHERE conrelid = to_regclass($1::text) AND contype = 'u'",
+      [g.wrap(table)],
+    );
+    return {for (final row in rows) row['name']};
   }
 
   /// Whether [column] alone is the primary key of [table].
