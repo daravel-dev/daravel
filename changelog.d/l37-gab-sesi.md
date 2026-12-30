@@ -5,3 +5,4 @@
 ### Fixed
 
 - Auth: when a user signs in twice at once (a double click) and the sign-in makes their password a new hash, such as the first one after `BCRYPT_ROUNDS` was raised, both sessions and remember cookies fit the hash that is stored. Since 1.36.1 the later of the two was made with the old hash, and `auth.session` signed that browser out again at its next request.
+- `daravel_permission`: `AddPermissionTeamFields` keeps a `model_id` that the application made a text also on SQLite. The new tables had a column of whole numbers there, which made the key `007` a `7`.

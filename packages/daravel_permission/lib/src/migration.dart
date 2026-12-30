@@ -2,6 +2,7 @@ import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
 
 import 'config.dart';
+import 'model_ids.dart';
 
 /// The permission settings of the running application, or the defaults
 /// (teams off) without one.
@@ -1081,8 +1082,9 @@ final class AddPermissionTeamFields extends Migration {
   /// collation they have in [before]: Spatie's migration changes the table
   /// in place and leaves them so. On the columns of a new table the primary
   /// key takes two model types for one that the old key kept apart, and a
-  /// longer type, or a model key that is no number, does not fit. Not on
-  /// SQLite, whose columns take any value.
+  /// longer type, or a model key that is no number, does not fit. On SQLite
+  /// only a `model_id` that is a text stays one ([_keepText]): its columns
+  /// take any value, but one of numbers makes `007` a 7.
   ///
   /// A [pivot] with rows, which an earlier release copied into columns of
   /// the default kind before it stopped, is not changed but refused, while
@@ -1095,7 +1097,7 @@ final class AddPermissionTeamFields extends Migration {
   ) async {
     final g = schema.grammar;
     if (g.dialect == .sqlite) {
-      return;
+      return _keepText(schema, pivot, before);
     }
     final filled = await DB.table(pivot).exists();
     Future<Map<String, String>> kinds(String table) async => {
@@ -1154,6 +1156,34 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
     await DB.statement(change);
+  }
+
+  /// Makes `model_id` of the new [pivot] a text where it is one in [before].
+  static Future<void> _keepText(
+    SchemaBuilder schema,
+    String pivot,
+    String before,
+  ) async {
+    Future<bool> isText(String table) async =>
+        (await schema.getColumns(table))
+            .any((c) => c.name.toLowerCase() == 'model_id' && !holdsNumbers(c));
+    if (!await isText(before) || await isText(pivot)) {
+      return;
+    }
+    const change = "table.string('model_id', length: 36).change()";
+    if (await DB.table(pivot).exists()) {
+      throw StateError(
+        '$pivot holds the assignments already, with a model_id of whole '
+        'numbers where $before has a text: an earlier release copied them '
+        "and stopped before its end, and made a model_id '007' a 7. Compare "
+        '$pivot with a backup from before the first run, make the column a '
+        'text ($change) and run it again; $before stays until then.',
+      );
+    }
+    await schema.table(
+      pivot,
+      (table) => table.string('model_id', length: 36).change(),
+    );
   }
 
   /// Gives [pivot] the indexes and the foreign key of its teams shape
