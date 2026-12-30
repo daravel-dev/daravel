@@ -153,6 +153,9 @@ void main() {
       '{"at": "yesterday"}',
       '{"state": 5}',
       '{"supervisors": [1]}',
+      '{"supervisors": {"s": null}}',
+      '{"supervisors": {"s": [1]}}',
+      '{"state": "running", "at": 9999999999999, "supervisors": {"s": [1]}}',
       '{"timedOut": 5}',
     ]) {
       await signals.store.forever(key, value);

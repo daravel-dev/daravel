@@ -291,6 +291,13 @@ abstract final class HorizonSignals {
         decoded['timedOut'] is! List<Object?>?) {
       return null;
     }
+    final supervisors = decoded['supervisors'] as Map<String, Object?>?;
+    for (final workers in supervisors?.values ?? const <Object?>[]) {
+      if (workers is! List<Object?> ||
+          !workers.every((worker) => worker is Map<String, Object?>)) {
+        return null;
+      }
+    }
     return decoded;
   }
 }
