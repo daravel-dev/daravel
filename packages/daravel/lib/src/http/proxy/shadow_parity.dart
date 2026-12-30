@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../../logging/logger.dart';
 import '../../routing/radix_tree.dart';
@@ -466,25 +467,83 @@ final class ShadowParityRunner {
         '${attributes.replaceAll(RegExp('expires=[^;]*', caseSensitive: false), 'expires=<date>')}';
   }
 
+  /// The JSON [body] with the value of each of [keys] replaced and every
+  /// other byte as it came: decoded and encoded again, two numbers may
+  /// become one.
   static List<int> _normalized(List<int> body, Set<String> keys) {
-    if (keys.isEmpty) {
+    if (keys.isEmpty || _decode(body) == _invalid) {
       return body;
     }
-    final decoded = _decode(body);
-    if (decoded == _invalid) {
-      return body;
+    final result = BytesBuilder(copy: false);
+    var copied = 0;
+    var at = 0;
+    while (at < body.length) {
+      if (body[at] != 0x22) {
+        at++;
+        continue;
+      }
+      final end = _stringEnd(body, at);
+      final colon = _afterSpace(body, end);
+      final isKey = colon < body.length && body[colon] == 0x3a;
+      if (!isKey || !keys.contains(_decode(body.sublist(at, end)))) {
+        at = end;
+        continue;
+      }
+      final value = _afterSpace(body, colon + 1);
+      at = _valueEnd(body, value);
+      result
+        ..add(body.sublist(copied, value))
+        ..add(utf8.encode('"<normalized>"'));
+      copied = at;
     }
-    return utf8.encode(jsonEncode(_blank(decoded, keys)));
+    result.add(body.sublist(copied));
+    return result.takeBytes();
   }
 
-  static Object? _blank(Object? value, Set<String> keys) => switch (value) {
-    final Map<String, Object?> map => {
-      for (final MapEntry(:key, value: inner) in map.entries)
-        key: keys.contains(key) ? '<normalized>' : _blank(inner, keys),
-    },
-    final List<Object?> list => [for (final item in list) _blank(item, keys)],
-    _ => value,
-  };
+  static int _afterSpace(List<int> json, int at) {
+    var next = at;
+    while (next < json.length && json[next] <= 0x20) {
+      next++;
+    }
+    return next;
+  }
+
+  /// The place after the string that begins at [at].
+  static int _stringEnd(List<int> json, int at) {
+    var next = at + 1;
+    while (json[next] != 0x22) {
+      next += json[next] == 0x5c ? 2 : 1;
+    }
+    return next + 1;
+  }
+
+  /// The place after the value that begins at [at].
+  static int _valueEnd(List<int> json, int at) {
+    var next = at;
+    var depth = 0;
+    do {
+      switch (json[next]) {
+        case 0x22:
+          next = _stringEnd(json, next);
+        case 0x5b || 0x7b: // [ {
+          depth++;
+          next++;
+        case 0x5d || 0x7d: // ] }
+          depth--;
+          next++;
+        default:
+          next++;
+          if (depth == 0) {
+            // A number, true, false or null.
+            const ends = {0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d};
+            while (next < json.length && !ends.contains(json[next])) {
+              next++;
+            }
+          }
+      }
+    } while (depth > 0);
+    return next;
+  }
 
   static bool _sameBytes(List<int> a, List<int> b) {
     if (a.length != b.length) {

@@ -12,8 +12,10 @@
 - `withUpstream`: a request whose time is up just as the connection to Laravel opens is not sent any more. It was sent after the client had its 504, on a connection already given up, whose error nobody took.
 - `dartisan static:hash` and `StaticFiles.writeManifest` read each file again, as they say. After a scan in the same process, a file changed with its size and time kept (a deployment that keeps times) kept its old version, under which browsers hold the old file for a year.
 - Uploads: the client name of a file sent as `C:\fakepath\name.png` is `name.png`; it was `C:fakepathname.png`. In the header of a part a backslash escapes a quote and a backslash only, as in PHP.
+- `ShadowCompare.bytes` with `shadowNormalizeKeys`: outside of the named values every byte is compared. The JSON was decoded and written again, so two large numbers that are one `double` were equal, and so were other spaces and escapes.
 
 ### Upgrade notes
 
 - `Http.fake`: a stub longer than the request's `maxResponseSize()` (32 MiB without one) throws `ResponseTooLargeException`, and one whose stream does not end within the `timeout()` a `ConnectionException`, as a real answer does. A test that relied on the fake passing over these limits fails now.
 - A download that goes on by date alone (`If-Range` with the `Last-Modified`, not the `ETag`) gets the whole file with 200 instead of the rest with 206.
+- `ShadowCompare.bytes` with `shadowNormalizeKeys` can report differences in spaces, escapes and the spelling of numbers that it passed over before.
