@@ -226,6 +226,21 @@ void main() {
     });
   });
 
+  test('a media on a disk without public URLs is JSON all the same', () async {
+    final app = await migrated({'MEDIA_DISK': 'local'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'P'});
+      final media = await post
+          .addMediaFromBytes(jpeg(60, 40), fileName: 'p.jpg')
+          .toMediaCollection();
+      expect(media.hasGeneratedConversion('preview'), isTrue);
+      final json = media.toJson();
+      expect(json['file_name'], 'p.jpg');
+      expect((json['original_url'], json['preview_url']), ('', ''));
+      expect(media.url, throwsA(isA<StorageException>()));
+    });
+  });
+
   test('the job of queued conversions has the time that they have', () async {
     for (final (seconds, limit) in [
       (null, const Duration(minutes: 3)),

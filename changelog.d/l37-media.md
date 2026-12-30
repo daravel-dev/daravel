@@ -26,3 +26,4 @@
 - `daravel_medialibrary`: a new `file_name` of a media reaches its files. Only the row was changed, so every URL of that media led nowhere, and `media:clean` deleted its conversions as obsolete.
 - `daravel_medialibrary`: queued conversions have the time that `MEDIA_CONVERSION_TIMEOUT` gives them. Their job was cut off after one minute, the wait for a turn included, so on a slow or busy worker all three tries were, and the conversions never came.
 - `daravel_medialibrary`: conversions that were written are recorded also when the work was cancelled meanwhile, by a job past its limit or a request past `HTTP_REQUEST_TIMEOUT`.
+- `daravel_medialibrary`: `Media.toJson` on a disk without public URLs (`local`, the private one) has an empty `original_url` and `preview_url`. It threw a `StorageException`, so an answer with the media of a model was a 500.

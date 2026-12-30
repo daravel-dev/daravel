@@ -313,13 +313,25 @@ final class Media extends Model {
       Storage.disk(conversion.isEmpty ? disk : conversionsDisk)
           .getBytes(path(conversion));
 
-  /// Spatie's JSON: the attributes plus `original_url` and `preview_url`.
+  /// Spatie's JSON: the attributes plus `original_url` and `preview_url`,
+  /// which are empty on a disk without public URLs (`local`), where [url]
+  /// throws.
   @override
   Map<String, Object?> toJson() => {
     ...super.toJson(),
-    'original_url': url(),
-    'preview_url': hasGeneratedConversion('preview') ? url('preview') : '',
+    'original_url': _urlOrEmpty(),
+    'preview_url': hasGeneratedConversion('preview')
+        ? _urlOrEmpty('preview')
+        : '',
   };
+
+  String _urlOrEmpty([String conversion = '']) {
+    try {
+      return url(conversion);
+    } on StorageException {
+      return '';
+    }
+  }
 
   /// Deletes the file and its conversions (the observer that calls it runs
   /// once the row is deleted); the rows of other media keep their files.
@@ -347,7 +359,8 @@ final class Media extends Model {
 }
 
 /// Fills `uuid` and `order_column` on create, renames the files with
-/// `file_name` and removes them after a delete, as Spatie's `HasUuid`, `IsSorted` and `MediaObserver` do.
+/// `file_name` and removes them after a delete, as Spatie's `HasUuid`,
+/// `IsSorted` and `MediaObserver` do.
 final class _MediaObserver extends ModelObserver<Media> {
   const _MediaObserver();
 
