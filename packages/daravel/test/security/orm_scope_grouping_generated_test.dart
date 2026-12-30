@@ -91,32 +91,47 @@ void main() {
 
   test('writes change exactly the rows of the evaluated predicate', () async {
     final random = Random(2);
+    var refusals = 0;
     for (var i = 0; i < 300; i++) {
       await resetNotes();
       final generated = _Generator(random, authorRows).query(db);
       final write = _Write.values[1 + random.nextInt(_Write.values.length - 1)];
-      if ((write == _Write.restore) && !generated.softDeletes) {
-        continue;
-      }
+      // A write to trashed rows alone, of a model that has none: refused.
+      final refused =
+          !generated.softDeletes &&
+          (write == _Write.restore || generated.trash.contains('onlyTrashed'));
       final expected = [
         for (final row in noteRows)
-          if (generated.intended(row, write) == true) row['id'],
+          if (!refused && generated.intended(row, write) == true) row['id'],
       ];
       final before = await _state(db);
       final query = generated.query;
-      switch (write) {
-        case _Write.update:
-          await query.update({'title': 'written'});
-        case _Write.delete:
-          await query.delete();
-        case _Write.forceDelete:
-          await query.forceDelete();
-        case _Write.restore:
-          await query.restore();
-        case _Write.increment:
-          await query.increment('author_id', 100);
-        case _Write.none:
-          break;
+      Future<void> run() async {
+        switch (write) {
+          case _Write.update:
+            await query.update({'title': 'written'});
+          case _Write.delete:
+            await query.delete();
+          case _Write.forceDelete:
+            await query.forceDelete();
+          case _Write.restore:
+            await query.restore();
+          case _Write.increment:
+            await query.increment('author_id', 100);
+          case _Write.none:
+            break;
+        }
+      }
+
+      if (refused) {
+        refusals++;
+        await expectLater(
+          run(),
+          throwsStateError,
+          reason: '$write ${generated.description}',
+        );
+      } else {
+        await run();
       }
       final after = await _state(db);
       final changed = [
@@ -125,6 +140,7 @@ void main() {
       ];
       expect(changed, expected, reason: '$write ${generated.description}');
     }
+    expect(refusals, greaterThan(5));
   });
 }
 
