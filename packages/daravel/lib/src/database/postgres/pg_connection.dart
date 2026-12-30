@@ -2690,10 +2690,7 @@ final class PgWireConnection implements PgConnection {
       call
         ..isDropped = true
         ..statement.history.wasLong(now)
-        ..error = TimeoutException(
-          'Query timed out. It shared its connection, so the server was not '
-          'asked to cancel it.',
-        )
+        ..error = TimeoutException(pgNotAsked)
         ..complete();
     }
     if (!identical(active, _active) || !active.isDropped) {

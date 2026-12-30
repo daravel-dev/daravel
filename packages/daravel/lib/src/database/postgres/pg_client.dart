@@ -178,6 +178,12 @@ const String pgNotCancelled = 'Query timed out and could not be canceled.';
 /// became of the statement: it may be done.
 const String pgNoAnswer = 'The server did not say that the statement is done';
 
+/// The message of the [TimeoutException] of a read that shared its connection
+/// and whose time was over: the server goes on with it.
+const String pgNotAsked =
+    'Query timed out. It shared its connection, so the server was not asked to '
+    'cancel it.';
+
 /// The message of the [TimeoutException] when no connection became free
 /// within the connect timeout, in both clients.
 const String pgPoolTimeout = 'Failed to acquire pool lock.';

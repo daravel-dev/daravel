@@ -834,6 +834,7 @@ final class PostgresDriver
     pg.ServerException() || UnknownCommitException() => false,
     TimeoutException(:final message) =>
       message == pgNotCancelled ||
+          message == pgNotAsked ||
           // Of `Future.timeout`, by which `package:postgres` gives up.
           (message?.startsWith('Future not completed') ?? false),
     pg.PgException(:final message) => message.startsWith(
