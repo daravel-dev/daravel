@@ -457,7 +457,11 @@ abstract final class ValidationMessages {
         overrides[key] ??
         // `lang/<locale>/validation.php`: the application's own lines.
         translationLine('validation.$key', locale: locale, fallback: false) ??
-        (locale == 'en' ? null : translations[locale]?[key]) ??
+        (locale == 'en'
+            ? null
+            : translations[locale]?[key] ??
+                  // The fallback locale's: Laravel finds `lang/en` there.
+                  translationLine('validation.$key', locale: locale)) ??
         (legacy
             ? legacyEnglish[key] ??
                   translations['en']![key]?.replaceFirst(' field must', ' must')

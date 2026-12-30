@@ -158,7 +158,13 @@ void main() {
             'DB_DATABASE': ':memory:',
           })
           .withTranslations({
-            'en': {'greeting': 'Hello, :name'},
+            'en': {
+              'greeting': 'Hello, :name',
+              'validation': {'accepted': 'Please tick :attribute.'},
+            },
+            'fr': {
+              'validation': {'required': ':attribute, s’il vous plaît.'},
+            },
             'id': {'greeting': 'Halo, :name'},
           })
           .withRouting(
@@ -251,6 +257,31 @@ void main() {
       expect(
         (jsonDecode(indonesian.body) as Map)['message'],
         isNot('The email field is required.'),
+      );
+    });
+
+    test('a message takes the line of the fallback locale before the bundled '
+        'English', () async {
+      Future<String> message(String locale, Map<String, Object> rules) =>
+          app.run(() async {
+            final errors = await Validator(
+              const {'terms': 'no'},
+              rules,
+              locale: locale,
+            ).run();
+            return errors.values.single.single;
+          });
+      const accepted = {'terms': 'accepted'};
+      const required = {'email': 'required'};
+      expect(await message('fr', required), 'email, s’il vous plaît.');
+      expect(await message('fr', accepted), 'Please tick terms.');
+      expect(await message('en', accepted), 'Please tick terms.');
+      // One that Daravel has in the language itself.
+      expect(await message('id', accepted), isNot(contains('Please')));
+      // No line of the application at all.
+      expect(
+        await message('fr', const {'terms': 'integer'}),
+        'The terms field must be an integer.',
       );
     });
 
