@@ -1,4 +1,5 @@
 import '../query_executor.dart';
+import '../sql_bindings.dart';
 import 'query_ast.dart';
 
 /// The limit and offset of an eager-load batch query, applied to each
@@ -81,7 +82,10 @@ final class Projection {
           outputs.add(alias);
           aliases.add(alias);
         case RawExpression(:final sql):
-          for (final part in parts(sql, backslashEscapes: _backslashes)) {
+          for (final part in parts(
+            withoutComments(sql),
+            backslashEscapes: _backslashes,
+          )) {
             _entry(folded(part));
           }
         case String():
@@ -192,6 +196,22 @@ final class Projection {
         aliases.add(name);
       }
     }
+  }
+
+  /// [sql] with a blank for each comment.
+  static String withoutComments(String sql) {
+    if (!sql.contains('--') && !sql.contains('/*')) {
+      return sql;
+    }
+    final out = StringBuffer();
+    for (var i = 0; i < sql.length;) {
+      final end = SqlBindings.skipText(sql, i);
+      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
+      final next = end > i ? end : i + 1;
+      out.write(comment ? ' ' : sql.substring(i, next));
+      i = next;
+    }
+    return '$out';
   }
 
   void _output(String name, String? source) {

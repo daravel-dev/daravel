@@ -1359,30 +1359,14 @@ abstract class QueryGrammar {
     dotAll: true,
   );
 
-  /// [sql] with a blank for each comment.
-  static String _withoutComments(String sql) {
-    if (!sql.contains('--') && !sql.contains('/*')) {
-      return sql;
-    }
-    final out = StringBuffer();
-    for (var i = 0; i < sql.length;) {
-      final end = SqlBindings.skipText(sql, i);
-      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
-      final next = end > i ? end : i + 1;
-      out.write(comment ? ' ' : sql.substring(i, next));
-      i = next;
-    }
-    return '$out';
-  }
-
   /// Whether [order] is by a position in the select list (`1 desc`), which
   /// a write does not have.
   static bool _isOrdinal(OrderClause order) => switch (order) {
     OrderClause(:final raw?) => Projection.parts(
-      _withoutComments(raw.sql),
+      Projection.withoutComments(raw.sql),
     ).any(_ordinal.hasMatch),
     OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
-      _withoutComments(sql),
+      Projection.withoutComments(sql),
     ),
     _ => false,
   };
@@ -1450,7 +1434,8 @@ abstract class QueryGrammar {
         OrderClause(column: RawExpression(:final sql)) => sql,
         _ => '${order.column}',
       };
-      return Projection.namesIn(sql.toLowerCase()).any(aliases.contains);
+      return Projection.namesIn(Projection.withoutComments(sql.toLowerCase()))
+          .any(aliases.contains);
     });
   }
 

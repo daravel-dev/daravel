@@ -436,6 +436,39 @@ void limitedWriteTests(DatabaseOpener open) {
     });
   });
 
+  test('an order by an alias reads it however the alias is written', () async {
+    // The alias has the name of a column, which sorts the other way round.
+    await posts().update({'views': RawExpression('id')});
+    final last = <String, QueryBuilder Function()>{
+      for (final alias in [
+        'views /* shown */',
+        'views -- shown\n',
+        '/* it\'s */ views',
+      ])
+        alias: () => posts().selectRaw('id, 10 - id AS $alias'),
+    };
+    var left = 6;
+    for (final MapEntry(key: alias, value: selected) in last.entries) {
+      final query = selected().orderBy('views').limit(1);
+      expect((await query.get()).single['id'], left, reason: alias);
+      if (mysql) {
+        await refused(query.delete, 'alias');
+        continue;
+      }
+      expect(await query.delete(), 1);
+      expect(await ids(), hasLength(--left), reason: alias);
+      expect(await posts().max('id'), left, reason: alias);
+    }
+    if (!mysql) {
+      await posts()
+          .selectRaw('id, 10 - id AS views')
+          .orderByRaw('/* it\'s */ views')
+          .limit(1)
+          .delete();
+      expect(await ids(), [1, 2]);
+    }
+  });
+
   test('offset() skips rows, or is refused on MySQL', () async {
     if (mysql) {
       await refused(
