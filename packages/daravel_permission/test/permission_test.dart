@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -1443,6 +1444,25 @@ void permissionTests({String? databaseUrl}) {
         await ana.assignRole('writer');
         expect(await ana.deleteQuietly(), isTrue);
         expect(await holders('model_has_roles'), [ana.key]);
+      });
+    });
+
+    test('after two withoutEvents() that overlapped takes them away', () async {
+      final app = await migrated();
+      await app.run(() async {
+        await Role.create('writer');
+        final ana = await user('Ana');
+        await ana.assignRole('writer');
+        final first = Completer<void>();
+        final second = Completer<void>();
+        final a = ana.withoutEvents(() => first.future);
+        final b = ana.withoutEvents(() => second.future);
+        first.complete();
+        await a;
+        second.complete();
+        await b;
+        expect(await ana.delete(), isTrue);
+        expect(await holders('model_has_roles'), isEmpty);
       });
     });
 

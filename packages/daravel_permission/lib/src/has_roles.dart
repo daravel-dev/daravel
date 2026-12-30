@@ -454,17 +454,17 @@ base mixin HasRoles on Model {
   Future<List<String>> getPermissionNames({String? guard}) =>
       getAllPermissions(guard: guard);
 
-  /// Whether [withoutEvents] runs, as in [deleteQuietly].
-  bool _quiet = false;
+  /// How many [withoutEvents] run, as in [deleteQuietly]: two at once end in
+  /// any order.
+  int _quiet = 0;
 
   @override
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
-    final previous = _quiet;
-    _quiet = true;
+    _quiet++;
     try {
       return await super.withoutEvents(body);
     } finally {
-      _quiet = previous;
+      _quiet--;
     }
   }
 
@@ -488,7 +488,7 @@ base mixin HasRoles on Model {
     () async {
       // The row delete() removes, whatever key the model holds now.
       final id = keyForSaveQuery;
-      final quiet = _quiet;
+      final quiet = _quiet > 0;
       if (!await delete()) {
         return false;
       }
