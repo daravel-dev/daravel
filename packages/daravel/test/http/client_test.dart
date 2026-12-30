@@ -148,10 +148,15 @@ void main() {
     });
 
     test('an interim answer is not taken for the answer', () async {
+      final answered = <Socket>{};
       final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(hints.close);
       hints.listen(
         (socket) => socket.listen((_) async {
+          // The request may come in two pieces: one answer all the same.
+          if (!answered.add(socket)) {
+            return;
+          }
           socket.write(
             'HTTP/1.1 103 Early Hints\r\nlink: </a.css>; rel=preload\r\n\r\n',
           );
