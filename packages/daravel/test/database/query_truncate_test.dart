@@ -25,7 +25,7 @@ void main() {
     setUp(() async {
       db = open();
       addTearDown(db.closeAll);
-      final schema = await freshSchema(db, ['tr_orders', 'tr_customers']);
+      final schema = await freshSchema(db, ['tr_customers', 'tr_orders']);
       addTearDown(() async {
         await schema.dropIfExists('tr_orders');
         await schema.dropIfExists('tr_customers');
