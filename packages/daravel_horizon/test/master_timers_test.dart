@@ -73,6 +73,16 @@ final class _SessionDriver implements SessionTerminatingDriver {
 /// An application that cannot be built.
 Application brokenApp() => throw StateError('no such setting');
 
+/// [timersApp] that cannot be built the first time: [marker] says so.
+ApplicationFactory brokenOnce(String marker) => () {
+  try {
+    File(marker).createSync(exclusive: true);
+  } on FileSystemException {
+    return timersApp();
+  }
+  return brokenApp();
+};
+
 final class _HungProvider extends ServiceProvider {
   @override
   void register(Container container) {}
@@ -791,6 +801,41 @@ void main() {
       () => 'started on [a]'.allMatches('$log').length >= 8,
       'the workers in their place',
     );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a worker that fails before its queues are shared out is replaced by '
+      'one on the queues nobody has', () async {
+    final folder = Directory.systemTemp.createTempSync('horizon_once');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final log = StringBuffer();
+    final sizes = Completer<void>();
+    final master = HorizonMaster(
+      brokenOnce('${folder.path}/failed'),
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a'), QueueName('b')],
+            balance: BalanceStrategy.simple,
+            minProcesses: 2,
+            maxProcesses: 2,
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => _HeldDriver()..hold = sizes,
+      logger: Logger(minimumLevel: LogLevel.info, out: log, err: log),
+      store: _CountingChannel(),
+      crashDelay: (_) => const Duration(seconds: 2),
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    final started = master.start();
+    await until(() => '$log'.contains('could not run'), 'the one that failed');
+    expect(master.workers('s'), hasLength(1));
+    sizes.complete();
+    await started;
+    await until(() => master.workers('s').length == 2, 'the one in its place');
+    expect([for (final w in master.workers('s')) w.queues]..sort(), ['a', 'b']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a vacancy that an evaluation filled is not filled again when its '

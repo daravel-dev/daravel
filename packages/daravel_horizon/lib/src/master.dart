@@ -851,6 +851,7 @@ final class HorizonMaster {
     String queuesFor(int i) => assignments.isEmpty
         ? _spreadAll(plan).first
         : assignments[i < assignments.length ? i : assignments.length - 1];
+    _shared[plan.name.value] = [for (var i = 0; i < total; i++) queuesFor(i)];
     for (var i = 0; i < keep.length; i++) {
       final queues = queuesFor(i);
       if (keep[i].queues != queues) {
@@ -888,6 +889,9 @@ final class HorizonMaster {
   /// replaced ([_replaceLater]).
   Set<Timer> _vacancies(SupervisorPlan plan) => _vacant[plan.name.value] ??= {};
   final Map<String, Set<Timer>> _vacant = {};
+
+  /// The queues of each worker of a pool, as [_resize] shared them out last.
+  final Map<String, List<String>> _shared = {};
 
   Future<HorizonWorker> _spawn(SupervisorPlan plan, String queues) async {
     final planName = plan.name.value;
@@ -1846,12 +1850,21 @@ final class HorizonMaster {
   /// worker that is stopping nor one that is gone). Below that the worker
   /// is replaced, and an evaluation shrinks the pool by its own rules. One
   /// that cannot be started is tried again after the delay of a crash.
+  ///
+  /// In a fixed pool it gets the queues nobody has: they are shared out
+  /// once, maybe while the one that is gone was not there to hear it.
   void _replace(SupervisorPlan plan, String queues) {
-    final running =
-        _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
-    if (running < plan.maxProcesses) {
+    final live = [
+      for (final w in _pools[plan.name.value] ?? const <HorizonWorker>[])
+        if (!w.stopping) w.queues,
+    ];
+    if (live.length < plan.maxProcesses) {
+      final free = [
+        if (plan.balance != BalanceStrategy.auto) ...?_shared[plan.name.value],
+      ];
+      live.forEach(free.remove);
       unawaited(
-        _spawn(plan, queues).then<void>(
+        _spawn(plan, free.firstOrNull ?? queues).then<void>(
           (_) {},
           onError: (Object e) {
             if (!_stopping) {
