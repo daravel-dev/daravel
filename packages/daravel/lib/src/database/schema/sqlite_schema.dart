@@ -1113,7 +1113,7 @@ final class SqliteTableRebuilder {
       }
       final from = [for (final k in key) k['from'] as String];
       final referenced = await _executor.select(
-        'SELECT 1 FROM ${_quote(child)} WHERE '
+        'SELECT 1 FROM main.${_quote(child)} WHERE '
         '${from.map((c) => '${_quote(c)} IS NOT NULL').join(' AND ')} '
         'LIMIT 1',
       );
@@ -1153,7 +1153,7 @@ final class SqliteTableRebuilder {
       }
       final keys = <Object?, List<Map<String, Object?>>>{};
       for (final key in await _executor.select(
-        'PRAGMA foreign_key_list(${_quote(child)})',
+        'PRAGMA main.foreign_key_list(${_quote(child)})',
       )) {
         keys.putIfAbsent(key['id'], () => []).add(key);
       }
@@ -1181,12 +1181,12 @@ final class SqliteTableRebuilder {
     for (final checked in [table, ...children]) {
       final columns = <Object?, List<Object?>>{};
       for (final key in await _executor.select(
-        'PRAGMA foreign_key_list(${_quote(checked)})',
+        'PRAGMA main.foreign_key_list(${_quote(checked)})',
       )) {
         (columns[key['id']] ??= []).add(key['from']);
       }
       for (final row in await _executor.select(
-        'PRAGMA foreign_key_check(${_quote(checked)})',
+        'PRAGMA main.foreign_key_check(${_quote(checked)})',
       )) {
         final child = '${row['table']}';
         final parent = '${row['parent']}';

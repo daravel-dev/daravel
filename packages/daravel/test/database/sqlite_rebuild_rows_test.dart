@@ -166,6 +166,42 @@ void main() {
       expect((await db.select('PRAGMA foreign_keys')).single.values, [1]);
     },
   );
+
+  test('a temporary table in front of a referencing one does not hide its '
+      'rows', () async {
+    await run([
+      'CREATE TABLE parents (id INTEGER PRIMARY KEY, label TEXT)',
+      'CREATE TABLE children (parent_id INTEGER REFERENCES parents (id) '
+          'ON DELETE CASCADE)',
+      "INSERT INTO parents VALUES (1, 'one')",
+      'INSERT INTO children VALUES (1)',
+      'CREATE TEMP TABLE children (parent_id INTEGER)',
+    ]);
+    await expectLater(
+      db.transaction(
+        () async =>
+            SchemaBuilder(await db.executor())
+                .table('parents', (t) => t.string('label').nullable().change()),
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('ON DELETE CASCADE'),
+        ),
+      ),
+    );
+    expect(await db.select('SELECT * FROM main.children'), [
+      {'parent_id': 1},
+    ]);
+
+    // Outside a transaction the keys are off, and what they check is the
+    // table itself again.
+    await schema.table('parents', (t) => t.string('label').nullable().change());
+    expect(await db.select('SELECT * FROM main.children'), [
+      {'parent_id': 1},
+    ]);
+  });
 }
 
 /// Fails the first read after foreign keys were switched off.
