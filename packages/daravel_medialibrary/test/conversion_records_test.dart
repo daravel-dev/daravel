@@ -142,6 +142,23 @@ void _tests(Map<String, String> Function(String dir) env) {
     });
   });
 
+  test('and only what of it was changed, not a flag that another worker has '
+      'changed since', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      await (media..markAsConversionNotGenerated('thumb')).save();
+      final (a, b) = (await read(media), await read(media));
+      await MediaLibrary.performConversions(a, only: ['thumb'], now: true);
+      b.markAsConversionNotGenerated('old');
+      await MediaLibrary.performConversions(b, only: ['preview'], now: true);
+      expect((await read(media)).generatedConversions, {
+        'thumb': true,
+        'old': false,
+        'preview': true,
+      });
+    });
+  });
+
   test('conversions made before one that fails are recorded', () async {
     await app.run(() async {
       final media = await add('broken');

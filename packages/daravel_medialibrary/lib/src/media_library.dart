@@ -351,8 +351,7 @@ abstract final class MediaLibrary {
       }
       media.setAttr('generated_conversions', {
         ...row.generatedConversions,
-        if (media.isDirty('generated_conversions'))
-          ...media.generatedConversions,
+        ...changedConversions(media),
         for (final name in made) name: true,
       });
       await media.save();

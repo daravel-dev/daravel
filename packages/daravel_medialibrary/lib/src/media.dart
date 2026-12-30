@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
@@ -134,10 +135,11 @@ final class Media extends Model {
       _map(getAttr<Object?>('manipulations'));
 
   /// The conversions and whether each was generated.
-  Map<String, bool> get generatedConversions => {
-    for (final MapEntry(:key, :value) in _map(
-      getAttr<Object?>('generated_conversions'),
-    ).entries)
+  Map<String, bool> get generatedConversions =>
+      _flags(getAttr<Object?>('generated_conversions'));
+
+  static Map<String, bool> _flags(Object? value) => {
+    for (final MapEntry(:key, :value) in _map(value).entries)
       key: value == true,
   };
 
@@ -355,6 +357,17 @@ final class Media extends Model {
     },
     // Spatie stores an empty array as `[]`.
     _ => const {},
+  };
+}
+
+/// The flags of [Media.generatedConversions] that are not as the row of
+/// [media] had them when it was read or last saved.
+Map<String, bool> changedConversions(Media media) {
+  final before = media.original['generated_conversions'];
+  final read = Media._flags(before is String ? jsonDecode(before) : before);
+  return {
+    for (final MapEntry(:key, :value) in media.generatedConversions.entries)
+      if (value != read[key]) key: value,
   };
 }
 
