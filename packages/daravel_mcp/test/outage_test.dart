@@ -189,6 +189,14 @@ final class _Flaky implements StrictReadCacheStore {
   Future<bool> forget(String key) => _write(() async => _store.forget(key));
 
   @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _write(() => _store.acquireLock(name, owner, ttl));
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _write(() => _store.releaseLock(name, owner));
+
+  @override
   Future<int> increment(String key, [int by = 1]) =>
       _write(() async => _store.increment(key, by));
 

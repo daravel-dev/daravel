@@ -69,6 +69,43 @@ void main() {
     expect(store.reads, asked);
   });
 
+  group('two requests at once', () {
+    test('each keep what they changed in the session', () async {
+      await boot();
+      // A session whose client has not said `notifications/initialized`.
+      final started = await mcp.post(
+        McpTestClient.jsonRpcRequest(1, 'initialize', {
+          'protocolVersion': '2025-11-25',
+        }),
+      );
+      final id = started.headers.first('mcp-session-id')!;
+      mcp.sessionId = id;
+      // Both have read the session before either writes it.
+      store.hold = Completer<void>();
+      final ready = mcp.notify('notifications/initialized');
+      final level = mcp.request('logging/setLevel', {'level': 'debug'});
+      await wait(200);
+      store.hold!.complete();
+      store.hold = null;
+      await (ready, level).wait;
+      final session = await (await sessions()).find(id);
+      expect(session!.clientReady, isTrue);
+      expect(session.logLevel, McpLogLevel.debug);
+    });
+
+    test('of which one ends the session: it stays ended', () async {
+      await boot();
+      final id = mcp.sessionId!;
+      store.hold = Completer<void>();
+      final level = mcp.request('logging/setLevel', {'level': 'debug'});
+      await wait(200);
+      expect(await (await sessions()).delete(id), isTrue);
+      store.hold!.complete();
+      store.hold = null;
+      await level;
+      expect(await (await sessions()).find(id), isNull);
+    });
+  });
 }
 
 final class _Lines implements LogHandler {

@@ -61,20 +61,52 @@ final class McpSessionStore {
   String _key(String id, String suffix) =>
       'mcp.${server.name}.${sha256.convert(utf8.encode(id))}.$suffix';
 
-  /// Saves [session] for [ttl].
+  /// What [find] read, by the session it gave.
+  static final Expando<Map<String, Object?>> _found = Expando();
+
+  /// Saves [session] for [ttl]. Of one that [find] gave only what has been
+  /// changed since is written, over what other requests have saved
+  /// meanwhile; one that has ended meanwhile stays so.
   Future<void> save(McpSession session) async {
     final id = session.id;
     if (id == null) {
       return;
     }
+    final key = _key(id, 'session');
+    final json = session.toJson();
+    final found = _found[session];
     await ServiceUnavailableHttpException.guard(
-      () => cache.put(
-        _key(id, 'session'),
-        jsonEncode(session.toJson()),
-        ttl: ttl,
-      ),
+      () => found == null
+          ? cache.put(key, jsonEncode(json), ttl: ttl)
+          : cache.lock('$key.save').block(const Duration(seconds: 5), () async {
+              final now = _decode(await _read(key));
+              if (now == null) {
+                return;
+              }
+              for (final MapEntry(key: name, :value) in json.entries) {
+                if (value != found[name]) {
+                  now[name] = value;
+                }
+              }
+              await cache.replace(key, jsonEncode(now), ttl: ttl);
+            }, interval: const Duration(milliseconds: 20)),
     );
     session.markSaved();
+  }
+
+  /// The JSON of a session in the store, or null when [raw] is none.
+  static Map<String, Object?>? _decode(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    try {
+      final json = jsonDecode(raw);
+      return json is Map<String, Object?> && json['protocolVersion'] is String
+          ? json
+          : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// A damaged entry is lost, so it is a missing one: a client starts a new
@@ -97,17 +129,8 @@ final class McpSessionStore {
       return null;
     }
     final key = _key(id, 'session');
-    final raw = await _read(key);
-    if (raw is! String) {
-      return null;
-    }
-    final Object? json;
-    try {
-      json = jsonDecode(raw);
-    } on FormatException {
-      return null;
-    }
-    if (json is! Map<String, Object?> || json['protocolVersion'] is! String) {
+    final json = _decode(await _read(key));
+    if (json == null) {
       return null;
     }
     try {
@@ -119,7 +142,9 @@ final class McpSessionStore {
     } on CacheUnreachableException {
       // The next request renews it.
     }
-    return McpSession.fromJson(id, json);
+    final session = McpSession.fromJson(id, json);
+    _found[session] = json;
+    return session;
   }
 
   /// Ends the session [id]; false when there was none.
