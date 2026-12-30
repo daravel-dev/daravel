@@ -203,7 +203,7 @@ dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
-<!-- sha256:7beb6bba32eb -->
+<!-- sha256:ab65016e522e -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap
