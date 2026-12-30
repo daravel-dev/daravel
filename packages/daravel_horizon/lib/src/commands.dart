@@ -410,24 +410,22 @@ abstract base class _SignalCommand extends DaravelCommand {
 
   String get done;
 
+  /// When the command began, before it was sent.
+  DateTime _begun = DateTime.now();
+
   @override
   Future<int> run() => withApp((app) async {
-    final begun = DateTime.now();
+    _begun = DateTime.now();
     final store = _signals(app);
     if (!await HorizonSignals.send(store, _name(app), command)) {
       stderr.writeln('No signal store (QUEUE_SIGNAL_STORE) to reach Horizon.');
       return 1;
     }
     stdout.writeln(done);
-    return after(app, store, begun);
+    return after(app, store);
   });
 
-  /// What follows the command, which was [begun] before it was sent.
-  Future<int> after(
-    Application app,
-    CacheRepository? store,
-    DateTime begun,
-  ) async => 0;
+  Future<int> after(Application app, CacheRepository? store) async => 0;
 }
 
 /// `horizon:pause`: every worker stops taking jobs.
@@ -495,11 +493,7 @@ final class HorizonTerminateCommand extends _SignalCommand {
   String get done => 'Sent terminate to Horizon.';
 
   @override
-  Future<int> after(
-    Application app,
-    CacheRepository? store,
-    DateTime begun,
-  ) async {
+  Future<int> after(Application app, CacheRepository? store) async {
     if (!(argResults!['wait'] as bool)) {
       return 0;
     }
@@ -513,7 +507,7 @@ final class HorizonTerminateCommand extends _SignalCommand {
       final at = (state['at'] as num?)?.toInt() ?? 0;
       if (expired &&
           !alive &&
-          begun.difference(DateTime.fromMillisecondsSinceEpoch(at)) > _age) {
+          _begun.difference(DateTime.fromMillisecondsSinceEpoch(at)) > _age) {
         stdout.writeln(
           'Horizon is inactive: it had not written its status for '
           '${_age.inSeconds} seconds before this command.',
