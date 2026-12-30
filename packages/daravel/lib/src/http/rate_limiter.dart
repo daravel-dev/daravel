@@ -1653,12 +1653,12 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
     return headers.isEmpty ? response : response.withHeaders(headers);
   }
 
-  static bool _sharesKey(Limit limit, List<Limit> limits) => limits.any(
-    (other) =>
-        !identical(other, limit) &&
-        !other.isUnlimited &&
-        '${other.key}' == '${limit.key}',
-  );
+  /// As in Laravel, [Limit.none] counts with the limits that have no key, so
+  /// that these keep their counter where it stands in for one of them.
+  static bool _sharesKey(Limit limit, List<Limit> limits) =>
+      limits.where((other) => _keyOf(other) == _keyOf(limit)).length > 1;
+
+  static String _keyOf(Limit limit) => '${limit.key ?? ''}';
 
   /// The key of a limit without its own: the user's id when
   /// [userKeyResolver] finds one, else the matched route's domain and the

@@ -99,6 +99,36 @@ void main() {
       await limiter.clear('login:a');
       expect(await send('login'), 200);
     });
+
+    // As Laravel, where `Limit::none()` in a list has no key either.
+    test('a limit keeps its counter while Limit.none() stands in for the '
+        'other', () async {
+      var isExpensive = false;
+      limiter.define(
+        'orders',
+        (_) => [
+          Limit.perHour(2),
+          isExpensive ? Limit.perMinute(5) : const Limit.none(),
+        ],
+      );
+
+      expect([await send('orders'), await send('orders')], [200, 200]);
+      isExpensive = true;
+      expect(await send('orders'), 429);
+    });
+
+    test('the key "null" is not the one of a limit without a key', () async {
+      limiter.define(
+        'orders',
+        (_) => [Limit.perMinute(2), Limit.perHour(10).by('null')],
+      );
+
+      expect(await send('orders'), 200);
+      expect(
+        await limiter.attempts('orders:null', const Duration(hours: 1)),
+        1,
+      );
+    });
   });
 
   test('a refusal that is not remembered is told all the same', () async {

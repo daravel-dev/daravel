@@ -417,7 +417,10 @@ request gets `429 {"message": "Too Many Attempts."}` with `Retry-After` and
 Laravel does: the matched route's domain and the client address, never the
 `Host` header the client sends, so every route under that limit on one
 domain shares the client's bucket; a named limiter keys by its own
-`Limit.by(...)`. Limits are shared by every isolate of the process
+`Limit.by(...)`. A limit that a limiter returns only sometimes needs a key of
+its own (or `Limit.none()` in its place, where neither has a key): limits with
+the same key in one list count under other names than one alone does.
+Limits are shared by every isolate of the process
 through the coordinator. Like Laravel, a window starts with the first hit
 and resets `decay` later. With several isolates, keys with generous limits
 (32 or more attempts) are served from small local leases that grow on hot

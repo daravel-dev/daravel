@@ -442,7 +442,11 @@ yang terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
 bernama) menghitung per klien seperti Laravel: domain route yang cocok dan
 alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
 route di bawah batas itu pada satu domain berbagi bucket klien yang sama;
-limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Batasnya
+limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Batas yang
+hanya kadang-kadang dikembalikan sebuah limiter memerlukan key sendiri (atau
+`Limit.none()` sebagai gantinya, bila keduanya tanpa key): beberapa batas
+dengan key yang sama dalam satu list dihitung dengan nama lain daripada satu
+batas saja. Batasnya
 dibagi oleh setiap isolate dalam proses melalui coordinator. Seperti
 Laravel, sebuah jendela dimulai pada hit pertama dan di-reset setelah
 `decay`. Dengan beberapa isolate, key dengan batas longgar (32 percobaan
