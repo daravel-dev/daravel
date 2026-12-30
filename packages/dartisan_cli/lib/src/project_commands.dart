@@ -983,26 +983,38 @@ final class DoctorCommand extends DaravelCommand {
     if (root != null) {
       final env = File(p.join(root, '.env'));
       final example = File(p.join(root, '.env.example'));
-      final encrypted = File(p.join(root, '.env.encrypted'));
+            final appEnv =
+          Platform.environment['APP_ENV'] ??
+          (env.existsSync()
+              ? parseEnvKeys(env.readAsStringSync())['APP_ENV']
+              : null) ??
+          '';
+      final encrypted = [
+        for (final name in [
+          '.env.encrypted',
+          if (appEnv.isNotEmpty) '.env.$appEnv.encrypted',
+        ])
+          if (File(p.join(root, name)).existsSync()) name,
+      ];
       final hasKey = EnvironmentEncrypter.keyVariables.any(
         (name) => (Platform.environment[name] ?? '').isNotEmpty,
       );
-      if (encrypted.existsSync()) {
+      for (final name in encrypted) {
         checks.add(
           hasKey
-              ? const DoctorCheck(
+              ? DoctorCheck(
                   CheckStatus.ok,
-                  '.env.encrypted is decrypted in memory at boot',
+                  '$name is decrypted in memory at boot',
                 )
-              : const DoctorCheck(
+              : DoctorCheck(
                   CheckStatus.warning,
-                  '.env.encrypted is present but no key is set',
+                  '$name is present but no key is set',
                   'Set DARAVEL_ENV_ENCRYPTION_KEY (or '
                       'LARAVEL_ENV_ENCRYPTION_KEY) to load it.',
                 ),
         );
       }
-      if (!env.existsSync() && encrypted.existsSync()) {
+      if (!env.existsSync() && encrypted.isNotEmpty) {
         // Configuration comes from the encrypted file.
       } else if (!env.existsSync()) {
         // A container built by `build --docker` has no .env (its

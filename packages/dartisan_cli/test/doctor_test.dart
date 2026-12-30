@@ -51,6 +51,26 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  test(
+    'an encrypted file of the environment without its key is told',
+    () async {
+          File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=local\n');
+    File(p.join(root.path, '.env.local.encrypted')).writeAsStringSync('x');
+      // The file of another environment is not read at boot.
+      File(p.join(root.path, '.env.staging.encrypted')).writeAsStringSync('x');
+      final found = [
+        for (final c in await diagnose({'APP_ENV': 'local'}))
+          if (c.title.contains('encrypted')) (c.status, c.title),
+      ];
+      expect(found, [
+        (
+          CheckStatus.warning,
+          '.env.local.encrypted is present but no key is set',
+        ),
+      ]);
+    },
+  );
+
   group('singletons', () {
     Future<List<DoctorCheck>> checksWith(
       void Function(Container c) bindings, {
