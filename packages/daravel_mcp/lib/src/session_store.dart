@@ -61,7 +61,7 @@ final class McpSessionStore {
   String _key(String id, String suffix) =>
       'mcp.${server.name}.${sha256.convert(utf8.encode(id))}.$suffix';
 
-  /// What [find] read, by the session it gave.
+  /// What [find] read, by the session it gave, or [save] has written of it.
   static final Expando<Map<String, Object?>> _found = Expando();
 
   /// Saves [session] for [ttl]. Of one that [find] gave only what has been
@@ -89,6 +89,7 @@ final class McpSessionStore {
                 }
               }
               await cache.replace(key, jsonEncode(now), ttl: ttl);
+              _found[session] = json;
             }, interval: const Duration(milliseconds: 20)),
     );
     session.markSaved();

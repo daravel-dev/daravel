@@ -165,6 +165,21 @@ void main() {
     expect(logged, isNotEmpty);
   });
 
+  test('a session that is saved twice keeps the second change', () async {
+    await boot();
+    final queue = await sessions();
+    final session = (await queue.find(mcp.sessionId!))!;
+    for (final level in ['debug', 'info']) {
+      await server.handleMessage(
+        McpTestClient.jsonRpcRequest(5, 'logging/setLevel', {'level': level}),
+        McpExchange(session: session),
+      );
+      await queue.save(session);
+    }
+    final saved = await queue.find(mcp.sessionId!);
+    expect(saved!.logLevel, McpLogLevel.info);
+  });
+
   group('a newer stream', () {
     Future<EventReader> connect() async {
       final response = await app.handle(
