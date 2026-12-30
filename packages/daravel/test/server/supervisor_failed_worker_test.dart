@@ -138,6 +138,22 @@ Application hookThatWaitsApp() =>
         })
         .create();
 
+/// Its supervisor hook ends with the server; the one after it is counted.
+Application hookThatFollowsApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': partlyFailingDb})
+        .withLogLevel(LogLevel.critical)
+        .withSupervisorHook((app, supervisor) async {
+          unawaited(supervisor.stop());
+          await supervisor.done;
+          return () => lateHookStopped = true;
+        })
+        .withSupervisorHook((app, supervisor) {
+          probeHookCalls++;
+          return null;
+        })
+        .create();
+
 /// Where [worker1FailsBadShutdownApp] logs (a daily file).
 final String badShutdownLogs =
     '${Directory.systemTemp.path}${Platform.pathSeparator}'
@@ -321,6 +337,19 @@ void main() {
       lateHook.complete();
       await pumpEventQueue();
       expect(lateHookStopped, isTrue);
+    });
+
+    test('no hook runs after one that ends with the server', () async {
+      probeHookCalls = 0;
+      lateHookStopped = false;
+      await Application.serveWith(
+        hookThatFollowsApp,
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 2,
+      ).timeout(const Duration(seconds: 20));
+      await pumpEventQueue();
+      expect((probeHookCalls, lateHookStopped), (0, true));
     });
 
     test('a worker that fails to boot', () async {

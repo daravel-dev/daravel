@@ -3923,26 +3923,38 @@ final class Application {
           }
         }());
       }, failed);
+      // Who is first says so itself: a hook that ends with the server has
+      // completed [installed] by the time that this goes on.
+      final first = Completer<void>();
+      var hasStopped = false;
       var isLate = false;
-      await Future.any<void>([
+      unawaited(
         installed.future.then((stop) {
-          if (stop == null) {
-            return;
+          if (stop != null) {
+            isLate ? runZonedGuarded(stop, failed) : stops.add(stop);
           }
-          if (isLate) {
-            runZonedGuarded(stop, failed);
-          } else {
-            stops.add(stop);
+          if (!first.isCompleted) {
+            first.complete();
           }
         }),
-        supervisor.done,
-      ]);
-      if (!installed.isCompleted) {
-        isLate = true;
+      );
+      unawaited(
+        supervisor.done.then((_) {
+          hasStopped = true;
+          if (!first.isCompleted) {
+            isLate = true;
+            first.complete();
+          }
+        }),
+      );
+      await first.future;
+      if (isLate) {
         logger.warning(
           'The server has stopped while a supervisor hook was still at work. '
           'It is not waited for.',
         );
+      }
+      if (hasStopped) {
         break;
       }
     }
