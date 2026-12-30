@@ -4,6 +4,7 @@
 - `daravel_medialibrary`: a single-file or `onlyKeepLatest` collection always keeps the file that was just added, also when `setOrder` puts it before the others, and of the others the last in order. With `onlyKeepLatest(n)` of more than one, a file that is still being written does not count: the collection may hold one more than `n` until the next file is added.
 - `daravel_medialibrary`: `Media.url`, `path` and `toJson` of a media that was not read through its model call `registerMediaConversions` of a new model without attributes, as Spatie does, to know the file name of a conversion. One that needs an attribute may throw then; the name is taken from what is known of the type, as before.
 - `daravel_medialibrary`: `MediaLibrary.performConversions`, a `PerformConversionsJob` and `media:regenerate` read the row of the media again, locked, in a short transaction when they record what they made. The conversions that an upload makes itself do not.
+- `daravel_medialibrary`: `setCustomProperty` and `forgetCustomProperty` of a `Media` take a name with a dot for a path (`crop.x` is `x` in `crop`), as Spatie does. A row that has such a name as one key keeps it: reading finds it, and forgetting removes it.
 
 ### Fixed
 
@@ -19,3 +20,4 @@
 - `daravel_medialibrary`: a conversion that is defined differently for two collections (PNG for one, JPEG for the other) has the right file name for each. It went by whichever was asked for last, so a PNG could be stored as `.jpg`; and the URL of a PNG conversion ended in `.jpg` in a process that had not yet seen the model.
 - `daravel_medialibrary`: `addMediaFromUrl` refuses a `206 Partial Content` that holds only part of the file (`UnreachableUrl`). It did not ask for a part, and stored the part it got as the whole file.
 - `daravel_medialibrary`: a stream or a download without a length that passes `MEDIA_MAX_FILE_SIZE` within its first 64 KiB is refused at once, before a row is written. It read on for the rest of those, so one that stalled there kept the caller waiting, or failed with another error. Only for a limit below 64 KiB.
+- `daravel_medialibrary`: `setCustomProperty('crop.x', 1)` stores `{"crop": {"x": 1}}`, as in Laravel. It stored a key `crop.x`, which `getCustomProperty('crop.x')` and `hasCustomProperty` did not find, and `forgetCustomProperty('crop.x')` left the value in `crop` where it was.

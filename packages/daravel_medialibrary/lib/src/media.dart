@@ -140,24 +140,72 @@ final class Media extends Model {
       key: value == true,
   };
 
-  /// Whether the custom property [name] is set.
-  bool hasCustomProperty(String name) =>
-      dataGet(customProperties, name) != null;
+  /// Whether the custom property at the dot [path] is set, and not null.
+  bool hasCustomProperty(String path) => getCustomProperty(path) != null;
 
   /// The custom property at the dot [path].
-  Object? getCustomProperty(String path, [Object? defaultValue]) =>
-      dataGet(customProperties, path) ?? defaultValue;
+  Object? getCustomProperty(String path, [Object? defaultValue]) {
+    final value = _property(path);
+    return identical(value, _absent) ? defaultValue : value ?? defaultValue;
+  }
 
-  /// Sets a custom property; call [save] to store it.
-  Media setCustomProperty(String name, Object? value) {
-    setAttr('custom_properties', {...customProperties, name: value});
+  static const Object _absent = Object();
+
+  Object? _property(String path) {
+    final properties = customProperties;
+    // The exact key first, as Laravel's `Arr::get()`.
+    return properties.containsKey(path)
+        ? properties[path]
+        : dataGet(properties, path, _absent);
+  }
+
+  /// Sets the custom property at the dot [path] (`crop.x`), as Laravel's
+  /// `Arr::set()`; call [save] to store it.
+  Media setCustomProperty(String path, Object? value) {
+    setAttr(
+      'custom_properties',
+      _changed(customProperties, path.split('.'), (map, key) {
+        map[key] = value;
+      }),
+    );
     return this;
   }
 
-  /// Removes the custom property [name].
-  Media forgetCustomProperty(String name) {
-    setAttr('custom_properties', {...customProperties}..remove(name));
+  /// Removes the custom property at the dot [path], as Laravel's
+  /// `Arr::forget()`; call [save] to store it.
+  Media forgetCustomProperty(String path) {
+    final properties = customProperties;
+    if (!identical(_property(path), _absent)) {
+      final keys = properties.containsKey(path) ? [path] : path.split('.');
+      setAttr(
+        'custom_properties',
+        _changed(properties, keys, (map, key) => map.remove(key)),
+      );
+    }
     return this;
+  }
+
+  /// A copy of [value] after [change] of the last of [keys] in it. What is no
+  /// map or list on the way becomes a map.
+  static Object? _changed(
+    Object? value,
+    List<String> keys,
+    void Function(Map<String, Object?> map, String key) change,
+  ) {
+    final [key, ...rest] = keys;
+    final map = value is List<Object?>
+        ? {for (final (index, item) in value.indexed) '$index': item}
+        : {..._map(value)};
+    if (rest.isEmpty) {
+      change(map, key);
+    } else {
+      map[key] = _changed(map[key], rest, change);
+    }
+    return value is List &&
+            value.isNotEmpty &&
+            map.keys.indexed.every((entry) => entry.$2 == '${entry.$1}')
+        ? [...map.values]
+        : map;
   }
 
   /// Whether [conversion] was generated.
