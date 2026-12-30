@@ -223,7 +223,7 @@ final class CacheHeadersMiddleware implements Middleware {
 /// Compresses responses with gzip for clients that accept it
 /// (`Accept-Encoding: gzip`): bodies of at least [minLength] bytes with a
 /// compressible type (JSON, text, XML, SVG, JavaScript). Streams (server-sent
-/// events, downloads) are left alone. A strong `ETag` becomes weak, as the
+/// events, downloads) and a `206`, a part of a file, are left alone. A strong `ETag` becomes weak, as the
 /// bytes change with the encoding.
 ///
 /// A `304` of `cache.headers` ([CacheHeadersMiddleware]) gets the `ETag` and
@@ -303,6 +303,8 @@ final class CompressResponseMiddleware implements Middleware {
     if (bytes == null ||
         bytes.length < minLength ||
         response.status == 204 ||
+        // A part of the bytes that `Content-Range` counts.
+        response.status == 206 ||
         response.headers.has('content-encoding') ||
         !compressible(response.headers.first('content-type'))) {
       return response;

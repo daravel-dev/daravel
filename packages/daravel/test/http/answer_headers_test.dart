@@ -31,4 +31,29 @@ void main() {
       ]);
     });
   });
+
+  group('compression', () {
+    const accepting = {'accept-encoding': 'gzip'};
+    final slice = List<int>.filled(2048, 97);
+
+    test('leaves a part of a file as it is: its range counts the bytes of the '
+        'file', () async {
+      final response = await through(
+        const CompressResponseMiddleware(),
+        Response(
+          status: 206,
+          headers: Headers({
+            'content-type': 'text/plain',
+            'content-range': 'bytes 0-2047/4096',
+          }),
+          body: BytesBody(slice),
+        ),
+        headers: accepting,
+      );
+
+      expect(response.status, 206);
+      expect(response.headers.has('content-encoding'), isFalse);
+      expect((response.body as BytesBody).bytes, slice);
+    });
+  });
 }
