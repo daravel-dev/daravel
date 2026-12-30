@@ -1196,6 +1196,39 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a model or a role is named by a decimal key only', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await member('Ana');
+      await Role.create('agent');
+    });
+    Future<int?> run(List<String> args) => DartisanRunner(
+      () => builder(
+        {'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    ).run(args);
+    for (final command in ['permission:assign', 'permission:revoke']) {
+      for (final id in ['0x1', '+1', '-1', ' 1']) {
+        await expectLater(
+          run([command, '--', id, 'agent']),
+          throwsA(isA<UsageException>()),
+          reason: '$command "$id"',
+        );
+        await expectLater(
+          run([command, '--id', '--', '1', id]),
+          throwsA(isA<UsageException>()),
+          reason: '$command --id "$id"',
+        );
+      }
+    }
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 0);
+    });
+    expect(await run(['permission:assign', '--id', '1', '1']), 0);
+  });
+
   test('the commands take --team', () async {
     final app = await migrated();
     await app.run(() async {

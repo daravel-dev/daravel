@@ -190,6 +190,20 @@ abstract base class _AssignmentCommand extends DaravelCommand {
   /// one when null); how many assignments it added or removed.
   Future<int> apply(String type, Object id, Role role, {Object? team});
 
+  /// The key that [text] names: a number in decimal digits, or a text such
+  /// as a uuid. Not `0x7`, `+7` or `-7`, which Dart reads as a number, and
+  /// so as another key than the one that was meant.
+  Object _key(String text) {
+    final number = int.tryParse(text);
+    if (number != null && !RegExp(r'^[0-9]+$').hasMatch(text)) {
+      throw UsageException(
+        'A key is given in decimal digits; got "$text".',
+        usage,
+      );
+    }
+    return number ?? text;
+  }
+
   /// What to say when [apply] changed nothing; null when that is fine.
   String? unchanged(String type, Object id, Role role, {Object? team}) => null;
 
@@ -213,15 +227,16 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     }
     final Role role;
     if (argResults!['id'] == true) {
-      final roleId =
-          int.tryParse(roleName) ??
-          (throw UsageException('--id needs a role id, not $roleName.', usage));
+      final roleId = _key(roleName);
+      if (roleId is! int) {
+        throw UsageException('--id needs a role id, not $roleName.', usage);
+      }
       role = await Role.findById(roleId, guard: _guard(this));
     } else {
       role = await Role.findByName(roleName, guard: _guard(this));
     }
     final type = argResults!['model'] as String;
-    final model = int.tryParse(id) ?? id;
+    final model = _key(id);
     final changed = await apply(type, model, role, team: team);
     await PermissionRegistrar.current.forgetCachedPermissions();
     if (changed == 0) {
