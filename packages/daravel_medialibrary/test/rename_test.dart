@@ -126,6 +126,20 @@ void main() {
     });
   });
 
+  test('a conversion that media:clean deletes before the commit goes by the '
+      'new name all the same', () async {
+    await app.run(() async {
+      final media = await photo();
+      await DB.transaction(() async {
+        await (media..setAttr('file_name', 'b.png')).save();
+        // The command reads the row as it was: a-thumb.jpg is the only one
+        // that it expects.
+        await disk.delete('1/conversions/b-thumb.jpg');
+      });
+      expect(await files(), ['1/b.png', '1/conversions/b-thumb.jpg']);
+    });
+  });
+
   test('a name that no upload may have is refused', () async {
     await app.run(() async {
       final media = await photo();

@@ -68,12 +68,12 @@ Future<void> dropOldNames(Media media, String oldName) {
       return; // Renamed back meanwhile.
     }
     for (final (disk, from, to) in renamed) {
-      if (from.toLowerCase() == to.toLowerCase()) {
-        if (await disk.exists(from)) {
-          await disk.move(from, to);
-        }
-      } else if (await disk.exists(to)) {
+      // Not there under the new name: other letters only, or `media:clean`,
+      // which reads the row as it was, took the copy of a conversion away.
+      if (from.toLowerCase() != to.toLowerCase() && await disk.exists(to)) {
         await disk.delete(from);
+      } else if (await disk.exists(from)) {
+        await disk.move(from, to);
       }
     }
   });
