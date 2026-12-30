@@ -85,6 +85,10 @@ void main() {
         });
       expect(c.tryMake<A>(), isNull);
       expect(() => c.tryMake<B>(), missing);
+      // The same type, asked of another container by the factory of this one.
+      final other = Container();
+      c.bind<Counter>((_) => other.make<Counter>());
+      expect(() => c.tryMake<Counter>(), missing);
     });
 
     test('circular dependencies are detected', () {

@@ -492,8 +492,8 @@ final class Container {
   T? tryMake<T extends Object>({String? name}) {
     try {
       return make<T>(name: name);
-    } on BindingResolutionException catch (error) {
-      if (error.key != _canonical(BindingKey(T, name))) {
+    } on BindingResolutionException {
+      if (bound<T>(name: name)) {
         rethrow;
       }
       return null;
