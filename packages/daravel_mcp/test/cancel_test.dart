@@ -139,6 +139,83 @@ void main() {
     expect(kept.gap, isNull);
   });
 
+  group('a newer stream', () {
+    Future<EventReader> connect() async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'GET',
+          path: '/mcp',
+          headers: {...mcp.headers, 'accept': 'text/event-stream'},
+        ),
+      );
+      final reader = EventReader((response.body as StreamBody).stream);
+      addTearDown(reader.cancel);
+      return reader;
+    }
+
+    List<String?> numbers(EventReader reader) => [
+      for (final (id, _) in reader.events) id,
+    ];
+
+    test('that begins after a message the older has not read leaves that to '
+        'the older', () async {
+      await boot();
+      final queue = await sessions();
+      final older = await connect();
+      await wait(50);
+      late final EventReader newer;
+      final opened = Completer<void>();
+      // The older one has read message 1 and asks whose turn it is.
+      store.beforeGet = (key) async {
+        if (key.endsWith('.stream') &&
+            numbers(older).isEmpty &&
+            await queue.lastEvent(mcp.sessionId!) == 1) {
+          store.beforeGet = null;
+          await queue.push(mcp.sessionId!, {'n': 2});
+          newer = await connect();
+          opened.complete();
+        }
+      };
+      await queue.push(mcp.sessionId!, {'n': 1});
+      await opened.future;
+      await older.waitFor(() => older.done);
+      await wait(200);
+      expect(
+        [numbers(older), numbers(newer)],
+        [
+          ['1', '2'],
+          <String>[],
+        ],
+      );
+    });
+
+    test('does not send what the older sent while it began', () async {
+      await boot();
+      final queue = await sessions();
+      final older = await connect();
+      await wait(50);
+      store.beforePut = (key) async {
+        if (key.endsWith('.stream')) {
+          store.beforePut = null;
+          await queue.push(mcp.sessionId!, {'n': 1});
+          await older.waitFor(() => older.events.isNotEmpty);
+        }
+      };
+      final newer = await connect();
+      await queue.push(mcp.sessionId!, {'n': 2});
+      await older.waitFor(() => older.done);
+      await newer.waitFor(() => newer.events.isNotEmpty);
+      await wait(200);
+      expect(
+        [numbers(older), numbers(newer)],
+        [
+          ['1'],
+          ['2'],
+        ],
+      );
+    });
+  });
+
   group('two requests at once', () {
     test('each keep what they changed in the session', () async {
       await boot();
@@ -197,19 +274,23 @@ final class _Watched implements ReplacingCacheStore, TouchableCacheStore {
   final Set<String> keys = {};
   int reads = 0;
   Completer<void>? hold;
+  Future<void> Function(String key)? beforeGet;
+  Future<void> Function(String key)? beforePut;
   String? refuse;
 
   @override
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> get(String key) {
+  Future<Object?> get(String key) async {
     reads++;
+    await beforeGet?.call(key);
     return _store.get(key);
   }
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    await beforePut?.call(key);
     if (refuse case final part? when key.contains(part)) {
       throw StateError('no room');
     }
@@ -222,6 +303,9 @@ final class _Watched implements ReplacingCacheStore, TouchableCacheStore {
 
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (refuse case final part? when key.contains(part)) {
+      throw StateError('no room');
+    }
     if (key.endsWith('.session')) {
       await hold?.future;
     }

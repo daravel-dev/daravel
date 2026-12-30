@@ -605,14 +605,21 @@ final class McpHttpEndpoint {
       return refusal;
     }
     final id = found.session!.id!;
+    // Claimed first and counted then: a message that comes in between is one
+    // of the older stream, which waits to hear where this one begins.
+    var owner = McpSessionStore.newId();
+    await store.claimStream(id, owner);
     final last = await store.lastEvent(id);
     final seen = int.tryParse(request.header('last-event-id') ?? '') ?? last;
     // A number that was not given yet: the store has lost the count, and all
     // that it has counted since is new to the client.
     final start = max(seen > last ? 0 : seen, max(0, last - store.replay));
-    // It says where this stream begins: the older one ends there.
-    final owner = '${McpSessionStore.newId()} $start';
-    await store.claimStream(id, owner);
+    final claim = owner;
+    owner = '$claim $start';
+    // Unless a newer one still has claimed it by now.
+    if (await store.streamOwner(id) == claim) {
+      await store.claimStream(id, owner);
+    }
     return Response.sse(
       _outbox(store, id, owner, start, config.streamPollInterval),
       endStreamWith: null,
@@ -639,6 +646,9 @@ final class McpHttpEndpoint {
     int? gap;
     var gapPolls = 0;
     var ticks = 0;
+    // The last message of this stream, once a newer one has begun.
+    int? end;
+    var unsaid = 0;
 
     void stop() {
       if (stopped) {
@@ -660,6 +670,7 @@ final class McpHttpEndpoint {
           stop();
           return;
         }
+        final known = end != null;
         final batch = await store.eventsAfter(
           id,
           cursor,
@@ -667,23 +678,35 @@ final class McpHttpEndpoint {
         );
         // Asked once they are read: a newer stream that has begun by now
         // sends them itself.
-        final current = looks || batch.events.isNotEmpty
-            ? await store.streamOwner(id)
-            : owner;
-        final end = current == owner
-            ? null
-            : int.tryParse(current?.split(' ').last ?? '') ?? cursor;
+        if (!known && (looks || unsaid > 0 || batch.events.isNotEmpty)) {
+          final current = await store.streamOwner(id);
+          if (current != owner) {
+            final parts = (current ?? '').split(' ');
+            end = parts.length < 2 ? null : int.tryParse(parts[1]);
+            if (end == null) {
+              // It has not said yet where it begins; it may never.
+              if (current != null && ++unsaid < 3) {
+                return;
+              }
+              end = cursor;
+            }
+          }
+        }
+        final last = end;
         for (final (number, text) in batch.events) {
           if (stopped) {
             return;
           }
-          if (end != null && number > end) {
+          if (last != null && number > last) {
             break;
           }
           controller.add(SseEvent(text, event: 'message', id: '$number'));
           cursor = number;
         }
-        if (end != null && (batch.gap ?? end + 1) > end) {
+        // Not before the end is reached: it may lie behind what had been read
+        // when the newer stream was seen. What a look after that has not found
+        // is not there.
+        if (last != null && (cursor >= last || (known && batch.gap == null))) {
           stop();
           return;
         }
