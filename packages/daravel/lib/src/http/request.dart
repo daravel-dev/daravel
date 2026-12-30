@@ -2388,19 +2388,33 @@ void _putQueryValue(
   if (next.isEmpty) {
     // `[]` appends at the next integer index, as in PHP: one past the
     // highest integer key so far.
-    next = '${nextIndex[child] ?? 0}';
+    final index = nextIndex[child] ?? 0;
+    if (index < 0) {
+      return; // Nothing goes behind the largest number, as in PHP.
+    }
+    next = '$index';
   }
   _putQueryValue(child, next, segments.sublist(1), value, nextIndex);
 }
 
-/// Keeps the next `[]` index of [map] one past its highest integer key.
+/// Keeps the next `[]` index of [map] one past its highest integer key: a
+/// number as PHP writes it, so not `05` or `+5`. Negative once the largest
+/// number is taken.
 void _noteKey(
   Map<String, Object?> map,
   String key,
   Map<Map<String, Object?>, int> nextIndex,
 ) {
+  if (key != '0') {
+    // What int.tryParse takes besides: a sign, leading zeros, 0x, spaces.
+    final first = key.isEmpty ? 0 : key.codeUnitAt(0);
+    if (first < 0x31 || first > 0x39 || key.codeUnitAt(key.length - 1) < 0x30) {
+      return;
+    }
+  }
   final number = int.tryParse(key);
-  if (number != null && number >= (nextIndex[map] ?? 0)) {
+  final next = nextIndex[map] ?? 0;
+  if (number != null && next >= 0 && number >= next) {
     nextIndex[map] = number + 1;
   }
 }

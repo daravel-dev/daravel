@@ -165,6 +165,27 @@ void main() {
       );
     });
 
+    group('[] appends as PHP does', () {
+      test('only behind a whole number as PHP writes it', () {
+        expect(parseQueryString('a[%2B5]=x&a[]=y'), {
+          'a': {'+5': 'x', '0': 'y'},
+        });
+        expect(parseQueryString('a[05]=x&a[]=y&a[-0]=z&a[]=w'), {
+          'a': {'05': 'x', '0': 'y', '-0': 'z', '1': 'w'},
+        });
+        expect(parseQueryString('a[0x10]=x&a[%205]=z&a[5%20]=w&a[]=y'), {
+          'a': {'0x10': 'x', ' 5': 'z', '5 ': 'w', '0': 'y'},
+        });
+      });
+
+      test('and nowhere behind the largest number', () {
+        expect(parseQueryString('a[9223372036854775807]=x&a[]=y&a[]=z&b=1'), {
+          'a': {'9223372036854775807': 'x'},
+          'b': '1',
+        });
+      });
+    });
+
     test(
       'many [] appends parse in linear time (issue #166)',
       () {
