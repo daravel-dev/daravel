@@ -369,6 +369,9 @@ base mixin InteractsWithMedia on Model {
             for (final item in loaded)
               if (item.collectionName == collection) item,
           ]);
+    for (final item in items) {
+      rememberOwner(item, this);
+    }
     return [
       for (final item in items)
         if (filter == null || filter(item)) item,

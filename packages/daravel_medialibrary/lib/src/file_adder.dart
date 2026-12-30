@@ -618,6 +618,7 @@ final class FileAdder {
       );
       return media;
     }
+    rememberOwner(stored, _subject);
     rememberLoadedMedia(_subject, stored);
     return stored;
   }

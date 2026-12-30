@@ -93,18 +93,39 @@ abstract final class MediaLibrary {
     return owner is InteractsWithMedia ? owner : null;
   }
 
-  /// The file name of [conversion] of [media]: the conversion's own rules
-  /// when the owner defines it, else Spatie's default (a JPEG).
+  /// The file name of [conversion] of [media]: by the conversion's own rules
+  /// when its model defines it, else Spatie's default (a JPEG). The model is
+  /// the one [media] was read from, else a new one without attributes, as
+  /// Spatie's `ConversionCollection` makes it; when the definitions need an
+  /// attribute it lacks, those of the last model of its type are taken.
   static String conversionFileName(Media media, String conversion) {
-    final known = _conversionCache[media.modelType]?[conversion];
+    final known =
+        _definitionFor(media, conversion) ??
+        _conversionCache[media.modelType]?[conversion];
     return (known ?? Conversion(conversion)).fileName(media.fileName);
+  }
+
+  static Conversion? _definitionFor(Media media, String conversion) {
+    try {
+      final model =
+          rememberedOwner(media) ?? definitionFor(media.modelType)?.factory();
+      return model is InteractsWithMedia
+          ? model
+                .mediaConversions(media)
+                .where((c) => c.name == conversion)
+                .lastOrNull
+          : null;
+    } on Object {
+      return null; // An attribute that a new model does not have.
+    }
   }
 
   static final Map<String, Map<String, Conversion>> _conversionCache = {};
 
-  /// Remembers [owner]'s conversions so [Media.url] names their files
-  /// without loading the owner.
+  /// The conversions that [owner] defines for [media], remembered so that
+  /// [Media.url] names their files.
   static List<Conversion> conversionsOf(InteractsWithMedia owner, Media media) {
+    rememberOwner(media, owner);
     final conversions = owner.mediaConversions(media);
     _conversionCache[media.modelType] = {
       ...?_conversionCache[media.modelType],

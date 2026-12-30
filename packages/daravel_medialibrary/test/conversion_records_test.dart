@@ -9,7 +9,7 @@ import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
 /// What `generated_conversions` says after conversions that fail, or that two
-/// workers make at the same time. On SQLite, and
+/// workers make at the same time, and the names of their files. On SQLite, and
 /// with `DARAVEL_TEST_PG` and `DARAVEL_TEST_MYSQL` on those servers: they drop
 /// and create the tables `scans` and `media`.
 void main() {
@@ -56,7 +56,7 @@ void _tests(Map<String, String> Function(String dir) env) {
           'MEDIA_DISK': 'gated',
           ...env(dir.path),
         })
-        .withModels([_Scan.definition])
+        .withModels([_Scan.definition, _Logo.definition])
         .create();
     await app.boot();
     await app.run(() async {
@@ -164,6 +164,51 @@ void _tests(Map<String, String> Function(String dir) env) {
       expect(await Media.query().count(), 0);
     });
   });
+
+  test('the file of a conversion is named by the definition for its own '
+      'media', () async {
+    await app.run(() async {
+      final owner = await _Logo.definition.query().create({'title': 'A'});
+      Future<Media> of(String collection) => owner
+          .addMediaFromBytes(_png(), fileName: 'a.png')
+          .toMediaCollection(collection);
+      final (logo, photo) = (await of('logos'), await of('photos'));
+      // Another request asks for a photo while the logo is converted.
+      disk.whileReading = () => MediaLibrary.conversionsOf(owner, photo);
+      await MediaLibrary.performConversions(await read(logo), now: true);
+      expect(await disk.files('${logo.id}/conversions'), [
+        '${logo.id}/conversions/a-thumb.png',
+      ]);
+
+      // Read without its model, as in an isolate that has not seen it yet.
+      final row = await read(logo);
+      MediaLibrary.conversionsOf(owner, photo);
+      expect(row.path('thumb'), endsWith('a-thumb.png'));
+      expect((await read(photo)).path('thumb'), endsWith('a-thumb.jpg'));
+      expect(await disk.exists(row.path('thumb')), isTrue);
+    });
+  });
+
+  test('and by the model it was read from', () async {
+    await app.run(() async {
+      final owners = [
+        for (final title in ['png', 'gif'])
+          await _Logo.definition.query().create({'title': title}),
+      ];
+      for (final owner in owners) {
+        await owner
+            .addMediaFromBytes(_png(), fileName: 'a.png')
+            .toMediaCollection('titled');
+      }
+      final [png, gif] = [
+        for (final owner in owners) (await owner.getMedia('titled')).single,
+      ];
+      expect(png.path('thumb'), endsWith('a-thumb.png'));
+      expect(gif.path('thumb'), endsWith('a-thumb.gif'));
+      // Without it, the definitions that need no attribute of the model.
+      expect((await read(gif)).path('small'), endsWith('a-small.jpg'));
+    });
+  });
 }
 
 Uint8List _png() => img.encodePng(img.Image(width: 60, height: 40));
@@ -185,6 +230,28 @@ final class _Scan extends Model with InteractsWithMedia {
       addMediaConversion('preview').width(0).queued();
     } else {
       addMediaConversion('preview').width(30).queued();
+    }
+  }
+}
+
+final class _Logo extends Model with InteractsWithMedia {
+  static final ModelDefinition<_Logo> definition = ModelDefinition<_Logo>(
+    table: 'scans',
+    factory: _Logo.new,
+    fillable: ['title'],
+  );
+
+  @override
+  ModelDefinition<_Logo> get modelDefinition => definition;
+
+  @override
+  void registerMediaConversions([Media? media]) {
+    final thumb = addMediaConversion('thumb').width(20).queued();
+    switch (media?.collectionName) {
+      case 'logos':
+        thumb.format(ImageFormat.png);
+      case 'titled':
+        thumb.format(ImageFormat.values.byName(getAttr<String>('title')));
     }
   }
 }
@@ -247,8 +314,14 @@ final class _GatedDisk implements Disk {
     await _inner.put(path, contents);
   }
 
+  /// Called while a file is read.
+  void Function()? whileReading;
+
   @override
-  Future<Uint8List> getBytes(String path) => _inner.getBytes(path);
+  Future<Uint8List> getBytes(String path) {
+    whileReading?.call();
+    return _inner.getBytes(path);
+  }
 
   @override
   Future<bool> exists(String path) => _inner.exists(path);

@@ -2,6 +2,7 @@
 
 - `daravel_medialibrary`: `media:clean` leaves directories without a row that it deleted before, and prints each as `Left` with the reason: those with a file written within the last hour (the next run takes them), empty ones, and those that hold more than one file or a directory other than `conversions` and `responsive-images`. A directory whose id has a row on another disk stays without a word, as with Spatie, so what is left of a media that was moved to another disk is deleted by hand.
 - `daravel_medialibrary`: a single-file or `onlyKeepLatest` collection always keeps the file that was just added, also when `setOrder` puts it before the others, and of the others the last in order. With `onlyKeepLatest(n)` of more than one, a file that is still being written does not count: the collection may hold one more than `n` until the next file is added.
+- `daravel_medialibrary`: `Media.url`, `path` and `toJson` of a media that was not read through its model call `registerMediaConversions` of a new model without attributes, as Spatie does, to know the file name of a conversion. One that needs an attribute may throw then; the name is taken from what is known of the type, as before.
 - `daravel_medialibrary`: `MediaLibrary.performConversions`, a `PerformConversionsJob` and `media:regenerate` read the row of the media again, locked, in a short transaction when they record what they made. The conversions that an upload makes itself do not.
 
 ### Fixed
@@ -15,3 +16,4 @@
 - `daravel_medialibrary`: two workers that make different conversions of one media at the same time (a job and `media:regenerate`) both record theirs in `generated_conversions`. The later one wrote what it had read before, so `hasGeneratedConversion` said no for a file that was there, and `availableUrl` gave the original.
 - `daravel_medialibrary`: when a conversion fails, or the disk that it is written to, those written before it are recorded. Their files were there and the row said nothing of them.
 - `daravel_medialibrary`: conversions of a media that is deleted while they are made leave no files behind.
+- `daravel_medialibrary`: a conversion that is defined differently for two collections (PNG for one, JPEG for the other) has the right file name for each. It went by whichever was asked for last, so a PNG could be stored as `.jpg`; and the URL of a PNG conversion ended in `.jpg` in a process that had not yet seen the model.

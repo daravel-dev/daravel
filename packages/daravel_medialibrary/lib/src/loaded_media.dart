@@ -95,3 +95,12 @@ void forgetLoadedMedia(Model owner, Set<int> ids) {
     );
   }
 }
+
+final Expando<Model> _owners = Expando();
+
+/// Remembers that [media] was read from [owner], whose attributes its
+/// conversions may be defined by.
+void rememberOwner(Media media, Model owner) => _owners[media] = owner;
+
+/// The model of [rememberOwner], or null.
+Model? rememberedOwner(Media media) => _owners[media];
