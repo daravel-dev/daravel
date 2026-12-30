@@ -18,3 +18,4 @@
 - The JSON schema of `string|numeric`, `string|integer` and `integer|regex:...` (a phone number, a code) is that of a text. It was that of a number, which the server refuses, while the schema refused each text that the server takes. The bounds of `min` and `max` beside them are of the number and are left out.
 - The JSON schema of a `regex` with a flag (`/^[a-z]+$/i`) has no `pattern`: the flag was lost, and the schema refused `ABC`. Nor has one that is no pattern of JSON Schema (`\_`), for which a validator refuses the whole document.
 - The JSON schema of `min`, `max`, `size` and `between` on a text or a list has whole numbers from zero on as its lengths: `min:1.5` gave `minLength: 1.5`, and `min:-1` a negative one, which are no JSON Schema.
+- The JSON schema of `present|nullable|confirmed` does not ask for `<field>_confirmation`: the server takes the field as `null` without it.

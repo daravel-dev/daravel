@@ -133,7 +133,7 @@ final class _Node {
   List<int> _demandsWithout(String gone, {bool goneIsNull = false}) => [
     if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
     for (final of in confirms)
-      if (_repeats(of)) of.order,
+      if (_repeats(of) && of._isNeverNull) of.order,
     ..._demandsBelowWithout(gone, goneIsNull: goneIsNull),
   ];
 
@@ -236,18 +236,19 @@ final class _Node {
 
   bool get _takesNull => !_neverNull && rules.any(_canBe<NullableRule>);
 
-  /// Whether a field that is always sent refuses null, and so its repetition
-  /// here: by a rule such as `required`, or by its type without `nullable`.
-  bool get _repeatsNoNull => confirms.any(
-    (of) =>
-        _repeats(of) &&
-        (of._neverNull ||
-            !of._takesNull &&
-                of.rules.any(
-                  (rule) =>
-                      rule is ArrayRule || rule.schemaHint.containsKey('type'),
-                )),
-  );
+  /// Whether the rules of this field alone refuse null: one such as
+  /// `required`, or its type without `nullable`. A field that is null needs no
+  /// other to repeat it: a missing one is null as well.
+  bool get _isNeverNull =>
+      rules.any(_refusesNull) ||
+      !rules.any(_canBe<NullableRule>) &&
+          rules.any(
+            (rule) => rule is ArrayRule || rule.schemaHint.containsKey('type'),
+          );
+
+  /// Whether null is refused here for a field that is always sent.
+  bool get _repeatsNoNull =>
+      confirms.any((of) => _repeats(of) && of._isNeverNull);
 
   /// The schema of a field without rules of its own, by those it repeats.
   /// Its type is that of the fields that are always sent, where one is.

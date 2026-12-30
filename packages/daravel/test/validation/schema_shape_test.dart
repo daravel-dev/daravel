@@ -281,6 +281,26 @@ void main() {
       }
     });
 
+    test('is not asked for where the field is sent as null', () async {
+      for (final rules in const [
+        {'pin': 'present|nullable|string|confirmed'},
+        {'pin': 'present|confirmed'},
+      ]) {
+        expect(schema(rules)['required'], ['pin'], reason: '$rules');
+        expect(
+          await Validator(const {'pin': null}, rules).passes(),
+          isTrue,
+          reason: '$rules',
+        );
+      }
+      for (final rules in const [
+        {'pin': 'present|string|confirmed'},
+        {'pin': 'required|nullable|confirmed'},
+      ]) {
+        expect(schema(rules)['required'], ['pin', 'pin_confirmation']);
+      }
+    });
+
     test('two fields that repeat each other', () {
       final of = schema({
         'a': 'required|string|confirmed:b',
