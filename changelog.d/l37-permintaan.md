@@ -2,3 +2,8 @@
 
 - A WebSocket on which the client sent a PING while the close frame of the server was on its way out no longer logs `Uncaught error in the server's zone: Bad state: Cannot add event after closing`, and what the client sent behind the PING is still read.
 - `a[05]=x`, `a[+5]=x` and other keys that are no number as PHP writes one no longer count for the next `a[]`, in a query, a form and `parseQueryString`: it is `0`, as in PHP. Behind `a[9223372036854775807]` nothing is appended any more, where the next keys were negative.
+- A request body that was refused, or that could not be read or parsed, is no longer an empty one for whoever asks for it next: malformed JSON or a multipart form that is cut off, caught by a middleware, was no input at all to the route behind it. Two reads at the same moment (`Future.wait` over two `request.input()`) both get the body, where the second got an empty one. A body refused for its declared `Content-Length` can be read once `maxBodyBytes` allows it.
+
+### Upgrade notes
+
+- `request.body()`, `all()`, `input()` and `bytes()` throw the same error again when the body of the request was refused or could not be parsed before. An application that catches the error of a first read and goes on without the body gives it one with `request.replace({})`.

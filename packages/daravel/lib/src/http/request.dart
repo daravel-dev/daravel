@@ -978,6 +978,9 @@ final class Request {
       _ofBody.cacheHandedOut = true;
       return cached;
     }
+    if (_bodyOrNull case final body? when body.hasBegun) {
+      return _bytesOnceRead(body);
+    }
     _refuseGone();
     final declared = contentLength;
     if (declared != null) {
@@ -988,7 +991,22 @@ final class Request {
     if (stream == null) {
       return _bodyBytes = const <int>[];
     }
+    _ofBody.isReading = true;
     return _readAll(stream);
+  }
+
+  /// What the read of [body] that is under way gives, or gave: whoever asks
+  /// meanwhile or afterwards gets that, and not an empty body. Not the future
+  /// of the one that began it: it may be of another zone, which an error does
+  /// not leave.
+  Future<List<int>> _bytesOnceRead(_BodyState body) async {
+    if (body.isReading) {
+      await body.whenRead;
+    }
+    if (body.unreadable case (final error, final stackTrace)?) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+    return _bytes();
   }
 
   /// All of [source] as [_bodyBytes], limited as [_guarded] limits it, with
@@ -1001,6 +1019,9 @@ final class Request {
       _ofBody.abortRead = null;
       // It hears nothing of [subscription] from here on.
       _refuseRest(subscription);
+      _ofBody
+        ..unreadable = (error, StackTrace.empty)
+        ..end();
       read.completeError(error);
     }
 
@@ -1016,8 +1037,14 @@ final class Request {
       // The connection, not the application ([_bodyReadError]).
       onError: (Object error, StackTrace stackTrace) {
         _ofBody.abortRead = null;
-        void fail([Object? _, StackTrace? _]) =>
-            read.completeError(_bodyReadError(error), stackTrace);
+        void fail([Object? _, StackTrace? _]) {
+          final failure = _bodyReadError(error);
+          _ofBody
+            ..unreadable = (failure, stackTrace)
+            ..end();
+          read.completeError(failure, stackTrace);
+        }
+
         subscription.cancel().then(fail, onError: fail);
       },
       onDone: () {
@@ -1026,6 +1053,7 @@ final class Request {
           _ofBody.isStreamedAway = false; // There was none.
         }
         read.complete(_bodyBytes = body.take());
+        _ofBody.end();
       },
     );
     _ofBody.abortRead = refuse;
@@ -1209,7 +1237,7 @@ final class Request {
   void detachBody() {
     if (_bodyStream != null && _declaresBody) {
       _ofBody.isGone = true;
-    } else {
+    } else if (!(_bodyOrNull?.hasBegun ?? false)) {
       _bodyBytes ??= const <int>[];
     }
     _bodyStream = null;
@@ -1270,10 +1298,17 @@ final class Request {
     final cached = _bodyBytes;
     final stream = _bodyStream;
     if (cached == null && !_isBodyGone) {
+      if (_bodyOrNull case final body? when body.hasBegun) {
+        return _streamOnceRead(body);
+      }
       _bodyStream = null;
       _bodyBytes = const <int>[];
     }
     return _limited(cached, stream);
+  }
+
+  Stream<List<int>> _streamOnceRead(_BodyState body) async* {
+    yield await _bytesOnceRead(body);
   }
 
   Stream<List<int>> _limited(
@@ -1293,7 +1328,11 @@ final class Request {
         _enforceLimit(declared);
       } on PayloadTooLargeHttpException {
         // Refused unread: it stays the server's to discard.
-        _bodyStream ??= stream;
+        if (stream != null) {
+          _bodyStream = stream;
+          _bodyBytes = null;
+          _ofBody.isStreamedAway = false;
+        }
         rethrow;
       }
     }
@@ -1381,18 +1420,18 @@ final class Request {
 
   /// [body], at once when its bytes are here already.
   FutureOr<Object?> _body() {
-    if (_ofBody.inputVarsError case final error?) {
-      throw error;
-    }
-    if (_ofBody.read != _BodyRead.not) {
-      return _ofBody.parsed;
+    final body = _ofBody..throwIfUnparsable();
+    if (body.read != _BodyRead.not) {
+      return body.parsed;
     }
     _refuseGone();
     final declared = headers.contentType;
     final type = BodyType.of(declared);
     final boundary = type.isMultipart ? multipartBoundary(declared) : null;
     if (boundary != null) {
-      return _multipartBody(boundary);
+      return body.isReading || body.isParsing
+          ? _bodyOnceRead(body)
+          : _multipartBody(boundary);
     }
     final raw = _bytes();
     return raw is Future<List<int>>
@@ -1400,24 +1439,59 @@ final class Request {
         : _parseBody(raw, type);
   }
 
-  Future<Object?> _multipartBody(String boundary) async {
-    _ofBody.read = _BodyRead.parsed;
-    final multipart = await parseMultipart(
-      _limitedBody(),
-      boundary,
-      limits: multipartLimits,
-    );
-    _ofBody.uploads.addAll(multipart.files);
-    if (multipart.files.isNotEmpty) {
-      _scheduleCleanup();
-    }
-    return _ofBody.parsed = multipart.fields;
+  /// What [_body] gives once the form that is being read is there.
+  Future<Object?> _bodyOnceRead(_BodyState body) async {
+    await body.whenRead;
+    return _body();
   }
 
+  Future<Object?> _multipartBody(String boundary) async {
+    final form = _limitedBody();
+    final body = _ofBody..isParsing = true;
+    try {
+      final multipart = await parseMultipart(
+        form,
+        boundary,
+        limits: multipartLimits,
+      );
+      body
+        ..read = _BodyRead.parsed
+        ..uploads.addAll(multipart.files);
+      if (multipart.files.isNotEmpty) {
+        _scheduleCleanup();
+      }
+      return body.parsed = multipart.fields;
+    } catch (error, stackTrace) {
+      // Refused unread, a higher limit may let it in.
+      if (!hasUnreadBody) {
+        body.unparsable = (error, stackTrace);
+      }
+      rethrow;
+    } finally {
+      body.end();
+    }
+  }
+
+  /// [raw] as [body] has it. One that cannot be parsed is refused each time
+  /// it is asked for: it is not an empty one.
   Object? _parseBody(List<int> raw, BodyType type) {
-    _ofBody.read = _BodyRead.parsed;
+    final body = _ofBody..throwIfUnparsable();
+    if (body.read != _BodyRead.not) {
+      return body.parsed; // Two asked while it was read.
+    }
+    try {
+      body.parsed = _parsed(raw, type);
+    } on HttpException catch (error, stackTrace) {
+      body.unparsable = (error, stackTrace);
+      rethrow;
+    }
+    body.read = _BodyRead.parsed;
+    return body.parsed;
+  }
+
+  Object? _parsed(List<int> raw, BodyType type) {
     if (raw.isEmpty) {
-      return _ofBody.parsed = null;
+      return null;
     }
     if (type.isJson) {
       final refuseAbove = maxJsonDepth;
@@ -1434,7 +1508,7 @@ final class Request {
         final reader = JsonReader(raw, below: lowest);
         final value = reader.read();
         if (!reader.gaveUp) {
-          return _ofBody.parsed = value;
+          return value;
         }
         if (reader.keysCollide) {
           _refuseKeys();
@@ -1455,14 +1529,14 @@ final class Request {
         if (emptyFrom != null && nesting >= emptyFrom) {
           // PHP's json_decode gives null past its depth, and Laravel's
           // `(array) null` is no input at all.
-          return _ofBody.parsed = <String, Object?>{};
+          return <String, Object?>{};
         }
       }
       if (jsonKeysCollide(raw)) {
         _refuseKeys();
       }
       try {
-        return _ofBody.parsed = decodeJsonBody(raw);
+        return decodeJsonBody(raw);
       } on FormatException catch (error) {
         throw BadRequestHttpException('Malformed JSON body: ${error.message}');
       }
@@ -1475,13 +1549,12 @@ final class Request {
       if (limit != null) {
         if (_overInputVars(_countInputVars(raw, limit), limit)
             case final error?) {
-          _ofBody.inputVarsError = error;
           throw error;
         }
       }
-      return _ofBody.parsed = parseQueryString(_lenientUtf8.decode(raw));
+      return parseQueryString(_lenientUtf8.decode(raw));
     }
-    return _ofBody.parsed = _lenientUtf8.decode(raw);
+    return _lenientUtf8.decode(raw);
   }
 
   static Never _refuseKeys() => throw const BadRequestHttpException(
@@ -1642,6 +1715,7 @@ final class Request {
 
   void _setBody(Map<String, Object?> fields) {
     _ofBody.parsed = fields;
+    _ofBody.unparsable = null;
     _ofBody.read = _BodyRead.parsed;
     _ofBody.transformedBy = _ofBody.transformers.length;
     _ofBody.input = null;
@@ -2068,7 +2142,39 @@ final class _QueryRead {
 final class _BodyState {
   _BodyRead read = _BodyRead.not;
   Object? parsed;
-  BadRequestHttpException? inputVarsError;
+
+  /// Whether the bytes are being read.
+  bool isReading = false;
+
+  /// Whether the form is.
+  bool isParsing = false;
+
+  /// Why the bytes could not be read.
+  (Object, StackTrace)? unreadable;
+
+  /// Why the body could not be parsed: it is refused each time, and is not an
+  /// empty one.
+  (Object, StackTrace)? unparsable;
+
+  /// Whether what the client sent is no longer to be had from the connection.
+  bool get hasBegun => isReading || unreadable != null;
+
+  Completer<void>? _ended;
+
+  /// Completes, never with an error, when what is under way has ended.
+  Future<void> get whenRead => (_ended ??= Completer<void>()).future;
+
+  void end() {
+    isReading = isParsing = false;
+    _ended?.complete();
+    _ended = null;
+  }
+
+  void throwIfUnparsable() {
+    if (unparsable case (final error, final stackTrace)?) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
 
   /// See [Request.all].
   Map<String, Object?>? input;
