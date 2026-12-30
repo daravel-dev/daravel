@@ -439,6 +439,20 @@ void main() {
       expect(received, isEmpty);
     });
 
+    test(
+      'a file that grows while it is sent goes as it was measured',
+      () async {
+        final log = file('app.log', utf8.encode('one\n'));
+        final response = await HttpClientFactory()
+            .request()
+            .attach('f', _GrowingFile(log))
+            .post(url());
+        expect(response.status, status);
+        expect(utf8.decode(received.single.parts.single.bytes), 'one\n');
+        expect(log.readAsStringSync(), 'one\ntwo\n');
+      },
+    );
+
     test('a file is sent again on retry, a stream is not', () async {
       status = 500;
       final response = await HttpClientFactory(sleep: (_) async {})
@@ -546,6 +560,30 @@ final class _StalledFile implements File {
 
   @override
   Future<int> length() => Completer<int>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A log that gets another line after its length was asked for.
+final class _GrowingFile implements File {
+  _GrowingFile(this.file);
+
+  final File file;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<int> length() async {
+    final length = await file.length();
+    file.writeAsStringSync('two\n', mode: FileMode.append);
+    return length;
+  }
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) =>
+      file.openRead(start, end);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

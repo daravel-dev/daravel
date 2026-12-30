@@ -17,6 +17,7 @@
 - HTTP client: `asForm()` sends a `json:` map as Laravel does, with `http_build_query`: `items[0][price]=p_1` for lists and maps, `1` and `0` for booleans, and nothing for `null`. The other side got `[{price: p_1}]`, `true` and the text `null`.
 - HTTP client: a JSON `Content-Type` that the caller has set (`application/vnd.api+json`) is sent with a `json:` body; it was replaced by `application/json`. `ClientRequest.isJson` knows such a type too, as in Laravel.
 - HTTP client: an answer that is not compressed as its `Content-Encoding` says throws a `ConnectionException`, as in Laravel, which `retry()` and `breaker()` see; a `FormatException` of `dart:io` came out.
+- HTTP client: an attached file that grows while it is sent, such as a log, goes out as long as it was at first. The upload failed with "Content size exceeds specified contentLength".
 
 ### Upgrade notes
 

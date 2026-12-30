@@ -1832,11 +1832,14 @@ final class _Attachment {
           ? null
           : lookupMimeType(filename!) ?? 'application/octet-stream');
 
+  /// The length of a file when it was last asked for.
+  int? _measured;
+
   /// The length of the contents, or null for a stream without one.
   Future<int?> size() async => switch (contents) {
     final String text => utf8.encode(text).length,
     final List<int> bytes => bytes.length,
-    final io.File file => await file.length(),
+    final io.File file => _measured = await file.length(),
     _ => length,
   };
 
@@ -1848,7 +1851,9 @@ final class _Attachment {
       case final List<int> bytes:
         yield bytes;
       case final io.File file:
-        yield* file.openRead();
+        // Not what was written to it since: a log would be longer than the
+        // request has said.
+        yield* file.openRead(0, _measured);
       case final Stream<List<int>> stream:
         final expected = length;
         var count = 0;
