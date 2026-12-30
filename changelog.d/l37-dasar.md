@@ -4,7 +4,7 @@
 - `withJobs`: the `configure` of every call runs, in order. Only that of the last call did; an application that calls it twice to replace the first one passes it once.
 - The boot refuses an `UPSTREAM_SHADOW_SAMPLE` that is no number (`1%`, `0,01`) and, with a sample above 0, such an `UPSTREAM_SHADOW_MAX_CONCURRENCY`. It took them for unset: no request was compared, or four at a time.
 - `Container.tryMake` throws when the type is registered and something it needs is not. It answered `null`, as for a type that nobody registered.
-- Every call of `withEvents`, `withSchedule` and `withRateLimits` applies, in order, where only the last one did. An application that calls one of them twice with the same listeners or tasks runs them twice now: leave one call out. A second `withExceptions` still takes the place of the first.
+- Every call of `withEvents`, `withSchedule` and `withRateLimits` applies, in order, where only the last one did. An application that calls one of them twice with the same listeners or tasks runs them twice now, and the same queued listener in two calls stops the boot (`Queued listener [...] is registered twice.`): leave one call out. A second `withExceptions` still takes the place of the first.
 
 ### Fixed
 

@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- `package:dartisan_cli` exports a new name, `ProfileCommand`, and `dartisan` has a new command `profile`: a command of your own with that name (`bootstrap/commands.dart`) needs another one.
+- `package:dartisan_cli` exports a new name, `ProfileCommand`, and `dartisan` has a new command `profile`: give a command of your own with that name (`bootstrap/commands.dart`) another one before you upgrade. With two of one name no `dartisan` command runs: each ends with `Duplicate command "profile"`.
