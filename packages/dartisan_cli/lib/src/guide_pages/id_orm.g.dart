@@ -222,7 +222,8 @@ hidden: ['national_id', 'medical'],
   `false` kembali sebagai teks kosong. `Cast.encryptedJson` menjaga tipenya.
 - Path JSON diisi di dalam nilai yang dipegang model, lalu seluruhnya
   dienkripsi lagi, seperti di Laravel: `user['medical->blood'] = 'O'`, dan
-  begitu pula di `fill`, `update`, serta `extra` dari `increment`. Bila
+  begitu pula di `fill` dan `update`, bila `fillable` memuat path itu sendiri,
+  serta di `extra` dari `increment`. Bila
   kolomnya berisi teks atau angka, itu `ArgumentError`, dan pada model yang
   dibaca tanpa kolomnya, `MissingAttributeException`.
 - `increment` dan `decrement` atas kolomnya adalah `ArgumentError`, pada model
@@ -1001,7 +1002,8 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `write.kind` bernilai `delete` untuk soft delete (nilainya adalah
   timestamp) maupun hard delete (tanpa nilai). `write.query` adalah query
   sebagaimana dipanggil: `forceDelete` juga mencapai baris yang di-soft
-  delete dan `restore` hanya baris itu, apa pun filter trash-nya.
+  delete, kecuali query-nya memakai `withoutTrashed()`, dan `restore` hanya
+  baris itu.
   `write.writes(column)` membaca key seperti database membacanya:
   dipangkas spasinya, dengan atau tanpa nama tabel, tanpa membedakan huruf
   besar-kecil (di PostgreSQL juga, tempat `Tenant_ID` yang dikutip adalah

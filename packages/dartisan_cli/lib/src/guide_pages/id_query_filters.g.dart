@@ -60,9 +60,11 @@ router.get(
 
 Model juga bisa menyebut filternya sendiri (`with Filterable<Post>` dan
 `newQueryFilter()`), dan setiap pemanggilan bisa memberikan filter:
-`filterAndPaginate(request, AdminPostQueryFilter())`. `filter(request)`
-mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
-`.first()`.
+`filterAndPaginate(request, AdminPostQueryFilter())`. Panggil juga
+`withQueryFilters({})`: itulah yang membaca setting `TEORION_*`.
+`filter(request)` mengembalikan query, untuk dilanjutkan dengan `.where(...)`,
+`.get()`, atau `.first()`. `findFiltered` mencari id yang bukan angka di kolom
+`uuid`; untuk key teks lain, pakai `filter(request)` dan `where`.
 
 ## Request
 
@@ -73,10 +75,10 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `scopes[N]` | `?scopes[0][name]=byAuthor&scopes[0][params][author_id]=3` | Scope, hanya diberi parameternya sendiri |
 | `withs[]` | `?withs[]=author&withs[]=tags` | Eager load (setiap path harus terdaftar di `allowedWiths`) |
 | `withs[]` dengan kolom | `?withs[]=author:id,name` | Hanya kolom-kolom itu, bila `allowedWithColumns` mendaftarnya |
-| `withCounts[]` | `?withCounts[]=comments` | `comments_count` |
-| `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (juga `avg`, `min`, `max`, `count`) |
+| `withCounts[]` | `?withCounts[]=comments` | `comments_count`, bila `allowedWithCounts` mendaftar relasinya |
+| `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (juga `avg`, `min`, `max`, `count`), bila `allowedAggregates` mendaftarnya: `{'comments': {'sum': ['score'], 'count': []}}` |
 | `sort` | `?sort=-created_at,title` | `-` untuk menurun |
-| `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | Format lama |
+| `order[N]`, `order_by` | `?order[0][by]=title&order[0][direction]=desc`, `?order_by=title&order_direction=desc` | Format lama |
 | `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Baris yang nilainya NULL di kolom itu berada di akhir, apa pun sort lainnya; tidak bisa dengan `pagination=cursor` |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | Satu halaman (`LengthAwarePaginator`), bukan semua baris |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | `CursorPaginator` |
@@ -159,7 +161,8 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.macro('name')` | Tipe yang didaftarkan dengan `FilterMacroRegistry.register` |
 
 Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
-`.required()`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
+`.required()`; dua yang pertama tidak berpengaruh pada `range` dan
+`dateRange`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
 keyword Dart.
 
 Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari

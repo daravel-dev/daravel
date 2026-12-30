@@ -273,7 +273,7 @@ satu query, seperti di Laravel. Batasi panjang list dengan `max`
 list.
 
 ### Mode email dan `active_url`
-<!-- sha256:6d9faff79c31 -->
+<!-- sha256:66f011c52115 -->
 
 `email` menerima mode dari Laravel, `email:rfc,dns` atau
 `Rules.email(rfc: true, dns: true)`; setiap mode yang diberikan harus lolos,

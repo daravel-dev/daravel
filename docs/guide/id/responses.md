@@ -16,7 +16,7 @@ dan map kosong menjadi `[]` (array PHP kosong). Objek yang harus tetap
 atau menandatangani body yang dulu dikirim endpoint Laravel.
 
 ## Cookie
-<!-- sha256:1ad4a64d69ce -->
+<!-- sha256:75b9b1ea597a -->
 
 ```dart
 final theme = request.cookie('theme', 'light');
@@ -396,7 +396,7 @@ middleware ini.
 ```
 
 ## Streaming array JSON besar
-<!-- sha256:4652f5e915bb -->
+<!-- sha256:afa1d0948348 -->
 
 `Response.streamJson` adalah `response()->streamJson()` dari Laravel: item
 sebuah stream dikirim sebagai satu array JSON, di-encode begitu tiba,
@@ -670,7 +670,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
-<!-- sha256:f4dc19dad4c2 -->
+<!-- sha256:e7bbd607e49b -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream

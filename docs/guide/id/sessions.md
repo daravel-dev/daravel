@@ -660,10 +660,11 @@ Token API terpisah: `Auth.tokenGuard().revokeAll(user)` menghapusnya, sedangkan
 JWT berlaku sampai masa berlakunya habis.
 
 ## Belum tercakup
-<!-- sha256:667357722420 -->
+<!-- sha256:6fe7fce305f1 -->
 
-Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`; route polling bisa memakai
+Driver session `cookie`, `back()->withErrors()` (sebagai gantinya, panggil
+`session.flashErrors(...)` sebelum redirect), dan session blocking
+(`Route::block`; route polling bisa memakai
 [session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.

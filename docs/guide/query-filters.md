@@ -55,8 +55,11 @@ router.get(
 
 A model can name its filter instead (`with Filterable<Post>` and
 `newQueryFilter()`), and any call can pass one:
-`filterAndPaginate(request, AdminPostQueryFilter())`. `filter(request)`
-returns the query, to go on with `.where(...)`, `.get()` or `.first()`.
+`filterAndPaginate(request, AdminPostQueryFilter())`. Call
+`withQueryFilters({})` then too: it is what reads the `TEORION_*` settings.
+`filter(request)` returns the query, to go on with `.where(...)`, `.get()` or
+`.first()`. `findFiltered` looks an id that is not a number up in the column
+`uuid`; with another text key, use `filter(request)` and `where`.
 
 ## The request
 
@@ -67,10 +70,10 @@ returns the query, to go on with `.where(...)`, `.get()` or `.first()`.
 | `scopes[N]` | `?scopes[0][name]=byAuthor&scopes[0][params][author_id]=3` | The scope, given only its own parameters |
 | `withs[]` | `?withs[]=author&withs[]=tags` | Eager loads (each path must be listed in `allowedWiths`) |
 | `withs[]` with columns | `?withs[]=author:id,name` | Only those columns, when `allowedWithColumns` lists them |
-| `withCounts[]` | `?withCounts[]=comments` | `comments_count` |
-| `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (also `avg`, `min`, `max`, `count`) |
+| `withCounts[]` | `?withCounts[]=comments` | `comments_count`, when `allowedWithCounts` lists the relation |
+| `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (also `avg`, `min`, `max`, `count`), when `allowedAggregates` lists it: `{'comments': {'sum': ['score'], 'count': []}}` |
 | `sort` | `?sort=-created_at,title` | `-` for descending |
-| `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | The legacy formats |
+| `order[N]`, `order_by` | `?order[0][by]=title&order[0][direction]=desc`, `?order_by=title&order_direction=desc` | The legacy formats |
 | `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Rows with a NULL there come last, whatever the other sorts; not with `pagination=cursor` |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | A page (`LengthAwarePaginator`) instead of every row |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | A `CursorPaginator` |
@@ -149,8 +152,9 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.scopeValue('name')` | A model scope, given the filter's value after `alias` and `withDefault` (Daravel-only) |
 | `Filter.macro('name')` | A type registered with `FilterMacroRegistry.register` |
 
-Each takes `.alias('q')`, `.withDefault(value)` and `.required()`. The
-names with an underscore (`enum_`, `in_`, `null_`) avoid Dart keywords.
+Each takes `.alias('q')`, `.withDefault(value)` and `.required()`; the first
+two do nothing on `range` and `dateRange`. The names with an underscore
+(`enum_`, `in_`, `null_`) avoid Dart keywords.
 
 With both ends, `Filter.dateRange()` compares with the start of the last day,
 as `BETWEEN` does: send the end with its time to take in the day up to its

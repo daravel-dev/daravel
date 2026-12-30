@@ -214,7 +214,8 @@ hidden: ['national_id', 'medical'],
   `false` comes back as an empty one. `Cast.encryptedJson` keeps the type.
 - A JSON path is set in the value the model holds, which is encrypted again
   whole, as in Laravel: `user['medical->blood'] = 'O'`, and the same in
-  `fill`, `update` and `increment`'s `extra`. Where the column holds a text or
+  `fill` and `update`, when `fillable` lists the path itself, and in
+  `increment`'s `extra`. Where the column holds a text or
   a number that is an `ArgumentError`, and on a model that was read without
   the column a `MissingAttributeException`.
 - `increment` and `decrement` of the column are an `ArgumentError`, on a model
@@ -952,8 +953,8 @@ listed types, where Laravel reads the distinct types from the table.
 
   `write.kind` is `delete` for a soft delete (its values are the
   timestamps) and for a hard one (no values). `write.query` is the query
-  as it was called: `forceDelete` also reaches soft deleted rows and
-  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  as it was called: `forceDelete` also reaches soft deleted rows, unless it
+  has `withoutTrashed()`, and `restore` only those. `write.writes(column)`
   reads a key as the database does: trimmed, with or without its table,
   without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
   column, so the guard refuses rather than misses it), and a JSON path

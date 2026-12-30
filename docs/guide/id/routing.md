@@ -427,7 +427,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:3ca3f3e524a4 -->
+<!-- sha256:f54fee26c334 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -877,7 +877,7 @@ mengirim ulang beberapa kali request yang sudah pasti gagal. Bila Anda
 mendaftar `allowedHeaders` satu per satu, tambahkan `Idempotency-Key`.
 
 ## Subdomain
-<!-- sha256:a18261aa79ee -->
+<!-- sha256:7e566574851f -->
 
 Group atau route bisa dibatasi untuk satu host:
 
@@ -1006,7 +1006,7 @@ tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
 
 ## Menjelaskan sebuah request
-<!-- sha256:e33e02102b4e -->
+<!-- sha256:6ea31a5a0321 -->
 
 `route:explain` menjawab mengapa satu request sampai ke sebuah route,
 meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa

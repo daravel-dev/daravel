@@ -390,7 +390,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 | Yang diubah | Dengan |
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (lalu `dart pub get`; `--no-get` melewatinya) |
-| `bootstrap/app.dart` | import dan `.withPostgres()` (`.withSqlite()`, atau baris `withDatabaseDriver` untuk MySQL) setelah `Application.configure(...)` |
+| `bootstrap/app.dart` | import dan `.withPostgres()` (atau `.withSqlite()`) setelah `Application.configure(...)`; MySQL dan MariaDB masuk ke `bootstrap/database.dart` bila proyek memiliki file itu |
 | `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong disesuaikan untuk isolate bila `APP_ISOLATES` bernilai `auto` atau tidak diisi, dan 10 per isolate dengan angka ([Operasional](operations.md#koneksi-database)) |
 
 Menjalankannya lagi tidak mengubah apa pun.
@@ -501,9 +501,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
 - **User yang menjalankan aplikasi harus punya akses** ke file itu dan
   direktorinya. Kalau koneksi gagal, pesan galatnya menyebutkan path-nya.
 - **Tanpa TLS.** Tidak ada data yang keluar dari mesin. Hapus `DB_SSLMODE`:
-  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. Lewat
-  `DB_SOCKET`, MySQL dan MariaDB tetap mengenkripsi, tetapi sertifikatnya
-  tidak diperiksa, dengan `verify-full` sekalipun.
+  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. MySQL
+  dan MariaDB akan mengenkripsi, tetapi tidak memeriksa sertifikatnya, dengan
+  `verify-full` sekalipun.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
   MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya
@@ -525,10 +525,10 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | :-- | :-- | :-- |
 | `disable` (MySQL: `DISABLED`) | tanpa TLS | tanpa TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, sertifikat tidak diperiksa | TLS, sertifikat tidak diperiksa, kecuali CA diberikan |
-| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
+| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan) | TLS, sertifikat dan nama host diperiksa |
 | tidak diisi | tanpa TLS; dengan CA, seperti `verify-full` | tanpa TLS; dengan CA, seperti `verify-full` |
-| `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
-| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
+| `prefer`, `allow` | tanpa TLS, dengan peringatan saat koneksi pertama dibuka | seperti `require` |
+| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan. Di `DB_URL`: ditolak |
 
 Mode dibaca tanpa membedakan huruf besar/kecil, dengan `-` atau `_` (`REQUIRE`, `verify_full`).
 Hanya `DB_SSLMODE` yang jatuh ke nilai lain dengan peringatan di MySQL:
@@ -2917,7 +2917,7 @@ await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
   table.vectorIndex('embedding'); // HNSW, cosine
-  table.tsvector('search').nullable();
+  table.tsvector('search').nullable(); // hanya PostgreSQL
 });
 
 final nearest = await Document.query()

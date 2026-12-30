@@ -371,7 +371,7 @@ dart run bin/dartisan.dart db:install pgsql     # or sqlite, mysql, mariadb
 | It changes | With |
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (then `dart pub get`; `--no-get` skips it) |
-| `bootstrap/app.dart` | the import and `.withPostgres()` (`.withSqlite()`, or the MySQL `withDatabaseDriver` lines) after `Application.configure(...)` |
+| `bootstrap/app.dart` | the import and `.withPostgres()` (or `.withSqlite()`) after `Application.configure(...)`; MySQL and MariaDB go in `bootstrap/database.dart` when the project has that file |
 | `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is sized for the isolates when `APP_ISOLATES` is `auto` or unset, and 10 for each with a number ([Operations](operations.md#database-connections)) |
 
 Running it again changes nothing.
@@ -476,9 +476,8 @@ TCP. What to know before you change it:
 - **The user of the application needs access** to the file and its directory. An
   error of the connection names the path.
 - **No TLS.** Nothing leaves the machine. Take `DB_SSLMODE` out: PostgreSQL
-  has no TLS on a socket and the connection would fail. With
-  `DB_SOCKET`, MySQL and MariaDB encrypt, but no certificate is checked, not
-  with `verify-full` either.
+  has no TLS on a socket and the connection would fail. MySQL and MariaDB
+  would encrypt, but check no certificate, not with `verify-full` either.
 - **`DB_URL`** with a host wins over `DB_HOST`. Leave the host out of it
   (`postgres://app:secret@/shop`), or use the settings of their own. For MySQL,
   `?unix_socket=/path` does what `DB_SOCKET` does, and either wins over the host
@@ -499,10 +498,10 @@ MySQL/MariaDB, with libpq's names:
 | :-- | :-- | :-- |
 | `disable` (MySQL: `DISABLED`) | no TLS | no TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, certificate not checked | TLS, certificate not checked, unless a CA is given |
-| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
+| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning) | TLS, certificate and host name checked |
 | unset | no TLS; with a CA, as `verify-full` | no TLS; with a CA, as `verify-full` |
-| `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
-| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
+| `prefer`, `allow` | no TLS, with a warning when the first connection opens | as `require` |
+| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning. In `DB_URL`: refused |
 
 The mode is read in any case, with `-` or `_` (`REQUIRE`, `verify_full`).
 Only `DB_SSLMODE` falls back with a warning on MySQL: an `sslmode` in
@@ -2747,7 +2746,7 @@ await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
   table.vectorIndex('embedding'); // HNSW, cosine
-  table.tsvector('search').nullable();
+  table.tsvector('search').nullable(); // PostgreSQL only
 });
 
 final nearest = await Document.query()

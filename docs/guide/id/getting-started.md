@@ -72,7 +72,7 @@ commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
 clean` menghapus pub cache.
 
 ## Struktur proyek
-<!-- sha256:e8f18d2cc211 -->
+<!-- sha256:bc3d2480be0a -->
 
 Tata letaknya mengikuti Laravel 12:
 

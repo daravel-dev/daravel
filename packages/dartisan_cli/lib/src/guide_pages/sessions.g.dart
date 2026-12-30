@@ -623,8 +623,8 @@ is valid until it expires.
 
 ## Not covered
 
-The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
-and session blocking (`Route::block`; a polling route can use a
+The `cookie` session driver, `back()->withErrors()` (call
+`session.flashErrors(...)` before the redirect instead), and session blocking (`Route::block`; a polling route can use a
 [read-only session](#read-only-sessions-for-polling-routes) instead). Laravel's `sessions` table and cookie formats are the contract; the
 rest is Daravel's own API.
 
