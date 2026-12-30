@@ -39,6 +39,7 @@ on:
       - "bench/laravel-rust/**"
       - "bench/bin/**"
       - "bench/lib/**"
+      - "bench/test/**"
       - ".github/workflows/bench-public.yml"
 
 # A new push cancels the older run of the same pull request; a measurement
@@ -53,6 +54,30 @@ permissions:
   contents: read
 
 jobs:
+  harness:
+    name: The harness's own tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+
+      - name: Resolve workspace
+        run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
+      - name: Test
+        working-directory: bench
+        run: dart test
+
   compare:
     name: ${{ github.event_name == 'pull_request' && 'Every server answers' || 'Daravel, Laravel, Laravel Go, Laravel Rust' }}
     runs-on: ubuntu-24.04-arm
