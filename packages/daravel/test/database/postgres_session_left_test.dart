@@ -190,6 +190,17 @@ void main() {
         '08:00:2b:01:02:03',
       );
     });
+
+    test('a report that throws does not undo what is done '
+        '(client ${client.name})', () async {
+      final db = await open(client);
+      db.queryWaited = (_) => throw StateError('metrics');
+      expect(await db.select('SELECT 1 AS a'), [
+        {'a': 1},
+      ]);
+      await db.execute("SET application_name = 'left'"); // Needs a reset.
+      expect(await db.execute('SELECT 1'), 1);
+    });
   }
 
   test('a moment written in two pieces is that of each run', () async {

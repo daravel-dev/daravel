@@ -11,3 +11,4 @@
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): an advisory lock of the session that a statement took before it failed is given back. It was held for as long as the pooled connection lived.
 - PostgreSQL (`DB_PGSQL_CLIENT=package`): bytes, lists and maps that are changed while their query waits for a connection are stored as they were in the call, as with `DB_PGSQL_CLIENT=daravel`.
 - PostgreSQL (`DB_PGSQL_CLIENT=package`): when two columns of a result have one name, the last gives the type as well as the value. An enum behind a `macaddr` of the same name came as `6f:6b`.
+- PostgreSQL: an error of the callback `PostgresDriver.queryWaited` is logged as a warning, and is no longer the error of a query that is done.

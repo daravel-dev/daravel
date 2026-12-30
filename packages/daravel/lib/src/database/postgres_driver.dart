@@ -1464,6 +1464,16 @@ final class PostgresDriver
     );
   }
 
+  /// Tells [queryWaited] of a query that is done, and may be saved: what goes
+  /// wrong there is no error of the query.
+  void _tellWaited(int waited) {
+    try {
+      queryWaited?.call(Duration(microseconds: waited));
+    } catch (error) {
+      _warn('A listener of the pool waits failed: $error');
+    }
+  }
+
   /// [run], one statement, on a connection of the pool. It asks for the
   /// connection itself, for a listener or the handler limit may want the
   /// wait, and a [CancellationToken] may end the work during it.
@@ -1570,7 +1580,7 @@ final class PostgresDriver
           return _resultAfter(retiring, result);
         }
         _inFlight--;
-        queryWaited?.call(Duration.zero);
+        _tellWaited(0);
         return result;
       },
       onError: (Object error, StackTrace stack) => _failedOn<T>(
@@ -1593,7 +1603,7 @@ final class PostgresDriver
     } finally {
       _inFlight--;
     }
-    queryWaited?.call(Duration.zero);
+    _tellWaited(0);
     return result;
   }
 
@@ -1759,7 +1769,7 @@ final class PostgresDriver
       _inFlight--;
       ended?.call(connected: false);
       if (waited != null) {
-        queryWaited?.call(Duration(microseconds: waited));
+        _tellWaited(waited);
       }
     }
   }
