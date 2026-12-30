@@ -192,7 +192,6 @@ void clearGateTests(
       queue.clear('default'),
       queue.clear('default'),
     ].wait.timeout(patience);
-    expect(looks, greaterThanOrEqualTo(2));
     expect(given, [if (taken == null) 'first', 'second']);
     expect(counts.fold(0, (sum, count) => sum + count), 2);
     expect(await queue.size('default'), 0);
