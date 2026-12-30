@@ -696,6 +696,49 @@ void main() {
       await expectLater(call().get(dead), refuses(const Duration(seconds: 30)));
     });
 
+    test('an answer over the size limit counts by its status', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var calls = 0;
+      server.listen((request) async {
+        calls++;
+        final declared = request.uri.path == '/declared';
+        request.response
+          ..statusCode = request.uri.query == 'ok' ? 200 : 503
+          ..contentLength = declared ? 101 : -1
+          ..add(Uint8List(101));
+        await request.response.close().then<void>(
+          (_) {},
+          onError: (Object _) {},
+        );
+      });
+      final real = HttpClientFactory();
+      addTearDown(real.close);
+      for (final path in ['declared', 'chunked']) {
+        PendingRequest call() => real
+            .request()
+            .maxResponseSize(100)
+            .breaker(service: path, failures: 1, share: 0);
+        final to = 'http://127.0.0.1:${server.port}/$path';
+        final tooLarge = throwsA(isA<ResponseTooLargeException>());
+        calls = 0;
+        await expectLater(call().get(to), tooLarge);
+        await expectLater(
+          call().get(to),
+          throwsA(isA<HttpBreakerException>()),
+          reason: path,
+        );
+        expect(calls, 1);
+        // It answers again: the one try closes it, for two at once.
+        Clock.travel(const Duration(seconds: 30));
+        await expectLater(call().get('$to?ok'), tooLarge);
+        await Future.wait([
+          for (var i = 0; i < 2; i++)
+            expectLater(call().get('$to?ok'), tooLarge),
+        ]);
+      }
+    });
+
     test('a disk that fails is not a failure of the service', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));

@@ -406,6 +406,10 @@ final class HttpClientFactory {
       return limitedByWork ? work! : remaining;
     }
 
+    // The service has answered with [status]: whatever becomes of the body
+    // now (a slow disk, one that is too long) is not its doing.
+    void answered(int status) => guard?.leave(ClientResponse(status, ''), null);
+
     Future<int?> lengthOf(_Multipart multipart) async {
       final time = left();
       try {
@@ -440,6 +444,7 @@ final class HttpClientFactory {
     }
 
     io.HttpClientRequest? outgoing;
+    late int status;
     try {
       // File lengths first: a file that cannot be read fails before a
       // connection opens.
@@ -520,6 +525,7 @@ final class HttpClientFactory {
         last = next;
         incoming = await answerTo(next);
       }
+      status = incoming.statusCode;
       final rest = restFor(incoming);
       final headers = Headers();
       incoming.headers.forEach((name, values) {
@@ -536,8 +542,7 @@ final class HttpClientFactory {
           last,
           sink,
           token,
-          // What the disk still does is no call of the service.
-          () => guard?.leave(ClientResponse(incoming.statusCode, ''), null),
+          () => answered(status),
         );
         return ClientResponse(
           incoming.statusCode,
@@ -560,6 +565,10 @@ final class HttpClientFactory {
         headers: headers,
         bodyBytes: bytes,
       );
+    } on ResponseTooLargeException {
+      answered(status);
+      outgoing?.abort();
+      rethrow;
     } on OperationCancelledException {
       // Nobody waits for the answer. Not a ConnectionException: that one is
       // tried again.
