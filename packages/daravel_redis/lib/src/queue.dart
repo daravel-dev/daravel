@@ -259,10 +259,14 @@ end
 return false''');
 
   /// Moves due delayed jobs to the stream, then claims a job whose
-  /// reservation expired or reads a new one, and records its entry. `XPENDING`
-  /// says where the first expired one is: from the start, `XAUTOCLAIM` looks at
-  /// ten entries a call, and never got past ten that run. Others look for the
-  /// rest ([_due]), and for the next expired one.
+  /// reservation expired or reads a new one, and records its entry. Others look
+  /// for the rest ([_due]), and for the next expired one.
+  ///
+  /// `XPENDING` with `IDLE` looks at every job that runs until it finds one. It
+  /// does while no more than 500 run; `XAUTOCLAIM` looks at ten in a call, and
+  /// of more jobs a pop looks at 40, beginning where the last pop stopped
+  /// (KEYS 4). So one that expired is found behind any number that run, and a
+  /// pop costs no more however many those are.
   static final RedisScript _streamPop = RedisScript('''
 redis.pcall('XGROUP', 'CREATE', KEYS[1], '$_group', '0', 'MKSTREAM')
 $_due
@@ -272,14 +276,30 @@ for _, id in ipairs(due) do
     redis.call('HSET', ARGV[3] .. id, 'entry', added)
   end
 end
+local function claim()
+  local running = redis.call('XPENDING', KEYS[1], '$_group')[1]
+  if running == 0 then
+    return false
+  elseif running <= 500 then
+    local first = redis.call('XPENDING', KEYS[1], '$_group', 'IDLE', ARGV[2], '-', '+', '1')[1]
+    return first and redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], first[1], 'COUNT', '1')[2][1]
+  end
+  local from, entry = redis.call('GET', KEYS[4]) or '0-0', nil
+  for _ = 1, 4 do
+    local claimed = redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], from, 'COUNT', '1')
+    from, entry = claimed[1], claimed[2][1]
+    if entry or from == '0-0' then
+      break
+    end
+  end
+  redis.call('SET', KEYS[4], from, 'EX', '3600')
+  return entry
+end
+local expired = true
 for _ = 1, 100 do
-  local entry
-  local expired = redis.call('XPENDING', KEYS[1], '$_group', 'IDLE', ARGV[2], '-', '+', '1')[1]
-  local claimed = expired and redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], expired[1], 'COUNT', '1')
-  if claimed and claimed[2][1] then
-    entry = claimed[2][1]
-    words = words + 1
-  else
+  expired = expired and claim()
+  local entry = expired
+  if not entry then
     local read = redis.call('XREADGROUP', 'GROUP', '$_group', '$_group', 'COUNT', '1', 'STREAMS', KEYS[1], '>')
     if read then
       entry = read[1][2][1]
@@ -293,7 +313,9 @@ for _ = 1, 100 do
   if stored and (stored[1] or redis.call('EXISTS', job) == 1) then
     local attempts = tonumber(stored[2] or 0) + 1
     redis.call('HSET', job, 'attempts', attempts, 'reservation', ARGV[4], 'entry', entry[1])
-    if entry[2][2] == due[1] then
+    if expired then
+      words = words + 1
+    elseif entry[2][2] == due[1] then
       words = words - 1
     end
     ${_tell('KEYS[3]')}
@@ -320,7 +342,12 @@ return false''');
     final reply = _stream
         ? await client.eval(
             _streamPop,
-            keys: [_list(queue), _delayed(queue), _notify(queue)],
+            keys: [
+              _list(queue),
+              _delayed(queue),
+              _notify(queue),
+              '${_list(queue)}:claim',
+            ],
             args: [
               now,
               retryAfter.inMilliseconds,

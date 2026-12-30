@@ -67,6 +67,32 @@ void main() {
           expect(await jobs.pop('default'), isNull, reason: 'the others run');
         },
       );
+
+      test('also when hundreds run, with a few looks', () async {
+        final jobs = queue(retryAfter: const Duration(milliseconds: 2500));
+        final running = <QueuedJob>[];
+        for (var i = 0; i < 530; i++) {
+          await jobs.push(payload('job-$i'), queue: 'default');
+          running.add((await jobs.pop('default'))!);
+        }
+        for (final died in ['job-500', 'job-90']) {
+          running.removeWhere((job) => job.id == died);
+          final until = Stopwatch()..start();
+          while (until.elapsed < const Duration(milliseconds: 2700)) {
+            await Future.wait(running.map(jobs.extend));
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          // A pop looks at 40 of a stream, and the next goes on from there.
+          final found = <Object>[];
+          for (var i = 0; i < 16; i++) {
+            if (await jobs.pop('default') case final job?) {
+              found.add(job.id);
+              running.add(job);
+            }
+          }
+          expect(found, [died]);
+        }
+      });
     });
   }
 }
