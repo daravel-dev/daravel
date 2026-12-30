@@ -1005,6 +1005,24 @@ void main() {
       }
     });
 
+    test('SESSION_SAME_SITE is read as Laravel reads it', () {
+      for (final (value, expected) in const [
+        (null, 'lax'),
+        ('', null),
+        ('null', null),
+        ('NULL', null),
+        ('(null)', null),
+        ('Lax', 'lax'),
+        ('Strict', 'strict'),
+        ('elsewhere', 'elsewhere'),
+      ]) {
+        final config = SessionConfig.fromEnv(
+          Env.fromMap({'SESSION_SAME_SITE': ?value}),
+        );
+        expect(config.sameSite, expected, reason: '$value');
+      }
+    });
+
     test('an https APP_URL makes SESSION_SAME_SITE=none enough by itself', () {
       List<String> issues(Map<String, String> values) => [
         for (final issue in _check(values)) issue.message,
