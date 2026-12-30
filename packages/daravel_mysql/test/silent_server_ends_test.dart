@@ -316,24 +316,24 @@ void main() {
   test('a SELECT behind a comment in a transaction ends as one without does, '
       'when the server says nothing more', () async {
     final db = await open(
+      pool: 5,
       queryTimeout: const Duration(seconds: 1),
       mode: StatementTimeoutMode.server,
     );
     addTearDown(db.close);
-    for (final comment in ['/* list */ ', '-- list\n', '# list\n ( ']) {
-      server.mutes = (_, text) => text.contains('SELECT 42');
-      expect(
-        await _end(
-          db.transaction(
-            (tx) => tx.select(
-              '${comment}SELECT 42${comment.endsWith('( ') ? ')' : ''}',
-            ),
-          ),
-        ),
-        isA<StatementTimeoutException>(),
-        reason: comment,
-      );
-      server.mutes = (_, _) => false;
+    server.mutes = (_, text) => text.contains('SELECT 42');
+    const reads = [
+      '/* list */ SELECT 42',
+      '-- list\nSELECT 42',
+      '# list\n ( SELECT 42)',
+      '(/* list */ SELECT 42)',
+      '/* a */ ( -- b\n (/* c */(SELECT 42)))',
+    ];
+    final ends = await Future.wait([
+      for (final sql in reads) _end(db.transaction((tx) => tx.select(sql))),
+    ]);
+    for (final (i, end) in ends.indexed) {
+      expect(end, isA<StatementTimeoutException>(), reason: reads[i]);
     }
   }, timeout: const Timeout(Duration(seconds: 40)));
 }

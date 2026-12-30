@@ -3891,12 +3891,15 @@ final class _MySqlExecutor
   /// an `ALTER TABLE`, nor of one with a hint, which may give it a time of its
   /// own.
   static bool _isEndedByServer(String sql) {
-    final start = _skipIgnored(sql, 0);
-    return _read.hasMatch(start == 0 ? sql : sql.substring(start));
+    var start = _skipIgnored(sql, 0);
+    while (start < sql.length && sql.codeUnitAt(start) == 0x28) {
+      start = _skipIgnored(sql, start + 1);
+    }
+    return _read.matchAsPrefix(sql, start) != null;
   }
 
   static final RegExp _read = RegExp(
-    r'^[\s(]*select\b(?!\s*/\*\+)',
+    r'select\b(?!\s*/\*\+)',
     caseSensitive: false,
   );
 
