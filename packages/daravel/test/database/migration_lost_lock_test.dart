@@ -87,6 +87,24 @@ void main() {
       });
     }
   });
+
+  test('a rollback records only what it took back, whatever the collation '
+      'of the table takes for one', () async {
+    // As the utf8mb4_unicode_ci of MySQL does.
+    await db.statement(
+      'CREATE TABLE migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'migration VARCHAR COLLATE NOCASE NOT NULL, batch INTEGER NOT NULL)',
+    );
+    await Migrator(db, const [_Table('users', 'create_A')]).run();
+    final both = Migrator(db, const [
+      _Table('users', 'create_A'),
+      _Table('orders', 'create_a'),
+    ]);
+    expect(await both.run(), ['create_a']);
+    expect(await both.rollback(), ['create_a']);
+    expect(await recorded(), ['create_A']);
+    expect(await schema.hasTable('users'), isTrue);
+  });
 }
 
 final class _Table extends Migration {

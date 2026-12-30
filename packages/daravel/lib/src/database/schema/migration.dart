@@ -378,9 +378,7 @@ final class Migrator {
       await _ensureLocked();
       final applied = await _apply(migration, whenRecorded: true, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
-        await CancellationToken.uncancellable(
-          _ledger().where('migration', name).delete,
-        );
+        await CancellationToken.uncancellable(() => _forget(name));
       });
       if (applied) {
         rolledBack.add(name);
@@ -487,6 +485,19 @@ final class Migrator {
             .get())
       row['migration'] as String,
   ];
+
+  /// Deletes the row of [name] by its id: a collation of the database may
+  /// take the name of another migration for the same.
+  Future<void> _forget(String name) async {
+    final rows = await _ledger()
+        .select(['id', 'migration'])
+        .where('migration', name)
+        .get();
+    await _ledger().whereIn('id', [
+      for (final row in rows)
+        if (row['migration'] == name) row['id'],
+    ]).delete();
+  }
 
   Future<int> _lastBatch() async {
     final value = await _ledger().max('batch');
