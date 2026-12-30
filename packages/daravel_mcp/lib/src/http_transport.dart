@@ -509,19 +509,35 @@ final class McpHttpEndpoint {
         unawaited(
           work
               .then((responses) async {
-                // Saved before the client is told, and asks again.
+                // Saved before the client is told, and asks again. What could
+                // not be saved has failed; the calls beside it have not.
+                final unsaved = <Object?>{};
                 try {
                   await finish();
-                } finally {
-                  for (final response in responses) {
-                    if (!controller.isClosed) {
-                      controller.add(
-                        SseEvent(
-                          encodeAnswer(server, response),
-                          event: 'message',
-                        ),
-                      );
+                } on Object catch (error, stackTrace) {
+                  logFailure(server, error, stackTrace);
+                  for (final message
+                      in payload is List<Object?> ? payload : [payload]) {
+                    if (message case {
+                      'method': 'logging/setLevel',
+                      'id': final id,
+                    }) {
+                      unsaved.add(id);
                     }
+                  }
+                }
+                for (final response in responses) {
+                  if (!controller.isClosed) {
+                    final id = response['id'];
+                    controller.add(
+                      SseEvent(
+                        encodeAnswer(
+                          server,
+                          unsaved.contains(id) ? failureOf(id) : response,
+                        ),
+                        event: 'message',
+                      ),
+                    );
                   }
                 }
               })

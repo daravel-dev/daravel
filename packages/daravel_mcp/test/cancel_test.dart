@@ -139,6 +139,32 @@ void main() {
     expect(kept.gap, isNull);
   });
 
+  test('a session says no to a level that could not be saved, and yes to the '
+      'call beside it', () async {
+    await boot(version: '2025-03-26');
+    store.refuse = '.session';
+    final response = await app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/mcp',
+        headers: {...mcp.headers, 'content-type': 'application/json'},
+        body: jsonEncode([
+          McpTestClient.jsonRpcRequest(5, 'logging/setLevel', {
+            'level': 'debug',
+          }),
+          McpTestClient.jsonRpcRequest(6, 'tools/call', {'name': 'import'}),
+        ]),
+      ),
+    );
+    final reader = EventReader((response.body as StreamBody).stream);
+    await reader.waitFor(() => reader.done);
+    Map<String, Object?> answer(int id) =>
+        reader.events.map((e) => e.$2).singleWhere((m) => m['id'] == id);
+    expect(answer(5)['error'], containsPair('code', -32603));
+    expect(answer(6)['result'], isNotNull);
+    expect(logged, isNotEmpty);
+  });
+
   group('a newer stream', () {
     Future<EventReader> connect() async {
       final response = await app.handle(
