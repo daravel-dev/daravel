@@ -171,7 +171,8 @@ Look at these first. No compiler and no start reports them:
   makes them now, so look first whether there is a primary key ([Database](database.md)).
 - **Correct the rows that a `Cast.dateTimeIn(zone)` wrote with an offset in the `dateFormat`**
   (`P`, `O`, `T`, `e`, `U`, `c`), once, before new ones are written: they are off by the offset of
-  the zone (`git grep -n "dateTimeIn("`). The changelog says how.
+  the zone (`git grep -n "dateTimeIn("`). Stop every process of 1.36 first, since it goes on
+  writing them so, and nothing tells a corrected row from another. The changelog says how.
 - **Look for rows without a parent where a relation's query made them**
   (`git grep -n "relatedQuery"`): `create`, `firstOrCreate` and the others left the foreign key
   `NULL`. They set it now, over what the attributes say.

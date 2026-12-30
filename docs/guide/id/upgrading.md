@@ -195,7 +195,9 @@ pun.
   periksa dulu apakah sudah ada ([Database](database.md)).
 - **Perbaiki baris yang ditulis `Cast.dateTimeIn(zone)` dengan offset di `dateFormat`** (`P`,
   `O`, `T`, `e`, `U`, `c`), satu kali, sebelum baris baru ditulis: nilainya meleset sebesar
-  offset zona itu (`git grep -n "dateTimeIn("`). Caranya ada di changelog.
+  offset zona itu (`git grep -n "dateTimeIn("`). Hentikan dulu semua proses 1.36, karena
+  proses itu terus menulisnya begitu, dan tidak ada yang membedakan baris yang sudah
+  diperbaiki dari yang belum. Caranya ada di changelog.
 - **Cari baris tanpa induk yang dibuat lewat query sebuah relasi**
   (`git grep -n "relatedQuery"`): `create`, `firstOrCreate`, dan yang lain membiarkan foreign
   key-nya `NULL`. Kini mereka mengisinya, mengalahkan apa yang disebut attributes.
