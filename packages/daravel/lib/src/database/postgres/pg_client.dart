@@ -248,6 +248,13 @@ Object? _owned(Object? value) => switch (value) {
   Map<String, Object?>() => {
     for (final MapEntry(:key, :value) in value.entries) key: _owned(value),
   },
+  Map<Object?, Object?>() => {
+    for (final MapEntry(:key, :value) in value.entries) key: _owned(value),
+  },
+  pg.TypedValue(:final type, value: final inner?) => pg.TypedValue(
+    type,
+    _owned(inner)!,
+  ),
   // Its type says which array it is.
   List<int>() => value.toList(),
   List<double>() => value.toList(),
