@@ -75,6 +75,12 @@ its owner. With an empty `CACHE_PREFIX` every key under `REDIS_PREFIX` on
 those connections counts as the cache's, so `cache:clear --locks` deletes
 other text there too: keep a prefix when they hold keys of your own.
 
+Where the cache and the queue share a database, `cache:clear` deletes the
+queued jobs as well when the names of the queue's keys (`daravel:queue:…`,
+after `REDIS_PREFIX`) begin with `CACHE_PREFIX`: an empty one, or `daravel`.
+Boot warns about it when `CACHE_STORE` and `QUEUE_CONNECTION` are both
+`redis`. The default prefix (`<app>_cache_`) does not take them.
+
 Laravel's own `php artisan cache:clear` is not as careful: its Redis store
 flushes the whole cache database (`RedisStore::flush()` is
 `$this->connection()->flushdb();` in Laravel 13). With both on the same
@@ -289,7 +295,8 @@ await Redis.funnel('imports').limit(3).block(5.seconds).then(runImport);
 `throttle` and `funnel` use Laravel's scripts and keys (with
 `REDIS_PREFIX`), so both frameworks count against one limit. As in Laravel,
 a `throttle` window runs from a whole second to that second plus the
-period. A `funnel` in a cluster needs a hash tag in its name
+period. Both count in whole seconds: a part of one in `every` or
+`releaseAfter` counts as one. A `funnel` in a cluster needs a hash tag in its name
 (`{imports}`), since its slots are keys of their own.
 
 Each isolate keeps one connection per server, and commands sent without
@@ -299,8 +306,8 @@ again after the connection drops, and about a minute after its server has
 vanished without a word
 ([When the server is gone](database.md#when-the-server-is-gone)). A blocking
 command sent with `command`
-(`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD`/`XREADGROUP` with `BLOCK`,
-`WAIT`) waits as long as it blocks plus `REDIS_COMMAND_TIMEOUT`, and
+(`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`, `XREAD`/`XREADGROUP` with `BLOCK`)
+waits as long as it blocks plus `REDIS_COMMAND_TIMEOUT`, and
 without limit when it blocks without limit (`0`):
 
 ```dart
@@ -319,6 +326,19 @@ final entries = await Redis.command([
   '>',
 ]);
 ```
+
+`WAIT` and `WAITAOF` ask whether the replicas (or the disk) have the writes
+of the connection they are sent on. By themselves they throw an
+`UnsupportedError`; behind the write in one pipeline they answer for it:
+
+```dart
+final [_, replicas] = await Redis.connection().pipeline([
+  ['SET', 'order:7', 'paid'],
+  ['WAIT', 1, 1000],
+]);
+```
+
+In a cluster, send both on a connection from `dedicated(key: 'order:7')`.
 
 A pipeline with a blocking command runs on a connection of its own as a
 whole, in its order. So does a transaction, which goes out as one pipeline:
