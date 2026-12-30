@@ -375,6 +375,43 @@ void main() {
       });
     });
 
+    test('a run for a time that this server\'s clock has not reached runs once '
+        'for all servers', () async {
+      await app.run(() async {
+        for (final behind in const [
+          Duration(seconds: 2),
+          Duration(milliseconds: 500),
+        ]) {
+          ran.clear();
+          await DB.table('cache_locks').delete();
+          var now = at.subtract(behind);
+          void later(Duration time) => Clock.fake(now = now.add(time));
+          addTearDown(Clock.restore);
+          later(Duration.zero);
+          Future<TaskRunResult> server() async {
+            final schedule = Schedule();
+            schedule
+                .call(() => ran.add('charge'))
+                .everyMinute()
+                .named('charge')
+                .onOneServer();
+            final results = await Scheduler(
+              schedule,
+              environment: 'testing',
+              lockStore: Cache.store('database'),
+              clock: () => now,
+            ).run(at);
+            return results.single;
+          }
+
+          expect((await server()).skipped, isNull);
+          later(const Duration(seconds: 5));
+          expect((await server()).skipped, 'another server');
+          expect(ran, ['charge']);
+        }
+      });
+    });
+
     test('a server that is hours late leaves what another one ran, and the '
         'next day is nobody\'s yet', () async {
       await app.run(() async {

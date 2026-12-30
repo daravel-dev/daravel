@@ -1619,7 +1619,8 @@ final class Scheduler {
   /// When the lock of the run for [at] ends: [_serverLockTime] after the start
   /// of its minute, on every server alike. A [simulated] run has its time from
   /// now on, but no longer than to the next minute of that name, which is not
-  /// its own.
+  /// its own. When it is, less than an hour ahead, the caller's clock is ahead
+  /// of this one: another server asks for the same run.
   DateTime _serverLockEnd(DateTime at, {bool simulated = false}) {
     final minute = _minuteStart(at.toUtc());
     if (!simulated) {
@@ -1635,6 +1636,10 @@ final class Scheduler {
     );
     if (!next.isAfter(now)) {
       next = next.add(const Duration(days: 1));
+    }
+    if (next.isAtSameMomentAs(minute) &&
+        next.difference(now) < const Duration(hours: 1)) {
+      return minute.add(_serverLockTime);
     }
     final end = now.add(_serverLockTime);
     return next.isBefore(end) ? next : end;
