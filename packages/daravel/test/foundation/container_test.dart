@@ -331,5 +331,47 @@ void extraTests() {
       c.make<EnglishGreeter>();
       expect(registrations, 1);
     });
+
+    test('a binding or an instance takes the place of an alias', () {
+      Container aliased() => Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      final loud = LoudGreeter(EnglishGreeter());
+      for (final (name, replace) in <(String, void Function(Container))>[
+        ('instance', (c) => c.instance<Greeter>(loud)),
+        ('singleton', (c) => c.singleton<Greeter>((_) => loud)),
+        ('bind', (c) => c.bind<Greeter>((_) => loud)),
+        ('scoped', (c) => c.scoped<Greeter>((_) => loud)),
+      ]) {
+        final c = aliased();
+        replace(c);
+        c.runScoped('test', (_) {
+          expect(c.make<Greeter>(), same(loud), reason: name);
+          expect(c.make<EnglishGreeter>().greet(), 'hello', reason: name);
+        });
+      }
+    });
+
+    test('resolved finds what was made by an alias', () {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      expect(c.resolved<Greeter>(), isNull);
+      final made = c.make<Greeter>();
+      expect(c.resolved<Greeter>(), same(made));
+    });
+
+    test('what a scope was given under an alias is made in it', () async {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      final own = LoudGreeter(EnglishGreeter());
+      await c.runScoped('request', (scope) {
+        scope.put<Greeter>(own);
+        expect(c.make<Greeter>(), same(own));
+        expect(c.make<EnglishGreeter>().greet(), 'hello');
+      });
+      expect(c.make<Greeter>().greet(), 'hello');
+    });
   });
 }

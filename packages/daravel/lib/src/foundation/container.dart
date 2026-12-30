@@ -227,9 +227,11 @@ final class Container {
   // Registration
   // ---------------------------------------------------------------------------
 
-  /// Registers an already constructed [value] as a singleton instance.
+  /// Registers an already constructed [value] as a singleton instance. As
+  /// every registration for [T], it takes the place of an [alias] of it.
   void instance<T extends Object>(T value, {String? name}) {
     final key = BindingKey(T, name);
+    _aliases.remove(key);
     _bindings.remove(key);
     _pending.remove(key);
     _instances[key] = value;
@@ -286,6 +288,7 @@ final class Container {
     bool keepsScoped = false,
   }) {
     final key = BindingKey(T, name);
+    _aliases.remove(key);
     _instances.remove(key);
     _pending.remove(key);
     _bindings[key] = _Binding(
@@ -415,7 +418,10 @@ final class Container {
     final scope = currentScope;
 
     if (scope != null) {
-      final scopedInstance = scope._get(key);
+      // What the scope was given under the alias itself is nearer.
+      final scopedInstance =
+          (identical(key, requested) ? null : scope._get(requested)) ??
+          scope._get(key);
       if (scopedInstance != null) {
         if (_building != null) {
           scope._refuseSingleton(key);
@@ -487,7 +493,7 @@ final class Container {
 
   /// Returns the cached singleton/instance for [T] without constructing it.
   T? resolved<T extends Object>({String? name}) {
-    final key = BindingKey(T, name);
+    final key = _canonical(BindingKey(T, name));
     return (_instances[key] ?? _pending[key]?.forCaller) as T?;
   }
 
