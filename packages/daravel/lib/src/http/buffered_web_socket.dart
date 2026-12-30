@@ -578,10 +578,12 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     );
   }
 
+  /// An empty frame counts for one: it takes a place in the queue too, which
+  /// would grow without a limit.
   static int _sizeOf(Object frame) => switch (frame) {
-    final String text => text.length,
-    final List<int> bytes => bytes.length,
-    _ => 0,
+    final String text when text.isNotEmpty => text.length,
+    final List<int> bytes when bytes.isNotEmpty => bytes.length,
+    _ => 1,
   };
 }
 

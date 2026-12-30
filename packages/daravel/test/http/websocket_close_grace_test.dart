@@ -128,6 +128,25 @@ void main() {
     expect(done, isTrue);
   });
 
+  test('empty frames count for the limit as well', () async {
+    // ignore: close_sinks (it is closed as the test ends)
+    final small = BufferedWebSocket(
+      peer..held = 2 * frame,
+      maxBufferedBytes: 1000,
+      timer: clock.timer,
+    );
+    small.add(Uint8List(1)); // the peer takes this one and no more
+    await pumpEventQueue();
+    for (var i = 0; i < 1000; i++) {
+      small.add(i.isEven ? '' : Uint8List(0));
+    }
+    expect(small.isSlowClient, isFalse);
+    small.add('');
+    expect(small.isSlowClient, isTrue);
+    expect(small.bufferedBytes, 0);
+    await clock.elapse(const Duration(seconds: 2));
+  });
+
   test('a write that never ends with nothing taken: done comes '
       '${(grace * 2).inSeconds} s after the close, as before', () async {
     peer.writesEnd = false;

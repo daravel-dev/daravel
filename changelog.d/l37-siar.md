@@ -15,4 +15,5 @@
 - Broadcasting: `POST /apps/{id}/events` published to channels named `null` and `42` when `channels` had such values in it.
 - `SseStateChannel.close()` lost a throttled change whose period had ended when the isolate was too busy for its timer to have run; the subscribers get it before the end.
 - WebSockets: `await socket.addStream(stream)` did not end when the client went away or the socket was closed while the stream was silent, and the stream stayed listened to. It ends with the socket, and the stream is cancelled.
+- WebSockets: empty frames for a client that does not read were queued without a limit; each counts for one byte of `maxBufferedBytes`.
 - Broadcasting over several servers with the `database` driver: with many ids in `broadcast_messages` that never came (`auto_increment_increment`, transactions that were rolled back), a message whose transaction ended later than those of 500 others was never delivered to the other servers. The last 5,000 gaps are looked for, for up to a minute.
