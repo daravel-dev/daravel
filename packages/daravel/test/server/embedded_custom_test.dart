@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/application.dart' show EmbeddedInbox;
 import 'package:test/test.dart';
 
 import 'support/free_port.dart';

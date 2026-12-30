@@ -775,7 +775,8 @@ const Map<String, String> _knownFutureFields = {
   'foundation/drain.dart:_completer': 'completed with no error',
   'foundation/cancellation.dart:_whenCancelled':
       'completed with no error, never with one',
-  'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
+  'foundation/embedded_workers.dart:orEnd':
+      'completed with no error: with the port, or by the end of the isolate',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
   'foundation/embedded_workers.dart:_stopping': 'per worker, one owner',
   'foundation/shared_result.dart:_settled': 'never fails, by design',

@@ -24,7 +24,7 @@ export 'src/features/feature.dart';
 export 'src/foundation/drain.dart';
 export 'src/foundation/locale.dart' hide checkCurrentLocale;
 export 'src/foundation/loggable.dart';
-export 'src/foundation/application.dart';
+export 'src/foundation/application.dart' hide EmbeddedInbox;
 export 'src/foundation/cancellation.dart';
 export 'src/foundation/config.dart';
 export 'src/foundation/config_validator.dart';
