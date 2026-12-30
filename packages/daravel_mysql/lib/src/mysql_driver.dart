@@ -1763,6 +1763,17 @@ final class MySqlDriver
   @override
   void Function(Duration waited)? queryWaited;
 
+  /// Tells [queryWaited] of a query that is done, and may be saved: what goes
+  /// wrong there is no error of the query.
+  void _tellWaited(Duration waited) {
+    try {
+      queryWaited?.call(waited);
+    } catch (error) {
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
+    }
+  }
+
   /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
   late final LabelledHistogram? _poolWait = switch (metrics) {
     final registry? => AppMetrics.poolWait(registry, name),
@@ -1914,7 +1925,7 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (isQuery && !ownTransaction) {
-        queryWaited?.call(Duration.zero);
+        _tellWaited(Duration.zero);
       }
       return value;
     }
@@ -1940,7 +1951,7 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (tells) {
-        queryWaited?.call(Duration.zero);
+        _tellWaited(Duration.zero);
       }
       return value;
     } finally {
@@ -2011,7 +2022,7 @@ final class MySqlDriver
             result,
             binary: true,
           );
-          queryWaited?.call(waited);
+          _tellWaited(waited);
           return rows as T;
         }
         // Stopped for the others, and so undone. It keeps the connection it
@@ -2072,7 +2083,7 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (isQuery && !ownTransaction) {
-        queryWaited?.call(waited);
+        _tellWaited(waited);
       }
       return value;
     } on Exception catch (error, stack) {

@@ -4311,6 +4311,7 @@ lib database_driver.dart SeenEnds
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
+lib database_driver.dart diagnosisLine
 lib database_driver.dart fullServerWarning
 lib database_driver.dart never
 lib database_driver.dart pgNow
@@ -17241,6 +17242,8 @@ top describeRelation(0) required Relation<Model>
 top detectMimeType function -> String
 top detectMimeType(0) required List<int>
 top detectMimeType(readAt:) optional List<int>? Function(int, int)?
+top diagnosisLine function -> String
+top diagnosisLine(0) required Object
 top div function -> Element
 top div(0) required List<Object?>
 top div(attributes:) optional Map<String, Object?> = const {}

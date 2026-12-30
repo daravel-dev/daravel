@@ -12,6 +12,7 @@ import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
+import '../foundation/diagnosis_line.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/shared_result.dart';
@@ -1487,7 +1488,7 @@ final class PostgresDriver
     try {
       queryWaited?.call(Duration(microseconds: waited));
     } catch (error) {
-      _warn('A listener of the pool waits failed: $error');
+      _warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
     }
   }
 

@@ -5,12 +5,12 @@ import '../auth/hashing.dart' show constantTimeEquals;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/diagnosis_line.dart';
 import '../http/direct_local_request.dart';
 import '../http/request.dart';
 import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
-import 'diagnosis_line.dart';
 
 /// `DOCTOR_LIVE_*`: the endpoint `dartisan doctor --live` asks a running
 /// server to diagnose itself on (#448). Off unless `DOCTOR_LIVE_TOKEN` is

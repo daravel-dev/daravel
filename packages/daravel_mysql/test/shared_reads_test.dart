@@ -141,6 +141,28 @@ void main() {
     expect(waits[1], greaterThan(const Duration(milliseconds: 15)));
   });
 
+  test('a listener of the waits that throws fails no query', () async {
+    await open(make());
+    for (final (error, says) in [
+      (StateError('metrics'), 'metrics'),
+      (_Unspeakable(), '_Unspeakable'), // It cannot even be told.
+    ]) {
+      driver.queryWaited = (_) => throw error;
+      warnings.clear();
+      expect(await read(1), 1, reason: 'on a free connection');
+      expect(warnings, [contains(says)]);
+      warnings.clear();
+      final held = hold();
+      final answers = [for (var i = 0; i < 4; i++) read(i)];
+      final writes = driver.execute('UPDATE a SET b = 1');
+      held.complete();
+      expect(await Future.wait(answers), [0, 1, 2, 3], reason: 'one waited');
+      await writes;
+      expect(warnings, hasLength(5));
+      expect(warnings, everyElement(contains(says)));
+    }
+  });
+
   test('without the setting each goes alone', () async {
     await open(make(shared: 0));
     expect(server.texts, isNot(contains(contains('aurora'))));
@@ -1561,4 +1583,10 @@ final class _HeldUp {
     _timer.cancel();
     return _longest;
   }
+}
+
+/// An error that fails as somebody asks what it says.
+final class _Unspeakable implements Exception {
+  @override
+  String toString() => throw StateError('missing context');
 }

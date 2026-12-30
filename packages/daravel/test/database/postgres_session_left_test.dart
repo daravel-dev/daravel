@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 /// What one borrower of a pooled connection leaves on it is gone for the next.
@@ -61,9 +62,9 @@ void main() {
         BEGIN SET work_mem = '7777kB'; END $$;
         CREATE OR REPLACE PROCEDURE left_lock() LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_lock(918273); END $$;
-      ''');
         CREATE OR REPLACE PROCEDURE left_fail() LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_lock(918273); RAISE 'back'; END $$;
+      ''');
       addTearDown(
         () => db.unprepared(
           'DROP PROCEDURE left_tune(); DROP PROCEDURE left_lock(); '
@@ -76,11 +77,11 @@ void main() {
         (await db.select('SHOW work_mem')).single['work_mem'];
 
     test('leaves no setting', () async {
-      final before = await workMem();
       // One that no database has by default: else it could stay unseen.
       const set = '7777kB';
-      await db.execute('CALL left_tune()');
+      final before = await workMem();
       expect(before, isNot(set));
+      await db.execute('CALL left_tune()');
       expect(await workMem(), before);
       await db.transaction((tx) async {
         await tx.execute('CALL left_tune()');
@@ -105,14 +106,6 @@ void main() {
       );
       expect(await isFree(918273), isTrue);
     });
-  });
-
-  for (final (how, sql) in [
-    ('PREPARE', 'PREPARE left_report AS SELECT 42'),
-    ('DO', r"DO $$ BEGIN EXECUTE 'PREPARE left_report AS SELECT 42'; END $$"),
-  ]) {
-    test(
-      'a statement prepared with $how is gone, also after a rollback',
 
     for (final (how, sql) in [
       ('alone', 'CALL left_fail()'),
@@ -148,6 +141,14 @@ void main() {
       throwsA(isA<Exception>()),
     );
     await db.execute('PREPARE left_report AS SELECT 99');
+  });
+
+  for (final (how, sql) in [
+    ('PREPARE', 'PREPARE left_report AS SELECT 42'),
+    ('DO', r"DO $$ BEGIN EXECUTE 'PREPARE left_report AS SELECT 42'; END $$"),
+  ]) {
+    test(
+      'a statement prepared with $how is gone, also after a rollback',
       () async {
         final db = await open();
         await expectLater(
@@ -194,25 +195,40 @@ void main() {
       });
       final bytes = Uint8List.fromList([1, 2, 3]);
       final list = [1, 2, 3];
+      // As a decoder or a merge leaves them: maps of any type.
+      final inner = <Object?, Object?>{'n': 1};
       final json = <String, Object?>{
         'a': [1],
+        'inner': inner,
       };
       final insert = db.execute(
         r'INSERT INTO left_values VALUES ($1, $2, $3)',
         [bytes, list, json],
       );
+      final typed = db.execute(r'INSERT INTO left_values VALUES ($1, $2, $3)', [
+        pg.TypedValue(pg.Type.byteArray, bytes),
+        pg.TypedValue(pg.Type.integerArray, list),
+        pg.TypedValue(pg.Type.jsonb, json),
+      ]);
       bytes[0] = 99;
       list[0] = 99;
       (json['a']! as List<Object?>)[0] = 99;
+      inner['n'] = 99;
       release.complete();
       await holds;
       await insert;
-      final row = (await db.select('SELECT * FROM left_values')).single;
-      expect(row['b'], [1, 2, 3]);
-      expect(row['l'], [1, 2, 3]);
-      expect(row['j'], {
-        'a': [1],
-      });
+      await typed;
+      final rows = await db.select('SELECT * FROM left_values');
+      expect(rows, hasLength(2));
+      for (final (i, row) in rows.indexed) {
+        final reason = i == 0 ? 'plain' : 'typed';
+        expect(row['b'], [1, 2, 3], reason: reason);
+        expect(row['l'], [1, 2, 3], reason: reason);
+        expect(row['j'], {
+          'a': [1],
+          'inner': {'n': 1},
+        }, reason: reason);
+      }
     });
 
     test('the last of two columns with one name gives value and type '
@@ -245,6 +261,9 @@ void main() {
       ]);
       await db.execute("SET application_name = 'left'"); // Needs a reset.
       expect(await db.execute('SELECT 1'), 1);
+      // An error that cannot even be told.
+      db.queryWaited = (_) => throw _Unspeakable();
+      expect(await db.execute('SELECT 1'), 1);
     });
   }
 
@@ -258,4 +277,10 @@ void main() {
     }
     expect(seen, hasLength(6));
   });
+}
+
+/// An error that fails as somebody asks what it says.
+final class _Unspeakable implements Exception {
+  @override
+  String toString() => throw StateError('missing context');
 }

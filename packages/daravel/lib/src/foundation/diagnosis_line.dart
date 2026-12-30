@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../foundation/url_redaction.dart';
+import 'url_redaction.dart';
 
 /// The first line of [value], redacted and limited to 300 characters
 /// including the ellipsis.
