@@ -17,7 +17,7 @@
 
 - A swap asked for while the server started could stop the release it had just put in place: the first start went on waiting for the ports of the generation that was replaced, and stopped the server when its time was up.
 - A swap whose new process cannot be told that it takes over (its stdin is closed) is rolled back, before the embedded workers of any new process have begun. It served, but its embedded workers (`SERVER_EMBED_*`) never started, with those of the release before stopped.
-- A swap ends when the start of a new process hangs: after `SERVER_READY_TIMEOUT`, or at once when another new process exits. It never ended, and every later swap was refused. `SERVER_READY_TIMEOUT` counts from the start of the first new process.
+- A swap ends when the start of a new process hangs: after `SERVER_READY_TIMEOUT`, or at once when another new process exits. It never ended, and every later swap was refused. The next swap to those ports is refused only while that start is still pending. `SERVER_READY_TIMEOUT` counts from the start of the first new process.
 - A swap that had to kill a process of the release before is over once that process has ended.
 - A worker or process that does not end when it is killed (it stands in a native call, or waits for a disk) no longer holds up every later rolling restart or restart for memory: its end is waited for two more seconds.
 - `Broadcast.pipe` that cannot listen to one of its channels leaves those before it. They stayed registered, and their messages piled up in memory.

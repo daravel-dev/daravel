@@ -491,6 +491,46 @@ void main() {
       expect(await manager.swap(), isA<Swapped>());
     });
 
+    test('keeps the next swap from its port until it has started and '
+        'ended', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 1));
+      heldStarts.add(port + 3);
+      expect(await manager.swap(), isA<SwapRolledBack>());
+      heldStarts.clear();
+      expect(
+        await manager.swap(),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('a start on port ${port + 3} of bank 1 is still pending'),
+        ),
+      );
+      expect(children, hasLength(3));
+      holdStart.complete();
+      await pumpUntil(() => children.length == 4 && children[3].exited);
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
+    test('keeps it away also when the generation before had asked for '
+        'it', () async {
+      final manager = await started();
+      final hold = holdFirstGeneration = Completer<void>();
+      children[0].exit(1);
+      await pumpUntil(() => held == 1);
+      expect(await manager.swap(), isA<Swapped>());
+      expect(
+        await manager.swap(),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('a start on port $port of bank 0 is still pending'),
+        ),
+      );
+      hold.complete();
+      await pumpUntil(() => children.length == 5 && children[4].exited);
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
     test('does not hold back the end of a swap whose other child '
         'exits', () async {
       final manager = await started(readyTimeout: const Duration(seconds: 30));

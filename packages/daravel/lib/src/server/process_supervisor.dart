@@ -380,9 +380,21 @@ final class ProcessSupervisor {
     ],
   );
 
-  /// Spawns whose `Process.start` has not returned yet: [done] waits for
-  /// them too, since [stop] cannot signal a child it does not know of.
-  int _starting = 0;
+  /// The ports of the spawns whose `Process.start` has not returned yet:
+  /// [done] waits for them too, since [stop] cannot signal a child it does not
+  /// know of.
+  final List<int> _starting = <int>[];
+
+  /// The ports of children that started too late for their generation, until
+  /// they have been stopped: one may come to listen meanwhile.
+  final List<int> _late = <int>[];
+
+  /// Stops [process], which started on [port] too late for its generation.
+  Future<void> _retireLate(int port, Process process) async {
+    _late.add(port);
+    await _retire([process]);
+    _late.remove(port);
+  }
 
   /// The generation serving: 0 at the start, one more for each [swap].
   int get generation => _generation;
@@ -522,7 +534,7 @@ final class ProcessSupervisor {
       // A swap took over while it started: drained with the generation
       // it belongs to.
       unawaited(process.exitCode.then((code) => _onExit(index, process, code)));
-      unawaited(_retire([process]));
+      unawaited(_retireLate(portOf(index, bank: generation % 2), process));
       return process;
     }
     _children[index] = process;
@@ -545,8 +557,8 @@ final class ProcessSupervisor {
     String token, {
     bool takesOver = false,
   }) async {
-    _starting++;
     final port = portOf(index, bank: generation % 2);
+    _starting.add(port);
     final Process process;
     try {
       process = await _startProcess(
@@ -571,11 +583,11 @@ final class ProcessSupervisor {
         },
       );
     } on Object {
-      _starting--;
+      _starting.remove(port);
       _finishIfStopped();
       rethrow;
     }
-    _starting--;
+    _starting.remove(port);
     _uptime[process] = Stopwatch()..start();
     // Logs go where this process's go; stdin stays open as the lifeline.
     process.stdout.listen(stdout.add, onError: (Object _) {});
@@ -593,7 +605,7 @@ final class ProcessSupervisor {
         _children.isEmpty &&
         _incoming.isEmpty &&
         _outgoing.isEmpty &&
-        _starting == 0 &&
+        _starting.isEmpty &&
         !_done.isCompleted) {
       _done.complete();
     }
@@ -1181,9 +1193,15 @@ final class ProcessSupervisor {
     }
     // A port of the bank taken (another application on APP_PORT + N):
     // the new children could not bind it, and what answers there is not
-    // them.
+    // them. Nor is what an earlier generation asked for and may come to
+    // listen there yet.
     for (var i = 0; i < processes; i++) {
       final at = portOf(i, bank: bank);
+      if (_starting.contains(at) || _late.contains(at)) {
+        return SwapRolledBack(
+          'a start on port $at of bank $bank is still pending',
+        );
+      }
       if (await _accepts(at)) {
         return SwapRolledBack('port $at of bank $bank is in use');
       }
@@ -1199,6 +1217,7 @@ final class ProcessSupervisor {
       for (var i = 0; i < processes; i++) {
         final process = await _launched(
           _launch(i, generation, executable, token, takesOver: true),
+          portOf(i, bank: bank),
           i,
           failed,
           since,
@@ -1274,11 +1293,13 @@ final class ProcessSupervisor {
     return Swapped(generation, watch.elapsed);
   }
 
-  /// The child [index] that [launching] starts for a swap; an error once
-  /// [failed], or when it has not started within the ready timeout [since]
-  /// the first one was asked for. One that starts after that is stopped.
+  /// The child [index] on [port] that [launching] starts for a swap; an error
+  /// once [failed], or when it has not started within the ready timeout
+  /// [since] the first one was asked for. One that starts after that is
+  /// stopped.
   Future<Process> _launched(
     Future<Process> launching,
+    int port,
     int index,
     Completer<String> failed,
     Stopwatch since,
@@ -1293,7 +1314,7 @@ final class ProcessSupervisor {
     }
     launching.then((late) {
       unawaited(late.exitCode.then((code) => _onExit(index, late, code)));
-      return _retire([late]);
+      return _retireLate(port, late);
     }).ignore();
     throw failed.isCompleted
         ? StateError(await failed.future)
