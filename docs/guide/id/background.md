@@ -416,6 +416,9 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   memakainya), dan paling sedikit satu menit.
   Setelah itu worker mencatat error dan melanjutkan tanpa menunggunya, seperti
   ketika salah satunya melempar exception.
+  Di bawah Horizon waktu itu berakhir lebih awal: Horizon membunuh worker yang
+  job-nya belum selesai pada `timeout` ditambah `HORIZON_KILL_GRACE`, dihitung
+  sejak reservasi, termasuk listener-nya.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -939,8 +942,8 @@ hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
 default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
 `database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
 host yang berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik
-satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi daripada tidak sama sekali: store yang sedang
-mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi
+daripada tidak sama sekali: store yang sedang mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
 `named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
 ini.
 

@@ -2,6 +2,9 @@
 
 - A job that calls `ctx.delete()` and then throws is gone, as in Laravel: it is not tried again, and is neither in `failed_jobs` nor told to `failed()` or a `JobFailed` listener. `JobExceptionOccurred` still comes, with `willRetry: false`, and the worker logs the error. A job that should fail there calls `ctx.fail(error)`.
 - Horizon, `HORIZON_STORE=database`: take a `horizon:snapshot` each hour at least (the guide has one every five minutes). With more time between two of them the metrics miss jobs, also some that a snapshot of 1.36 counted. `horizon_job_counts` keeps its rows of completed jobs for two and a half hours instead of one.
+- Horizon: a queue with `Duration.zero` in `waits` no longer sends `LongWaitDetected`, where each waiting job did. To be told of any wait give it `Duration(seconds: 1)`.
+- Under Horizon the minute that listeners of a job's events have at least ends earlier for a job with a short `timeout`: Horizon goes on killing the worker once the job, with its listeners, takes longer than its `timeout` plus `HORIZON_KILL_GRACE` since it was reserved. A handler that begins only after a `JobProcessing` listener was given up has no more than what is left of that.
+- Two schedulers that work at the same time with the same host name and the same cache store and prefix (containers with a fixed `hostname:`, cloned machines, two servers with an embedded scheduler on one machine) leave out each minute what the other one has begun; before, only a scheduler in its first minute did. A task without `onOneServer()` that has to run on each of them then runs on one: give the machines host names, or the applications a `CACHE_PREFIX`, of their own.
 
 ### Fixed
 

@@ -389,6 +389,9 @@ fire until the loop ends.
   is waited for as long as the job's `timeout` (that of `--timeout`, when the
   worker has one), and a minute at least. Then the
   worker logs an error and goes on without them, as it does when one throws.
+  Under Horizon that time ends earlier: it kills a worker whose job is not
+  over at its `timeout` plus `HORIZON_KILL_GRACE`, counted from the
+  reservation, listeners included.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -840,9 +843,10 @@ the result of an earlier one has to check for it. The notes are in the default
 cache store, which has to outlive the process (`file`, `database` or
 `redis`); machines that share it need host names of their own. They are kept
 for a day, in a store of one process for two minutes. Where a task cannot be
-recognised it runs again rather than not at all: a store that is down, a new container (it has another host name), a
-closure without a name (give it one with `named()`), an old scheduler that a
-slow task held up for longer than a day.
+recognised it runs again rather than not at all: a store that is down, a new
+container (it has another host name), a closure without a name (give it one
+with `named()`), an old scheduler that a slow task held up for longer than a
+day.
 `onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
