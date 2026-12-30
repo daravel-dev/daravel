@@ -121,14 +121,17 @@ outside a request.
   registered before it, where Laravel takes the first that matches. A
   parameter that takes several segments comes after every other route, also a
   `{path*}` nearer to the root, and after the files of `withStatic` that are
-  there. Of several such routes the one with more segments behind that
-  parameter goes first, then the one with fixed text there: `/{page}/edit`
-  answers `/docs/start/edit` also when `/{any}` was registered before it.
+  there. Of several such routes whose parameter is in the same place the one
+  with more segments behind it goes first, then the one with fixed text there:
+  `/{page}/edit` answers `/docs/start/edit` also when `/{any}` was registered
+  before it. Of two in different places the later one goes first, as fixed text
+  or a plain parameter stands where the other one's begins.
 - What the parameters are called makes no difference to that: `/items/{id}`
   and `/items/{slug}` are one path. Of the routes with the same method and
-  path the first one registered whose constraints hold answers here, the last
-  one in Laravel, so a route that is to replace another (of a package, say)
-  must be registered before it.
+  path the first one registered whose constraints hold answers. In Laravel a
+  route written exactly as an earlier one, the names too, replaces it; here a
+  route that is to replace another (of a package, say) must be registered
+  before it.
 - A segment is fixed text or one parameter. `/files/{name}.{ext}` and
   `/@{user}`, which Laravel divides, are an `ArgumentError` here when the
   route is registered: take `/files/{file}` with

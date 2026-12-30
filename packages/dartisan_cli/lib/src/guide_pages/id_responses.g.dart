@@ -32,8 +32,9 @@ Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
 tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
 singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
 adanya, dan cookie yang dienkripsi Laravel terbaca sebagai payload
-terenkripsinya, kecuali di route dalam group `web` dari
-[`daravel_session`](sessions.md#cookie).
+terenkripsinya, kecuali di route dengan middleware
+`encrypt_cookies` dari [`daravel_session`](sessions.md#cookie), yang termasuk
+dalam group `web`-nya.
 
 ## API resource
 

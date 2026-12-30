@@ -28,7 +28,8 @@ Laravel's defaults (`path=/`, `httponly`, `samesite=lax`); without
 `maxAge` the cookie lasts for the browser session (`30.days` is Daravel's
 duration shorthand, see [Helpers](helpers.md#time)). Values are sent as
 given, and a cookie Laravel encrypted reads as its encrypted payload, except
-on routes in the `web` group of [`daravel_session`](sessions.md#cookies).
+on routes with the `encrypt_cookies` middleware of
+[`daravel_session`](sessions.md#cookies), which its `web` group has.
 
 ## API resources
 

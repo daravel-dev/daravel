@@ -16,7 +16,7 @@ dan map kosong menjadi `[]` (array PHP kosong). Objek yang harus tetap
 atau menandatangani body yang dulu dikirim endpoint Laravel.
 
 ## Cookie
-<!-- sha256:75b9b1ea597a -->
+<!-- sha256:1798cf651520 -->
 
 ```dart
 final theme = request.cookie('theme', 'light');
@@ -31,8 +31,9 @@ Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
 tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
 singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
 adanya, dan cookie yang dienkripsi Laravel terbaca sebagai payload
-terenkripsinya, kecuali di route dalam group `web` dari
-[`daravel_session`](sessions.md#cookie).
+terenkripsinya, kecuali di route dengan middleware
+`encrypt_cookies` dari [`daravel_session`](sessions.md#cookie), yang termasuk
+dalam group `web`-nya.
 
 ## API resource
 <!-- sha256:5527f5ab2855 -->

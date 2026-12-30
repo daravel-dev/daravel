@@ -157,7 +157,8 @@ texts count as one.
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
-or [EdDSA or ES256](#es256) with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
+or [EdDSA](#eddsa) or [ES256](#es256) with `JWT_PUBLIC_KEY` /
+`JWT_PRIVATE_KEY`. Verification rejects
 `alg: none`, algorithms without a configured key, bad signatures and expired
 tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 (comma-separated, `exp` by default, as tymon/jwt-auth's `required_claims`;
@@ -355,14 +356,6 @@ curve other than P-256. A service that only verifies sets
 publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
 JWKS lists them) make the key for a `JwtCodec`.
 
-`JWT_ALGO=EdDSA` takes no PEM but the base64 of the 32 bytes of each key:
-
-```bash
-openssl genpkey -algorithm ed25519 -out jwt.pem
-openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
-openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
-```
-
 The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
 `libcrypto` signs and verifies, some thirty times as fast as the Dart
 implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
@@ -375,6 +368,19 @@ answers. ECDSA
 signatures are not deterministic: `libcrypto` takes a random nonce, the
 Dart implementation the nonce of RFC 6979, so signing the same claims twice
 gives two tokens, both valid. Compare claims, never tokens.
+
+### EdDSA
+
+`JWT_ALGO=EdDSA` signs with Ed25519. It takes no PEM but the base64 of the 32
+bytes of each key:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
+
+### Sharing tokens with tymon/jwt-auth
 
 A Laravel application on tymon/jwt-auth (its `jwt` guard with
 `lock_subject`) shares its tokens with Daravel when both use the same

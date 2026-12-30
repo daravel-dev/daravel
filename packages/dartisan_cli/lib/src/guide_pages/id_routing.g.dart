@@ -125,14 +125,17 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
   pertama cocok. Parameter yang mengambil beberapa segmen mendapat giliran
   setelah semua route lain, termasuk `{path*}` yang lebih dekat ke akar, dan
-  setelah file `withStatic` yang ada. Di antara beberapa route seperti itu,
-  yang memiliki lebih banyak segmen di belakang parameter tersebut
-  didahulukan, lalu yang memiliki teks tetap di sana: `/{page}/edit` menjawab
-  `/docs/start/edit` meskipun `/{any}` didaftarkan lebih dulu.
+  setelah file `withStatic` yang ada. Di antara beberapa route seperti itu
+  yang parameternya di tempat yang sama, yang memiliki lebih banyak segmen di
+  belakangnya didahulukan, lalu yang memiliki teks tetap di sana:
+  `/{page}/edit` menjawab `/docs/start/edit` meskipun `/{any}` didaftarkan
+  lebih dulu. Bila tempatnya berbeda, yang lebih belakang didahulukan, karena
+  di tempat parameter yang satunya ada teks tetap atau parameter biasa.
 - Nama parameter tidak berpengaruh: `/items/{id}` dan `/items/{slug}` adalah
-  path yang sama. Bila beberapa route memiliki method dan path yang sama, di
-  sini yang menjawab adalah yang didaftarkan pertama dan batasannya
-  terpenuhi, di Laravel yang terakhir. Jadi route yang menggantikan route
+  path yang sama. Bila beberapa route memiliki method dan path yang sama,
+  yang menjawab adalah yang didaftarkan pertama dan batasannya terpenuhi. Di
+  Laravel, route yang ditulis persis seperti route sebelumnya, termasuk nama
+  parameternya, menggantikan route itu; di sini route yang menggantikan route
   lain (misalnya dari sebuah package) harus didaftarkan sebelum route itu.
 - Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
   dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan

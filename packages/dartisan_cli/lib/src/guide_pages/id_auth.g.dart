@@ -166,7 +166,7 @@ apakah dua teks dihitung sebagai satu.
 ## JWT
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
-`APP_KEY`), atau [EdDSA atau ES256](#es256) dengan `JWT_PUBLIC_KEY` /
+`APP_KEY`), atau [EdDSA](#eddsa) atau [ES256](#es256) dengan `JWT_PUBLIC_KEY` /
 `JWT_PRIVATE_KEY`.
 Verifikasi menolak `alg: none`, algoritma tanpa kunci yang dikonfigurasi,
 tanda tangan yang salah, dan token kedaluwarsa. Token juga harus memuat
@@ -377,15 +377,6 @@ memverifikasi cukup mengisi `JWT_PUBLIC_KEY`. Di kode,
 `Es256JwtKey.fromJwk({...})` (JWK dengan `crv` `P-256`, seperti yang
 dicantumkan JWKS) membuat kunci untuk `JwtCodec`.
 
-`JWT_ALGO=EdDSA` tidak memakai PEM, melainkan base64 dari 32 byte setiap
-kunci:
-
-```bash
-openssl genpkey -algorithm ed25519 -out jwt.pem
-openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
-openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
-```
-
 Tanda tangannya 64 byte `r || s` sesuai RFC 7518. Di Linux, `libcrypto`
 sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
 cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
@@ -398,6 +389,19 @@ vektor Wycheproof), implementasi Dart yang menjawab. Tanda tangan ECDSA tidak
 deterministik: `libcrypto` memakai nonce acak, implementasi Dart nonce
 RFC 6979, sehingga menandatangani klaim yang sama dua kali menghasilkan dua
 token yang sama-sama sah. Bandingkan klaimnya, jangan tokennya.
+
+### EdDSA
+
+`JWT_ALGO=EdDSA` menandatangani dengan Ed25519. Kuncinya bukan PEM, melainkan
+base64 dari 32 byte setiap kunci:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
+
+### Berbagi token dengan tymon/jwt-auth
 
 Aplikasi Laravel yang memakai tymon/jwt-auth (guard `jwt` dengan
 `lock_subject`) dapat berbagi token dengan Daravel bila keduanya memakai
