@@ -32,6 +32,30 @@ final class _CommitGate implements DatabaseDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A coordinator that answers once [answer] completes.
+final class _SlowChannel implements CoordinatorChannel {
+  final answer = Completer<void>();
+  final calls = <String>[];
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) async {
+    calls.add(op);
+    await answer.future;
+    return null;
+  }
+}
+
 void main() {
   test(
     'a standalone registrar can still invalidate its shared cache',
@@ -45,6 +69,39 @@ void main() {
       expect(await shared.get<int>('daravel_permission:version'), isNotNull);
     },
   );
+
+  // At shutdown while the coordinator has not answered the boot yet.
+  test('a registrar closed while it subscribes leaves the channel', () async {
+    final channel = _SlowChannel();
+    final registrar = PermissionRegistrar(
+      const PermissionConfig(),
+      () => CacheRepository(MemoryStore()),
+    );
+    final listening = registrar.listen(Broadcaster(channel));
+    await registrar.close();
+    channel.answer.complete();
+    await listening;
+    await pumpEventQueue();
+    expect(channel.calls, ['subscribe', 'unsubscribe']);
+  });
+
+  test('a registrar that listens again listens once', () async {
+    final channel = _SlowChannel()..answer.complete();
+    final registrar = PermissionRegistrar(
+      const PermissionConfig(),
+      () => CacheRepository(MemoryStore()),
+    );
+    await registrar.listen(Broadcaster(channel));
+    await registrar.listen(Broadcaster(channel));
+    await registrar.close();
+    await pumpEventQueue();
+    expect(channel.calls, [
+      'subscribe',
+      'subscribe',
+      'unsubscribe',
+      'unsubscribe',
+    ]);
+  });
 
   // The request timed out right after its change was written: without the new
   // version the other isolates would keep a role that was taken away.

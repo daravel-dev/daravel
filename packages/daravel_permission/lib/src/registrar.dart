@@ -413,6 +413,11 @@ final class PermissionRegistrar {
   Future<void> listen(Broadcaster broadcaster) async {
     _broadcaster = broadcaster;
     final subscription = await broadcaster.subscribe(invalidationChannel);
+    if (!identical(_broadcaster, broadcaster)) {
+      await subscription.cancel(); // closed meanwhile, or listens elsewhere
+      return;
+    }
+    final replaced = _subscription;
     _subscription = subscription;
     subscription.messages.listen((message) {
       final version = int.tryParse(message);
@@ -427,6 +432,7 @@ final class PermissionRegistrar {
       _know(version ?? _newVersion());
       _checkedAt = _wallClock();
     });
+    await replaced?.cancel();
   }
 
   /// The check in flight, or done; null before it and after a failure.
@@ -626,9 +632,10 @@ final class PermissionRegistrar {
   Future<void> close() async {
     await _again?.cancel();
     _again = null;
-    await _subscription?.cancel();
-    _subscription = null;
     _broadcaster = null;
+    final subscription = _subscription;
+    _subscription = null;
+    await subscription?.cancel();
   }
 
   /// The roles and permissions (direct and through roles) of the model
