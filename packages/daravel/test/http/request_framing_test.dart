@@ -199,6 +199,15 @@ void main() {
         'GET /follow HTTP/1.1\r\nHost: localhost\r\n'
             'Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n',
       ),
+      // White space for Dart's trim(), and none in HTTP (RFC 9110 §5.6.3):
+      // it names no coding that somebody in front of the server has to know.
+      for (final (label, value) in const [
+        ('behind it a vertical tab', 'chunked\x0b'),
+        ('before it a form feed', '\x0cchunked'),
+        ('behind it a NEL', 'chunked\x85'),
+        ('before it a no-break space', 'gzip, \xa0chunked'),
+      ])
+        ('chunked, $label', '${post}Transfer-Encoding: $value\r\n\r\n'),
       (
         'lines ended by LF alone',
         'POST /echo HTTP/1.1\nHost: localhost\nTransfer-Encoding: chunked\n'

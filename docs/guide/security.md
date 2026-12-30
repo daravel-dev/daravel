@@ -67,7 +67,7 @@ The same check decides whether a proxy's request id is taken: with `REQUEST_ID_T
 
 ## Request Framing
 
-Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response. Since 1.35 so it does on a chunked body whose lines have not the form of RFC 9112 (§7.1): one that a LF alone ends, one without a size, a control character in an extension, a second CR at the end, or a line over 1 KB.
+Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. Since 1.37 also one whose `Transfer-Encoding` holds a control character or a no-break space beside `chunked`, which HTTP does not count as white space (RFC 9110 §5.6.3). On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response. Since 1.35 so it does on a chunked body whose lines have not the form of RFC 9112 (§7.1): one that a LF alone ends, one without a size, a control character in an extension, a second CR at the end, or a line over 1 KB.
 
 ---
 

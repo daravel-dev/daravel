@@ -71,7 +71,7 @@ Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `R
 
 ## Framing Request
 
-Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons. Sejak 1.35 begitu juga untuk body chunked yang barisnya tidak berbentuk seperti di RFC 9112 (§7.1): baris yang hanya diakhiri LF, tanpa ukuran, dengan karakter kontrol di ekstensinya, dengan CR kedua di akhir, atau lebih dari 1 KB.
+Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Sejak 1.37 juga request yang `Transfer-Encoding`-nya memuat karakter kontrol atau spasi tanpa pemisah (*no-break space*) di samping `chunked`, yang di HTTP bukan spasi (RFC 9110 §5.6.3). Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons. Sejak 1.35 begitu juga untuk body chunked yang barisnya tidak berbentuk seperti di RFC 9112 (§7.1): baris yang hanya diakhiri LF, tanpa ukuran, dengan karakter kontrol di ekstensinya, dengan CR kedua di akhir, atau lebih dari 1 KB.
 
 ---
 

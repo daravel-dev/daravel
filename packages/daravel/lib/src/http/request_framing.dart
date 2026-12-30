@@ -169,6 +169,10 @@ final class RequestFraming {
   /// [_takenOutLimit] would have to go.
   bool _keepsUpgrade = false;
 
+  /// Whether a `Transfer-Encoding` holds white space that is none in HTTP.
+  bool _isOddCoding = false;
+  static final RegExp _oddSpace = RegExp(r"[\x0b\x0c\x1c-\x1f\x85\xa0]");
+
   /// Whether it is to a WebSocket.
   bool _isToWebSocket = false;
 
@@ -920,6 +924,10 @@ final class RequestFraming {
             .split(',')
             .where((element) => element.trim().toLowerCase() == 'chunked')
             .length;
+        // dart:io trims what Dart calls white space, a list only spaces and
+        // tabs (RFC 9110 §5.6.3): with any other this names no coding that
+        // somebody in front of the server has to know.
+        _isOddCoding |= value.contains(_oddSpace);
       case _Header.contentLength:
         if (_lengths++ == 0) {
           _length = _contentLengthOf(bytes, length);
@@ -979,7 +987,9 @@ final class RequestFraming {
       return;
     }
     _ignoresUpgrade = _upgrade && !_keepsUpgrade;
-    if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
+    if (_transfer &&
+        _chunked &&
+        (_lengths > 0 || _chunkedCount > 1 || _isOddCoding)) {
       _mode = _Mode.refused;
       return;
     }
@@ -1043,6 +1053,7 @@ final class RequestFraming {
     _upgrade = false;
     _keepsUpgrade = false;
     _isToWebSocket = false;
+    _isOddCoding = false;
     _takenOut = 0;
     _hosts = 0;
     _inQuery = false;
