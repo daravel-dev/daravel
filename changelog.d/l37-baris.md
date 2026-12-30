@@ -19,3 +19,4 @@
 - `dartisan model:sync --reset-regions User Post` empties the regions of every named model, not only of the first, and says with exit code 1 which name no model has.
 - `dartisan build --no-sqlite` keeps what somebody changes in `pubspec.yaml` while it compiles; it wrote the file of before the build back, and a dependency added meanwhile was gone.
 - `dartisan build --no-sqlite` takes its `hooks:` section out of `pubspec.yaml` also when it is ended by Ctrl+C or a `SIGTERM`, and the next build does so after a `SIGKILL`; the section stayed, and `dart test` had no bundled SQLite from then on.
+- `dartisan mcp:serve` answers other requests while `run_command` runs: a command that takes long or hangs blocked every tool and `ping`. A command that the client cancels before its turn is not run.

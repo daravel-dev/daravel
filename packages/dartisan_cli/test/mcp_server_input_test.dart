@@ -55,6 +55,80 @@ void main() {
     },
   );
 
+  test('a command that does not end keeps nobody else waiting', () async {
+    final app = Application.configure(basePath: dir.path).withEnv({
+      'APP_ENV': 'local',
+      'DB_CONNECTION': 'sqlite',
+      'DB_DATABASE': ':memory:',
+    }).create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final started = <String>[];
+    final first = Completer<void>();
+    final input = StreamController<List<int>>();
+    // ignore: close_sinks (closed by [output])
+    final answers = StreamController<List<int>>();
+    final ids = StreamIterator(
+      answers.stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .map((line) => (jsonDecode(line) as Map<String, Object?>)['id']),
+    );
+    Future<Object?> next() async {
+      await ids.moveNext().timeout(const Duration(seconds: 10));
+      return ids.current;
+    }
+
+    void ask(Map<String, Object?> message) => input.add(
+      utf8.encode('${jsonEncode({'jsonrpc': '2.0', ...message})}\n'),
+    );
+    void command(int id, String name) => ask({
+      'id': id,
+      'method': 'tools/call',
+      'params': {
+        'name': 'run_command',
+        'arguments': {'command': name},
+      },
+    });
+    final output = IOSink(answers);
+    final served = McpServer(
+      app,
+      allowWrite: true,
+      runner: DartisanRunner(() => app),
+      runCommand: (name, arguments) async {
+        started.add(name);
+        if (name == 'test') {
+          await first.future;
+        }
+        return (exitCode: 0, stdout: name, stderr: '');
+      },
+    ).serve(input.stream, output);
+
+    command(1, 'test');
+    ask({'id': 2, 'method': 'ping'});
+    expect(await next(), 2);
+    // Commands wait for each other; one that is cancelled meanwhile is not
+    // run at all.
+    command(3, 'migrate');
+    command(4, 'lint');
+    ask({
+      'method': 'notifications/cancelled',
+      'params': {'requestId': 3},
+    });
+    ask({'id': 5, 'method': 'ping'});
+    expect(await next(), 5);
+    expect(started, ['test']);
+    first.complete();
+    expect(await next(), 1);
+    // What still waits when the input ends is answered.
+    await input.close();
+    expect(await next(), 4);
+    await served;
+    expect(started, ['test', 'lint']);
+    await ids.cancel();
+    await output.close();
+  });
+
   group('readLogRecords', () {
     List<int> record(String message, {String level = 'error'}) =>
         utf8.encode('${jsonEncode({'level': level, 'message': message})}\n');

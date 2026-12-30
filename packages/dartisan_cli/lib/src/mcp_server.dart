@@ -597,27 +597,60 @@ final class McpServer {
 
   /// Serves newline-delimited JSON-RPC from [input] to [output] (the MCP
   /// stdio transport) until [input] closes.
+  ///
+  /// A `run_command` runs beside the other requests, which are answered
+  /// meanwhile: a test or a migration may take minutes, or hang. The commands
+  /// run one after another, and one that the client cancels
+  /// (`notifications/cancelled`) before its turn does not run.
   Future<void> serve(Stream<List<int>> input, IOSink output) async {
     // Each byte as a letter of its own, so that a line which is no UTF-8 ends
     // here and is refused below, and the next one is served.
     final lines = input
         .transform(latin1.decoder)
         .transform(const LineSplitter());
+    var written = Future<void>.value();
+    // One after another: a sink takes nothing while it is flushed.
+    Future<void> send(Map<String, Object?>? response) => response == null
+        ? written
+        : written = written.then((_) {
+            output.writeln(jsonEncode(response));
+            return output.flush();
+          });
+    var commands = Future<void>.value();
+    final waiting = <Object?>{};
     await for (final line in lines) {
       if (line.trim().isEmpty) {
         continue;
       }
-      Map<String, Object?>? response;
+      final Object? message;
       try {
-        response = await handle(jsonDecode(utf8.decode(latin1.encode(line))));
+        message = jsonDecode(utf8.decode(latin1.encode(line)));
       } on FormatException {
-        response = _error(null, -32700, 'Parse error');
+        await send(_error(null, -32700, 'Parse error'));
+        continue;
       }
-      if (response != null) {
-        output.writeln(jsonEncode(response));
-        await output.flush();
+      switch (message) {
+        case {
+          'id': final Object id,
+          'method': 'tools/call',
+          'params': {'name': 'run_command'},
+        }:
+          waiting.add(id);
+          commands = commands.then((_) async {
+            if (waiting.remove(id)) {
+              await send(await handle(message));
+            }
+          });
+        case {
+          'method': 'notifications/cancelled',
+          'params': {'requestId': final Object id},
+        }:
+          waiting.remove(id);
+        default:
+          await send(await handle(message));
       }
     }
+    await commands;
   }
 
   List<Map<String, Object?>> _tools() => [
