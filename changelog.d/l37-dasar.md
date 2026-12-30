@@ -11,3 +11,4 @@
 - `EmbeddedWorkers.send` to a worker that is killed before it could take messages returns, where its caller waited for ever.
 - `.env.encrypted` is decrypted with `LARAVEL_ENV_ENCRYPTION_KEY` also when `DARAVEL_ENV_ENCRYPTION_KEY` is there and empty, as a deployment leaves a secret that is not set: the file was passed over without a word.
 - `DaravelUri.withQueryIfMissing` with a dotted key (`filter.status`) leaves a value that the query has there (`filter[status]=open`), as Laravel does; it replaced it.
+- A `withSupervisorHook` that has not returned when the server stops no longer keeps `serveWith` from ending, with the application, the embedded workers and the coordinator still open behind it: a warning names it, and what it returns later is called at once.

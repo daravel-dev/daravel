@@ -3884,6 +3884,9 @@ final class Application {
   /// through a completer made outside its zone: awaiting a future of the
   /// guarded zone from outside it would never see a hook's error, and
   /// serveWith would hang on a hook that throws (do not "simplify" it).
+  ///
+  /// A hook that is not done when [supervisor] has stopped is not waited for,
+  /// and none after it runs. What it returns later is called at once.
   static Future<List<void Function()>> _installSupervisorHooks(
     List<SupervisorHook> hooks,
     Application probe,
@@ -3911,9 +3914,27 @@ final class Application {
           }
         }());
       }, failed);
-      final stop = await installed.future;
-      if (stop != null) {
-        stops.add(stop);
+      var isLate = false;
+      await Future.any<void>([
+        installed.future.then((stop) {
+          if (stop == null) {
+            return;
+          }
+          if (isLate) {
+            runZonedGuarded(stop, failed);
+          } else {
+            stops.add(stop);
+          }
+        }),
+        supervisor.done,
+      ]);
+      if (!installed.isCompleted) {
+        isLate = true;
+        logger.warning(
+          'The server has stopped while a supervisor hook was still at work. '
+          'It is not waited for.',
+        );
+        break;
       }
     }
     return stops;
