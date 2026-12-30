@@ -1412,7 +1412,7 @@ abstract class QueryGrammar {
     caseSensitive: false,
   );
 
-  static final RegExp _word = RegExp(r'[\w.]');
+  static final RegExp _word = RegExp(r'\w');
 
   // What stands between an aggregate and its `OVER`.
   static final RegExp _behindCall = RegExp(

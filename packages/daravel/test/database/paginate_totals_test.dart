@@ -152,9 +152,22 @@ void paginationTotalTests(DatabaseOpener open) {
       ('SUM(COUNT(*)) OVER ()', true),
       ('account(n)', false),
       ('n /* count(*) */', false),
+      ('pg_catalog.count(*) AS c', true),
+      ('n, "pg_catalog" . sum(n) OVER () AS c', false),
     ]) {
       expect(QueryGrammar.givesOneRow(RawExpression(sql)), one, reason: sql);
     }
+  });
+
+  test('an aggregate behind the name of its schema is one row', () async {
+    if (db.grammarFor().dialect != SqlDialect.postgres) {
+      return;
+    }
+    final page = await db
+        .table('total_items')
+        .selectRaw('pg_catalog.count(*) AS n')
+        .paginate(page: 1, perPage: 3);
+    expect((page.total, page.lastPage, page.hasMorePages), (1, 1, false));
   });
 
   test('a raw column that is none is counted as ever', () async {
