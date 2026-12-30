@@ -85,7 +85,8 @@ abstract final class Scout {
             // The row the model was read or last saved as.
             .where(definition.primaryKey, model.keyForSaveQuery)
             .update({column: const VectorCast().setFor(vectors[i], dialect)});
-        model.setAttr(column, vectors[i]);
+        // The attribute's name has no table before it.
+        model.setAttr(column.split('.').last, vectors[i]);
       }
     }
   }
@@ -236,7 +237,9 @@ final class ScoutBuilder<T extends Model> {
     if (query.trim().isEmpty) {
       throw const ScoutException('Hybrid searches require a non-empty query.');
     }
-    if (textWeight <= 0 || semanticWeight <= 0) {
+    // A list of the weight NaN or infinity would order nothing.
+    if (!(textWeight > 0 && textWeight.isFinite) ||
+        !(semanticWeight > 0 && semanticWeight.isFinite)) {
       throw const ScoutException(
         'Hybrid search weights must be positive numbers.',
       );
@@ -335,10 +338,13 @@ final class ScoutBuilder<T extends Model> {
     return query;
   }
 
-  List<String> _without(Iterable<String> columns) => [
-    for (final column in columns)
-      if (column != _model.searchableEmbeddingColumn) column,
-  ];
+  List<String> _without(Iterable<String> columns) {
+    final embedding = _model.searchableEmbeddingColumn?.split('.').last;
+    return [
+      for (final column in columns)
+        if (column.split('.').last != embedding) column,
+    ];
+  }
 
   void _addText(ModelQuery<T> query) {
     if (this.query.trim().isEmpty) {
@@ -433,7 +439,7 @@ final class ScoutBuilder<T extends Model> {
 
   double get _similarity {
     final similarity = _minimumSimilarity ?? 0.6;
-    if (similarity < 0 || similarity > 1) {
+    if (!(similarity >= 0 && similarity <= 1)) {
       throw const ScoutException(
         'The minimum similarity must be between 0 and 1.',
       );

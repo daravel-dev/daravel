@@ -32,6 +32,32 @@ final class Post extends Model with Searchable {
   Object? toSearchableEmbedding() => getAttr<String>('body');
 }
 
+/// Names its embedding column with the table, and counts it as searchable.
+final class Qualified extends Model with Searchable {
+  static final ModelDefinition<Qualified> definition =
+      ModelDefinition<Qualified>(
+        table: 'posts',
+        factory: Qualified.new,
+        timestamps: false,
+        casts: const {'embedding': Cast.vector},
+      );
+
+  @override
+  ModelDefinition<Qualified> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {
+    'title': null,
+    'embedding': null,
+  };
+
+  @override
+  String? get searchableEmbeddingColumn => 'posts.embedding';
+
+  @override
+  Object? toSearchableEmbedding() => const [7.25, 1.0];
+}
+
 final class Plain extends Model {
   static final ModelDefinition<Plain> definition = ModelDefinition<Plain>(
     table: 'posts',
@@ -251,6 +277,34 @@ void main() {
         throwsUnsupportedError,
         reason: 'SQLite has no vector distance',
       );
+    });
+  });
+
+  test('a weight that is no finite number is refused', () {
+    final search = Scout.search(Post.definition, 'x');
+    for (final weight in [double.nan, double.infinity]) {
+      expect(
+        () => search.hybrid(textWeight: weight),
+        throwsA(isA<ScoutException>()),
+      );
+      expect(
+        () => search.hybrid(semanticWeight: weight),
+        throwsA(isA<ScoutException>()),
+      );
+    }
+  });
+
+  test('an embedding column named with its table is written, and is no '
+      'text to search in', () async {
+    await app.run(() async {
+      final post = (await Qualified.definition.query().find(1))!;
+      await Scout.makeSearchable([post]);
+
+      expect(post.getAttr<Object?>('embedding'), [7.25, 1.0]);
+      expect(post.attributes, isNot(contains('posts.embedding')));
+      final row = await DB.table('posts').where('id', 1).first();
+      expect(row!['embedding'], '[7.25,1.0]');
+      expect(await Scout.search(Qualified.definition, '7.25').keys(), isEmpty);
     });
   });
 
