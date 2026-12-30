@@ -45,7 +45,9 @@ Scout, and so are `whereIn`, `whereNotIn`, `orderBy`, `first`, `keys`, `paginate
 and `constrain` for more of the database query.
 
 `searchUsingFullText` is Scout's `#[SearchUsingFullText]`: PostgreSQL `tsvector`
-and MySQL or MariaDB `MATCH`. `fullTextOptions` sets the `mode` and, on PostgreSQL,
+and MySQL or MariaDB `MATCH`, which needs a `FULLTEXT` index on exactly those
+columns. `fullTextOptions` sets the `mode` (`phrase` or `websearch` on PostgreSQL,
+`boolean` on MySQL and MariaDB) and, on PostgreSQL,
 the `language` (`english`), both of the match and of the order. SQLite has no full text search, so a full text column throws there.
 
 There is no `scout:import` and no `scout:flush`: rows are searched where they are,
@@ -61,7 +63,8 @@ columns only serves this form of the condition. Make the columns
 ## Search by meaning
 
 Set the vector column and what to embed, and give Scout a function that turns
-texts into vectors. Scout uses `laravel/ai` for that; here it is yours to plug in.
+texts into vectors. Scout uses `laravel/ai` for that; here it is yours to plug in,
+in `createApp()`, so that every worker isolate and command has it.
 
 ```dart
 @override
@@ -70,6 +73,7 @@ String? get searchableEmbeddingColumn => 'embedding';
 @override
 Object? toSearchableEmbedding() => body; // or a List<num> you already have
 
+// Future<List<List<double>>> embed(List<String> texts)
 Scout.embedder = myEmbeddingService.embed;
 await Scout.makeSearchable(posts); // writes the vectors
 
@@ -92,7 +96,7 @@ migration: `await Post.definition.query().chunkById(500, Scout.makeSearchable);`
 `hybrid` fuses the text and the meaning ranks with reciprocal rank fusion, as Scout
 does; it ranks the first 1 000 of each, and `get()` returns at most 1 000 models, with
 or without a larger `take`. Neither combines with `orderBy`. The column comes from `table.vector`
-([Database](database.md#vector-columns)); on SQLite these throw.
+([Database](database.md#vector-columns)); on SQLite and MySQL these throw.
 
 `hybrid(rerank: true)` then orders the first 1 000 fused models by their cosine
 similarity to the query's vector, computed in Dart (`Float32x4`) on the vectors the

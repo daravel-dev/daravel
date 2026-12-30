@@ -56,6 +56,7 @@ abortIf(request.header('x-tenant').isBlank, 400); // also on null
 
 Methods that `String` already has (`contains`, `startsWith`, `padLeft`, …)
 keep their Dart meaning; `Str.contains` and friends give Laravel's.
+`replaceLast` and `padBoth` are only on `Str`.
 `isBlank`, `isFilled`, `orEmpty` and `nullIfBlank` work on `String?`.
 
 ## Time
@@ -181,8 +182,8 @@ final results = await Process.pool(commands, concurrency: 4);
 | `env(key, [fallback])` | the loaded environment |
 
 Laravel's `app()` is `App.make<T>()`: a global `app` would be shadowed by the
-`app` variable that Daravel code and tests use everywhere. `route()` and
-`url()` are `router.url(name, params: {...})`. `config()` is
+`app` variable that Daravel code and tests use everywhere. `route()` is
+`router.url(name, params: {...})`, a path unless you add `absolute: true`. `config()` is
 `Config.get<T>(key)` and `__()` is `trans(key)`. There is no `collect()`:
 the [collection methods](#collections) work on every `Iterable` as it is.
 There is no `Arr` either: `dataGet` covers `Arr::get` and `data_get`.
@@ -193,7 +194,8 @@ There is no `Arr` either: `dataGet` covers `Arr::get` and `data_get`.
 The collection helpers are extensions on any `Iterable` (lists, sets,
 query results, model collections), so nothing needs converting:
 `pluck` (dot paths), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`,
-`avgBy`, `sortBy`, `sortByDesc` (stable) and `partition`. They complement
+`avgBy`, `sortBy`, `sortByDesc` (stable) and `partition`. Of a model
+collection, `pluck`, `keyBy` and `groupBy` take the name of an attribute. They complement
 `package:collection` (`firstWhereOrNull`, `slices`, ...) rather than replace
 it.
 
@@ -205,7 +207,7 @@ Compared with Laravel 12.75.0; these are meant, or known limits:
   Laravel writes `SS`; `Σ` at the end of a word is `σ`), and `Str.camel`,
   `Str.studly` and `Str.lcfirst` change the first letter of any script.
   `Str.ascii` and `Str.slug` know the accented letters of Western Europe only
-  (Latin-1 and `œ`): `ł`, `ž` or `ẵ` drop out, and a text in Greek or
+  (Latin-1 and `œ`): `ł`, `ž` or `ẵ` stay in the one and drop out of the other, and a text in Greek or
   Cyrillic gives an empty slug.
 - **Words:** `Str.wordCount` counts words of every script, and `Str.words`
   with a count below 1 keeps none. `Str.headline` keeps a word `0`.

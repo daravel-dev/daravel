@@ -125,7 +125,7 @@ seperti itu dengan `logExcept`.
 | `logFillable()` / `logUnguarded()` | `fillable` model, atau atribut yang tidak ada di `guarded` |
 | `logExcept([...])` | kecuali atribut ini |
 | `logOnlyDirty()` | saat update, hanya atribut tercatat yang berubah |
-| `dontSubmitEmptyLogs()` | tidak mencatat apa pun bila tidak ada atribut tercatat yang berubah |
+| `dontSubmitEmptyLogs()` | bersama `logOnlyDirty()`, tidak mencatat apa pun bila tidak ada atribut tercatat yang berubah |
 | `dontLogIfAttributesChangedOnly([...])` | tidak mencatat bila hanya atribut ini yang berubah (`updated_at`, sebuah counter) |
 | `useLogName('...')` | `log_name` (selain itu log default) |
 | `setDescriptionForEvent((event) => ...)` | deskripsinya; deskripsi kosong tidak mencatat apa pun |
@@ -144,7 +144,8 @@ Isi nilainya saat membuat model agar catatan seperti itu tidak muncul.
 
 Aktivitas ditulis di dalam transaksi model: rollback menghapusnya bersama
 perubahan yang dicatatnya, sehingga log tidak pernah memuat perubahan yang
-tidak terjadi.
+tidak terjadi. Ini tidak berlaku bila tabelnya ada di koneksi lain
+(`ACTIVITY_LOGGER_DB_CONNECTION`).
 
 ## Mencatat secara manual
 
@@ -249,7 +250,7 @@ final List<CommandFactory> commands = [...activitylogCommands];
 ```dart
 // routes/console.dart
 void consoleRoutes(Schedule schedule) {
-  schedule.command('activitylog:clean').daily();
+  schedule.command('activitylog:clean', ['--force']).daily();
 }
 ```
 

@@ -13,8 +13,8 @@ ahead-of-time compiled, statically typed language cannot share with PHP.
    `bootstrap/app.dart` and boots it: environment, typed configuration and
    its validation, container bindings, service providers, routes.
 2. Each request runs in its own scope (below), through the global
-   middleware, the radix-tree router, route model binding, the route's
-   middleware, declared validation (`.validates()`), and the handler.
+   middleware, the radix-tree router, the route's middleware, with route
+   model binding after `auth` and `throttle`, declared validation (`.validates()`), and the handler.
 3. The handler's result becomes a response: a `Response`, a resource, a
    model, a map or list (JSON), a string (text) or `null` (200, empty).
 4. After the response is written, terminable middleware and
@@ -258,7 +258,8 @@ AOT binaries have no `dart:mirrors`, and the compiler drops code that
 nothing imports. What Laravel discovers by scanning folders is an explicit
 list in `bootstrap/`: `migrations.dart`, `seeders.dart`, `jobs.dart`,
 `policies.dart`, `listeners.dart` and `commands.dart`. `dartisan make:*`
-maintains them, and `dartisan lint` reports files left out of a registry.
+maintains them, and `dartisan lint` reports a file left out of its registry
+(not a policy or a listener: look after those two yourself).
 
 ## Imports
 

@@ -13,8 +13,8 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
    `bootstrap/app.dart` dan mem-boot-nya: environment, konfigurasi bertipe
    beserta validasinya, binding container, service provider, route.
 2. Setiap request berjalan di scope-nya sendiri (di bawah), melewati
-   middleware global, router radix-tree, route model binding, middleware
-   route, validasi yang dideklarasikan (`.validates()`), lalu handler.
+   middleware global, router radix-tree, middleware route, dengan route
+   model binding setelah `auth` dan `throttle`, validasi yang dideklarasikan (`.validates()`), lalu handler.
 3. Hasil handler menjadi respons: `Response`, resource, model, map atau list
    (JSON), string (teks), atau `null` (200, kosong).
 4. Setelah respons ditulis, terminable middleware dan callback
@@ -271,7 +271,8 @@ di-import siapa pun. Apa yang ditemukan Laravel dengan memindai folder
 menjadi list eksplisit di `bootstrap/`: `migrations.dart`, `seeders.dart`,
 `jobs.dart`, `policies.dart`, `listeners.dart`, dan `commands.dart`.
 `dartisan make:*` merawatnya, dan `dartisan lint` melaporkan file yang
-tertinggal dari registry.
+tertinggal dari registry-nya (kecuali policy dan listener: periksa keduanya
+sendiri).
 
 ## Import
 

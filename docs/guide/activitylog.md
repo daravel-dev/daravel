@@ -118,7 +118,7 @@ with `logExcept`.
 | `logFillable()` / `logUnguarded()` | the model's `fillable`, or what `guarded` does not list |
 | `logExcept([...])` | not these |
 | `logOnlyDirty()` | on updates, only the logged attributes that changed |
-| `dontSubmitEmptyLogs()` | nothing when no logged attribute changed |
+| `dontSubmitEmptyLogs()` | with `logOnlyDirty()`, nothing when no logged attribute changed |
 | `dontLogIfAttributesChangedOnly([...])` | nothing when only these changed (`updated_at`, a counter) |
 | `useLogName('...')` | the `log_name` (the default log otherwise) |
 | `setDescriptionForEvent((event) => ...)` | the description; an empty one logs nothing |
@@ -137,7 +137,8 @@ model to keep such entries out of the log.
 
 The activity is written in the model's transaction: a rollback removes it
 with the change it describes, and the log never shows a change that did
-not happen.
+not happen. With the table on another connection
+(`ACTIVITY_LOGGER_DB_CONNECTION`) that does not hold.
 
 ## Logging by hand
 
@@ -240,7 +241,7 @@ final List<CommandFactory> commands = [...activitylogCommands];
 ```dart
 // routes/console.dart
 void consoleRoutes(Schedule schedule) {
-  schedule.command('activitylog:clean').daily();
+  schedule.command('activitylog:clean', ['--force']).daily();
 }
 ```
 

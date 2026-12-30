@@ -163,21 +163,21 @@ meeting.meetUrl = event.meetUrl;
 Google emails the guests (`sendUpdates: SendUpdates.all`, the default; also
 `externalOnly` and `none`). A `DateTime` in UTC is an instant, and so is one
 in a zone (`Clock.nowIn('Asia/Tokyo')`), whose zone the event gets unless you
-name a `timeZone`; any other is a wall clock time in the event's `timeZone`
-or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
+name one (`EventTime(start, timeZone: 'Asia/Jakarta')`); any other is a wall
+clock time in that `timeZone` or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
 The `from:` and `to:` of `list` are read the same way, so "from now on" is
 `from: Clock.nowUtc()`: `DateTime.now()` is the wall clock of the server.
 
 | Call | Does |
 | :-- | :-- |
-| `create(event)` | adds the event; `meet: true` creates a Meet link |
+| `create(event)` | adds the event; `meet: true` asks for a Meet link: `meetUrl` is null as long as Google has not made it |
 | `get(id)` | one event |
 | `list(from:, to:, query:)` | the events in a period, each occurrence of a recurring one, in order of start, every page; `max: 50` stops after 50 |
 | `patch(id, changes)` | changes only the fields set; the guests and the Meet link stay unless set |
 | `replace(id, event)` | replaces the whole event (PUT): what is left out is cleared |
 | `delete(id)` | deletes it; one already deleted is fine |
 
-Errors are `GoogleException`s with Google's `status` and `reason`
+Errors are `GoogleException`s with the HTTP `status` and Google's `reason`
 (`notFound`, `insufficientPermissions`, `rateLimitExceeded`, ...).
 
 ## With Laravel
