@@ -1271,11 +1271,14 @@ void main() {
       };
       await app.run(() async {
         final owner = await Photo.definition.query().create({'title': 'A'});
-        final adder = await owner.addMediaFromUrl(url('/endless'));
-        await expectLater(
-          adder.toMediaCollection(),
-          throwsA(isA<FileCannotBeAdded>()),
-        );
+        // Refused by the first call where the bytes it looks at are past the
+        // limit already (they come in pieces of any size), else by the second.
+        Future<void> add() async {
+          final adder = await owner.addMediaFromUrl(url('/endless'));
+          await adder.toMediaCollection();
+        }
+
+        await expectLater(add(), throwsA(isA<FileCannotBeAdded>()));
         expect(await Media.query().count(), 0);
         expect(storedFiles(), isEmpty);
       });
