@@ -53,6 +53,9 @@ void main() {
       await McpServer(app).serve(
         Stream.fromIterable([
           [0xFF, 0xFE, 0x0A],
+          // Blanks of Latin-1, and no UTF-8 either; then blanks that are.
+          [0xA0, 0x85, 0x0A],
+          [0x20, 0x09, 0x0D, 0x0A],
           // The two bytes of an é, one in each part.
           [...utf8.encode('{"jsonrpc":"2.0","id":"'), 0xC3],
           [0xA9, ...utf8.encode('","method":"ping"}\r\n')],
@@ -67,11 +70,12 @@ void main() {
             jsonDecode(line) as Map<String, Object?>,
         ],
         [
-          {
-            'jsonrpc': '2.0',
-            'id': null,
-            'error': {'code': -32700, 'message': 'Parse error'},
-          },
+          for (var i = 0; i < 2; i++)
+            {
+              'jsonrpc': '2.0',
+              'id': null,
+              'error': {'code': -32700, 'message': 'Parse error'},
+            },
           {'jsonrpc': '2.0', 'id': 'é', 'result': <String, Object?>{}},
           {'jsonrpc': '2.0', 'id': 2, 'result': <String, Object?>{}},
         ],

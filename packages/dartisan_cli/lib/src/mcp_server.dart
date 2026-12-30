@@ -623,7 +623,7 @@ final class McpServer {
     try {
       while (await reader.moveNext()) {
         final line = reader.current;
-        if (line.trim().isEmpty) {
+        if (_blank.hasMatch(line)) {
           continue;
         }
         final Object? message;
@@ -665,6 +665,10 @@ final class McpServer {
       await reader.cancel();
     }
   }
+
+  /// A line without a message: the blanks of JSON only, for others of Latin-1
+  /// are bytes that are no UTF-8.
+  static final RegExp _blank = RegExp(r'^[ \t\r]*$');
 
   List<Map<String, Object?>> _tools() => [
     _tool(
