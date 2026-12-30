@@ -1,12 +1,15 @@
 packages/daravel/lib/src/schedule/schedule.dart
-  57cb1eb78df0 Scheduler.run: Schedule.Claim
-  cc39531d1ec5 Scheduler._run: Schedule.Claim
-  61d5d65dcfc4 Scheduler._begin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start Schedule.GiveBack
+  6f37a96d7f01 Scheduler.run: Schedule.Claim
+  4226c0236377 Scheduler._run: Schedule.Claim
+  81274cd1664b Scheduler._begin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start Schedule.GiveBack
+  50e9331fbf5d Scheduler._tryBegin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start
+  3139b9c2b1af Scheduler._acquire: Schedule.Claim Schedule.Overlap
+  ea554bf61d5b Scheduler._serverLockEnd: Schedule.Claim Schedule.Tick
   eddd56f47ecb Scheduler.serverLockName: Schedule.Key
   329b35d2edf4 Scheduler.overlapLockName: Schedule.Overlap
   224a3e6c508f Scheduler.stop: Schedule.Stop
-  4ac0e1a8d697 Scheduler._releaseLogged: Schedule.Release Schedule.GiveBack
-  cef297220537 Scheduler._execute: Schedule.Start Schedule.Release Schedule.Die
+  9d800eb6b0e5 Scheduler._releaseLogged: Schedule.Release Schedule.GiveBack
+  0d82898127b6 Scheduler._execute: Schedule.Start Schedule.Release Schedule.Die
 packages/daravel/lib/src/cache/cache.dart
   9501ba78ea74 Lock.acquire: Schedule.Claim Schedule.Overlap
   ead6ae4843b0 Lock.release: Schedule.Release Schedule.GiveBack

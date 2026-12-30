@@ -26,6 +26,8 @@ between steps and their slots can be reused. A handler can be slow.
   reservation. An attempt after the second goes straight to failure.
   Return covers success, release and permanent failure. Timeout retries
   once, then fails. Release checks attempts and a non-null reservation.
+  What listens to the error of an attempt belongs to its run: Extend can
+  come until the end of the attempt is decided.
 * Finish commits a successful delete, or a failure record and delete
   together. The unique lock, when present, belongs to the same database
   and has an owner. On success the lock goes first, on failure it goes

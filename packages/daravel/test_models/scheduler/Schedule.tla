@@ -44,10 +44,11 @@ Overlap(i) ==
     /\ wrong' = (owner' = i /\ owner # 0 /\ Now(i) < until)
     /\ UNCHANGED <<Clock,stopped,minute,ran>>
 
-\* Scheduler._begin after the overlap lock was refused.
+\* Scheduler._begin after the overlap lock was refused: whoever starts nothing
+\* gives the minute back, stopped or not.
 Refused(i) ==
     /\ pc[i] = "busy"
-    /\ State(i,IF i \in stopped THEN "return" ELSE "skipped")
+    /\ State(i,"return")
     /\ UNCHANGED <<Clock,stopped,minute,Lease,ran,wrong>>
 
 \* Scheduler._begin after taking both locks, starts _execute or gives
@@ -81,22 +82,22 @@ Die(i) ==
     /\ UNCHANGED <<Clock,stopped,minute,Lease,ran,wrong>>
 
 \* Passage of store time. After the last acquire, advance past all
-\* TTLs, including the one-hour minute lock. Expired means acquirable.
+\* TTLs, including the 23 hours of the minute lock. Expired means acquirable.
 Tick ==
     /\ IF time < 3 THEN time' = time+1
        ELSE /\ time = 3 /\ \A i \in Servers : pc[i] \notin {"filter","claim"}
-            /\ time' = 3606
+            /\ time' = 82806
     /\ UNCHANGED <<at,local,pc,stopped,minute,Lease,ran,wrong>>
 
 Work(i) == Claim(i) \/ Overlap(i) \/ Refused(i) \/ Start(i) \/ Release(i) \/ GiveBack(i)
 Next == Tick \/ \E i \in Servers : Work(i) \/ Stop(i) \/ Die(i)
 Spec == Init /\ [][Next]_vars
 
-Returned == \A i \in stopped : pc[i] = "skipped" => minute[Key(i)] # i
+Returned == \A i \in Servers : pc[i] = "skipped" => minute[Key(i)] # i
 OneServer == \A i \in ran : minute[Key(i)] = i
 NoStoppedStart == ran \cap stopped = {}
 OwnerOnly == ~wrong
 LiveSpec == Spec /\ WF_vars(Tick) /\ (\A i \in Servers : WF_vars(Work(i)))
 Settles == <>(\A i \in Servers : ~Active(i))
-AvailableAgain == <>(time >= 3606 /\ time >= until)
+AvailableAgain == <>(time >= 82806 /\ time >= until)
 =======================================================================

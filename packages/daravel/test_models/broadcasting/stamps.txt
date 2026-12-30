@@ -114,6 +114,7 @@ packages/daravel_redis/lib/src/broadcasting.dart
   d9e1a1f1b1db RedisChannelState._writeCapped: Lease.Write Presence.Allocate Presence.Write Presence.Members
   55636dbca2e7 RedisChannelState._leave: Lease.Leave Lease.LeaveRead Lease.LeaveDelete Lease.OtherLeaves Reconcile.Leave Reconcile.Left
   ec98c8f355d0 RedisChannelState._anyLives: Lease.OtherLeaves
-  e896c33567a9 RedisBroadcastRelay.start: Lease.Beat Lease.Put Lease.Drop Reconcile.Drop Reconcile.Return Reconcile.Receive
+  7300da1a5ea9 RedisBroadcastRelay.start: Lease.Beat Lease.Put Lease.Drop Reconcile.Drop Reconcile.Return Reconcile.Receive
+  f132af68eba8 RedisBroadcastRelay._start: Lease.Beat Lease.Put Lease.Drop Reconcile.Drop Reconcile.Return Reconcile.Receive
   967c12245f9a RedisBroadcastRelay.away: Reconcile.Ask Reconcile.Echo
   30829b729ed4 RedisBroadcastRelay.resumed: Reconcile.Return

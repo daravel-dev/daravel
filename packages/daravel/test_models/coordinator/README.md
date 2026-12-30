@@ -124,6 +124,9 @@ for a pull request that changes a file here; no test suite does.
 - Nothing about the services of an application, several keys, the local copies
   of the cache (`ProcessStore`'s near copies), other stores, or how long
   anything takes.
+- One attempt waits for each answer. In the code several can: each spends one of
+  the hits that it brings, as the first does, until the window ends and also
+  when the lease is over by then.
 - Nothing about more than one process: a limit or a lock of the `process` store
   is one per process.
 - The tests play the traces against the real coordinator and real isolates:
