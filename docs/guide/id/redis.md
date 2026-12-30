@@ -43,7 +43,7 @@ terhubung sampai sesuatu memakai Redis, jadi tidak ada biayanya selama
 `.env` tidak memintanya.
 
 ## Memilihnya di `.env`
-<!-- sha256:b78e51a38f4c -->
+<!-- sha256:3b6df970dfdd -->
 
 ```dotenv
 REDIS_HOST=10.0.0.15
@@ -83,9 +83,15 @@ teks lain di sana: pakailah prefix bila Anda menyimpan key sendiri di situ.
 
 Bila cache dan queue memakai satu database, `cache:clear` juga menghapus job
 yang mengantre jika nama key queue (`daravel:queue:…`, setelah
-`REDIS_PREFIX`) berawalan `CACHE_PREFIX`: prefix kosong, atau `daravel`. Boot
+`REDIS_PREFIX`) berawalan prefix key cache: prefix kosong, atau `daravel`.
+Prefix itu adalah `CACHE_PREFIX` apa adanya, dan dengan
+`COMPAT_LARAVEL_VERSION=10` atau lebih rendah `CACHE_PREFIX` ditambah `:` di
+belakangnya, sehingga `dar` tidak mengenai job di sana. Boot
 memperingatkannya bila `CACHE_STORE` dan `QUEUE_CONNECTION` sama-sama
-`redis`. Prefix default (`<app>_cache_`) tidak mengenai job.
+`redis`; yang dibandingkan adalah nama key sampai sebelum nama queue, jadi
+tidak ada peringatan untuk prefix yang berlanjut ke nama queue
+(`daravel:queue:{default}`), padahal prefix itu mengenai job queue tersebut.
+Prefix default (`<app>_cache_`) tidak mengenai job.
 
 `php artisan cache:clear` milik Laravel tidak sehati-hati itu: store Redis-nya
 mengosongkan seluruh database cache (`RedisStore::flush()` adalah
@@ -281,7 +287,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
-<!-- sha256:83da69f07955 -->
+<!-- sha256:3dc4b2111ffa -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -357,7 +363,9 @@ final entries = await Redis.command([
 `WAIT` dan `WAITAOF` menanyakan apakah replika (atau disk) sudah memegang
 tulisan dari koneksi tempat keduanya dikirim. Bila dikirim sendirian,
 keduanya melempar `UnsupportedError`; di belakang tulisannya dalam satu
-pipeline, jawabannya berlaku untuk tulisan itu:
+pipeline, jawabannya berlaku untuk tulisan itu. Tulisan yang dikirim sebelum
+pipeline itu lewat koneksi lain, dan jawabannya tidak mencakup tulisan
+tersebut, jadi masukkan tulisannya ke dalam pipeline:
 
 ```dart
 final [_, replicas] = await Redis.connection().pipeline([

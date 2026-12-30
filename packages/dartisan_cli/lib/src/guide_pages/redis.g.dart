@@ -81,9 +81,14 @@ other text there too: keep a prefix when they hold keys of your own.
 
 Where the cache and the queue share a database, `cache:clear` deletes the
 queued jobs as well when the names of the queue's keys (`daravel:queue:…`,
-after `REDIS_PREFIX`) begin with `CACHE_PREFIX`: an empty one, or `daravel`.
-Boot warns about it when `CACHE_STORE` and `QUEUE_CONNECTION` are both
-`redis`. The default prefix (`<app>_cache_`) does not take them.
+after `REDIS_PREFIX`) begin with the prefix of the cache's keys: an empty
+one, or `daravel`. That is `CACHE_PREFIX` as it is, and with
+`COMPAT_LARAVEL_VERSION=10` or lower `CACHE_PREFIX` with a `:` behind it, so
+that `dar` takes no jobs there. Boot warns about it when `CACHE_STORE` and
+`QUEUE_CONNECTION` are both `redis`; it compares the names up to that of the
+queue, and says nothing of a prefix that goes on into it
+(`daravel:queue:{default}`), which takes the jobs of that queue. The default
+prefix (`<app>_cache_`) takes none.
 
 Laravel's own `php artisan cache:clear` is not as careful: its Redis store
 flushes the whole cache database (`RedisStore::flush()` is
@@ -333,7 +338,9 @@ final entries = await Redis.command([
 
 `WAIT` and `WAITAOF` ask whether the replicas (or the disk) have the writes
 of the connection they are sent on. By themselves they throw an
-`UnsupportedError`; behind the write in one pipeline they answer for it:
+`UnsupportedError`; behind the write in one pipeline they answer for it.
+A write sent before that pipeline went on another connection, and the
+answer says nothing of it, so put the write into the pipeline:
 
 ```dart
 final [_, replicas] = await Redis.connection().pipeline([
