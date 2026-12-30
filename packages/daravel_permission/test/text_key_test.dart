@@ -282,6 +282,18 @@ void textKeyTests({String? databaseUrl}) {
     });
   });
 
+  test('the commands take the key null as any other text', () async {
+    await start(textIds: true);
+    await app.run(() => Doc.definition.query().create({'id': 'null'}));
+    expect(
+      await dartisan(['permission:assign', 'null', 'admin', '--model=doc']),
+      0,
+    );
+    await app.run(() async {
+      expect(await (await doc('null')).hasRole('admin'), isTrue);
+    });
+  });
+
   test('a text column holds the keys that are numbers too', () async {
     await start(textIds: true);
     await app.run(() async {

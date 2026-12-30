@@ -161,6 +161,18 @@ void main() {
         expect(await found('phone', 812345.0), isTrue);
         expect(await stored('email', 0), isTrue);
         expect(await found('email', 0), isFalse);
+        // `false` is 0 to the database and `true` is 1; a flag is one.
+        expect(await stored('email', false), isTrue);
+        expect(await found('email', false), isFalse);
+        expect(await found('email', [false]), isFalse);
+        await DB.table('spelling_clerks').update({'name': '1ana'});
+        expect(await stored('name', true), isTrue);
+        expect(await found('name', true), isFalse);
+        await DB.table('spelling_clerks').update({'name': '1'});
+        expect(await found('name', true), isTrue);
+        await DB.table('spelling_clerks').update({'balance': 1});
+        expect(await found('balance', true), isTrue);
+        expect(await found('balance', false), isFalse);
         for (final typed in [
           '1990-05-07',
           '1990-5-7',

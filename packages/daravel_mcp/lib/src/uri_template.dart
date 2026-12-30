@@ -64,8 +64,9 @@ final class McpUriTemplate {
   static final RegExp _separator = RegExp(r'[/\\]');
 
   /// The variables of [uri] when it matches this template, else null. A
-  /// value that is not valid percent-encoding makes [uri] not match, and so
-  /// does a `/` or `\` in the value of a `{name}`, percent-encoded or not.
+  /// value that is not valid percent-encoding, or holds a NUL, makes [uri]
+  /// not match, and so does a `/` or `\` in the value of a `{name}`,
+  /// percent-encoded or not.
   Map<String, String>? match(String uri) {
     if (!uri.startsWith(_literals.first)) {
       return null;
@@ -100,7 +101,10 @@ final class McpUriTemplate {
       } on ArgumentError {
         return null;
       } on FormatException {
-        return null; // `%FF`: bytes that are no UTF-8.
+        return null; // Bytes that are no UTF-8.
+      }
+      if (value.contains('\x00')) {
+        return null; // The system ends the path of a file there.
       }
       if (!part.reserved && value.contains(_separator)) {
         return null; // One value, also where `%2F` stands for the `/`.

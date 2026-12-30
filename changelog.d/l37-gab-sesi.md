@@ -5,10 +5,7 @@
 
 ### Fixed
 
-- Auth: when a user signs in twice at once (a double click) and the sign-in makes their password a new hash, such as the first one after `BCRYPT_ROUNDS` was raised, both sessions and remember cookies fit the hash that is stored. Since 1.36.1 the later of the two was made with the old hash, and `auth.session` signed that browser out again at its next request.
 - `daravel_permission`: `AddPermissionTeamFields` keeps a `model_id` that the application made a text also on SQLite. The new tables had a column of whole numbers there, which made the key `007` a `7`.
-- Auth, `daravel_permission`: a user whose key is the text `null` is found by a JWT, and named to `permission:assign` and its kin, as any other text is. Since 1.36.1 that was an internal error.
 - `daravel_permission`: `assignRole` and `givePermissionTo` with several give all of them or, when one is gone meanwhile, none. The ones before it were stored, and a check did not see them until the cached permissions ran out.
 - Auth: of two calls of `Auth.user()` that run at once, one that fails no longer takes away the user whom the other one found.
 - `daravel_session`: what a request puts under a dotted key and forgets again is freed at once, not at the end of the request.
-- Auth, `daravel_permission`, on SQLite: a model whose key is a text of digits longer than 64 bits hold is refused where the column of the token or the assignment is one of whole numbers, as other texts are. SQLite rounds such a number, and two neighbours were one.

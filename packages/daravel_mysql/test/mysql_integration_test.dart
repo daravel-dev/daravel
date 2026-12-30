@@ -192,13 +192,15 @@ void main() {
     );
     await db.statement(
       "INSERT INTO my_codes VALUES (9007199254740992, 'abc', 1.50, 0.1), "
-      "(7, '12x', 2, 3), (8, '5', 3, 1e20)",
+      "(7, '12x', 2, 3), (8, '5', 3, 1e20), (1, '1x', 1, 1)",
     );
     final container = Container()..instance<DatabaseManager>(db);
     for (final (column, value, held) in const [
       ('code', 0, false),
       ('code', 0.0, false),
       ('code', 12, false),
+      ('code', true, false),
+      ('id', true, true),
       ('code', 5, true),
       ('code', 5.0, true),
       ('id', 7, true),
