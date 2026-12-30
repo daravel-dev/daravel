@@ -7,7 +7,10 @@ import 'support/test_databases.dart';
 // have another table's column under the same name: a cursor made of that
 // leads back to the same page, and the walk does not end.
 
-void main() => forEachDatabase((open) {
+void main() => forEachDatabase(cursorJoinTests);
+
+/// A cursor over a join holds the ordered column.
+void cursorJoinTests(DatabaseOpener open) {
   late DatabaseManager db;
 
   setUp(() async {
@@ -107,4 +110,4 @@ void main() => forEachDatabase((open) {
       expect(await walked(posts(columns)), 3);
     });
   }
-});
+}

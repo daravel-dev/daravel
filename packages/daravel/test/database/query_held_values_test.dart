@@ -7,7 +7,10 @@ import 'support/test_databases.dart';
 // that the caller fills anew for the next query does not reach back into
 // this one.
 
-void main() => forEachDatabase((open) {
+void main() => forEachDatabase(heldValueTests);
+
+/// A query holds its values and not the list they came in.
+void heldValueTests(DatabaseOpener open) {
   late DatabaseManager db;
 
   setUp(() async {
@@ -68,4 +71,4 @@ void main() => forEachDatabase((open) {
       expect(query.getBindings(), [1], reason: name);
     }
   });
-});
+}

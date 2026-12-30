@@ -7,7 +7,10 @@ import 'support/test_databases.dart';
 // query: the limit and the offset the caller gave are those of the whole
 // walk, and a size that cannot end it is refused before anything is read.
 
-void main() => forEachDatabase((open) {
+void main() => forEachDatabase(walkBoundTests);
+
+/// The walks over the rows of a query keep to its bounds.
+void walkBoundTests(DatabaseOpener open) {
   late DatabaseManager db;
 
   setUp(() async {
@@ -121,4 +124,4 @@ void main() => forEachDatabase((open) {
     );
     expect(back.items.map((row) => row['id']), [2, 3]);
   });
-});
+}

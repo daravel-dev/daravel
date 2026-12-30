@@ -61,6 +61,55 @@ void main() {
       );
     });
 
+    String written(SqlDialect dialect, List<String> path) {
+      final grammar = QueryGrammar.forDialect(dialect);
+      return grammar.jsonUpdate(grammar.wrap('meta'), [
+        (path, 'x'),
+      ], Compilation(grammar));
+    }
+
+    test('an update makes the missing parents of its path', () {
+      expect(
+        written(SqlDialect.postgres, ['a', 'b', 'c']),
+        "jsonb_set(jsonb_set(jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), "
+        "'{\"a\"}', coalesce(\"meta\"::jsonb->'a', '{}'::jsonb)), "
+        "'{\"a\",\"b\"}', coalesce(\"meta\"::jsonb->'a'->'b', '{}'::jsonb)), "
+        "'{\"a\",\"b\",\"c\"}', \$1::jsonb)",
+      );
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        expect(
+          written(dialect, ['a', 'b', 'c']),
+          "json_set(json_insert(coalesce(`meta`, '{}'), "
+          r"""'$."a"', json_extract('{}', '$'), """
+          r"""'$."a"."b"', json_extract('{}', '$')), """
+          r"""'$."a"."b"."c"', ?)""",
+        );
+      }
+    });
+
+    test('and is as ever for one key, and for the items of a list', () {
+      expect(
+        written(SqlDialect.postgres, ['a']),
+        "jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), '{\"a\"}', "
+        r'$1::jsonb)',
+      );
+      expect(
+        written(SqlDialect.mysql, ['a']),
+        r"""json_set(coalesce(`meta`, '{}'), '$."a"', ?)""",
+      );
+      for (final path in [
+        ['a[0]', 'b'],
+        ['a', '0', 'b'],
+      ]) {
+        for (final dialect in [SqlDialect.postgres, SqlDialect.mysql]) {
+          expect(
+            written(dialect, path),
+            isNot(anyOf(contains('insert'), contains('->'))),
+          );
+        }
+      }
+    });
+
     test('the path of a PostgreSQL update quotes its keys', () {
       final pg = QueryGrammar.forDialect(SqlDialect.postgres);
       expect(

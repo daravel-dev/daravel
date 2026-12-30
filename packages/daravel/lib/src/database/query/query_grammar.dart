@@ -362,6 +362,29 @@ abstract class QueryGrammar {
     Compilation c,
   );
 
+  /// The paths above those of [values], each once and the shorter first:
+  /// PostgreSQL and MySQL write nothing below an object that is not there,
+  /// and say nothing of it. None from an item of a list on, which is found by
+  /// its number and not made.
+  static Iterable<List<String>> _jsonParents(
+    List<(List<String>, Object?)> values,
+  ) sync* {
+    final made = <String>{};
+    for (final (path, _) in values) {
+      for (var i = 1; i < path.length; i++) {
+        if (path[i - 1].contains('[') ||
+            path[i].startsWith('[') ||
+            int.tryParse(path[i]) != null) {
+          break;
+        }
+        final parent = path.sublist(0, i);
+        if (made.add(parent.join('->'))) {
+          yield parent;
+        }
+      }
+    }
+  }
+
   /// `$."a"."b"[0]`: the path of SQLite and MySQL.
   static String jsonPath(List<String> path) {
     final buffer = StringBuffer(r'$');
@@ -1794,6 +1817,13 @@ final class PostgresQueryGrammar extends QueryGrammar {
     Compilation c,
   ) {
     var sql = "coalesce($column::jsonb, '{}'::jsonb)";
+    for (final parent in QueryGrammar._jsonParents(values)) {
+      final keys = parent.map((key) => '"$key"').join(',');
+      final own = parent.map((key) => "->'$key'").join();
+      sql =
+          "jsonb_set($sql, '{$keys}', "
+          "coalesce($column::jsonb$own, '{}'::jsonb))";
+    }
     for (final (path, value) in values) {
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
@@ -2008,7 +2038,15 @@ final class MySqlQueryGrammar extends QueryGrammar {
       return "'${QueryGrammar.jsonPath(v.$1)}', $value";
     });
     // JSON_SET on NULL is NULL, which would lose the write.
-    return "json_set(coalesce($column, '{}'), ${pairs.join(', ')})";
+    var sql = "coalesce($column, '{}')";
+    final parents = [
+      for (final parent in QueryGrammar._jsonParents(values))
+        "'${QueryGrammar.jsonPath(parent)}', ${_jsonValue("'{}'")}",
+    ];
+    if (parents.isNotEmpty) {
+      sql = 'json_insert($sql, ${parents.join(', ')})';
+    }
+    return 'json_set($sql, ${pairs.join(', ')})';
   }
 
   @override

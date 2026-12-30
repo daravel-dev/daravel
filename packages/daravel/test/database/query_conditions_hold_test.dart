@@ -6,7 +6,10 @@ import 'support/test_databases.dart';
 // A condition the caller wrote stands in the statement: over no columns, and
 // beside an OR.
 
-void main() => forEachDatabase((open) {
+void main() => forEachDatabase(conditionHoldTests);
+
+/// A condition stands over no columns and beside an OR.
+void conditionHoldTests(DatabaseOpener open) {
   late DatabaseManager db;
 
   setUp(() async {
@@ -99,4 +102,4 @@ void main() => forEachDatabase((open) {
       expect(sent, hasLength(2));
     });
   });
-});
+}

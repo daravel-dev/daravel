@@ -37,6 +37,8 @@ import '../../daravel/test/database/expression_defaults_test.dart'
     show expressionDefaultTests;
 import '../../daravel/test/database/json_column_values_test.dart'
     show jsonColumnValueTests;
+import '../../daravel/test/database/json_missing_parents_test.dart'
+    show jsonParentTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/laravel_rows_test.dart'
@@ -58,16 +60,24 @@ import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
 import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
+import '../../daravel/test/database/pagination_cursor_join_test.dart'
+    show cursorJoinTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/pivot_values_test.dart'
     show pivotValueTests;
 import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
+import '../../daravel/test/database/query_conditions_hold_test.dart'
+    show conditionHoldTests;
 import '../../daravel/test/database/query_dialects_test.dart'
     show queryDialectTests;
 import '../../daravel/test/database/query_findings_test.dart'
     show queryFindingTests;
+import '../../daravel/test/database/query_held_values_test.dart'
+    show heldValueTests;
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
+import '../../daravel/test/database/query_walk_bounds_test.dart'
+    show walkBoundTests;
 import '../../daravel/test/database/raw_values_test.dart' show rawValueTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
@@ -157,6 +167,11 @@ void main() {
   group('the way of a query', () => queryPathTests(open));
   group('queries of an unusual shape', () => queryFindingTests(open));
   group('a plain find', () => plainFindTests(open));
+  group('walks within their bounds', () => walkBoundTests(open));
+  group('values a query holds', () => heldValueTests(open));
+  group('conditions that stand', () => conditionHoldTests(open));
+  group('a cursor over a join', () => cursorJoinTests(open));
+  group('a JSON path without its parents', () => jsonParentTests(open));
   group('a queue that is cleared', () {
     clearRaceTests(open);
     clearGateTests(
