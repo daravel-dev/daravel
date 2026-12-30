@@ -40,6 +40,62 @@ void main() {
     return driver;
   }
 
+  /// Whether another session can take the advisory lock [key] now.
+  Future<bool> isFree(int key) async {
+    final other = await open();
+    return await other.transaction(
+          (tx) async => (await tx.select(
+            'SELECT pg_try_advisory_xact_lock($key) AS free',
+          )).single['free'],
+        ) ==
+        true;
+  }
+
+  group('a procedure', () {
+    late PostgresDriver db;
+    setUp(() async {
+      db = await open();
+      await db.unprepared(r'''
+        CREATE OR REPLACE PROCEDURE left_tune() LANGUAGE plpgsql AS $$
+        BEGIN SET work_mem = '64MB'; END $$;
+        CREATE OR REPLACE PROCEDURE left_lock() LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_lock(918273); END $$;
+      ''');
+      addTearDown(
+        () => db.unprepared(
+          'DROP PROCEDURE left_tune(); DROP PROCEDURE left_lock()',
+        ),
+      );
+    });
+
+    Future<Object?> workMem() async =>
+        (await db.select('SHOW work_mem')).single['work_mem'];
+
+    test('leaves no setting', () async {
+      final before = await workMem();
+      await db.execute('CALL left_tune()');
+      expect(await workMem(), before);
+      await db.transaction((tx) => tx.execute('CALL left_tune()'));
+      expect(await workMem(), before);
+    });
+
+    test('leaves no advisory lock', () async {
+      await db.execute('CALL left_lock()');
+      expect(await isFree(918273), isTrue);
+    });
+
+    test('leaves no advisory lock behind a rollback', () async {
+      await expectLater(
+        db.transaction((tx) async {
+          await tx.execute('CALL left_lock()');
+          throw StateError('back');
+        }),
+        throwsStateError,
+      );
+      expect(await isFree(918273), isTrue);
+    });
+  });
+
   test('a moment written in two pieces is that of each run', () async {
     final db = await open();
     const sql = "SELECT 'no'\n'w'::timestamptz AS at";

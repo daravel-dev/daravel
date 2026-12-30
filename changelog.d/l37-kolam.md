@@ -1,4 +1,9 @@
+### Upgrade notes
+
+- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a connection on which a procedure ran (`CALL`) is reset (`DISCARD ALL`, then its settings) when it comes back to the pool, for the procedure may have set something or taken a lock. A setting that a procedure makes no longer stays for later queries of that connection, and each query or transaction with a `CALL` costs those statements more. A function called in a `SELECT` is not seen: set in it with `SET LOCAL`, or `set_config(…, true)`.
+
 ### Fixed
 
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a statement that the server says nothing of before it is ready again has failed, and its connection is closed; it was taken for done, with 0 rows or those that had come. A `COMMIT` that is not confirmed so is an `UnknownCommitException`: it was told as committed.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a date word that the SQL has in two literals on two lines (`'no'` and `'w'` below it, which PostgreSQL joins) is read at each run, like `'now'` in one piece. A connection that kept the statement went on with the moment at which it had prepared it.
+- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a `SET` or an advisory lock in a procedure (`CALL`) no longer stays on the pooled connection for the next request.

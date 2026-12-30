@@ -277,6 +277,12 @@ class SessionStateTracker {
     _inTransaction = false;
   }
 
+  /// A session-level advisory lock may be held from now on.
+  void mayHaveLocked() {
+    _dirty = true;
+    _holdsLocks = true;
+  }
+
   /// A statement completed with the command [tag] (`UPDATE 3`, `SET`...).
   void commandComplete(String tag, SqlSessionHints hints) {
     if (_rollbackSeen && tag != 'ROLLBACK') {
@@ -299,9 +305,10 @@ class SessionStateTracker {
       case 'SAVEPOINT' || 'RELEASE':
         return;
     }
-    if (hints.sessionLock) {
-      _dirty = true;
-      _holdsLocks = true;
+    if (hints.sessionLock || tag == 'CALL') {
+      // Nothing here says what a procedure does: it may set what it likes, and
+      // take a lock, which a rollback does not give back.
+      mayHaveLocked();
     }
     if (_changesSession(tag, hints)) {
       if (_inTransaction) {
@@ -341,8 +348,7 @@ class SessionStateTracker {
       case 'SET':
         // With `pg_temp` in it, what is made after it may be temporary.
         return hints.sessionSet || hints.temp;
-      case 'DO' || 'CALL'
-          when hints.sessionSet || hints.hold || hints.stateWord:
+      case 'DO' when hints.sessionSet || hints.hold || hints.stateWord:
         return true;
       case 'LISTEN' || 'PREPARE' || 'LOAD':
         return true;
