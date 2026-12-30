@@ -1,5 +1,5 @@
 // What a transaction changes for its session goes with its connection, however
-// it is written.
+// it is written; and a listener that fails is no error of the query.
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
@@ -51,4 +51,15 @@ void main() {
       expect(server.connections, isLentAgain ? before : before + 1);
     });
   }
+
+  test('a query is done when its listener fails and so does the warning of '
+      'that', () async {
+    await open(onWarning: (_) => throw StateError('no place to log to'));
+    db.queryWaited = (_) => throw StateError('broken');
+    await db.execute('INSERT INTO t VALUES (1)');
+    expect(
+      server.texts.where((text) => text.startsWith('INSERT')),
+      hasLength(1),
+    );
+  });
 }

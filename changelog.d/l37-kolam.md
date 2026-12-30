@@ -13,7 +13,7 @@
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): an advisory lock of the session that a statement took before it failed is given back. It was held for as long as the pooled connection lived.
 - PostgreSQL (`DB_PGSQL_CLIENT=package`): bytes, lists and maps that are changed while their query waits for a connection are stored as they were in the call, as with `DB_PGSQL_CLIENT=daravel`; also those in a `TypedValue`.
 - PostgreSQL (`DB_PGSQL_CLIENT=package`): when two columns of a result have one name, the last gives the type as well as the value. An enum behind a `macaddr` of the same name came as `6f:6b`.
-- PostgreSQL, MySQL and MariaDB: an error of the callback `queryWaited` of the driver is logged as a warning, and is no longer the error of a query that is done.
+- PostgreSQL, MySQL and MariaDB: an error of the callback `queryWaited` of the driver is logged as a warning, and is no longer the error of a query that is done. Nor is an error of the logger that is told of it (MySQL and MariaDB).
 - PostgreSQL: a `connect()` of a `PostgresDriver` while another is under way waits for that one. The first failed with "Connection closed during connect()" before.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): `PostgresDriver.mayStillRun` says yes to the timeout of a read that shared its connection, which the server was not asked to stop.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a query that got the place of a closed connection after a wait no longer waits for the whole `DB_CONNECT_TIMEOUT` once more.

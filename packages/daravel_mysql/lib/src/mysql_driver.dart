@@ -1770,7 +1770,11 @@ final class MySqlDriver
       queryWaited?.call(waited);
     } catch (error) {
       final void Function(String) warn = onWarning ?? stderr.writeln;
-      warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
+      try {
+        warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
+      } catch (_) {
+        // Nobody is left to tell.
+      }
     }
   }
 
