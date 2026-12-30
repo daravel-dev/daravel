@@ -494,8 +494,9 @@ abstract final class Pulse {
     final channel = container.make<CoordinatorChannel>();
     if (channel.isRemote) {
       await _share(recorder, channel);
-    } else if (channel is! LocalCoordinatorChannel) {
-      return [own];
+    } else if (channel is! LocalCoordinatorChannel ||
+        channel.coordinator.service(WorkerReportService.serviceName) == null) {
+      return [own]; // Or one of the application, which keeps no reports.
     }
     // With one isolate the coordinator is in it: the embedded workers, in
     // isolates of their own, send it theirs.
