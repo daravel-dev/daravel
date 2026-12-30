@@ -6,10 +6,15 @@ import 'package:daravel/daravel.dart';
 ///
 /// The transaction takes the model's own row first, so of two syncs of one
 /// model the later one waits for the other to commit, and takes away what
-/// that one gave. Only then is what is held read: before the lock it is
-/// what the other sync is about to replace. The rows are read without a
-/// lock and deleted only when there are any: on MySQL a delete or a locking
-/// read that finds none keeps the gap where another model's rows go.
+/// that one gave. Work that is cancelled gives up that wait and changes
+/// nothing; once it has the row, it finishes the change.
+///
+/// The rows are deleted only when there are any: on MySQL a delete that
+/// finds none keeps the gap where another model's rows go. Not so in a
+/// transaction of the caller, which on MySQL may have read before the other
+/// sync committed: a question would be answered as of then, so the delete,
+/// which goes by the rows there are now, is made without one, and may keep
+/// changes of other models waiting until the caller commits.
 ///
 /// A model on another connection than the permission tables has no row that
 /// this transaction can lock: two syncs of it at once may leave what both
@@ -18,8 +23,12 @@ Future<void> replaceHeld(
   Model model, {
   required QueryBuilder Function() held,
   required Future<void> Function() give,
-}) => CancellationToken.unbroken(
-  () => DB.transaction(() async {
+}) async {
+  final work = CancellationToken.current?..throwIfCancelled();
+  final nested = DB.manager.inTransaction;
+  // Cancelled with the work until the row is ours, and never after.
+  final wait = CancellationToken();
+  Future<void> replace() => DB.transaction(() async {
     final definition = model.modelDefinition;
     final main = DB.manager.config.defaultConnection;
     if ((definition.connection ?? main) == main) {
@@ -30,9 +39,26 @@ Future<void> replaceHeld(
           .lockForUpdate()
           .get();
     }
-    if (await held().exists()) {
-      await held().delete();
-    }
-    await give();
-  }),
-);
+    wait.throwIfCancelled();
+    // ignore: invalid_use_of_internal_member (what a wait is for)
+    wait.unfollow();
+    await CancellationToken.uncancellable(() async {
+      if (nested || await held().exists()) {
+        await held().delete();
+      }
+      await give();
+    });
+  });
+
+  if (work == null) {
+    return replace();
+  }
+  // ignore: invalid_use_of_internal_member (what a wait is for)
+  wait.follow(work);
+  try {
+    await wait.run(replace);
+  } finally {
+    // ignore: invalid_use_of_internal_member (what a wait is for)
+    wait.unfollow();
+  }
+}

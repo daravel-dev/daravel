@@ -2307,40 +2307,29 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
   }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
 
   group('two requests that sync, each on a connection of its own:', () {
-    // Ours has written and not committed yet when theirs begins; it commits
-    // once theirs has ended or waited for a second.
-    Future<bool> overlap(
-      Application other,
-      Future<void> Function() ours,
-      Future<void> Function() theirs,
-    ) async {
-      final begun = Completer<void>();
-      var ended = false;
-      late Future<void> their;
-      late bool endedFirst;
-      await DB.transaction(() async {
-        await ours();
-        their = Zone.root
-            .run(
-              () => other.run(() async {
-                begun.complete();
-                await theirs();
-              }),
-            )
-            .whenComplete(() => ended = true);
-        await begun.future;
-        await Future.any([
-          their,
-          Future<void>.delayed(const Duration(seconds: 1)),
-        ]);
-        endedFirst = ended;
-      });
-      await their;
-      return endedFirst;
-    }
+    /// The rows of [pivot], by [key].
+    Future<List<Object?>> given(String pivot, String key) async => [
+      for (final row in await DB.table(pivot).orderBy(key).get()) row[key],
+    ];
 
     Future<Member> ana() async =>
         (await Member.definition.query().where('name', 'Ana').first())!;
+
+    /// Ana, and three roles and permissions; the ids by name of the kind
+    /// that [key] holds.
+    Future<Map<String, Object?>> make(String key) async {
+      await member('Ana');
+      return {
+        for (final name in ['first', 'second', 'third'])
+          name: switch ((
+            await Role.create(name),
+            await Permission.create(name),
+          )) {
+            (final role, final permission) =>
+              key == 'role_id' ? role.id : permission.id,
+          },
+      };
+    }
 
     for (final (what, pivot, key, sync) in [
       (
@@ -2369,45 +2358,116 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
           final app = await migrated(env: const {});
           final other = await boot(env: const {});
           await app.run(() async {
-            await member('Ana');
-            for (final name in ['first', 'second', 'third']) {
-              await Role.create(name);
-              await Permission.create(name);
-            }
+            final ids = await make(key);
             if (holds) {
               await sync('first');
             }
-            final endedFirst = await overlap(
-              other,
-              () => sync('second'),
-              () => sync('third'),
-            );
-            // Made in one order, both kinds have the ids 1, 2 and 3.
-            expect(
-              [for (final row in await DB.table(pivot).get()) row[key]],
-              [3],
-            );
+            late Future<void> their;
+            late bool endedFirst;
+            await DB.transaction(() async {
+              await sync('second');
+              their = on(other, () => sync('third'));
+              endedFirst = await endedBeforeWaiting(their);
+            });
+            await their;
+            expect(await given(pivot, key), [ids['third']]);
             expect(endedFirst, isFalse);
           });
         });
       }
+
+      test('$what in a transaction that has read before the other one '
+          'committed takes away what that one gave', () async {
+        final app = await migrated(env: const {});
+        final other = await boot(env: const {});
+        await app.run(() async {
+          final ids = await make(key);
+          final blind = await snapshotOnly();
+          Future<void> change() => DB.transaction(() async {
+            // The snapshot of the transaction on MySQL and MariaDB.
+            expect(await given(pivot, key), isEmpty);
+            await on(other, () => sync('second'));
+            await sync('third');
+          });
+          if (blind) {
+            // The server refuses to touch a row it may not show.
+            await expectLater(
+              change(),
+              throwsA(
+                isA<QueryException>().having(
+                  (e) => '${e.previous}',
+                  'previous',
+                  contains('1020'),
+                ),
+              ),
+            );
+            expect(await given(pivot, key), [ids['second']]);
+            return;
+          }
+          await change();
+          expect(await given(pivot, key), [ids['third']]);
+        });
+      });
+
+      test('$what waiting for the other is given up when its time is up, and '
+          'changes nothing', () async {
+        final app = await migrated(env: const {});
+        final other = await boot(env: const {});
+        await app.run(() async {
+          final ids = await make(key);
+          await DB.transaction(() async {
+            await sync('second');
+            // As a request has: its time stops a statement that runs.
+            final token = CancellationToken()
+              // ignore: invalid_use_of_internal_member (as the kernel does)
+              ..expireIn(const Duration(seconds: 3), 'timeout');
+            await expectLater(
+              on(
+                other,
+                () => token.run(() => sync('third')),
+              ).timeout(const Duration(seconds: 20)),
+              throwsA(isA<OperationCancelledException>()),
+            );
+          });
+          expect(await given(pivot, key), [ids['second']]);
+          await on(other, () => sync('third'));
+          expect(await given(pivot, key), [ids['third']]);
+        });
+      });
     }
 
     test('a role that has none keeps no other role waiting', () async {
       final app = await migrated(env: const {});
+      final one = await boot(env: const {});
       final other = await boot(env: const {});
+      Future<void> give(Application app, String role, String permission) => on(
+        app,
+        () async => (await Role.findByName(role)).syncPermissions(permission),
+      );
       await app.run(() async {
-        final first = await Role.create('first');
+        await Role.create('first');
         await Role.create('second');
         await Permission.create('posts.edit');
-        final endedFirst = await overlap(
-          other,
-          () => first.syncPermissions(const <String>[]),
-          () async =>
-              (await Role.findByName('second')).syncPermissions('posts.edit'),
-        );
-        expect(await DB.table('role_has_permissions').count(), 1);
-        expect(endedFirst, isTrue);
+        final locked = await Permission.create('posts.view');
+        late Future<void> ours;
+        await DB.transaction(() async {
+          // Keeps the sync of the first role open at its insert, whose
+          // foreign key waits for this row.
+          await Permission.query()
+              .where('id', locked.id)
+              .lockForUpdate()
+              .first();
+          ours = give(one, 'first', 'posts.view');
+          expect(await endedBeforeWaiting(ours), isFalse);
+          // A bound for a slow machine, far below what a lock waits.
+          await give(
+            other,
+            'second',
+            'posts.edit',
+          ).timeout(const Duration(seconds: 20));
+        });
+        await ours;
+        expect(await DB.table('role_has_permissions').count(), 2);
       });
     });
   }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
