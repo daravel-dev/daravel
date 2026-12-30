@@ -110,12 +110,15 @@ final class MemoryWatch {
   bool _ready = true;
   bool _warned = false;
   bool _restarting = false;
+  bool _limited = false;
   String? _kept;
 
-  /// Starts reading; does nothing without a threshold, or without a limit
-  /// (the machine's own memory is none: others use it too).
+  /// Starts reading; does nothing without a threshold. The first reading
+  /// comes after [MemoryProbe.every]: it takes a dozen files, and the server
+  /// that calls this has not answered anybody yet. Without a limit (the
+  /// machine's own memory is none: others use it too) it is the only one.
   void start() {
-    if (thresholds.first == null || _probe.read() == null) {
+    if (thresholds.first == null) {
       return;
     }
     _uptime.start();
@@ -133,6 +136,11 @@ final class MemoryWatch {
       return;
     }
     final use = _probe.read();
+    _limited = _limited || use != null;
+    if (!_limited) {
+      stop();
+      return;
+    }
     final percent = use == null ? 0 : use.used * 100 / use.limit;
     final first = thresholds.first!;
     final restartAt = thresholds.restartPercent;
