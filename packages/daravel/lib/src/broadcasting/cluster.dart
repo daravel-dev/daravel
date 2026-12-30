@@ -769,10 +769,26 @@ final class DatabaseChannelState implements ChannelState {
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.
     final previous = await _mine(channel, socket).first();
-    if (previous != null) {
-      await _mine(channel, socket).delete();
+    if (previous != null && previous['user_id'] == userId) {
+      // In place: between a delete and an insert the user is not there for
+      // whoever reads the list, and nobody tells them of it afterwards.
+      final mine = _mine(channel, socket);
+      if (await mine.update({
+                'user_info': present.userInfo,
+                'created_at': _now,
+              }) ==
+              0 &&
+          !await mine.exists()) {
+        // Deleted meanwhile; on MySQL also one that is as it was.
+        await _table('broadcast_members')
+            .insert(_row(channel, socket, present));
+      }
+    } else {
+      if (previous != null) {
+        await _mine(channel, socket).delete();
+      }
+      await _table('broadcast_members').insert(_row(channel, socket, present));
     }
-    await _table('broadcast_members').insert(_row(channel, socket, present));
     if (userId == null) {
       return {'added': false, 'members': null};
     }

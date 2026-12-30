@@ -238,6 +238,25 @@ void clusterRaceTests(RacingOpener open) {
     caseSensitive: false,
   );
 
+  test('a member who subscribes again is on the channel all the '
+      'while', () async {
+    final (a, gate) = await server('a');
+    final (b, _) = await server('b');
+    await join(a, '7.1', '7');
+    await join(a, '8.1', '8');
+    final writing = gate.hold(
+      RegExp('^(insert|update).*broadcast_members', caseSensitive: false),
+    );
+    final again = join(a, '7.1', '7');
+    await writing.reached;
+    final seen = await users(b);
+    writing.open();
+    expect(seen, ['7', '8']);
+    expect((await again)['added'], isFalse);
+    expect((await again)['members']! as Map, hasLength(2));
+    expect(await rows(), 2);
+  });
+
   test('the members of a silent server take no place under a limit', () async {
     final (a, _) = await server('a');
     await join(a, '7.1', '7', max: 1);
