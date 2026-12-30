@@ -1,9 +1,11 @@
 # Laravel 12 + Octane (FrankenPHP) with the benchmark endpoints of
 # bench/lib/bench_app.dart. Built and run by bench/laravel/compare.sh and
 # bench/public.sh.
-FROM dunglas/frankenphp:1-php8.4
+# The base image and phpredis are pinned: a newer phpredis than the base
+# image's installer knows does not build.
+FROM dunglas/frankenphp:1.14.1-php8.4
 
-RUN install-php-extensions pcntl pdo_sqlite pdo_pgsql zip opcache redis @composer
+RUN install-php-extensions pcntl pdo_sqlite pdo_pgsql zip opcache redis-6.3.0 @composer
 
 # --no-scripts: the skeleton's post-create scripts wait for input; the
 # settings and the key come as environment variables (bench/laravel/env.sh).

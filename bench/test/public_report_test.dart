@@ -4,30 +4,46 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-/// The columns of the reports: what a results file says of its server.
+/// The reports: which servers have a column, and what a cell says.
 void main() {
   late Directory out;
 
   setUp(() => out = Directory.systemTemp.createTempSync('public_report'));
   tearDown(() => out.deleteSync(recursive: true));
 
-  void write(String directory, String file, int rps, {String? target}) {
+  void write(
+    String directory,
+    String file,
+    Map<String, int> rps, {
+    String? target,
+    String? engine,
+    double? serverCores,
+    double? clientCores,
+    int clientLimit = 8,
+  }) {
     File(p.join(out.path, directory, file))
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(
         jsonEncode({
+          'meta': {'engine': ?engine},
           'results': [
-            {
-              'scenario': '1-ping',
-              'target': ?target,
-              'isolates': 4,
-              'connections': 64,
-              'rps': rps,
-              'p50_us': 1,
-              'p99_us': 2,
-              'requests': rps,
-              'errors': 0,
-            },
+            for (final MapEntry(key: scenario, :value) in rps.entries)
+              {
+                'scenario': scenario,
+                if (scenario != '0-dartio-ping') 'target': ?target,
+                'isolates': 4,
+                'connections': 64,
+                'rps': value,
+                'p50_us': 1,
+                'p99_us': 2,
+                'requests': value,
+                'errors': 0,
+                'server_cores': ?serverCores,
+                if (clientCores != null) ...{
+                  'client_cores': clientCores,
+                  'client_limit': clientLimit,
+                },
+              },
           ],
         }),
       );
@@ -45,10 +61,16 @@ void main() {
   test(
     'both engines and an earlier version have columns of their own',
     () async {
-      write('runs/1', 'daravel.json', 100);
-      write('runs/1', 'daravel-native.json', 300, target: 'daravel-native');
-      write('runs/1', 'daravel-1.27.15-4.json', 50, target: 'daravel-1.27.15');
-      write('runs/1', 'laravel-octane-4.json', 10, target: 'laravel-octane');
+      write('runs/1', 'daravel.json', {'1-ping': 100});
+      write('runs/1', 'daravel-native.json', {
+        '1-ping': 300,
+      }, target: 'daravel-native');
+      write('runs/1', 'daravel-1.27.15-4.json', {
+        '1-ping': 50,
+      }, target: 'daravel-1.27.15');
+      write('runs/1', 'laravel-octane-4.json', {
+        '1-ping': 10,
+      }, target: 'laravel-octane');
 
       final public = await report('public_report.dart', [out.path]);
       expect(
@@ -72,8 +94,10 @@ void main() {
   );
 
   test('a run of one engine keeps the column it had', () async {
-    write('runs/1', 'daravel.json', 100);
-    write('runs/1', 'laravel-octane-4.json', 10, target: 'laravel-octane');
+    write('runs/1', 'daravel.json', {'1-ping': 100});
+    write('runs/1', 'laravel-octane-4.json', {
+      '1-ping': 10,
+    }, target: 'laravel-octane');
 
     final public = await report('public_report.dart', [out.path]);
     expect(
@@ -81,5 +105,92 @@ void main() {
       contains('| Scenario | Daravel, dart:io | Laravel Octane |'),
     );
     expect(public, contains('10.0×'));
+  });
+
+  test('a number of the generator is no number of the server', () async {
+    // Every core of the generator is busy, and the server has some left.
+    write(
+      'runs/1',
+      'daravel-native.json',
+      {'1-ping': 300},
+      target: 'daravel-native',
+      serverCores: 2.1,
+      clientCores: 7.8,
+    );
+    // The generator is busy as well, but the server is full.
+    write(
+      'runs/1',
+      'daravel.json',
+      {'1-ping': 100},
+      serverCores: 3.9,
+      clientCores: 7.8,
+    );
+    // Neither is full: something else holds the server up.
+    write(
+      'runs/1',
+      'laravel-go-4.json',
+      {'1-ping': 90},
+      target: 'laravel-go',
+      serverCores: 2.1,
+      clientCores: 3,
+    );
+    final public = await report('public_report.dart', [out.path]);
+    expect(public, contains('| GET /ping | ≥ 300 req/s'));
+    expect(public, contains('| 100 req/s'));
+    expect(public, contains('| 90 req/s'));
+    expect(public, contains('the load generator'));
+
+    final summary = jsonDecode(
+      await report('public_report.dart', [out.path, '--json']),
+    ) as Map<String, Object?>;
+    final rows = (summary['throughput']! as List<Object?>)
+        .cast<Map<String, Object?>>();
+    expect(
+      {for (final row in rows) row['target']: row['client_limited']},
+      {'daravel-native': true, 'daravel': null, 'laravel-go': null},
+    );
+  });
+
+  test(
+    "dart:io's reference is that of the default engine's run, or the only one",
+    () async {
+      write(
+        'curve',
+        'daravel-native.json',
+        {'0-dartio-ping': 70, '1-ping': 300},
+        target: 'daravel-native',
+        engine: 'native',
+      );
+      expect(
+        await report('public_report.dart', [out.path]),
+        contains('| 64 | 70 req/s'),
+      );
+      write('curve', 'daravel.json', {
+        '0-dartio-ping': 80,
+        '1-ping': 60,
+      }, engine: 'io');
+      expect(
+        await report('public_report.dart', [out.path]),
+        contains('| 64 | 80 req/s'),
+      );
+    },
+  );
+
+  test('says how far two measurements of the same server differ', () async {
+    for (final (run, first, last) in [
+      (1, 100, 90),
+      (2, 100, 101),
+      (3, 100, 98),
+    ]) {
+      write('runs/$run', 'daravel.json', {'1-ping': 100});
+      write('runs/$run/control', 'first.json', {'1-ping': first});
+      write('runs/$run/control', 'last.json', {'1-ping': last});
+    }
+    final public = await report('public_report.dart', [out.path]);
+    expect(public, contains('## Noise'));
+    expect(
+      public,
+      contains('| GET /ping, 4 workers | −2.0% | −10.0% to +1.0% |'),
+    );
   });
 }

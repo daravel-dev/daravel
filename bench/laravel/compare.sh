@@ -23,6 +23,10 @@
 # this repository too, on the same machine with the same load generator and
 # Dart SDK, so that a report can say what changed since then.
 #
+# ROTATE=n starts with the n-th server and goes round, for repeated runs; with
+# CONTROL=1 Daravel on dart:io is measured once more before all others and
+# after them, for how much two measurements of one server differ.
+#
 # CONTENDERS names the other servers measured on that database, each built
 # from bench/<name>/Dockerfile: Laravel's frameworks for Go (laravel-go) and
 # for Rust (laravel-rust), both betas, at the versions their directories pin.
@@ -36,6 +40,8 @@ WORKER_COUNTS=${WORKER_COUNTS:-1,$WORKERS}
 CONTENDERS=${CONTENDERS-laravel-go,laravel-rust}
 ENGINES=${ENGINES:-io,native}
 BEFORE=${BEFORE:-}
+ROTATE=${ROTATE:-0}
+CONTROL=${CONTROL:-}
 CONNECTIONS=${CONNECTIONS:-64}
 DART_IMAGE=${DART_IMAGE:-dart:stable}
 SCENARIOS=${SCENARIOS:-1,2,3,4,5,6,14}
@@ -136,18 +142,20 @@ if [ "$CACHE_VARIANT" = redis ]; then
   CONTENDER_ENV=(-e REDIS_HOST=127.0.0.1 -e REDIS_PORT=$REDIS_PORT
     -e BENCH_CACHE_STORE=redis -e CACHE_STORE=redis -e SANCTUM_LAST_USED_AT="${SANCTUM_LAST_USED_AT:-true}")
 fi
-SKIP_BUILD=""
-for engine in ${ENGINES//,/ }; do
-  echo "== Daravel, $engine (AOT, isolates $WORKER_COUNTS, cores $SERVER_CPUS, $DB)"
-  out=daravel
-  [ "$engine" = io ] || out="daravel-$engine"
-  dart_run "dart pub get >/dev/null && taskset -c $CLIENT_CPUS dart run bin/bench.dart \
-    $DARAVEL_DB --engine=$engine $SKIP_BUILD --server-cpus=$SERVER_CPUS --isolates=$WORKER_COUNTS \
-    --duration=$DURATION --scenarios=$SCENARIOS --connections=$CONNECTIONS \
+# The AOT build of Daravel (not with --skip-build) and the database both sides
+# use, made anew. Before every server too, so that each finds the same rows.
+seed() { # --skip-build, or nothing
+  dart_run "dart run bin/bench.dart --seed-only $* $DARAVEL_DB"
+}
+
+daravel() { # engine workers scenarios file
+  echo "== Daravel, $1 (isolates $2, cores $SERVER_CPUS, $DB)"
+  dart_run "taskset -c $CLIENT_CPUS dart run bin/bench.dart $DARAVEL_DB \
+    --engine=$1 --skip-build --server-cpus=$SERVER_CPUS --isolates=$2 \
+    --duration=$DURATION --scenarios=$3 --connections=$CONNECTIONS \
     --overload-connections=${OVERLOAD_CONNECTIONS:-512} --max-in-flight=${MAX_IN_FLIGHT:-32} \
-    --max-queue-delay=${MAX_QUEUE_DELAY:-50} --out=/data/$out.json"
-  SKIP_BUILD=--skip-build
-done
+    --max-queue-delay=${MAX_QUEUE_DELAY:-50} --out=/data/$4.json"
+}
 
 # LARAVEL_BASE_ENV: Laravel's settings, the same for every Laravel
 # container of the benchmark (public.sh starts one of its own for oha).
@@ -212,11 +220,29 @@ contender() { # name workers
   measure "daravel-bench-$1-run" "$1" "$2" "$2 workers"
 }
 
+if [ -n "$BEFORE" ]; then
+  # Kept between runs, for this tag and this Dart SDK.
+  BEFORE_TREE="$WORK/before-$BEFORE-$(docker image inspect --format '{{.Id}}' "$DART_IMAGE" | tail -c 13)"
+  if [ ! -x "$BEFORE_TREE/bench/build/server/bundle/bin/server" ]; then
+    echo "== Building Daravel $BEFORE"
+    mkdir -p "$BEFORE_TREE"
+    git -C "$REPO" archive "$BEFORE" | tar -C "$BEFORE_TREE" -xf -
+    docker run --rm --network host -v "$BEFORE_TREE:/src" \
+      -v "$WORK/pub-cache:/root/.pub-cache" -w /src/bench "$DART_IMAGE" \
+      sh -c 'dart pub get >/dev/null && dart build cli -t bin/server.dart -o build/server'
+  fi
+fi
+
 # An earlier version, built from its tag and served by its own harness; the
 # load comes from the present one, as for every other server. Its database is
 # its own, since its tables are.
 before() { # workers
-  local db="--database=/data/before.sqlite"
+  local db="--database=/data/before.sqlite" SCENARIOS=$SCENARIOS
+  # The route of scenario 14 is younger than some tags: without it every
+  # request would count as an error.
+  if ! grep -q "'/session'" "$BEFORE_TREE/bench/lib/bench_app.dart"; then
+    SCENARIOS=$(tr ',' '\n' <<<"$SCENARIOS" | grep -vx 14 | paste -sd,)
+  fi
   if [ "$DB" = pgsql ]; then
     docker exec daravel-bench-postgres sh -c "dropdb --if-exists --force -p $PG_PORT -U bench before &&
       createdb -p $PG_PORT -U bench before" >/dev/null
@@ -224,38 +250,68 @@ before() { # workers
   fi
   docker rm -f daravel-bench-before-run >/dev/null 2>&1 || true
   docker run -d --name daravel-bench-before-run --network host --ulimit nofile="$NOFILE" \
-    -v "$WORK/before-$BEFORE:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
+    -v "$BEFORE_TREE:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
     -w /src/bench "$DART_IMAGE" dart run bin/bench.dart --serve --skip-build "$db" \
     --server-cpus="$SERVER_CPUS" --isolates="$1" --port="$PORT" >/dev/null
   measure daravel-bench-before-run "daravel-${BEFORE#v}" "$1" "$1 workers"
 }
 
-if [ -n "$BEFORE" ]; then
+# The servers, one after the other, each a line of its own here so that their
+# order can turn: a machine that grows warm, or a neighbour that wakes up,
+# then does not always meet the same one.
+run_daravel() { # engine
+  local name=daravel
+  [ "$1" = io ] || name="daravel-$1"
+  daravel "$1" "$WORKER_COUNTS" "$SCENARIOS" "$name"
+}
+run_before() {
   echo "== Daravel $BEFORE"
-  if [ ! -x "$WORK/before-$BEFORE/bench/build/server/bundle/bin/server" ]; then
-    mkdir -p "$WORK/before-$BEFORE"
-    git -C "$REPO" archive "$BEFORE" | tar -C "$WORK/before-$BEFORE" -xf -
-    docker run --rm --network host -v "$WORK/before-$BEFORE:/src" \
-      -v "$WORK/pub-cache:/root/.pub-cache" -w /src/bench "$DART_IMAGE" \
-      sh -c 'dart pub get >/dev/null && dart build cli -t bin/server.dart -o build/server'
-  fi
+  local workers
   for workers in ${WORKER_COUNTS//,/ }; do
     before "$workers"
   done
-fi
-
-echo "== Laravel Octane (FrankenPHP worker mode)"
-for workers in ${WORKER_COUNTS//,/ }; do
-  laravel laravel-octane octane "$workers"
-done
-echo "== Laravel classic (FrankenPHP, no worker mode)"
-laravel laravel-classic classic "$WORKERS"
-for contender in ${CONTENDERS//,/ }; do
-  echo "== $contender"
+}
+run_laravel() { # octane or classic
+  local workers
+  if [ "$1" = octane ]; then
+    echo "== Laravel Octane (FrankenPHP worker mode)"
+    for workers in ${WORKER_COUNTS//,/ }; do
+      laravel laravel-octane octane "$workers"
+    done
+  else
+    echo "== Laravel classic (FrankenPHP, no worker mode)"
+    laravel laravel-classic classic "$WORKERS"
+  fi
+}
+run_contender() { # name
+  echo "== $1"
+  local workers
   for workers in ${WORKER_COUNTS//,/ }; do
-    contender "$contender" "$workers"
+    contender "$1" "$workers"
   done
+}
+
+servers=()
+for engine in ${ENGINES//,/ }; do servers+=("run_daravel $engine"); done
+[ -z "$BEFORE" ] || servers+=("run_before")
+servers+=("run_laravel octane" "run_laravel classic")
+for contender in ${CONTENDERS//,/ }; do servers+=("run_contender $contender"); done
+
+dart_run "dart pub get >/dev/null"
+seed
+mkdir -p "$WORK/data/control"
+if [ -n "$CONTROL" ]; then
+  daravel io "$WORKERS" 1,2 control/first
+fi
+for ((i = 0; i < ${#servers[@]}; i++)); do
+  seed --skip-build
+  # Two words, a function and its argument.
+  ${servers[(i + ROTATE) % ${#servers[@]}]}
 done
+if [ -n "$CONTROL" ]; then
+  seed --skip-build
+  daravel io "$WORKERS" 1,2 control/last
+fi
 
 dart_run "dart run bin/laravel_report.dart /data" | tee "$WORK/data/report.md"
 echo "Results: $WORK/data"

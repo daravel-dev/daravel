@@ -33,6 +33,10 @@ import 'package:path/path.dart' as p;
 /// (`daravel_native`, its own core) instead of `dart:io`; their results then
 /// name the target `daravel-native`.
 ///
+/// `--seed-only` builds the servers (not with `--skip-build`), makes the
+/// database anew, and ends: what `bench/laravel/compare.sh` does before it
+/// measures a server.
+///
 /// `--connections=16,64,256,1024` measures every scenario at each of those
 /// connection counts (the saturation curve of `bench/public.sh`); each
 /// result names its count.
@@ -112,6 +116,9 @@ Future<void> main(List<String> args) async {
     if (options.native) 'HTTP_NATIVE_BACKEND': 'core',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
+  if (args.contains('--seed-only')) {
+    return;
+  }
 
   if (options.serve) {
     await _serve(exe('server'), env, options);
@@ -345,7 +352,36 @@ Future<LoadResult> _measure(
   duration: options.duration,
   ports: ports,
   serverCpu: serverCpu,
+  clientCpu: () => _processCpuUs(pid),
+  clientLimit: min(
+    max(ports, min(options.clientIsolates, connections)),
+    _allowedCpus(),
+  ),
 );
+
+/// The CPUs this process may run on (`taskset`), which are what the load
+/// generator has.
+int _allowedCpus() {
+  const name = 'Cpus_allowed:';
+  try {
+    final line = File('/proc/self/status')
+        .readAsLinesSync()
+        .firstWhere((line) => line.startsWith(name));
+    // A bit for each CPU, as hexadecimal words with commas between.
+    return line
+        .substring(name.length)
+        .trim()
+        .replaceAll(',', '')
+        .split('')
+        .map((digit) => int.parse(digit, radix: 16))
+        .fold(
+          0,
+          (sum, bits) => sum + bits.toRadixString(2).split('1').length - 1,
+        );
+  } on Object {
+    return Platform.numberOfProcessors;
+  }
+}
 
 /// The CPU time process [pid] has used with all its threads, in
 /// microseconds: `utime` and `stime` of `/proc/<pid>/stat`, which Linux

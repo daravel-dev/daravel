@@ -100,7 +100,60 @@ void main(List<String> args) {
   }
   _curveTables(curve);
   _ohaTable(oha);
+  _noiseTable(directory);
 }
+
+/// How far two measurements of the same server differ: `public.sh` measures
+/// Daravel on `dart:io` first and last in every run
+/// (`runs/<n>/control/{first,last}.json`).
+void _noiseTable(String directory) {
+  final differences = <(String scenario, int workers), List<double>>{};
+  for (final run in _directories(p.join(directory, 'runs'))) {
+    Map<_Key, Map<String, Object?>> control(String name) {
+      final results = <_Key, Map<String, Object?>>{};
+      final file = File(p.join(run, 'control', '$name.json'));
+      if (file.existsSync()) {
+        _addResults(file, results);
+      }
+      return results;
+    }
+
+    final last = control('last');
+    for (final MapEntry(:key, :value) in control('first').entries) {
+      if (last[key] case final again? when key.$1 == 'daravel') {
+        (differences[(key.$2, key.$3)] ??= []).add(
+          (again['rps']! as int) / (value['rps']! as int) * 100 - 100,
+        );
+      }
+    }
+  }
+  if (differences.isEmpty) {
+    return;
+  }
+  stdout
+    ..writeln(
+      '\n## Noise\n\nThe same build of Daravel on dart:io, measured first and '
+      'last in every run, with every other server between: how much more or '
+      'less the second measurement gave. What two servers differ by less '
+      'than this says nothing.\n',
+    )
+    ..writeln('| Scenario | Median | Lowest to highest |')
+    ..writeln('| :-- | --: | --: |');
+  for (final MapEntry(:key, :value) in differences.entries) {
+    value.sort();
+    final middle = value.length ~/ 2;
+    final median = value.length.isOdd
+        ? value[middle]
+        : (value[middle - 1] + value[middle]) / 2;
+    stdout.writeln(
+      '| ${_scenarios[key.$1] ?? key.$1}, ${key.$2} workers | ${_percent(median)} '
+      '| ${_percent(value.first)} to ${_percent(value.last)} |',
+    );
+  }
+}
+
+String _percent(double value) =>
+    '${value < 0 ? '−' : '+'}${value.abs().toStringAsFixed(1)}%';
 
 const _targets = {
   'dart:io': 'dart:io',
@@ -164,6 +217,22 @@ final class _Summary {
       ]..sort()) {
         [] => null,
         final rates => _median(rates),
+      },
+      isClientLimited =
+          2 * samples.where((s) => _isClientLimited(s, key.$3)).length >
+          samples.length;
+
+  /// Whether the load generator was full and the server was not: the number
+  /// is then the generator's, and the server's is at least that.
+  static bool _isClientLimited(Map<String, Object?> sample, int workers) =>
+      switch (sample) {
+        {
+          'client_cores': final num client,
+          'client_limit': final num limit,
+          'server_cores': final num server,
+        } =>
+          client >= 0.9 * limit && server < 0.9 * workers,
+        _ => false,
       };
 
   final _Key key;
@@ -181,6 +250,9 @@ final class _Summary {
   /// Cores the server kept busy in each run that measured it
   /// (`server_cores`), sorted.
   final List<double> cores;
+
+  /// Whether most of the runs measured the load generator, not the server.
+  final bool isClientLimited;
 
   /// The median of [cores], or null when no run measured it.
   double? get medianCores {
@@ -212,7 +284,11 @@ final class _Summary {
     'offered_rps': ?offered,
     if (medianCores case final cores?)
       'server_cores_median': double.parse(cores.toStringAsFixed(2)),
+    if (isClientLimited) 'client_limited': true,
   };
+
+  /// The median throughput as a cell says it.
+  String get rate => '${isClientLimited ? '≥ ' : ''}${_count(medianRps)} req/s';
 }
 
 int _median(List<int> sorted) {
@@ -238,35 +314,39 @@ List<String> _directories(String path) {
 Map<_Key, Map<String, Object?>> _load(String directory) {
   final results = <_Key, Map<String, Object?>>{};
   for (final file in Directory(directory).listSync().whereType<File>()) {
-    if (!file.path.endsWith('.json')) {
-      continue;
-    }
-    final report = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    // Each engine's file has a dart:io reference; one of them is enough.
-    final isNative = switch (report['meta']) {
-      {'engine': 'native'} => true,
-      _ => false,
-    };
-    for (final result
-        in (report['results']! as List<Object?>).cast<Map<String, Object?>>()) {
-      var scenario = result['scenario']! as String;
-      var target = result['target'] as String? ?? 'daravel';
-      if (scenario == '0-dartio-ping') {
-        if (isNative) {
-          continue;
-        }
-        (target, scenario) = ('dart:io', '1-ping');
-      }
-      final key = (
-        target,
-        scenario,
-        result['isolates']! as int,
-        result['connections'] as int? ?? 64,
-      );
-      results[key] = result;
+    if (file.path.endsWith('.json')) {
+      _addResults(file, results);
     }
   }
   return results;
+}
+
+void _addResults(File file, Map<_Key, Map<String, Object?>> results) {
+  final report = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+  final isNative = switch (report['meta']) {
+    {'engine': 'native'} => true,
+    _ => false,
+  };
+  for (final result
+      in (report['results']! as List<Object?>).cast<Map<String, Object?>>()) {
+    var scenario = result['scenario']! as String;
+    var target = result['target'] as String? ?? 'daravel';
+    final isReference = scenario == '0-dartio-ping';
+    if (isReference) {
+      (target, scenario) = ('dart:io', '1-ping');
+    }
+    final key = (
+      target,
+      scenario,
+      result['isolates']! as int,
+      result['connections'] as int? ?? 64,
+    );
+    // Each engine's file has a dart:io reference: that of the default
+    // engine counts, or the only one.
+    if (!isReference || !isNative || !results.containsKey(key)) {
+      results[key] = result;
+    }
+  }
 }
 
 Map<_Key, _Summary> _summarise(List<Map<_Key, Map<String, Object?>>> runs) {
@@ -307,7 +387,7 @@ void _throughputTables(
         ? ' (${_count(s.rps.first)}–${_count(s.rps.last)})'
         : '';
     final errors = s.errors > 0 ? ', ${_count(s.errors)} errors' : '';
-    return '${_count(s.medianRps)} req/s$spread, p99 ${_ms(s.medianP99)}$errors';
+    return '${s.rate}$spread, p99 ${_ms(s.medianP99)}$errors';
   }
 
   stdout.writeln(
@@ -354,6 +434,13 @@ void _throughputTables(
           '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} | --: |',
         );
       rows.forEach(stdout.writeln);
+      if (rows.any((row) => row.contains('≥ '))) {
+        stdout.writeln(
+          '\n≥: the load generator used every core it was given and the '
+          "server did not: the number is the generator's, and the server's "
+          'is at least that.',
+        );
+      }
       if (cores.isNotEmpty) {
         stdout
           ..writeln(
@@ -480,7 +567,7 @@ void _curveTables(Map<_Key, _Summary> curve) {
             switch (curve[(t, id, w, c)]) {
               null => '–',
               final s =>
-                '${_count(s.medianRps)} req/s, p99 ${_ms(s.medianP99)}'
+                '${s.rate}, p99 ${_ms(s.medianP99)}'
                     '${s.errors > 0 ? ', ${_count(s.errors)} errors' : ''}',
             },
         ];

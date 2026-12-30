@@ -9,7 +9,9 @@
 # Writes bench/results/<date>-<host>/ (or OUT):
 #
 #   environment.txt     hardware, kernel, versions, commit, settings
-#   runs/<n>/*.json     RUNS × bench/laravel/compare.sh at 64 connections
+#   runs/<n>/*.json     RUNS × bench/laravel/compare.sh at 64 connections,
+#                       each starting with the next server
+#   runs/<n>/control/   one server measured first and last in that run
 #   pgsql/<n>/*.json    RUNS × the database scenarios (PG_SCENARIOS) on PostgreSQL
 #   overload/<n>/*.json RUNS × scenarios 11 and 12 (Daravel under overload,
 #                       closed and open loop, with and without load shedding,
@@ -135,7 +137,7 @@ done
   echo "daravel:     $(sed -n "s/^const String daravelVersion = '\(.*\)';/\1/p" \
     "$REPO/packages/daravel/lib/src/foundation/version.dart")"
   echo "cpu:         $(lscpu | sed -n 's/^Model name: *//p')"
-  echo "cores:       $CPUS ($(lscpu | sed -n 's/^Thread(s) per core: *//p') threads per core)"
+  echo "cores:       $(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l) ($CPUS threads)"
   echo "memory:      $(free -h | awk '/^Mem:/ {print $2}')"
   # systemd-detect-virt prints "none" and exits 1 on bare metal.
   virtualised=$(systemd-detect-virt 2>/dev/null || true)
@@ -180,16 +182,18 @@ done
 # --- 1. Repeated runs: the median and spread of every scenario.
 for run in $(seq 1 "$RUNS"); do
   echo "== Run $run of $RUNS"
-  CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
-  mkdir -p "$OUT/runs/$run"
+  ROTATE=$((run - 1)) CONTROL=1 CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
+  mkdir -p "$OUT/runs/$run/control"
   cp "$WORK/data"/*.json "$WORK/data/report.md" "$OUT/runs/$run/"
+  cp "$WORK/data/control"/*.json "$OUT/runs/$run/control/"
 done
 
 # --- 1b. The same on PostgreSQL, for the scenarios that query.
 if [ -n "$PG_SCENARIOS" ]; then
   for run in $(seq 1 "$RUNS"); do
     echo "== PostgreSQL run $run of $RUNS"
-    DB=pgsql SCENARIOS=$PG_SCENARIOS CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
+    ROTATE=$((run - 1)) DB=pgsql SCENARIOS=$PG_SCENARIOS CONNECTIONS=64 \
+      bash "$REPO/bench/laravel/compare.sh"
     mkdir -p "$OUT/pgsql/$run"
     cp "$WORK/data"/*.json "$WORK/data/report.md" "$OUT/pgsql/$run/"
   done
@@ -215,11 +219,12 @@ wait_up() { # container
 oha_all() { # server
   # Same keep-alive connections and duration as the harness, after a warm-up.
   # -w: requests in flight at the deadline finish instead of counting as
-  # errors, as the harness does.
+  # errors, as the harness does. No compressed answers are asked for, as in
+  # the harness.
   for scenario in 1-ping:/ping 2-show-json-query:/api/users/42 4-eager-loading:/api/posts; do
-    taskset -c "$CLIENT_CPUS" "$OHA" -z 2s -c 64 -w --no-tui --output-format quiet \
+    taskset -c "$CLIENT_CPUS" "$OHA" -z 2s -c 64 -w --disable-compression --no-tui --output-format quiet \
       "http://127.0.0.1:$PORT${scenario#*:}"
-    taskset -c "$CLIENT_CPUS" "$OHA" -z "${DURATION}s" -c 64 -w --no-tui --output-format json \
+    taskset -c "$CLIENT_CPUS" "$OHA" -z "${DURATION}s" -c 64 -w --disable-compression --no-tui --output-format json \
       "http://127.0.0.1:$PORT${scenario#*:}" \
       >"$OUT/oha/$1_w${WORKERS}_c64_${scenario%%:*}.json"
   done
