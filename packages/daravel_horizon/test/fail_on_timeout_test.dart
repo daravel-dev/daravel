@@ -649,20 +649,29 @@ void main() {
     expect(timedOut().single['fate'], 'will fail on next reservation');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('whether a timed-out job fails is asked before its worker is killed: '
-      'the mark has the whole margin before the next reservation', () async {
-    await app.run(
-      () => Queue.push(const Blocks('ask', failsOnTimeout: true), queue: 'a'),
-    );
-    final killed = <bool>[];
-    beforeDeciding = () async => killed.add('$masterLog'.contains('killed ('));
-    final m = master();
-    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
-    await m.start();
-    await until(() async => await jobRows() == 0, 'the job gone');
-    expect(killed, [false]);
-    expect(logged(), ['start:ask:1', 'failed:ask:TimeoutExceededException']);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  test(
+    'the queue is asked to hold a timed-out job before its worker is '
+    'killed: the decision has the whole margin before the next reservation',
+    () async {
+      await app.run(
+        () => Queue.push(const Blocks('ask', failsOnTimeout: true), queue: 'a'),
+      );
+      final killed = <bool>[];
+      stall = () {
+        if (logged().contains('start:ask:1')) {
+          killed.add('$masterLog'.contains('killed ('));
+        }
+      };
+      final m = master();
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(() async => await jobRows() == 0, 'the job gone');
+      await until(() => logged().length > 1, 'its failed() hook');
+      expect(killed.first, isFalse);
+      expect(logged(), ['start:ask:1', 'failed:ask:TimeoutExceededException']);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test('the reservation of a job killed for its timeout is held while the '
       'master decides: it fails, however near its end the kill was', () async {
@@ -744,6 +753,8 @@ void main() {
     await app.run(
       () => Queue.push(const Blocks('left', failsOnTimeout: true), queue: 'a'),
     );
+    var decided = 0;
+    beforeDeciding = () async => decided++;
     final signals = _Written();
     final m = master(
       as: (queue) => _ReleasedBefore(queue as DatabaseQueue),
@@ -753,6 +764,7 @@ void main() {
     await m.start();
     await until(() => timedOut().isNotEmpty, 'the timeout told');
     expect(signals.puts, isEmpty);
+    expect(decided, 0, reason: 'the decision counts an exception of the job');
     expect(timedOut().single['fate'], 'was no longer its reservation');
   }, timeout: const Timeout(Duration(minutes: 2)));
 

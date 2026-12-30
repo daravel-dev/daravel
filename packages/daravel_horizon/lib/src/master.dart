@@ -1593,13 +1593,18 @@ final class HorizonMaster {
     Future<T> inTime<T>(Future<T> asked) =>
         _answer(asked, limit: expiry?.difference(DateTime.now()));
     try {
-      // It may fail before it is waited for.
-      final deciding = decide(settings, attempt, tries: w.plan.tries)..ignore();
       final (:until, :lost) = await _hold(w, job, settings);
       if (until != null) {
         w._heldUntil = expiry = until;
       }
-      if (lost || !await inTime(deciding) || _stopped || ended()) {
+      // Asked only for a job that is still [w]'s: the answer counts an
+      // exception of the job.
+      if (lost ||
+          _stopped ||
+          ended() ||
+          !await inTime(decide(settings, attempt, tries: w.plan.tries)) ||
+          _stopped ||
+          ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
