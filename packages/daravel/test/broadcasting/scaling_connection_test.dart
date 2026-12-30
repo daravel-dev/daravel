@@ -128,16 +128,15 @@ void main() {
     await within(second, (logs) async {
       expect(await App.make<Migrator>().run(), isEmpty);
       final manager = App.make<DatabaseManager>();
-      final errors = <Object>[];
       final relay = DatabaseBroadcastRelay(
         manager,
         state: DatabaseChannelState(manager, server: 'a', connection: 'relay'),
         connection: 'relay',
-        onError: errors.add,
       );
-      await relay.start((_, _) {});
+      final said = await relay
+          .start((_, _) {})
+          .then((_) => 'it started', onError: (Object error) => '$error');
       await relay.close();
-      final said = '${errors.first}';
       expect(said, contains('connection [relay]'));
       final sql = RegExp('`(delete from migrations [^`]*)`').firstMatch(said);
       expect(sql, isNotNull, reason: said);

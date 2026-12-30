@@ -908,6 +908,8 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   }
 
   /// Starts reading the other servers' frames into [deliver] until [close].
+  /// Fails when the database does not say where the frames of now begin, and
+  /// can be called again then.
   @override
   Future<void> start(void Function(String channel, String envelope) deliver) {
     if (_running) {
@@ -950,6 +952,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       // Which of those further back are there nobody asked: they are deleted
       // a minute later than the others.
       _seen = (after: after, highest: _highest, gaps: [..._gaps]);
+    } on Object catch (error, stackTrace) {
+      // Not read on without its place: every frame kept, sent before this
+      // server started, would go to its clients as a new one.
+      _running = false;
+      state._relayed = false;
+      ready.completeError(_explained(error), stackTrace);
+      return;
+    }
+    try {
       final stream = await db.notifications(
         notification,
         connection: connection,
@@ -972,7 +983,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         },
       );
     } catch (error) {
-      onError?.call(_explained(error));
+      onError?.call(error);
     } finally {
       ready.complete();
     }
@@ -1009,7 +1020,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       db,
       connection,
     );
-    return advice == null ? error : '$error $advice';
+    return advice == null ? error : StateError('$error $advice');
   }
 
   Future<void> _sleep(Duration duration) async {

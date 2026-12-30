@@ -129,6 +129,55 @@ void main() {
     });
   });
 
+  test('a start whose first heartbeat fails is refused, and the next one hands '
+      'out nothing that was sent before it', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      await commit(ids(1, 50));
+      await db.statement(
+        'ALTER TABLE broadcast_servers RENAME TO broadcast_servers_away',
+      );
+      final delivered = <String>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(milliseconds: 10),
+      );
+      Future<void> start() =>
+          relay.start((channel, envelope) => delivered.add(envelope));
+      Object? refused;
+      try {
+        await start();
+      } on Object catch (error) {
+        refused = error;
+      }
+      await until(() => delivered.isNotEmpty || refused != null);
+      expect(delivered, isEmpty, reason: 'sent before this server started');
+      expect('$refused', contains('broadcast_servers'));
+
+      await db.statement(
+        'ALTER TABLE broadcast_servers_away RENAME TO broadcast_servers',
+      );
+      await commit([51]);
+      await start();
+      await commit([52]);
+      await until(() => delivered.isNotEmpty);
+      await relay.close();
+      expect(delivered, ['52']);
+    });
+  });
+
   test('ids that never come cost a read a second, and nothing without '
       'them', () async {
     await reading((delivered, commit, queries) async {
