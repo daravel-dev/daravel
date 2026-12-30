@@ -381,6 +381,26 @@ void _suite(String url, {required bool cluster, required bool together}) {
         expect(await leave(a, '7.1'), {'removed': '7'});
       });
 
+      test('drops a member with the next heartbeat whose leave '
+          'failed', () async {
+        final (a, proxy) = await server('a');
+        final (b, _) = await server('b');
+        await join(a, '7.1', '7');
+        // So that Redis knows the script.
+        await join(a, '7.2', '7');
+        await leave(a, '7.2');
+        proxy!.cut = RegExp('^EVAL.*members:');
+        for (var i = 0; i < 2; i++) {
+          await expectLater(leave(a, '7.1'), throwsA(anything));
+        }
+        proxy.cut = null;
+        expect(await users(b), ['7']);
+        await a.beat();
+        expect(await users(b), isEmpty);
+        await a.beat();
+        expect(await heard(), ['+7', '-7']);
+      });
+
       test('does not put back who leaves meanwhile', () async {
         final (a, proxy) = await server('a');
         await join(a, '7.1', '7');

@@ -61,6 +61,11 @@ final class RedisChannelState implements ChannelState {
   /// [_restore] puts back.
   final Map<String, Map<String, _Present>> _present = {};
 
+  /// The connections whose leave failed, with what was known of them: their
+  /// entries may be there still, and [beat] drops them ([_leaveLate]). Nobody
+  /// else would, for as long as this server lives.
+  final Map<(String channel, String socket), _Present?> _unleft = {};
+
   /// How often this server found that others may have taken it for dead: a
   /// part of the entries it writes.
   int _losses = 0;
@@ -143,6 +148,9 @@ final class RedisChannelState implements ChannelState {
     }
     if (_unsure > 0) {
       _unsure--;
+    }
+    if (_unleft.isNotEmpty) {
+      await _leaveLate();
     }
     if (_mayBury && _steady % _sweepEvery == 0) {
       await _sweep();
@@ -236,9 +244,43 @@ return had
     }
   }
 
-  /// The connections [_restore] is at, and when it is through with them. One
-  /// of them that subscribes again waits for that: what is written and
-  /// dropped here is that of the subscription before.
+  /// Makes the leaves up for that failed ([_unleft]), and tells every server's
+  /// clients which users are gone with them.
+  Future<void> _leaveLate() async {
+    for (final MapEntry(key: (channel, socket), value: present)
+        in _unleft.entries.toList()) {
+      if (!_unleft.containsKey((channel, socket))) {
+        continue; // it subscribed again meanwhile
+      }
+      final done = Completer<void>();
+      _returning[(channel, socket)] = done.future;
+      try {
+        await _leaveAndTell(channel, socket, present);
+      } finally {
+        unawaited(_returning.remove((channel, socket)));
+        done.complete();
+      }
+    }
+  }
+
+  /// [_leave] where no connection asked, whose server would tell the others.
+  Future<void> _leaveAndTell(
+    String channel,
+    String socket,
+    _Present? present,
+  ) async {
+    final left = await _leave(channel, socket, present);
+    if (left case (removed: final userId?, told: false)) {
+      await client.publish(
+        _topic,
+        _memberEvent('removed', channel, {'user_id': userId}),
+      );
+    }
+  }
+
+  /// The connections [_restore] or [_leaveLate] is at, and when it is through
+  /// with them. One of them that subscribes again waits for that: what is
+  /// written and dropped there is that of the subscription before.
   final Map<(String channel, String socket), Future<void>> _returning = {};
 
   Future<void> _putBack(
@@ -272,13 +314,7 @@ return had
     // Those that left as they were written.
     for (final MapEntry(key: socket, value: present) in some) {
       if (present.left) {
-        final left = await _leave(channel, socket, present);
-        if (left case (removed: final userId?, told: false)) {
-          await client.publish(
-            _topic,
-            _memberEvent('removed', channel, {'user_id': userId}),
-          );
-        }
+        await _leaveAndTell(channel, socket, present);
       }
     }
   }
@@ -841,6 +877,7 @@ return reply
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
+    _unleft.remove((channel, socket));
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;
@@ -1020,6 +1057,21 @@ return reply
     // with those of a server taken for dead, or by a try whose answer was
     // lost, and the clients may show the user still.
     final known = (leaving ?? _present[channel]?[socket])?..left = true;
+    try {
+      final left = await _leaveAs(channel, socket, known);
+      _unleft.remove((channel, socket));
+      return left;
+    } on Object {
+      _unleft[(channel, socket)] = known;
+      rethrow;
+    }
+  }
+
+  Future<({String? removed, bool told})> _leaveAs(
+    String channel,
+    String socket,
+    _Present? known,
+  ) async {
     final String? userId;
     if (known != null) {
       userId = known.userId;
