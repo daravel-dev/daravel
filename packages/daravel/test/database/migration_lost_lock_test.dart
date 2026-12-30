@@ -176,6 +176,21 @@ void main() {
       }
     });
   }
+
+  test('--step goes by the last id where the collation takes two names for '
+      'one', () async {
+    await db.statement(
+      'CREATE TABLE migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'migration VARCHAR COLLATE NOCASE NOT NULL, batch INTEGER NOT NULL)',
+    );
+    final migrator = Migrator(db, const [
+      _Table('users', 'create_A'),
+      _Table('orders', 'create_a'),
+    ]);
+    await migrator.run();
+    expect(await migrator.rollback(migrations: 1), ['create_a']);
+    expect(await recorded(), ['create_A']);
+  });
 }
 
 final class _Table extends Migration {

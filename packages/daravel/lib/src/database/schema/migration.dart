@@ -531,13 +531,15 @@ final class Migrator {
   }.toList();
 
   /// The names in the order of `migrate:rollback --step`, that of Laravel's
-  /// `DatabaseMigrationRepository::getMigrations`, each once.
+  /// `DatabaseMigrationRepository::getMigrations`, each once. The id
+  /// decides where a collation of the database takes two names for one.
   Future<List<String>> _recordedByName() async => {
     for (final row
         in await _ledger()
             .select(['migration'])
             .orderByDesc('batch')
             .orderByDesc('migration')
+            .orderByDesc('id')
             .get())
       row['migration'] as String,
   }.toList();
