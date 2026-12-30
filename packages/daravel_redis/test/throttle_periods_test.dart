@@ -29,8 +29,14 @@ void main() {
     await client.close();
   });
 
-  for (final (ms, seconds) in [(500, 1), (1000, 1), (1500, 2), (2001, 3)]) {
-    test('a throttle per $ms ms holds, for $seconds s', () async {
+  for (final (us, seconds) in [
+    (500000, 1),
+    (1000000, 1),
+    (1000001, 2),
+    (1500000, 2),
+    (2001000, 3),
+  ]) {
+    test('a throttle per $us us holds, for $seconds s', () async {
       // A window ends with a whole second, which may be over at once.
       Clock.travelTo(DateTime.utc(2026, 12, 30, 9));
       addTearDown(Clock.restore);
@@ -38,7 +44,7 @@ void main() {
         client,
         '${prefix}api',
         maxLocks: 1,
-        decay: Duration(milliseconds: ms),
+        decay: Duration(microseconds: us),
       );
       expect(await limiter.acquire(), isTrue);
       expect(await limiter.acquire(), isFalse);

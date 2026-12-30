@@ -15,7 +15,7 @@ final class LimiterTimeoutException extends DaravelException {
 /// [duration] in whole seconds, no shorter than it is and one at least: `EXPIRE`
 /// of 0 deletes the key, and with it what was counted.
 int _seconds(Duration duration) =>
-    max(1, (duration.inMilliseconds / 1000).ceil());
+    max(1, (duration.inMicroseconds + 999999) ~/ 1000000);
 
 /// Laravel's `DurationLimiter` with its script and key, so a Laravel
 /// application and a Daravel one count against the same limit: at most
