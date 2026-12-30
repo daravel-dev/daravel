@@ -8,3 +8,6 @@
 - `dartisan db:transfer --truncate --tables=…` no longer deletes rows of other tables of the target through their foreign keys without a word: it names these tables and stops.
 - `dartisan db:transfer` knows its own database by another path, link or loopback address, instead of emptying the source.
 - `dartisan db:transfer --chunk=0`, or a chunk that is no number, is a usage error before anything is touched; the target was migrated first and the command then ended with an error of Dart.
+- `dartisan test:stress` ends when the application stops answering: a request that gets no answer, or no further part of it, for 30 seconds is one without a response, and a probe before the rounds ends the command and names the route it asked. Both waited for ever.
+- `dartisan test:stress` leaves out only `auth_me`, with a note, when `/api/auth/register` answers something that is no JSON object or has no token, instead of saying that the application cannot be reached.
+- `dartisan test:stress` counts the unexpected statuses of a scenario that expects a 5xx: with `--expect=503`, two 503 and one 404, the 404 was not named.
