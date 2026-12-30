@@ -1963,19 +1963,16 @@ final class QueryBuilder implements Subquery {
       }
     }
     final forward = from?.pointsToNext ?? true;
-    if (!forward && _ast.offset != null) {
-      // Nothing comes before the first row of the query, which the offset
-      // tells: one query more, for a page that goes back alone.
-      final first = await clone().limit(1)._get();
-      final end = first.isEmpty
-          ? -1
-          : rows.indexWhere(
-              (row) => keys.every(
-                (key) =>
-                    Cursor.held(row[key]) == Cursor.held(first.single[key]),
-              ),
-            );
-      rows = rows.sublist(0, end < 0 ? rows.length : end + 1);
+    final offset = _ast.offset ?? 0;
+    if (!forward && offset > 0) {
+      // As many rows as the offset passes over are the furthest of those
+      // before the cursor. A page that is not full holds them all; before a
+      // full one there may be more: the same rows are asked for behind the
+      // offset, and as many as there are belong to the page.
+      final kept = rows.length > size
+          ? (await _cursorRows(from, size, offset: offset)).length
+          : rows.length - offset;
+      rows = rows.sublist(0, kept.clamp(0, rows.length));
     }
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -2129,11 +2126,12 @@ final class QueryBuilder implements Subquery {
 
   /// The [size] + 1 rows after [cursor] (before it, in reversed order, for
   /// a cursor that points to the previous items), or the first ones
-  /// without a cursor.
+  /// without a cursor. Those after a cursor begin behind [offset] of them.
   Future<List<Map<String, Object?>>> _cursorRows(
     Cursor? cursor,
-    int size,
-  ) async {
+    int size, {
+    int? offset,
+  }) async {
     final q = clone();
     if (cursor == null) {
       return q.limit(size + 1)._get();
@@ -2146,7 +2144,7 @@ final class QueryBuilder implements Subquery {
     ];
     q._ast
       // The first page has passed over it; the cursor goes on from there.
-      ..offset = null
+      ..offset = offset
       ..orders.clear()
       ..orders.addAll(orders);
     final dialect = (await _db.executor(_connection)).dialect;

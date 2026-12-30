@@ -144,4 +144,58 @@ void walkBoundTests(DatabaseOpener open) {
     expect(full.items.map((row) => row['id']), [2, 3, 4]);
     expect(full.previousCursor?.values, {'id': 2});
   });
+
+  test('nor one when all before the cursor are skipped', () async {
+    for (final (offset, before, size) in [
+      (10, 5, 3), // past the last row
+      (10, 8, 3), // and with a full page
+      (2, 3, 3), // the first row of the query itself
+      (3, 2, 3), // a row before it
+      (5, 5, 2), // a full page of such rows
+    ]) {
+      final page = await jobs()
+          .offset(offset)
+          .cursorPaginate(
+            perPage: size,
+            cursor: Cursor({'id': before}, pointsToNext: false),
+          );
+      final reason = 'offset $offset, before $before, $size a page';
+      expect(page.items, isEmpty, reason: reason);
+      expect(page.previousCursor, isNull, reason: reason);
+      expect(page.nextCursor, isNull, reason: reason);
+    }
+  });
+
+  test('going back over full pages ends at the first row', () async {
+    final seen = <Object?>[];
+    Cursor? cursor = Cursor(const {'id': 7}, pointsToNext: false);
+    while (cursor != null && seen.length < 9) {
+      final page = await jobs()
+          .offset(2)
+          .cursorPaginate(perPage: 1, cursor: cursor);
+      seen.addAll(page.items.map((row) => row['id']));
+      cursor = page.previousCursor;
+    }
+    expect(seen, [6, 5, 4, 3]);
+  });
+
+  test('only a full page going back asks where the query begins', () async {
+    var asked = 0;
+    db.listen((query) => asked += query.sql.contains('wb_jobs') ? 1 : 0);
+    for (final (offset, before, queries) in [
+      (0, 5, 1),
+      (2, 1, 1),
+      (2, 4, 1),
+      (2, 5, 2),
+    ]) {
+      asked = 0;
+      await jobs()
+          .offset(offset)
+          .cursorPaginate(
+            perPage: 3,
+            cursor: Cursor({'id': before}, pointsToNext: false),
+          );
+      expect(asked, queries, reason: 'offset $offset, before $before');
+    }
+  });
 }
