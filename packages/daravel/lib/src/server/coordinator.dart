@@ -303,6 +303,8 @@ final class CoordinatorOverloaded extends CoordinatorException
   /// A refused call to [service].
   const CoordinatorOverloaded(String service)
     : super('Coordinator overloaded: [$service] calls are shed.');
+
+  const CoordinatorOverloaded._full(super.message);
 }
 
 /// A service hosted by the [Coordinator] (rate limiter, locks, cache...).
@@ -369,8 +371,8 @@ final class Coordinator {
   final Duration probeEvery;
 
   /// More calls of one service than this that wait for its answer are
-  /// rejected (backpressure), but for critical ones; also the most calls put
-  /// off at once.
+  /// rejected (backpressure), critical ones only above ten times as many; also
+  /// the most calls put off at once.
   final int maxQueue;
 
   /// The queue lag at which the coordinator is lagging
@@ -777,7 +779,7 @@ final class Coordinator {
           message,
           CoordinatorReply(
             message.id,
-            error: 'Coordinator queue is full.',
+            error: CoordinatorOverloaded(message.service).message,
             errorKind: CoordinatorErrorKind.queueFull,
           ),
         );
@@ -873,13 +875,14 @@ final class Coordinator {
       _unclassified = 0;
       _byPriority[_priorityOfCall(message).index] += classifyEvery;
     }
-    if (_inFlight >= maxQueue && _isFull(message, priority)) {
+    if ((_inFlight >= maxQueue ? _fullOf(message, priority) : null)
+        case final why?) {
       _rejected++;
       _reply(
         message,
         CoordinatorReply(
           message.id,
-          error: 'Coordinator queue is full.',
+          error: why,
           errorKind: CoordinatorErrorKind.queueFull,
         ),
       );
@@ -915,12 +918,27 @@ final class Coordinator {
     unawaited(_dispatch(message, result));
   }
 
-  /// Whether [maxQueue] calls of the service of [message] are waited for
-  /// already. Those of others do not count: one that hangs would take every
-  /// service down with it. A critical call is never refused.
-  bool _isFull(CoordinatorRequest message, CoordinatorPriority? priority) =>
-      (_inFlightOf[message.service] ?? 0) >= maxQueue &&
-      (priority ?? _priorityOfCall(message)) != CoordinatorPriority.critical;
+  /// Why [message] is refused when [maxQueue] calls of its service are waited
+  /// for already, or [_criticalFactor] times as many if it is critical; null
+  /// otherwise. Those of others do not count: one that hangs would take every
+  /// service down with it.
+  String? _fullOf(CoordinatorRequest message, CoordinatorPriority? priority) {
+    final service = message.service;
+    final waiting = _inFlightOf[service] ?? 0;
+    if (waiting < maxQueue) {
+      return null;
+    }
+    if ((priority ?? _priorityOfCall(message)) !=
+        CoordinatorPriority.critical) {
+      return CoordinatorOverloaded(service).message;
+    }
+    return waiting < maxQueue * _criticalFactor
+        ? null
+        : 'Coordinator overloaded: with $waiting calls of [$service] waiting '
+              'for its answer, critical ones are refused too.';
+  }
+
+  static const int _criticalFactor = 10;
 
   /// Sends [reply] to the worker. A result that cannot cross an isolate
   /// (a closure, a socket) makes `send` throw; this listener runs on the
@@ -1780,8 +1798,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     final error = reply.error;
     if (error != null) {
       call.completer.completeError(switch (reply.errorKind) {
-        CoordinatorErrorKind.overloaded ||
-        CoordinatorErrorKind.queueFull => CoordinatorOverloaded(call.service),
+        CoordinatorErrorKind.overloaded => CoordinatorOverloaded(call.service),
+        CoordinatorErrorKind.queueFull => CoordinatorOverloaded._full(error),
         _ => CoordinatorException(error),
       });
     } else {

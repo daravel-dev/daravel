@@ -74,7 +74,7 @@ final class _EchoService implements CoordinatorService {
   FutureOr<Object?> handle(String op, Map<String, Object?> args) async => op;
 }
 
-/// Its calls are never refused, also when some of them hang.
+/// Its calls are refused last.
 final class _CriticalService implements CoordinatorService, PrioritizedService {
   @override
   String get name => 'critical';
@@ -294,6 +294,33 @@ void main() {
         channel.call('hanging', 'read', {}),
         throwsA(isA<CoordinatorOverloaded>()),
       );
+      expect(coordinator.stats()['rejected'], 1);
+    });
+
+    test('has a bound for its critical calls too, and says so', () async {
+      final channel = RemoteCoordinatorChannel(coordinator.listen());
+      addTearDown(channel.close);
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          expectLater(
+            channel.call('critical', 'hang', {}, timeout: soon),
+            throwsA(isA<CoordinatorTimeoutException>()),
+          ),
+      ]);
+      await expectLater(
+        channel.call('critical', 'release', {}),
+        throwsA(
+          isA<CoordinatorOverloaded>().having(
+            (error) => error.message,
+            'message',
+            allOf(
+              contains('20 calls of [critical]'),
+              contains('critical ones are refused too'),
+            ),
+          ),
+        ),
+      );
+      expect(await channel.call('echo', 'get', {}), 'get');
       expect(coordinator.stats()['rejected'], 1);
     });
 
