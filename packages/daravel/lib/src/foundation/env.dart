@@ -62,7 +62,12 @@ final class Env {
         : const <String, String>{};
     String? found;
     for (final name in encryptionKeyVariables) {
-      found ??= overrides[name] ?? platform[name];
+      final value = overrides[name] ?? platform[name];
+      // An empty one is what a deployment leaves of a secret that is not set.
+      if (value != null && value.isNotEmpty) {
+        found = value;
+        break;
+      }
     }
     final key = found;
     final values = <String, String>{};
@@ -74,10 +79,7 @@ final class Env {
         );
       }
       final encrypted = File(p.join(basePath, '$name.encrypted'));
-      if (decrypt != null &&
-          key != null &&
-          key.isNotEmpty &&
-          await encrypted.exists()) {
+      if (decrypt != null && key != null && await encrypted.exists()) {
         final String contents;
         try {
           contents = await decrypt(await encrypted.readAsString(), key);
