@@ -3870,8 +3870,9 @@ pertama. Pada join, pilih kolom yang dipakai `cursorPaginate()` untuk
 mengurutkan, dan beri alias pada kolom bernama sama dari tabel lain
 (`authors.id as author_id`). Bila pilihan kolomnya menyebut kolom lain itu,
 hasilnya `CursorOrderError`. Dengan `*` hanya database yang tahu milik siapa
-kolomnya: halaman yang angkanya tidak bertambah maju ditolak, tetapi dengan id
-berupa teks klien masih dapat dibawa berputar-putar.
+kolomnya: halaman yang angkanya tidak bertambah maju ditolak, tetapi bila nilai
+pengurut pertama yang berbeda berupa teks atau tanggal, klien masih dapat dibawa
+berputar-putar.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari

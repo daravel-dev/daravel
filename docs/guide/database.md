@@ -3635,7 +3635,8 @@ column that `cursorPaginate()` orders by, and a column of the same name in
 another table under an alias (`authors.id as author_id`). Where the selection
 names the other one, it is a `CursorOrderError`. With `*` only the database
 knows whose column it is: pages whose numbers do not go on are refused, but
-with ids of text a client can be led in a circle.
+where the first ordered value that differs is a text or a date, a client can
+be led in a circle.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with
