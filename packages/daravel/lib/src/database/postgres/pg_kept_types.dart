@@ -166,8 +166,10 @@ bool pgHasMoment(String sql) {
   }
   return _hasMomentWritten(sql) ||
       (sql.contains('\n') || sql.contains('\r')) &&
-          _continued.hasMatch(sql) &&
-          _hasMomentWritten(sql.replaceAll(_continued, ''));
+          (sql.contains('--') &&
+                  (sql.length > _long || _tooLongToRead.hasMatch(sql)) ||
+              _continued.hasMatch(sql) &&
+                  _hasMomentWritten(sql.replaceAll(_continued, '')));
 }
 
 /// [pgHasMoment] of a text whose literals are each in one piece.
@@ -205,6 +207,14 @@ final RegExp _moment = RegExp(
 final RegExp _continued = RegExp(
   r"'[ \t\v\f]*(?:--[^\n\r]{0,100})?[\n\r][ \t\v\f\n\r]*"
   r"(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){0,3}'",
+);
+
+/// Behind a literal more, or longer, comments than [_continued] reads: what
+/// comes after them may go on with it.
+final RegExp _tooLongToRead = RegExp(
+  r"'[ \t\v\f]*(?:--[^\n\r]{101}|(?:--[^\n\r]{0,100})?[\n\r][ \t\v\f\n\r]*"
+  r'(?:(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){0,2}--[^\n\r]{101}|'
+  r'(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){3}--))',
 );
 
 /// `E'…'` or `U&'…'`.

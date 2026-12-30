@@ -7,7 +7,7 @@
 ### Fixed
 
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a statement that the server says nothing of before it is ready again has failed, and its connection is closed; it was taken for done, with 0 rows or those that had come. A `COMMIT` that is not confirmed so is an `UnknownCommitException`: it was told as committed.
-- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a date word that the SQL has in two literals on two lines (`'no'` and `'w'` below it, which PostgreSQL joins) is read at each run, like `'now'` in one piece. A connection that kept the statement went on with the moment at which it had prepared it.
+- PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a date word that the SQL has in two literals on two lines (`'no'` and `'w'` below it, which PostgreSQL joins) is read at each run, like `'now'` in one piece. A connection that kept the statement went on with the moment at which it had prepared it. A statement with more than three comments, or a very long one, behind a literal is not kept, for its literal may go on after them.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a `SET` or an advisory lock in a procedure (`CALL`) no longer stays on the pooled connection for the next request, nor does a lock when the procedure fails.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): a statement that SQL has prepared (`PREPARE`) in a transaction that is rolled back is gone from the pooled connection. The next `PREPARE` of that name on it failed with `42P05`. The same goes for one that a `DO` has prepared before it failed.
 - PostgreSQL (`DB_PGSQL_CLIENT=daravel`): an advisory lock of the session that a statement took before it failed is given back. It was held for as long as the pooled connection lived.

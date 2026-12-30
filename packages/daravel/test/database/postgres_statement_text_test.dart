@@ -47,6 +47,10 @@ void main() {
       ("SELECT 'no'\r\n\r\n\r\n'w'", true),
       ("SELECT 'no'${'\n \t' * 500}'w'", true),
       ("SELECT 'to'\n\n\n-- a\n\n\n -- b\n\n\n'day'", true),
+      ("SELECT 'to' --${'x' * 101}\n'day'", true),
+      ("SELECT 'to'\n --${'x' * 101}\n'day'", true),
+      ("SELECT 'to'\n--a\n--b\n--c\n--d\n--e\n'day'", true),
+      ("SELECT 'a' --${'x' * 100}\n, 'b'", false),
       ("SELECT 'no'${' ' * 500}'w'", false), // No line break: no SQL.
       ("SELECT 'no' 'w'", false), // No SQL.
       ("SELECT 'no',\n'w'", false),
