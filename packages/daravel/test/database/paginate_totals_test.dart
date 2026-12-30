@@ -153,6 +153,8 @@ void paginationTotalTests(DatabaseOpener open) {
       ('account(n)', false),
       ('n /* count(*) */', false),
       ('pg_catalog.count(*) AS c', true),
+      ('count /* audit */ (*) AS c', true),
+      ('max(n, 0) AS c', true),
       ('n, "pg_catalog" . sum(n) OVER () AS c', false),
     ]) {
       expect(QueryGrammar.givesOneRow(RawExpression(sql)), one, reason: sql);

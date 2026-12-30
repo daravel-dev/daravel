@@ -1423,10 +1423,13 @@ abstract class QueryGrammar {
   /// comments and strings are read as [dialect] writes them.
   @internal
   static bool givesOneRow(Object column, {SqlDialect? dialect}) {
-    if (column is! RawExpression || !_aggregateCall.hasMatch(column.sql)) {
+    if (column is! RawExpression) {
       return false;
     }
     final sql = Projection.withoutComments(column.sql, dialect: dialect);
+    if (!_aggregateCall.hasMatch(sql)) {
+      return false;
+    }
     final skip = dialect?.isMySqlFamily ?? false
         ? SqlBindings.skipMySqlText
         : SqlBindings.skipText;
