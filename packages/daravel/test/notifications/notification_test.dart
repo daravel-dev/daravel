@@ -355,6 +355,33 @@ void main() {
     expect((await Notifications.of(teo)).single.data['total'], 7);
   }, skip: pg == null || pg.isEmpty ? 'DARAVEL_TEST_PG is not set' : false);
 
+  test('a rollback that may not see every row drops nothing', () async {
+    await teo.notify(const InvoicePaid(7, channels: ['database']));
+    await expectLater(
+      DB.transaction(() async {
+        for (final sql in [
+          'CREATE ROLE daravel_tenant',
+          'ALTER TABLE notifications OWNER TO daravel_tenant',
+          'ALTER TABLE notifications ENABLE ROW LEVEL SECURITY',
+          'ALTER TABLE notifications FORCE ROW LEVEL SECURITY',
+          'SET LOCAL ROLE daravel_tenant',
+        ]) {
+          await DB.statement(sql);
+        }
+        await const CreateNotificationsTable().down(await Schema.builder());
+        throw StateError('the rollback went through');
+      }),
+      throwsA(
+        isA<QueryException>().having(
+          (e) => '$e',
+          'message',
+          contains('row-level security'),
+        ),
+      ),
+    );
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+  }, skip: pg == null || pg.isEmpty ? 'DARAVEL_TEST_PG is not set' : false);
+
   test('one mailable for every recipient goes to each of them alone', () async {
     final mail = Mail.fake();
     addTearDown(Mail.restore);

@@ -157,10 +157,12 @@ final class SchemaBuilder {
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
   ///
-  /// PostgreSQL locks the table before it looks, in the transaction of the
-  /// migration, so a row that comes meanwhile is seen. On MySQL and MariaDB,
-  /// whose DDL ends a transaction, one that comes between the look and the drop
-  /// goes with the table.
+  /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
+  /// is seen, but not at REPEATABLE READ or above, where the transaction of the
+  /// migration goes on seeing the table as it was when it began. Rows that row
+  /// level security hides are an error. A transaction of SQLite keeps other
+  /// writers out. On MySQL and MariaDB, whose DDL ends a transaction, a row that
+  /// comes between the look and the drop goes with the table.
   @internal
   Future<void> dropUnlessFilled(String table) async {
     if (!await hasTable(table)) {
@@ -173,6 +175,7 @@ final class SchemaBuilder {
       await _changing(
         () => _executor.execute(
           'DO \$daravel\$ BEGIN '
+          'SET LOCAL row_security = off; '
           'LOCK TABLE $name IN ACCESS EXCLUSIVE MODE; '
           'IF NOT EXISTS (SELECT 1 FROM $name) THEN '
           '${grammar.compileDrop(table)}; END IF; '
