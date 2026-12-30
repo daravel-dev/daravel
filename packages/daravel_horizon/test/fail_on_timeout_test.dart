@@ -756,6 +756,27 @@ void main() {
     expect(timedOut().single['fate'], 'was no longer its reservation');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a decision that never comes is given up with the reservation: the '
+      'timeout is told, and the job left to retry_after', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('mute', failsOnTimeout: true), queue: 'a'),
+    );
+    beforeDeciding = () => Completer<void>().future;
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(timedOut().single['fate'], 'left to retry_after');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('stop() waits until a job killed for its timeout meanwhile is marked '
       'and available again, and nothing is asked of the queue after '
       'it', () async {

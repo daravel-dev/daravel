@@ -1540,8 +1540,8 @@ final class HorizonMaster {
   /// this timeout ([failsAfterTimeout] on the retry settings [w] reported); true
   /// when marked. Nothing is marked without a store, a rule or the job's retry
   /// settings, once the reservation has ended (the job may be another
-  /// worker's, which did not see the mark), or when deciding or marking
-  /// fails (the job is then made available again, as before).
+  /// worker's, which did not see the mark), when the queue says it is lost,
+  /// or when deciding or marking fails or takes longer than the reservation.
   Future<bool> _markIfFails(HorizonWorker w, Duration? limit) async {
     final job = w.last;
     final store = signals;
@@ -1577,28 +1577,32 @@ final class HorizonMaster {
       pushedAt: 0,
       retryUntil: job.jobRetryUntil,
     );
+    // Past its end the job is left to retry_after, whatever the answer.
+    Future<T> inTime<T>(Future<T> asked) =>
+        _answer(asked, limit: expiry?.difference(DateTime.now()));
     try {
-      final deciding = decide(settings, attempt, tries: w.plan.tries);
-      final holding = _hold(w, job, settings);
-      final fails = await deciding;
-      final (:until, :lost) = await holding;
+      // It may fail before it is waited for.
+      final deciding = decide(settings, attempt, tries: w.plan.tries)..ignore();
+      final (:until, :lost) = await _hold(w, job, settings);
       if (until != null) {
         w._heldUntil = expiry = until;
       }
-      if (!fails || lost || _stopped || ended()) {
+      if (lost || !await inTime(deciding) || _stopped || ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
-      await HorizonSignals.markTimedOut(
-        store,
-        uuid,
-        attempt: attempt,
-        limit: limit,
-        // Past the next reservation even when the reclaim fails and the job
-        // waits for retry_after.
-        ttl: retryAfter * 2 > timedOutMarkTtl
-            ? retryAfter * 2
-            : timedOutMarkTtl,
+      await inTime(
+        HorizonSignals.markTimedOut(
+          store,
+          uuid,
+          attempt: attempt,
+          limit: limit,
+          // Past the next reservation even when the reclaim fails and the
+          // job waits for retry_after.
+          ttl: retryAfter * 2 > timedOutMarkTtl
+              ? retryAfter * 2
+              : timedOutMarkTtl,
+        ),
       );
       w
         .._marked = uuid
@@ -1607,7 +1611,7 @@ final class HorizonMaster {
     } on Object catch (e) {
       logger.error(
         'Could not decide or mark the timed-out job $uuid of ${w.name}: $e; '
-        'it is made available again.',
+        'it is not failed for it.',
       );
       return false;
     }
