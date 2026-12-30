@@ -1021,6 +1021,62 @@ void main() {
       file.renameSync(p.join(logs, 'a.log.2'));
     });
 
+    test('a download that nobody reads leaves no file open', () async {
+      app = await boot(middleware: [_Instead()]);
+      final file = File(p.join(logs, 'a.log'))
+        ..writeAsStringSync('${jsonLine(1)}\n');
+      final started = Completer<ServerEngine>();
+      final serving = app.serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+        ),
+        onStarted: started.complete,
+      );
+      final engine = await started.future;
+      final client = HttpClient();
+      final answer = await (await client.get(
+        '127.0.0.1',
+        engine.port!,
+        '/log-viewer/api/download?file=a.log',
+      )).close();
+      expect(await utf8.decodeStream(answer), 'instead');
+      client.close(force: true);
+
+      // Windows does not move a file that is open; Linux lists it.
+      bool open() {
+        if (Platform.isLinux) {
+          return Directory('/proc/self/fd')
+              .listSync(followLinks: false)
+              .any((link) {
+                try {
+                  return Link(link.path).targetSync() ==
+                      file.resolveSymbolicLinksSync();
+                } on FileSystemException {
+                  return false;
+                }
+              });
+        }
+        try {
+          file.renameSync('${file.path}.1');
+          return false;
+        } on FileSystemException {
+          return true;
+        }
+      }
+
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      var left = open();
+      while (left && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        left = open();
+      }
+      expect(left, isFalse);
+      await app.shutdown();
+      await serving;
+    });
+
     test('the live tail goes on after the last event the browser '
         'had', () async {
       app = await boot();
@@ -1071,11 +1127,13 @@ void main() {
           expect(listed, 200, reason: body);
           expect(body, contains('stays.log'));
           for (final route in ['entries', 'tail', 'download']) {
-            answers.add(
-              (await app.handle(
-                Request.fake(path: '/log-viewer/api/$route?file=churn.log'),
-              )).status,
+            final response = await app.handle(
+              Request.fake(path: '/log-viewer/api/$route?file=churn.log'),
             );
+            answers.add(response.status);
+            if (route == 'download') {
+              await response.bodyText();
+            }
           }
         }
         expect(answers.difference({200, 404}), isEmpty);
@@ -1267,6 +1325,15 @@ final class _Rotating implements File {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Answers something else than the route did.
+final class _Instead implements Middleware {
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    await next(request);
+    return Response.text('instead');
+  }
 }
 
 /// Writes the log file at [path] and deletes it, over and over, until there

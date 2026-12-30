@@ -284,6 +284,17 @@ abstract final class LogViewer {
     // is written to it meanwhile would be more than the length that was
     // announced, and break the download off.
     final handle = await file.open();
+    var closed = false;
+    Future<void> close() async {
+      if (!closed) {
+        closed = true;
+        await handle.close();
+      }
+    }
+
+    // Closed with the answer, when nobody has read its body: a client that
+    // is gone, or a middleware that answers something else.
+    request.defer(close);
     final int length;
     var sends = false;
     try {
@@ -292,11 +303,11 @@ abstract final class LogViewer {
       sends = request.originalMethod != 'HEAD';
     } finally {
       if (!sends) {
-        await handle.close();
+        await close();
       }
     }
     return Response.stream(
-      sends ? _read(handle, length) : const Stream.empty(),
+      sends ? _read(handle, length, close) : const Stream.empty(),
       contentType: 'text/plain; charset=utf-8',
       contentLength: length,
       headers: {
@@ -307,8 +318,12 @@ abstract final class LogViewer {
     );
   }
 
-  /// The first [length] bytes of [handle], which is closed at the end.
-  static Stream<List<int>> _read(RandomAccessFile handle, int length) async* {
+  /// The first [length] bytes of [handle], and then [close].
+  static Stream<List<int>> _read(
+    RandomAccessFile handle,
+    int length,
+    Future<void> Function() close,
+  ) async* {
     try {
       for (var left = length; left > 0;) {
         final chunk = await handle.read(math.min(left, 64 * 1024));
@@ -319,7 +334,7 @@ abstract final class LogViewer {
         yield chunk;
       }
     } finally {
-      await handle.close();
+      await close();
     }
   }
 
