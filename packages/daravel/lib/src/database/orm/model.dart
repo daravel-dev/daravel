@@ -19,6 +19,7 @@ import '../column_rows.dart';
 import '../database_manager.dart';
 import '../postgres/pg_value_text.dart';
 import '../query/query_ast.dart';
+import '../query/query_builder.dart' show QueryBuilder;
 import '../query_executor.dart';
 import '../result_buffer.dart';
 import 'casts.dart';
@@ -2375,16 +2376,22 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Loads the relations that are not loaded yet: names, or the model's typed
-  /// relations, which are names at run time.
+  /// relations, which are names at run time. Of `posts.comments`, the
+  /// comments of the posts that lack them when the posts are there.
   Future<Model> loadMissing(List<Object> relations) async {
     final batch = _batches[this];
     final missing = <String>[];
-    for (final relation in relations.map((r) => '$r')) {
-      final root = relation.split('.').first.split(':').first.trim();
+    for (final relation in [
+      for (final r in relations) QueryBuilder.columnName(r, 'relations'),
+    ]) {
+      final (:root, :nested) = _rootOf(relation);
       if (!relationLoaded(root)) {
         missing.add(relation);
       } else {
         batch?.takePreloaded(this, root);
+        if (nested != null) {
+          await loadMissingOn([this], relation);
+        }
       }
     }
     final names = batch == null ? null : _plainNames(missing);
@@ -2396,6 +2403,54 @@ abstract base class Model extends _ModelHooks {
       await modelDefinition.eagerLoad([this], missing, db: _db);
     }
     return this;
+  }
+
+  /// The first relation of the path [relation] without its columns, and the
+  /// rest of the path.
+  static ({String root, String? nested}) _rootOf(String relation) {
+    final dot = relation.indexOf('.');
+    final head = dot == -1 ? relation : relation.substring(0, dot);
+    return (
+      root: head.split(':').first.trim(),
+      // A dot in the columns (`posts:posts.id`) is none of the path.
+      nested: dot == -1 || head.contains(':')
+          ? null
+          : relation.substring(dot + 1),
+    );
+  }
+
+  /// Loads the path [relation] on those of [models], all of one definition,
+  /// that lack its first relation, and the rest of it under the others, as
+  /// Laravel's `loadMissingRelation`.
+  @internal
+  static Future<void> loadMissingOn(List<Model> models, String relation) async {
+    if (models.isEmpty) {
+      return;
+    }
+    final (:root, :nested) = _rootOf(relation);
+    final Model(:modelDefinition, :database) = models.first;
+    final lacking = <Model>[];
+    final having = <Model>[];
+    for (final model in models) {
+      (model.relationLoaded(root) ? having : lacking).add(model);
+    }
+    if (lacking.isNotEmpty) {
+      await modelDefinition.eagerLoad(lacking, [relation], db: database);
+    }
+    if (nested == null || having.isEmpty) {
+      return;
+    }
+    // Of a MorphTo each type has relations of its own.
+    final byDefinition = <ModelDefinition<Model>, Set<Model>>{};
+    final children = modelDefinition.requireRelation(root).loadedModels(having);
+    for (final child in children) {
+      byDefinition
+          .putIfAbsent(child.modelDefinition, Set<Model>.identity)
+          .add(child);
+    }
+    for (final group in byDefinition.values) {
+      await loadMissingOn([...group], nested);
+    }
   }
 
   /// Attaches [related] through a `BelongsToMany` relation [name].
