@@ -1591,11 +1591,9 @@ final class _Reservation {
     final half = driver.retryAfter ~/ 2;
     final interval = every ?? half;
     _due = interval < half ? interval : half;
-    if (_job.reservedUntil case final until?) {
-      // Since the queue gave it, not since now: the process may have been
-      // suspended in between, or [WorkerOptions.onReserved] have taken long.
-      _confirmedAt = until.subtract(driver.retryAfter);
-    }
+    // Since the queue gave it, not since now: the process may have been
+    // suspended in between, or [WorkerOptions.onReserved] have taken long.
+    _confirmedAt = _job.reservedUntil?.subtract(driver.retryAfter) ?? _time;
     if (interval > Duration.zero) {
       // A wall-clock timer: a frozen test clock must not stop it.
       _timer = Timer.periodic(interval, (_) => _tick());
@@ -1623,7 +1621,13 @@ final class _Reservation {
   /// Since when the queue is known to keep the job for this worker. The clock
   /// too: a suspended machine stops the stopwatch.
   final Stopwatch _sinceConfirmed = Stopwatch()..start();
-  DateTime _confirmedAt = Clock.now();
+  late DateTime _confirmedAt;
+
+  /// Now, by the clock that says until when the job is reserved.
+  DateTime get _time => switch (_driver) {
+    final DatabaseQueue queue => queue.time,
+    _ => Clock.now(),
+  };
 
   /// One extension at a time: a tick while the previous one is still on its
   /// way (a slow database) is skipped, not queued behind it.
@@ -1647,7 +1651,7 @@ final class _Reservation {
   /// that nothing changed.
   Future<bool> _extend() async {
     final driver = _driver as ReservingQueueDriver;
-    final asked = Clock.now();
+    final asked = _time;
     if (driver is! ExtendingQueueDriver) {
       await driver.touch(_job);
       return true;
@@ -1694,8 +1698,7 @@ final class _Reservation {
   /// Whether an extension should have come by now.
   bool get _overdue =>
       _driver is ReservingQueueDriver &&
-      (_sinceConfirmed.elapsed > _due ||
-          Clock.now().difference(_confirmedAt) > _due);
+      (_sinceConfirmed.elapsed > _due || _time.difference(_confirmedAt) > _due);
 
   /// The handler has ended. The count of its exceptions and then the listeners
   /// of its error ([listening]) come before the queue hears of it, and have

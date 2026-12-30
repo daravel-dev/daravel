@@ -1039,6 +1039,10 @@ final class DatabaseQueue
 
   int get _now => _clock().millisecondsSinceEpoch ~/ 1000;
 
+  /// The time by the clock of this queue, which its reservations count on.
+  @internal
+  DateTime get time => _clock();
+
   /// The `available_at` of a job that waits for [delay] from now.
   ///
   /// It counts whole seconds. A [delay] with part of a second (the rest of a

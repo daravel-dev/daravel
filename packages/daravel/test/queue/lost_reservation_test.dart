@@ -204,6 +204,27 @@ void main() {
     });
   });
 
+  test('nor when only the clock of the queue tells', () async {
+    await boot();
+    await app.run(() async {
+      var now = DateTime.now().toUtc();
+      final queue = DatabaseQueue(DB.manager, clock: () => now);
+      late QueuedJob other;
+      await Queue.push(const _Only());
+      await QueueWorker(Queue.manager).runNextJob(
+        queue,
+        WorkerOptions(
+          onReserved: (_) {
+            now = now.add(91.seconds);
+            onProcessing(() async => other = (await queue.pop('default'))!);
+          },
+        ),
+      );
+      expect(other.attempts, 2);
+      expect(_log, isEmpty);
+    });
+  });
+
   test('it runs one that nobody took, and has it for another '
       'retry_after', () async {
     await boot();
