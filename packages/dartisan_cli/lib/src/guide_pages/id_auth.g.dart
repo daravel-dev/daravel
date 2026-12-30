@@ -378,9 +378,9 @@ memverifikasi cukup mengisi `JWT_PUBLIC_KEY`. Di kode,
 dicantumkan JWKS) membuat kunci untuk `JwtCodec`.
 
 Tanda tangannya 64 byte `r || s` sesuai RFC 7518. Di Linux, `libcrypto`
-sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
-cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
-6 ms, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
+sistem yang menandatangani dan memverifikasi, berkali-kali lebih
+cepat daripada implementasi Dart: sekitar 0,15 ms, bukan
+beberapa milidetik, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
 PEM, yang kunci publiknya diturunkan OpenSSL. Di tempat lain, atau dengan
 `DARAVEL_NATIVE_CRYPT=false` di environment, implementasi Dart yang bekerja. Verifikasi
 memberi jawaban yang sama di kedua cara: untuk sedikit tanda tangan tidak

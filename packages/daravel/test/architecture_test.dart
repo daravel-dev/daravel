@@ -229,6 +229,19 @@ void main() {
     expect(violations, isEmpty, reason: violations.join('\n'));
   });
 
+  // An AOT program holds what can be reached, run or not, and unpacks it into
+  // the memory of each server when it starts. The registry of pointycastle
+  // names every algorithm it has, and its curves and signers all reach it.
+  test('the core takes no package that holds every algorithm', () {
+    for (final file in _dartFiles(_src)) {
+      expect(
+        file.readAsStringSync(),
+        isNot(contains("'package:pointycastle/")),
+        reason: file.path,
+      );
+    }
+  });
+
   test('the core never depends on testing or CLI packages', () {
     final forbidden = RegExp(
       r'''package:(daravel_test|dartisan_cli|test|daravel_lints)/''',

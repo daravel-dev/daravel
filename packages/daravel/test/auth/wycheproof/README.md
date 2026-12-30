@@ -16,7 +16,7 @@ the 12 that are not 64 bytes are asked of neither.
 `es256Verify` with the Dart implementation and `NativeEcdsaP256.verify`,
 are each given all 262, but 71 of them, whose `r` or `s` is out of range
 or whose length is wrong, are refused by a range check before either
-backend: `pointycastle` and OpenSSL each see 191. The Dart implementation
+backend: the Dart implementation and OpenSSL each see 191. The former
 answers all 191. OpenSSL accepts the 173 valid ones and refuses 13; on
 the other 5 (tcId 169, 205, 208, 222 and 223) it reports an error rather
 than a refusal, and `es256Verify` then asks the Dart implementation,

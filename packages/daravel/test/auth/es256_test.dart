@@ -10,7 +10,7 @@ import 'package:daravel/src/auth/p256_encoding.dart';
 import 'package:test/test.dart';
 
 /// ES256 (ECDSA P-256 with SHA-256) for Jwt, by the system's `libcrypto`
-/// where it is there and by PointyCastle elsewhere (#524). What must hold:
+/// where it is there and in Dart elsewhere (#524). What must hold:
 /// both verify alike for every key and signature asked here, and each
 /// verifies what the other signs, what OpenSSL signs and what RFC 7515
 /// published.

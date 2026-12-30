@@ -357,8 +357,8 @@ publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
 JWKS lists them) make the key for a `JwtCodec`.
 
 The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
-`libcrypto` signs and verifies, some thirty times as fast as the Dart
-implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
+`libcrypto` signs and verifies, many times as fast as the Dart
+implementation: about 0.15 ms instead of some milliseconds to verify a
 token, and the same with a key read from PEM, whose public key OpenSSL
 derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false` in the environment, the Dart
 implementation does. Verification gives the same answers either way: for
