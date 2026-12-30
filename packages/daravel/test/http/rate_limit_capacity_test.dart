@@ -88,6 +88,22 @@ void main() {
     expect(store.attemptSync('b', 5, hour).allowed, isFalse);
   });
 
+  test('a key has as many hits as all its spellings', () async {
+    final store = storeOf(4);
+    final limiter = RateLimiter(store: store);
+    await limiter.attempt('ana', 5, hour);
+    await limiter.attempt('Ana', 5, hour);
+    await limiter.clear('Ana');
+    for (var i = 0; i < 5; i++) {
+      await limiter.attempt('Ana', 5, hour);
+    }
+    for (var i = 0; i < 20; i++) {
+      // More than the two that `ana` shares.
+      count(store, 'new-$i', 3);
+    }
+    expect((await limiter.attempt('Ana', 5, hour)).allowed, isFalse);
+  });
+
   test('hits leased in batches count as used', () {
     final store = storeOf(4);
     store.acquireSync('leased', 64, hour, 64);

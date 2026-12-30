@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
+import 'json_answer.dart';
 import 'setup.dart';
 
 /// The `{"data_enc": "...", "iv": "..."}` envelope of a Laravel API that
@@ -339,22 +340,13 @@ final class TeobiefyAesCbcMiddleware implements Middleware {
   }
 
   Future<Response> _encrypt(Response response, TeobiefyAesCbc cipher) async {
-    if (!(response.headers.first('content-type') ?? '').contains('json')) {
+    final answer = await JsonAnswer.of(response);
+    if (answer == null) {
       return response;
     }
-    // Read once (a stream body cannot be read twice), answered as read when
-    // there is nothing to encrypt.
-    final raw = await response.bodyBytes();
-    Response withBody(List<int> body) => Response(
-      status: response.status,
-      headers: response.headers,
-      body: BytesBody(Uint8List.fromList(body)),
-    );
-    final Object? json;
-    try {
-      json = jsonDecode(utf8.decode(raw));
-    } on FormatException {
-      return withBody(raw);
+    final json = answer.json;
+    if (identical(json, JsonAnswer.notJson)) {
+      return answer.unchanged();
     }
     final Map<String, Object?> sealed;
     if (wholeBody) {
@@ -364,10 +356,10 @@ final class TeobiefyAesCbcMiddleware implements Middleware {
         !json.containsKey('data_enc')) {
       sealed = await cipher.seal(json, phpJson: phpJson);
     } else {
-      return withBody(raw);
+      return answer.unchanged();
     }
     final text = jsonEncode(sealed);
-    return withBody(utf8.encode(phpJson ? phpJsonFromDart(text) : text));
+    return answer.sealed(utf8.encode(phpJson ? phpJsonFromDart(text) : text));
   }
 }
 

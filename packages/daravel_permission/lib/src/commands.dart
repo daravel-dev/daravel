@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
 import 'exceptions.dart';
+import 'model_ids.dart';
 import 'models.dart';
 import 'morph_types.dart';
 import 'registrar.dart';
@@ -203,7 +204,17 @@ abstract base class _AssignmentCommand extends DaravelCommand {
       role = await Role.findByName(roleName, guard: _guard(this));
     }
     final type = argResults!['model'] as String;
-    final model = int.tryParse(id) ?? id;
+    // A number only where it is the same text again: `007` is another key
+    // than `7` where keys are texts.
+    final number = int.tryParse(id);
+    final model = '$number' == id ? number! : id;
+    if (!await canHoldModelId('model_has_roles', model)) {
+      stderr.writeln(
+        'Not a key that model_has_roles can hold: $id. Its column model_id '
+        'holds whole numbers. Nothing was changed.',
+      );
+      return 1;
+    }
     final changed = await apply(type, model, role, team: team);
     await PermissionRegistrar.current.forgetCachedPermissions();
     if (changed == 0) {
@@ -236,7 +247,7 @@ final class PermissionAssignCommand extends _AssignmentCommand {
     if (Relation.requiresMorphMap && Relation.morphedModel(stored) == null) {
       throw StateError('No morph map defined for model [$type].');
     }
-    return DB.table('model_has_roles').insertOrIgnore({
+    return insertPivot('model_has_roles', {
       'role_id': role.id,
       'model_type': stored,
       'model_id': id,

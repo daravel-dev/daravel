@@ -241,10 +241,13 @@ void main() {
       });
 
       test('a write whose body is no JSON object with fields', () async {
-        for (final body in [<String, Object?>{}, <Object?>[], 'text', 1]) {
+        final strict = env.containsKey('LIBSODIUM_STRICT_PAYLOAD');
+        for (final body in [<String, Object?>{}, <Object?>[], '', 'text', 1]) {
           expect(
             await outcomes('POST', '/sealed', body: () async => body),
-            row('200 sealed ran', '409', absent: '409 ran'),
+            strict && (body == 'text' || body == 1)
+                ? row('406', '409')
+                : row('200 sealed ran', '409', absent: '409 ran'),
             reason: '$body',
           );
         }

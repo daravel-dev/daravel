@@ -16,6 +16,13 @@ part of 'application.dart';
 /// A [RateCounterStore] (daravel_redis) also counts [Limit.slidingWindow]
 /// and [Limit.gcra], each under a key of its own.
 ///
+/// All spellings of a key are one count. What is not written in the plain
+/// one is counted once more (`<key>:others`), so that [clear] may forget the
+/// count of all for the plain spelling: the others have no attempt more for
+/// that. Another spelling that is cleared is counted by itself alone from
+/// then on, until the window ends (`<key>:own`). So a key in its plain
+/// spelling, as nearly every one is, costs an attempt nothing more.
+///
 /// While the cache store throws, the attempts are counted in [fallback], on
 /// this server alone, and [onError] is told: an outage neither takes a page
 /// down nor lifts a limit. [failClosed], or the limit's own
@@ -136,6 +143,53 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// own, since its value format differs from the two-key algorithm's.
   String _windowKey(String key) => '$prefix$key:window';
 
+  /// The key that every spelling of [shared] but the plain one is counted
+  /// under, beside [shared].
+  static String _othersOf(String shared) => '$shared:others';
+
+  /// Where it is noted that [key] was cleared and is counted by itself.
+  String _ownCountKey(String key) => '$prefix$key:own';
+
+  /// The keys that [key] is counted under: itself in the plain spelling;
+  /// else that of all and that of the others, or its own alone since it was
+  /// cleared.
+  Future<List<String>> _countsOf(String key) async {
+    if (!isSpelledKey(key) || await _read(store, _ownCountKey(key)) != null) {
+      return [key];
+    }
+    final shared = sharedKey(key);
+    return [shared, _othersOf(shared)];
+  }
+
+  /// Counts an attempt of [key] by [count] under each key it is counted
+  /// under, unless one before refuses it. The answer is that of the count
+  /// with the fewest attempts left.
+  Future<RateLimitResult> _countEach(
+    String key,
+    Future<RateLimitResult> Function(String key) count,
+  ) async {
+    RateLimitResult? fewest;
+    for (final counted in await _countsOf(key)) {
+      final result = await count(counted);
+      if (!result.allowed) {
+        return result;
+      }
+      if (fewest == null || result.remaining < fewest.remaining) {
+        fewest = result;
+      }
+    }
+    return fewest!;
+  }
+
+  /// The higher of what [ask] says of each key that [key] is counted under.
+  Future<int> _highest(String key, Future<int> Function(String key) ask) async {
+    var highest = 0;
+    for (final counted in await _countsOf(key)) {
+      highest = max(highest, await ask(counted));
+    }
+    return highest;
+  }
+
   @override
   Future<RateLimitResult> attempt(
     String key,
@@ -146,7 +200,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     key,
     maxAttempts,
     decay,
-    () => _attempt(key, maxAttempts, decay),
+    () => _countEach(key, (key) => _attempt(key, maxAttempts, decay)),
   );
 
   /// Keys whose counter the database could not read as a number (a value
@@ -303,13 +357,16 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     _ownKey(key, algorithm),
     maxAttempts,
     decay,
-    () => _attemptWith(algorithm, key, maxAttempts, decay),
+    () => _countEach(
+      key,
+      (key) => _attemptWith(algorithm, key, maxAttempts, decay),
+    ),
   );
 
   static String _ownKey(String key, RateLimitAlgorithm algorithm) =>
       algorithm == RateLimitAlgorithm.fixedWindow
       ? key
-      : '$key:${algorithm.name}';
+      : '${algorithm.name}:$key';
 
   Future<RateLimitResult> _attemptWith(
     RateLimitAlgorithm algorithm,
@@ -368,7 +425,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
 
   @override
   Future<int> attempts(String key, Duration decay) =>
-      _ask(() => _attempts(key), () => fallback.attempts(key, decay));
+      _ask(() => _highest(key, _attempts), () => fallback.attempts(key, decay));
 
   Future<int> _attempts(String key) async {
     final store = this.store;
@@ -380,7 +437,13 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   @override
   Future<Duration> availableIn(String key, int maxAttempts, Duration decay) =>
       _ask(
-        () => _availableIn(key, maxAttempts, decay),
+        () async => Duration(
+          milliseconds: await _highest(
+            key,
+            (key) async =>
+                (await _availableIn(key, maxAttempts, decay)).inMilliseconds,
+          ),
+        ),
         () => fallback.availableIn(key, maxAttempts, decay),
       );
 
@@ -405,10 +468,44 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));
   }
 
-  /// Forgets the attempts of [key]. While the cache store cannot be reached,
-  /// [onError] is told and only what [fallback] counted is forgotten: the
-  /// shared count stays until its window ends. Throws instead when
-  /// [failClosed], or when the error ends a transaction ([_endsTransaction]).
+  /// When the window ends that is counted under [key], in milliseconds since
+  /// the epoch; 0 without one.
+  Future<int> _endOf(String key) async {
+    final store = this.store;
+    if (store is! WindowCounterStore) {
+      return _int(await _read(store, '$prefix$key:timer'));
+    }
+    try {
+      final window = await store.currentWindow(_windowKey(key));
+      return window?.resetAt.millisecondsSinceEpoch ?? 0;
+    } on DamagedCacheEntryException {
+      return 0;
+    }
+  }
+
+  /// Has [key] counted by itself from now on, for as long as attempts of it
+  /// may be left in the counts it was part of.
+  Future<void> _countByItself(String key) async {
+    final shared = sharedKey(key);
+    final left =
+        max(await _endOf(shared), await _endOf(_othersOf(shared))) - _nowMs;
+    final store = this.store;
+    // What is counted by another algorithm does not say when it ends.
+    if (left > 0 || store is RateCounterStore) {
+      await store.put(
+        _ownCountKey(key),
+        1,
+        ttl: left > 0 ? Duration(milliseconds: left) : const Duration(days: 1),
+      );
+    }
+  }
+
+  /// Forgets the attempts of [key]; those of the same window that were
+  /// written in another way stay counted for whoever writes them so. While
+  /// the cache store cannot be reached, [onError] is told and only what
+  /// [fallback] counted is forgotten: the shared count stays until its
+  /// window ends. Throws instead when [failClosed], or when the error ends a
+  /// transaction ([_endsTransaction]).
   @override
   Future<void> clear(String key) async {
     final inTransaction = _inTransaction;
@@ -422,6 +519,9 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     }
     try {
       final store = this.store;
+      if (isSpelledKey(key)) {
+        await _countByItself(key);
+      }
       await store.forget('$prefix$key');
       await store.forget('$prefix$key:timer');
       final forget = store is CounterForgettingCacheStore

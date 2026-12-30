@@ -477,6 +477,25 @@ the `Limit.by` value) reads and clears the same counter:
 those counted before the upgrade are not read again, and every limit starts
 over once.
 
+Keys count as one when they differ only in letter case, accents and other
+marks, wide and narrow forms, the digits of another script, characters that are
+not seen, zeros or a plus before a number, or blanks, but for one blank between
+two words: a database may find one account by all of these spellings, and
+`Ana@x.io|203.0.113.7` shares the attempts of `ana@x.io|203.0.113.7`. Give the
+limiter the text itself, not a hash of it that you made: that has no spelling
+left to compare. A hash is right for the part of a key where letter case tells
+two things apart, such as the code of a voucher. A date that somebody types has
+spellings that a database takes for one and a limit does not (`1990-05-07`,
+`19900507`): parse it first, or leave it out of the key.
+
+A key in its plain spelling, which is lower case and ASCII, costs a cache store
+one round trip and any other three, so name your limiters in lower case.
+
+`limiter.clear` forgets the attempts whose key was written as the one it is
+given. When others of the same window were written in another way, they stay
+counted: somebody who signs in as `Ana@x.io` does not let off who tries
+`ana@x.io`.
+
 ## Safe retries
 
 A phone sends `POST /orders`, the server writes the order, and the answer is

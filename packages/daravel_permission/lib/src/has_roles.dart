@@ -1,6 +1,7 @@
 import 'package:daravel/daravel.dart';
 
 import 'exceptions.dart';
+import 'model_ids.dart';
 import 'models.dart';
 import 'morph_types.dart';
 import 'registrar.dart';
@@ -115,9 +116,12 @@ base mixin HasRoles on Model {
   }
 
   Future<void> _assign(List<Role> roles, Object? team, String type) async {
+    if (roles.isNotEmpty) {
+      await ensureHoldsModelId('model_has_roles', _id);
+    }
     await CancellationToken.unbroken(() async {
       for (final role in roles) {
-        await DB.table('model_has_roles').insertOrIgnore({
+        await insertPivot('model_has_roles', {
           'role_id': role.id,
           'model_type': type,
           'model_id': _id,
@@ -133,8 +137,9 @@ base mixin HasRoles on Model {
   Future<void> removeRole(Object roles) async {
     final team = _changeTeam();
     final ids = [for (final role in await _roles(roles, team)) role.id];
+    final holds = await canHoldModelId('model_has_roles', _id);
     await CancellationToken.unbroken(() async {
-      if (ids.isNotEmpty) {
+      if (ids.isNotEmpty && holds) {
         await _inTeam(
           DB
               .table('model_has_roles')
@@ -157,16 +162,17 @@ base mixin HasRoles on Model {
     final type = _newType;
     // The delete below keeps to the team's rows.
     final current = [
-      for (final row
-          in await DB
-              .table('model_has_roles')
-              .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-              .whereIn('model_has_roles.model_type', _types)
-              .where('model_has_roles.model_id', _id)
-              .where('roles.guard_name', guardName)
-              .select(['roles.id'])
-              .get())
-        row['id'],
+      if (await canHoldModelId('model_has_roles', _id))
+        for (final row
+            in await DB
+                .table('model_has_roles')
+                .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                .whereIn('model_has_roles.model_type', _types)
+                .where('model_has_roles.model_id', _id)
+                .where('roles.guard_name', guardName)
+                .select(['roles.id'])
+                .get())
+          row['id'],
     ];
     await CancellationToken.unbroken(() async {
       if (current.isNotEmpty) {
@@ -276,9 +282,12 @@ base mixin HasRoles on Model {
     Object? team,
     String type,
   ) async {
+    if (permissions.isNotEmpty) {
+      await ensureHoldsModelId('model_has_permissions', _id);
+    }
     await CancellationToken.unbroken(() async {
       for (final permission in permissions) {
-        await DB.table('model_has_permissions').insertOrIgnore({
+        await insertPivot('model_has_permissions', {
           'permission_id': permission.id,
           'model_type': type,
           'model_id': _id,
@@ -296,8 +305,9 @@ base mixin HasRoles on Model {
     final ids = [
       for (final p in await Permission.resolve(permissions, guardName)) p.id,
     ];
+    final holds = await canHoldModelId('model_has_permissions', _id);
     await CancellationToken.unbroken(() async {
-      if (ids.isNotEmpty) {
+      if (ids.isNotEmpty && holds) {
         await _inTeam(
           DB
               .table('model_has_permissions')
@@ -320,23 +330,24 @@ base mixin HasRoles on Model {
     final type = _newType;
     // Of this guard only: a direct permission of another guard stays.
     final current = [
-      for (final row in await _inTeam(
-        DB
-            .table('model_has_permissions')
-            .join(
-              'permissions',
-              'permissions.id',
-              '=',
-              'model_has_permissions.permission_id',
-            )
-            .whereIn('model_has_permissions.model_type', _types)
-            .where('model_has_permissions.model_id', _id)
-            .where('permissions.guard_name', guardName)
-            .select(['permissions.id']),
-        'model_has_permissions',
-        team,
-      ).get())
-        row['id'],
+      if (await canHoldModelId('model_has_permissions', _id))
+        for (final row in await _inTeam(
+          DB
+              .table('model_has_permissions')
+              .join(
+                'permissions',
+                'permissions.id',
+                '=',
+                'model_has_permissions.permission_id',
+              )
+              .whereIn('model_has_permissions.model_type', _types)
+              .where('model_has_permissions.model_id', _id)
+              .where('permissions.guard_name', guardName)
+              .select(['permissions.id']),
+          'model_has_permissions',
+          team,
+        ).get())
+          row['id'],
     ];
     await CancellationToken.unbroken(() async {
       if (current.isNotEmpty) {
@@ -422,24 +433,26 @@ base mixin HasRoles on Model {
 
   /// Whether [permission] was given to this model itself, not via a role;
   /// false for a name that no permission has, where Spatie throws.
-  Future<bool> hasDirectPermission(String permission) async =>
-      (await _inTeam(
-        DB
-            .table('model_has_permissions')
-            .join(
-              'permissions',
-              'permissions.id',
-              '=',
-              'model_has_permissions.permission_id',
-            )
-            .whereIn('model_has_permissions.model_type', _types)
-            .where('model_has_permissions.model_id', _id)
-            .where('permissions.name', permission)
-            .where('permissions.guard_name', guardName),
-        'model_has_permissions',
-        PermissionRegistrar.current.getPermissionsTeamId(),
-      ).count()) >
-      0;
+  Future<bool> hasDirectPermission(String permission) async {
+    final given = _inTeam(
+      DB
+          .table('model_has_permissions')
+          .join(
+            'permissions',
+            'permissions.id',
+            '=',
+            'model_has_permissions.permission_id',
+          )
+          .whereIn('model_has_permissions.model_type', _types)
+          .where('model_has_permissions.model_id', _id)
+          .where('permissions.name', permission)
+          .where('permissions.guard_name', guardName),
+      'model_has_permissions',
+      PermissionRegistrar.current.getPermissionsTeamId(),
+    );
+    return await canHoldModelId('model_has_permissions', _id) &&
+        await given.count() > 0;
+  }
 
   /// Every permission name this model has, directly or through roles.
   Future<List<String>> getAllPermissions({String? guard}) async =>
@@ -496,6 +509,9 @@ base mixin HasRoles on Model {
         }
         var taken = 0;
         for (final table in ['model_has_roles', 'model_has_permissions']) {
+          if (!await canHoldModelId(table, id)) {
+            continue;
+          }
           taken += await DB
               .table(table)
               .whereIn('model_type', _types)

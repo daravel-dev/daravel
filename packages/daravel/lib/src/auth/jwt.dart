@@ -406,7 +406,26 @@ final class JwtKeysUnavailableException extends JwtException {
 /// Verified claims of a token.
 final class JwtClaims {
   /// The [claims] and [header] of a token.
-  const JwtClaims(this.claims, {this.header = const <String, Object?>{}});
+  const JwtClaims(this.claims, {this.header = const <String, Object?>{}})
+    : _signed = null;
+
+  /// Those of a verified token, whose header and claims are [_signed].
+  const JwtClaims._(this.claims, this.header, this._signed);
+
+  final String? _signed;
+
+  /// What a denylist knows the token by: its [jti], else, when its issuer
+  /// writes none, the SHA-256 of what is signed. The signature is left out:
+  /// the same token may have several. Null for claims without a token.
+  String? get _revocationId {
+    if (jti case final id? when id.isNotEmpty) {
+      return id;
+    }
+    final signed = _signed;
+    return signed == null
+        ? null
+        : 'sha256:${base64Url.encode(crypto.sha256.convert(utf8.encode(signed)).bytes).replaceAll('=', '')}';
+  }
 
   /// The payload claims.
   final Map<String, Object?> claims;
@@ -697,7 +716,7 @@ final class JwtCodec {
         throw const JwtException('Invalid audience.');
       }
     }
-    return JwtClaims(payload, header: header);
+    return JwtClaims._(payload, header, '${parts[0]}.${parts[1]}');
   }
 
   /// Decodes header and payload without verifying anything. They must be
@@ -838,7 +857,8 @@ final class _LastHeader {
   }
 }
 
-/// Revoked token ids (`jti`) until their expiry.
+/// Revoked token ids (`jti`) until their expiry. A token whose issuer wrote
+/// no `jti` has the id `sha256:` and 43 characters, made from what is signed.
 abstract interface class JwtDenylist {
   /// Revokes the token [jti] until [expiresAt]. A token without `exp` never
   /// stops verifying by itself, so its id must be kept without an end: it
@@ -949,15 +969,20 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (locksSubject && prv != null && prv != subjectHash) {
       return null;
     }
-    final jti = claims.jti;
-    if (jti != null && await (denylist?.contains(jti) ?? Future.value(false))) {
-      return null;
+    if (denylist case final list?) {
+      final id = claims._revocationId;
+      if (id != null && await list.contains(id)) {
+        return null;
+      }
     }
     final sub = claims.subject;
     if (sub == null) {
       return null;
     }
-    final user = await users.retrieveById(int.tryParse(sub) ?? sub);
+    // A number only where it is the same text again: `0007` is another key
+    // than `7` where keys are texts.
+    final number = int.tryParse(sub);
+    final user = await users.retrieveById('$number' == sub ? number! : sub);
     if (user == null) {
       return null;
     }
@@ -1009,7 +1034,8 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
   /// ring's (an expired token may still be revoked), or [JwtException] is
   /// thrown, as for a `jti` that is not a string or an `exp` no date
   /// holds. Before, its `jti` was read unverified, so a forged token could
-  /// revoke someone else's.
+  /// revoke someone else's. A token of an issuer that writes no `jti` is
+  /// revoked by what is signed ([JwtDenylist]).
   ///
   /// Runs to its end also when the request is cancelled meanwhile
   /// ([CancellationToken.uncancellable]).
@@ -1027,23 +1053,25 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     final JwtClaims? current = token == null
         ? await claims()
         : await codec.verify(token, checkTimes: false);
-    if (current != null) {
-      final rawJti = current['jti'];
-      if (rawJti != null && rawJti is! String) {
-        throw const JwtException('The token jti is not a string.');
-      }
-      if (current['exp'] != null && current.expiresAt == null) {
-        throw const JwtException('The token exp is not a date.');
-      }
-    }
-    final jti = current?.jti;
-    if (jti == null) {
+    if (current == null) {
       return;
     }
+    final rawJti = current['jti'];
+    if (rawJti != null && rawJti is! String) {
+      throw const JwtException('The token jti is not a string.');
+    }
+    if (current['exp'] != null && current.expiresAt == null) {
+      throw const JwtException('The token exp is not a date.');
+    }
+    final id = current._revocationId;
+    if (id == null) {
+      // Claims that the application set itself (AuthState.setToken).
+      throw const JwtException('Claims without a jti cannot be revoked.');
+    }
     // Verification accepts a token up to the leeway after `exp`.
-    final expires = current!.expiresAt;
+    final expires = current.expiresAt;
     await list.add(
-      jti,
+      id,
       expires == null ? _noExpiry : _laterWithin(expires, codec.leeway),
     );
     if (token == null) {

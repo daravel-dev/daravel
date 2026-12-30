@@ -405,7 +405,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:667b0e37f643 -->
+<!-- sha256:ab9bbc310cc1 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -516,6 +516,26 @@ key yang dihitung middleware (nama limiter, titik dua, lalu nilai
 `limiter.attempts(...)`. Sejak 1.28.0 counter disimpan di bawah hash: counter
 yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
+
+Beberapa key dihitung sebagai satu bila bedanya hanya huruf besar-kecil, aksen
+dan tanda lain pada huruf, bentuk lebar dan sempit, angka dari aksara lain,
+karakter yang tidak terlihat, nol atau tanda plus di depan sebuah angka, atau
+spasi, kecuali satu spasi di antara dua kata: database bisa menemukan satu akun
+lewat semua ejaan itu, dan `Ana@x.io|203.0.113.7` memakai jatah percobaan yang
+sama dengan `ana@x.io|203.0.113.7`. Beri limiter teksnya sendiri, bukan hash
+buatan Anda: di dalam hash tidak ada lagi ejaan yang bisa dibandingkan. Hash
+justru tepat untuk bagian key yang huruf besar-kecilnya membedakan dua hal,
+misalnya kode voucher. Tanggal yang diketik orang punya ejaan yang bagi database
+sama tetapi bagi limiter tidak (`1990-05-07`, `19900507`): parse dulu, atau
+jangan masukkan ke key.
+
+Key dalam ejaan polosnya, yaitu huruf kecil dan ASCII, butuh satu kali bolak-balik
+ke cache store, yang lain tiga kali, jadi beri nama limiter dengan huruf kecil.
+
+`limiter.clear` melupakan percobaan yang key-nya ditulis persis seperti yang
+diberikan kepadanya. Bila di jendela waktu yang sama ada percobaan lain yang
+ditulis dengan cara berbeda, percobaan itu tetap dihitung: orang yang login
+sebagai `Ana@x.io` tidak membebaskan orang yang mencoba `ana@x.io`.
 
 ## Percobaan ulang yang aman
 <!-- sha256:267f6ffeb403 -->

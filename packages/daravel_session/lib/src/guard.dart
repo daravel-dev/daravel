@@ -129,7 +129,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (segments == null) {
       return null;
     }
-    final Object id = int.tryParse(segments[0]) ?? segments[0];
+    // A number only where it is the same text again: `0007` is another key
+    // than `7` where keys are texts.
+    final number = int.tryParse(segments[0]);
+    final Object id = '$number' == segments[0] ? number! : segments[0];
     final user = await provider!.retrieveByToken(id, segments[1]);
     final password = user?.authPassword;
     // Laravel 11 and older let a user without a password in.

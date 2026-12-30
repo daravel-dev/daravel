@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
+import 'json_answer.dart';
 import 'sessions.dart';
 import 'setup.dart';
 import 'zstd_encoder.dart';
@@ -171,7 +172,14 @@ final class TeobiefyMiddleware implements Middleware {
         Log.warning('Teobiefy: invalid payload: $error');
         return Teobiefy.invalidPayload();
       }
-    } else if (body is Map<Object?, Object?> && body.isNotEmpty) {
+    } else if (switch (body) {
+      Map<Object?, Object?>() => body.isNotEmpty,
+      // A list, a text or a number merges into no input, but a handler may
+      // read it: strict, only what was sealed reaches the handler.
+      _ when !service.config.strictPayload => false,
+      List<Object?>() => body.isNotEmpty,
+      _ => body != null && body != '',
+    }) {
       // A clear body where an encrypted one belongs, from a client with no
       // key to answer with: refused here, before the handler runs on it.
       // The 409 used to come only after the handler had done its work.
@@ -234,25 +242,13 @@ final class TeobiefyMiddleware implements Middleware {
     Future<Uint8List?> Function() keyFor,
     TeobiefyService service,
   ) async {
-    if (!(response.headers.first('content-type') ?? '').contains('json')) {
+    final answer = await JsonAnswer.of(response);
+    if (answer == null) {
       return response;
     }
-    // Read once (a stream body cannot be read twice), answered as read when
-    // there is nothing to encrypt.
-    final raw = await response.bodyBytes();
-    Response unchanged() => Response(
-      status: response.status,
-      headers: response.headers,
-      body: BytesBody(raw),
-    );
-    final Object? json;
-    try {
-      json = jsonDecode(utf8.decode(raw));
-    } on FormatException {
-      return unchanged();
-    }
+    final json = answer.json;
     if (json is! Map<String, Object?> || !json.containsKey('data')) {
-      return unchanged();
+      return answer.unchanged();
     }
     final key = await keyFor();
     if (key == null) {
@@ -275,10 +271,6 @@ final class TeobiefyMiddleware implements Middleware {
       'data_enc': base64.encode(sealed),
       'nonce': base64.encode(nonce),
     };
-    return Response(
-      status: response.status,
-      headers: response.headers,
-      body: BytesBody(Uint8List.fromList(utf8.encode(jsonEncode(encrypted)))),
-    );
+    return answer.sealed(utf8.encode(jsonEncode(encrypted)));
   }
 }

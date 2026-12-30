@@ -87,6 +87,29 @@ and `checkPermissionTo` answers `false` instead. `hasDirectPermission` and
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
 given (`GuardDoesNotMatch`); the messages are Spatie's.
 
+### Keys that are texts
+
+`CreatePermissionTables` makes `model_id` a whole number, as Spatie's migration
+does. The key of a model with UUIDs, ULIDs or other texts has no place there: a
+database may keep the digits it begins with, which are the key of another
+model. Such a model has no roles and no permissions, the log says so once for
+each table, and to give it one is an `ArgumentError`. Make the column a text in
+both tables before you use `HasRoles` on it:
+
+```dart
+for (final table in ['model_has_roles', 'model_has_permissions']) {
+  await schema.table(
+    table,
+    (t) => t.string('model_id', length: 36).change(),
+  );
+}
+```
+
+The models whose keys are numbers go on beside it, with the rows they have. The
+rows that a model with text keys got while the column was a number stand under
+a key that is not its own: delete them (`model_type` names the model) and give
+its roles and permissions again.
+
 ## Guards
 
 Roles and permissions belong to a guard (`guard_name`). It is `web` unless
@@ -440,7 +463,7 @@ it, Daravel assigns, Laravel reads it (`hasRole`, `can`), on tables
 without teams. The teams tables are Spatie's shape and its rules (a role
 given in one team, global roles with a null team), so a Laravel
 application with `'teams' => true` shares them; the script does not run
-that variant yet. UUID model keys are not supported yet.
+that variant yet, nor models with [keys that are texts](#keys-that-are-texts).
 
 ## Laravel equivalents
 

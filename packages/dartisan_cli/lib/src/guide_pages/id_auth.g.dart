@@ -76,6 +76,12 @@ menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
 jadwal, dengan `olderThan` sebagai pengganti `--hours`. Tanpa itu, semua token
 yang kedaluwarsa dihapus.
 
+`tokenable_id` adalah kolom bilangan bulat, seperti di migrasi Sanctum. Bila key
+user Anda berupa teks (UUID, ULID, `0007`), ubah dulu kolom itu menjadi teks
+lewat migrasi: `table.string('tokenable_id', length: 36).change()`. Sebelum itu,
+`Auth.issueToken` melempar `ArgumentError` untuk key yang akan dianggap kolom
+tersebut sebagai key lain.
+
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
 dan hanya menjawab dari token yang diautentikasinya sendiri.
 `Auth.tokenGuard('api').currentAccessToken()`, `tokenCan`, dan
@@ -139,6 +145,19 @@ namanya mengandung `password`, yaitu aturan Laravel, dan kecuali yang
 dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
+Database bisa menemukan sebuah teks lewat teks lain yang tidak sama persis:
+collation yang lazim di MySQL dan MariaDB mengabaikan huruf besar-kecil, aksen,
+dan spasi di akhir. Provider menemukan akunnya lewat ejaan seperti itu, dan
+[rate limit menghitung semuanya sebagai satu](routing.md#rate-limiting). Nomor
+pegawai di kolom angka ditemukan juga dengan nol yang tercetak di kartunya
+(`000123`), dan tanggal atau waktu dalam bentuk yang diawali tahunnya, termasuk
+yang ditulis `DateTime.toIso8601String`. Lewat teks lain yang dianggap database
+sama dengan yang tersimpan, akunnya tidak ada, misalnya UUID tanpa tanda
+hubungnya: ubah dulu ke bentuk yang tersimpan sebelum bertanya. Provider buatan
+sendiri yang bertanya ke database seperti itu bisa berbuat sama:
+`RateLimiter.storeKey(ditanya) == RateLimiter.storeKey(tersimpan)` menjawab
+apakah dua teks dihitung sebagai satu.
+
 ## JWT
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
@@ -157,7 +176,9 @@ besar-kecil sesuai nama terdaftarnya (`HS256`, bukan `hs256`), dan, bila
 `JWT_AUDIENCE` diisi, `aud` berupa teks atau daftar teks. Guard menulis `exp`, `iat`, `sub`,
 dan `jti` ke token buatannya sendiri, serta `nbf` dan `iss` bila keduanya
 diwajibkan; saat boot muncul peringatan untuk klaim wajib yang tidak ditulis
-guard.
+guard. Token dari penerbit lain yang tidak membawa `jti` juga bisa dicabut:
+id-nya lalu `sha256:` dan 43 karakter, dibuat dari bagian yang ditandatangani,
+dan id itulah yang diterima `JwtDenylist` buatan sendiri.
 `Auth.jwtGuard().invalidate()` mencabut token sampai kedaluwarsa (ditambah
 leeway): denylist disimpan di cache store default, sehingga dengan
 `CACHE_STORE=database` (atau Redis) semua mesin menolak token itu. Bila
