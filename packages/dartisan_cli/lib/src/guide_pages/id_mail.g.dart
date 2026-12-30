@@ -247,7 +247,8 @@ dibuat bila belum ada, jadi database yang sudah dimigrasi Laravel bisa
 dipakai apa adanya. Rollback menghapusnya hanya bila kosong: tabel yang berisi
 baris dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya menyebut
 perintah untuk menghapusnya. PostgreSQL mengunci tabel sebelum memeriksanya; di
-MySQL dan MariaDB hentikan aplikasinya dulu, sebab baris yang ditulis di antara
+MySQL dan MariaDB, dan di koneksi PostgreSQL dengan `REPEATABLE READ` atau lebih
+tinggi, hentikan aplikasinya dulu, sebab baris yang ditulis di antara
 pemeriksaan dan penghapusan ikut terhapus. Baris ditulis seperti Laravel
 menulisnya:
 

@@ -127,7 +127,8 @@ file-file itu pindah: file yang belum ada di bucket dibaca dari disk lama lalu
 disalin ke bucket, dan penulisan masuk ke bucket. Selama itu tidak boleh ada
 yang lain yang menulis ke disk lama, termasuk aplikasi Laravel: file yang diganti
 di sana saat sebuah pembacaan menyalinnya meninggalkan versi lamanya di bucket,
-dan semua pembacaan berikutnya mendapat versi itu.
+dan semua pembacaan berikutnya mendapat versi itu. Kedua disk harus membaca teks
+dengan cara yang sama (`get`): begitu file ada di bucket, ia dibaca sebagai UTF-8.
 
 ## Streaming file besar
 

@@ -122,7 +122,8 @@ while they move: a file that the bucket lacks is read from the old disk and
 copied to the bucket, and writes go to the bucket. Meanwhile nothing else may
 write to the old disk, also not a Laravel application: a file replaced there
 while a read copies it leaves its older version in the bucket, and every later
-read gets that one.
+read gets that one. Both disks have to read a text alike (`get`): once a file is
+in the bucket, it is read as UTF-8.
 
 ## Streaming large files
 

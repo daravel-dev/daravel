@@ -241,7 +241,7 @@ final class User extends Model implements RoutesNotifications {
 ```
 
 ### Tabel notifications
-<!-- sha256:9f2d2aaf12ee -->
+<!-- sha256:f70691c7f427 -->
 
 Tambahkan `CreateNotificationsTable()` ke `bootstrap/migrations.dart`. Ini
 tabel yang dibuat `make:notifications-table` di Laravel (`id` UUID, `type`,
@@ -250,7 +250,8 @@ dibuat bila belum ada, jadi database yang sudah dimigrasi Laravel bisa
 dipakai apa adanya. Rollback menghapusnya hanya bila kosong: tabel yang berisi
 baris dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya menyebut
 perintah untuk menghapusnya. PostgreSQL mengunci tabel sebelum memeriksanya; di
-MySQL dan MariaDB hentikan aplikasinya dulu, sebab baris yang ditulis di antara
+MySQL dan MariaDB, dan di koneksi PostgreSQL dengan `REPEATABLE READ` atau lebih
+tinggi, hentikan aplikasinya dulu, sebab baris yang ditulis di antara
 pemeriksaan dan penghapusan ikut terhapus. Baris ditulis seperti Laravel
 menulisnya:
 
