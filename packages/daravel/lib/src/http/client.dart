@@ -386,9 +386,6 @@ final class HttpClientFactory {
         sink,
       );
     }
-    // File lengths first: a file that cannot be read fails before a
-    // connection opens.
-    final bodyLength = await multipart?.length();
     final client = _client ??= _clientFactory()
       ..idleTimeout = const Duration(seconds: 5)
       ..connectionTimeout = connectTimeout
@@ -407,6 +404,16 @@ final class HttpClientFactory {
       final work = token?.remaining;
       limitedByWork = work != null && work < remaining;
       return limitedByWork ? work! : remaining;
+    }
+
+    Future<int?> lengthOf(_Multipart multipart) async {
+      final time = left();
+      try {
+        return await _unlessCancelled(multipart.length().timeout(time), token);
+      } on Object {
+        guard?.excuse(); // A disk of ours that does not answer.
+        rethrow;
+      }
     }
 
     Future<io.HttpClientRequest> open(String method, Uri url) async {
@@ -434,6 +441,9 @@ final class HttpClientFactory {
 
     io.HttpClientRequest? outgoing;
     try {
+      // File lengths first: a file that cannot be read fails before a
+      // connection opens.
+      final bodyLength = multipart == null ? null : await lengthOf(multipart);
       outgoing = await open(request.method, diverted ?? request.url)
         // Followed below: dart:io keeps the request it follows one with to
         // itself, and nothing could stop that one.
@@ -1843,12 +1853,18 @@ final class _Multipart {
   List<int> get _tail => utf8.encode('--$boundary--\r\n');
 
   /// The length of the whole body, or null when a stream's is unknown.
-  /// Reads the length of each file, so a missing one throws here.
+  /// Reads the length of each file, so a missing one throws here, as a
+  /// [_BodyError].
   Future<int?> length() async {
     var total = _tail.length;
     var known = true;
     for (final part in parts) {
-      final size = await part.size();
+      final int? size;
+      try {
+        size = await part.size();
+      } on Object catch (error, stackTrace) {
+        throw _BodyError(error, stackTrace);
+      }
       if (size == null) {
         known = false;
       } else {

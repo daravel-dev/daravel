@@ -408,6 +408,37 @@ void main() {
       expect(received, isEmpty);
     });
 
+    test('a file whose length nobody answers ends with the timeout or the '
+        'cancel, and is no failure of the service', () async {
+      final factory = HttpClientFactory();
+      addTearDown(factory.close);
+      PendingRequest upload(Duration timeout) => factory
+          .request()
+          .timeout(timeout)
+          .breaker(failures: 1, share: 0)
+          .attach('f', _StalledFile(), filename: 'f.bin');
+      await expectLater(
+        upload(const Duration(milliseconds: 50))
+            .post(url())
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<ConnectionException>()
+              .having((e) => e.isTimeout, 'isTimeout', isTrue)
+              .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isFalse),
+        ),
+      );
+      final token = CancellationToken();
+      final cancelled = expectLater(
+        token
+            .run(() => upload(const Duration(seconds: 30)).post(url()))
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      token.cancel();
+      await cancelled;
+      expect(received, isEmpty);
+    });
+
     test('a file is sent again on retry, a stream is not', () async {
       status = 500;
       final response = await HttpClientFactory(sleep: (_) async {})
@@ -506,4 +537,16 @@ void main() {
       expect('$error', contains('page=2'));
     });
   });
+}
+
+/// A file on a disk that does not answer.
+final class _StalledFile implements File {
+  @override
+  String get path => 'f.bin';
+
+  @override
+  Future<int> length() => Completer<int>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
