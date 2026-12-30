@@ -165,6 +165,19 @@ final class PusherServer {
     }
   }
 
+  /// Completes when what the other servers had sent by now has arrived, with
+  /// the database, where that takes until its next read: the last event of a
+  /// cache channel is known before it, and older ones came after it, then it
+  /// once more. A read that takes long is not waited for.
+  Future<void> _relayCaughtUp() async {
+    if (relay case final DatabaseBroadcastRelay relay) {
+      await relay.caughtUp().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
+    }
+  }
+
   /// The relay start to wait on: the one in progress or done, a new one,
   /// or null while the pause after a failed start lasts.
   SharedResult<void>? _relayStart(BroadcastRelay relay) {
@@ -1924,6 +1937,9 @@ final class _Connection {
       // older than the last one, unless it is one of them.
       final older = _early[channel]?.length ?? 0;
       final cached = await _server._call(CachedFrame(topic));
+      if (cached != null) {
+        await _server._relayCaughtUp();
+      }
       // What was published by then may still be on its way through the
       // isolate's port, which a coordinator of this isolate overtakes.
       await Future<void>.delayed(Duration.zero);

@@ -979,6 +979,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   Duration get idlePoll =>
       poll > const Duration(seconds: 1) ? poll : const Duration(seconds: 1);
   Completer<void>? _wake;
+
+  /// Who waits for the next read to be over ([caughtUp]).
+  List<Completer<void>> _asking = [];
   int _highest = 0;
 
   /// The ids below [_highest] that were not there, by when they were passed.
@@ -1095,8 +1098,17 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     var lastBeat = DateTime.now();
     var lastPrune = DateTime.now();
     while (!_closed) {
+      final asking = _asking;
+      _asking = [];
       try {
-        final fresh = await _read(deliver);
+        final int fresh;
+        try {
+          fresh = await _read(deliver);
+        } finally {
+          for (final asked in asking) {
+            asked.complete();
+          }
+        }
         _wait = fresh > 0 ? poll : _slower(_wait);
         final now = DateTime.now();
         if (now.difference(lastBeat) >= const Duration(seconds: 10)) {
@@ -1114,7 +1126,25 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       // Notified servers still read once a second, in case one was missed.
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
+    for (final asked in _asking) {
+      asked.complete();
+    }
     await wakeups?.cancel();
+  }
+
+  /// Completes once the frames there are now were handed out, or could not be
+  /// read: with a read that begins at once, for all who ask meanwhile.
+  @internal
+  Future<void> caughtUp() {
+    if (!_running || _closed) {
+      return Future<void>.value();
+    }
+    final asked = Completer<void>();
+    _asking.add(asked);
+    if (_wake case final wake? when !wake.isCompleted) {
+      wake.complete();
+    }
+    return asked.future;
   }
 
   /// [error], and what to do when it is a table missing on a [connection] of
@@ -1129,6 +1159,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   }
 
   Future<void> _sleep(Duration duration) async {
+    if (_asking.isNotEmpty) {
+      return; // since the read before
+    }
     final wake = _wake = Completer<void>();
     final timer = Timer(duration, () {
       if (!wake.isCompleted) {
