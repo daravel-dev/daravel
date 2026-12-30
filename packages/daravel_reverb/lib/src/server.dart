@@ -178,8 +178,11 @@ final class ReverbRestartWatcher {
       }
       if (start == null) {
         // The value at the start is still unknown: read it again now, and
-        // take nothing as a request until it is known.
-        _atStart = _read();
+        // take nothing as a request until it is known. It may have been
+        // the last read that was free to hang.
+        if (_hanging < _mostHanging) {
+          _atStart = _read();
+        }
         return;
       }
       final before = start.value;

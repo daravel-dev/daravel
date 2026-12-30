@@ -163,6 +163,20 @@ void main() {
     expect(app.restartRequested, isTrue);
   });
 
+  test('a store that answered nothing from the start: three wait, '
+      'too', () async {
+    final hanging = _Hanging(signals, from: 0);
+    final watcher = ReverbRestartWatcher(
+      await booted(),
+      hanging,
+      poll: const Duration(milliseconds: 2),
+      spread: Duration.zero,
+    )..start();
+    addTearDown(watcher.stop);
+    await polls(60);
+    expect(hanging.waiting, hasLength(3));
+  });
+
   group('stop() during the spread wait', () {
     for (final withCallback in [false, true]) {
       test(
