@@ -401,9 +401,11 @@ final class _Node {
         if (key == 'required' || (sized && _boundKeys.contains(key))) {
           continue; // Handled below, depending on the type.
         }
-        schema[key] = rule is InRule && key == 'enum'
-            ? _ofType(rule.values, typeName)
-            : value;
+        schema[key] = switch (key) {
+          'type' => typeName,
+          'enum' when rule is InRule => _ofType(rule.values, typeName),
+          _ => value,
+        };
       }
     }
     if (children.isNotEmpty || isRoot) {
@@ -499,15 +501,23 @@ final class _Node {
     return typed.isEmpty ? values : typed.toList();
   }
 
-  /// The schema type implied by the rules alone (before bounds/nullable).
+  /// The schema type implied by the rules alone (before bounds/nullable). A
+  /// rule for texts beside `numeric` or `integer` wants the text of a number;
+  /// `date_format` takes a number too.
   String? get typeName {
+    String? type;
     for (final rule in rules) {
-      final type = rule.schemaHint['type'];
-      if (type is String) {
-        return type;
+      switch (rule.schemaHint['type']) {
+        case 'string' when rule is DateFormatRule:
+          type ??= 'string';
+        case 'string':
+          return 'string';
+        case final String other:
+          type = other;
       }
     }
-    return items != null ? 'array' : (children.isNotEmpty ? 'object' : null);
+    return type ??
+        (items != null ? 'array' : (children.isNotEmpty ? 'object' : null));
   }
 
   void _applyBounds(Map<String, Object?> schema) {
@@ -530,6 +540,12 @@ final class _Node {
     }
     final type = schema['type'];
     final (minKey, maxKey) = switch (type) {
+      // The bounds are of the number that the text is.
+      'string'
+          when rules.any(
+            (r) => r is NumericRule || r is IntegerRule || r is DecimalRule,
+          ) =>
+        (null, null),
       'string' => ('minLength', 'maxLength'),
       'array' => ('minItems', 'maxItems'),
       'integer' || 'number' => ('minimum', 'maximum'),
