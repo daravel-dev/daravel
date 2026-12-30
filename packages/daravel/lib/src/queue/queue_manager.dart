@@ -738,21 +738,22 @@ final class JobProcessor {
       error = failure;
       trace = StackTrace.current;
     }
-    if (timedOut &&
-        failure == null &&
-        error is! TimeoutExceededException &&
-        (error != null || !ctx.deleted)) {
-      // A middleware caught it. The handler still runs, and Laravel's alarm
-      // has ended the process by now, whatever is around the job.
-      if (error != null) {
+    if (timedOut && failure == null) {
+      if (error != null && error is! TimeoutExceededException) {
         logger?.warning(
           'Job ${payload.displayName} ran out of time; what its middleware '
           'threw after that does not change it: $error',
           <String, Object?>{'job_id': queued.id},
         );
       }
-      error = TimeoutExceededException(payload.displayName, limit);
-      trace = StackTrace.current;
+      if (ctx.deleted) {
+        error = null; // Dropped, as Laravel's `delete()` does at once.
+      } else if (error is! TimeoutExceededException) {
+        // A middleware caught it. The handler still runs, and Laravel's alarm
+        // has ended the process by now, whatever is around the job.
+        error = TimeoutExceededException(payload.displayName, limit);
+        trace = StackTrace.current;
+      }
     }
     if (error == null) {
       reservation.end();

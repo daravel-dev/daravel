@@ -308,6 +308,25 @@ void main() {
     });
   });
 
+  test('one that is dropped stays so when the middleware throws after '
+      'that', () async {
+    await app.run(() async {
+      for (final error in [
+        ModelNotFoundException('Order', [1]),
+        StateError('cleaning up'),
+        TimeoutException('again'),
+      ]) {
+        final processed = await swallow(1, (ctx) {
+          ctx.delete();
+          throw error;
+        });
+        expect(processed, isEmpty);
+        expect(await failed(), isEmpty, reason: '$error');
+        expect(await Queue.size('default'), 0);
+      }
+    });
+  });
+
   test('a middleware may drop a job that ran out of time', () async {
     await app.run(() async {
       expect(await swallow(1, (ctx) => ctx.delete()), isEmpty);
