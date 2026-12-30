@@ -164,12 +164,16 @@ final class InputMaps {
   }
 
   /// A copy of [map] that the run may change.
-  Map<String, Object?> copy(Map<String, Object?> map) {
+  Map<Object?, Object?> copy(Map<Object?, Object?> map) {
     if (map.length <= _few) {
-      return {...map};
+      return map is Map<String, Object?>
+          ? <String, Object?>{...map}
+          : <Object?, Object?>{...map};
     }
-    final copy = LinkedHashMap<String, Object?>(hashCode: newSecretHash())
-      ..addAll(map);
+    final copy = map is Map<String, Object?>
+        ? LinkedHashMap<String, Object?>(hashCode: newSecretHash())
+        : LinkedHashMap<Object?, Object?>(hashCode: newSecretHash());
+    copy.addAll(map);
     (_maps ??= Map.identity())[copy] = _InputMap()..read = copy;
     return copy;
   }
@@ -225,8 +229,6 @@ final class LeftOut {
     InputMaps maps,
   ) {
     _input = input;
-    // Below a map without a key type nothing is left out, for it is not
-    // written to.
     if (!was.found || path.lookup(input, maps).found) {
       return;
     }
