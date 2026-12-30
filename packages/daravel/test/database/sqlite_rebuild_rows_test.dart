@@ -113,4 +113,44 @@ void main() {
       ]);
     });
   });
+
+  group('dropForeign()', () {
+    Future<List<String>> left(String keys, String dropped) async {
+      await run([
+        'DROP TABLE IF EXISTS members',
+        'CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY)',
+        'CREATE TABLE IF NOT EXISTS staff (id INTEGER PRIMARY KEY)',
+        'CREATE TABLE members (user_id INTEGER, $keys)',
+      ]);
+      await schema.table('members', (t) => t.dropForeign(dropped));
+      return [
+        for (final key in await schema.getForeignKeys('members'))
+          key.foreignTable,
+      ];
+    }
+
+    const staff =
+        'CONSTRAINT must_be_staff FOREIGN KEY (user_id) REFERENCES staff (id)';
+
+    test('takes the key of that name, not another on its column', () async {
+      const users =
+          'CONSTRAINT members_user_id_foreign FOREIGN KEY (user_id) '
+          'REFERENCES users (id)';
+      expect(await left('$users, $staff', 'members_user_id_foreign'), [
+        'staff',
+      ]);
+      expect(await left('$users, $staff', 'must_be_staff'), ['users']);
+    });
+
+    test('takes the key without a name before one with another', () async {
+      const users = 'FOREIGN KEY (user_id) REFERENCES users (id)';
+      expect(await left('$users, $staff', 'members_user_id_foreign'), [
+        'staff',
+      ]);
+    });
+
+    test('takes a key of another name when it is the only one', () async {
+      expect(await left(staff, 'members_user_id_foreign'), isEmpty);
+    });
+  });
 }

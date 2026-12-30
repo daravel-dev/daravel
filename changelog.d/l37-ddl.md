@@ -6,3 +6,4 @@
 
 - SQLite: a `Schema.table` that drops every column a table has and adds new ones, `id()` among them, keeps the rows. It gave an empty table, and the migration was recorded as run. A table `WITHOUT ROWID`, whose rows nothing numbers, is refused as long as it has rows.
 - SQLite: a migration that rebuilds a table takes `Ä` and `ä` for two columns, and for two tables, as SQLite does: only ASCII letters are the same in both cases. The values of one were written over those of the other, and dropping one dropped both.
+- SQLite: `dropForeign()` drops the foreign key of the name it is given. A second key on the same column, whatever its name, went with it.

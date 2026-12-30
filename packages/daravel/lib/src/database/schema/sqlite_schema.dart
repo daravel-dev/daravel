@@ -936,9 +936,26 @@ final class SqliteTableRebuilder {
   void _changeForeignKeys(SqliteTableSql sql, Blueprint blueprint) {
     final table = blueprint.table;
     for (final name in blueprint.dropForeignKeys) {
+      bool called(SqliteClause key) =>
+          key.name != null && sqliteSameName(key.name!, name);
+      bool on(List<String> columns) =>
+          '${table}_${columns.join('_')}_foreign' == name;
+      final keys = [
+        for (final key in sql.constraints)
+          if (key.kind == SqliteClauseKind.foreignKey) (key, key.columns),
+        for (final column in sql.columns)
+          for (final key in column.clauses)
+            if (key.kind == SqliteClauseKind.foreignKey) (key, [column.name]),
+      ];
+      // The key of that name, else the one without a name on the columns the
+      // name says, else one there that another tool gave another name.
+      final hasName = keys.any((k) => called(k.$1));
+      final hasPlain = keys.any((k) => k.$1.name == null && on(k.$2));
       bool named(SqliteClause key, List<String> columns) =>
           key.kind == SqliteClauseKind.foreignKey &&
-          (key.name == name || '${table}_${columns.join('_')}_foreign' == name);
+          (hasName
+              ? called(key)
+              : on(columns) && (!hasPlain || key.name == null));
       sql.constraints.removeWhere((c) => named(c, c.columns));
       for (final column in sql.columns) {
         for (final clause in [...column.clauses]) {
