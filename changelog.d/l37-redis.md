@@ -9,6 +9,7 @@
 
 - `daravel_redis`: with `COMPAT_LARAVEL_VERSION=10` or lower, `cache:clear` deleted every key that begins with `CACHE_PREFIX`, without the `:` that the cache's keys have behind it: with the prefix `dar` the queue (`daravel:queue:…`) in the same database as well.
 - `daravel_redis`: `WAIT` and `WAITAOF` sent with `command` went on a connection of their own, where Redis answers for no write at all: `1` replica had a write that none had received.
+- `daravel_redis`: `QUEUE_REDIS_ENGINE=stream`: a job whose worker died is taken over also when ten or more older jobs still run. `XAUTOCLAIM` looks at ten entries a call, and each pop began at the first.
 - `daravel_redis`: a script or function that answers an error of its own beginning with `READONLY`, `MASTERDOWN`, `MOVED`, `ASK` or `TRYAGAIN` is not sent again: it had run, with its writes. Only the server's own words mean that it did not.
 - `daravel_redis`: a cluster node that knows no slots is no longer taken at its word: the next one is asked, and a slot map that is known stays. Clearing the cache there said that it was done and had deleted nothing, and `CACHE_STORE=tiered` took itself for informed of every write.
 - `daravel_redis`: server-sent events (`Redis.events`) go on after their stream has moved to another cluster master, from the last event sent; they stopped for good with the first `MOVED`. After a failover the slot map is read again for them.

@@ -210,7 +210,9 @@ end
 return false''');
 
   /// Moves due delayed jobs to the stream, then claims a job whose
-  /// reservation expired or reads a new one, and records its entry.
+  /// reservation expired or reads a new one, and records its entry. `XPENDING`
+  /// says where the first expired one is: from the start, `XAUTOCLAIM` looks at
+  /// ten entries a call, and never got past ten that run.
   static final RedisScript _streamPop = RedisScript('''
 redis.pcall('XGROUP', 'CREATE', KEYS[1], '$_group', '0', 'MKSTREAM')
 local due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', '0', '100')
@@ -223,8 +225,9 @@ for _, id in ipairs(due) do
 end
 for _ = 1, 100 do
   local entry
-  local claimed = redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], '0-0', 'COUNT', '1')
-  if claimed[2][1] then
+  local expired = redis.call('XPENDING', KEYS[1], '$_group', 'IDLE', ARGV[2], '-', '+', '1')[1]
+  local claimed = expired and redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], expired[1], 'COUNT', '1')
+  if claimed and claimed[2][1] then
     entry = claimed[2][1]
   else
     local read = redis.call('XREADGROUP', 'GROUP', '$_group', '$_group', 'COUNT', '1', 'STREAMS', KEYS[1], '>')
