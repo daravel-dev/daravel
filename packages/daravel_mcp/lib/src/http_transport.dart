@@ -411,6 +411,8 @@ final class McpHttpEndpoint {
           ? null
           : (id, token) {
               var busy = false;
+              // The same id twice in a batch: the later one has the name.
+              timers.remove(jsonEncode(id))?.cancel();
               timers[jsonEncode(id)] = Timer.periodic(
                 config.streamPollInterval,
                 (_) async {
