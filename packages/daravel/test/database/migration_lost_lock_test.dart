@@ -34,6 +34,11 @@ void main() {
     isA<MigrationLockException>().having((e) => e.message, 'message', message),
   );
 
+  Future<List<Object?>> recorded() async => [
+    for (final row in await db.table('migrations').orderBy('id').get())
+      row['migration'],
+  ];
+
   test('fresh() drops nothing once the lock is lost', () async {
     await schema.create('customers', (t) => t.id());
     final migrator = Migrator(db, const [_Table('users')]);
@@ -45,6 +50,42 @@ void main() {
       lockError(contains('lost')),
     );
     expect(await schema.getTables(), ['customers']);
+  });
+
+  group('a migration recorded while a rollback waits for it', () {
+    late Migrator migrator;
+
+    setUp(() async {
+      migrator = Migrator(db, const [_Table('users'), _Table('orders')]);
+      await Migrator(db, const [_Table('users')]).run();
+      // Another process has lost its lock in the middle of `orders`, and
+      // commits it while this one waits.
+      lock.beforeJoin = () async {
+        await schema.create('orders', (t) => t.id());
+        await db.table('migrations').insert({
+          'migration': 'orders',
+          'batch': 2,
+        });
+      };
+    });
+
+    for (final (name, undo) in <(String, Future<List<String>> Function())>[
+      ('rollback()', () => migrator.rollback()),
+      ('reset()', () => migrator.reset()),
+    ]) {
+      test('stops $name before an older one', () async {
+        await expectLater(
+          undo(),
+          lockError(allOf(contains('[orders]'), contains('[users]'))),
+        );
+        expect(await recorded(), ['users', 'orders']);
+        expect(await schema.hasTable('users'), isTrue);
+
+        // Again, it finds the last batch.
+        expect((await undo()).first, 'orders');
+        expect(await schema.hasTable('orders'), isFalse);
+      });
+    }
   });
 }
 

@@ -126,6 +126,8 @@ final class Migrator {
   /// in goes on to its end. A process that has the lock meanwhile waits for
   /// that end, when it is in a transaction ([Migration.withinTransaction]),
   /// and then leaves the migration out: [onSkipped] is called with its name.
+  /// A rollback that finds a newer migration recorded after the wait stops
+  /// with a [MigrationLockException] rather than take back an older one.
   Future<T> locked<T>(
     Future<T> Function() body, {
     void Function()? onWait,
@@ -341,14 +343,7 @@ final class Migrator {
 
   Future<List<String>> _reset() async {
     await install();
-    final rows = await _ledger()
-        .select(['migration'])
-        .orderByDesc('batch')
-        .orderByDesc('id')
-        .get();
-    return _rollbackNames(<String>[
-      for (final row in rows) row['migration'] as String,
-    ]);
+    return _rollbackNames(await _recordedLastFirst());
   }
 
   /// Reports every known migration with its ran/batch state.
@@ -439,8 +434,17 @@ final class Migrator {
         }
         // Compared here, as what is pending: a collation of the database may
         // take two names for one.
-        final recorded = (await _ranNames()).contains(migration.name);
-        if (recorded == whenRecorded) {
+        final recorded = await _recordedLastFirst();
+        if (recorded.contains(migration.name) == whenRecorded) {
+          if (whenRecorded && recorded.first != migration.name) {
+            throw MigrationLockException(
+              'Another process, which had lost the migration lock, recorded '
+              '[${recorded.first}] meanwhile, and a rollback takes that back '
+              'before [${migration.name}]. Stopped before '
+              '[${migration.name}]; the ones rolled back before it are done. '
+              'Run it again.',
+            );
+          }
           await run();
         } else {
           skipped = true;
@@ -472,6 +476,17 @@ final class Migrator {
     final rows = await _ledger().select(['migration']).get();
     return <String>{for (final row in rows) row['migration'] as String};
   }
+
+  /// The names in the order a rollback takes them.
+  Future<List<String>> _recordedLastFirst() async => [
+    for (final row
+        in await _ledger()
+            .select(['migration'])
+            .orderByDesc('batch')
+            .orderByDesc('id')
+            .get())
+      row['migration'] as String,
+  ];
 
   Future<int> _lastBatch() async {
     final value = await _ledger().max('batch');

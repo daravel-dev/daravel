@@ -373,6 +373,37 @@ void main() {
       }
     }
 
+    test('a rollback that waited for it does not take back an older one '
+        'instead', () async {
+      await Migrator(admin, [_Do('before', () async {})]).run();
+      final (one, two) = (connect(url), connect(url));
+      final before = _Do('before', () async {});
+      final first = Migrator(one, [before, ...migrations(one, [])]).run();
+      final stopped = expectLater(
+        first,
+        throwsA(isA<MigrationLockException>()),
+      );
+      await lost.future;
+      final waits = Completer<void>();
+      final second = Migrator(two, [before, ...migrations(two, [])]);
+      final refused = expectLater(
+        second.locked(second.rollback, onWait: waits.complete),
+        throwsA(
+          isA<MigrationLockException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[count]'), contains('[before]')),
+          ),
+        ),
+      );
+      await waits.future.timeout(const Duration(seconds: 5));
+      gate.complete();
+      await stopped;
+      await refused;
+      expect(await second.rollback(), ['count']);
+      expect(await second.rollback(), ['before']);
+    });
+
     test('the wait for it is bounded, and says so', () async {
       final one = connect(url);
       final first = Migrator(one, migrations(one, [])).run();
