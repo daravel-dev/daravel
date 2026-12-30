@@ -386,6 +386,36 @@ void main() {
       expect(sent('RELEASE_LOCK'), sent(' AS taken'));
     });
 
+    test('has the limit for each answer, not for all together', () async {
+      server = await FakeMySql.start();
+      addTearDown(server.close);
+      server
+        ..other = ((_, text) => switch (text) {
+          _ when text.contains('VERSION()') => MySqlReply.texts({'v': '8.4.0'}),
+          _ when text.contains('DATABASE()') => MySqlReply.texts({'name': 'd'}),
+          _ when text.contains('GET_LOCK') => MySqlReply.texts({'answer': '1'}),
+          _ => null,
+        })
+        ..beforeText = (text) => Future<void>.delayed(
+          text.startsWith('SET @step')
+              ? const Duration(seconds: 3)
+              : Duration.zero,
+        );
+      final db = MySqlDriver(
+        host: '127.0.0.1',
+        port: server.port,
+        database: 'd',
+        username: 'u',
+        password: 'p',
+        connectTimeout: const Duration(milliseconds: 500),
+        initCommands: const ['SET @step = 1', 'SET @step = 2'],
+        onWarning: (_) {},
+      );
+      final lock = await db.advisoryLock('migrate', wait: Duration.zero);
+      expect(lock, isNotNull);
+      await lock!.release();
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
     test('fails when the server does not answer to it', () async {
       final db = await open();
       addTearDown(db.close);

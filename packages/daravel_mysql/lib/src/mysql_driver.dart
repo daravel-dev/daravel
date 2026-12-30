@@ -1574,21 +1574,23 @@ final class MySqlDriver
 
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
-      lockName = await inTime(() async {
-        // As the pool's connections: a `USE` moves the migrations to another
-        // database, and DATABASE() of the lock's name with them.
-        for (final command in initCommands) {
-          await connection.execute(command);
-        }
-        // Silent between two checks: longer than a short setting of the
-        // server, and shorter than its default of 8 hours, for a host that
-        // vanished.
-        await connection.execute(
+      // As the pool's connections: a `USE` moves the migrations to another
+      // database, and DATABASE() of the lock's name with them.
+      for (final command in initCommands) {
+        await inTime(() => connection.execute(command));
+      }
+      // Silent between two checks: longer than a short setting of the
+      // server, and shorter than its default of 8 hours, for a host that
+      // vanished.
+      await inTime(
+        () => connection.execute(
           'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
-        );
-        final current = await connection.execute('SELECT DATABASE() AS name');
-        return _lockName(name, current.rows.first.colByName('name'));
-      });
+        ),
+      );
+      final current = await inTime(
+        () => connection.execute('SELECT DATABASE() AS name'),
+      );
+      lockName = _lockName(name, current.rows.first.colByName('name'));
       final taken = await AdvisoryLock.poll(
         () => inTime(() => isOne("GET_LOCK('$lockName', 0)")),
         wait: wait,
