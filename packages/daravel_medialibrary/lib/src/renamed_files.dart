@@ -47,8 +47,12 @@ Future<void> copyToNewName(Media media, String oldName) async {
     // A conversion may not be made yet, and the application may have renamed
     // the files itself. Other letters only: one file on some systems.
     if (from.toLowerCase() != to.toLowerCase() && await disk.exists(from)) {
+      // One that is there is of the row before: the name goes back to it.
+      final isNew = !await disk.exists(to);
       await disk.copy(from, to);
-      copied.add((disk, to));
+      if (isNew) {
+        copied.add((disk, to));
+      }
     }
   }
 }

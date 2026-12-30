@@ -99,6 +99,22 @@ void main() {
     });
   });
 
+  test('two renames in a transaction that rolls back leave the files under '
+      'the old one', () async {
+    await app.run(() async {
+      final media = await photo();
+      await expectLater(
+        DB.transaction(() async {
+          await (media..setAttr('file_name', 'b.png')).save();
+          await (media..setAttr('file_name', 'a.png')).save();
+          throw StateError('no');
+        }),
+        throwsStateError,
+      );
+      expect(await files(), ['1/a.png', '1/conversions/a-thumb.jpg']);
+    });
+  });
+
   test('back to the old one in the same transaction', () async {
     await app.run(() async {
       final media = await photo();
