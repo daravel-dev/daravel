@@ -15,6 +15,8 @@ final class StdioHarness {
     McpServerDefinition server, {
     Member? user,
     int? maxLineBytes = 4096,
+    int maxConcurrency = 16,
+    FutureOr<Authenticatable?> Function()? actingAs,
   }) {
     _sink.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
       (line) {
@@ -26,7 +28,8 @@ final class StdioHarness {
       () => McpStdioRunner(
         server,
         maxLineBytes: maxLineBytes,
-        actingAs: user == null ? null : () => user,
+        maxConcurrency: maxConcurrency,
+        actingAs: actingAs ?? (user == null ? null : () => user),
       ).serve(_input.stream, IOSink(_sink)),
     );
   }
@@ -205,6 +208,80 @@ void main() {
     await stdio.close();
     expect(stdio.messages.where((m) => (m! as Map)['id'] == 'slow-1'), isEmpty);
   });
+
+  Map<String, Object?> cancel(Object id) => {
+    'jsonrpc': '2.0',
+    'method': 'notifications/cancelled',
+    'params': {'requestId': id},
+  };
+
+  test('a cancellation waits for no call: it reaches the one that runs and '
+      'the one behind it', () async {
+    final stdio = StdioHarness(app, server, maxConcurrency: 1)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+    await stdio.response(1);
+    stdio
+      ..send(request(2, 'tools/call', {'name': 'slow'}))
+      ..send(request(3, 'tools/call', {'name': 'import'}))
+      ..send(request(4, 'ping'))
+      ..send(request(5, 'ping'));
+    await slowStarted.future;
+    stdio
+      ..send(cancel(3))
+      ..send(cancel(2));
+    expect(await slowFinished.future, isTrue, reason: 'cancelled in time');
+    await stdio.response(5);
+    await stdio.close();
+    expect(
+      [for (final message in stdio.messages) (message! as Map)['id']],
+      [1, 4, 5],
+    );
+  });
+
+  test('a call whose user is still looked up can be cancelled', () async {
+    final user = Completer<Member>();
+    var first = true;
+    final stdio = StdioHarness(
+      app,
+      server,
+      actingAs: () {
+        final asked = first ? null : user.future;
+        first = false;
+        return asked;
+      },
+    )..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+    await stdio.response(1);
+    stdio
+      ..send(request(2, 'tools/call', {'name': 'slow'}))
+      ..send(cancel(2));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    user.complete(Member(1));
+    await stdio.close();
+    expect(slowStarted.isCompleted, isFalse);
+    expect(stdio.lines, hasLength(1));
+  });
+
+  test(
+    'what waits is read up to maxLineBytes, and all of it answered',
+    () async {
+      final stdio = StdioHarness(app, server, maxConcurrency: 1)
+        ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}))
+        ..send(
+          request(2, 'tools/call', {
+            'name': 'slow',
+            'arguments': {'ms': 100},
+          }),
+        );
+      for (var i = 3; i < 13; i++) {
+        stdio.send(request(i, 'ping', {'x': 'y' * 1500}));
+      }
+      await stdio.close();
+      expect(
+        [for (final message in stdio.messages) (message! as Map)['id']],
+        [for (var i = 1; i < 13; i++) i],
+      );
+    },
+  );
 
   test('garbage, long lines and batches in modern revisions', () async {
     final stdio = StdioHarness(app, server)

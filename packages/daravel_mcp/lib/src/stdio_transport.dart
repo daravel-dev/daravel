@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,8 +18,8 @@ import 'server.dart';
 /// Every message runs in a scope of its own, as a request does, so
 /// per-request state never leaks from one tool call to the next; with
 /// [actingAs] each scope authenticates that user first (`Auth.user()`,
-/// `Gate`). Requests run concurrently (at most [maxConcurrency]), so a
-/// `notifications/cancelled` reaches a long one; responses and
+/// `Gate`). Requests run concurrently (at most [maxConcurrency]), and a
+/// `notifications/cancelled` waits behind none of them; responses and
 /// notifications are written whole, one per line.
 ///
 /// stdout must carry nothing but protocol messages: `mcp:app` sends the
@@ -52,7 +53,8 @@ final class McpStdioRunner {
   /// given).
   final int maxJsonDepth;
 
-  /// Requests handled at once; more wait (stdin is not read meanwhile).
+  /// Requests handled at once; more wait. stdin is read on meanwhile, as a
+  /// cancellation may come, until what waits is more than [maxLineBytes].
   final int maxConcurrency;
 
   /// Authenticates each message's scope (`Auth.setUser`), or null for a
@@ -74,7 +76,33 @@ final class McpStdioRunner {
 
     final container = Container.current;
     final running = <Future<void>>{};
-    Completer<void>? slot;
+    final waiting = ListQueue<(Object?, int)>();
+    var waitingBytes = 0;
+    Completer<void>? room;
+    // The messages that have been read and not reached the server yet.
+    final ahead = Set<Object?>.identity();
+
+    // Whether [payload] is a cancellation. It is followed at once, also when
+    // its request still waits for its turn or for the user of its scope.
+    bool cancels(Object? payload) {
+      if (payload
+          case {
+            'jsonrpc': '2.0',
+            'method': 'notifications/cancelled',
+            'params': final Map<String, Object?> params,
+          }
+          when !payload.containsKey('id')) {
+        final id = params['requestId'];
+        if (id is String || id is int) {
+          ahead.removeWhere(
+            (message) => message is Map<String, Object?> && message['id'] == id,
+          );
+          server.cancelRequest(session, id, params['reason']);
+          return true;
+        }
+      }
+      return false;
+    }
 
     Future<void> handle(Object? payload) async {
       if (payload is List<Object?> &&
@@ -116,6 +144,9 @@ final class McpStdioRunner {
           if (user != null) {
             Auth.setUser(user);
           }
+          if (payload is Map<String, Object?> && !ahead.remove(payload)) {
+            return const []; // Cancelled before it began.
+          }
           return server.handleMessage(
             payload,
             McpExchange(session: session, notify: write),
@@ -132,6 +163,25 @@ final class McpStdioRunner {
       } else {
         answers.forEach(write);
       }
+    }
+
+    void start(Object? payload) {
+      late final Future<void> task;
+      task = handle(payload)
+          .catchError((Object error, StackTrace stackTrace) {
+            Zone.current.handleUncaughtError(error, stackTrace);
+          })
+          .whenComplete(() {
+            running.remove(task);
+            if (waiting.isNotEmpty) {
+              final (next, bytes) = waiting.removeFirst();
+              waitingBytes -= bytes;
+              start(next);
+            }
+            room?.complete();
+            room = null;
+          });
+      running.add(task);
     }
 
     await for (final line in _lines(input, maxLineBytes)) {
@@ -165,23 +215,25 @@ final class McpStdioRunner {
         write(jsonRpcError(null, McpErrorCode.parseError, 'Parse error'));
         continue;
       }
-      while (running.length >= maxConcurrency) {
-        await (slot ??= Completer<void>()).future;
+      if (cancels(payload)) {
+        continue;
       }
-      late final Future<void> task;
-      task = handle(payload)
-          .catchError((Object error, StackTrace stackTrace) {
-            Zone.current.handleUncaughtError(error, stackTrace);
-          })
-          .whenComplete(() {
-            running.remove(task);
-            final waiting = slot;
-            slot = null;
-            waiting?.complete();
-          });
-      running.add(task);
+      if (payload is Map<String, Object?>) {
+        ahead.add(payload);
+      }
+      if (running.length < maxConcurrency) {
+        start(payload);
+        continue;
+      }
+      waiting.add((payload, line.length));
+      waitingBytes += line.length;
+      while (waitingBytes > maxLineBytes) {
+        await (room ??= Completer<void>()).future;
+      }
     }
-    await Future.wait([...running]);
+    while (running.isNotEmpty) {
+      await Future.wait([...running]);
+    }
     await writing;
   }
 
