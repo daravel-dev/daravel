@@ -112,6 +112,42 @@ void main() {
     });
   });
 
+  for (final force in [false, true]) {
+    test('of two at once both users hold the hash that is stored'
+        '${force ? ', forced' : ''}', () async {
+      await app.run(() async {
+        final query = TestUser.definition.query();
+        final again = (await query.find(user.authIdentifier))!;
+        final old = user.authPassword;
+        await Future.wait([
+          for (final each in [user, again])
+            provider.rehashPasswordIfRequired(each, {
+              'password': 'old',
+            }, force: force),
+        ]);
+        final now = await stored();
+        expect(now, isNot(old));
+        // A session made at the login holds what its user holds, and ends
+        // when that is not what is stored.
+        expect([user.authPassword, again.authPassword], [now, now]);
+        expect([user.isDirty(), again.isDirty()], [false, false]);
+      });
+    });
+  }
+
+  test('does not take over the hash of another password', () async {
+    await app.run(() async {
+      final before = user.authPassword;
+      final rehash = provider.rehashPasswordIfRequired(user, {
+        'password': 'old',
+      });
+      final other = await TestUser.definition.query().find(user.authIdentifier);
+      await other!.forceFill({'password': replacement}).save();
+      await rehash;
+      expect(user.authPassword, before);
+    });
+  });
+
   test('a user who is gone meanwhile stays gone', () async {
     await app.run(() async {
       final rehash = provider.rehashPasswordIfRequired(user, {
