@@ -366,23 +366,56 @@ abstract class QueryGrammar {
   /// PostgreSQL and MySQL write nothing below an object that is not there,
   /// and say nothing of it. None from an item of a list on, which is found by
   /// its number and not made.
-  static Iterable<List<String>> _jsonParents(
-    List<(List<String>, Object?)> values,
-  ) sync* {
+  static List<List<String>> _jsonParents(List<(List<String>, Object?)> values) {
     final made = <String>{};
-    for (final (path, _) in values) {
-      for (var i = 1; i < path.length; i++) {
-        if (path[i - 1].contains('[') ||
-            path[i].startsWith('[') ||
-            int.tryParse(path[i]) != null) {
-          break;
-        }
-        final parent = path.sublist(0, i);
-        if (made.add(parent.join('->'))) {
-          yield parent;
-        }
+    return [
+      for (final (index, (path, _)) in values.indexed)
+        for (final parent in _parentsOf(path))
+          if (!_within(parent, values.take(index), orSame: true) &&
+              made.add(parent.join('->')))
+            parent,
+    ];
+  }
+
+  /// Those above the path of [values] at [index] that lie in a value written
+  /// before it: they can be made after that alone, which replaces what the
+  /// column holds there.
+  static List<List<String>> _jsonParentsWithin(
+    List<(List<String>, Object?)> values,
+    int index,
+  ) => index == 0
+      ? const []
+      : [
+          for (final parent in _parentsOf(values[index].$1))
+            if (_within(parent, values.take(index))) parent,
+        ];
+
+  static Iterable<List<String>> _parentsOf(List<String> path) sync* {
+    for (var i = 1; i < path.length; i++) {
+      if (path[i - 1].contains('[') ||
+          path[i].startsWith('[') ||
+          int.tryParse(path[i]) != null) {
+        return;
+      }
+      yield path.sublist(0, i);
+    }
+  }
+
+  /// Whether [path] is below that of one of [written], or with [orSame] one of
+  /// them.
+  static bool _within(
+    List<String> path,
+    Iterable<(List<String>, Object?)> written, {
+    bool orSame = false,
+  }) {
+    for (final (above, _) in written) {
+      if (above.length < path.length + (orSame ? 1 : 0) &&
+          [for (var i = 0; i < above.length; i++) above[i] == path[i]]
+              .every((same) => same)) {
+        return true;
       }
     }
+    return false;
   }
 
   /// `$."a"."b"[0]`: the path of SQLite and MySQL.
@@ -1367,39 +1400,6 @@ abstract class QueryGrammar {
 
   static final RegExp _subquery = RegExp(r'\bselect\b', caseSensitive: false);
 
-  /// Whether [column] may make one row of all, which has no address; an
-  /// aggregate in a subquery does not.
-  static bool _isAggregate(Object column) =>
-      givesOneRow(column) ||
-      column is RawExpression &&
-      _aggregate.hasMatch(column.sql) &&
-      !_subquery.hasMatch(column.sql);
-
-  // A number alone is a position with a sign or in parentheses too, also
-  // written as `0x1`.
-  static final RegExp _ordinal = RegExp(
-    r'^[\s(+-]*(?:0x[0-9a-f_]+|[\d_]+)[\s)]*(?:(?<![\w.])\w.*)?$',
-    caseSensitive: false,
-    dotAll: true,
-  );
-
-  /// Whether [order] is by a position in the select list (`1 desc`), which
-  /// a write does not have.
-  static bool _isOrdinal(OrderClause order) => switch (order) {
-    OrderClause(:final raw?) => Projection.parts(
-      Projection.withoutComments(raw.sql),
-    ).any(_ordinal.hasMatch),
-    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
-      Projection.withoutComments(sql),
-    ),
-    _ => false,
-  };
-
-  /// Whether an update or a delete of [query] needs more than its wheres.
-  static bool _narrowed(QueryAst query) =>
-      query.joins.isNotEmpty || query.limit != null || query.offset != null;
-
-  /// The table an update or a delete of [query] writes; on MySQL with its
   static final RegExp _aggregateCall = RegExp(
     r'(?:avg|count|max|min|sum|total|\w*agg|\w*group_\w+|bool_and|bool_or'
     r'|every|bit_and|bit_or|bit_xor|std|stddev\w*|variance|var_\w+|corr'
@@ -1479,6 +1479,39 @@ abstract class QueryGrammar {
     return sql.length - 1;
   }
 
+  /// Whether [column] may make one row of all, which has no address; an
+  /// aggregate in a subquery does not.
+  static bool _isAggregate(Object column) =>
+      givesOneRow(column) ||
+      column is RawExpression &&
+          _aggregate.hasMatch(column.sql) &&
+          !_subquery.hasMatch(column.sql);
+
+  // A number alone is a position with a sign or in parentheses too, also
+  // written as `0x1`.
+  static final RegExp _ordinal = RegExp(
+    r'^[\s(+-]*(?:0x[0-9a-f_]+|[\d_]+)[\s)]*(?:(?<![\w.])\w.*)?$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// Whether [order] is by a position in the select list (`1 desc`), which
+  /// a write does not have.
+  static bool _isOrdinal(OrderClause order) => switch (order) {
+    OrderClause(:final raw?) => Projection.parts(
+      Projection.withoutComments(raw.sql),
+    ).any(_ordinal.hasMatch),
+    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
+      Projection.withoutComments(sql),
+    ),
+    _ => false,
+  };
+
+  /// Whether an update or a delete of [query] needs more than its wheres.
+  static bool _narrowed(QueryAst query) =>
+      query.joins.isNotEmpty || query.limit != null || query.offset != null;
+
+  /// The table an update or a delete of [query] writes; on MySQL with its
   /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
   String _writeTable(QueryAst query, Compilation c) {
     if (!_narrowed(query)) {
@@ -1526,9 +1559,13 @@ abstract class QueryGrammar {
 
   /// Whether an order of [query] reads an alias it selects (a `withCount`
   /// column), in any letter case.
-  static bool _ordersByAlias(QueryAst query) {
+  bool _ordersByAlias(QueryAst query) {
     final aliases = {
-      for (final name in Projection(query.columns, query.tableName).aliases)
+      for (final name in Projection(
+        query.columns,
+        query.tableName,
+        dialect: dialect,
+      ).aliases)
         name.toLowerCase(),
     };
     return query.orders.any((order) {
@@ -1537,8 +1574,9 @@ abstract class QueryGrammar {
         OrderClause(column: RawExpression(:final sql)) => sql,
         _ => '${order.column}',
       };
-      return Projection.namesIn(Projection.withoutComments(sql.toLowerCase()))
-          .any(aliases.contains);
+      return Projection.namesIn(
+        Projection.withoutComments(sql.toLowerCase(), dialect: dialect),
+      ).any(aliases.contains);
     });
   }
 
@@ -1897,14 +1935,19 @@ final class PostgresQueryGrammar extends QueryGrammar {
     Compilation c,
   ) {
     var sql = "coalesce($column::jsonb, '{}'::jsonb)";
-    for (final parent in QueryGrammar._jsonParents(values)) {
+    String made(List<String> parent, String from) {
       final keys = parent.map((key) => '"$key"').join(',');
       final own = parent.map((key) => "->'$key'").join();
-      sql =
-          "jsonb_set($sql, '{$keys}', "
-          "coalesce($column::jsonb$own, '{}'::jsonb))";
+      return "jsonb_set($sql, '{$keys}', coalesce($from$own, '{}'::jsonb))";
     }
-    for (final (path, value) in values) {
+
+    for (final parent in QueryGrammar._jsonParents(values)) {
+      sql = made(parent, '$column::jsonb');
+    }
+    for (final (index, (path, value)) in values.indexed) {
+      for (final parent in QueryGrammar._jsonParentsWithin(values, index)) {
+        sql = made(parent, sql);
+      }
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
       sql = "jsonb_set($sql, '{$keys}', ${_jsonb(value, c)})";
@@ -2107,7 +2150,7 @@ final class MySqlQueryGrammar extends QueryGrammar {
     List<(List<String>, Object?)> values,
     Compilation c,
   ) {
-    final pairs = values.map((v) {
+    String pair((List<String>, Object?) v) {
       final value = switch (v.$2) {
         final bool flag => '$flag',
         // MariaDB has no `cast(? as json)`; both read this as JSON.
@@ -2116,15 +2159,30 @@ final class MySqlQueryGrammar extends QueryGrammar {
         final other => _value(other, c),
       };
       return "'${QueryGrammar.jsonPath(v.$1)}', $value";
-    });
+    }
+
     // JSON_SET on NULL is NULL, which would lose the write.
     var sql = "coalesce($column, '{}')";
-    final parents = [
-      for (final parent in QueryGrammar._jsonParents(values))
-        "'${QueryGrammar.jsonPath(parent)}', ${_jsonValue("'{}'")}",
-    ];
-    if (parents.isNotEmpty) {
-      sql = 'json_insert($sql, ${parents.join(', ')})';
+    void make(List<List<String>> parents) {
+      if (parents.isNotEmpty) {
+        final made = [
+          for (final parent in parents)
+            "'${QueryGrammar.jsonPath(parent)}', ${_jsonValue("'{}'")}",
+        ];
+        sql = 'json_insert($sql, ${made.join(', ')})';
+      }
+    }
+
+    make(QueryGrammar._jsonParents(values));
+    final pairs = <String>[];
+    for (final (index, value) in values.indexed) {
+      final parents = QueryGrammar._jsonParentsWithin(values, index);
+      if (parents.isNotEmpty) {
+        sql = 'json_set($sql, ${pairs.join(', ')})';
+        pairs.clear();
+        make(parents);
+      }
+      pairs.add(pair(value));
     }
     return 'json_set($sql, ${pairs.join(', ')})';
   }

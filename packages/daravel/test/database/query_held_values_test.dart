@@ -63,6 +63,15 @@ void heldValueTests(DatabaseOpener open) {
       'orHavingRaw': jobs().groupBy(['id']).orHavingRaw('id > ?', given),
       'orderByRaw': jobs().orderByRaw('id = ?', given),
       'raw': jobs().select([db.raw('? AS n', given)]),
+      'select': jobs().select([RawExpression('? AS n', given)]),
+      'addSelect': jobs().addSelect([RawExpression('? AS n', given)]),
+      'groupBy': jobs().groupBy([RawExpression('id + ?', given)]),
+      'orderBy': jobs().orderBy(RawExpression('id + ?', given)),
+      'where': jobs().where(RawExpression('id + ?', given), RawExpression('3')),
+      'where value': jobs().where('id', RawExpression('? + 1', given)),
+      'having': jobs()
+          .groupBy(['id'])
+          .having(RawExpression('id + ?', given), '>', RawExpression('3')),
     };
     given
       ..[0] = 2

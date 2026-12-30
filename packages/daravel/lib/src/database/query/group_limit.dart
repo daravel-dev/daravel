@@ -83,7 +83,7 @@ final class Projection {
           aliases.add(alias);
         case RawExpression(:final sql):
           for (final part in parts(
-            withoutComments(sql),
+            withoutComments(sql, dialect: dialect),
             backslashEscapes: _backslashes,
           )) {
             _entry(folded(part));
@@ -198,15 +198,20 @@ final class Projection {
     }
   }
 
-  /// [sql] with a blank for each comment.
-  static String withoutComments(String sql) {
-    if (!sql.contains('--') && !sql.contains('/*')) {
+  /// [sql] with a blank for each comment, as [dialect] writes them.
+  static String withoutComments(String sql, {SqlDialect? dialect}) {
+    final mysql = dialect?.isMySqlFamily ?? false;
+    if (!sql.contains('--') &&
+        !sql.contains('/*') &&
+        !(mysql && sql.contains('#'))) {
       return sql;
     }
     final out = StringBuffer();
     for (var i = 0; i < sql.length;) {
-      final end = SqlBindings.skipText(sql, i);
-      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
+      final end = mysql
+          ? SqlBindings.skipMySqlText(sql, i)
+          : SqlBindings.skipText(sql, i);
+      final comment = end > i && '-/#'.contains(sql[i]);
       final next = end > i ? end : i + 1;
       out.write(comment ? ' ' : sql.substring(i, next));
       i = next;

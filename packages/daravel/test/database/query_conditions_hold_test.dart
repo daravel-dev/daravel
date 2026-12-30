@@ -67,6 +67,17 @@ void conditionHoldTests(DatabaseOpener open) {
       expect((await either().find(3))?['id'], 3);
     });
 
+    test('holds for every query of a union', () async {
+      final query = jobs()
+          .where('id', 1)
+          .orWhere('id', 2)
+          .union(jobs().where('id', 3));
+      expect(await query.find(999), isNull);
+      expect((await query.find(3))?['id'], 3);
+      expect((await query.find(2))?['status'], 'closed');
+      expect((await query.find(3, column: 'ch_jobs.id'))?['id'], 3);
+    });
+
     test('without an OR its SQL is as ever', () async {
       final read = <String>[];
       db.listen((query) => read.add(query.sql));
@@ -90,6 +101,27 @@ void conditionHoldTests(DatabaseOpener open) {
       });
       final done = await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
       expect(await deleted, 1);
+      expect(done, isTrue);
+      expect((await jobs().find(1))?['status'], 'new');
+      expect(await jobs().count(), 3);
+    });
+
+    test('writes to the row that took the place of the one it saw', () async {
+      if (db.grammarFor().dialect != SqlDialect.sqlite) {
+        markTestSkipped('two connections, whose order nothing decides');
+        return;
+      }
+      Future<Object?>? deleted;
+      Future<Object?>? inserted;
+      db.listen((query) {
+        if (query.sql.startsWith('SELECT EXISTS')) {
+          deleted ??= jobs().delete(1);
+        } else if (query.sql.startsWith('UPDATE')) {
+          inserted ??= jobs().insert({'id': 1, 'status': 'pending'});
+        }
+      });
+      final done = await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
+      expect([await deleted, await inserted], [1, 1]);
       expect(done, isTrue);
       expect((await jobs().find(1))?['status'], 'new');
       expect(await jobs().count(), 3);

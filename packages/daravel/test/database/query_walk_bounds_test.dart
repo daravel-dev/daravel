@@ -123,5 +123,25 @@ void walkBoundTests(DatabaseOpener open) {
       cursor: second.previousCursor,
     );
     expect(back.items.map((row) => row['id']), [2, 3]);
+    // The row that the offset passes over is no page before it.
+    expect(back.previousCursor, isNull);
+    expect(back.nextCursor?.values, {'id': 3});
+  });
+
+  test('a page before a cursor holds no row that the offset skips', () async {
+    final page = await jobs()
+        .offset(2)
+        .cursorPaginate(
+          perPage: 3,
+          cursor: Cursor(const {'id': 5}, pointsToNext: false),
+        );
+    expect(page.items.map((row) => row['id']), [3, 4]);
+    expect(page.previousCursor, isNull);
+    final full = await jobs().cursorPaginate(
+      perPage: 3,
+      cursor: Cursor(const {'id': 5}, pointsToNext: false),
+    );
+    expect(full.items.map((row) => row['id']), [2, 3, 4]);
+    expect(full.previousCursor?.values, {'id': 2});
   });
 }

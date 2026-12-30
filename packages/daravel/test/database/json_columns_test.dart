@@ -87,6 +87,35 @@ void main() {
       }
     });
 
+    test('an object of the same update is written before what is in it', () {
+      String both(SqlDialect dialect) {
+        final grammar = QueryGrammar.forDialect(dialect);
+        return grammar.jsonUpdate(grammar.wrap('meta'), [
+          (['ui'], {'size': 12}),
+          (['ui', 'theme', 'name'], 'dark'),
+        ], Compilation(grammar));
+      }
+
+      const ui = "coalesce(\"meta\"::jsonb->'ui', '{}'::jsonb)";
+      const set =
+          "jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), '{\"ui\"}', "
+          r'$1::jsonb)';
+      expect(
+        both(SqlDialect.postgres),
+        "jsonb_set(jsonb_set($set, '{\"ui\",\"theme\"}', "
+        "coalesce($set->'ui'->'theme', '{}'::jsonb)), "
+        "'{\"ui\",\"theme\",\"name\"}', \$2::jsonb)",
+      );
+      expect(both(SqlDialect.postgres), isNot(contains(ui)));
+      expect(
+        both(SqlDialect.mysql),
+        "json_set(json_insert(json_set(coalesce(`meta`, '{}'), "
+        r"""'$."ui"', json_extract(?, '$')), """
+        r"""'$."ui"."theme"', json_extract('{}', '$')), """
+        r"""'$."ui"."theme"."name"', ?)""",
+      );
+    });
+
     test('and is as ever for one key, and for the items of a list', () {
       expect(
         written(SqlDialect.postgres, ['a']),

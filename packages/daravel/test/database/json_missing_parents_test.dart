@@ -87,4 +87,30 @@ void jsonParentTests(DatabaseOpener open) {
     });
     expect((await meta(2))['ui'], {'size': 12, 'theme': 'dark'});
   });
+
+  test('and one far below it', () async {
+    for (final id in [1, 2]) {
+      await db.table('jp_rows').where('id', id).update({
+        'meta->n': {
+          'size': 12,
+          'theme': {'x': 1},
+        },
+        'meta->n->theme->name': 'dark',
+        'meta->n->a->b->c': [1],
+        'meta->lang': 'en',
+      });
+      expect(await meta(id), {
+        'lang': 'en',
+        'n': {
+          'size': 12,
+          'theme': {'x': 1, 'name': 'dark'},
+          'a': {
+            'b': {
+              'c': [1],
+            },
+          },
+        },
+      });
+    }
+  });
 }

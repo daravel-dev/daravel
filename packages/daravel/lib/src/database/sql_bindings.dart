@@ -37,7 +37,7 @@ final class SqlBindings {
       bindings,
       placeholder,
       isMySql
-          ? _skipMySqlText
+          ? skipMySqlText
           : dialect == SqlDialect.sqlite
           ? _skipSqliteText
           : skipText,
@@ -48,7 +48,7 @@ final class SqlBindings {
         sql,
         bindings,
         placeholder,
-        (sql, i) => _skipMySqlText(sql, i, backslashes: false),
+        (sql, i) => skipMySqlText(sql, i, backslashes: false),
       );
       if (plain.left == 0) {
         (text, values, :left) = plain;
@@ -201,7 +201,7 @@ final class SqlBindings {
     if (!mysql) {
       return _countPositional(sql, _skipSqliteText);
     }
-    final escaped = _countPositional(sql, _skipMySqlText);
+    final escaped = _countPositional(sql, skipMySqlText);
     if (!sql.contains(r'\')) {
       return escaped;
     }
@@ -209,7 +209,7 @@ final class SqlBindings {
     // the mode: the reading with more placeholders refuses less.
     final plain = _countPositional(
       sql,
-      (sql, i) => _skipMySqlText(sql, i, backslashes: false),
+      (sql, i) => skipMySqlText(sql, i, backslashes: false),
     );
     return plain.$1 > escaped.$1 ? plain : escaped;
   }
@@ -243,7 +243,8 @@ final class SqlBindings {
 
   /// [skipText] as MySQL and MariaDB read it: a backslash escapes in a string,
   /// `#` begins a comment, `--` only before a blank, and `/*! ... */` is SQL.
-  static int _skipMySqlText(String sql, int start, {bool backslashes = true}) {
+  @internal
+  static int skipMySqlText(String sql, int start, {bool backslashes = true}) {
     int line() {
       final end = sql.indexOf('\n', start);
       return end == -1 ? sql.length : end;

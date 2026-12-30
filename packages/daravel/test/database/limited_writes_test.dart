@@ -444,6 +444,7 @@ void limitedWriteTests(DatabaseOpener open) {
         'views /* shown */',
         'views -- shown\n',
         '/* it\'s */ views',
+        if (mysql) ...['views # shown\n', "/* */ views # it's"],
       ])
         alias: () => posts().selectRaw('id, 10 - id AS $alias'),
     };
@@ -945,6 +946,22 @@ void main() {
           'WHERE ${q}status$q = $second',
         );
         expect(update.bindings, [2, 'x']);
+      }
+    });
+
+    test("an alias beside MySQL's own comment is seen there", () {
+      for (final list in [
+        '10 - id AS n # shown\n, id',
+        "id, 10 - id n # it's",
+      ]) {
+        final query = jobs().selectRaw(list).orderBy('n').limit(1).ast;
+        for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+          expect(
+            () => QueryGrammar.forDialect(dialect).compileDelete(query),
+            throwsUnsupportedError,
+            reason: list,
+          );
+        }
       }
     });
 

@@ -94,6 +94,77 @@ void cursorJoinTests(DatabaseOpener open) {
     expect(await walked(query), 2);
   });
 
+  group('a table without that column', () {
+    QueryBuilder titles(List<Object> columns) => db
+        .table('cj_titles')
+        .join('cj_posts', 'cj_posts.author_id', '=', 'cj_titles.code')
+        .select(columns);
+
+    setUp(() async {
+      final schema = await freshSchema(db, ['cj_titles']);
+      addTearDown(() => schema.dropIfExists('cj_titles'));
+      await schema.create('cj_titles', (t) => t.integer('code').primary());
+      await db.table('cj_titles').insert({'code': 1});
+    });
+
+    test('leaves its bare name to the one that has it', () async {
+      for (final columns in <List<Object>>[
+        ['id'],
+        ['code', const RawExpression('id')],
+        [const RawExpression('id AS id, code')],
+      ]) {
+        expect(await walked(titles(columns).orderBy('cj_posts.id')), 3);
+        final done = <Object?>[];
+        await titles(columns).chunkById(1, (rows) {
+          done.addAll(rows.map((row) => row['id']));
+          return true;
+        }, column: 'cj_posts.id');
+        expect(done, [10, 20, 30]);
+      }
+    });
+  });
+
+  test('a walk that goes in a circle over text ends', () async {
+    final schema = await freshSchema(db, ['cj_words', 'cj_names']);
+    addTearDown(() async {
+      await schema.dropIfExists('cj_words');
+      await schema.dropIfExists('cj_names');
+    });
+    await schema.create('cj_words', (t) => t.string('id').primary());
+    await schema.create('cj_names', (t) {
+      t.string('id').primary();
+      t.string('word');
+    });
+    const ids = {'10': '15', '20': '05', '30': '01'};
+    for (final MapEntry(key: word, value: name) in ids.entries) {
+      await db.table('cj_words').insert({'id': word});
+      await db.table('cj_names').insert({'id': name, 'word': word});
+    }
+    var chunks = 0;
+    await expectLater(
+      db
+          .table('cj_words')
+          .join('cj_names', 'cj_names.word', '=', 'cj_words.id')
+          .chunkById(1, (rows) => ++chunks < 40, column: 'cj_words.id'),
+      throwsStateError,
+    );
+    expect(chunks, lessThan(9));
+  });
+
+  test('a cursor that goes back in numbers is refused', () async {
+    await db.table('cj_authors').insert({'id': 5, 'name': 'Bo'});
+    await db.table('cj_posts').where('id', 10).update({'author_id': 5});
+    // Of the post 10 the author 5, of the post 20 the author 1.
+    final first = await posts().cursorPaginate(perPage: 1);
+    expect(first.nextCursor!.values, {'cj_posts.id': 5});
+    await expectLater(walked(posts()), throwsA(isA<CursorOrderError>()));
+    final by = Cursor(const {'cj_posts.id': 20});
+    await expectLater(
+      posts().cursorPaginate(perPage: 1, cursor: by),
+      throwsA(isA<CursorOrderError>()),
+    );
+  });
+
   group('chunkById() over a join', () {
     Future<List<Object?>> worked(
       QueryBuilder query, {

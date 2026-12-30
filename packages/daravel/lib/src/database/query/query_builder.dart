@@ -180,15 +180,25 @@ final class QueryBuilder implements Subquery {
   /// Replaces the selected columns: names, `'col as alias'`, or
   /// [RawExpression]s. Without a call the query selects `*`.
   QueryBuilder select(List<Object> columns) {
+    // Copied first: it may be the list of this query.
+    final selected = [for (final column in columns) _kept(column)];
     _ast.columns
       ..clear()
-      ..addAll(columns);
+      ..addAll(selected);
     return this;
   }
 
+  /// [part] as it is now: a raw expression holds the list it was made with,
+  /// which its maker may fill anew.
+  static T _kept<T>(T part) => switch (part) {
+    RawExpression(:final sql, :final bindings) when bindings.isNotEmpty =>
+      RawExpression(sql, [...bindings]) as T,
+    _ => part,
+  };
+
   /// Adds [columns] to the selection.
   QueryBuilder addSelect(List<Object> columns) {
-    _ast.columns.addAll(columns);
+    _ast.columns.addAll([for (final column in columns) _kept(column)]);
     return this;
   }
 
@@ -341,7 +351,13 @@ final class QueryBuilder implements Subquery {
           return NullWhere('$column', not: true, boolean: boolean);
       }
     }
-    return BasicWhere(column, op, value, boolean: boolean, escaped: escaped);
+    return BasicWhere(
+      _kept(column),
+      op,
+      _kept(value),
+      boolean: boolean,
+      escaped: escaped,
+    );
   }
 
   /// [clause] joined with [boolean] instead of its own: a typed condition
@@ -1012,7 +1028,7 @@ final class QueryBuilder implements Subquery {
 
   /// `GROUP BY` [columns].
   QueryBuilder groupBy(List<Object> columns) {
-    _ast.groups.addAll(columns);
+    _ast.groups.addAll([for (final column in columns) _kept(column)]);
     return this;
   }
 
@@ -1028,9 +1044,9 @@ final class QueryBuilder implements Subquery {
   ]) {
     _ast.havings.add(
       HavingClause(
-        column,
+        _kept(column),
         SqlTokens.operator(operator),
-        value,
+        _kept(value),
         boolean: SqlTokens.boolean(boolean),
       ),
     );
@@ -1074,7 +1090,7 @@ final class QueryBuilder implements Subquery {
         'Order direction must be asc or desc',
       );
     }
-    _ast.orders.add(OrderClause(column, dir));
+    _ast.orders.add(OrderClause(_kept(column), dir));
     return this;
   }
 
@@ -1460,11 +1476,12 @@ final class QueryBuilder implements Subquery {
   }
 
   /// The row whose [column] (`id`) is [id], or null. It has to meet the
-  /// query's own conditions too, all of them when they hold an `OR`.
+  /// query's own conditions too, all of them when they hold an `OR`, and to
+  /// be a row of the whole union when it has one.
   Future<Map<String, Object?>?> find(Object? id, {String column = 'id'}) =>
-      (clone()
+      (_keyset()
             .._nestWheresHoldingOr()
-            ..where(column, id))
+            ..where(_ast.unions.isEmpty ? column : _rowName(column), id))
           .first();
 
   /// The value of [column] in the first row, or null.
@@ -1838,8 +1855,8 @@ final class QueryBuilder implements Subquery {
   /// (not selected, selected under an alias, written in another case, a
   /// path into a JSON column), a page that holds rows is a [StateError]
   /// naming it, whether or not it would issue a cursor. So it is over a join
-  /// where the rows hold another table's column under that name, and where a
-  /// page read from a cursor ends at that same cursor.
+  /// where the selection names another table's column of that name, and where
+  /// the numbers of a page do not lie behind its cursor.
   ///
   /// A walk by `next_cursor` visits every row only when the ordered columns
   /// together are unique and hold no `NULL` (`orderBy('id')`). A cursor
@@ -1946,6 +1963,20 @@ final class QueryBuilder implements Subquery {
       }
     }
     final forward = from?.pointsToNext ?? true;
+    if (!forward && _ast.offset != null) {
+      // Nothing comes before the first row of the query, which the offset
+      // tells: one query more, for a page that goes back alone.
+      final first = await clone().limit(1)._get();
+      final end = first.isEmpty
+          ? -1
+          : rows.indexWhere(
+              (row) => keys.every(
+                (key) =>
+                    Cursor.held(row[key]) == Cursor.held(first.single[key]),
+              ),
+            );
+      rows = rows.sublist(0, end < 0 ? rows.length : end + 1);
+    }
     final hasMore = rows.length > size;
     if (hasMore) {
       rows = rows.sublist(0, size);
@@ -1961,11 +1992,17 @@ final class QueryBuilder implements Subquery {
       // The row furthest from the cursor lies behind it, or the next page
       // would be this one again, and so on without end.
       final last = make(forward ? rows.last : rows.first, forward)!.values;
-      if (columns.every((column) => last[column] == from!.values[column])) {
+      final back = switch ((last[columns.first], from.values[columns.first])) {
+        (final num a, final num b) =>
+          (_ast.orders.first.direction == 'ASC') == forward ? a < b : a > b,
+        _ => false,
+      };
+      if (back ||
+          columns.every((column) => last[column] == from!.values[column])) {
         throw CursorOrderError(
-          'cursorPaginate() does not get on: the rows after the cursor hold '
-          'the values of the cursor itself in [${columns.join(', ')}]. Over a '
-          'join, select the ordered columns and no other of their names.',
+          'cursorPaginate() does not get on: the rows after the cursor do not '
+          'lie behind it in [${columns.join(', ')}]. Over a join, select the '
+          'ordered columns and no other of their names.',
           _ast.orders.first,
         );
       }
@@ -2032,7 +2069,7 @@ final class QueryBuilder implements Subquery {
       for (final entry in _ast.columns)
         if (entry is RawExpression)
           for (final part in Projection.parts(
-            Projection.withoutComments(entry.sql),
+            Projection.withoutComments(entry.sql, dialect: dialect),
             backslashEscapes: dialect?.isMySqlFamily ?? false,
           ))
             RawExpression(part)
@@ -2044,12 +2081,17 @@ final class QueryBuilder implements Subquery {
       if (read.outputs.isEmpty) {
         return;
       }
+      final written = (entry is RawExpression ? entry.sql : '$entry')
+          .replaceAll(RegExp('[`"]'), '')
+          .toLowerCase();
       if (read.outputs.single.toLowerCase() != name) {
         continue;
       }
       final source = read.sources.keys.firstOrNull?.toLowerCase();
       if (source != null &&
           _rowName(source) == name &&
+          // A bare name is that of whichever table has it.
+          written.contains(source) &&
           source != column &&
           !column.endsWith('.$source') &&
           !_joinedAsEqual(source, column)) {
@@ -2212,7 +2254,7 @@ final class QueryBuilder implements Subquery {
     }
   }
 
-  /// A copy to add page bounds to ([chunkById], [cursorPaginate]). A
+  /// A copy to add a bound to ([chunkById], [cursorPaginate], [find]). A
   /// condition holds for the first branch of a union only, so the rows of
   /// one are read as a derived table, by the names they have there.
   QueryBuilder _keyset() {
@@ -2266,6 +2308,7 @@ final class QueryBuilder implements Subquery {
     final by = _ast.unions.isEmpty ? column : key;
     final joined = alias == null && query._ast.joins.isNotEmpty;
     Object? last;
+    Object? kept;
     for (var page = 1; ; page++) {
       final q = query._walkPage(page, size)?.reorder(by);
       if (q == null) {
@@ -2290,13 +2333,20 @@ final class QueryBuilder implements Subquery {
           query._refuseNamesake(OrderClause(by, 'ASC'), 'chunkById()');
         }
         // These rows lie behind the bound, or they are the same ones again.
+        // Text is sorted by the database alone: a circle of it comes back to
+        // the bound kept, which is taken anew at the pages 1, 2, 4, 8, ...
         if (before != null &&
-            (last == before || last is num && before is num && last < before)) {
+            (last == before ||
+                last == kept ||
+                last is num && before is num && last < before)) {
           throw StateError(
             'The chunkById operation was aborted because the rows after '
             '[$by] $before hold [$key] $last: it is the column of another '
             'table. Select [$by] under an alias, and name that.',
           );
+        }
+        if (page & (page - 1) == 0) {
+          kept = last;
         }
       }
       if (await callback(rows) == false) {
@@ -2665,12 +2715,16 @@ final class QueryBuilder implements Subquery {
     Future<bool> write() async {
       // An update of no row may have come after a delete by another
       // connection: the row is asked for again, and inserted when it is gone.
-      // MySQL counts one that holds the values already as none, too.
-      if (await q.exists() &&
-          (changes.isEmpty ||
-              await q.update(changes) > 0 ||
-              await q.exists())) {
-        return true;
+      // One that is there may hold the values already, which MySQL counts as
+      // none too, or have been inserted since: it is written once more.
+      if (await q.exists()) {
+        if (changes.isEmpty || await q.update(changes) > 0) {
+          return true;
+        }
+        if (await q.exists()) {
+          await q.update(changes);
+          return true;
+        }
       }
       await q._insert(row);
       return true;
@@ -2738,7 +2792,8 @@ final class QueryBuilder implements Subquery {
   /// PostgreSQL empties every such table too, all of their rows, as Laravel
   /// does there without being asked; the other databases have no such
   /// statement and [cascade] changes nothing. SQLite deletes the rows, and
-  /// the `ON DELETE` of each foreign key decides.
+  /// the `ON DELETE` of each foreign key decides. PostgreSQL empties the
+  /// tables that inherit from it, its partitions among them, in any case.
   Future<void> truncate({bool cascade = false}) async {
     final table = _ast.table;
     final executor =
