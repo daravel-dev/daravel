@@ -16,7 +16,7 @@ Key-nya sama dengan `config/mail.php` di Laravel 12:
 
 ```dotenv
 MAIL_MAILER=smtp              # smtp, log (default), array, atau transport Anda sendiri
-MAIL_SCHEME=smtp              # smtp (STARTTLS bila ditawarkan) atau smtps (TLS, port 465)
+MAIL_SCHEME=smtp              # smtp (STARTTLS bila ditawarkan) atau smtps (TLS, dengan MAIL_PORT=465)
 MAIL_HOST=smtp.example.com
 MAIL_PORT=587
 MAIL_USERNAME=postmaster@example.com
@@ -274,7 +274,7 @@ di channel private milik notifiable, `private-App.Models.User.1`
 (`morphClass` dengan titik, lalu key-nya), dengan
 
 ```json
-{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\Notifications\InvoicePaid"}
+{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\\Notifications\\InvoicePaid"}
 ```
 
 dari `toBroadcast`, atau `toArray` (seperti di Laravel, `toDatabase` tidak
@@ -312,7 +312,8 @@ await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 Notifikasi memakai mixin yang sama:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 
-- Channel `mail` memasukkan mail yang sudah dirender ke queue.
+- Channel `mail` memasukkan mail yang sudah dirender ke queue, `broadcast`
+  event-nya.
 - Channel `database` memasukkan baris yang akan di-insert ke queue. Id dan
   timestamp-nya adalah saat notifikasi dikirim.
 - Channel buatan sendiri bisa mengimplementasikan
@@ -322,8 +323,11 @@ Notifikasi memakai mixin yang sama:
 
 Pekerjaan di queue berjalan di job milik framework sendiri (`daravel:mail`,
 `daravel:notification`), jadi tidak ada yang perlu ditambahkan ke
-`bootstrap/jobs.dart`. `dartisan queue:work` mengirimnya. Job mail dicoba 3
-kali, dengan jeda 10 detik lalu 1 menit di antara percobaan.
+`bootstrap/jobs.dart`. `dartisan queue:work` mengirimnya, dengan
+`--queue=default,mail` untuk `queue` bernama `mail` seperti di atas. Dengan
+`QUEUE_CONNECTION=sync`, yaitu default-nya, request itu sendiri yang langsung
+mengirimnya. Job mail dicoba 3 kali, dengan jeda 10 detik lalu 1 menit di
+antara percobaan.
 
 Di dalam `DB.transaction`, job di-push saat transaksi di-commit dan dibuang
 bila di-rollback (`QUEUE_AFTER_COMMIT`, aktif secara default), jadi pesanan

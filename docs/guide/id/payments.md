@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:492eaef719bb -->
+<!-- sha256:6694a6664951 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -124,7 +124,7 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   sudah dibayar; invoice yang uangnya dikembalikan tetap terlihat dibayar di
   Xendit), dan Midtrans mengganti token sebuah order selama metode
   pembayaran belum dipilih. Di route dengan
-  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), error yang sudah dijawab
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), 5xx yang sudah dijawab
   aplikasi Anda tetap menjadi jawaban untuk `Idempotency-Key` itu: client
   mengirim key baru untuk percobaan tersebut.
 - **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
@@ -161,7 +161,7 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   dibuat sebelum gateway ditanya tetap menemukan ordernya.
 
 ## Notifikasi
-<!-- sha256:2a9034ff971b -->
+<!-- sha256:3dc02e5479e1 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:
@@ -201,18 +201,20 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    1 + 4 panggilan keluar per batch. `transaction_id` berbeda kelima saat
    batch yang menunggu penuh dijawab 429 dengan `Retry-After: 1`, yang
    diulang Midtrans. Tiap notifikasi untuk order lain membuat panggilannya
-   sendiri; `HTTP_MAX_IN_FLIGHT` membatasi jumlah yang berjalan serentak.
+   sendiri; `HTTP_MAX_IN_FLIGHT` (tanpa batas sebelum Anda men-set-nya)
+   membatasi jumlah yang berjalan serentak.
    Jawaban yang selesai tidak disimpan sebagai cache. Pengirim yang
    memegang satu notifikasi bertanda tangan sah untuk sebuah order bisa
    terus mengisi keempat tempat itu dengan transaction id palsu: terukur
    dengan delapan pengirim, pengiriman sah berjarak 150 ms semuanya dijawab
    429 selama banjir berlangsung dan diterapkan begitu banjir berhenti
    (Midtrans mengulang 429). Atur pembatasan laju masuk melalui
-   `Payment.webhookRoutes(middleware: ...)` dan perhitungkan panggilan
+   `withPayments(middleware: ...)` dan perhitungkan panggilan
    status keluar serta ketersediaan gateway; bila `throttle` dipasang di
    sana, jawaban 429 itu ikut memakan kuotanya seperti permintaan lain.
-   Izinkan HTTPS keluar ke `api.midtrans.com` pada produksi atau
-   `api.sandbox.midtrans.com` pada sandbox.
+   Izinkan HTTPS keluar ke `api.midtrans.com` dan, untuk checkout,
+   `app.midtrans.com` pada produksi, atau `api.sandbox.midtrans.com` dan
+   `app.sandbox.midtrans.com` pada sandbox.
 2. **Diterapkan sekali.** Id-nya masuk ke `payment_webhook_logs` (unik per
    gateway) dalam transaksi yang sama dengan perubahannya. Setelah sebuah
    notifikasi menggerakkan pembayaran, pengiriman ulangnya dijawab
@@ -229,7 +231,7 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    lain atau jumlah lain tidak mengubah apa pun, mengirim event
    `PaymentAmountMismatch`, dan meninggalkan error di log. Tanpa mata uang,
    hanya jumlahnya yang dibandingkan.
-4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
+4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`, `refunded`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
    `refunded`. `pending` yang terlambat setelah `paid` diabaikan. Hanya Midtrans
    yang memberitahukan refund, untuk seluruh jumlah: refund di Stripe atau Xendit,

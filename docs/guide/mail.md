@@ -12,7 +12,7 @@ The keys are those of Laravel 12's `config/mail.php`:
 
 ```dotenv
 MAIL_MAILER=smtp              # smtp, log (the default), array, or your own transport
-MAIL_SCHEME=smtp              # smtp (STARTTLS when offered) or smtps (TLS, port 465)
+MAIL_SCHEME=smtp              # smtp (STARTTLS when offered) or smtps (TLS, with MAIL_PORT=465)
 MAIL_HOST=smtp.example.com
 MAIL_PORT=587
 MAIL_USERNAME=postmaster@example.com
@@ -263,7 +263,7 @@ the notifiable's private channel, `private-App.Models.User.1` (its
 `morphClass` with dots, then its key), with
 
 ```json
-{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\Notifications\InvoicePaid"}
+{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\\Notifications\\InvoicePaid"}
 ```
 
 from `toBroadcast`, or `toArray` (as in Laravel, `toDatabase` is not used),
@@ -301,7 +301,7 @@ await Mail.to(user).send(OrderShipped(order)); // queued; returns null
 Notifications use the same mixin:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 
-- The `mail` channel queues the rendered mail.
+- The `mail` channel queues the rendered mail, `broadcast` its event.
 - The `database` channel queues the row it will insert. Its id and
   timestamps are those of the moment it was sent.
 - A custom channel can implement `QueueableNotificationChannel`:
@@ -311,8 +311,10 @@ Notifications use the same mixin:
 
 Queued work runs on the framework's own jobs (`daravel:mail`,
 `daravel:notification`), so nothing needs adding to `bootstrap/jobs.dart`.
-`dartisan queue:work` sends them. A mail job is tried 3 times, with 10
-seconds and then 1 minute between attempts.
+`dartisan queue:work` sends them, with `--queue=default,mail` for a `queue`
+of `mail` as above. With `QUEUE_CONNECTION=sync`, the default, the request
+itself sends them, at once. A mail job is tried 3 times, with 10 seconds and
+then 1 minute between attempts.
 
 Inside `DB.transaction` the job is pushed when the transaction commits and
 dropped if it rolls back (`QUEUE_AFTER_COMMIT`, on by default), so a rolled

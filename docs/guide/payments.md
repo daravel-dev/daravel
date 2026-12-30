@@ -114,7 +114,7 @@ What becomes of a checkout that does not end well:
   the payment is recorded as paid, no other is made, and the try is refused as for
   any paid order; Xendit shows a refunded invoice as paid), and Midtrans replaces the token
   of an order as long as no payment method was chosen. On a route with
-  [`.idempotent()`](routing.md#safe-retries) an error your application answered
+  [`.idempotent()`](routing.md#safe-retries) a 5xx your application answered
   with stays the answer to that `Idempotency-Key`: the client sends a new one
   with that try.
 - **The gateway refuses the payment** (a 4xx other than 408, 409 and 425): no
@@ -185,17 +185,18 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    A fifth distinct `transaction_id` while the waiting batch is full is
    answered 429 with `Retry-After: 1`, which Midtrans retries. Each
    notification about another order makes its own call;
-   `HTTP_MAX_IN_FLIGHT` bounds how many run at once. Completed answers are
+   `HTTP_MAX_IN_FLIGHT` (no limit until you set it) bounds how many run at once. Completed answers are
    not cached. A sender holding one validly signed notification for an
    order can keep those four places full with forged transaction ids:
    measured with eight senders, valid deliveries 150 ms apart were all
    answered 429 while the flood lasted and applied once it stopped
    (Midtrans retries 429). Configure an ingress rate limit through
-   `Payment.webhookRoutes(middleware: ...)` and account for outbound status
+   `withPayments(middleware: ...)` and account for outbound status
    calls and gateway availability; with `throttle` there, the 429 answers
    count against its quota like any other request.
-   Allow outbound HTTPS to `api.midtrans.com` in production or
-   `api.sandbox.midtrans.com` in the sandbox.
+   Allow outbound HTTPS to `api.midtrans.com` and, for checkouts,
+   `app.midtrans.com` in production, or `api.sandbox.midtrans.com` and
+   `app.sandbox.midtrans.com` in the sandbox.
 2. **Applied once.** Its id goes into `payment_webhook_logs` (unique per
    gateway), in the same transaction as the change. Once a notification
    has moved the payment, a retry answers `{"status": "duplicate"}` and
@@ -211,7 +212,7 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    currency or another amount changes nothing, dispatches
    `PaymentAmountMismatch` and leaves an error in the log. Without a
    currency, only the amount is compared.
-4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
+4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`, `refunded`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
    `refunded`. A late `pending` after `paid` is ignored. Only Midtrans tells of
    a refund, of the whole amount: one made at Stripe or Xendit, or a part of
