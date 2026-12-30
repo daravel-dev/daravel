@@ -480,6 +480,12 @@ final class NativeCore implements Finalizable {
   /// How much of what is to go over is for pushes to sockets that left HTTP.
   int _pushed = 0;
 
+  /// Refuses a [port] that is none, in the words of `dart:io`. A record has
+  /// room for the lower 16 bits, which are another port.
+  static void checkPort(int port) {
+    if (port < 0 || port > 0xFFFF) throw ArgumentError('Invalid port $port');
+  }
+
   int connectSocket(
     InternetAddress address,
     int port,
@@ -487,6 +493,7 @@ final class NativeCore implements Finalizable {
     CoreSocketEvents events,
   ) {
     _core; // Of a closed one nobody would hear.
+    checkPort(port);
     final id = _nextSocket++;
     final isLocal = address.type == InternetAddressType.unix;
     final raw = own(

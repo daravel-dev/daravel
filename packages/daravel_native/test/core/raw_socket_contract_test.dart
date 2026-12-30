@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/core.dart' show CoreSocketEvents;
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -152,6 +153,38 @@ void main() {
     await settle();
     return silent;
   }
+
+  test(
+    'a port that is none goes to nobody, whoever asks the core',
+    () async {
+      final server = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(server.close);
+      final events = CoreSocketEvents(
+        opened: (_, _) {},
+        data: (_) {},
+        ended: (_) {},
+        written: () {},
+      );
+      for (final port in [server.port + 65536, server.port - 65536]) {
+        final refuses = throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Invalid port $port',
+          ),
+        );
+        const time = Duration(seconds: 1);
+        final address = server.address;
+        expect(() => core!.connectSocket(address, port, time, events), refuses);
+        expect(
+          () => CoreSocket.connectAny(core!, [address], port, time),
+          refuses,
+        );
+      }
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
 
   group(
     'the time to connect',
