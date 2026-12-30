@@ -603,6 +603,31 @@ void permissionTests({String? databaseUrl}) {
       });
     });
 
+    test('a failed check is tried again when the wall clock was set back '
+        'meanwhile', () async {
+      final app = await boot(env: check);
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      await dropTables(app);
+      await app.run(() async {
+        app.container.instance<PermissionRegistrar>(
+          PermissionRegistrar(
+            PermissionRegistrar.current.config,
+            () => App.make<CacheManager>().store(),
+            wallClock: () => wall,
+          ),
+        );
+        await PermissionRegistrar.current.checkGuard(); // no tables yet
+      });
+      await migrate(app);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        wall = wall.subtract(const Duration(hours: 1));
+        expect(await (await user('Ana')).hasRole('admin'), isFalse);
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
     test('a failed check is tried again, a minute later at most', () async {
       final app = await boot(env: check);
       // The retry measures the wall clock, not Clock: frozen here, it must
@@ -875,6 +900,40 @@ void permissionTests({String? databaseUrl}) {
       ]) {
         expect(await DB.table(table).count(), 0, reason: table);
       }
+    });
+  });
+
+  test('a clock that is set back keeps no role that was taken away', () async {
+    final app = await migrated();
+    var now = DateTime.utc(2026, 12, 14, 9);
+    void to(DateTime time) => Clock.travelTo(now = time);
+    to(now);
+    await app.run(() async {
+      final store = CacheRepository(MemoryStore());
+      PermissionRegistrar server() => PermissionRegistrar(
+        PermissionRegistrar.current.config,
+        () => store,
+        wallClock: () => now,
+      );
+      final other = server();
+      app.container.instance<PermissionRegistrar>(server());
+      final ana = await user('Ana');
+      await Role.create('admin');
+      await Role.create('editor');
+      await ana.assignRole(['admin', 'editor']);
+      expect(await ana.getRoleNames(), ['admin', 'editor']);
+      final admin = (await Role.findByName('admin')).id;
+
+      // Another server takes it away, and says so.
+      to(now.subtract(const Duration(hours: 1)));
+      await DB.table('model_has_roles').where('role_id', admin).delete();
+      await other.forgetCachedPermissions();
+      expect(await ana.getRoleNames(), ['editor']);
+
+      // Laravel does, and tells nobody: PERMISSION_CACHE_TTL is the bound.
+      to(now.subtract(const Duration(hours: 1)));
+      await DB.table('model_has_roles').delete();
+      expect(await ana.getRoleNames(), isEmpty);
     });
   });
 
