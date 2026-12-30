@@ -66,15 +66,23 @@ class _PooledConnection {
 }
 
 /// Daravel: a task that waits for a connection.
-class _Waiter {
-  _Waiter(this.isOver, this.order);
+final class _Waiter extends LinkedListEntry<_Waiter> {
+  _Waiter(this.isOver, this.order, this.waits);
 
   /// Its place in the order in which the tasks came.
   final int order;
 
   /// Whether it needs none any more; asked when its turn comes.
   final bool Function()? isOver;
+
+  /// Told how to let it go, each time it has to wait.
+  final void Function(void Function() leave)? waits;
   final Completer<_PooledConnection> turn = Completer<_PooledConnection>();
+
+  /// Takes it out, wherever it stands; nothing when it waits no more.
+  void leave() {
+    if (list != null) unlink();
+  }
 
   /// Where it waits.
   final Zone zone = Zone.current;
@@ -129,7 +137,7 @@ class MySQLConnectionPool {
 
   final List<_PooledConnection> _activeConnections = [];
   final List<_PooledConnection> _idleConnections = [];
-  final Queue<_Waiter> _waiters = Queue();
+  final LinkedList<_Waiter> _waiters = LinkedList();
   int _pendingConnections = 0;
 
   /// Daravel: why the last attempt to open a connection failed; null once one
@@ -224,7 +232,7 @@ class MySQLConnectionPool {
   /// Idle are connections which are currently not interacting with the database and ready to be used
   int get idleConnectionsQty => _idleConnections.length;
 
-  /// Daravel: the tasks that wait for a connection, and some that did.
+  /// Daravel: the tasks that wait for a connection.
   int get waitingQty => _waiters.length;
 
   /// Active + Idle connections
@@ -385,9 +393,12 @@ class MySQLConnectionPool {
   /// Daravel: the next connection that is free, or a new one while there is
   /// room, for whoever [takeReady] had none. When it has to wait and [isOver]
   /// says at its turn that it needs none any more, it is left out, and this
-  /// never ends.
-  Future<LentConnection> lend({bool Function()? isOver}) =>
-      _getFreeConnection(isOver);
+  /// never ends. Until then it is kept, unless it calls the `leave` that
+  /// [waits] was given.
+  Future<LentConnection> lend(
+          {bool Function()? isOver,
+          void Function(void Function() leave)? waits}) =>
+      _getFreeConnection(isOver, null, waits);
 
   /// Daravel: gives back what [takeReady] or [lend] lent; null when that is done, else a
   /// future for the checks after an error or for closing the connection.
@@ -395,7 +406,9 @@ class MySQLConnectionPool {
       _releaseConnection(lent, hadError: hadError);
 
   Future<_PooledConnection> _getFreeConnection(
-      [bool Function()? isOver, int? order]) async {
+      [bool Function()? isOver,
+      int? order,
+      void Function(void Function() leave)? waits]) async {
     order ??= _came++;
     while (true) {
       // if there is idle connection, return it
@@ -426,8 +439,9 @@ class MySQLConnectionPool {
         }
       }
 
-      final waiter = _Waiter(isOver, order);
+      final waiter = _Waiter(isOver, order, waits);
       _queue(waiter);
+      waits?.call(waiter.leave);
       return waiter.turn.future;
     }
   }
@@ -435,18 +449,15 @@ class MySQLConnectionPool {
   /// Daravel: lets [waiter] wait where it would stand had it waited from the
   /// start.
   void _queue(_Waiter waiter) {
-    // Those that wait no more do not stay until a connection is free: while a
-    // long transaction has the last, each task that gives up would leave one.
-    while (_waiters.isNotEmpty && (_waiters.first.isOver?.call() ?? false)) {
-      _waiters.removeFirst();
+    var before = _waiters.isEmpty ? null : _waiters.last;
+    while (before != null && before.order > waiter.order) {
+      before = before.previous;
     }
-    final later = <_Waiter>[];
-    while (_waiters.isNotEmpty && _waiters.last.order > waiter.order) {
-      later.add(_waiters.removeLast());
+    if (before == null) {
+      _waiters.addFirst(waiter);
+    } else {
+      before.insertAfter(waiter);
     }
-    _waiters
-      ..addLast(waiter)
-      ..addAll(later.reversed);
   }
 
   Future<_PooledConnection> _createAndTrackConnection() async {
@@ -631,7 +642,7 @@ class MySQLConnectionPool {
   /// Daravel: takes out the first that still waits.
   _Waiter? _nextWaiter() {
     while (_waiters.isNotEmpty) {
-      final waiter = _waiters.removeFirst();
+      final waiter = _waiters.first..unlink();
       if (!(waiter.isOver?.call() ?? false)) {
         return waiter;
       }
@@ -788,7 +799,8 @@ class MySQLConnectionPool {
           return;
         }
         try {
-          final pooled = await _getFreeConnection(waiter.isOver, waiter.order);
+          final pooled = await _getFreeConnection(
+              waiter.isOver, waiter.order, waiter.waits);
           if (!waiter.turn.isCompleted) {
             waiter.turn.complete(pooled);
           }

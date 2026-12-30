@@ -2616,7 +2616,10 @@ final class MySqlDriver
       _readers.add(shared);
     }
     pool
-        .lend(isOver: () => wait.isOver)
+        .lend(
+          isOver: () => wait.isOver,
+          waits: (leave) => wait.isOver ? leave() : wait.leave = leave,
+        )
         .then<void>(
           (lent) {
             if (wait.isOver) {
@@ -2949,8 +2952,14 @@ final class _PoolWait {
   /// Ends it when its work is cancelled.
   CancellationListener? cancelled;
 
+  /// Takes it out of the queue of the pool, once it stands in it: a long
+  /// transaction may have the last connection, and the queue would keep each
+  /// that has given up, with all of its request.
+  void Function()? leave;
+
   void end() {
     isOver = true;
+    leave?.call();
     cancelled?.remove();
   }
 }

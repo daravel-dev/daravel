@@ -3,6 +3,7 @@
 // KILL.
 import 'dart:async';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_mysql/src/wire/exception.dart'
     show MySQLTimeoutException;
@@ -15,6 +16,17 @@ import 'support/fake_mysql.dart';
 Future<Object?> _end(Future<Object?> work, {int seconds = 8}) => work
     .then<Object?>((value) => value, onError: (Object error) => error)
     .timeout(Duration(seconds: seconds), onTimeout: () => 'no end');
+
+/// Sees the pool that a call waits for.
+final class _Waits implements ConnectionWaits {
+  my.MySQLConnectionPool? pool;
+
+  @override
+  void Function({required bool connected}) begin(Object pool, int connections) {
+    this.pool = pool as my.MySQLConnectionPool;
+    return ({required connected}) {};
+  }
+}
 
 void main() {
   late FakeMySql server;
@@ -109,18 +121,62 @@ void main() {
     final pool = wire();
     addTearDown(pool.close);
     final held = await pool.lend();
-    for (var i = 0; i < 100; i++) {
-      var isOver = false;
-      unawaited(pool.lend(isOver: () => isOver));
-      await Future<void>.delayed(Duration.zero);
-      isOver = true;
+    final came = <int>[];
+    Future<void> comes(int i) async {
+      final lent = await pool.lend();
+      came.add(i);
+      await pool.giveBack(lent);
     }
-    expect(pool.waitingQty, lessThanOrEqualTo(1));
-    final next = pool.lend();
+
+    // Wherever they stand: behind one that still waits too.
+    final next = [comes(1)];
+    final leave = <void Function()>[];
+    for (var i = 0; i < 100; i++) {
+      unawaited(pool.lend(isOver: () => true, waits: leave.add));
+    }
+    next.add(comes(2));
+    expect(pool.waitingQty, 102);
+    for (final it in leave) {
+      it();
+    }
+    expect(pool.waitingQty, 2);
     await pool.giveBack(held);
-    await pool.giveBack(await next);
+    await Future.wait(next);
+    expect(came, [1, 2]);
     expect(pool.waitingQty, 0);
+    // One that waits no more is no longer there to leave.
+    leave.first();
   });
+
+  test(
+    'calls of the driver that give up their wait, or are cancelled, are gone '
+    'at once, also behind one that still waits',
+    () async {
+      final db = await open(queryTimeout: null);
+      addTearDown(db.close);
+      final done = Completer<void>();
+      final held = db.transaction((_) => done.future);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final waits = _Waits();
+      await ConnectionWaits.run(waits, () async {
+        final request = CancellationToken();
+        final first = _end(db.execute('DO 1'));
+        final cancelled = request.run(
+          () => [for (var i = 0; i < 100; i++) _end(db.execute('DO 2'))],
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(waits.pool!.waitingQty, 101);
+        request.cancel();
+        expect(await Future.wait(cancelled), everyElement(isA<Exception>()));
+        expect(waits.pool!.waitingQty, 1);
+        // And that one, with nobody behind it.
+        expect(await first, isA<PoolExhaustedException>());
+        expect(waits.pool!.waitingQty, 0);
+      });
+      done.complete();
+      await held;
+    },
+  );
 
   test('a KILL QUERY without an answer leaves no connection behind, and the '
       'statement ends', () async {
