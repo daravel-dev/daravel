@@ -12,7 +12,9 @@ dart run bin/bench.dart --compare=baseline.json      # exit 1 on a > 10% regress
 ```
 
 Options: `--connections=64`, `--client-isolates=N` (load generator isolates,
-default half the CPUs), `--threshold=0.10`.
+default half the CPUs), `--threshold=0.10`, `--engine=native` (Daravel on
+`daravel_native` instead of `dart:io`; the results then name the target
+`daravel-native`).
 
 ## What runs
 

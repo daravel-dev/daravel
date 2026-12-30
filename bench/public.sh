@@ -12,7 +12,8 @@
 #   runs/<n>/*.json     RUNS × bench/laravel/compare.sh at 64 connections
 #   pgsql/<n>/*.json    RUNS × the database scenarios (PG_SCENARIOS) on PostgreSQL
 #   overload/<n>/*.json RUNS × scenarios 11 and 12 (Daravel under overload,
-#                       closed and open loop, with and without load shedding)
+#                       closed and open loop, with and without load shedding,
+#                       on each of ENGINES)
 #   curve/*.json        CURVE_SCENARIOS at each of CURVE connections, WORKERS workers
 #   oha/*.json          oha against Daravel, Octane and the contenders (GET
 #                       scenarios 1, 2, 4)
@@ -27,7 +28,8 @@
 # OHA_VERSION (1.16.0), PG_SCENARIOS (2,3,4,11,12; empty skips PostgreSQL),
 # PG_IMAGE (postgres:17), OVERLOAD_CONNECTIONS (512), MAX_IN_FLIGHT (32),
 # MAX_QUEUE_DELAY (50, ms), NOFILE (65536:524288, the open-file limit of
-# every container), WORK (~/daravel-bench).
+# every container), WORK (~/daravel-bench), ENGINES (io,native), BEFORE (a tag
+# of this repository, such as v1.27.15, to measure beside the present code).
 set -euo pipefail
 
 RUNS=${RUNS:-5}
@@ -78,6 +80,8 @@ CLIENT_CPUS=${CLIENT_CPUS:-${CORE_SPLIT#* }}
 # shellcheck source=bench/laravel/env.sh
 . "$REPO/bench/laravel/env.sh"
 CONTENDERS=${CONTENDERS-laravel-go,laravel-rust}
+ENGINES=${ENGINES:-io,native}
+BEFORE=${BEFORE:-}
 OUT=${OUT:-$REPO/bench/results/$(date -u +%Y-%m-%d)-$(hostname -s)}
 PORT=18600
 
@@ -93,7 +97,7 @@ if [ -e "$OUT" ]; then
 fi
 mkdir -p "$OUT/runs" "$OUT/pgsql" "$OUT/overload" "$OUT/curve" "$OUT/oha" "$WORK/tools"
 export DURATION WORKERS SERVER_CPUS CLIENT_CPUS WORK DART_IMAGE PG_IMAGE \
-  OVERLOAD_CONNECTIONS MAX_IN_FLIGHT MAX_QUEUE_DELAY CONTENDERS
+  OVERLOAD_CONNECTIONS MAX_IN_FLIGHT MAX_QUEUE_DELAY CONTENDERS ENGINES BEFORE
 
 # --- oha, pinned. The checksum is the one of the release asset on GitHub.
 case "$(uname -m)" in
@@ -167,7 +171,7 @@ done
   echo "settings:    RUNS=$RUNS DURATION=${DURATION}s WORKERS=$WORKERS CURVE=$CURVE" \
     "CURVE_SCENARIOS=$CURVE_SCENARIOS PG_SCENARIOS=$PG_SCENARIOS" \
     "OVERLOAD_CONNECTIONS=$OVERLOAD_CONNECTIONS MAX_IN_FLIGHT=$MAX_IN_FLIGHT" \
-    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms NOFILE=$NOFILE"
+    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms NOFILE=$NOFILE ENGINES=$ENGINES BEFORE=${BEFORE:-none}"
   echo "cpus:        servers $SERVER_CPUS, load generators $CLIENT_CPUS"
   echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
   echo "containers:  $(docker ps -q | wc -l) running before the run"
@@ -224,16 +228,20 @@ stop() { docker rm -f "$1" >/dev/null 2>&1 || true; }
 trap 'stop daravel-bench-serve; stop daravel-bench-laravel-run
   for contender in ${CONTENDERS//,/ }; do stop "daravel-bench-$contender-run"; done' EXIT
 
-echo "== oha $OHA_VERSION: Daravel"
-stop daravel-bench-serve
-docker run -d --name daravel-bench-serve --network host --ulimit nofile="$NOFILE" \
-  -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
-  -w /src/bench "$DART_IMAGE" sh -c "exec dart run bin/bench.dart --serve --skip-build \
-    --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS --isolates=$WORKERS --port=$PORT" \
-  >/dev/null
-wait_up daravel-bench-serve
-oha_all daravel
-stop daravel-bench-serve
+for engine in ${ENGINES//,/ }; do
+  echo "== oha $OHA_VERSION: Daravel, $engine"
+  name=daravel
+  [ "$engine" = io ] || name="daravel-$engine"
+  stop daravel-bench-serve
+  docker run -d --name daravel-bench-serve --network host --ulimit nofile="$NOFILE" \
+    -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
+    -w /src/bench "$DART_IMAGE" sh -c "exec dart run bin/bench.dart --serve --skip-build \
+      --engine=$engine --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
+      --isolates=$WORKERS --port=$PORT" >/dev/null
+  wait_up daravel-bench-serve
+  oha_all "$name"
+  stop daravel-bench-serve
+done
 
 echo "== oha $OHA_VERSION: Laravel Octane"
 stop daravel-bench-laravel-run
@@ -264,16 +272,20 @@ done
 # equivalent to compare. Reuses the AOT build and the seeded SQLite
 # database the last compare.sh left in $WORK.
 for run in $(seq 1 "$RUNS"); do
-  echo "== Overload run $run of $RUNS"
-  docker run --rm --network host --ulimit nofile="$NOFILE" \
-    -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
-    -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
-      --skip-build --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
-      --isolates=1,$WORKERS --duration=$DURATION --scenarios=11,12 \
-      --overload-connections=$OVERLOAD_CONNECTIONS --max-in-flight=$MAX_IN_FLIGHT \
-      --max-queue-delay=$MAX_QUEUE_DELAY --out=/data/overload.json"
-  mkdir -p "$OUT/overload/$run"
-  cp "$WORK/data/overload.json" "$OUT/overload/$run/daravel.json"
+  for engine in ${ENGINES//,/ }; do
+    echo "== Overload run $run of $RUNS, $engine"
+    name=daravel
+    [ "$engine" = io ] || name="daravel-$engine"
+    docker run --rm --network host --ulimit nofile="$NOFILE" \
+      -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
+      -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
+        --skip-build --engine=$engine --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
+        --isolates=1,$WORKERS --duration=$DURATION --scenarios=11,12 \
+        --overload-connections=$OVERLOAD_CONNECTIONS --max-in-flight=$MAX_IN_FLIGHT \
+        --max-queue-delay=$MAX_QUEUE_DELAY --out=/data/overload.json"
+    mkdir -p "$OUT/overload/$run"
+    cp "$WORK/data/overload.json" "$OUT/overload/$run/$name.json"
+  done
 done
 
 # --- 4. The report.

@@ -29,6 +29,10 @@ import 'package:path/path.dart' as p;
 /// cores the server kept busy (`server_cores`), as Daravel's results do on
 /// Linux.
 ///
+/// `--engine=native` serves the Daravel servers with the native engine
+/// (`daravel_native`, its own core) instead of `dart:io`; their results then
+/// name the target `daravel-native`.
+///
 /// `--connections=16,64,256,1024` measures every scenario at each of those
 /// connection counts (the saturation curve of `bench/public.sh`); each
 /// result names its count.
@@ -102,6 +106,10 @@ Future<void> main(List<String> args) async {
     'HTTP_MAX_QUEUE_DELAY': '0',
     // Nor a handler limit, which a worker sets itself unless told not to.
     'HTTP_MAX_CONCURRENCY': '0',
+    'DARAVEL_ENGINE': options.native ? 'native' : 'io',
+    // Named, so that a build without the core fails instead of being
+    // measured with another library.
+    if (options.native) 'HTTP_NATIVE_BACKEND': 'core',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
 
@@ -233,8 +241,16 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  if (options.native) {
+    for (final result in results) {
+      if (result['scenario'] != '0-dartio-ping') {
+        result['target'] = 'daravel-native';
+      }
+    }
+  }
   final report = {
     'meta': {
+      'engine': options.native ? 'native' : 'io',
       'date': DateTime.now().toUtc().toIso8601String(),
       'dart': Platform.version.split(' ').first,
       'os': '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
@@ -768,6 +784,7 @@ final class _Options {
     required this.maxInFlight,
     required this.maxQueueDelay,
     required this.openLoopFactor,
+    required this.native,
     this.out,
     this.compare,
     this.database,
@@ -825,6 +842,11 @@ final class _Options {
         milliseconds: int.parse(value('max-queue-delay') ?? '50'),
       ),
       openLoopFactor: double.parse(value('open-loop-factor') ?? '1.5'),
+      native: switch (value('engine') ?? 'io') {
+        'io' => false,
+        'native' => true,
+        final other => throw FormatException('--engine=$other: io or native'),
+      },
     );
   }
 
@@ -834,6 +856,9 @@ final class _Options {
       scenarios.any((id) => scenario.startsWith('$id-'));
 
   final Duration duration;
+
+  /// `--engine=native`: the Daravel servers run on `daravel_native`.
+  final bool native;
 
   /// Connection counts, each measured in turn (`--connections=16,64`).
   final List<int> connections;

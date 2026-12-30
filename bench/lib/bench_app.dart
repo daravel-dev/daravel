@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 
 /// `users` row of the benchmark database.
@@ -118,6 +119,8 @@ ApplicationBuilder _benchBuilder() =>
     Application.configure(basePath: Directory.current.path)
         .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
         .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
+        // Serves only with DARAVEL_ENGINE=native (`bench.dart --engine`).
+        .withNativeEngine()
         .withMigrations(const [
           CreateBenchTables(),
           CreatePersonalAccessTokensTable(),
