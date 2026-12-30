@@ -88,6 +88,8 @@ void _tests(
       disk = _HeldDisk(LocalDisk('held', '${dir.path}/held'));
       App.make<StorageManager>().extend('held', () => disk);
       final schema = SchemaBuilder(await DB.manager.connection());
+      // A rollback keeps a table with rows, as a test on a server leaves it.
+      await schema.dropIfExists('media');
       for (final migration in const [_CreateAlbums(), CreateMediaTable()]) {
         await migration.down(schema);
         await migration.up(schema);
