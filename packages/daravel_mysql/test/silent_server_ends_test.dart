@@ -96,6 +96,20 @@ void main() {
     await untilOpen(0);
   });
 
+  test('a pool that is being closed for good lends nothing', () async {
+    server = await FakeMySql.start();
+    addTearDown(server.close);
+    final pool = wire(max: 2);
+    final held = await pool.lend();
+    await pool.giveBack(await pool.lend());
+    expect(pool.idleConnectionsQty, 1);
+    final closing = pool.closeForGood();
+    expect(pool.takeReady(), isNull);
+    expect(await _end(pool.lend()), isA<Exception>());
+    await closing;
+    expect(held.connection.connected, isFalse);
+  });
+
   test('a driver that is closed ends a statement the server does not answer, '
       'once the time to finish is up', () async {
     final db = await open(

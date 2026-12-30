@@ -374,7 +374,7 @@ class MySQLConnectionPool {
   ///
   /// Daravel: whoever takes it gives it back with [giveBack].
   LentConnection? takeReady() {
-    if (_idleConnections.isEmpty) {
+    if (_isOver || _idleConnections.isEmpty) {
       return null;
     }
     final pooled = _idleConnections.first;
@@ -411,6 +411,7 @@ class MySQLConnectionPool {
       void Function(void Function() leave)? waits]) async {
     order ??= _came++;
     while (true) {
+      if (_isOver) throw MySQLClientException('Connection closed');
       // if there is idle connection, return it
       if (_idleConnections.isNotEmpty) {
         final pooled = _idleConnections.removeAt(0);
