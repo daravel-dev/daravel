@@ -62,9 +62,9 @@ row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
 the model's Laravel class (`App\Models\User`). A token created by Laravel
 authenticates in Daravel and the other way round. `SANCTUM_TOKEN_PREFIX`
 adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
-global lifetime. A token whose `expires_at` is `NULL` (or PostgreSQL's
-`infinity`) never expires; one whose `expires_at` is no date counts as
-expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
+global lifetime. Without it, a token whose `expires_at` is `NULL` (or
+PostgreSQL's `infinity`) never expires; one whose `expires_at` is no date
+counts as expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `pruneExpired` are available on `Auth.tokenGuard()`. There is no
 `sanctum:prune-expired` command: call
 `Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` from the
@@ -153,7 +153,7 @@ texts count as one.
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
-or EdDSA or ES256 with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
+or [EdDSA or ES256](#es256) with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
 `alg: none`, algorithms without a configured key, bad signatures and expired
 tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 (comma-separated, `exp` by default, as tymon/jwt-auth's `required_claims`;
@@ -312,9 +312,9 @@ void apiRoutes(Router router) {
 
 `Mw.throttle('login')` is the limiter `login` of `withRateLimits`, 5 attempts a
 minute for an e-mail address and a client in a project from `dartisan new`.
-Keep one on every route that checks a password or a code. It holds while the
-store of the limits is down too, then on [each server by
-itself](routing.md#rate-limiting).
+Keep one on every route that checks a password or a code. While the store of
+the limits is down, that limiter refuses every login (`failsClosed()`); without
+it, [each server counts by itself](routing.md#rate-limiting).
 
 In a project from `dartisan new` the controller and the routes are there
 already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
@@ -350,6 +350,14 @@ curve other than P-256. A service that only verifies sets
 `JWT_PUBLIC_KEY` alone. In code, `Es256JwtKey.fromPem(privateKey:,
 publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
 JWKS lists them) make the key for a `JwtCodec`.
+
+`JWT_ALGO=EdDSA` takes no PEM but the base64 of the 32 bytes of each key:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
 
 The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
 `libcrypto` signs and verifies, some thirty times as fast as the Dart

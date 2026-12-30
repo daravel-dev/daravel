@@ -452,7 +452,8 @@ final class AuthManager {
       if (publicKey == null || publicKey.isEmpty) {
         throw const ConfigException(
           'JWT_ALGO=EdDSA requires JWT_PUBLIC_KEY (and JWT_PRIVATE_KEY to '
-          'sign). Generate them with `dartisan jwt:keygen`.',
+          'sign): the base64 of `publicKey` and `seed` of '
+          '`Ed25519JwtKey.generate()`.',
         );
       }
       final seed = config.jwtPrivateKey;
@@ -463,8 +464,9 @@ final class AuthManager {
           return base64.decode(value);
         } on FormatException {
           throw ConfigException(
-            'JWT_ALGO=EdDSA: $name is not base64. Generate the keys with '
-            '`dartisan jwt:keygen`.',
+            'JWT_ALGO=EdDSA: $name is not base64. JWT_PUBLIC_KEY and '
+            'JWT_PRIVATE_KEY are the base64 of `publicKey` and `seed` of '
+            '`Ed25519JwtKey.generate()`.',
           );
         }
       }

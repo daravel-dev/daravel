@@ -733,6 +733,45 @@ void main() {
       expect(ed25519DerivationsOf(key), 1);
     });
 
+    test('a missing and a broken key say how a pair is made', () async {
+      final made = await Ed25519JwtKey.generate();
+      final (key, seed) = (
+        base64.encode(made.publicKey),
+        base64.encode(made.seed!),
+      );
+      Future<String> issue(Map<String, String> keys) async {
+        final auth = AuthManager(
+          AuthConfig.fromEnv(Env.fromMap({'JWT_ALGO': 'EdDSA', ...keys})),
+        );
+        return auth.defaultJwtCodec().sign({'sub': '7'});
+      }
+
+      for (final keys in [
+        <String, String>{},
+        {'JWT_PUBLIC_KEY': '*'},
+        {'JWT_PUBLIC_KEY': key, 'JWT_PRIVATE_KEY': '*'},
+      ]) {
+        await expectLater(
+          issue(keys),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('`Ed25519JwtKey.generate()`'),
+                isNot(contains('dartisan')), // It has no such command.
+              ),
+            ),
+          ),
+          reason: '$keys',
+        );
+      }
+      expect(
+        await issue({'JWT_PUBLIC_KEY': key, 'JWT_PRIVATE_KEY': seed}),
+        isNotEmpty,
+      );
+    });
+
     test('a JWT_PRIVATE_KEY of another pair than JWT_PUBLIC_KEY issues no '
         'token', () async {
       final app = await boot(seed2);
@@ -743,7 +782,12 @@ void main() {
             isA<ConfigException>().having(
               (e) => e.message,
               'message',
-              allOf(contains('JWT_PUBLIC_KEY'), contains('JWT_PRIVATE_KEY')),
+              allOf(
+                contains('JWT_PUBLIC_KEY'),
+                contains('JWT_PRIVATE_KEY'),
+                contains('`Ed25519JwtKey.generate()`'),
+                isNot(contains('dartisan')),
+              ),
             ),
           ),
         );

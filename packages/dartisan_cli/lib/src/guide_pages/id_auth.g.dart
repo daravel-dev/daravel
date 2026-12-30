@@ -67,8 +67,9 @@ menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
 kelas Laravel milik model (`App\Models\User`). Token yang dibuat Laravel bisa
 dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
-menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
-`infinity` di PostgreSQL) tidak pernah kedaluwarsa; token yang
+menetapkan masa berlaku global. Tanpa variabel itu, token yang
+`expires_at`-nya `NULL` (atau `infinity` di PostgreSQL) tidak pernah
+kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
 `revokeCurrent`, `revokeAll`, dan `pruneExpired` tersedia di
 `Auth.tokenGuard()`. Perintah `sanctum:prune-expired` tidak ada: panggil
@@ -165,7 +166,8 @@ apakah dua teks dihitung sebagai satu.
 ## JWT
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
-`APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
+`APP_KEY`), atau [EdDSA atau ES256](#es256) dengan `JWT_PUBLIC_KEY` /
+`JWT_PRIVATE_KEY`.
 Verifikasi menolak `alg: none`, algoritma tanpa kunci yang dikonfigurasi,
 tanda tangan yang salah, dan token kedaluwarsa. Token juga harus memuat
 klaim di `JWT_REQUIRED_CLAIMS` (dipisah koma, `exp` secara bawaan, seperti
@@ -332,9 +334,10 @@ void apiRoutes(Router router) {
 
 `Mw.throttle('login')` adalah limiter `login` dari `withRateLimits`: di proyek
 dari `dartisan new`, 5 percobaan per menit untuk satu alamat email dan satu
-klien. Pasang limiter di setiap route yang memeriksa password atau kode. Batas
-ini tetap berlaku saat store penyimpan batas tidak tersedia, dan dihitung oleh
-[setiap server sendiri](routing.md#rate-limiting).
+klien. Pasang limiter di setiap route yang memeriksa password atau kode. Saat
+store penyimpan batas tidak tersedia, limiter itu menolak semua login
+(`failsClosed()`); tanpa itu, [setiap server menghitung
+sendiri](routing.md#rate-limiting).
 
 Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
@@ -373,6 +376,15 @@ memverifikasi cukup mengisi `JWT_PUBLIC_KEY`. Di kode,
 `Es256JwtKey.fromPem(privateKey:, publicKey:)` dan
 `Es256JwtKey.fromJwk({...})` (JWK dengan `crv` `P-256`, seperti yang
 dicantumkan JWKS) membuat kunci untuk `JwtCodec`.
+
+`JWT_ALGO=EdDSA` tidak memakai PEM, melainkan base64 dari 32 byte setiap
+kunci:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
 
 Tanda tangannya 64 byte `r || s` sesuai RFC 7518. Di Linux, `libcrypto`
 sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih

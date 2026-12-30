@@ -142,7 +142,8 @@ final class Ed25519JwtKey extends JwtKey {
   @override
   JwtAlgorithm get algorithm => JwtAlgorithm.eddsa;
 
-  /// Generates a fresh key pair (`dartisan jwt:keygen`).
+  /// Generates a fresh key pair: `JWT_PUBLIC_KEY` is the base64 of its
+  /// [publicKey], `JWT_PRIVATE_KEY` that of its [seed].
   static Future<Ed25519JwtKey> generate({String? kid}) async {
     final random = Random.secure();
     final seed = List<int>.generate(32, (_) => random.nextInt(256));
@@ -612,7 +613,7 @@ final class JwtCodec {
       throw const ConfigException(
         'The Ed25519 public key (JWT_PUBLIC_KEY) is not that of the private '
         'seed (JWT_PRIVATE_KEY): no token signed with it would verify. '
-        'Generate both with `dartisan jwt:keygen`.',
+        'Take both from one pair, as `Ed25519JwtKey.generate()` makes it.',
       );
     }
     _pairs[key] = true;
