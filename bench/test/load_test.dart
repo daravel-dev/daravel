@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel_bench/load.dart';
 import 'package:test/test.dart';
@@ -14,13 +15,15 @@ void main() {
     _Peer peer, {
     LoadSpec spec = const LoadSpec('GET', '/ping'),
     int connections = 2,
+    int clientIsolates = 1,
   }) => runLoad(
     peer.port,
     spec,
     connections: connections,
-    clientIsolates: 1,
+    clientIsolates: clientIsolates,
     duration: short,
     warmup: const Duration(milliseconds: 20),
+    patience: const Duration(milliseconds: 200),
   );
 
   Future<_Peer> peer(_Answer Function(int number) answer) async {
@@ -134,6 +137,32 @@ void main() {
     },
   );
 
+  test('an answer that stops half way does not hold the run', () async {
+    final server = await peer(
+      (_) => const _Answer(['HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut']),
+    );
+    final result = await load(server).timeout(const Duration(seconds: 20));
+    expect(result.requests, 0);
+    expect(result.errors, 2, reason: 'one on each connection');
+  });
+
+  test('a connection that is reset is no end of an answer', () async {
+    final server = await peer(
+      (_) => const _Answer(['HTTP/1.1 200 OK\r\n\r\nsome'], reset: true),
+    );
+    final result = await load(server, connections: 1);
+    expect(result.requests, 0);
+    expect(result.errors, greaterThan(0));
+  }, skip: Platform.isWindows ? 'dart:io tells a reset as an end there' : null);
+
+  test('every connection asked for is opened', () async {
+    final server = await peer(
+      (_) => const _Answer(['HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n']),
+    );
+    await load(server, connections: 10, clientIsolates: 4);
+    expect(server.accepted, 20, reason: 'ten in the warm-up, ten in the load');
+  });
+
   test('what is no HTTP answer is an error', () async {
     final server = await peer((_) => const _Answer(['hello\r\n\r\n']));
     final result = await load(server, connections: 1);
@@ -228,6 +257,42 @@ void main() {
     expect(server.accepted, lessThanOrEqualTo(4));
   });
 
+  test('an open loop sends nothing before it is due', () async {
+    final server = await peer(
+      (_) => const _Answer(['HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n']),
+    );
+    final result = await runOpenLoop(
+      server.port,
+      const LoadSpec('GET', '/ping'),
+      rate: 730,
+      connections: 4,
+      clientIsolates: 1,
+      duration: const Duration(milliseconds: 500),
+      warmup: const Duration(milliseconds: 100),
+    );
+    expect(result.errors, 0);
+    expect(result.percentile(0), greaterThan(0));
+  });
+
+  test('an open loop ends on time when it cannot keep its rate', () async {
+    final server = await peer(
+      (_) => const _Answer(['HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n']),
+    );
+    final clock = Stopwatch()..start();
+    final result = await runOpenLoop(
+      server.port,
+      const LoadSpec('GET', '/ping'),
+      rate: 5e6,
+      connections: 2,
+      clientIsolates: 1,
+      duration: const Duration(milliseconds: 300),
+      warmup: const Duration(milliseconds: 20),
+      grace: const Duration(milliseconds: 100),
+    );
+    expect(clock.elapsedMilliseconds, lessThan(1500));
+    expect(result.requests + result.errors, 1500000);
+  });
+
   test('an open loop counts what a silent server never answered', () async {
     final server = await peer((_) => const _Answer([]));
     final result = await runOpenLoop(
@@ -246,12 +311,13 @@ void main() {
 }
 
 /// An answer in the [parts] it is written in, a moment apart; with [close]
-/// the connection ends after it.
+/// the connection ends after it, with [reset] it breaks off.
 final class _Answer {
-  const _Answer(this.parts, {this.close = false});
+  const _Answer(this.parts, {this.close = false, this.reset = false});
 
   final List<String> parts;
   final bool close;
+  final bool reset;
 }
 
 typedef _Request = ({
@@ -304,6 +370,22 @@ final class _Peer {
       }
       if (answer.close) {
         await socket.close();
+      }
+      if (answer.reset) {
+        await socket.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+        // SO_LINGER with no time: closing sends a reset, not an end.
+        socket.setRawOption(
+          RawSocketOption(
+            RawSocketOption.levelSocket,
+            Platform.isLinux ? 13 : 0x80,
+            Uint8List.fromList([
+              1, 0, 0, 0, //
+              if (!Platform.isWindows) ...[0, 0, 0, 0],
+            ]),
+          ),
+        );
+        socket.destroy();
       }
     }
 

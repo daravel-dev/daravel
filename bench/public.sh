@@ -184,6 +184,7 @@ done
 
 # --- 1. Repeated runs: the median and spread of every scenario. The first
 # one builds what all of them measure.
+unset KEEP_BUILD
 for run in $(seq 1 "$RUNS"); do
   echo "== Run $run of $RUNS"
   ROTATE=$((run - 1)) CONTROL=1 CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
@@ -214,7 +215,7 @@ cp "$WORK/data"/*.json "$OUT/curve/"
 # build and the seeded database in $WORK.
 wait_up() { # container
   for _ in $(seq 1 600); do
-    if curl -fs -o /dev/null "http://127.0.0.1:$PORT/up"; then return 0; fi
+    if curl -fs -m 5 -o /dev/null "http://127.0.0.1:$PORT/up"; then return 0; fi
     sleep 0.2
   done
   echo "Nothing answered /up on port $PORT. The log of $1:" >&2

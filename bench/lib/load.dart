@@ -138,6 +138,9 @@ final class LoadResult {
 /// warm-up ends and when the load ends, for [LoadResult.serverCores].
 /// [clientCpu] gives the same for this process, for [LoadResult.clientCores];
 /// [clientLimit] is what that can be at most.
+///
+/// An answer that is not whole [patience] after the load has ended counts as
+/// an error: a server that hangs does not hold the run.
 Future<LoadResult> runLoad(
   int port,
   LoadSpec spec, {
@@ -149,12 +152,14 @@ Future<LoadResult> runLoad(
   int? Function()? serverCpu,
   int? Function()? clientCpu,
   int? clientLimit,
+  Duration patience = const Duration(seconds: 10),
 }) async {
-  final perIsolate = max(1, connections ~/ clientIsolates);
+  final shares = _shares(connections, clientIsolates);
   // With [ports] > 1 (servers on consecutive ports, `APP_PROCESSES`), client
   // isolate i loads port + i % ports, as a proxy would spread connections.
-  Future<_WorkerResult> spawn(int i, Duration d) =>
-      Isolate.run(() => _worker(port + i % ports, spec, perIsolate, d));
+  Future<_WorkerResult> spawn(int i, Duration d) => Isolate.run(
+    () => _worker(port + i % ports, spec, shares[i], d, patience),
+  );
   await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, warmup),
   ]);
@@ -184,6 +189,12 @@ Future<LoadResult> runLoad(
 }
 
 typedef _WorkerResult = ({int ok, int errors, int shed, List<int> latencies});
+
+/// How many of [connections] each of [isolates] opens: one at least.
+List<int> _shares(int connections, int isolates) => [
+  for (var i = 0; i < isolates; i++)
+    max(1, connections ~/ isolates + (i < connections % isolates ? 1 : 0)),
+];
 
 /// The requests of [spec] as bytes. They ask for no compressed answer, so
 /// that no server is measured at compressing.
@@ -234,6 +245,7 @@ Future<_WorkerResult> _worker(
   LoadSpec spec,
   int connections,
   Duration duration,
+  Duration patience,
 ) async {
   final requests = _Requests(spec, port, Isolate.current.hashCode);
   // Not the wall clock, which a virtual machine may set while it runs.
@@ -243,10 +255,15 @@ Future<_WorkerResult> _worker(
   var ok = 0;
   var errors = 0;
   var shed = 0;
+  final all = [for (var c = 0; c < connections; c++) LoadConnection(port)];
+  final late = Timer(duration + patience, () {
+    for (final connection in all) {
+      connection.giveUp();
+    }
+  });
   await Future.wait([
-    for (var c = 0; c < connections; c++)
+    for (final connection in all)
       () async {
-        final connection = LoadConnection(port);
         while (true) {
           final sent = clock.elapsedMicroseconds;
           if (sent >= end) {
@@ -272,6 +289,7 @@ Future<_WorkerResult> _worker(
         connection.close();
       }(),
   ]);
+  late.cancel();
   return (ok: ok, errors: errors, shed: shed, latencies: latencies);
 }
 
@@ -298,7 +316,7 @@ Future<LoadResult> runOpenLoop(
   Duration warmup = const Duration(seconds: 2),
   Duration grace = const Duration(seconds: 2),
 }) async {
-  final perIsolate = max(1, connections ~/ clientIsolates);
+  final shares = _shares(connections, clientIsolates);
   final perRate = rate / clientIsolates;
   final parts = await Future.wait([
     for (var i = 0; i < clientIsolates; i++)
@@ -306,7 +324,7 @@ Future<LoadResult> runOpenLoop(
         () => _openWorker(
           port,
           spec,
-          perIsolate,
+          shares[i],
           perRate,
           warmup,
           duration,
@@ -408,16 +426,24 @@ Future<_WorkerResult> _openWorker(
 
   // The load, each request at its due time, without waiting for answers.
   final start = clock.elapsedMicroseconds;
+  final end = start + (duration + grace).inMicroseconds;
   final interval = 1e6 / rate;
   final total = (duration.inMicroseconds / interval).floor();
-  for (var i = 0; i < total; i++) {
-    final due = start + (i * interval).round();
-    final wait = due - clock.elapsedMicroseconds;
-    if (wait > 0) {
-      await Future<void>.delayed(Duration(microseconds: wait));
-    } else if (i % 64 == 0) {
+  var sent = 0;
+  for (; sent < total; sent++) {
+    final due = start + (sent * interval).round();
+    var wait = due - clock.elapsedMicroseconds;
+    if (wait <= 0 && sent % 64 == 0) {
       // Behind schedule: still let answers in now and then.
       await Future<void>.delayed(Duration.zero);
+      if (clock.elapsedMicroseconds >= end) {
+        break;
+      }
+    }
+    // A timer knows whole milliseconds only and comes up to one too early.
+    while (wait > 0) {
+      await Future<void>.delayed(Duration(microseconds: wait));
+      wait = due - clock.elapsedMicroseconds;
     }
     outstanding++;
     if (idle.isEmpty) {
@@ -426,12 +452,11 @@ Future<_WorkerResult> _openWorker(
       unawaited(serve(idle.removeLast(), due));
     }
   }
-  final end = clock.elapsedMicroseconds + grace.inMicroseconds;
   while (outstanding > 0 && clock.elapsedMicroseconds < end) {
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
   closed = true;
-  errors += outstanding;
+  errors += outstanding + total - sent;
   for (final connection in all) {
     connection.close();
   }

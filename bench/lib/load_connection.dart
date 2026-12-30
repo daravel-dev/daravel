@@ -39,7 +39,7 @@ final class LoadConnection {
     socket.done.ignore();
     socket.listen(
       (bytes) => _take(socket, bytes),
-      onError: (Object _) => _end(socket),
+      onError: (Object _) => _end(socket, isBroken: true),
       onDone: () => _end(socket),
     );
     _socket = socket;
@@ -77,11 +77,11 @@ final class LoadConnection {
     waiting.complete(status);
   }
 
-  void _end(Socket socket) {
+  void _end(Socket socket, {bool isBroken = false}) {
     if (!identical(socket, _socket)) {
       return;
     }
-    final isWhole = _answer.endsWithConnection;
+    final isWhole = _answer.endsWithConnection && !isBroken;
     final status = _answer.status;
     close();
     final waiting = _waiting;
@@ -101,6 +101,17 @@ final class LoadConnection {
     _socket?.destroy();
     _socket = null;
     _answer.clear();
+  }
+
+  /// Ends the connection, and the wait for an answer on it with an error.
+  void giveUp() {
+    close();
+    final waiting = _waiting;
+    _waiting = null;
+    waiting?.completeError(
+      const HttpException('No whole answer in time.'),
+      StackTrace.empty,
+    );
   }
 }
 

@@ -843,10 +843,15 @@ final class _Options {
           .split(',')
           .map(int.parse)
           .toList(),
-      clientIsolates: int.parse(
-        value('client-isolates') ??
-            '${max(2, Platform.numberOfProcessors ~/ 2)}',
-      ),
+      clientIsolates: switch (value('client-isolates')) {
+        final given? => int.parse(given),
+        // One for each CPU this process is pinned to, or half of the
+        // machine, which it shares with the server.
+        null => switch (_allowedCpus()) {
+          final allowed when allowed < Platform.numberOfProcessors => allowed,
+          final all => max(2, all ~/ 2),
+        },
+      },
       isolates: (value('isolates') ?? '1,4').split(',').map(int.parse).toList(),
       processes: int.parse(value('processes') ?? '1'),
       scenarios: (value('scenarios') ?? '1,2,3,4,5,6,7,8,11,12,13').split(','),

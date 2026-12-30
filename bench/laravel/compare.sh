@@ -186,7 +186,7 @@ measure() { # container target workers description
   # setting makes Octane exit on boot, and the load would only see errors).
   local up=""
   for _ in $(seq 1 120); do
-    up=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/up" || true)
+    up=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/up" || true)
     [ "$up" = 200 ] && break
     # Exited already: its log says why.
     [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || break
@@ -258,7 +258,8 @@ before() { # workers
   # The route of scenario 14 is younger than some tags: without it every
   # request would count as an error.
   if ! grep -q "'/session'" "$BEFORE_TREE/bench/lib/bench_app.dart"; then
-    SCENARIOS=$(tr ',' '\n' <<<"$SCENARIOS" | grep -vx 14 | paste -sd,)
+    SCENARIOS=$(tr ',' '\n' <<<"$SCENARIOS" | sed '/^14$/d' | paste -sd,)
+    [ -n "$SCENARIOS" ] || return 0
   fi
   if [ "$DB" = pgsql ]; then
     docker exec daravel-bench-postgres sh -c "dropdb --if-exists --force -p $PG_PORT -U bench before &&
