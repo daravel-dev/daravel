@@ -161,6 +161,23 @@ void paginationTotalTests(DatabaseOpener open) {
     }
   });
 
+  test("SQLite's max() and min() of several values are none", () {
+    for (final (sql, one) in [
+      ('max(n, (SELECT 0)) AS c', false),
+      ("min(n, ')', 1)", false),
+      ('max(coalesce(n, 0))', true),
+      ('max(count(*), 1)', true),
+      ('max(n, 0), sum(n)', true),
+      ('total(n)', true),
+    ]) {
+      expect(
+        QueryGrammar.givesOneRow(RawExpression(sql), dialect: .sqlite),
+        one,
+        reason: sql,
+      );
+    }
+  });
+
   test("one in MySQL's comment or string is none", () async {
     const texts = [
       'total_items.id, total_parts.id # count(*)',

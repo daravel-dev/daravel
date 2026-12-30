@@ -738,6 +738,21 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(await ids(), [1, 2, 4, 5, 6]);
     });
 
+    test("SQLite's max() of several values may order the rows", () async {
+      if (db.dialectOf() != SqlDialect.sqlite) {
+        return;
+      }
+      for (final call in ['max(id, (select 0))', 'MIN(id, (select 9), 8)']) {
+        final last = await posts().max('id');
+        final query = posts()
+            .selectRaw('$call as ranked')
+            .orderBy('ranked', 'desc')
+            .limit(1);
+        expect(await query.delete(), 1, reason: call);
+        expect(await posts().where('id', last).count(), 0, reason: call);
+      }
+    });
+
     test('a selected aggregate that no order reads is left out', () async {
       final query = posts().selectRaw('count(*) as total').orderBy('id');
       expect(await query.limit(2).delete(), 2);

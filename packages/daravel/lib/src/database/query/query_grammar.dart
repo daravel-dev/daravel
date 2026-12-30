@@ -1405,6 +1405,12 @@ abstract class QueryGrammar {
     caseSensitive: false,
   );
 
+  // SQLite's `max(a, b)` and `min(a, b)` are functions of one row.
+  static final RegExp _ofSeveral = RegExp(
+    r'^(?:max|min)\s*\(',
+    caseSensitive: false,
+  );
+
   static final RegExp _selects = RegExp(
     r'\(\s*(?:select|with)\b',
     caseSensitive: false,
@@ -1442,10 +1448,15 @@ abstract class QueryGrammar {
       } else if (i == 0 || !_word.hasMatch(sql[i - 1])) {
         final call = _aggregateCall.matchAsPrefix(sql, i);
         if (call != null) {
-          if (!_isWindow(sql, _closing(sql, call.end - 1, skip) + 1, skip)) {
+          final close = _closing(sql, call.end - 1, skip);
+          if (!_isWindow(sql, close + 1, skip) &&
+              !(dialect == SqlDialect.sqlite &&
+                  _ofSeveral.hasMatch(call[0]!) &&
+                  Projection.parts(sql.substring(call.end, close)).length >
+                      1)) {
             return true;
           }
-          // An aggregate may be in the window function's arguments.
+          // An aggregate may be in the arguments of either.
           i = call.end - 1;
         }
       }
