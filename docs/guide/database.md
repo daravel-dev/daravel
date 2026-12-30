@@ -117,8 +117,15 @@ await DB.transaction(() async {
 ```
 
 The server does not check afterwards what was written meanwhile, and a
-`SET` or a `USE` outside `DB.transaction` stays on its connection as before,
-but for `time_zone` (see [Session time zone](#session-time-zone)).
+`SET` outside `DB.transaction` stays on its connection as before, but for
+`time_zone` (see [Session time zone](#session-time-zone)).
+
+A `USE` outside `DB.transaction` holds for that one connection of the pool
+only, and can be gone at any time: the next query may get another connection,
+and the pool closes one that is old, was lost, or on which a `SET` or a script
+named `time_zone`, if only to read it or in a comment. Another request may get
+it as well. Do not build on it: name the database in the query (`other.table`),
+or configure a connection for it.
 
 ### Session time zone
 
@@ -2792,8 +2799,9 @@ turns autocommit off succeeds, but its connection is closed too, and the log
 says so once. On a connection that opens with autocommit off, as
 `init_commands` can ask, each call outside `DB.transaction` is a transaction
 of its own: a `COMMIT` follows a call that succeeds, and what a call wrote that
-fails is rolled back. SQLite has one connection, where the transaction stays
-open for the queries that follow.
+fails is rolled back. A connection where a query has turned autocommit on is
+closed after it. SQLite has one connection, where the transaction stays open
+for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
@@ -3080,7 +3088,12 @@ On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
 1020 on MariaDB 11.6 or newer, for a row changed since the transaction first
 read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
-in the body fails, and so does the commit.
+in the body fails, and so does the commit. A lock wait timeout (1205) undoes
+only its statement, unless the server runs with `innodb_rollback_on_timeout`:
+then it is as with a deadlock. Behind a proxy that does not pass on whether a
+transaction is open, Daravel cannot know that the server has undone it, and what
+a body that caught the 1205 writes after it can be saved without the rest: with
+that setting, and such a proxy, catch it around `DB.transaction` too.
 
 ### When nobody knows whether it committed
 

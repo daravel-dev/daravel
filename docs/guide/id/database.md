@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:01f6c9753f2f -->
+<!-- sha256:a1aff2af2bb3 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -126,9 +126,17 @@ await DB.transaction(() async {
 });
 ```
 
-Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` atau
-`USE` di luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
+Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
 kecuali `time_zone` (lihat [Zona waktu session](#zona-waktu-session)).
+
+`USE` di luar `DB.transaction` hanya berlaku untuk satu koneksi pool itu, dan
+bisa hilang kapan saja: query berikutnya bisa mendapat koneksi lain, dan pool
+menutup koneksi yang sudah tua, yang terputus, atau yang menjalankan `SET` atau
+skrip yang menyebut `time_zone`, walaupun hanya untuk membacanya atau di dalam
+komentar. Request lain juga bisa mendapat koneksi itu. Jangan mengandalkannya:
+sebut database-nya di dalam query (`other.table`), atau buat konfigurasi koneksi
+sendiri untuknya.
 
 ### Zona waktu session
 <!-- sha256:1a1519706a0e -->
@@ -2975,7 +2983,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:1efad8bfb9ab -->
+<!-- sha256:547695cf093e -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -3008,7 +3016,8 @@ MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
 juga ditutup, dan log menyebutnya satu kali. Pada koneksi yang sejak dibuka
 autocommit-nya mati, misalnya lewat `init_commands`, setiap panggilan di luar
 `DB.transaction` adalah transaksi sendiri: panggilan yang berhasil diikuti
-`COMMIT`, dan yang ditulis panggilan yang gagal di-rollback. SQLite punya satu
+`COMMIT`, dan yang ditulis panggilan yang gagal di-rollback. Koneksi yang
+autocommit-nya dinyalakan oleh sebuah query ditutup sesudahnya. SQLite punya satu
 koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
@@ -3282,7 +3291,7 @@ Empat hal tidak terlihat atau tidak ditolak:
   error yang berbeda dari di server.
 
 ## Mengulang transaksi
-<!-- sha256:7716b0f0cb08 -->
+<!-- sha256:40cc48b900fc -->
 
 ```dart
 await DB.transaction(() async {
@@ -3318,7 +3327,12 @@ Di MySQL dan MariaDB, deadlock (juga error 1206, tabel lock yang penuh, dan erro
 kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
 error itu, semua statement berikutnya di dalam callback gagal, begitu juga
-commit-nya.
+commit-nya. Lock wait timeout (1205) hanya membatalkan statement-nya, kecuali
+server berjalan dengan `innodb_rollback_on_timeout`: maka sama seperti deadlock.
+Di belakang proxy yang tidak meneruskan apakah sebuah transaksi masih terbuka,
+Daravel tidak bisa tahu bahwa server sudah membatalkannya, dan yang ditulis
+callback setelah menangkap 1205 itu bisa tersimpan tanpa bagian yang lain: dengan
+setelan itu dan proxy seperti itu, tangkap juga di luar `DB.transaction`.
 
 `query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah
 dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
