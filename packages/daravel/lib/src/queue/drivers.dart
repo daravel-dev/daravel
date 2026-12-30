@@ -1111,6 +1111,9 @@ final class DatabaseQueue
   /// Counts [stopWaiting]: what was being opened before the last is not used.
   int _stops = 0;
 
+  /// Until when the subscription being opened may take.
+  Timer? _listenDeadline;
+
   /// No `LISTEN` before this (wall clock): set after one failed or dropped.
   DateTime? _listenAfter;
 
@@ -1176,39 +1179,47 @@ final class DatabaseQueue
         (after != null && DateTime.now().isBefore(after))) {
       return;
     }
-    final Stream<String>? stream;
+    // Not `Future.timeout`, whose timer [stopWaiting] could not cancel: it
+    // would keep the process of a worker that has stopped alive.
+    final tooLate = Completer<Never>()..future.ignore();
+    final deadline = _listenDeadline = Timer(
+      _listenPatience,
+      () => tooLate.completeError(TimeoutException('No answer to a LISTEN')),
+    );
     try {
       // One that comes later is not listened to, and so holds no connection.
-      stream = await db
-          .notifications(_channel, connection: connection)
-          .timeout(_listenPatience);
+      final stream = await Future.any([
+        db.notifications(_channel, connection: connection),
+        tooLate.future,
+      ]);
+      if (stops != _stops) {
+        return; // Nobody waits any more, and nobody would close it.
+      }
+      if (stream == null) {
+        _notifiable = false;
+        return;
+      }
+      _notifications = stream.listen(
+        (queue) {
+          for (final waiter
+              in _waiting.remove(queue) ?? const <Completer<void>>[]) {
+            if (!waiter.isCompleted) {
+              waiter.complete();
+            }
+          }
+        },
+        // A dropped connection: sleep and poll, and listen again later.
+        onError: (Object _) => unawaited(_dropNotifications(retry: true)),
+        onDone: () => unawaited(_dropNotifications(retry: true)),
+      );
+      _listenAfter = null;
     } on Object {
       if (stops == _stops) {
         _listenAfter = DateTime.now().add(listenRetry);
       }
-      return;
+    } finally {
+      deadline.cancel();
     }
-    if (stops != _stops) {
-      return; // Nobody waits any more, and nobody would close it.
-    }
-    if (stream == null) {
-      _notifiable = false;
-      return;
-    }
-    _listenAfter = null;
-    _notifications = stream.listen(
-      (queue) {
-        for (final waiter
-            in _waiting.remove(queue) ?? const <Completer<void>>[]) {
-          if (!waiter.isCompleted) {
-            waiter.complete();
-          }
-        }
-      },
-      // A dropped connection: sleep and poll, and listen again later.
-      onError: (Object _) => unawaited(_dropNotifications(retry: true)),
-      onDone: () => unawaited(_dropNotifications(retry: true)),
-    );
   }
 
   Future<void> _dropNotifications({bool retry = false}) async {
@@ -1223,6 +1234,7 @@ final class DatabaseQueue
   @override
   Future<void> stopWaiting() async {
     _stops++;
+    _listenDeadline?.cancel();
     _subscribed();
     _listenAfter = null;
     _notifiable = true;

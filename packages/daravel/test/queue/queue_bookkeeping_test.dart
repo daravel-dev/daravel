@@ -231,6 +231,9 @@ final class FakeNotifying implements NotifyingDriver {
   Completer<void>? silent;
   final List<StreamController<String>> listens = [];
 
+  /// Gives the same stream to everybody.
+  bool same = false;
+
   @override
   String get name => 'fake';
   @override
@@ -249,6 +252,9 @@ final class FakeNotifying implements NotifyingDriver {
   Future<void> close() async {}
   @override
   Stream<String> listen(String channel) {
+    if (same && listens.isNotEmpty) {
+      return listens.first.stream;
+    }
     final controller = StreamController<String>();
     listens.add(controller);
     return controller.stream;
@@ -1598,6 +1604,40 @@ void main() {
         driver.listens.where((listen) => listen.hasListener),
         hasLength(1),
       );
+    });
+
+    test(
+      'a stream that cannot be listened to is a LISTEN that failed',
+      () async {
+        driver.same = true;
+        final queue = DatabaseQueue(db);
+        await queue.waitForWork(['default'], Duration.zero);
+        await queue.stopWaiting();
+        await queue.waitForWork(['default'], Duration.zero);
+        await pumpEventQueue();
+        await queue.stopWaiting();
+      },
+    );
+
+    test('a worker that has stopped waits for no answer', () async {
+      final timers = <Timer>[];
+      driver.silent = Completer();
+      await runZoned(
+        () async {
+          final queue = DatabaseQueue(db);
+          await queue.waitForWork(['default'], Duration.zero);
+          await queue.stopWaiting();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            timers.add(timer);
+            return timer;
+          },
+        ),
+      );
+      expect(timers, isNotEmpty);
+      expect(timers.where((timer) => timer.isActive), isEmpty);
     });
 
     test('a dropped LISTEN is opened again after listenRetry', () async {
