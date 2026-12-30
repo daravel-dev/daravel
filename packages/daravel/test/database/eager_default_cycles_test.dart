@@ -209,6 +209,35 @@ void main() {
     expect(under(deepest.first), isEmpty);
   });
 
+  test('a tree whose levels come from one query keeps its leaves', () async {
+    final all = await _Folder.definition
+        .query(db: db)
+        .whereIn('id', [1, 2])
+        .orderBy('id')
+        .get();
+    List<_Folder> under(_Folder folder) =>
+        folder.related<List<_Folder>>('children');
+    for (final second in [under(all.first).single, all.last]) {
+      final third = under(second).single;
+      expect(under(third).map((f) => f.key), [4, 5]);
+      expect(under(under(third).last), isEmpty);
+    }
+  });
+
+  test('a tree beside rows that are each other\'s parent', () async {
+    final all = await _Folder.definition
+        .query(db: db)
+        .whereIn('id', [1, 2, 8])
+        .orderBy('id')
+        .get();
+    var folder = all.first;
+    for (final key in [2, 3, 4]) {
+      folder = folder.related<List<_Folder>>('children').first;
+      expect(folder.key, key);
+    }
+    expect(folder.related<List<_Folder>>('children'), isEmpty);
+  });
+
   test('rows that are each other\'s parent end too', () async {
     final folder = (await _Folder.definition.query(db: db).find(8))!;
     final child = folder.related<List<_Folder>>('children').single;

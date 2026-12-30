@@ -1455,8 +1455,9 @@ final class ModelQuery<T extends Model> implements Subquery {
   }
 
   /// Eager loads [wants] (possibly nested `a.b.c`) onto [models]. A default
-  /// relation ([ModelDefinition.withRelations]) is not loaded again on a row
-  /// that is reached while that very relation is being loaded on it.
+  /// relation ([ModelDefinition.withRelations]) is not loaded again on the
+  /// rows it is being loaded on, when it comes back to all of them.
+
   Future<void> loadRelationsOn(
     List<Model> models,
     Map<String, RelationConstraint?> wants, {
@@ -1488,16 +1489,15 @@ final class ModelQuery<T extends Model> implements Subquery {
       final nested = {for (final key in entry.value.keys) key.split('.').first};
       // Null under a constraint, which can ask for less than the last time.
       _PlainLoad? within;
-      var parents = models;
       if (own == null) {
-        within = _PlainLoad(definition, entry.key, entry.value.keys, _within);
-        parents = within.take(models);
-        if (parents.isEmpty) {
+        final nested = entry.value.keys;
+        within = _PlainLoad(definition, entry.key, nested, _within, models);
+        if (within.isAgain) {
           continue;
         }
       }
       await relation.eagerLoad(
-        parents,
+        models,
         _db,
         nested.isEmpty && within == null
             ? own
@@ -1512,13 +1512,13 @@ final class ModelQuery<T extends Model> implements Subquery {
               },
       );
       if (autoload) {
-        Model.groupForAutoloading(relation.loadedModels(parents));
+        Model.groupForAutoloading(relation.loadedModels(models));
       }
       if (entry.value.isNotEmpty) {
         // Grouped by definition: a MorphTo loads posts and videos together,
         // and each needs its own relations.
         final byDefinition = <ModelDefinition<Model>, List<Model>>{};
-        for (final child in relation.loadedModels(parents)) {
+        for (final child in relation.loadedModels(models)) {
           byDefinition.putIfAbsent(child.modelDefinition, () => []).add(child);
         }
         for (final MapEntry(key: childDefinition, value: children)
@@ -2188,11 +2188,12 @@ typedef _Aggregate = (String, String, String, String, RelationConstraint?);
 
 /// The load of a relation without a constraint, and the one it is part of.
 /// What it brings follows from the definitions and the row alone, so the same
-/// load on the same row inside itself would go on without end: two models
-/// whose `withRelations` name each other. A tree whose rows name their
-/// children ends by itself, and is not cut.
+/// load on the same rows inside itself would go on without end: two models
+/// whose `withRelations` name each other. Any other rows, some of the same
+/// among them, can end by themselves: a tree of which one query read more
+/// than one level is not cut.
 final class _PlainLoad {
-  _PlainLoad(this.definition, this.name, this.nested, this.around);
+  _PlainLoad(this.definition, this.name, this.nested, this.around, this.models);
 
   final ModelDefinition<Model> definition;
   final String name;
@@ -2200,28 +2201,26 @@ final class _PlainLoad {
   /// The relations asked for under it.
   final Iterable<String> nested;
   final _PlainLoad? around;
-
-  List<Model> _models = const [];
+  final List<Model> models;
 
   /// The keys of the rows it loads on, made when it is met again.
-  late final Set<Object?> _keys = {for (final model in _models) model.key};
+  late final Set<Object?> _keys = {for (final model in models) model.key};
 
-  /// Those of [models] that it is not being loaded on already.
-  List<Model> take(List<Model> models) {
+  /// Whether it is part of the same load on the same rows.
+  bool get isAgain {
     for (var outer = around; outer != null; outer = outer.around) {
       if (identical(outer.definition, definition) &&
           outer.name == name &&
           outer.nested.length == nested.length &&
-          nested.every(outer.nested.contains)) {
-        final keys = outer._keys;
-        models = [
-          for (final model in models)
-            // Without its key a row cannot be told from the others.
-            if (model.key == null || !keys.contains(model.key)) model,
-        ];
+          nested.every(outer.nested.contains) &&
+          // Without its key a row cannot be told from the others.
+          !_keys.contains(null) &&
+          outer._keys.length == _keys.length &&
+          outer._keys.containsAll(_keys)) {
+        return true;
       }
     }
-    return _models = models;
+    return false;
   }
 }
 
