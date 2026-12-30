@@ -370,7 +370,9 @@ up to `minProcesses` at once, and from there by at most `balanceMaxShift`.
 A killed isolate leaves its database connections open while the process
 lives. On PostgreSQL, MySQL and MariaDB the master ends those sessions
 through the driver before it hands the job back, so their locks are
-released; `HORIZON_IDLE_TX_TIMEOUT` is the reserve on the server's side.
+released; `HORIZON_IDLE_TX_TIMEOUT` is the reserve on the server's side,
+and all there is for a worker killed in a boot that blocks its isolate:
+that one never told the master of its sessions.
 SQLite has no such call, which is why it is for development only: after
 a kill on a SQLite file queue, `dartisan horizon` stops its supervisors,
 because only a new process frees the lock. There an idle worker is also
@@ -418,8 +420,10 @@ trims them all; on a SQLite file it suits development. Every key of the
 
 A metric snapshot holds, per job name and per queue, the jobs that finished
 since the previous snapshot and their average run time. With
-`HORIZON_STORE=database` a job of the last ten seconds is counted by the next
-snapshot. The running Horizon takes one when `horizon:snapshot` asks for it:
+`HORIZON_STORE=database` a snapshot counts the jobs that were there when the
+one before it was taken: the first counts nothing, and each job shows one
+snapshot later. The running Horizon takes one when `horizon:snapshot` asks for
+it:
 
 ```dart
 // routes/console.dart

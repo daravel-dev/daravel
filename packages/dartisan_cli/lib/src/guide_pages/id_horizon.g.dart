@@ -386,7 +386,9 @@ tersisa: langsung naik sampai `minProcesses`, dan dari situ paling banyak
 Isolate yang dibunuh meninggalkan koneksi database-nya terbuka selama
 proses hidup. Pada PostgreSQL, MySQL, dan MariaDB master mengakhiri session
 itu lewat driver sebelum mengembalikan job, sehingga lock-nya dilepas;
-`HORIZON_IDLE_TX_TIMEOUT` adalah cadangan di sisi server. SQLite tidak
+`HORIZON_IDLE_TX_TIMEOUT` adalah cadangan di sisi server, dan satu-satunya
+untuk worker yang dibunuh saat boot-nya memblokir isolate: worker itu tidak
+pernah memberi tahu master tentang session-nya. SQLite tidak
 punya pemanggilan seperti itu, dan karena itulah SQLite hanya untuk
 development: setelah sebuah kill pada queue file SQLite, `dartisan horizon`
 menghentikan supervisor-nya, karena hanya proses baru yang melepas lock
@@ -438,9 +440,10 @@ dipantau kedaluwarsa dengan sendirinya.
 
 Snapshot metrik berisi, per nama job dan per queue, job yang selesai sejak
 snapshot sebelumnya dan rata-rata waktu jalannya. Dengan
-`HORIZON_STORE=database`, job dari sepuluh detik terakhir dihitung oleh
-snapshot berikutnya. Horizon yang sedang berjalan mengambil satu snapshot saat
-`horizon:snapshot` memintanya:
+`HORIZON_STORE=database`, sebuah snapshot menghitung job yang sudah ada saat
+snapshot sebelumnya diambil: snapshot pertama tidak menghitung apa pun, dan
+setiap job tampil satu snapshot kemudian. Horizon yang sedang berjalan
+mengambil satu snapshot saat `horizon:snapshot` memintanya:
 
 ```dart
 // routes/console.dart
