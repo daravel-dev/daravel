@@ -1849,6 +1849,7 @@ ctor PreventRequestsDuringMaintenance.using generative
 ctor PreventRequestsDuringMaintenance.using(0) required MaintenanceModeDriver
 ctor PreventRequestsDuringMaintenance.using(checkInterval:) optional Duration = const Duration(seconds: 1)
 ctor PreventRequestsDuringMaintenance.using(except:) optional Set<String> = const <String>{}
+ctor PreventRequestsDuringMaintenance.using(readTimeout:) optional Duration = const Duration(seconds: 5)
 ctor PrioritizedMiddleware.new generative
 ctor PrioritizedService.new generative
 ctor Process.new generative
@@ -12062,6 +12063,7 @@ member PreventRequestsDuringMaintenance.hasValidBypassCookie static method -> bo
 member PreventRequestsDuringMaintenance.hasValidBypassCookie(0) required Request
 member PreventRequestsDuringMaintenance.hasValidBypassCookie(1) required String
 member PreventRequestsDuringMaintenance.mode getter -> MaintenanceMode
+member PreventRequestsDuringMaintenance.readTimeout field final Duration
 member PreventRequestsDuringMaintenance.refreshAfter static method -> String?
 member PreventRequestsDuringMaintenance.refreshAfter(0) required Object?
 member PreventRequestsDuringMaintenance.retryAfter static method -> String?

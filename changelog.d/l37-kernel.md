@@ -1,6 +1,7 @@
 ### Added
 
 - `PrioritizedMiddleware` (with `MiddlewarePriority`) and `RunsAfterBindings`: a middleware of your own takes the place that Laravel's `$middlewarePriority` gives `EncryptCookies`, `StartSession`, `AuthenticatesRequests`, `ThrottleRequests` or `AuthenticatesSessions`, or runs after the route bindings as `can` does.
+- `PreventRequestsDuringMaintenance.using(readTimeout:)`: how long one read of the store of the maintenance state may take, five seconds by default.
 
 ### Changed
 
@@ -15,3 +16,4 @@
 ### Fixed
 
 - `Mw.can` written before `Mw.throttle`, or before another middleware that runs ahead of the route bindings, answered 403 to everybody: the policy got the id from the path instead of the model, and nothing said so. The order in which a route writes them no longer matters.
+- With the maintenance state in a store (`PreventRequestsDuringMaintenance.using`), a store that accepted the question and never answered kept every request of a freshly started server waiting for ever, and later froze the state it had read last. Such a read now counts as failed after five seconds: 503 while the state is not known yet, the health routes stay open, else the last known state, and the next check reads again.

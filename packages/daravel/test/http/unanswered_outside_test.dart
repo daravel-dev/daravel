@@ -1,0 +1,73 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// A store of the maintenance state that answers when the test says so.
+final class _Store implements MaintenanceModeDriver {
+  _Store(this.reads);
+
+  final List<Future<Map<String, Object?>?> Function()> reads;
+  int asked = 0;
+
+  @override
+  Future<Map<String, Object?>?> read() =>
+      reads[asked < reads.length ? asked++ : reads.length - 1]();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// What the outside owes and never gives must not keep an answer back.
+void main() {
+  Future<Never> never() => Completer<Never>().future;
+
+  group('a maintenance store that does not answer', () {
+    PreventRequestsDuringMaintenance reading(_Store store) =>
+        PreventRequestsDuringMaintenance.using(
+          store,
+          except: {'/up'},
+          checkInterval: Duration.zero,
+          readTimeout: const Duration(milliseconds: 20),
+        );
+
+    Future<int> ask(PreventRequestsDuringMaintenance layer, String path) async {
+      try {
+        final response = await layer
+            .handle(Request.fake(path: path), (_) async => Response())
+            .timeout(const Duration(seconds: 5));
+        return response.status;
+      } on HttpException catch (e) {
+        return e.status;
+      }
+    }
+
+    test('at the first read: 503, the health route open, and the site is back '
+        'with the store', () async {
+      final layer = reading(_Store([never, never, () async => null]));
+
+      expect(await ask(layer, '/orders'), 503);
+      expect(await ask(layer, '/up'), 200);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await ask(layer, '/orders');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(await ask(layer, '/orders'), 200);
+    });
+
+    test('later: the state read last stays, and is read again', () async {
+      final store = _Store([
+        () async => null,
+        never,
+        () async => const <String, Object?>{},
+      ]);
+      final layer = reading(store);
+
+      expect(await ask(layer, '/orders'), 200);
+      expect(await ask(layer, '/orders'), 200, reason: 'the read hangs');
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await ask(layer, '/orders');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(await ask(layer, '/orders'), 503, reason: 'down was seen');
+    });
+  });
+}

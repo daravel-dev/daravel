@@ -2542,7 +2542,8 @@ one process (`memory`, `process`), which lives in the command's own process, and
 `APP_ENV=testing` logs a warning for them. An unknown store name fails the
 boot.
 
-If the store cannot be read, a server keeps the state it read last: a
+If the store cannot be read, or does not answer within five seconds, a
+server keeps the state it read last: a
 site that is down stays down and a site that is up stays up. It logs one
 error until a read succeeds again (then a notice). A server that has
 never read the store, one that starts during an outage, answers as down

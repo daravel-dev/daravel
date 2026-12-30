@@ -2706,7 +2706,8 @@ di proses command itu sendiri, dan boot di luar `APP_ENV=testing`
 mencatat peringatan untuk keduanya. Nama store yang tidak dikenal
 menggagalkan boot.
 
-Bila store tidak bisa dibaca, server mempertahankan state yang terakhir
+Bila store tidak bisa dibaca, atau tidak menjawab dalam lima detik, server
+mempertahankan state yang terakhir
 dibacanya: situs yang sedang down tetap down dan situs yang sedang up
 tetap up. Server mencatat satu error sampai pembacaan berhasil lagi (lalu
 sebuah notice). Server yang belum pernah membaca store, yang dijalankan
