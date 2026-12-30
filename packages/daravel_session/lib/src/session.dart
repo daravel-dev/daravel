@@ -862,8 +862,9 @@ final class Session implements SessionStore {
 
   /// The maps and lists in the session that nobody else holds: copies that
   /// [_container] made. None once the application has been given a map or a
-  /// list, which may be one of them or have one in it.
-  Set<Object?>? _own;
+  /// list, which may be one of them or have one in it. Held weakly: one that
+  /// was forgotten is gone.
+  Expando<bool>? _own;
 
   static bool _isPlain(Object? value) => switch (value) {
     null || String() || num() || bool() => true,
@@ -943,7 +944,7 @@ final class Session implements SessionStore {
     Object node = _attributes;
     for (var i = 0; i < parts.length - 1; i++) {
       final (_, child) = _entry(node, parts[i]);
-      final isOwn = _own?.contains(child) ?? false;
+      final isOwn = (child is Map || child is List) && _own?[child!] == true;
       final Object next = switch (child) {
         final Map<Object?, Object?> map => isOwn ? map : _named(map),
         // A map once its keys are no longer 0, 1, 2, ...
@@ -956,7 +957,7 @@ final class Session implements SessionStore {
       };
       if (!identical(next, child)) {
         _store(node, parts[i], next);
-        (_own ??= Set.identity()).add(next);
+        (_own ??= Expando<bool>())[next] = true;
       }
       node = next;
     }
