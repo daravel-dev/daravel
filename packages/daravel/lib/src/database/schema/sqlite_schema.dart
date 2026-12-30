@@ -409,10 +409,13 @@ final class SqliteTableRebuilder {
         : const <String, int>{};
 
     // SQLite refuses an insert into a generated column: it computes them
-    // in the new table.
+    // in the new table. A dropped column has nothing to give to a new one of
+    // its name.
     final sources = {
       for (final row in existing)
-        (row['name'] as String).toLowerCase(): row['name'] as String,
+        if (row['name'] as String case final name
+            when !blueprint.dropColumns.any((c) => sqliteSameName(c, name)))
+          name.toLowerCase(): name,
     };
     final copied = [
       for (final column in sql.columns)
@@ -449,6 +452,18 @@ final class SqliteTableRebuilder {
         '(${[?newRowid, for (final c in copied) c.to].join(', ')}) SELECT '
         '${[if (newRowid != null) savedRowid, for (final c in copied) c.from].join(', ')} '
         'FROM $backup',
+      );
+    } else if (sql.isWithoutRowid ? null : _rowidName(sql) case final name?) {
+      // No column stays, but the rows do: the new key numbers them.
+      await _executor.execute(
+        'INSERT OR ABORT INTO $quoted ($name) SELECT NULL FROM $backup',
+      );
+    } else if ((await _executor.select('SELECT 1 FROM $backup LIMIT 1'))
+        .isNotEmpty) {
+      throw StateError(
+        'Cannot rebuild [$table]: it has rows, and none of its columns stays '
+        'to carry them over. Add the new columns first, fill them, and drop '
+        'the old ones in a later change. Nothing was changed.',
       );
     }
     await _executor.execute('DROP TABLE $backup');

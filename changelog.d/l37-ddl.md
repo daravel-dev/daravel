@@ -1,0 +1,7 @@
+### Upgrade notes
+
+- SQLite: a migration that drops a column and adds one of the same name in one `Schema.table` gives an empty column, or its default, as PostgreSQL and MySQL do. Where the change rebuilt the table, the new column had the old values. Rename the column instead, or leave out the drop, to keep them.
+
+### Fixed
+
+- SQLite: a `Schema.table` that drops every column a table has and adds new ones, `id()` among them, keeps the rows. It gave an empty table, and the migration was recorded as run. A table `WITHOUT ROWID`, whose rows nothing numbers, is refused as long as it has rows.
