@@ -1130,8 +1130,10 @@ final class Supervisor {
   ///
   /// The only worker that serves is not drained, unless there is just one: the
   /// round waits up to [readyTimeout] for another to serve, and ends there
-  /// when none does. A worker that does not end when it is killed (it stands
-  /// in a native call) ends the round too ([WorkerRestartStatus.failed]).
+  /// when none does. Only a worker that has exited, is being replaced or was
+  /// killed is known not to serve: one that hangs, in a native call for one,
+  /// counts as serving until its own turn. A worker that does not end when it
+  /// is killed ends the round too ([WorkerRestartStatus.failed]).
   ///
   /// One round at a time: called during a round, it runs one more round
   /// after it (however many calls came meanwhile, with the longest

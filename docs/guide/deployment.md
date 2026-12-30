@@ -423,9 +423,12 @@ code 1 too, however long they took: with two processes and the default
 timeouts after about three minutes. The process manager then starts it anew.
 While another program listens on the port of a process that exited, that
 process is not started: an error in the log names the port, and each try
-counts as one more exit and as such a start. At the start of the server too no
-process is started while another program has one of the ports: a warning names
-it, and the start fails when it still has it after 10 seconds.
+counts as one more exit and as such a start. The start of the server looks at
+the ports too, before it starts the first process: a warning names one that
+another program has, and the start fails when that is still so after 10 seconds,
+or after `SERVER_READY_TIMEOUT` when that is shorter. It does not look again: a
+program that takes a port between this look and the moment the process listens
+is taken for the process, until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without
 it, and `/up/ready` answers 503 until it is back. Only an application that
 waits for its database in its own boot (a service provider that runs a query)
@@ -491,7 +494,8 @@ that was ready may have requests in progress, which finish. Then
 `Swap rolled back: <reason>` is logged, with what the readiness last
 answered. A port of the other bank already in
 use (another application on `APP_PORT + N`) refuses the swap before
-anything starts, and a new process counts as ready only when it answers
+anything starts, and so does a process there that an earlier swap or restart
+asked for and that the system has not started yet. A new process counts as ready only when it answers
 with its generation's token, so another server on its port is never
 taken for it. A `SIGHUP` during a swap, or before every process of a
 server that starts listens, is refused with a warning, not
@@ -618,7 +622,7 @@ deploy script needs only its exit code:
 |---|---|
 | 0 | the new release serves |
 | 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink; the line says why |
-| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, one of the release before still runs though it was killed, or the time was up |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, a process that is to serve no more (of the release before, or of one that was rolled back) still runs though it was killed, another swap came after this one and the command does not know its own release (it runs from source), or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`

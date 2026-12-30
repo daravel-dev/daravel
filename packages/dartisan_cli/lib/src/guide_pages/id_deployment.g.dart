@@ -450,10 +450,13 @@ menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
 menjalankannya dari awal. Selama program lain memakai port milik proses yang
 berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
-percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Saat
-server mulai dijalankan pun tidak ada proses yang dijalankan selama program lain
-memakai salah satu port-nya: sebuah peringatan menyebut port itu, dan start gagal
-bila port itu masih dipakai setelah 10 detik.
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Start
+server juga memeriksa port-port itu, sebelum proses pertama dijalankan: sebuah
+peringatan menyebut port yang dipakai program lain, dan start gagal bila port itu
+masih dipakai setelah 10 detik, atau setelah `SERVER_READY_TIMEOUT` bila itu lebih
+singkat. Pemeriksaan ini tidak diulang: program yang mengambil sebuah port di
+antara pemeriksaan ini dan saat prosesnya listen dikira proses itu, sampai proses
+itu berhenti karena port-nya terpakai.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
 tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
 aplikasi yang menunggu database di boot-nya sendiri (service provider yang
@@ -523,7 +526,9 @@ sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
 Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
 terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
-menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
+menolak swap sebelum apa pun dijalankan, begitu juga proses di sana yang
+diminta oleh swap atau restart sebelumnya dan belum dijalankan oleh sistem.
+Proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
 port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan,
 atau sebelum setiap proses dari server yang baru dijalankan mendengarkan,
@@ -658,7 +663,7 @@ cukup membaca exit code-nya:
 |---|---|
 | 0 | rilis baru yang melayani |
 | 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink; barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, sebuah proses rilis sebelumnya masih berjalan walau sudah di-kill, atau waktunya habis |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, sebuah proses yang seharusnya tidak melayani lagi (dari rilis sebelumnya, atau dari rilis yang di-rollback) masih berjalan walau sudah di-kill, swap lain menyusul setelah swap ini dan perintahnya tidak tahu rilisnya sendiri (dijalankan dari source), atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap

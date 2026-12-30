@@ -1,12 +1,12 @@
 ### Changed
 
-- `RollingRestart`: a round no longer drains the only worker that serves. While another one is being started again after a crash, it waits up to the ready timeout for that one to serve, and ends there, the last worker serving on, when it does not.
+- `RollingRestart`: a round no longer drains the only worker that serves. While another one is being started again after a crash, it waits up to the ready timeout for that one to serve, and ends there, the last worker serving on, when it does not. A worker that hangs counts as one that serves: only one that has exited, is being replaced or was killed is known not to.
 - The coordinator counts the calls it waits for (`Coordinator.maxQueue`, 10,000) for each service on its own, and refuses critical calls only at ten times as many, with an error that says so: a service of the application that hangs is refused by itself, where it took rate limits, locks and the cache of every worker down with it.
 
 ### Upgrade notes
 
 - `APP_PROCESSES` and `SERVER_SWAP`: a `SIGHUP` (or `serve:swap`) before every process of a server that starts listens is refused with a warning. It was taken, and could end with both generations stopped. A deploy that starts the server and swaps it at once has to wait until it serves.
-- `APP_PROCESSES` and `SERVER_SWAP`: a server whose port another program has does not start: it waits up to 10 seconds for the port, with a warning, and fails then. It said that it listened, and stopped with exit code 1 some seconds later.
+- `APP_PROCESSES` and `SERVER_SWAP`: a server whose port another program has does not start: it waits up to 10 seconds for the port (`SERVER_READY_TIMEOUT` when that is shorter), with a warning, and fails then. It said that it listened, and stopped with exit code 1 some seconds later. That is still so for a program that takes the port after this look, before the process listens.
 - A swap: a new process whose readiness route answers with a redirect is not ready, as the guide says, whatever the page behind it answers. An own `/up/ready` that redirects has to answer `200` itself.
 - `serve:swap` ends with 2, no longer with 0 or 1, when a process that is to serve no more (of the release before, or of one that was rolled back) still runs two seconds after it was killed, and says which one, also after a later swap that is rolled back.
 - `serve:swap`: when another swap was over before it looked, a deploy no longer gets the outcome of that one, but 0 when its own release serves and 1 when another does, and 2 where it does not know its own release: run from source.
