@@ -145,7 +145,7 @@ final class CacheHeadersMiddleware implements Middleware {
   String _cacheControl(Headers headers) {
     final directives = <String, String?>{};
     // Every line of the field, which one takes the place of below.
-    for (final part in headers.all('cache-control').join(',').split(',')) {
+    for (final part in headers.all('cache-control').expand(_divided)) {
       final directive = part.trim();
       if (directive.isNotEmpty) {
         final eq = directive.indexOf('=');
@@ -181,6 +181,38 @@ final class CacheHeadersMiddleware implements Middleware {
             directives.containsKey('s-maxage')
         ? value
         : '$value, private';
+  }
+
+  /// The directives of one [line] of the field. A comma inside a quoted text
+  /// (`private="X-A, X-B"`) divides nothing. A quote that is not closed takes
+  /// the rest of its line, and is closed here: what is written after it must
+  /// not become part of it.
+  static List<String> _divided(String line) {
+    final parts = <String>[];
+    var start = 0;
+    var isQuoted = false;
+    var isEscaped = false;
+    for (var i = 0; i < line.length; i++) {
+      final unit = line.codeUnitAt(i);
+      if (isEscaped) {
+        isEscaped = false;
+      } else if (isQuoted && unit == 0x5C) {
+        isEscaped = true;
+      } else if (unit == 0x22) {
+        isQuoted = !isQuoted;
+      } else if (unit == 0x2C && !isQuoted) {
+        parts.add(line.substring(start, i));
+        start = i + 1;
+      }
+    }
+    final last = line.substring(start);
+    return parts..add(
+      isEscaped
+          ? '$last\\"'
+          : isQuoted
+          ? '$last"'
+          : last,
+    );
   }
 
   /// Whether the client's copy is current (RFC 7232: `If-Modified-Since` only
