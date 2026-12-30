@@ -25,11 +25,13 @@ Application createApp() => Application.configure(basePath: basePath)
 ```
 
 `CreatePermissionTables` creates `roles`, `permissions`, `model_has_roles`,
-`model_has_permissions` and `role_has_permissions` with Spatie's columns,
-keys and index names, and does nothing when `permissions` exists already,
-so a database that ran Spatie's migration keeps it. With only some of the
-others there (a run on MySQL that stopped part way), it throws and names those
-that are missing.
+`model_has_permissions` and `role_has_permissions` with Spatie's columns, keys
+and index names, and does nothing when `permissions` exists already, so a
+database that ran Spatie's migration keeps it. A rollback leaves the tables too
+when the `migrations` table has that migration
+(`<timestamp>_create_permission_tables`), and otherwise drops them with their
+rows. With only some of the others there (a run on MySQL that stopped part
+way), it throws and names those that are missing.
 
 ## The model
 

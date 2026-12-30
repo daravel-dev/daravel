@@ -1,5 +1,5 @@
 <!-- source: permissions.md -->
-<!-- sha256:d070637a4992 -->
+<!-- sha256:0ab05b7765da -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -23,11 +23,14 @@ Application createApp() => Application.configure(basePath: basePath)
 ```
 
 `CreatePermissionTables` membuat `roles`, `permissions`, `model_has_roles`,
-`model_has_permissions`, dan `role_has_permissions` dengan kolom, key, dan
-nama index dari Spatie, dan tidak melakukan apa pun bila `permissions` sudah
-ada, sehingga database yang sudah menjalankan migration Spatie tetap
-memakainya. Bila hanya sebagian tabel lainnya yang ada (run di MySQL yang
-berhenti di tengah), migration ini melempar error dan menyebut yang belum ada.
+`model_has_permissions`, dan `role_has_permissions` dengan kolom, key, dan nama
+index dari Spatie, dan tidak melakukan apa pun bila `permissions` sudah ada,
+sehingga database yang sudah menjalankan migration Spatie tetap memakainya.
+Rollback juga membiarkan tabel-tabel itu bila tabel `migrations` mencatat
+migration tersebut (`<timestamp>_create_permission_tables`), dan selain itu
+menghapusnya beserta isinya. Bila hanya sebagian tabel lainnya yang ada (run di
+MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
+belum ada.
 
 ## Model
 <!-- sha256:c1386999775a -->

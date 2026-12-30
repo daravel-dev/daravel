@@ -311,6 +311,10 @@ Future<void> _refuseOtherGlobalRoleColumn(String team) async {
 /// name) owns the tables. When some of the others are missing it throws,
 /// instead of being recorded as run. Tables made without teams get them from
 /// [AddPermissionTeamFields].
+///
+/// A rollback leaves the tables, and logs a warning, when the `migrations`
+/// table also has Spatie's migration (`<timestamp>_create_permission_tables`):
+/// they are that application's, with the roles in use there.
 final class CreatePermissionTables extends Migration {
   /// The migration creating the permission tables, as Spatie's.
   const CreatePermissionTables();
@@ -486,6 +490,13 @@ final class CreatePermissionTables extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {
+    if (await _madeBy(schema) case final other?) {
+      Log.warning(
+        'CreatePermissionTables: the rollback leaves the tables of roles and '
+        'permissions, because the migration $other has made them.',
+      );
+      return;
+    }
     for (final table in [
       'role_has_permissions',
       'model_has_roles',
@@ -495,6 +506,28 @@ final class CreatePermissionTables extends Migration {
     ]) {
       await schema.dropIfExists(table);
     }
+  }
+
+  static final _spatie = RegExp(r'^[0-9_]+_create_permission_tables$');
+
+  /// The migration of a Laravel application that is recorded as having made
+  /// the tables, or null.
+  Future<String?> _madeBy(SchemaBuilder schema) async {
+    if (!await schema.hasTable(Migrator.table)) {
+      return null;
+    }
+    final rows = await DB
+        .table(Migrator.table)
+        .select(['migration'])
+        .where('migration', 'like', '%create_permission_tables')
+        .get();
+    for (final row in rows) {
+      final other = '${row['migration']}';
+      if (other != name && _spatie.hasMatch(other)) {
+        return other;
+      }
+    }
+    return null;
   }
 }
 
