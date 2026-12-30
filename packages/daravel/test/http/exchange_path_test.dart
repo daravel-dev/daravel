@@ -354,18 +354,15 @@ void main() {
     );
   });
 
-  test('what the engine itself cannot do ends the exchange', () async {
+  test('a connection that cannot be ended either is given up', () async {
     await serve();
     await alike(
       {'ready': (_) => 'a', 'later': (_) => later(() => 'a')},
-      ['handler', 'respond 200 a', 'abort failed', 'disposed', 'abort'],
+      ['handler', 'respond 200 a', 'abort failed', 'disposed'],
       prepare: (exchange) => exchange
         ..failure = _WriteFailure.later
         ..abortFailsOnce = true,
-      logs: [
-        startsWith('warning: Failed to write response for request '),
-        startsWith('error: Request scope failed for '),
-      ],
+      logs: [startsWith('warning: Failed to write response for request ')],
     );
   });
 
