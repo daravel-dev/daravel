@@ -181,7 +181,13 @@ abstract final class Pulse {
       if (query.poolWait >= config.poolWaitThreshold) {
         recorder.recordPoolWait(query.connectionName, query.poolWait);
       }
-      (work.current ?? QueryTally.current)?.add(query.sql, query.time);
+      final unit = work.current;
+      final tally = QueryTally.current;
+      unit?.add(query.sql, query.time);
+      // One that the application started counts whatever runs inside it.
+      if (tally != null && (unit == null || !tally._ofRequest)) {
+        tally.add(query.sql, query.time);
+      }
     });
     container.make<DatabaseManager>().listenTransactions((event) {
       if (DatabasePulseStorage.writing) {
@@ -672,8 +678,22 @@ final class QueryTally {
   static final RegExp _list = RegExp(r'\(\s*\?(\s*,\s*\?)+\s*\)');
   static final RegExp _space = RegExp(r'\s+');
 
-  /// The tally of the running request, if Pulse watches it.
+  /// The tally of the running request, if Pulse watches it, or the one that
+  /// the application started inside it or elsewhere ([run]).
   static QueryTally? get current => Zone.current[_key] as QueryTally?;
+
+  /// That of the running request, also inside one of the application.
+  static QueryTally? get _request {
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (zone[_key] case final QueryTally tally when tally._ofRequest) {
+        return tally;
+      }
+    }
+    return null;
+  }
+
+  /// Whether [PulseMiddleware] made it.
+  bool _ofRequest = false;
 
   /// The most statements counted apart: past it, a new one only counts in
   /// [total]. An application that writes values into its SQL makes a new text
@@ -912,7 +932,7 @@ final class _WorkTallies {
         return _nobody;
       }
       if (scope.name == 'request') {
-        return QueryTally.current;
+        return QueryTally._request;
       }
       if (_tallies[scope] case final tally? when !identical(tally, _nobody)) {
         return tally;
@@ -988,7 +1008,7 @@ final class PulseMiddleware implements Middleware {
     final stopwatch = Stopwatch()..start();
     recorder.requestStarted();
     var status = 500;
-    final tally = QueryTally();
+    final tally = QueryTally().._ofRequest = true;
     try {
       final response = await tally.run(() => next(request));
       status = response.status;

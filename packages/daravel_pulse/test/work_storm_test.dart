@@ -90,6 +90,7 @@ void main() {
   late Directory base;
   late Application app;
   QueryTally? seen;
+  int? measured;
 
   Future<void> work() =>
       QueueWorker(Queue.manager)
@@ -138,6 +139,14 @@ void main() {
             // A worker until its queue is empty, inside a request.
             router.get('/drain', (_) async {
               await work();
+              return 'ok';
+            });
+            router.get('/measured', (_) async {
+              final tally = QueryTally();
+              await tally.run(
+                () => Queue.push(const _Lookups(3), connection: 'sync'),
+              );
+              measured = tally.total;
               return 'ok';
             });
             router.get('/tally', (_) async {
@@ -591,6 +600,50 @@ void main() {
       expect(storms(), hasLength(own == '3' ? 1 : 0));
     });
   }
+
+  group('a tally that the application starts', () {
+    Future<int> counted(Future<void> Function() body) async {
+      final tally = QueryTally();
+      await tally.run(body);
+      return tally.total;
+    }
+
+    test('counts the queries of a command', () async {
+      expect(await app.run(() => counted(() => _repeat(5))), 5);
+    });
+
+    test('counts those of a named scope and of a job, which are listed '
+        'as well', () async {
+      await app.run(
+        () async => expect(await counted(() => _repeat(6)), 6),
+        scope: 'import',
+      );
+      await app.run(
+        () async => expect(
+          await counted(
+            () => Queue.push(const _Lookups(7), connection: 'sync'),
+          ),
+          7,
+        ),
+      );
+      expect(
+        rows(),
+        unorderedEquals(['SCOPE import 6/6 x1', 'JOB lookups 7/7 x1']),
+      );
+    });
+
+    test('around a worker counts what the worker asks too', () async {
+      await app.run(() async {
+        await Queue.push(const _Lookups(2));
+        expect(await counted(work), greaterThan(2));
+      });
+    });
+
+    test('in a request counts once what a small job hands on', () async {
+      await TestClient(app).get('/measured');
+      expect(measured, 3);
+    });
+  });
 
   test(
     'a unit that ended keeps no statements, whoever keeps its zone',
