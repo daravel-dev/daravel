@@ -18,6 +18,19 @@ final class _Store implements MaintenanceModeDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A page of its own that fails while it is made.
+final class _BrokenPage extends HttpException {
+  _BrokenPage() : super(404, 'Missing');
+
+  int rendered = 0;
+
+  @override
+  Response? render(Request request) {
+    rendered++;
+    throw StateError('layout unavailable');
+  }
+}
+
 /// What the outside owes and never gives must not keep an answer back.
 void main() {
   Future<Never> never() => Completer<Never>().future;
@@ -110,6 +123,21 @@ void main() {
       expect(heard, [missing]);
       expect('$lines', contains('reporter'));
       expect('$lines', contains('offline'));
+    });
+  });
+
+  group('the page of an exception that fails', () {
+    test('is made once', () async {
+      final error = _BrokenPage();
+
+      final response = await ExceptionHandler().handle(
+        error,
+        StackTrace.current,
+        Request.fake(path: '/missing'),
+      );
+
+      expect(response.status, 404);
+      expect(error.rendered, 1);
     });
   });
 }

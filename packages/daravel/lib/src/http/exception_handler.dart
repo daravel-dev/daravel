@@ -218,8 +218,15 @@ final class ExceptionHandler {
     await _report(error, stackTrace, request);
     Object failure;
     StackTrace trace;
+    // Whether the exception's own `render` has had its turn: not again then.
+    var rendered = false;
     try {
-      return await _render(error, stackTrace, request);
+      final answer = await _registered(error, request);
+      if (answer != null) {
+        return answer;
+      }
+      rendered = true;
+      return _defaultRender(error, stackTrace, request);
     } catch (second, secondTrace) {
       failure = second;
       trace = secondTrace;
@@ -239,7 +246,7 @@ final class ExceptionHandler {
       }
     }
     await _reportRenderer(failure, trace, request, error: error, known: known);
-    return _fallback(error, stackTrace, request);
+    return _fallback(error, stackTrace, request, selfRender: !rendered);
   }
 
   /// The answer of the first renderer that has one, else the default.
@@ -247,14 +254,19 @@ final class ExceptionHandler {
     Object error,
     StackTrace stackTrace,
     Request request,
-  ) async {
+  ) async =>
+      await _registered(error, request) ??
+      _defaultRender(error, stackTrace, request);
+
+  /// The answer of the first registered renderer that has one.
+  Future<Response?> _registered(Object error, Request request) async {
     for (final renderer in _renderers) {
       final response = await renderer.tryRender(error, request);
       if (response != null) {
         return response;
       }
     }
-    return _defaultRender(error, stackTrace, request);
+    return null;
   }
 
   /// Whether a renderer threw [error] as its answer: what `abort` throws, a
@@ -265,14 +277,25 @@ final class ExceptionHandler {
       error is HttpException &&
           (error.status < 500 || error.runtimeType == HttpException);
 
-  /// The default answer to [error] whose own renderer failed. A browser was
+  /// The default answer to [error] whose renderer failed; with [selfRender]
+  /// the exception's own `render` was not asked yet. A browser was
   /// to get a page, so it gets one, with nothing of either error in it.
-  Response _fallback(Object error, StackTrace stackTrace, Request request) {
+  Response _fallback(
+    Object error,
+    StackTrace stackTrace,
+    Request request, {
+    required bool selfRender,
+  }) {
     Response answer;
     try {
-      answer = _defaultRender(error, stackTrace, request);
+      answer = _defaultRender(
+        error,
+        stackTrace,
+        request,
+        selfRender: selfRender,
+      );
     } on Object {
-      // The exception's own `render`, which failed before.
+      // The exception's own `render`.
       answer = _defaultRender(error, stackTrace, request, selfRender: false);
     }
     if (error is ValidationException ||
