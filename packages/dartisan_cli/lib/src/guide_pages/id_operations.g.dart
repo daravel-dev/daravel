@@ -607,7 +607,7 @@ sendiri sudah menjawab `503`, dan `SHUTDOWN_DRAIN_DELAY` memberi load
 balancer waktu untuk melihatnya. Instance yang bertahan di atas batas
 peringatan sekitar satu menit dengan readiness gagal akan restart, juga di
 bawah batas restart, karena tanpa request memorinya belum tentu bergerak
-lagi. Ia kembali menjawab `200` saat memorinya turun.
+lagi. Ia kembali menjawab `200` saat memorinya lima poin di bawah peringatan.
 
 Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
 Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan

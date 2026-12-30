@@ -562,7 +562,8 @@ once. It is rarely needed: the drain itself answers `503`, and
 `SHUTDOWN_DRAIN_DELAY` gives the balancer the time to see it. An instance
 that stays above the warning for about a minute with readiness failing
 restarts, also below the restart threshold, since without requests its
-memory need not move again. It answers `200` again when the memory falls.
+memory need not move again. It answers `200` again when the memory is five
+points below the warning.
 
 With `APP_PROCESSES` the limit is that of all processes together. Their
 supervisor watches it, and instead of ending the server it drains the process
