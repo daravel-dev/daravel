@@ -189,6 +189,54 @@ void main() {
         await body(config);
       }, skip: skip);
     }
+
+    test('PostgreSQL, a key on one partition of the table', () async {
+      final target = manager(ConnectionConfig.fromUrl(pg!));
+      Future<void> drop() async {
+        await target.statement('DROP TABLE IF EXISTS trunc_shipments');
+        await target.statement('DROP TABLE IF EXISTS trunc_orders');
+      }
+
+      addTearDown(() async {
+        await drop();
+        await target.closeAll();
+      });
+      await drop();
+      for (final sql in [
+        'CREATE TABLE trunc_orders (id integer PRIMARY KEY) '
+            'PARTITION BY RANGE (id)',
+        'CREATE TABLE trunc_orders_low PARTITION OF trunc_orders '
+            'FOR VALUES FROM (0) TO (100)',
+        'CREATE TABLE trunc_shipments (id integer PRIMARY KEY, order_id '
+            'integer REFERENCES trunc_orders_low (id) ON DELETE CASCADE)',
+        'INSERT INTO trunc_orders VALUES (1)',
+        'INSERT INTO trunc_shipments VALUES (1, 1)',
+      ]) {
+        await target.statement(sql);
+      }
+      final source = manager(file('orders.sqlite'));
+      addTearDown(source.closeAll);
+      await source.statement(
+        'CREATE TABLE trunc_orders (id INTEGER PRIMARY KEY)',
+      );
+      await expectLater(
+        DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          truncate: true,
+        ).run(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('trunc_shipments'),
+          ),
+        ),
+      );
+      expect(await target.table('trunc_shipments').count(), 1);
+    }, skip: skip);
   });
 
   group('the command', () {

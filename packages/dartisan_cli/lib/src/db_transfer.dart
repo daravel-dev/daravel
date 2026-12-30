@@ -711,27 +711,37 @@ final class DatabaseTransfer {
           }
         }
       case SqlDialect.postgres:
-        // A partition has the foreign key of its table once more.
-        for (final row in await executor.select(
-          'SELECT c.conrelid::regclass::text AS child, '
-          'c.conname::text AS key, quote_ident(a.attname) AS name, '
-          'child.relname::text AS bare, parent.relname::text AS parent, '
-          'child.relnamespace = parent.relnamespace AS beside '
-          'FROM pg_constraint c '
-          'JOIN pg_class child ON child.oid = c.conrelid '
-          'JOIN pg_class parent ON parent.oid = c.confrelid '
-          'JOIN pg_namespace n ON n.oid = parent.relnamespace '
-          'JOIN pg_attribute a ON a.attrelid = c.conrelid '
-          'AND a.attnum = ANY (c.conkey) '
-          "WHERE c.contype = 'f' AND c.confdeltype IN ('c', 'n', 'd') "
-          'AND n.nspname = current_schema() AND NOT child.relispartition',
-        )) {
-          if (emptied.contains(row['parent']) &&
-              !(row['beside'] == true && emptied.contains(row['bare']))) {
-            (keys[('${row['child']}', '${row['key']}')] ??= []).add(
-              '${row['name']}',
-            );
-          }
+        // A delete also empties the partitions and heirs of a table, and a
+        // foreign key may refer to one of them alone. A partition that refers
+        // has the foreign key of its table once more (`up`), whose rows are
+        // asked for through the table.
+        final names = emptied.toList();
+        for (final row
+            in names.isEmpty
+                ? const <Map<String, Object?>>[]
+                : await executor.select(
+                    'WITH RECURSIVE emptied (id) AS ('
+                    'SELECT t.oid FROM pg_class t '
+                    'JOIN pg_namespace n ON n.oid = t.relnamespace '
+                    'WHERE n.nspname = current_schema() AND t.relname::text IN '
+                    "(${[for (var i = 1; i <= names.length; i++) '\$$i'].join(', ')}) "
+                    'UNION SELECT i.inhrelid FROM pg_inherits i '
+                    'JOIN emptied ON emptied.id = i.inhparent) '
+                    'SELECT c.conrelid::regclass::text AS child, '
+                    'c.conname::text AS key, quote_ident(a.attname) AS name '
+                    'FROM pg_constraint c '
+                    'JOIN pg_attribute a ON a.attrelid = c.conrelid '
+                    'AND a.attnum = ANY (c.conkey) '
+                    'LEFT JOIN pg_constraint up ON up.oid = c.conparentid '
+                    "WHERE c.contype = 'f' AND c.confdeltype IN ('c', 'n', 'd') "
+                    'AND c.confrelid IN (SELECT id FROM emptied) '
+                    'AND c.conrelid NOT IN (SELECT id FROM emptied) '
+                    'AND (up.oid IS NULL OR up.conrelid = c.conrelid)',
+                    names,
+                  )) {
+          (keys[('${row['child']}', '${row['key']}')] ??= []).add(
+            '${row['name']}',
+          );
         }
       case SqlDialect.mysql || SqlDialect.mariadb:
         return const [];
