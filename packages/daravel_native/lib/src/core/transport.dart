@@ -614,12 +614,10 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     // that the application would keep, as while the server stops.
     var ownConnection = close;
     String? connection;
-    if (!close) {
-      if (headers.valuesOf('connection') case final values?) {
-        ownConnection = true;
-        close = values.any(_saysClose);
-        if (!close) connection = _withoutKeepAlive(values);
-      }
+    if (headers.valuesOf('connection') case final values?) {
+      ownConnection = true;
+      close = close || values.any(_saysClose);
+      connection = _otherWords(values);
     }
     final CoreFields fields;
     if (headers.isChecked) {
@@ -717,13 +715,15 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   static bool _saysClose(String value) =>
       value.toLowerCase().split(',').any((word) => word.trim() == 'close');
 
-  /// What else is in the `connection` fields [values], such as `upgrade`.
-  static String? _withoutKeepAlive(List<String> values) {
+  /// What is in the `connection` fields [values] but whether it stays open,
+  /// such as `upgrade` or the name of a field that is for this connection only.
+  static String? _otherWords(List<String> values) {
     final words = [
       for (final value in values)
         for (final word in value.split(','))
           if (word.trim() case final word
-              when word.isNotEmpty && word.toLowerCase() != 'keep-alive')
+              when word.isNotEmpty &&
+                  !const {'keep-alive', 'close'}.contains(word.toLowerCase()))
             word,
     ];
     return words.isEmpty ? null : words.join(', ');

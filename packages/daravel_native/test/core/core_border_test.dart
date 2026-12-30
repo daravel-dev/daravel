@@ -945,6 +945,8 @@ void main() {
         ('Keep-Alive, Upgrade', 'Upgrade'),
         ('upgrade', 'upgrade'),
         ('close', null),
+        ('close, X-Private', 'X-Private'),
+        ('X-Private, Keep-Alive', 'X-Private'),
       ]) {
         test('$said${isChecked ? '' : ', in a list it may change'}', () async {
           final held = Completer<ServerTransportExchange>();
@@ -959,6 +961,7 @@ void main() {
               status: 200,
               headers: headers,
               bytes: utf8.encode('here'),
+              close: said.startsWith('X-Private'),
             ),
           );
           final fields = [
