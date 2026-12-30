@@ -446,6 +446,46 @@ since either may be given and grant permissions. Move the assignments
 (`model_has_roles`) and grants (`role_has_permissions`) to the one that
 stays, delete the others, and run it again.
 
+## Tables that an earlier release made
+
+A migration that is recorded as run does not run again, so what an earlier
+release left out of these tables stays out. Look at them once after the
+upgrade to 1.37:
+
+1. Run `dartisan schema:diff`. It names a missing table, a column of another
+   type, and a key, an index or a foreign key that is missing or another one.
+2. Compare what it does not: the collations of `model_has_roles` and
+   `model_has_permissions`, with `SHOW CREATE TABLE` (MySQL, MariaDB) or `\d`
+   (PostgreSQL), and with teams that `roles_global_role_names_unique` covers
+   whole names (no `name(50)`) in the collation of the column.
+
+Where `permissions` is there and another of the tables is not, or on MySQL and
+MariaDB a foreign key is missing:
+
+1. Write down the `batch` of the row
+   `2026_10_27_000000_create_permission_tables` in `migrations`, and delete the
+   row.
+2. Run `dartisan migrate`. It names what is missing and changes nothing. Add
+   that, and run it again until it names nothing: then it records the row anew.
+3. Give the row its old `batch` back at once. It is the last batch until then,
+   and the next `dartisan migrate:rollback` drops these tables with every role
+   and permission in them.
+
+Three cases go another way:
+
+- `permissions` itself is missing: do not do the above, for the migration would
+  make it and stop at the next table that is there. Restore the table from a
+  backup, with the ids that the other tables name.
+- A foreign key on PostgreSQL: the migration does not look at them there. Add a
+  missing one yourself.
+- `roles_global_role_names_unique` is missing or covers a part of the name:
+  delete the row `2026_12_20_000000_add_teams_fields` and run
+  `dartisan migrate` with `PERMISSION_TEAMS` on. It makes the index and passes
+  over what is done.
+
+A pivot column that an earlier `AddPermissionTeamFields` gave the default type
+or collation is not changed back: do that with an `ALTER TABLE`.
+
 ## Configuration
 
 | Variable | Default | |

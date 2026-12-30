@@ -489,6 +489,50 @@ permission. Pindahkan pemberian (`model_has_roles`) dan grant
 (`role_has_permissions`) ke role yang dipertahankan, hapus yang lain, lalu
 jalankan lagi.
 
+## Tabel buatan rilis sebelumnya
+<!-- sha256:5890ca5cffe3 -->
+
+Migrasi yang sudah tercatat tidak dijalankan lagi, jadi bagian tabel yang
+terlewat oleh rilis sebelumnya tetap tidak ada. Periksa tabelnya sekali setelah
+upgrade ke 1.37:
+
+1. Jalankan `dartisan schema:diff`. Perintah ini menyebut tabel yang tidak ada,
+   kolom dengan tipe lain, serta key, indeks, atau foreign key yang tidak ada
+   atau berbeda.
+2. Bandingkan yang tidak diperiksanya: collation `model_has_roles` dan
+   `model_has_permissions`, dengan `SHOW CREATE TABLE` (MySQL, MariaDB) atau
+   `\d` (PostgreSQL), dan bila memakai tim, apakah
+   `roles_global_role_names_unique` mencakup nama utuh (bukan `name(50)`) dalam
+   collation kolomnya.
+
+Bila `permissions` ada tetapi salah satu tabel lain tidak ada, atau di MySQL dan
+MariaDB sebuah foreign key tidak ada:
+
+1. Catat `batch` pada baris `2026_10_27_000000_create_permission_tables` di
+   `migrations`, lalu hapus baris itu.
+2. Jalankan `dartisan migrate`. Migrasi menyebut yang kurang dan tidak mengubah
+   apa pun. Tambahkan yang kurang, lalu jalankan lagi sampai tidak ada yang
+   disebut: saat itulah barisnya dicatat kembali.
+3. Segera kembalikan `batch` lama pada baris itu. Sebelum itu ia adalah batch
+   terakhir, dan `dartisan migrate:rollback` berikutnya akan menghapus
+   tabel-tabel ini beserta semua role dan permission di dalamnya.
+
+Tiga keadaan ditangani dengan cara lain:
+
+- `permissions` sendiri yang tidak ada: jangan lakukan langkah di atas, karena
+  migrasi akan membuatnya lalu berhenti di tabel berikutnya yang sudah ada.
+  Pulihkan tabel itu dari cadangan, dengan id yang disebut tabel lain.
+- Foreign key di PostgreSQL: migrasi tidak memeriksanya di sana. Tambahkan
+  sendiri yang kurang.
+- `roles_global_role_names_unique` tidak ada atau hanya mencakup sebagian nama:
+  hapus baris `2026_12_20_000000_add_teams_fields` dan jalankan
+  `dartisan migrate` dengan `PERMISSION_TEAMS` menyala. Indeksnya dibuat, dan
+  yang sudah selesai dilewati.
+
+Kolom pivot yang diberi tipe atau collation bawaan oleh
+`AddPermissionTeamFields` versi lama tidak diubah kembali: lakukan itu dengan
+`ALTER TABLE`.
+
 ## Konfigurasi
 <!-- sha256:7217751fc49d -->
 
