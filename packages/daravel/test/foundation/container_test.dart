@@ -86,6 +86,27 @@ void main() {
   });
 
   group('scopes', () {
+    test('only one that the application names takes the time', () async {
+      final c = Container();
+      for (final name in ['request', 'command', 'job', 'schedule']) {
+        await c.runScoped(name, (scope) {
+          // ignore: invalid_use_of_internal_member
+          expect(scope.openedAt, isNull, reason: name);
+        });
+      }
+      await c.runScoped('import', (scope) {
+        // ignore: invalid_use_of_internal_member
+        expect(scope.openedAt, isNotNull);
+      });
+    });
+
+    test('a loop that throws before its first await is a failed '
+        'future', () async {
+      // ignore: invalid_use_of_internal_member
+      final loop = Scope.loop<void>(() => throw StateError('no queue'));
+      await expectLater(loop, throwsStateError);
+    });
+
     test('scoped instances are shared inside a scope and isolated across '
         '200 concurrent scopes', () async {
       final c = Container()..scoped<Counter>((_) => Counter());

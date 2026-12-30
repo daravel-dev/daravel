@@ -879,18 +879,6 @@ final class _WorkTallies {
   final PulseRecorder recorder;
   final PulseConfig config;
 
-  /// The names of the framework's own scopes, which are no unit by their name:
-  /// a command, or the scope of a worker around its jobs (`job`), can last as
-  /// long as the process. Nor is a scope in which a worker or the scheduler
-  /// loops, whatever its name. A request is counted by [PulseMiddleware].
-  static const Set<String> _framework = {
-    'request',
-    'job',
-    'command',
-    'schedule',
-    'schema:diff',
-  };
-
   /// A scope of the application that is open for longer is a loop rather than
   /// one turn of it: not listed, and its queries count for the unit around it,
   /// if there is one. (A job and a task end.)
@@ -937,9 +925,13 @@ final class _WorkTallies {
       if (_tallies[scope] case final tally? when !identical(tally, _nobody)) {
         return tally;
       }
+      // The framework's own scopes are no unit by their name: a command, or
+      // the scope of a worker around its jobs (`job`), can last as long as
+      // the process.
       // ignore: invalid_use_of_internal_member (the framework's own)
       final work = scope.work;
-      if (work == null && _framework.contains(scope.name)) {
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      if (work == null && Scope.frameworkNames.contains(scope.name)) {
         continue;
       }
       if (scope.disposed) {
@@ -960,7 +952,7 @@ final class _WorkTallies {
     if (work == null) {
       tally
         // ignore: invalid_use_of_internal_member (the framework's own)
-        .._until = scope.openedAt.add(_longestScope)
+        .._until = scope.openedAt!.add(_longestScope)
         .._around = around;
     }
     scope.onDispose(() {

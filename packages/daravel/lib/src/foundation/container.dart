@@ -949,7 +949,8 @@ final class Container {
 
 /// Per-request/job/command/test storage created by [Container.runScoped].
 final class Scope {
-  Scope._(this.name, this.container);
+  Scope._(this.name, this.container)
+    : openedAt = frameworkNames.contains(name) ? null : Clock.now();
 
   /// Scope name, e.g. `request`, `job`, `command`, `test`.
   final String name;
@@ -982,9 +983,20 @@ final class Scope {
   @internal
   String? work;
 
-  /// When the scope was opened.
+  /// The names of the framework's own scopes; any other is the application's.
   @internal
-  final DateTime openedAt = Clock.now();
+  static const Set<String> frameworkNames = {
+    'request',
+    'job',
+    'command',
+    'schedule',
+    'schema:diff',
+  };
+
+  /// When the scope was opened, if the application named it: a request pays
+  /// for no time that nobody asks for.
+  @internal
+  final DateTime? openedAt;
 
   static final Object _loopKey = Object();
 
@@ -994,10 +1006,11 @@ final class Scope {
   @internal
   static Scope? get looping => Zone.current[_loopKey] as Scope?;
 
-  /// Runs [body], such a loop, in the current scope ([looping]).
+  /// Runs [body], such a loop, in the current scope ([looping]). What it throws
+  /// before its first `await` is in the future as well.
   @internal
   static Future<T> loop<T>(Future<T> Function() body) =>
-      runZoned(body, zoneValues: {_loopKey: current});
+      runZoned(() async => body(), zoneValues: {_loopKey: current});
 
   /// The last opened of the waits the scope's work has open.
   @internal
