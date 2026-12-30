@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
 /// The way of a request through the engine on a transport, step by step and
@@ -64,7 +65,7 @@ void main() {
               ..get(
                 '/swept/{name}',
                 handle,
-              ).timeout(const Duration(milliseconds: 2500))
+              ).timeout(const Duration(minutes: 10))
               ..get('/{name}', handle)
               ..post('/{name}', handle);
           },
@@ -633,55 +634,71 @@ void main() {
     }
   });
 
-  test('the timeout of a route is counted from where it begins, not from '
-      'when the request came', () async {
-    await serve(before: [_Blocks(() => const Duration(milliseconds: 700))]);
-    // Past the sweep at 2 s, before the one at 3 s: in time by 300 ms.
-    handlers = {
-      'work': (_) async {
-        await Future<void>.delayed(const Duration(milliseconds: 2200));
-        return 'a';
-      },
-    };
-    send('/swept/work');
-    await Future<void>.delayed(const Duration(milliseconds: 2800));
-    expect(events, ['handler', 'respond 200 a', 'disposed']);
-  });
+  group('by a clock that only the test moves,', () {
+    const start = 1000000000;
+    void at(Duration time) => ServeClock.heldAt = start + time.inMicroseconds;
+    setUp(() => at(Duration.zero));
+    tearDown(() => ServeClock.heldAt = null);
 
-  test('whether maintenance mode is due for a look goes by the time it is '
-      'asked, not by when the request came', () async {
-    final folder = Directory.systemTemp.createTempSync('daravel_due');
-    addTearDown(() => folder.deleteSync(recursive: true));
-    final mode = MaintenanceMode('${folder.path}/down');
-    var holds = Duration.zero;
-    await serve(
-      before: [_Blocks(() => holds), PreventRequestsDuringMaintenance(mode)],
-    );
-    handlers = {'ready': (_) => 'a'};
-    send('/ready');
-    await pumpEventQueue();
-    expect(events, contains('respond 200 a'));
+    test('the timeout of a route is counted from where it begins, not from '
+        'when the request came', () async {
+      await serve(before: [_Before(() => at(const Duration(minutes: 4)))]);
+      final work = Completer<String>();
+      handlers = {'work': (_) => work.future};
+      // It comes at 0, and its 10 minutes begin at 4.
+      send('/swept/work');
+      await pumpEventQueue();
+      at(const Duration(minutes: 14) - const Duration(microseconds: 1));
+      engine.kernel.expirePassed();
+      await pumpEventQueue();
+      expect(events, ['handler']);
 
-    mode.activate();
-    events.clear();
-    // It comes within the second after the last look, which is over once the
-    // middleware before lets it on.
-    holds = const Duration(milliseconds: 1100);
-    send('/ready');
-    await pumpEventQueue();
-    expect(events, contains(startsWith('respond 503 ')));
+      at(const Duration(minutes: 14));
+      engine.kernel.expirePassed();
+      await pumpEventQueue();
+      expect(events, ['handler', startsWith('respond 503 '), 'disposed']);
+      work.complete('a');
+    });
+
+    test('whether maintenance mode is due for a look goes by the time it is '
+        'asked, not by when the request came', () async {
+      final folder = Directory.systemTemp.createTempSync('daravel_due');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final mode = MaintenanceMode('${folder.path}/down');
+      var asked = Duration.zero;
+      await serve(
+        before: [
+          _Before(() => at(asked)),
+          PreventRequestsDuringMaintenance(mode),
+        ],
+      );
+      handlers = {'ready': (_) => 'a'};
+      send('/ready');
+      await pumpEventQueue();
+      expect(events, contains('respond 200 a'));
+
+      mode.activate();
+      events.clear();
+      // It comes within the second after the last look, which is over once
+      // the middleware before lets it on.
+      at(const Duration(milliseconds: 999));
+      asked = const Duration(seconds: 1);
+      send('/ready');
+      await pumpEventQueue();
+      expect(events, contains(startsWith('respond 503 ')));
+    });
   });
 }
 
-/// Holds up the isolate, as work without a wait does.
-final class _Blocks implements Middleware {
-  const _Blocks(this.time);
+/// Runs [work] before the rest of the way, without a wait.
+final class _Before implements Middleware {
+  const _Before(this.work);
 
-  final Duration Function() time;
+  final void Function() work;
 
   @override
   Future<Response> handle(Request request, Next next) {
-    sleep(time());
+    work();
     return next(request);
   }
 }

@@ -7,6 +7,10 @@ import 'package:meta/meta.dart';
 abstract final class ServeClock {
   static final Stopwatch _watch = Stopwatch()..start();
 
+  /// The time a test says it is, until it says another; null for the clock.
+  @visibleForTesting
+  static int? heldAt;
+
   /// The time now.
-  static int read() => _watch.elapsedMicroseconds;
+  static int read() => heldAt ?? _watch.elapsedMicroseconds;
 }
