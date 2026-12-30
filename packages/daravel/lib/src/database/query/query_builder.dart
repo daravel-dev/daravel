@@ -1596,7 +1596,9 @@ final class QueryBuilder implements Subquery {
       query.distinct ||
               query.groups.isNotEmpty ||
               query.havings.isNotEmpty ||
-              query.unions.isNotEmpty
+              query.unions.isNotEmpty ||
+              // One row of all of them, also of none.
+              query.columns.any(QueryGrammar.isAggregate)
           ? _over(query, count)
           : (query..aggregate = count),
       // PostgreSQL refuses to lock what an aggregate reads, and the page
@@ -1678,8 +1680,9 @@ final class QueryBuilder implements Subquery {
   /// later page, and for a query that is grouped, distinct or a union, that
   /// has a `having`, raw SQL in the selection or the order, or a row lock.
   ///
-  /// The total of a query that is grouped, distinct, a union or has a
-  /// `having` is the number of rows it returns, counted as a subquery:
+  /// The total of a query that is grouped, distinct, a union, has a `having`
+  /// or selects an aggregate is the number of rows it returns, counted as a
+  /// subquery:
   /// MySQL and MariaDB refuse one that selects two columns of one name.
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,

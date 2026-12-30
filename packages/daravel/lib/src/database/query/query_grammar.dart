@@ -1346,7 +1346,7 @@ abstract class QueryGrammar {
         ? 'limit() with a join on MySQL and MariaDB'
         : dialect.isMySqlFamily && byAlias
         ? 'an order by a selected alias on MySQL and MariaDB'
-        : byAlias && query.columns.any(_isAggregate)
+        : byAlias && query.columns.any(isAggregate)
         ? 'an order by a selected alias beside an aggregate'
         : bounded && query.orders.any(_isOrdinal)
         ? 'an order by the number of a selected column'
@@ -1369,7 +1369,8 @@ abstract class QueryGrammar {
 
   /// Whether [column] may make one row of all, which has no address; an
   /// aggregate in a subquery does not.
-  static bool _isAggregate(Object column) =>
+  @internal
+  static bool isAggregate(Object column) =>
       column is RawExpression &&
       _aggregate.hasMatch(column.sql) &&
       !_subquery.hasMatch(column.sql);

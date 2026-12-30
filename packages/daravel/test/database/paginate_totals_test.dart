@@ -88,6 +88,32 @@ void paginationTotalTests(DatabaseOpener open) {
     ]);
   });
 
+  test('a raw aggregate is the one row it gives, of no rows too', () async {
+    for (final (from, n) in [(0, 8), (99, 0)]) {
+      final page = await db
+          .table('total_items')
+          .where('id', '>', from)
+          .selectRaw('COUNT(*) AS n')
+          .paginate(page: 1, perPage: 3);
+      expect(page.items, [
+        {'n': n},
+      ]);
+      expect((page.total, page.lastPage, page.hasMorePages), (1, 1, false));
+    }
+  });
+
+  test('a raw column that is none is counted as ever', () async {
+    final read = <String>[];
+    db.listen((query) => read.add(query.sql));
+    final page = await db
+        .table('total_items')
+        .selectRaw('n + 1 AS counted')
+        .orderBy('id')
+        .paginate(page: 1, perPage: 3);
+    expect((page.total, page.lastPage), (8, 3));
+    expect(read.first.toLowerCase(), isNot(contains('from (')));
+  });
+
   QueryBuilder items() =>
       db.table('total_items').where('total_items.id', '<', 7);
 
