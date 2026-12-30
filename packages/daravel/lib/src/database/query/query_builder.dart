@@ -1992,9 +1992,11 @@ final class QueryBuilder implements Subquery {
             ? o
             : OrderClause(o.column, o.direction == 'ASC' ? 'DESC' : 'ASC'),
     ];
-    q._ast.orders
-      ..clear()
-      ..addAll(orders);
+    q._ast
+      // The first page has passed over it; the cursor goes on from there.
+      ..offset = null
+      ..orders.clear()
+      ..orders.addAll(orders);
     final dialect = (await _db.executor(_connection)).dialect;
     q._nestWheresHoldingOr();
     _cursorConditions(
@@ -2057,17 +2059,44 @@ final class QueryBuilder implements Subquery {
     });
   }
 
-  /// Processes rows in chunks of [size]; stop early by returning `false`.
+  /// Page [page] of a walk over the rows of this query, [size] at a time and
+  /// within its own limit and offset; null when the limit ends before it.
+  /// Every page before it was full, or the walk had ended there.
+  QueryBuilder? _walkPage(int page, int size) {
+    final before = Pagination.offset(page, size);
+    final left = switch (_ast.limit) {
+      final limit? => math.min(size, limit - before),
+      null => size,
+    };
+    return left < 1
+        ? null
+        : (clone()
+            ..offset((_ast.offset ?? 0) + before)
+            ..limit(left));
+  }
+
+  /// A walk [size] rows at a time never ends below 1: its pages are empty and
+  /// yet not short, or have no limit and are the first one again.
+  static void _refuseWalkSize(int size) {
+    if (size < 1) {
+      throw ArgumentError.value(size, 'size', 'Must be at least 1');
+    }
+  }
+
+  /// Processes rows in chunks of [size]; stop early by returning `false`. The
+  /// limit and the offset of the query are those of all chunks together. A
+  /// [size] below 1 is an [ArgumentError].
   Future<void> chunk(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows, int page)
     callback,
   ) async {
+    _refuseWalkSize(size);
     final query = clone();
     var page = 1;
     while (true) {
-      final rows = await query.clone().forPage(page, size)._get();
-      if (rows.isEmpty) {
+      final rows = await query._walkPage(page, size)?._get();
+      if (rows == null || rows.isEmpty) {
         return;
       }
       if (await callback(rows, page) == false || rows.length < size) {
@@ -2088,7 +2117,10 @@ final class QueryBuilder implements Subquery {
       ..orders.clear()
       ..limit = null
       ..offset = null;
-    final over = QueryAst('union_rows')..fromSubQuery = rows;
+    final over = QueryAst('union_rows')
+      ..fromSubQuery = rows
+      ..limit = _ast.limit
+      ..offset = _ast.offset;
     // Without an order of all rows, that of the first query, as in Laravel.
     for (final order in _ast.orders.isEmpty ? _ast.firstOrders : _ast.orders) {
       final column = order.column;
@@ -2110,21 +2142,30 @@ final class QueryBuilder implements Subquery {
   /// it: under its own name, or as [alias] when the query selects it as
   /// that. A page whose last row has no such value, or null, is handed to
   /// [callback] and then ends the work with a [StateError], as in Laravel.
+  ///
+  /// The limit and the offset of the query are those of all chunks together,
+  /// as in Laravel. A [size] below 1 is an [ArgumentError].
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
     String column = 'id',
     String? alias,
   }) async {
+    _refuseWalkSize(size);
     final query = _keyset();
     final key = alias ?? _rowName(column);
     // Qualified, a join may need it; a union's rows have the name alone.
     final by = _ast.unions.isEmpty ? column : key;
     Object? last;
-    while (true) {
-      final q = query.clone().reorder(by).limit(size);
+    for (var page = 1; ; page++) {
+      final q = query._walkPage(page, size)?.reorder(by);
+      if (q == null) {
+        return;
+      }
       if (last != null) {
+        // The bound passes over what the offset did, and all that was read.
         q
+          .._ast.offset = null
           .._nestWheresHoldingOr()
           ..where(by, '>', last);
       }
@@ -2149,13 +2190,20 @@ final class QueryBuilder implements Subquery {
     }
   }
 
-  /// Streams rows lazily in chunks of [size].
-  Stream<Map<String, Object?>> lazy([int size = 500]) => clone()._lazy(size);
+  /// Streams rows lazily in chunks of [size], within the limit and the offset
+  /// of the query. A [size] below 1 is an [ArgumentError].
+  Stream<Map<String, Object?>> lazy([int size = 500]) {
+    _refuseWalkSize(size);
+    return clone()._lazy(size);
+  }
 
   Stream<Map<String, Object?>> _lazy(int size) async* {
     var page = 1;
     while (true) {
-      final rows = await clone().forPage(page, size)._get();
+      final rows = await _walkPage(page, size)?._get();
+      if (rows == null) {
+        return;
+      }
       for (final row in rows) {
         yield row;
       }

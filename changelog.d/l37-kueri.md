@@ -1,0 +1,9 @@
+### Upgrade notes
+
+- `chunk()`, `chunkById()` and `lazy()` (and `streamJson()`, an Excel export from a query) keep to the `limit()` and `offset()` of their query, where they read every row of it: a walk that carries a limit which had no effect now ends there. A size below 1 is an `ArgumentError`, also the 0 with which `chunk()` and `chunkById()` did nothing.
+
+### Fixed
+
+- `chunk()`, `chunkById()` and `lazy()` on a query with `limit()` or `offset()` read the rows that `get()` gives, as Laravel's `chunk()` and `chunkById()` do. `chunk()` and `lazy()` replaced both by those of their pages, so that a worker told to take two jobs took them all; `chunkById()` forgot the limit and passed over as many rows again, unread, at every page.
+- `cursorPaginate()` on a query with `offset()` passes over those rows on the first page alone. Every later page left out as many rows again, which no page showed.
+- `lazy()` and `chunk()` refuse a size below 1 before they read: `lazy(0)` sent the same empty query for ever, and a negative size gave the same rows again and again.
