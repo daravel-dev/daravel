@@ -1,6 +1,8 @@
 import 'package:daravel/src/database/postgres/pg_kept_types.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 void main() {
   // What is looked at in the text of a statement is read once for each text,
   // on the isolate that serves: a long token, base64 or a list of hashes in it
@@ -42,11 +44,34 @@ void main() {
       ("SELECT 'to' -- it's one\n  -- or two\n 'day'", true),
       ("SELECT 'it''s'\n'now'", true),
       ("SELECT 'x' -- 'y'\n, 'now'", true),
+      ("SELECT 'no'\r\n\r\n\r\n'w'", true),
+      ("SELECT 'no'${'\n \t' * 500}'w'", true),
+      ("SELECT 'to'\n\n\n-- a\n\n\n -- b\n\n\n'day'", true),
+      ("SELECT 'no'${' ' * 500}'w'", false), // No line break: no SQL.
       ("SELECT 'no' 'w'", false), // No SQL.
       ("SELECT 'no',\n'w'", false),
       ("SELECT replace(a, '\n', ' ')", false),
     ]) {
       expect(pgHasMoment(sql), isMoment, reason: sql);
+    }
+  });
+
+  group('the time a gap between two literals takes goes with its length', () {
+    for (final (name, unit) in [
+      ('line breaks', '\r\n'),
+      ('blanks', '\n \t'),
+      ('comments', '\n--\n'),
+      ('quotes in comments', "\n--'"),
+      ('quotes in one comment', "--'"),
+      ('quotes behind line breaks', "'\n\n\n\n\n\n"),
+    ]) {
+      test(name, () async {
+        await expectLinear(1 << 20, (n) {
+          // None of them ends at a literal, so each is looked through whole.
+          final sql = "SELECT 'no'${unit * (n ~/ unit.length)}x";
+          return () => pgHasMoment(sql);
+        });
+      });
     }
   });
 

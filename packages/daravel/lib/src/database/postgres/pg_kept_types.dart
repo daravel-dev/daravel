@@ -164,12 +164,10 @@ bool pgHasMoment(String sql) {
   if (!sql.contains("'") && !sql.contains(r'$')) {
     return false;
   }
-  if (sql.contains(_newline) &&
-      _continued.hasMatch(sql) &&
-      _hasMomentWritten(sql.replaceAll(_continued, ''))) {
-    return true;
-  }
-  return _hasMomentWritten(sql);
+  return _hasMomentWritten(sql) ||
+      (sql.contains('\n') || sql.contains('\r')) &&
+          _continued.hasMatch(sql) &&
+          _hasMomentWritten(sql.replaceAll(_continued, ''));
 }
 
 /// [pgHasMoment] of a text whose literals are each in one piece.
@@ -199,13 +197,14 @@ final RegExp _moment = RegExp(
   caseSensitive: false,
 );
 
-final RegExp _newline = RegExp(r'[\n\r]');
-
 /// Where a literal goes on in another line, which makes one of both:
-/// `'no'`, and `'w'` below it. Comments of any length are not looked for: the
-/// time this takes has to go with the length of the text.
+/// `'no'`, and `'w'` below it, with any space between them. Comments of any
+/// length or number are not looked for: the time this takes has to go with the
+/// length of the text. So too there is one way only to read a space: up to the
+/// first line break, and all that is behind it.
 final RegExp _continued = RegExp(
-  r"'(?:[ \t\v\f]*(?:--[^\n\r]{0,100})?[\n\r]){1,4}[ \t\v\f]*'",
+  r"'[ \t\v\f]*(?:--[^\n\r]{0,100})?[\n\r][ \t\v\f\n\r]*"
+  r"(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){0,3}'",
 );
 
 /// `E'…'` or `U&'…'`.

@@ -36,6 +36,7 @@ void main() {
     for (final sql in [
       "INSERT INTO t (v) VALUES ('$text')",
       "SELECT '$text'",
+      "SELECT '${text.replaceAll(', ', ',\n')}'",
     ]) {
       late bool hasMoment;
       expect(
@@ -45,6 +46,7 @@ void main() {
           pgNamesTwice(sql);
         }),
         lessThan(const Duration(seconds: 1)),
+        reason: sql.substring(0, 30),
       );
       expect(hasMoment, isTrue);
     }
