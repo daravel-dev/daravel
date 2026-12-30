@@ -606,7 +606,18 @@ final class FileAdder {
     await performUploadConversions(media, _subject);
     // A queued conversion on the sync queue updated another instance of
     // the row.
-    final stored = await Media.query().whereKey(media.id).first() ?? media;
+    final stored = await Media.query().whereKey(media.id).first();
+    if (stored == null) {
+      // Deleted while its file was written, as by a newer upload to a
+      // single-file collection: whoever did found no file to delete.
+      forgetLoadedMedia(_subject, {media.id});
+      // ignore: invalid_use_of_internal_member (asked for these files)
+      await DB.manager.afterCommitOn(
+        Media.definition.connection,
+        media.removeFiles,
+      );
+      return media;
+    }
     rememberLoadedMedia(_subject, stored);
     return stored;
   }

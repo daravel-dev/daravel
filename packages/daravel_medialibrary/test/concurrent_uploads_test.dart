@@ -188,6 +188,7 @@ void _tests(
           expect(await names(), [kept]);
           final media = (await Media.query().first())!;
           expect(await disk.get(media.path()), kept);
+          expect(await disk.files('', true), [media.path()]);
         });
       });
     }

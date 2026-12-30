@@ -10,3 +10,4 @@
 - `daravel_medialibrary`: `media:clean` leaves the files of a media whose row names another disk. A Laravel application beside may call the same directory or bucket otherwise, and lost its files.
 - `daravel_medialibrary`: a collection with `singleFile()` or `onlyKeepLatest` no longer deletes the file that was just added when `setOrder` puts it before the others. The caller got a media that was gone, and the old file stayed.
 - `daravel_medialibrary`: an upload that fails no longer costs an older file in a collection with `onlyKeepLatest(n)`. While it was being written it counted among the newest, so another upload deleted a good file for it. Uploads of a known size that run in another isolate or process still count.
+- `daravel_medialibrary`: a file whose media is deleted while it is being written, as by a newer upload to a single-file collection, is deleted too. It stayed on the disk, and nothing knew of it.
