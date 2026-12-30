@@ -773,7 +773,13 @@ final class _Incoming {
         _take();
       },
       onResume: _take,
-      onCancel: () => _isLetGo = true,
+      onCancel: () {
+        _isLetGo = true;
+        // This comes before the listener hears of the end, however it asked for
+        // that. Nothing of a whole body is left on the connection either when
+        // the listener takes no more of it.
+        if (_isWhole) isReadToEnd = true;
+      },
     );
   }
 
@@ -795,7 +801,7 @@ final class _Incoming {
   /// Whether the body came whole.
   bool _isWhole = false;
 
-  late final Stream<List<int>> stream = _Body(this);
+  Stream<List<int>> get stream => _controller.stream;
 
   void _take() {
     // The controller hands over what it holds after this.
@@ -822,7 +828,6 @@ final class _Incoming {
         return;
       case 1:
         unawaited(_controller.close());
-        unawaited(_controller.done.then((_) => isReadToEnd = true));
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:
@@ -855,30 +860,6 @@ final class _Incoming {
     if (!_isLetGo) _controller.addError(error, StackTrace.empty);
     unawaited(_controller.close());
   }
-}
-
-/// The stream of an [_Incoming]. Who listens once all of the body has come
-/// answers as its end is told, before the controller says that it was.
-final class _Body extends StreamView<List<int>> {
-  _Body(this._incoming) : super(_incoming._controller.stream);
-
-  final _Incoming _incoming;
-
-  @override
-  StreamSubscription<List<int>> listen(
-    void Function(List<int> bytes)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) => super.listen(
-    onData,
-    onError: onError,
-    onDone: () {
-      if (_incoming._isWhole) _incoming.isReadToEnd = true;
-      onDone?.call();
-    },
-    cancelOnError: cancelOnError,
-  );
 }
 
 /// An answer that streams, on its way.

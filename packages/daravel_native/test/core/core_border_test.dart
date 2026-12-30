@@ -379,32 +379,64 @@ void main() {
       'its end is told,', () {
     final post =
         'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 32\r\n\r\n${'x' * 32}';
-    Future<ServerTransportListener> serveLate(
-      void Function(ServerTransportExchange exchange) then,
-    ) => serve((exchange) async {
-      final body = exchange.bodyStream;
-      if (body == null) return exchange.respond(_whole('second')).ignore();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      body.listen((_) {}, onDone: () => then(exchange));
-    });
+    final ways = <String, void Function(Stream<List<int>>, void Function())>{
+      'listen': (body, then) => body.listen((_) {}, onDone: then),
+      'onDone of the subscription': (body, then) =>
+          body.listen((_) {}).onDone(then),
+      'asFuture': (body, then) =>
+          body.listen((_) {}).asFuture<void>().then((_) => then()),
+      'a transformer': (body, then) => body
+          .transform<List<int>>(
+            StreamTransformer.fromHandlers(
+              handleDone: (sink) {
+                then();
+                sink.close();
+              },
+            ),
+          )
+          .listen((_) {}),
+      // It has all of the body, and does not wait for the end.
+      'cancel': (body, then) {
+        late final StreamSubscription<List<int>> reads;
+        reads = body.listen((bytes) {
+          expect(bytes, hasLength(32));
+          unawaited(reads.cancel());
+          then();
+        });
+      },
+    };
+    for (final MapEntry(key: name, value: listen) in ways.entries) {
+      Future<ServerTransportListener> serveLate(
+        void Function(ServerTransportExchange exchange) then,
+      ) async {
+        late final ServerTransportListener server;
+        return server = await serve((exchange) async {
+          final body = exchange.bodyStream;
+          if (body == null) return exchange.respond(_whole('second')).ignore();
+          // The request of another connection, which comes behind the body.
+          expect(await say(server.port, getAndClose), endsWith('second'));
+          listen(body, () => then(exchange));
+        });
+      }
 
-    test('keeps the connection', () async {
-      final server = await serveLate(
-        (exchange) => exchange.respond(_whole('first')).ignore(),
-      );
-      final got = await say(server.port, '$post$get', until: 'second');
-      expect(got, isNot(contains('connection: close')));
-      expect(got, endsWith('second'));
-    });
+      test('keeps the connection ($name)', () async {
+        final server = await serveLate(
+          (exchange) => exchange.respond(_whole('first')).ignore(),
+        );
+        final got = await say(server.port, '$post$get', until: 'second');
+        expect(got, isNot(contains('connection: close')));
+        expect(got, endsWith('second'));
+      });
 
-    test('lets the request be upgraded', () async {
-      final server = await serveLate(
-        (exchange) => (exchange as ServerTransportUpgradable)
-            .detach(utf8.encode('mine'))
-            .destroy(),
-      );
-      expect(await say(server.port, post), 'mine');
-    });
+      test('lets the request be upgraded ($name)', () async {
+        final server = await serveLate(
+          (exchange) => (exchange as ServerTransportUpgradable)
+              .detach(utf8.encode('mine'))
+              .destroy(),
+        );
+        expect(await say(server.port, post), 'mine');
+      });
+    }
   });
 
   group('an answer that cannot be sent', () {
