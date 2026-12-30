@@ -578,9 +578,11 @@ void main() {
       state = await HorizonSignals.status(store, 'horizon');
     }
     expect(state['state'], 'running');
+    // With the very next interval, not the one after it: the status before
+    // would run out in that moment.
     expect(
       DateTime.now().difference(hung),
-      lessThan(const Duration(seconds: 12)),
+      lessThan(const Duration(milliseconds: 7500)),
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 

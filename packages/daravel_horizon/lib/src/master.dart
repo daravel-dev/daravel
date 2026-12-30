@@ -631,14 +631,14 @@ final class HorizonMaster {
     }
   }
 
-  /// Given up after [HorizonSignals.statusEvery]: the next write comes at
-  /// once then, before the status before this one counts as that of a master
-  /// that is gone.
+  /// Given up before the next one is due ([HorizonSignals.statusEvery]),
+  /// which is not written while this one is under way: the status before
+  /// this one would run out by the one after it.
   Future<void> _publishStatus() async {
     try {
       await _answer(
         HorizonSignals.publishStatus(signals, name, status()),
-        limit: HorizonSignals.statusEvery,
+        limit: HorizonSignals.statusEvery * 0.8,
       );
     } on Object catch (e) {
       logger.warning('Could not publish the Horizon status: $e');
