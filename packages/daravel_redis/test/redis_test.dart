@@ -552,17 +552,20 @@ void main() {
       );
 
       test('the wait ends when a delayed job is due', () async {
-        await queue.push(
-          payload('due'),
-          queue: 'default',
-          delay: const Duration(milliseconds: 300),
-        );
+        // The queue's clock stands still: how long Redis takes to answer does
+        // not make the job due.
+        Clock.freeze();
+        addTearDown(Clock.restore);
+        const delay = Duration(milliseconds: 300);
+        await queue.push(payload('due'), queue: 'default', delay: delay);
         final watch = Stopwatch()..start();
         await queue.waitForWork(['default'], const Duration(seconds: 10));
         // The push has woken it, to look when the job is due.
         expect(await queue.pop('default'), isNull);
         await queue.waitForWork(['default'], const Duration(seconds: 10));
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        expect(watch.elapsed, greaterThan(const Duration(milliseconds: 250)));
+        expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+        Clock.travel(delay);
         expect(await queue.pop('default'), isNotNull);
       });
 
