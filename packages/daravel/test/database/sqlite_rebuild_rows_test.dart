@@ -153,4 +153,55 @@ void main() {
       expect(await left(staff, 'members_user_id_foreign'), isEmpty);
     });
   });
+
+  test(
+    'foreign keys are on again when reading whether they are off fails',
+    () async {
+      await run(['CREATE TABLE t (a TEXT)']);
+      await expectLater(
+        SchemaBuilder(_FailsAfterOff(await db.executor()))
+            .table('t', (t) => t.string('a').nullable().change()),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', 'I/O')),
+      );
+      expect((await db.select('PRAGMA foreign_keys')).single.values, [1]);
+    },
+  );
+}
+
+/// Fails the first read after foreign keys were switched off.
+final class _FailsAfterOff implements QueryExecutor {
+  _FailsAfterOff(this._inner);
+
+  final QueryExecutor _inner;
+  bool _off = false;
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) {
+    _off = sql == 'PRAGMA foreign_keys = OFF';
+    return _inner.execute(sql, bindings);
+  }
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) {
+    if (_off) {
+      _off = false;
+      throw StateError('I/O');
+    }
+    return _inner.select(sql, bindings);
+  }
 }

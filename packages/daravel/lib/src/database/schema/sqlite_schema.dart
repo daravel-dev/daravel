@@ -298,7 +298,13 @@ final class SqliteTableRebuilder {
       // the middle would leave them off for good.
       switchedOff = await CancellationToken.unbroken(() async {
         await _executor.execute('PRAGMA foreign_keys = OFF');
-        return !await _foreignKeysOn();
+        try {
+          return !await _foreignKeysOn();
+        } catch (_) {
+          // Nobody would turn them on again.
+          await _executor.execute('PRAGMA foreign_keys = ON');
+          rethrow;
+        }
       });
       if (!switchedOff) {
         await _refuseActions(table);
