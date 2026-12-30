@@ -359,8 +359,9 @@ final class FileAdder {
   final Future<void> Function()? _release;
 
   /// The UUIDs of the media in this isolate that have a row and wait for
-  /// their file.
-  static final Set<String> _unfinished = {};
+  /// their file. A list: claims of one presigned upload at once share one,
+  /// and each takes its own away.
+  static final List<String> _unfinished = [];
 
   /// The upload of a presigned form, when the file is one.
   final UploadClaim? _claim;
@@ -735,15 +736,19 @@ final class FileAdder {
       uuid: claim.uuid,
     );
     checkUploadConversionRoom(_subject, media);
+    _unfinished.add(claim.uuid);
     try {
       // The row comes before the copy, and its UUID is unique: of claims
       // racing past the check above, only one gets a row, and only it
       // writes to its own media path.
       await media.save();
-    } on UniqueConstraintViolationException {
-      throw FileCannotBeAdded('The upload was already added.');
+    } on Object catch (error) {
+      _unfinished.remove(claim.uuid);
+      if (error is UniqueConstraintViolationException) {
+        throw FileCannotBeAdded('The upload was already added.');
+      }
+      rethrow;
     }
-    _unfinished.add(claim.uuid);
     try {
       // With the type that was checked: the staged object has the form's.
       await target.copyWithOptions(

@@ -27,6 +27,7 @@ final class Gallery extends Model with InteractsWithMedia {
     addMediaCollection('files');
     addMediaCollection('elsewhere').useDisk('public');
     addMediaCollection('tiny').acceptsFile((file) => file.size < 10);
+    addMediaCollection('latest').onlyKeepLatest(2);
   }
 
   @override
@@ -35,6 +36,22 @@ final class Gallery extends Model with InteractsWithMedia {
         .width(10)
         .nonQueued()
         .performOnCollections(['photos']);
+  }
+}
+
+/// Runs [then] once the row of a media named [fileName] is inserted.
+final class _Created extends ModelObserver<Media> {
+  _Created(this.fileName, this.then);
+
+  final String fileName;
+  final Future<void> Function() then;
+
+  @override
+  Future<bool?> created(Media media) async {
+    if (media.fileName == fileName) {
+      await then();
+    }
+    return null;
   }
 }
 
@@ -344,6 +361,41 @@ void main() {
         final media = await DB.transaction(claim);
         expect(await s3.get(media.path()), 'hello');
         s3.assertMissing(upload.path);
+      });
+    });
+
+    test('a claim that fails has pushed no file out of a collection that '
+        'keeps the latest two', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final s3 = Storage.fake('s3');
+        final post = await gallery();
+        Future<Media> add(String name) => post
+            .addMediaFromBytes(utf8.encode('hello'), fileName: name)
+            .toMediaCollection('latest', 's3');
+        await add('1.txt');
+        final upload = await MediaLibrary.presignUpload(
+          fileName: '2.txt',
+          size: 5,
+          disk: 's3',
+        );
+        await s3.put(upload.path, 'hello');
+        // Its row is there, and the insert has not come back yet.
+        final observer = _Created('2.txt', () async {
+          await add('3.txt');
+          await s3.delete(upload.path);
+        });
+        Media.definition.observers.add(observer);
+        addTearDown(() => Media.definition.observers.remove(observer));
+        final claim = await post.addMediaFromPresignedUpload(upload.token);
+        await expectLater(
+          claim.toMediaCollection('latest'),
+          throwsA(isA<StorageException>()),
+        );
+        expect(await Media.query().builder.orderBy('id').pluck('file_name'), [
+          '1.txt',
+          '3.txt',
+        ]);
       });
     });
 
