@@ -64,6 +64,9 @@ void main() {
     // And its scheme is the one of the request.
     ('/account?next=https://shop.test/x', '*://shop.test/x'),
     ('/account?next=http://shop.test/x', 'http*://shop.test/x'),
+    // A scheme alone is of no path, and no error.
+    ('/account', 'https://'),
+    ('/account', '*://'),
   ]) {
     test('$pattern does not exempt $path', () async {
       expect(await post(path, pattern), 419);

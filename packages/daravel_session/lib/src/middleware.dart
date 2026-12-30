@@ -550,6 +550,9 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
         return true;
       }
       final scheme = _scheme.stringMatch(pattern) ?? '';
+      if (scheme.length > clean.length) {
+        continue; // Nothing but a scheme.
+      }
       final matches = RegExp(
         '^${_expression(scheme, '[^/]*')}'
         '${_expression(clean.substring(scheme.length), '.*')}\$',
