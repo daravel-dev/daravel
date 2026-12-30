@@ -107,15 +107,24 @@ abstract final class MediaLibrary {
       final model =
           rememberedOwner(media) ?? definitionFor(media.modelType)?.factory();
       return model is InteractsWithMedia
-          ? model
-                .mediaConversions(media)
-                .where((c) => c.name == conversion)
-                .lastOrNull
+          ? _byName(model.mediaConversions(media), media)[conversion]
           : null;
     } on Object {
       return null; // An attribute that a new model does not have.
     }
   }
+
+  /// [conversions] by name; of several with one name the last that applies
+  /// to the collection of [media], else the last.
+  static Map<String, Conversion> _byName(
+    List<Conversion> conversions,
+    Media media,
+  ) => {
+    for (final applies in const [false, true])
+      for (final conversion in conversions)
+        if (conversion.shouldBePerformedOn(media.collectionName) == applies)
+          conversion.name: conversion,
+  };
 
   static final Map<String, Map<String, Conversion>> _conversionCache = {};
 
@@ -126,7 +135,7 @@ abstract final class MediaLibrary {
     final conversions = owner.mediaConversions(media);
     _conversionCache[media.modelType] = {
       ...?_conversionCache[media.modelType],
-      for (final conversion in conversions) conversion.name: conversion,
+      ..._byName(conversions, media),
     };
     return conversions;
   }

@@ -264,6 +264,24 @@ void _tests(Map<String, String> Function(String dir) env) {
     });
   });
 
+  test('of two definitions with one name, by that of its own '
+      'collection', () async {
+    await app.run(() async {
+      final owner = await _Logo.definition.query().create({'title': 'A'});
+      for (final (collection, extension) in [('png', 'png'), ('jpg', 'jpg')]) {
+        final media = await read(
+          await owner
+              .addMediaFromBytes(_png(), fileName: 'a.png')
+              .toMediaCollection(collection),
+        );
+        await MediaLibrary.performConversions(media, now: true);
+        final path = '${media.id}/conversions/a-both.$extension';
+        expect(await disk.files('${media.id}/conversions'), contains(path));
+        expect((await read(media)).path('both'), path);
+      }
+    });
+  });
+
   test('and by the model it was read from', () async {
     await app.run(() async {
       final owners = [
@@ -329,6 +347,13 @@ final class _Logo extends Model with InteractsWithMedia {
 
   @override
   void registerMediaConversions([Media? media]) {
+    for (final format in [ImageFormat.png, ImageFormat.jpg]) {
+      addMediaConversion('both')
+          .width(20)
+          .format(format)
+          .queued()
+          .performOnCollections([format.name]);
+    }
     final thumb = addMediaConversion('thumb').width(20).queued();
     switch (media?.collectionName) {
       case 'logos':
