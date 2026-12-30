@@ -901,8 +901,8 @@ final class FileAdder {
     }
     try {
       return await Storage.disk(media.disk).size(media.path()) == 0;
-    } on StorageException {
-      return false;
+    } on Object {
+      return false; // Not there, or the disk does not say.
     }
   }
 

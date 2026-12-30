@@ -223,6 +223,7 @@ void _tests(
       expect(await names(), ['1.txt', '2.txt', '3.txt']);
 
       await disk.put(second.path(), '');
+
       expect(await add('4.txt', 'recent'), isA<Media>());
       expect(await names(), ['3.txt', '4.txt']);
       await add('5.txt', 'recent');
@@ -231,6 +232,18 @@ void _tests(
           .toMediaCollection('recent');
       await add('6.txt', 'recent');
       expect(await names(), ['empty.txt', '6.txt']);
+    });
+  });
+
+  test('a disk that does not say whether a file is there fails no '
+      'upload', () async {
+    await app.run(() async {
+      await add('1.txt', 'recent');
+      final second = await add('2.txt', 'recent') as Media;
+      await DB.table('media').where('id', second.id).update({'size': 0});
+      disk.sizeError = TimeoutException('No answer.');
+      expect(await add('3.txt', 'recent'), isA<Media>());
+      expect(await names(), ['1.txt', '2.txt', '3.txt']);
     });
   });
 
@@ -391,7 +404,11 @@ final class _HeldDisk implements Disk {
   Future<bool> exists(String path) => _inner.exists(path);
 
   @override
-  Future<int> size(String path) => _inner.size(path);
+  Future<int> size(String path) async =>
+      sizeError == null ? await _inner.size(path) : throw sizeError!;
+
+  /// What [size] throws.
+  Exception? sizeError;
 
   @override
   Future<bool> delete(Object paths) => _inner.delete(paths);
