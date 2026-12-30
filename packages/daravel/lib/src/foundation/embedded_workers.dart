@@ -238,7 +238,7 @@ final class EmbeddedWorkers {
   Future<void> send(String name, Object? message) async {
     final embedded = custom.contains(name) ? _running[name] : null;
     if (embedded != null) {
-      (await embedded.inboxOrEnd)?.send(_EmbeddedMessage(message));
+      (await embedded.inbox.orEnd)?.send(_EmbeddedMessage(message));
     }
   }
 
@@ -364,7 +364,7 @@ final class EmbeddedWorkers {
     });
     _running[name] = _EmbeddedIsolate(
       isolate,
-      inbox.future,
+      EmbeddedInbox(inbox.future, done.future),
       done.future,
       booted.future,
     );
@@ -479,7 +479,7 @@ final class EmbeddedWorkers {
     }
 
     Future<void> stopOne(_EmbeddedIsolate embedded) async {
-      final inbox = await embedded.inboxOrEnd;
+      final inbox = await embedded.inbox.orEnd;
       // Three quarters of the time left, for the scheduler to wait on the
       // tasks under way and release their locks before it is killed.
       inbox?.send(left().inMilliseconds * 3 ~/ 4);
@@ -550,16 +550,24 @@ final class _EmbeddedIsolate {
   bool killed = false;
 
   final Isolate isolate;
-  final Future<SendPort> inbox;
+  final EmbeddedInbox inbox;
   final Future<void> done;
-
-  /// [inbox], or null for one that ended before it sent its port: it needs no
-  /// message.
-  Future<SendPort?> get inboxOrEnd =>
-      Future.any<SendPort?>([inbox, done.then((_) => null)]);
 
   /// That it waits to begin ([EmbeddedWorkers.startHeld]), or ended.
   final Future<void> booted;
+}
+
+/// Where an embedded isolate takes messages.
+@internal
+final class EmbeddedInbox {
+  /// The inbox of one that sends its [port] and is [done] when it ended.
+  EmbeddedInbox(Future<SendPort> port, Future<void> done)
+    : orEnd = Future.any<SendPort?>([port, done.then((_) => null)]);
+
+  /// The port, or null for an isolate that ended before it sent it: it needs
+  /// no message. One for all that ask: what waits for the end stays until
+  /// then.
+  final Future<SendPort?> orEnd;
 }
 
 /// What a custom embedded worker ([ApplicationBuilder.withEmbeddedWorker])

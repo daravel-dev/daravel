@@ -581,23 +581,20 @@ void main() {
 
   test('a message to an isolate that ends before it can take one is no wait '
       'without end', () async {
-    // Many at once, so that some are killed before they have said where they
-    // take messages.
-    await Future.wait([
-      for (var i = 0; i < 40; i++)
-        () async {
-          final embedded = EmbeddedWorkers(
-            counterApp,
-            roles: const [],
-            custom: const ['counter'],
-            logger: Logger(minimumLevel: LogLevel.critical),
-          );
-          await embedded.start();
-          final sent = embedded.send('counter', 'hello');
-          await embedded.stop(timeout: Duration.zero);
-          await sent.timeout(const Duration(seconds: 10));
-        }(),
-    ]);
+    final done = Completer<void>();
+    final inbox = EmbeddedInbox(Completer<SendPort>().future, done.future);
+    final sent = inbox.orEnd;
+    done.complete();
+    expect(await sent.timeout(const Duration(seconds: 10)), isNull);
+  });
+
+  test('a message leaves nothing that waits for the end of the isolate', () {
+    final inbox = EmbeddedInbox(
+      Completer<SendPort>().future,
+      Completer<void>().future,
+    );
+    // One race for all of them: each would wait at `done` until the end.
+    expect(inbox.orEnd, same(inbox.orEnd));
   });
 
   test('a role or custom worker listed twice is refused', () {
