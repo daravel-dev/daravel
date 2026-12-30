@@ -48,7 +48,10 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `connection`, `guarded`, `visible`, `appends`, `timestamps` and the
 `createdAt` / `updatedAt` / `deletedAt` column names, `perPage`, `touches`,
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
-name stored in polymorphic columns, `App\Models\User` by default). With
+name stored in polymorphic columns, `App\Models\User` by default). Two
+models whose `withRelations` name each other load until a row comes back
+that is being loaded already, where Laravel goes on without end; that copy
+of the row has the relation not loaded. With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
@@ -452,7 +455,15 @@ await user.detach('roles', [3]);
 models. Of a model they use the column the pivot points at: the relation's
 `relatedKey`, `id` unless you name another.
 
+When two requests `sync` the same relation at once, the later one also
+detaches what the other attached, if both had a row to detach in common. Two
+that only attach do not see each other, as in Laravel: read the parent with
+`lockForUpdate()` in a transaction around the `sync` where only one of the two
+lists may remain.
+
 `load` and `loadMissing` load relations onto models you already have.
+`loadMissing(['posts.comments'])` loads the comments of the posts that lack
+them, also when the posts are there.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
 catches N+1 queries in tests.
 

@@ -48,7 +48,10 @@ Opsi lain: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string, atau `ma
 nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
-default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+default). Dua model yang `withRelations`-nya saling menyebut dimuat sampai
+ada baris yang kembali muncul selagi baris itu sendiri sedang dimuat,
+sedangkan Laravel terus memuat tanpa akhir; pada salinan baris itu relasinya
+tidak dimuat. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
@@ -471,7 +474,16 @@ await user.detach('roles', [3]);
 model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
 relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 
+Bila dua request menjalankan `sync` pada relasi yang sama bersamaan, yang
+belakangan juga melepas apa yang dipasang oleh yang lain, asalkan ada baris
+yang sama-sama harus dilepas keduanya. Dua `sync` yang hanya memasang tidak
+saling melihat, seperti di Laravel: baca induknya dengan `lockForUpdate()`
+dalam transaksi yang membungkus `sync` bila hanya satu dari kedua daftar itu
+yang boleh tersisa.
+
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
+`loadMissing(['posts.comments'])` memuat komentar dari post yang belum
+memilikinya, juga bila post-nya sudah dimuat.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
 sehingga query N+1 tertangkap di test.
 
