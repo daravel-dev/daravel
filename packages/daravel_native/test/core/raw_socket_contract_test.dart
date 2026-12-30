@@ -1140,14 +1140,18 @@ void contract(
       final (socket, peer) = await rawPair();
       socket.writeEventsEnabled = false;
       final got = <int>[];
-      final ended = Completer<void>();
+      final (hasAll, ended) = (Completer<void>(), Completer<void>());
       socket.listen((event) {
         if (event == RawSocketEvent.readClosed) ended.complete();
         if (event != RawSocketEvent.read) return;
-        scheduleMicrotask(() => got.addAll(socket.read(2) ?? const []));
+        scheduleMicrotask(() {
+          got.addAll(socket.read(2) ?? const []);
+          if (got.length == 5 && !hasAll.isCompleted) hasAll.complete();
+        });
       });
       peer.write([1, 2, 3, 4, 5]);
-      await settle();
+      // Nothing else comes that would tell of the rest.
+      await hasAll.future.timeout(const Duration(seconds: 10));
       expect(got, [1, 2, 3, 4, 5]);
       peer.shutdown(SocketDirection.send);
       await ended.future.timeout(const Duration(seconds: 10));
@@ -1155,21 +1159,30 @@ void contract(
 
     test('a listener that reads later hears of the end', () async {
       final (socket, peer) = await rawPair();
-      socket.writeEventsEnabled = false;
+      final (witness, itsPeer) = await rawPair();
+      socket
+        ..writeEventsEnabled = false
+        ..readEventsEnabled = false;
       final said = <String>[];
       final got = <int>[];
+      final ended = Completer<void>();
       socket.listen((event) {
         said.add('$event'.split('.').last);
+        if (event == RawSocketEvent.readClosed) ended.complete();
         if (event != RawSocketEvent.read) return;
         scheduleMicrotask(() => got.addAll(socket.read() ?? const []));
       });
       peer
         ..write([1, 2, 3])
         ..shutdown(SocketDirection.send);
-      // So that both are there when it is told of the first.
-      sleep(const Duration(milliseconds: 50));
-      await settle();
+      // What comes after both, on another connection, says that they are there.
+      itsPeer.write([4]);
+      await Heard(witness).says('read');
+      expect(said, isEmpty);
+      socket.readEventsEnabled = true;
+      await ended.future.timeout(const Duration(seconds: 10));
       expect(got, [1, 2, 3]);
+      await settle();
       expect(said.last, 'readClosed');
       expect(said.where((word) => word == 'readClosed'), hasLength(1));
     });
