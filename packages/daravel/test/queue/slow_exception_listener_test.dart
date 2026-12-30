@@ -141,6 +141,18 @@ void main() {
     });
   });
 
+  test('nor when the count of the exceptions took longer than they '
+      'may', () async {
+    await app.run(() async {
+      _maxExceptions = 3;
+      // The count ends after `retry_after`, and nobody has asked for a job.
+      Queue.manager.processor.listenerPatience = const Duration(seconds: 1);
+      await work(rejected: false);
+      expect(_log, ['ran 1']);
+      expect((await DB.table('jobs').first())!['attempts'], 1);
+    });
+  });
+
   test('a job that failed is not taken by another worker', () async {
     await app.run(() async {
       await work(rejected: true);

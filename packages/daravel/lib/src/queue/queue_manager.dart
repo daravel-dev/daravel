@@ -833,7 +833,7 @@ final class JobProcessor {
               )
             : !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     // Their time begins now: what came before, a slow store, had its own.
-    reservation.handled(_patienceFor(limit));
+    await reservation.listening(_patienceFor(limit));
     await _announce(
       payload,
       limit,
@@ -1676,9 +1676,7 @@ final class _Reservation {
   Future<bool> begin() async {
     _begun = true;
     final driver = _driver;
-    if (driver is! ReservingQueueDriver ||
-        _sinceConfirmed.elapsed <= _due &&
-            Clock.now().difference(_confirmedAt) <= _due) {
+    if (!_overdue) {
       return true;
     }
     // Also when it has not ended yet: it might before the next extension.
@@ -1693,13 +1691,34 @@ final class _Reservation {
     };
   }
 
+  /// Whether an extension should have come by now.
+  bool get _overdue =>
+      _driver is ReservingQueueDriver &&
+      (_sinceConfirmed.elapsed > _due ||
+          Clock.now().difference(_confirmedAt) > _due);
+
   /// The handler has ended. The count of its exceptions and then the listeners
-  /// of its error, for which this is called again, come before the queue hears
-  /// of it, and have [patience] each.
+  /// of its error ([listening]) come before the queue hears of it, and have
+  /// [patience] each.
   void handled(Duration patience) {
     _begun = false;
     _patience = patience;
     _held.reset();
+  }
+
+  /// The listeners of an error are to begin. What came before may have taken
+  /// longer than its [handled] allowed: then nothing has been extended since,
+  /// and the next extension may come too late. One that another worker has by
+  /// now stays that one's; the queue says so when it hears how this ended.
+  Future<void> listening(Duration patience) async {
+    handled(patience);
+    if (_overdue) {
+      try {
+        await _extend();
+      } on Object catch (error) {
+        _notExtended(error);
+      }
+    }
   }
 
   /// Leaves the reservation as it is: the job is over here.
