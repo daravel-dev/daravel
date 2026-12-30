@@ -2082,7 +2082,13 @@ final class QueryBuilder implements Subquery {
     for (final entry in entries.reversed) {
       final read = Projection([entry], _ast.tableName, dialect: dialect);
       if (read.outputs.isEmpty) {
-        return;
+        // A function gives its own name, or its text: never this one.
+        final sql = entry is RawExpression ? entry.sql : '$entry';
+        final function = _function.firstMatch(sql)?.group(1)?.toLowerCase();
+        if (function == null || function == name || function == 'cast') {
+          return;
+        }
+        continue;
       }
       final written = (entry is RawExpression ? entry.sql : '$entry')
           .replaceAll(RegExp('[`"]'), '')
@@ -2108,6 +2114,12 @@ final class QueryBuilder implements Subquery {
       return;
     }
   }
+
+  // `DISTINCT (id)` and `ALL (id)` are the column, as `CAST(id AS ...)` is.
+  static final RegExp _function = RegExp(
+    r'^\s*(?!(?:distinct|all)\b)(?:\w+\.)?(\w+)\s*\(',
+    caseSensitive: false,
+  );
 
   /// Whether an inner join holds the columns [a] and [b] equal.
   bool _joinedAsEqual(String a, String b) => _ast.joins.any(

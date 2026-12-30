@@ -60,6 +60,10 @@ void cursorJoinTests(DatabaseOpener open) {
     'its column alone': ['cj_authors.id', 'cj_authors.name'],
     'after all of the table': ['cj_posts.*', 'cj_authors.id'],
     'in raw SQL': [const RawExpression('cj_authors.name, cj_authors.id')],
+    'before a function': [
+      'cj_authors.id',
+      const RawExpression('length(cj_authors.name)'),
+    ],
   };
   for (final MapEntry(key: name, value: columns) in another.entries) {
     test("the id of another table is refused at once: $name", () async {
@@ -79,6 +83,19 @@ void cursorJoinTests(DatabaseOpener open) {
   test('where only the database knows whose id it is, the walk that stands '
       'still ends', () async {
     await expectLater(walked(posts()), throwsA(isA<CursorOrderError>()));
+  });
+
+  test('a raw entry that may have the name is left alone', () async {
+    for (final sql in [
+      'cj_posts.id + 0 as id',
+      if (db.grammarFor().dialect == SqlDialect.postgres) ...[
+        'cast(cj_posts.id as integer)',
+        '(cj_posts.id)',
+      ],
+    ]) {
+      final query = posts(['cj_authors.id', RawExpression(sql)]);
+      expect(await walked(query), 3, reason: sql);
+    }
   });
 
   test('a column that the join holds equal stands for the other', () async {
