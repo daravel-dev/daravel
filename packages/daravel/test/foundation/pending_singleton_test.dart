@@ -315,6 +315,34 @@ void main() {
     expect(await after, isA<FastClient>());
   });
 
+  test('extend holds for the next one when the one on its way fails', () async {
+    final first = request(c, () => c.make<Future<Client>>());
+    c.extend<Future<Client>>((made, _) async {
+      await made;
+      return FastClient();
+    });
+    connecting.completeError(StateError('refused'));
+    expect(await first, isA<StateError>());
+    await pumpEventQueue();
+    connecting = Connecting()..complete(Client());
+    expect(await request(c, () => c.make<Future<Client>>()), isA<FastClient>());
+    expect(built, 2);
+  });
+
+  test('extend holds for the next one when its own future fails', () async {
+    connecting.complete(Client());
+    await request(c, () => c.make<Future<Client>>());
+    var tries = 0;
+    c.extend<Future<Client>>((made, _) async {
+      await made;
+      return ++tries == 1 ? throw StateError('refused') : FastClient();
+    });
+    expect(await request(c, () => c.make<Future<Client>>()), isA<StateError>());
+    await pumpEventQueue();
+    expect(await request(c, () => c.make<Future<Client>>()), isA<FastClient>());
+    expect(tries, 2);
+  });
+
   for (final fails in [false, true]) {
     test('one replaced on its way stays replaced when it '
         '${fails ? 'fails' : 'succeeds'}', () async {

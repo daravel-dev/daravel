@@ -311,13 +311,17 @@ final class Container {
     if (existing != null) {
       final binding = _bindings[key];
       final made = _forSingleton(key, () => decorator(existing as T, this));
-      if (binding != null) {
-        _keep(key, binding, made);
-      } else {
+      if (binding == null) {
         // An [instance]: nothing would make it again.
         _instances[key] = made;
+        return;
       }
-      return;
+      _keep(key, binding, made);
+      if (made is! Future<Object?>) {
+        return;
+      }
+      // One that fails is forgotten: the next is made from the binding, and
+      // decorated then.
     }
     _extenders
         .putIfAbsent(key, () => [])
