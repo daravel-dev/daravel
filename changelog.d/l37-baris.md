@@ -16,3 +16,4 @@
 - The MCP tools `last_error` and `read_logs` read a log file from its end and only as far as they need, instead of the whole file into memory, and a byte that is no UTF-8 in it no longer makes them fail.
 - `dartisan model:sync` writes no accessor for a column named like a method of `Model` or a static of the class (`load`, `update`, `related`, `definition`, `query`): the model did not compile. The column stays in `cols`, and a warning names it.
 - `dartisan model:sync` takes the names of the timestamps from the definition: with `createdAt: 'made_on'` the column gets no setter and is no parameter of `createWith`, and a `created_at` of a model with `timestamps: false` is a column like any other.
+- `dartisan model:sync --reset-regions User Post` empties the regions of every named model, not only of the first, and says with exit code 1 which name no model has.

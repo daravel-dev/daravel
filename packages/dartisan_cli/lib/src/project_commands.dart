@@ -3488,14 +3488,22 @@ regions.''';
     if (args['reset-regions'] as bool) {
       final paths = ProjectPaths.locate();
       final dryRun = args['dry-run'] as bool;
-      final emptied = resetModelRegions(
-        Directory(paths.models),
-        only: args.rest.isEmpty
-            ? null
-            : Naming.snake(Naming.baseName(args.rest.first)),
-        dryRun: dryRun,
-        files: paths.modelFiles(),
-      );
+      final files = paths.modelFiles();
+      final only = {
+        for (final name in args.rest) Naming.snake(Naming.baseName(name)),
+      };
+      final missing = only.difference({
+        for (final file in files) p.basenameWithoutExtension(file.path),
+      });
+      final emptied = [
+        for (final name in only.isEmpty ? const <String?>{null} : only)
+          ...resetModelRegions(
+            Directory(paths.models),
+            only: name,
+            dryRun: dryRun,
+            files: files,
+          ),
+      ];
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
       }
@@ -3504,7 +3512,10 @@ regions.''';
       } else if (!dryRun) {
         stdout.writeln('Run dartisan model:sync to write them again.');
       }
-      return 0;
+      for (final name in missing) {
+        stdout.writeln('Model [$name] not found.');
+      }
+      return missing.isEmpty ? 0 : 1;
     }
     final inEntry = args[inEntryFlag.substring(2)] as bool;
     if (!inEntry && !(args['boot'] as bool)) {
