@@ -1333,7 +1333,10 @@ final class PendingRequest {
   /// alone). The last response is returned either way; the default retries
   /// every failed response, as Laravel's `Http::retry()` does. It does not
   /// send a `POST` or `PATCH` ([Http.isIdempotent]) again when the connection
-  /// fails after its answer has begun: [when] may. A `POST` that
+  /// fails once the status and all headers of its answer have come: [when]
+  /// may. One whose connection fails before that is sent again, though the
+  /// server may have done what it asked; [Http.retryOnConnectionOr5xx] does
+  /// not do that. A `POST` that
   /// was answered with a `303` is not sent again, whatever [when] says, when
   /// the `GET` that follows fails.
   ///
