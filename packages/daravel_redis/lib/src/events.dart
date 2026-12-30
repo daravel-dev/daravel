@@ -238,6 +238,9 @@ final class _Tail {
   late final StreamController<_Entry> _controller;
   final Completer<void> _started = Completer<void>();
   RedisConnection? _connection;
+
+  /// To the master that the slot is on its way to, while the owner says `ASK`.
+  RedisConnection? _asked;
   bool _stopped = false;
 
   Stream<_Entry> get entries => _controller.stream;
@@ -257,16 +260,20 @@ final class _Tail {
       while (!_stopped) {
         try {
           final connection = _connection ??= await client.dedicated(key: key);
-          final reply = await connection.send([
-            'XREAD',
-            'BLOCK',
-            5000,
-            'COUNT',
-            100,
-            'STREAMS',
-            key,
-            last,
-          ], timeout: const Duration(seconds: 10));
+          Object? reply;
+          try {
+            reply = await _read(connection, last);
+          } on RedisCommandException catch (error) {
+            final cluster = client;
+            if (error.code != 'ASK' || cluster is! RedisClusterClient) {
+              rethrow;
+            }
+            // For this one question: the owner is the owner until it says
+            // MOVED.
+            final asked = _asked ??= await cluster.dedicatedAt(error, key: key);
+            asked.send(['ASKING']).ignore();
+            reply = await _read(asked, last);
+          }
           if (reply case [[_, final List<Object?> entries], ...]) {
             for (final raw in entries) {
               final entry = RedisEventStream._entry(raw);
@@ -281,15 +288,15 @@ final class _Tail {
           // Gone, or it cannot serve now (it loads its data set after the
           // restart that ended the last connection), or another master of the
           // cluster has the stream.
-          final connection = _connection;
-          _connection = null;
-          await connection?.close();
+          await _leave();
           if (!_stopped) {
             await Future<void>.delayed(const Duration(milliseconds: 200));
             await _findMaster();
           }
         }
       }
+      // One that opened while it was stopped.
+      await _leave();
     } on Object catch (error, stack) {
       if (!_started.isCompleted) {
         _started.completeError(error, stack);
@@ -302,6 +309,19 @@ final class _Tail {
       }
     }
   }
+
+  /// Asks [connection] for what comes after [last].
+  Future<Object?> _read(RedisConnection connection, String last) =>
+      connection.send([
+        'XREAD',
+        'BLOCK',
+        5000,
+        'COUNT',
+        100,
+        'STREAMS',
+        key,
+        last,
+      ], timeout: const Duration(seconds: 10));
 
   /// Whether [error] says that the stream moves to another master, or has.
   static bool _isElsewhere(Object error) =>
@@ -323,8 +343,14 @@ final class _Tail {
   Future<void> _stop() async {
     _stopped = true;
     _onIdle(this);
-    final connection = _connection;
-    _connection = null;
-    await connection?.close();
+    await _leave();
+  }
+
+  Future<void> _leave() async {
+    final open = [?_connection, ?_asked];
+    _connection = _asked = null;
+    for (final connection in open) {
+      await connection.close();
+    }
   }
 }

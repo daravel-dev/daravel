@@ -83,6 +83,81 @@ void main() {
     });
   }
 
+  test(
+    'while its slot is on the way, events come from the other master',
+    () async {
+      final first = await FakeRedis.listen();
+      final second = await FakeRedis.listen();
+      addTearDown(first.stop);
+      addTearDown(second.stop);
+      // The slot stays with the first until the last key has moved.
+      var master = first;
+      var asked = 0;
+      final there = <String>[];
+      String slots() =>
+          '*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n\$9\r\n127.0.0.1\r\n'
+          ':${master.port}';
+      first.answer = (args, _) {
+        switch (args.first) {
+          case 'CLUSTER':
+            return slots();
+          case 'XREVRANGE':
+            return '*0';
+          case 'XREAD':
+            if (asked++ == 0) {
+              return entries('orders', '101-0');
+            }
+            return '-${master == first ? 'ASK' : 'MOVED'} 1 '
+                '127.0.0.1:${second.port}';
+        }
+        return null;
+      };
+      second.answer = (args, _) {
+        switch (args.first) {
+          case 'CLUSTER':
+            return slots();
+          case 'ASKING':
+            there.add('ASKING');
+            return '+OK';
+          case 'XREAD':
+            final mayAsk = there.isNotEmpty && there.last == 'ASKING';
+            if (master == first && !mayAsk) {
+              return '-MOVED 1 127.0.0.1:${first.port}';
+            }
+            there.add(args.last);
+            switch (args.last) {
+              case '101-0':
+                return entries('orders', '102-0');
+              case '102-0':
+                master = second;
+                return entries('orders', '103-0');
+              case '103-0':
+                return entries('orders', '104-0');
+            }
+            return FakeRedis.later;
+        }
+        return null;
+      };
+      final client = RedisClient(
+        RedisConnectionConfig.fromUrl(
+          'redis+cluster://127.0.0.1:${first.port}',
+        ),
+      );
+      addTearDown(client.close);
+      final got = <String?>[];
+      final errors = <Object>[];
+      final listening = RedisEventStream(
+        client,
+        'orders',
+      ).listen().listen((event) => got.add(event.id), onError: errors.add);
+      addTearDown(listening.cancel);
+      await until(() => got.contains('104-0'), 'the last event');
+      expect(got, ['101-0', '102-0', '103-0', '104-0']);
+      expect(there.take(5), ['ASKING', '101-0', 'ASKING', '102-0', '103-0']);
+      expect(errors, isEmpty);
+    },
+  );
+
   test('an error that stays ends the stream, and a later listener starts '
       'anew', () async {
     final redis = await FakeRedis.listen();

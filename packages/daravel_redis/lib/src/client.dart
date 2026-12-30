@@ -1334,14 +1334,10 @@ final class RedisClusterClient extends RedisClient {
       switch (error.code) {
         case 'MOVED' || 'ASK':
           // MOVED 3999 127.0.0.1:6381 (an empty host: the replying node's).
-          final parts = error.message.split(' ');
-          final target = parts.length > 2 ? parts[2] : '';
-          final colon = target.lastIndexOf(':');
-          final to = colon == 0
-              ? '${address.substring(0, address.lastIndexOf(':'))}$target'
-              : target;
+          final to = _redirectedTo(error, address);
           _redirects++;
           if (error.code == 'MOVED') {
+            final parts = error.message.split(' ');
             final moved = int.tryParse(parts.length > 1 ? parts[1] : '');
             if (moved != null && _slots != null) {
               _slots![moved] = to;
@@ -1380,6 +1376,25 @@ final class RedisClusterClient extends RedisClient {
       rethrow;
     }
   }
+
+  /// The `host:port` that [error] (`MOVED` or `ASK`) of the node at [address]
+  /// names.
+  static String _redirectedTo(RedisCommandException error, String address) {
+    final parts = error.message.split(' ');
+    final target = parts.length > 2 ? parts[2] : '';
+    return target.startsWith(':')
+        ? '${address.substring(0, address.lastIndexOf(':'))}$target'
+        : target;
+  }
+
+  /// A connection to the master that [ask], the answer to a command for [key],
+  /// names (`ASK`). It serves the key to whom sends `ASKING` right before each
+  /// command, while the slot is still another's.
+  @internal
+  Future<RedisConnection> dedicatedAt(
+    RedisCommandException ask, {
+    required String key,
+  }) async => _node(_redirectedTo(ask, await _address(slot(key)))).dedicated();
 
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
