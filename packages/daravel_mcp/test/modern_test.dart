@@ -14,7 +14,6 @@ import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
 import 'stdio_test.dart' show StdioHarness, request;
-import 'stream_test.dart' show EventReader;
 import 'support.dart';
 
 const _version = 'io.modelcontextprotocol/protocolVersion';

@@ -499,12 +499,16 @@ final class McpHttpEndpoint {
         unawaited(
           work
               .then((responses) async {
-                for (final response in responses) {
-                  if (!controller.isClosed) {
-                    controller.add(SseEvent(response, event: 'message'));
+                // Saved before the client is told, and asks again.
+                try {
+                  await finish();
+                } finally {
+                  for (final response in responses) {
+                    if (!controller.isClosed) {
+                      controller.add(SseEvent(response, event: 'message'));
+                    }
                   }
                 }
-                await finish();
               })
               .catchError((Object error, StackTrace stackTrace) {
                 Log.error(

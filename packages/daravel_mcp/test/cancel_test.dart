@@ -69,6 +69,37 @@ void main() {
     expect(store.reads, asked);
   });
 
+  test('a change of the session is saved before the stream says so', () async {
+    await boot(version: '2025-03-26');
+    final hold = store.hold = Completer<void>();
+    addTearDown(() => hold.isCompleted ? null : hold.complete());
+    final response = await app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/mcp',
+        headers: {...mcp.headers, 'content-type': 'application/json'},
+        body: jsonEncode([
+          McpTestClient.jsonRpcRequest(5, 'logging/setLevel', {
+            'level': 'debug',
+          }),
+          McpTestClient.jsonRpcRequest(6, 'tools/call', {'name': 'import'}),
+        ]),
+      ),
+    );
+    final reader = EventReader((response.body as StreamBody).stream);
+    await wait(300);
+    Iterable<Object?> answers() =>
+        reader.events.map((e) => e.$2['id']).nonNulls;
+    expect(answers(), isEmpty);
+    hold.complete();
+    await reader.waitFor(() => reader.done);
+    expect(answers(), [5, 6]);
+    expect(
+      (await (await sessions()).find(mcp.sessionId!))!.logLevel,
+      McpLogLevel.debug,
+    );
+  });
+
   group('two requests at once', () {
     test('each keep what they changed in the session', () async {
       await boot();
