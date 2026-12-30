@@ -10,3 +10,4 @@
 - `exclude` and the others leave a field out of a map whose type does not say that its keys are texts (a `Map<Object?, Object?>` or `Map<dynamic, dynamic>` from `FormRequest.prepare`) too: it stayed in `validated()`, and later rules saw it.
 - `exists` refused every `false` and `unique` let every one through, whatever the table held.
 - `exists:users,NULL,active,1` looks in the column named like the field, as in Laravel and as `unique` did; it asked for a column `NULL`.
+- `ValidatedData.integer`, `maybeInteger`, `list<int>` and a `Field<int>` refuse a number beyond 64 bits (`1e20` under `numeric`), which they gave as 9223372036854775807.

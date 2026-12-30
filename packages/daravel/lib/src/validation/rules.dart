@@ -1201,10 +1201,14 @@ final class IntegerRule extends Rule {
 
   /// [value] as an int, to read it: itself, a whole number, or one parsed
   /// from a string, with zeros in front too (`"007"` under `digits:3`);
-  /// null otherwise.
+  /// null otherwise, and for one beyond 64 bits.
   static int? asInt(Object? value) => switch (value) {
     int() => value,
-    double() when value.isFinite && value == value.truncateToDouble() =>
+    // `toInt` gives the largest int for any double above it.
+    double()
+        when value >= -9223372036854775808.0 &&
+            value < 9223372036854775808.0 &&
+            value == value.truncateToDouble() =>
       value.toInt(),
     // `phpNumeric`, as `int.tryParse` reads `0x1A` too.
     String() => switch (phpNumeric(value)) {
