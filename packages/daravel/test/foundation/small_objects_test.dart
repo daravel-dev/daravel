@@ -30,6 +30,13 @@ void main() {
     expect(fields, inInclusiveRange(20, _words));
   });
 
+  test('a model that is only read holds nothing for its writes', () {
+    final fields = _fieldsOf('lib/src/database/orm/model.dart', 'Model');
+    // Every row of a page is one of these, of 144 bytes with 17 fields. What
+    // a save alone needs belongs to `_Writes`.
+    expect(fields, inInclusiveRange(10, 17));
+  });
+
   test('a statement sent to PostgreSQL is made in place', () {
     const path = 'lib/src/database/postgres/pg_connection.dart';
     final own = _fieldsOf(path, '_Call');

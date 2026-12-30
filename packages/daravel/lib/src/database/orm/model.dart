@@ -459,41 +459,52 @@ abstract base class Model extends _ModelHooks {
     modelDefinition.attributes,
   );
   bool _attributesShared = false;
-
-  // What the row holds, from the moment a save or increment wrote it until
-  // its observers have run and `_original` takes it: they still see the
-  // state before the write, while a save, increment or [keyForSaveQuery] in
-  // one of them goes by the row. Null otherwise. Replaced, never changed
-  // in place, as `_original` is.
-  Map<String, Object?>? _written;
+  // The same for [relations]: [_writableRelations] copies a shared map.
+  Map<String, Object?> _relations = <String, Object?>{};
+  bool _relationsShared = false;
 
   // Whether the model holds a row that was read, rather than one the
   // application made and set [exists] on.
   bool _wasRead = false;
   Map<String, Object?> get _row => _written ?? _original;
 
-  // Columns written by a save whose observer then threw: the row holds
-  // the value or, when a transaction rolled back, the one before. The next
-  // save writes them whatever they are.
-  Set<String> _unsure = const {};
+  // Null until the first write: a page of rows is read far more often than
+  // one of them is saved, and each field here is one in every model.
+  _Writes? _writes;
+  _Writes get _forWrites => _writes ??= _Writes();
 
-  // The keys the row may have after such a save changed it: the one from
-  // before and the new one. [_findRow] asks the database which. Null when
-  // the key is known.
-  Set<Object?>? _unsureKeys;
+  Map<String, Object?>? get _written => _writes?.written;
+  set _written(Map<String, Object?>? row) =>
+      row == null ? _writes?.written = null : _forWrites.written = row;
 
-  // The keys the row had and got in the writes whose observers are running,
-  // [_writing] of them, one inside the other. When one throws, a rollback
-  // can have put the row back to any of them.
-  Set<Object?> _keysWritten = const {};
-  int _writing = 0;
+  Set<String> get _unsure => _writes?.unsure ?? const {};
+  set _unsure(Set<String> columns) =>
+      columns.isEmpty ? _writes?.unsure = columns : _forWrites.unsure = columns;
 
-  // The columns written meanwhile by the inner ones: a rollback takes them
-  // back too.
-  Set<String> _columnsWritten = const {};
-  // The same for [relations]: [_writableRelations] copies a shared map.
-  Map<String, Object?> _relations = <String, Object?>{};
-  bool _relationsShared = false;
+  Set<Object?>? get _unsureKeys => _writes?.unsureKeys;
+  set _unsureKeys(Set<Object?>? keys) =>
+      keys == null ? _writes?.unsureKeys = null : _forWrites.unsureKeys = keys;
+
+  Set<Object?> get _keysWritten => _writes?.keysWritten ?? const {};
+  set _keysWritten(Set<Object?> keys) => _forWrites.keysWritten = keys;
+
+  int get _writing => _writes?.writing ?? 0;
+  set _writing(int count) => _forWrites.writing = count;
+
+  Set<String> get _columnsWritten => _writes?.columnsWritten ?? const {};
+  set _columnsWritten(Set<String> columns) =>
+      _forWrites.columnsWritten = columns;
+
+  _PendingInsert? get _inserting => _writes?.inserting;
+  set _inserting(_PendingInsert? insert) => _forWrites.inserting = insert;
+
+  bool get _forceDeleting => _writes?.isForceDeleting ?? false;
+  set _forceDeleting(bool isSo) => _forWrites.isForceDeleting = isSo;
+
+  bool get _restoring => _writes?.isRestoring ?? false;
+  set _restoring(bool isSo) =>
+      isSo ? _forWrites.isRestoring = true : _writes?.isRestoring = false;
+
   // Made when an instance is given names of its own: most never are.
   Set<String>? _hiddenExtra;
   Set<String>? _visibleExtra;
@@ -1402,9 +1413,6 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  // The insert that is on its way.
-  _PendingInsert? _inserting;
-
   /// Waits for the insert that another [save] of this instance has sent. Not
   /// in a transaction, or a savepoint, that one is no part of: it can wait
   /// for the very connection this one holds.
@@ -1773,11 +1781,6 @@ abstract base class Model extends _ModelHooks {
   /// Whether a [forceDelete] is at its delete: true for the observers of its
   /// `deleting` and `deleted`, as Laravel's `isForceDeleting()`.
   bool get isForceDeleting => _forceDeleting;
-  bool _forceDeleting = false;
-
-  // Whether the [save] that begins now is that of [restore], which inserts
-  // nothing.
-  bool _restoring = false;
 
   /// Restores a soft-deleted model. One without a row, new or deleted for
   /// good, is left as it is: the result is `false`, nothing is written and
@@ -3129,6 +3132,46 @@ class RecordNotFound implements Exception {
 
 /// Convenience alias used by generated code.
 typedef Models<T extends Model> = ModelCollection<T>;
+
+/// What a [Model] keeps for its writes alone, made by the first of them.
+final class _Writes {
+  /// What the row holds, from the moment a save or increment wrote it until
+  /// its observers have run and `_original` takes it: they still see the
+  /// state before the write, while a save, increment or
+  /// [Model.keyForSaveQuery] in one of them goes by the row. Null otherwise.
+  /// Replaced, never changed in place, as `_original` is.
+  Map<String, Object?>? written;
+
+  /// Columns written by a save whose observer then threw: the row holds
+  /// the value or, when a transaction rolled back, the one before. The next
+  /// save writes them whatever they are.
+  Set<String> unsure = const {};
+
+  /// The keys the row may have after such a save changed it: the one from
+  /// before and the new one. [Model._findRow] asks the database which. Null
+  /// when the key is known.
+  Set<Object?>? unsureKeys;
+
+  /// The keys the row had and got in the writes whose observers are running,
+  /// [writing] of them, one inside the other. When one throws, a rollback
+  /// can have put the row back to any of them.
+  Set<Object?> keysWritten = const {};
+  int writing = 0;
+
+  /// The columns written meanwhile by the inner ones: a rollback takes them
+  /// back too.
+  Set<String> columnsWritten = const {};
+
+  /// The insert that is on its way.
+  _PendingInsert? inserting;
+
+  /// Whether a [Model.forceDelete] is at its delete.
+  bool isForceDeleting = false;
+
+  /// Whether the [Model.save] that begins now is that of [Model.restore],
+  /// which inserts nothing.
+  bool isRestoring = false;
+}
 
 /// An insert that a [Model.save] has sent.
 final class _PendingInsert {
