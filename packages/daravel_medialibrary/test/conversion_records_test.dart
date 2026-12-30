@@ -63,6 +63,8 @@ void _tests(Map<String, String> Function(String dir) env) {
       disk = _GatedDisk(LocalDisk('gated', '${dir.path}/gated'));
       App.make<StorageManager>().extend('gated', () => disk);
       final schema = SchemaBuilder(await DB.manager.connection());
+      // A rollback keeps a table with rows, as a test on a server leaves it.
+      await schema.dropIfExists('media');
       for (final migration in const [_CreateScans(), CreateMediaTable()]) {
         await migration.down(schema);
         await migration.up(schema);
@@ -144,6 +146,27 @@ void _tests(Map<String, String> Function(String dir) env) {
         throwsA(isA<StorageException>()),
       );
       expect((await read(media)).generatedConversions, {'thumb': true});
+    });
+  });
+
+  test('conversions that were written are recorded in cancelled work '
+      'too', () async {
+    await app.run(() async {
+      final media = await add('plain');
+      final waiting = disk.hold('preview');
+      final token = CancellationToken();
+      final made = token
+          .run(() => MediaLibrary.performConversions(media, now: true))
+          .then<Object?>((_) => null, onError: (Object error) => error);
+      await waiting;
+      token.cancel('timeout');
+      disk.release();
+      await made;
+      expect(await disk.exists(media.path('preview')), isTrue);
+      expect((await read(media)).generatedConversions, {
+        'thumb': true,
+        'preview': true,
+      });
     });
   });
 

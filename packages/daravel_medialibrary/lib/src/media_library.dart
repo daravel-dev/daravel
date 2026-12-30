@@ -318,7 +318,12 @@ abstract final class MediaLibrary {
       }
     }
     try {
-      await _record(media, made, newRow: newRow);
+      // Their files are there, also when the work was cancelled meanwhile.
+      await (made.isEmpty
+          ? _record(media, made, newRow: newRow)
+          : CancellationToken.uncancellable(
+              () => _record(media, made, newRow: newRow),
+            ));
     } on Object {
       // What stopped the conversions is the error to tell.
       if (problem == null) {

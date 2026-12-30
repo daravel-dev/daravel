@@ -23,3 +23,4 @@
 - `daravel_medialibrary`: a stream or a download without a length that passes `MEDIA_MAX_FILE_SIZE` within its first 64 KiB is refused at once, before a row is written. It read on for the rest of those, so one that stalled there kept the caller waiting, or failed with another error. Only for a limit below 64 KiB.
 - `daravel_medialibrary`: `setCustomProperty('crop.x', 1)` stores `{"crop": {"x": 1}}`, as in Laravel. It stored a key `crop.x`, which `getCustomProperty('crop.x')` and `hasCustomProperty` did not find, and `forgetCustomProperty('crop.x')` left the value in `crop` where it was.
 - `daravel_medialibrary`: a new `file_name` of a media reaches its files. Only the row was changed, so every URL of that media led nowhere, and `media:clean` deleted its conversions as obsolete.
+- `daravel_medialibrary`: conversions that were written are recorded also when the work was cancelled meanwhile, by a job past its limit or a request past `HTTP_REQUEST_TIMEOUT`.
