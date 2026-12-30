@@ -2496,6 +2496,10 @@ final class QueryBuilder implements Subquery {
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
   /// non-unique column. Without rows it does nothing and returns 0. A query
   /// with a condition is refused, as [insert].
+  ///
+  /// MySQL and MariaDB have no word for [uniqueBy] and go by every unique
+  /// index of the table, as in Laravel: a row that meets another record at
+  /// one of them (a second unique column) changes that record.
   Future<int> upsert(
     Object rows,
     List<String> uniqueBy, [

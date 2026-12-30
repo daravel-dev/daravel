@@ -2553,6 +2553,10 @@ global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
 diberi tanda kurung bila memuat `OR`: `where(a).orWhereNull(b)` menjadi
 `(a OR b IS NULL) AND deleted_at IS NULL`.
 
+`whereAny([], ...)`, tanpa satu kolom pun, tidak cocok dengan baris mana pun,
+seperti `whereIn` dengan list kosong; Laravel mengabaikan kondisinya.
+`whereAll([], ...)` dan `whereNone([], ...)` berlaku untuk semua baris.
+
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
 ```dart
 final authors = [2];
@@ -2690,6 +2694,19 @@ barisnya, atau pakai `update()`:
 await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
 await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
 ```
+
+MySQL dan MariaDB mengabaikan argumen kedua `upsert`, seperti di Laravel: baris
+yang melanggar unique index mana pun pada tabelnya mengubah baris yang
+ditemuinya di sana. Dengan unique index pada `sku` dan pada `barcode`,
+`upsert(..., ['sku'])` untuk `sku` baru dengan `barcode` yang sudah terpakai
+mengubah produk lain itu dan tidak menambah apa pun. PostgreSQL dan SQLite
+menolaknya dengan `QueryException`. Bila tabelnya punya unique index kedua,
+cari dulu barisnya, lalu pakai `insert()` atau `update()`.
+
+`truncate()` mengosongkan tabelnya. Tabel yang dirujuk foreign key ditolak di
+PostgreSQL, MySQL, dan MariaDB. Di PostgreSQL, `truncate(cascade: true)` ikut
+mengosongkan tabel-tabel yang merujuknya, dengan semua baris di dalamnya, apa
+pun `ON DELETE`-nya; Laravel melakukannya tanpa diminta.
 
 ## Mencocokkan pola
 
@@ -3828,6 +3845,14 @@ chunkById operation was aborted because the [id] column is not present in the
 query result.` Bila kolom itu bernama lain di baris hasil, sebutkan namanya:
 `select(['posts.id as post_id'])` dengan
 `chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
+
+`chunk()`, `chunkById()`, dan `lazy()` mematuhi `limit()` dan `offset()` dari
+query-nya, dihitung untuk semua halaman bersama-sama, dan menolak ukuran di
+bawah 1. `offset()` pada `cursorPaginate()` hanya berlaku untuk halaman
+pertama. Pada join, pilih kolom yang dipakai `cursorPaginate()` untuk
+mengurutkan, dan beri alias pada kolom bernama sama dari tabel lain
+(`authors.id as author_id`): halaman yang barisnya berisi kolom lain itu
+menjadi `CursorOrderError`.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari

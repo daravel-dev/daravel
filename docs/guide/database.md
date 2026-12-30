@@ -2394,6 +2394,10 @@ global scopes and soft deletes are added after the conditions, which are
 put in parentheses when they hold an `OR`: `where(a).orWhereNull(b)` reads
 `(a OR b IS NULL) AND deleted_at IS NULL`.
 
+`whereAny([], ...)`, over no columns, matches no row, as `whereIn` of an empty
+list does; Laravel leaves the condition out. `whereAll([], ...)` and
+`whereNone([], ...)` hold for every row.
+
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
 ```dart
 final authors = [2];
@@ -2524,6 +2528,18 @@ the row, or use `update()`:
 await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
 await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
 ```
+
+MySQL and MariaDB ignore the second argument of `upsert`, as in Laravel: a row
+that breaks any unique index of the table updates the row it meets there. With
+unique indexes on `sku` and on `barcode`, an `upsert(..., ['sku'])` of a new
+`sku` with a `barcode` in use changes the other product and adds none.
+PostgreSQL and SQLite refuse it with a `QueryException`. Where a table has a
+second unique index, look the row up first and use `insert()` or `update()`.
+
+`truncate()` empties its table. One that a foreign key refers to is refused on
+PostgreSQL, MySQL and MariaDB. On PostgreSQL `truncate(cascade: true)` empties
+the tables that refer to it as well, with every row in them, whatever
+`ON DELETE` says; Laravel does so without being asked.
 
 ## Matching a pattern
 
@@ -3597,6 +3613,13 @@ one, as in Laravel: `The chunkById operation was aborted because the [id]
 column is not present in the query result.` When the column has another name in
 the rows, say which: `select(['posts.id as post_id'])` with
 `chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
+
+`chunk()`, `chunkById()` and `lazy()` keep to the `limit()` and `offset()` of
+their query, over all pages together, and refuse a size below 1. An `offset()`
+with `cursorPaginate()` counts for the first page only. Over a join, select the
+column that `cursorPaginate()` orders by, and a column of the same name in
+another table under an alias (`authors.id as author_id`): a page whose rows
+hold the other one is a `CursorOrderError`.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with
