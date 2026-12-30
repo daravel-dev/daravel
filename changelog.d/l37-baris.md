@@ -3,6 +3,7 @@
 - `dartisan db:transfer --truncate` stops, with no row changed, when emptying the target tables would delete or change rows of a table that is not copied (its foreign key says `ON DELETE CASCADE`, `SET NULL` or `SET DEFAULT`; SQLite and PostgreSQL), as with `--tables=users` and posts in the target: copy that table too, or empty it yourself.
 - `dartisan db:transfer` refuses with exit code 64 a source and a target that are one database under two names: the same SQLite file by another path or link, `localhost` and `127.0.0.1`, or a port left out and the default one.
 - `dartisan model:sync` follows `createdAt:`, `updatedAt:`, `deletedAt:`, `timestamps:` and `softDeletes:` of a model's definition: after the next sync a timestamp under another name has no setter and is no parameter of `createWith()` and `updateWith()`, and a `created_at` that the framework does not write has both; it is required in `createWith()` when it is `NOT NULL` without a default.
+- `expectNoImports()` of `daravel_test` fails when its directory does not exist (Git keeps no empty one either): correct the name, or remove the check.
 
 ### Fixed
 
@@ -20,3 +21,4 @@
 - `dartisan build --no-sqlite` keeps what somebody changes in `pubspec.yaml` while it compiles; it wrote the file of before the build back, and a dependency added meanwhile was gone.
 - `dartisan build --no-sqlite` takes its `hooks:` section out of `pubspec.yaml` also when it is ended by Ctrl+C or a `SIGTERM`, and the next build does so after a `SIGKILL`; the section stayed, and `dart test` had no bundled SQLite from then on.
 - `dartisan mcp:serve` answers other requests while `run_command` runs: a command that takes long or hangs blocked every tool and `ping`. A command that the client cancels before its turn is not run.
+- `expectNoImports()` of `daravel_test` fails for a directory that is not there; it passed, so a misspelled or renamed folder kept the test green with nothing checked.

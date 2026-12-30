@@ -281,6 +281,21 @@ void main() {
 
     tearDown(() => root.delete(recursive: true));
 
+    test('expectNoImports fails for a directory that is not there', () {
+      expect(
+        () => expectNoImports('lib/app/htpt', [
+          RegExp('^dart:io'),
+        ], root: root.path),
+        throwsA(
+          isA<TestFailure>().having(
+            (e) => e.message,
+            'message',
+            contains('lib/app/htpt'),
+          ),
+        ),
+      );
+    });
+
     test('pass on a clean project and fail on violations', () {
       File('${root.path}/lib/app/http/ok.dart')
           .writeAsStringSync('class Ok { static const x = 1; }\n');

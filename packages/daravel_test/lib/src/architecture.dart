@@ -49,7 +49,8 @@ void expectRegistryComplete([String? root]) =>
     _expectNoIssues(checkRegistries(_root(root)), 'Unregistered classes');
 
 /// No Dart file under [directory] imports a URI matching any of
-/// [forbidden] (e.g. controllers must not import `dart:io`).
+/// [forbidden] (e.g. controllers must not import `dart:io`). A [directory]
+/// that is not there fails: nothing would be checked.
 void expectNoImports(
   String directory,
   List<Pattern> forbidden, {
@@ -57,7 +58,10 @@ void expectNoImports(
 }) {
   final dir = Directory(p.join(_root(root), directory));
   if (!dir.existsSync()) {
-    return;
+    fail(
+      'The directory $directory is not there, so nothing of it was checked: '
+      'correct its name, or remove this check.',
+    );
   }
   final violations = <String>[];
   final importPattern = RegExp(
