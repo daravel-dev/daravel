@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'storage.dart';
@@ -20,7 +21,8 @@ import 'write_options.dart';
 /// it), and one deleted after that of [fallback] comes back. Nothing asks
 /// whether the file on [fallback] is still the one that was read: while files
 /// move, nobody but this disk may write there, or the copy of an older version
-/// hides the newer one.
+/// hides the newer one. Both disks have to read a text alike: once a file is on
+/// [primary], [get] reads it as that disk does.
 final class ReadThroughDisk implements WriteOptionsDisk {
   /// Reads from [primary], then from [fallback]; [promote] copies a file
   /// found only in the fallback into the primary.
@@ -131,6 +133,19 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   Future<String> get(String path) async {
     if (await primary.exists(path)) {
       return primary.get(path);
+    }
+    final fallback = this.fallback;
+    if (promote && fallback is Utf8Disk) {
+      final bytes = await fallback.getBytes(path);
+      final String text;
+      try {
+        text = utf8.decode(bytes);
+      } on FormatException {
+        // It does not go up, and the disk says so in its own way.
+        return fallback.get(path);
+      }
+      await _promote(() => _put(path, bytes));
+      return text;
     }
     // First, and by the fallback: what is no text to it does not go up.
     final text = await fallback.get(path);
