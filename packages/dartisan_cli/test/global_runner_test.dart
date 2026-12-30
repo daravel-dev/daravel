@@ -94,6 +94,7 @@ void main() {
     expect(delegates(['--no-color', 'make:model', 'Post']), isFalse);
     expect(delegates(['--ansi', 'new', 'blog']), isFalse);
     expect(delegates(['--no-color', 'help', 'upgrade']), isFalse);
+    expect(delegates(['help', '--no-color', 'upgrade']), isFalse);
     expect(delegates(['--no-color', 'migrate']), isTrue);
     expect(delegates(['--no-color']), isTrue);
     expect(delegates(['help', 'migrate']), isTrue);

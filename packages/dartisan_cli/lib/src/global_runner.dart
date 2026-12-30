@@ -116,9 +116,11 @@ final class GlobalDartisanRunner extends CommandRunner<int>
   /// The command that [args] name: `--no-color` and `--ansi` may stand before
   /// it.
   static String? _command(List<String> args) {
-    final names = args.skipWhile((arg) => arg.startsWith('-')).toList();
+    Iterable<String> named(Iterable<String> args) =>
+        args.skipWhile((arg) => arg.startsWith('-'));
+    final names = named(args);
     final first = names.firstOrNull;
-    return first == 'help' && names.length > 1 ? names[1] : first;
+    return first == 'help' ? named(names.skip(1)).firstOrNull ?? first : first;
   }
 
   static const Set<String> _globalOnly = {'new', 'upgrade', 'self-update'};
