@@ -88,9 +88,10 @@ final class McpSessionStore {
         }
       });
 
-  /// The session [id], renewed for another [ttl]; null when it does not
-  /// exist or expired. A store that is read but takes no writes gives it
-  /// all the same, not renewed.
+  /// The session [id], renewed for another [ttl] with the count of its
+  /// messages and its stream; null when it does not exist or expired. A
+  /// store that is read but takes no writes gives it all the same, not
+  /// renewed.
   Future<McpSession?> find(String id) async {
     if (!plausibleId(id)) {
       return null;
@@ -110,7 +111,11 @@ final class McpSessionStore {
       return null;
     }
     try {
-      await cache.touch(key, ttl);
+      await Future.wait([
+        cache.touch(key, ttl),
+        cache.touch(_key(id, 'seq'), ttl),
+        cache.touch(_key(id, 'stream'), ttl),
+      ]);
     } on CacheUnreachableException {
       // The next request renews it.
     }

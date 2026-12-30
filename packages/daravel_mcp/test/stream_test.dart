@@ -145,6 +145,96 @@ void main() {
     await second.cancel();
   });
 
+  group('a session in use', () {
+    late Application app;
+    late McpTestClient mcp;
+
+    Future<void> boot(Map<String, String> env) async {
+      app = buildApp(server: server, env: env);
+      await app.boot();
+      addTearDown(app.shutdown);
+      mcp = McpTestClient(TestClient(app, transport: TestTransport.inProcess));
+      await mcp.initialize();
+    }
+
+    Future<void> push(String text) => app.run(
+      () => Mcp.notify(
+        server,
+        mcp.sessionId!,
+        'notifications/x',
+        params: {'text': text},
+      ),
+    );
+
+    Future<EventReader> connect([String? lastEventId]) async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'GET',
+          path: '/mcp',
+          headers: {
+            'accept': 'text/event-stream',
+            'mcp-session-id': mcp.sessionId!,
+            'last-event-id': ?lastEventId,
+          },
+        ),
+      );
+      final reader = EventReader((response.body as StreamBody).stream);
+      addTearDown(reader.cancel);
+      return reader;
+    }
+
+    // `<id> <text>` of each message.
+    List<String> sent(EventReader reader) => [
+      for (final (id, message) in reader.events)
+        '$id ${(message['params']! as Map)['text']}',
+    ];
+
+    Future<void> wait(int milliseconds) =>
+        Future<void>.delayed(Duration(milliseconds: milliseconds));
+
+    // 2h (MCP_SESSION_TTL) is the lifetime of an idle session.
+    Future<void> hoursOfUse() async {
+      for (var i = 0; i < 3; i++) {
+        travel(const Duration(minutes: 90));
+        (await mcp.ping()).assertSuccessful();
+      }
+    }
+
+    test('keeps its stream past MCP_SESSION_TTL', () async {
+      await boot(const {});
+      final reader = await connect();
+      await push('one');
+      await reader.waitFor(() => reader.events.length == 1);
+      await hoursOfUse();
+      await wait(300);
+      expect(reader.done, isFalse, reason: 'the session is still there');
+      await push('two');
+      await reader.waitFor(() => reader.events.length == 2);
+      expect(sent(reader), ['1 one', '2 two']);
+    });
+
+    test('goes on counting its messages while no stream is open', () async {
+      await boot(const {});
+      await push('one');
+      await push('two');
+      await hoursOfUse();
+      await push('three');
+      final reader = await connect('2');
+      await reader.waitFor(() => reader.events.isNotEmpty);
+      expect(sent(reader), ['3 three']);
+    });
+
+    test('whose count the store has lost sends what comes after it, whatever '
+        'Last-Event-ID says', () async {
+      await boot(const {});
+      await push('one');
+      final reader = await connect('7');
+      await push('two');
+      await reader.waitFor(() => reader.events.length == 2);
+      expect(sent(reader), ['1 one', '2 two']);
+    });
+  });
+
   test('ending the session ends its stream', () async {
     final mcp = McpTestClient(
       TestClient(app, transport: TestTransport.inProcess),

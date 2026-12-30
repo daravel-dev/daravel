@@ -586,8 +586,11 @@ final class McpHttpEndpoint {
     final id = found.session!.id!;
     final owner = McpSessionStore.newId();
     await store.claimStream(id, owner);
-    final lastEventId = int.tryParse(request.header('last-event-id') ?? '');
-    final start = lastEventId ?? await store.lastEvent(id);
+    final last = await store.lastEvent(id);
+    final seen = int.tryParse(request.header('last-event-id') ?? '') ?? last;
+    // A number that was not given yet: the store has lost the count, and all
+    // that it has counted since is new to the client.
+    final start = seen > last ? 0 : seen;
     return Response.sse(
       _outbox(store, id, owner, start, config.streamPollInterval),
       endStreamWith: null,
