@@ -1889,7 +1889,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final query = _copy();
-    final key = {...attributes};
+    final key = _lookedFor(attributes);
     final rest = {...values};
     return await query._copy().where(key).first() ??
         await query.createOrFirst(key, rest);
@@ -1905,7 +1905,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
-    final key = {...attributes};
+    final key = _lookedFor(attributes);
     final query = _copy();
     try {
       return _db.inTransactionOn(definition.connection)
@@ -1930,8 +1930,15 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
-    return await _copy().where(attributes).first() ?? make(row);
+    return await _copy().where(_lookedFor(attributes)).first() ?? make(row);
   }
+
+  /// [attributes] with what the relation gives in place of the caller's, as
+  /// in the model that [make] makes of them.
+  Map<String, Object?> _lookedFor(Map<String, Object?> attributes) => {
+    for (final MapEntry(:key, :value) in attributes.entries)
+      key: _given.containsKey(key) ? _given[key] : value,
+  };
 
   /// The row matching [attributes] updated with [values], or created with
   /// both; safe against a concurrent create (Laravel 12's

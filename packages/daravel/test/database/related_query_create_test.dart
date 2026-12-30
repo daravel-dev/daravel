@@ -120,6 +120,20 @@ void main() {
     expect(row['notable_type'], Relation.morphClassOf(_User.definition));
   });
 
+  test('the key of another parent is not looked for either', () async {
+    final notes = user.relatedQuery<_Note>('notes');
+    final asked = {'text': 'a', 'notable_id': 1};
+    final made = await notes.firstOrCreate(asked);
+    expect((await notes.firstOrCreate(asked)).key, made.key);
+    expect((await notes.updateOrCreate(asked, {'text': 'b'})).key, made.key);
+    expect((await notes.firstOrNew({...asked, 'text': 'b'})).key, made.key);
+    expect(await db.table('notes').count(), 1);
+
+    final post = await posts().create({'title': 'a'});
+    final taken = await posts().createOrFirst({'title': 'a', 'user_id': 1});
+    expect(taken.key, post.key);
+  });
+
   test('a query of the model alone gives nothing', () async {
     await _Post.definition.query(db: db).where('user_id', 2).create({
       'title': 'a',
