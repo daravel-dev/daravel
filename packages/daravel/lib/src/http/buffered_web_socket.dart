@@ -316,12 +316,34 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   /// Ends each [addStream] under way.
   final Set<void Function()> _adding = {};
 
-  /// Nothing the application adds goes out from now on.
-  void _takeNoMore() {
-    _closing = true;
+  /// Whether the end of the socket itself is watched for [_adding], and
+  /// whether it came. Without a frame that was sent nothing else reports it.
+  bool _watched = false;
+  bool _over = false;
+
+  void _watch() {
+    if (_watched) {
+      return; // one listener, however many streams are added
+    }
+    _watched = true;
+    void over(Object? _) {
+      _over = true;
+      _endAdding();
+    }
+
+    unawaited(_inner.done.then<void>(over, onError: over));
+  }
+
+  void _endAdding() {
     for (final end in [..._adding]) {
       end();
     }
+  }
+
+  /// Nothing the application adds goes out from now on.
+  void _takeNoMore() {
+    _closing = true;
+    _endAdding();
   }
 
   /// Adds what [stream] gives, until it ends or this socket is closed, from
@@ -346,6 +368,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
 
     end = finish;
     _adding.add(end);
+    _watch();
     try {
       source = stream.listen(
         (data) {
@@ -370,7 +393,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     } on Object catch (error, stackTrace) {
       finish(error, stackTrace); // listened to before
     }
-    if (_closing) {
+    if (_closing || _over) {
       finish();
     }
     if (added.isCompleted) {

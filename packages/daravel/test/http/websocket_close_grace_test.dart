@@ -211,6 +211,17 @@ void main() {
       await expectLater(again, throwsStateError);
     });
 
+    test('when the peer went away before anything was sent, and the source is '
+        'silent', () async {
+      await pumpEventQueue();
+      await peer.close(); // its own end: nobody closed the wrapper
+      await ended();
+      final late = StreamController<Object?>();
+      addTearDown(() => unawaited(late.close()));
+      await socket.addStream(late.stream).timeout(const Duration(seconds: 2));
+      expect(late.hasListener, isFalse);
+    });
+
     test('at once on a socket that is closed already', () async {
       socket.abandon();
       final late = StreamController<Object?>();
