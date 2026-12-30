@@ -48,6 +48,31 @@ void main() {
     expect(uncaught, isEmpty);
   });
 
+  test('nor is anything sent when the time runs out just before', () async {
+    proxy = UpstreamProxy(
+      Uri.parse('http://legacy.test'),
+      client: _Client(outgoing),
+      timeout: const Duration(milliseconds: 200),
+    );
+    // Other work holds the isolate before what is scheduled next.
+    await runZoned(
+      () => expectLater(
+        proxy.forward(Request.fake(path: '/x')),
+        throwsA(isA<HttpException>().having((e) => e.status, 'status', 504)),
+      ),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, wait, run) =>
+            parent.createTimer(zone, wait, () {
+              if (wait == Duration.zero) {
+                sleep(const Duration(milliseconds: 300));
+              }
+              run();
+            }),
+      ),
+    );
+    expect(outgoing.closed, 0);
+  });
+
   test('shadow has nothing to compare', () async {
     await guarded(() async {
       final answer = await proxy.shadow(Request.fake(path: '/x'), maxBytes: 9);

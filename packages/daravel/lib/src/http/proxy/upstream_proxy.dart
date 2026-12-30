@@ -150,6 +150,7 @@ final class UpstreamProxy {
       // first: past it, nothing is sent.
       final left = _left(deadline);
       answer = await Future<HttpClientResponse>(() async {
+        _left(deadline); // Other work may have come before this.
         if ((length ?? 0) > 0 || (length == null && chunked)) {
           await sending.addStream(request.bodyStream());
         }
