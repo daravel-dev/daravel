@@ -1084,6 +1084,12 @@ final class RedisClusterClient extends RedisClient {
             slots.fillRange(start, end + 1, '$master:$port');
           }
         }
+        if (slots.every((address) => address.isEmpty)) {
+          // It has not met its cluster, or has left it: another may know.
+          throw const RedisUnavailableException(
+            'CLUSTERDOWN No master serves slots',
+          );
+        }
         _slots = slots;
         _refreshes++;
         final serving = {...slots};
@@ -1100,6 +1106,9 @@ final class RedisClusterClient extends RedisClient {
         }
         lastError = error;
       }
+    }
+    if (lastError case RedisUnavailableException(code: 'CLUSTERDOWN')) {
+      throw lastError;
     }
     throw RedisConnectionException(
       'No node of ${config.redacted} answers CLUSTER SLOTS: $lastError',

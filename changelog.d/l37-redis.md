@@ -2,9 +2,11 @@
 
 - `daravel_redis`: boot warns when `CACHE_STORE=redis` and `QUEUE_CONNECTION=redis` share a database (`REDIS_CACHE_DB` equal to `REDIS_DB`, or a cluster) and the names of the queue's keys begin with `CACHE_PREFIX` (an empty one, or `daravel`): `cache:clear` deletes the queued jobs there. Set another `CACHE_PREFIX` or database.
 - `daravel_redis`: `WAIT` and `WAITAOF` sent by themselves with `command` throw an `UnsupportedError`, as they do in a pipeline of a cluster client and as the first command of any pipeline. Send them behind the write in one `pipeline`, or both on a connection from `dedicated`.
+- `daravel_redis`: a cluster client whose nodes all answer `CLUSTER SLOTS` without any slot throws a `RedisUnavailableException` (`CLUSTERDOWN`) from `cache:clear` and everything else that goes to all masters, where it did nothing and said that it was done.
 
 ### Fixed
 
 - `daravel_redis`: with `COMPAT_LARAVEL_VERSION=10` or lower, `cache:clear` deleted every key that begins with `CACHE_PREFIX`, without the `:` that the cache's keys have behind it: with the prefix `dar` the queue (`daravel:queue:…`) in the same database as well.
 - `daravel_redis`: `WAIT` and `WAITAOF` sent with `command` went on a connection of their own, where Redis answers for no write at all: `1` replica had a write that none had received.
 - `daravel_redis`: a script or function that answers an error of its own beginning with `READONLY`, `MASTERDOWN`, `MOVED`, `ASK` or `TRYAGAIN` is not sent again: it had run, with its writes. Only the server's own words mean that it did not.
+- `daravel_redis`: a cluster node that knows no slots is no longer taken at its word: the next one is asked, and a slot map that is known stays. Clearing the cache there said that it was done and had deleted nothing, and `CACHE_STORE=tiered` took itself for informed of every write.
