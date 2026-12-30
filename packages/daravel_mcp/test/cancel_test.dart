@@ -185,6 +185,21 @@ void main() {
     expect(saved!.logLevel, McpLogLevel.info);
   });
 
+  test('a session that is saved renews the count of its messages', () async {
+    await boot();
+    final queue = await sessions(); // Five minutes.
+    await queue.push(mcp.sessionId!, {'n': 1});
+    final session = (await queue.find(mcp.sessionId!))!;
+    await server.handleMessage(
+      McpTestClient.jsonRpcRequest(5, 'logging/setLevel', {'level': 'debug'}),
+      McpExchange(session: session),
+    );
+    travel(const Duration(minutes: 4));
+    await queue.save(session);
+    travel(const Duration(minutes: 4));
+    expect(await queue.push(mcp.sessionId!, {'n': 2}), 2);
+  });
+
   group('a newer stream', () {
     Future<EventReader> connect() async {
       final response = await app.handle(

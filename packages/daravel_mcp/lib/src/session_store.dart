@@ -64,7 +64,8 @@ final class McpSessionStore {
   /// What [find] read, by the session it gave, or [save] has written of it.
   static final Expando<Map<String, Object?>> _found = Expando();
 
-  /// Saves [session] for [ttl]. Of one that [find] gave only what has been
+  /// Saves [session] for [ttl], and the count of its messages and its stream
+  /// with it. Of one that [find] gave only what has been
   /// changed since is written, over what other requests have saved
   /// meanwhile; one that has ended meanwhile stays so.
   Future<void> save(McpSession session) async {
@@ -93,6 +94,19 @@ final class McpSessionStore {
             }, interval: const Duration(milliseconds: 20)),
     );
     session.markSaved();
+    await _renew(id, const ['seq', 'stream']);
+  }
+
+  /// Another [ttl] for these entries of session [id], or none where the store
+  /// takes no writes: the next request renews them.
+  Future<void> _renew(String id, List<String> entries) async {
+    try {
+      await Future.wait([
+        for (final entry in entries) cache.touch(_key(id, entry), ttl),
+      ]);
+    } on CacheUnreachableException {
+      // See above.
+    }
   }
 
   /// The JSON of a session in the store, or null when [raw] is none.
@@ -134,15 +148,7 @@ final class McpSessionStore {
     if (json == null) {
       return null;
     }
-    try {
-      await Future.wait([
-        cache.touch(key, ttl),
-        cache.touch(_key(id, 'seq'), ttl),
-        cache.touch(_key(id, 'stream'), ttl),
-      ]);
-    } on CacheUnreachableException {
-      // The next request renews it.
-    }
+    await _renew(id, const ['session', 'seq', 'stream']);
     final session = McpSession.fromJson(id, json);
     _found[session] = json;
     return session;

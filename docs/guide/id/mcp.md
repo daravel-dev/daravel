@@ -387,7 +387,7 @@ Revisi yang tidak dikenal server menjadi 400 dengan `-32022` dan daftar
 revisi yang dikenalnya.
 
 ### Pesan ke session
-<!-- sha256:54683740f0de -->
+<!-- sha256:13d414abc91f -->
 
 `Mcp.notify(server, sessionId, method, params: ...)` mengantrekan notifikasi
 untuk stream `GET` session itu dari mana saja (job di queue, listener),
@@ -397,8 +397,9 @@ tersambung ulang dengan `Last-Event-ID` mendapat pesan yang terlewat
 menggantikan stream lama, sehingga tidak ada pesan yang terkirim dua kali,
 dan stream berakhir saat server melakukan drain. Untuk endpoint dengan
 `sessionStore` atau `sessionTtl` sendiri, berikan nilai yang sama sebagai
-`store:` dan `sessionTtl:`. Dari pesan yang tidak dibaca siapa pun, 1000
-terakhir yang disimpan.
+`store:` dan `sessionTtl:`. Sebuah pesan disimpan selama waktu itu sejak
+diterbitkan, juga bila session-nya terus berjalan, dan dari pesan yang tidak
+dibaca siapa pun, 1000 terakhir yang disimpan.
 
 ### stdio
 <!-- sha256:6b3307661aa7 -->

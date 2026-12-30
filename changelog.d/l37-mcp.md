@@ -1,6 +1,6 @@
 ### Added
 
-- `Mcp.notify` takes a `sessionTtl`, for an endpoint that `router.mcp` was given one for: the message is kept as long as its session, where it was `MCP_SESSION_TTL`.
+- `Mcp.notify` takes a `sessionTtl`, for an endpoint that `router.mcp` was given one for: the message is kept for that time from its publication on, where it was `MCP_SESSION_TTL`. A request renews the session and the count of its messages, not the messages.
 
 ### Upgrade notes
 

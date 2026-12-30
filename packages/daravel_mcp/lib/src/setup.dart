@@ -93,7 +93,8 @@ abstract final class Mcp {
   ///
   /// [store] names the cache store when the endpoint was given one other
   /// than `MCP_SESSION_STORE`, and [sessionTtl] is its `sessionTtl` when it
-  /// has one of its own: the message is kept as long.
+  /// has one of its own: the message is kept for that time from now on, also
+  /// when the session is renewed.
   static Future<int> notify(
     McpServerDefinition server,
     String sessionId,

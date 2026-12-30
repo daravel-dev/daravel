@@ -377,8 +377,9 @@ reconnects with `Last-Event-ID` gets the ones it missed (the last
 `MCP_STREAM_REPLAY`). A newer stream of the session replaces the older one,
 so no message is sent twice, and streams end when the server drains. For an
 endpoint with a `sessionStore` or `sessionTtl` of its own, pass the same as
-`store:` and `sessionTtl:`. Of messages that nobody reads, the last 1000 are
-kept.
+`store:` and `sessionTtl:`. A message is kept for that time from its
+publication on, also when the session goes on, and of messages that nobody
+reads the last 1000 are.
 
 ### stdio
 
