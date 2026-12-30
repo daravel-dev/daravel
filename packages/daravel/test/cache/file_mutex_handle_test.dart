@@ -34,6 +34,51 @@ void main() {
       await lock.close();
     });
   }
+
+  group('one that wanted it alone', () {
+    late Directory temp;
+    late FileMutex one;
+    late FileMutex two;
+
+    setUp(() async {
+      temp = Directory.systemTemp.createTempSync('daravel_mutex');
+      final file = File('${temp.path}/lock');
+      one = await FileMutex.open(file);
+      two = await FileMutex.open(file);
+    });
+    tearDown(() async {
+      await one.close();
+      await two.close();
+      temp.deleteSync(recursive: true);
+    });
+
+    test('and gave up keeps nobody out', () async {
+      expect(await one.lockShared(soon), isTrue);
+      expect(await two.lockAlone(soon), isFalse);
+      await one.unlock();
+      expect(await one.lockShared(soon), isTrue);
+    });
+
+    test('and gave it back keeps nobody out', () async {
+      expect(await two.lockAlone(soon), isTrue);
+      expect(await one.lockShared(soon), isFalse);
+      await two.unlock();
+      expect(await one.lockShared(soon), isTrue);
+    });
+  });
+
+  test('a second close closes nothing', () async {
+    final temp = Directory.systemTemp.createTempSync('daravel_mutex');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final mutex = await FileMutex.open(File('${temp.path}/lock'));
+    await mutex.close();
+    // On Linux and macOS it gets the number that the mutex had.
+    final other = await File('${temp.path}/other').open(mode: FileMode.write);
+    await mutex.close();
+    await other.writeString('there');
+    await other.close();
+    expect(File('${temp.path}/other').readAsStringSync(), 'there');
+  });
 }
 
 /// A file whose locks are all refused with [code].
