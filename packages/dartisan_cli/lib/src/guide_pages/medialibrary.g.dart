@@ -25,6 +25,12 @@ dartisan migrate
 dartisan storage:link   # serves the public disk at /storage
 ```
 
+`migrate:rollback` and `migrate:reset` drop the `media` table only when it is
+empty: one with rows may be Laravel's. It stays then, and the output has the
+statement that drops it. After a `migrate:reset` and a `migrate` the numbers of
+your models begin at 1 again, and a new post gets the media of the old one with
+its number. To begin anew use `migrate:fresh`, which drops every table.
+
 ## Models
 
 A model with media mixes in `InteractsWithMedia` and lists a

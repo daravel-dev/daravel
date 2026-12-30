@@ -23,6 +23,13 @@ dartisan migrate
 dartisan storage:link   # menyajikan disk public di /storage
 ```
 
+`migrate:rollback` dan `migrate:reset` menghapus tabel `media` hanya bila
+kosong: tabel yang berisi baris mungkin milik Laravel. Tabel itu dibiarkan, dan
+keluarannya menyebut perintah untuk menghapusnya. Setelah `migrate:reset` lalu
+`migrate`, nomor model Anda mulai lagi dari 1, dan post baru mendapat media milik
+post lama yang bernomor sama. Untuk mulai dari awal pakailah `migrate:fresh`,
+yang menghapus semua tabel.
+
 ## Model
 <!-- sha256:f8e6e97aa70e -->
 
