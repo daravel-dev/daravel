@@ -108,6 +108,52 @@ void main() {
       });
     });
 
+    test('null is taken for it where the field takes null', () {
+      for (final (rule, other) in const [
+        ('confirmed:repeat', 'repeat'),
+        ('confirmed', 'pin_confirmation'),
+      ]) {
+        expect(property(other, {'pin': 'nullable|string|$rule'}), {
+          'type': ['string', 'null'],
+          'description': 'Must match `pin`.',
+        });
+        expect(property(other, {'pin': 'required|nullable|string|$rule'}), {
+          'type': 'string',
+          'description': 'Must match `pin`.',
+        });
+        expect(property(other, {'pin': 'nullable|$rule'}), {
+          'nullable': true,
+          'description': 'Must match `pin`.',
+        });
+      }
+    });
+
+    test('two fields with one: required where either is', () {
+      for (final keys in const [
+        ['pin', 'code'],
+        ['code', 'pin'],
+      ]) {
+        final of = schema({
+          for (final key in keys)
+            key: key == 'pin'
+                ? 'required|string|confirmed:repeat'
+                : 'nullable|string|confirmed:repeat',
+        });
+        expect((of['properties']! as Map)['repeat'], {
+          'type': 'string',
+          'description': 'Must match `${keys.first}` and `${keys.last}`.',
+        });
+        expect(of['required'], ['pin', 'repeat']);
+      }
+      expect(
+        property('repeat', {
+          'n': 'integer|confirmed:repeat',
+          's': 'nullable|string|confirmed:repeat',
+        }),
+        {'nullable': true, 'description': 'Must match `n` and `s`.'},
+      );
+    });
+
     test('without one asks for the `_confirmation`, as before', () {
       final of = schema({'pin': 'required|string|confirmed'});
       expect((of['properties']! as Map).keys, ['pin', 'pin_confirmation']);

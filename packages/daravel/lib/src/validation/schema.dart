@@ -52,7 +52,7 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   for (final (node, field) in confirming) {
     final other = root.at(field);
     if (other.isBare) {
-      other.confirms = node;
+      other.confirms.add(node);
     }
   }
   return root.toSchema(isRoot: true);
@@ -71,8 +71,8 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
-  /// The field that this one, without rules of its own, has to repeat.
-  _Node? confirms;
+  /// The fields that this one, without rules of its own, has to repeat.
+  final List<_Node> confirms = [];
 
   /// Whether no rule names this field or one below it.
   bool get isBare => rules.isEmpty && children.isEmpty && items == null;
@@ -130,7 +130,8 @@ final class _Node {
   /// or one above it, or with null there ([goneIsNull]).
   List<int> _demandsWithout(String gone, {bool goneIsNull = false}) => [
     if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
-    if (confirms case final of? when _repeats(of)) of.order,
+    for (final of in confirms)
+      if (_repeats(of)) of.order,
     ..._demandsBelowWithout(gone, goneIsNull: goneIsNull),
   ];
 
@@ -231,6 +232,23 @@ final class _Node {
             _excludedAbove(demand, gone: path, goneIsNull: true).isEmpty,
       );
 
+  bool get _takesNull => !_neverNull && rules.any(_canBe<NullableRule>);
+
+  /// The schema of a field without rules of its own that repeats [fields].
+  static Map<String, Object?> _repeating(
+    List<_Node> fields, {
+    required List<String> names,
+    required bool takesNull,
+  }) {
+    final types = {for (final field in fields) field.typeName};
+    final type = types.length == 1 ? types.single : null;
+    return <String, Object?>{
+      if (type != null) 'type': takesNull ? [type, 'null'] : type,
+      if (type == null && takesNull) 'nullable': true,
+      'description': 'Must match ${_all(names)}.',
+    };
+  }
+
   static bool _refusesNull(Rule rule) => switch (rule) {
     RequiredRule() || FilledRule() => true,
     AcceptanceRule(:final other) => other == null,
@@ -330,9 +348,11 @@ final class _Node {
   static String _or(Iterable<String> names) =>
       names.map((name) => '`$name`').join(' or ');
 
+  static String _all(List<String> names) =>
+      names.map((name) => '`$name`').join(' and ');
+
   static String _and(List<String> names) =>
-      '${names.map((name) => '`$name`').join(' and ')} '
-      '${names.length == 1 ? 'is' : 'are'}';
+      '${_all(names)} ${names.length == 1 ? 'is' : 'are'}';
 
   static String _is(String other, List<String> values) =>
       '`$other` is ${_or(values)}';
@@ -342,11 +362,14 @@ final class _Node {
       rules.any((rule) => rule is ConfirmedRule && rule.field == null);
 
   Map<String, Object?> toSchema({bool isRoot = false}) {
-    if (confirms case final of?) {
-      return <String, Object?>{
-        'type': ?of.typeName,
-        'description': 'Must match `${of.path}`.',
-      };
+    if (confirms.isNotEmpty) {
+      return _repeating(
+        confirms,
+        names: [for (final of in confirms) of.path],
+        takesNull:
+            confirms.any((of) => of._takesNull) &&
+            !confirms.any((of) => !of._takesNull && _repeats(of)),
+      );
     }
     final schema = <String, Object?>{};
     final isArray = rules.any((r) => r is ArrayRule);
@@ -383,10 +406,11 @@ final class _Node {
         }
         if (child.confirmed) {
           final confirmation = '${name}_confirmation';
-          properties[confirmation] = <String, Object?>{
-            if (child.typeName != null) 'type': child.typeName,
-            'description': 'Must match `$name`.',
-          };
+          properties[confirmation] = _repeating(
+            [child],
+            names: [name],
+            takesNull: child._takesNull,
+          );
           if (child.required) {
             required.add(confirmation);
           }
@@ -428,7 +452,7 @@ final class _Node {
       }
     }
     _applyBounds(schema);
-    if (!_neverNull && rules.any(_canBe<NullableRule>)) {
+    if (_takesNull) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];
