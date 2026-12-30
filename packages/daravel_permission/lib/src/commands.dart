@@ -203,7 +203,7 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         usage,
       );
     }
-    return '$number' == text ? number! : text;
+    return number != null && '$number' == text ? number : text;
   }
 
   /// What to say when [apply] changed nothing; null when that is fine.

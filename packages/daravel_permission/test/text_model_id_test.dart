@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:daravel/daravel.dart';
+import 'package:daravel_permission/commands.dart';
 import 'package:daravel_permission/daravel_permission.dart';
 import 'package:test/test.dart';
 
@@ -92,5 +94,34 @@ void main() {
         );
       }
     });
+  });
+
+  test('the text null is the key of a model for the commands', () async {
+    const tables = [CreatePermissionTables(), _TextModelIds()];
+    final app = await boot(tables);
+    addTearDown(app.shutdown);
+    await app.run(() => Role.create('agent'));
+
+    // As any other text for which there is no user: said, not a crash.
+    for (final id in ['ana', 'null']) {
+      Object? failure;
+      try {
+        await DartisanRunner(
+          () => Application.configure(basePath: dir.path)
+              .withEnv({
+                'APP_ENV': 'testing',
+                'DB_DATABASE': '${dir.path}/app.sqlite',
+                'LOG_LEVEL': 'error',
+              })
+              .withPermissions()
+              .withMigrations(tables)
+              .create(),
+          commands: permissionCommands,
+        ).run(['permission:assign', '--', id, 'agent']);
+      } on Object catch (error) {
+        failure = error;
+      }
+      expect(failure, isNot(isA<TypeError>()), reason: id);
+    }
   });
 }
