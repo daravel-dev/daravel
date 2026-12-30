@@ -35,6 +35,19 @@ void main() {
     expect(left, isTrue, reason: 'nobody listens to it any more');
   });
 
+  test('one that somebody listens to already fails once', () async {
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      body.stream.listen((_) {});
+      await expectLater(
+        soon(http.request().timeout(short).get(slow)),
+        throwsStateError,
+      );
+      await Future<void>.delayed(short * 3);
+    }, (error, _) => uncaught.add(error));
+    expect(uncaught, isEmpty);
+  });
+
   test('and leaves no file of a download', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_fake');
     addTearDown(() => dir.deleteSync(recursive: true));

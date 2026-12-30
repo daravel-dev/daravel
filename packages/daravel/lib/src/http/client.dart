@@ -843,29 +843,34 @@ final class HttpClientFactory {
       timeout,
       () => fail(TimeoutException('The response body was too slow.', timeout)),
     );
-    subscription = incoming.listen(
-      (chunk) {
-        if (keep) {
-          body.add(chunk);
-        }
-        if (maxBytes != null && body.length > maxBytes) {
-          fail(ResponseTooLargeException(url, maxBytes));
-        }
-      },
-      onError: (Object error) {
-        if (!done.isCompleted) {
-          settle();
-          done.completeError(error);
-        }
-      },
-      onDone: () {
-        if (!done.isCompleted) {
-          settle();
-          done.complete(body.takeBytes());
-        }
-      },
-      cancelOnError: true,
-    );
+    try {
+      subscription = incoming.listen(
+        (chunk) {
+          if (keep) {
+            body.add(chunk);
+          }
+          if (maxBytes != null && body.length > maxBytes) {
+            fail(ResponseTooLargeException(url, maxBytes));
+          }
+        },
+        onError: (Object error) {
+          if (!done.isCompleted) {
+            settle();
+            done.completeError(error);
+          }
+        },
+        onDone: () {
+          if (!done.isCompleted) {
+            settle();
+            done.complete(body.takeBytes());
+          }
+        },
+        cancelOnError: true,
+      );
+    } on Object {
+      timer.cancel(); // Somebody listens to it already.
+      rethrow;
+    }
     cancelled = token?.onCancel(
       () => fail(OperationCancelledException(token.reason)),
     );
