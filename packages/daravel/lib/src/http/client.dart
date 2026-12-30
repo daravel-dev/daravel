@@ -683,12 +683,14 @@ final class HttpClientFactory {
         [],
       );
     }
-    final url = Uri.parse(location);
+    // Unlike dart:io, which compares the headers: `../` from two places is
+    // no loop.
+    final url = sent.uri.resolve(location);
     if (followed.contains(url)) {
       throw const io.RedirectException('Redirect loop detected', []);
     }
     followed.add(url);
-    return sent.uri.resolveUri(url);
+    return url;
   }
 
   /// The headers that say who asks: they stay on their origin (RFC 6454).

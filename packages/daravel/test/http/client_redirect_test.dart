@@ -193,6 +193,28 @@ void main() {
     });
   });
 
+  test('the same relative address from two places is no loop', () async {
+    final (base, got) = await redirecting({
+      '/a/b/': (302, '../'),
+      '/a/': (302, '../'),
+      '/loop/': (302, './'),
+    });
+    await app.run(() async {
+      expect((await Http.get('$base/a/b/')).status, 200);
+      expect(got, hasLength(3));
+      await expectLater(
+        Http.get('$base/loop/'),
+        throwsA(
+          isA<ConnectionException>().having(
+            (e) => e.message,
+            'message',
+            contains('Redirect loop detected'),
+          ),
+        ),
+      );
+    });
+  });
+
   test('the user agent and the encodings are those the caller chose, also '
       'after a redirect', () async {
     final (base, got) = await redirecting({'/start': (302, '/end')});
