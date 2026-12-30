@@ -2987,7 +2987,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:547695cf093e -->
+<!-- sha256:eb67ba7d60a0 -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
