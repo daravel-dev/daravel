@@ -388,7 +388,10 @@ isolate mana pun yang memegang stream-nya. Pesan diberi nomor: client yang
 tersambung ulang dengan `Last-Event-ID` mendapat pesan yang terlewat
 (`MCP_STREAM_REPLAY` terakhir). Stream baru dari session yang sama
 menggantikan stream lama, sehingga tidak ada pesan yang terkirim dua kali,
-dan stream berakhir saat server melakukan drain.
+dan stream berakhir saat server melakukan drain. Untuk endpoint dengan
+`sessionStore` atau `sessionTtl` sendiri, berikan nilai yang sama sebagai
+`store:` dan `sessionTtl:`. Dari pesan yang tidak dibaca siapa pun, 1000
+terakhir yang disimpan.
 
 ### stdio
 

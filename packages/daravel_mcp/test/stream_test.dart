@@ -118,7 +118,7 @@ void main() {
       final response = await app.handle(
         Request.fake(
           method: 'GET',
-          path: '/mcp',
+          path: mcp.path,
           headers: {
             'accept': 'text/event-stream',
             'mcp-session-id': mcp.sessionId!,
@@ -180,6 +180,38 @@ void main() {
       await push('two');
       await reader.waitFor(() => reader.events.length == 2);
       expect(sent(reader), ['1 one', '2 two']);
+    });
+
+    test('of an endpoint with a sessionTtl of its own keeps its messages as '
+        'long, when Mcp.notify is told', () async {
+      app = buildApp(
+        server: server,
+        routes: (router, server) => router.mcp(
+          '/mcp/long',
+          server: server,
+          sessionTtl: const Duration(hours: 24),
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      mcp = McpTestClient(
+        TestClient(app, transport: TestTransport.inProcess),
+        path: '/mcp/long',
+      );
+      await mcp.initialize();
+      await app.run(
+        () => Mcp.notify(
+          server,
+          mcp.sessionId!,
+          'notifications/x',
+          params: {'text': 'one'},
+          sessionTtl: const Duration(hours: 24),
+        ),
+      );
+      travel(const Duration(hours: 3));
+      final reader = await connect('0');
+      await reader.waitFor(() => reader.events.isNotEmpty);
+      expect(sent(reader), ['1 one']);
     });
 
     for (final replay in [0, 2]) {

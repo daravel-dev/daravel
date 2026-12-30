@@ -369,7 +369,10 @@ for the session's `GET` stream from anywhere (a queued job, a listener),
 whichever isolate holds the stream. Messages are numbered: a client that
 reconnects with `Last-Event-ID` gets the ones it missed (the last
 `MCP_STREAM_REPLAY`). A newer stream of the session replaces the older one,
-so no message is sent twice, and streams end when the server drains.
+so no message is sent twice, and streams end when the server drains. For an
+endpoint with a `sessionStore` or `sessionTtl` of its own, pass the same as
+`store:` and `sessionTtl:`. Of messages that nobody reads, the last 1000 are
+kept.
 
 ### stdio
 

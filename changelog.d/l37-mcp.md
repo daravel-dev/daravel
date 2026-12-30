@@ -1,3 +1,7 @@
+### Added
+
+- `Mcp.notify` takes a `sessionTtl`, for an endpoint that `router.mcp` was given one for: the message is kept as long as its session, where it was `MCP_SESSION_TTL`.
+
 ### Upgrade notes
 
 - With `MCP_SESSION_STORE=database` a request that changes its session (`logging/setLevel`, `notifications/initialized`) takes a lock, in the table `cache_locks` of the cache migration.

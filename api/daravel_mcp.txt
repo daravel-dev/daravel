@@ -252,6 +252,7 @@ member Mcp.notify(0) required McpServerDefinition
 member Mcp.notify(1) required String
 member Mcp.notify(2) required String
 member Mcp.notify(params:) optional Map<String, Object?>?
+member Mcp.notify(sessionTtl:) optional Duration?
 member Mcp.notify(store:) optional String?
 member Mcp.progress static method -> void
 member Mcp.progress(0) required num
