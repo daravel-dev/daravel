@@ -197,8 +197,8 @@ final RegExp _mySqlString = RegExp(r'^(?:char|varchar|enum|set|date|time)');
 /// differ only in case are the same, and so are those that differ in a
 /// length (`varchar` from Laravel, `VARCHAR(255)` from Daravel), which
 /// SQLite reads over; only `tinyint(1)`, a boolean to `model:sync`, is not
-/// `tinyint`, and a primary key of `INTEGER(8)` is not one of `INTEGER`,
-/// the rowid. A default, the text of the `CREATE TABLE` too, is compared as
+/// `tinyint`. That a primary key of `INTEGER(8)` is not the rowid is told by
+/// the keys. A default, the text of the `CREATE TABLE` too, is compared as
 /// the value the column takes from it:
 /// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
 /// `'0'` is 0. With [exactLiteralDefaults] (MySQL
@@ -335,16 +335,17 @@ final RegExp _plainLiteral = RegExp(
 );
 
 /// The type of [column] as SQLite takes it: in any case, a length without a
-/// meaning, but in a primary key: `INTEGER` alone, to the letter, is the
-/// rowid, which SQLite fills in.
+/// meaning but for `tinyint(1)`.
 String _sqliteType(ColumnInfo column) {
   final lower = column.type.toLowerCase();
-  if (RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)) {
-    return 'tinyint(1)';
-  }
-  final bare = lower.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
-  return column.primary && bare == 'integer' ? lower : bare;
+  return RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)
+      ? 'tinyint(1)'
+      : bareSqliteType(lower);
 }
+
+/// [type] in lower case without its length.
+String bareSqliteType(String type) =>
+    type.toLowerCase().replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
 
 /// The value that [column], of SQLite, takes from its default, null for
 /// none as for `NULL`: the literal, however it is spelled, turned into what
@@ -411,8 +412,11 @@ Object? _postgresDefault(ColumnInfo column) {
   final value = bare.startsWith("'")
       ? bare.substring(1, bare.length - 1).replaceAll("''", "'")
       : _normalizeDefault(bare).replaceAll(RegExp(r'[()\s]'), '');
-  // Not as a `num`: a numeric has more digits than that keeps.
-  return _numberType.hasMatch(column.type) && _fraction.hasMatch(value)
+  // Not as a `num`: a numeric has more digits than that keeps. One without a
+  // scale of its own keeps the zeros too: 1.00 is stored and shown so.
+  return column.type != 'numeric' &&
+          _numberType.hasMatch(column.type) &&
+          _fraction.hasMatch(value)
       ? value.replaceFirst(RegExp(r'\.?0*$'), '')
       : value;
 }
@@ -919,15 +923,17 @@ final class SchemaDiffCommand extends DaravelCommand {
 
   /// What [run] does not look at, so that a match is not taken for more.
   static const String _notCompared =
-      'Not compared: the names of keys and indexes, collations and character '
+      'Not compared: the names of keys and indexes, whether a unique key of '
+      'PostgreSQL is a constraint or an index alone, collations and character '
       'sets, comments, views, triggers, functions, types and domains made '
       'with CREATE, sequences, rights, and the storage of a table (engine, '
       'partitions).';
 
   static const String _onSqlite =
-      'On SQLite, checks and whether a foreign key is deferred are not '
-      'compared either, and an index with a condition or an expression is '
-      'compared as it is written: WHERE and where are two.';
+      'On SQLite, checks, whether a foreign key is deferred and what a key '
+      'does ON CONFLICT are not compared either, and an index with a '
+      'condition or an expression is compared as it is written: WHERE and '
+      'where are two.';
 
   /// Exit 2 also when the application cannot be made or booted (a
   /// provider that throws): CI reads 1 as a difference.

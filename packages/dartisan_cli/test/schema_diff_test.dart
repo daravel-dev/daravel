@@ -567,8 +567,8 @@ void main() {
       expect(differences('tinyint(1)', 'tinyint(4)'), 1);
     });
 
-    test('ignoreTypeCase: a primary key of INTEGER(8) is not the rowid that '
-        'one of INTEGER is; Laravel\'s varchar key is VARCHAR(255)', () {
+    test('ignoreTypeCase: a primary key has no length either: whether it is '
+        'the rowid is a matter of the key', () {
       int differences(String want, String have, {bool primary = true}) =>
           diffSchemas(
             {
@@ -593,10 +593,40 @@ void main() {
             },
             ignoreTypeCase: true,
           ).length;
-      expect(differences('INTEGER', 'integer(8)'), 1);
+      expect(differences('INTEGER', 'integer(8)'), 0);
       expect(differences('INTEGER', 'integer'), 0);
       expect(differences('INTEGER', 'integer(8)', primary: false), 0);
       expect(differences('VARCHAR(255)', 'varchar'), 0);
+    });
+
+    test('PostgreSQL: a numeric without a scale of its own keeps the one of '
+        'its default', () {
+      int differences(String type, String want, String have) => diffSchemas(
+        {
+          't': [
+            ColumnInfo(
+              name: 'a',
+              type: type,
+              nullable: true,
+              defaultValue: want,
+            ),
+          ],
+        },
+        {
+          't': [
+            ColumnInfo(
+              name: 'a',
+              type: type,
+              nullable: true,
+              defaultValue: have,
+            ),
+          ],
+        },
+      ).length;
+      expect(differences('numeric', '1.0', '1.00'), 1);
+      expect(differences('numeric', "'0'::numeric", '0'), 0);
+      expect(differences('numeric(8,2)', '1.0', '1.00'), 0);
+      expect(differences('real', '1.0', '1.00'), 0);
     });
 
     test('nothing when the schemas match', () {
@@ -964,6 +994,38 @@ void main() {
               'ON DELETE SET NULL',
         ]),
       );
+    });
+
+    test('a primary key that is the rowid, which SQLite fills in, is told '
+        'from one that is not', () async {
+      Future<List<String>?> key(String columns, [String options = '']) async {
+        await target.statement('CREATE TABLE t ($columns) $options');
+        final keys = await readKeys(target, ['t']);
+        await target.statement('DROP TABLE t');
+        return keys['t'];
+      }
+
+      for (final columns in [
+        'id INTEGER PRIMARY KEY',
+        'id integer primary key autoincrement not null',
+        'id INTEGER, PRIMARY KEY (id DESC)',
+      ]) {
+        expect(await key(columns), ['PRIMARY KEY (id)'], reason: columns);
+      }
+      for (final (columns, options) in [
+        ('id INTEGER(8) PRIMARY KEY', ''),
+        ('id INTEGER PRIMARY KEY DESC', ''),
+        ('id INTEGER PRIMARY KEY', 'WITHOUT ROWID'),
+      ]) {
+        expect(await key(columns, options), [
+          'PRIMARY KEY (id) (not the rowid)',
+        ], reason: '$columns $options');
+      }
+      // Nobody takes these for it.
+      expect(await key('id TEXT PRIMARY KEY'), ['PRIMARY KEY (id)']);
+      expect(await key('id INTEGER(8), b TEXT, PRIMARY KEY (id, b)'), [
+        'PRIMARY KEY (id, b)',
+      ]);
     });
 
     test('a column that has a comma in its name is told from two', () async {
@@ -1932,6 +1994,7 @@ void main() {
         'and no temporary database is made', () async {
       await onApp(createLiveUsers);
       final exited = Completer<int>();
+      Directory? snapshot;
       final (code, _, err) = await run(
         ['schema:diff'],
         command: () => SchemaDiffCommand(
@@ -1939,6 +2002,10 @@ void main() {
           watchSignals: (onSignal) {
             onSignal(ProcessSignal.sigint);
             return () async {};
+          },
+          removeSnapshot: (dir) {
+            snapshot = dir;
+            dir.deleteSync(recursive: true);
           },
           exitProcess: (code) {
             if (!exited.isCompleted) {
@@ -1951,12 +2018,7 @@ void main() {
       expect(code, 2);
       expect(err, contains('stopped by a signal'));
       expect(await exited.future.timeout(const Duration(seconds: 10)), 130);
-      expect(
-        [for (final entity in root.listSync()) p.basename(entity.path)]
-            .where((name) => name.startsWith('daravel_schema_diff')),
-        isEmpty,
-        reason: 'the snapshot is removed',
-      );
+      expect(snapshot?.existsSync(), isFalse, reason: 'removed');
     });
 
     test('a signal while the temporary database is being created drops it '
@@ -2938,6 +3000,43 @@ void main() {
       );
       await schema.dropAllTables();
       expect(await schema.getTables(), isEmpty);
+    }, skip: url == null ? '$variable not set' : false);
+
+    test('$label: only the keys of the tables asked for are read', () async {
+      final config = variable == null
+          ? const ConnectionConfig(driver: 'sqlite', database: 'unused')
+          : ConnectionConfig.fromUrl(url!);
+      final server = manager(config);
+      addTearDown(server.closeAll);
+      final (own, _) = await testDatabase(server, config);
+      final db = manager(own);
+      addTearDown(db.closeAll);
+      for (final (table, more) in [
+        ('asked', ''),
+        ('another', ', FOREIGN KEY (a) REFERENCES asked (id)'),
+      ]) {
+        await db.statement(
+          'CREATE TABLE $table '
+          '(id INTEGER NOT NULL PRIMARY KEY, a INTEGER$more)',
+        );
+        await db.statement('CREATE INDEX ${table}_a ON $table (a)');
+      }
+      final ran = <QueryExecuted>[];
+      final stop = db.listen(ran.add);
+      final keys = await readKeys(db, ['asked']);
+      stop();
+      expect(keys, {
+        'asked': unorderedEquals(['PRIMARY KEY (id)', 'INDEX (a)']),
+      });
+      expect(await readKeys(db, const []), isEmpty);
+      final executor = await db.executor();
+      for (final query in ran) {
+        expect(
+          '${await executor.select(query.sql, query.bindings)}',
+          isNot(contains('another')),
+          reason: query.sql,
+        );
+      }
     }, skip: url == null ? '$variable not set' : false);
   }
 

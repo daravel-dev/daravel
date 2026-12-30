@@ -726,7 +726,7 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:987fc52344a8 -->
+<!-- sha256:d461ce8a7c3a -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -753,14 +753,16 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   sebuah check, seperti di Laravel.
 
 Yang tidak dibandingkan, dan disebut di output serta help-nya: nama key dan
-index, character set dan collation, comment, view, trigger, function, type
-dan domain yang dibuat dengan `CREATE`, sequence
-([di bawah](#sequence-postgresql-saat-cutover)), hak akses, dan penyimpanan
-tabel (engine, partisi); di SQLite, check dan apakah sebuah foreign key
-ditunda (`DEFERRABLE INITIALLY DEFERRED`). Periksa sendiri (`SHOW CREATE
-TABLE` di MySQL dan MariaDB, `pg_dump --schema-only` di PostgreSQL).
-Terutama trigger: database yang dipakai bersama Laravel dan Daravel tetap
-memilikinya, sedangkan yang dibangun migrasi tidak punya.
+index, apakah unique key di PostgreSQL berupa constraint atau index saja (`ON
+CONFLICT ON CONSTRAINT` butuh constraint-nya), character set dan collation,
+comment, view, trigger, function, type dan domain yang dibuat dengan `CREATE`,
+sequence ([di bawah](#sequence-postgresql-saat-cutover)), hak akses, dan
+penyimpanan tabel (engine, partisi); di SQLite, check, apakah sebuah foreign
+key ditunda (`DEFERRABLE INITIALLY DEFERRED`), dan apa yang dilakukan sebuah
+key saat konflik (`UNIQUE ON CONFLICT IGNORE`). Periksa sendiri (`SHOW CREATE
+TABLE` di MySQL dan MariaDB, `pg_dump --schema-only` di PostgreSQL). Terutama
+trigger: database yang dipakai bersama Laravel dan Daravel tetap memilikinya,
+sedangkan yang dibangun migrasi tidak punya.
 
 Beberapa perbedaan memang wajar pada database buatan Laravel 12: `json()`-nya
 adalah `json` di PostgreSQL, sedangkan migrasi di sini membuat `jsonb`; tabel
@@ -894,9 +896,11 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   panjang**: tabel yang dibangun Laravel menulis `varchar`, tabel yang sama
   dari Daravel `VARCHAR(255)`, dan SQLite tidak menghiraukan panjangnya
   (hanya `tinyint(1)`, sebuah boolean bagi `model:sync`, yang bukan
-  `tinyint`, dan primary key `INTEGER(8)`, yang tidak diberi nomor sendiri
-  oleh SQLite, bukan primary key `INTEGER`). Keyword sebuah default
-  (`current_timestamp` dan
+  `tinyint`). Primary key yang tampak seperti rowid tetapi bukan
+  (`INTEGER(8) PRIMARY KEY`, `INTEGER PRIMARY KEY DESC`, tabel
+  `WITHOUT ROWID`), sehingga SQLite tidak menomori sendiri baris-barisnya,
+  disebut sebagai key tersendiri: `PRIMARY KEY (id) (not the rowid)`. Keyword
+  sebuah default (`current_timestamp` dan
   `CURRENT_TIMESTAMP`) juga cocok dalam huruf apa pun; string berkutip tetap
   dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
   ia ekspresi, bukan sebagai teks yang ditampilkan. SQLite melaporkan
@@ -980,7 +984,7 @@ database.
   membatasi penyalinan.
 
 ### Sequence PostgreSQL saat cutover
-<!-- sha256:341bad92ecb9 -->
+<!-- sha256:5bf25fcbc8b8 -->
 
 Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
 tersendiri di samping tabel, dengan posisi, pemilik, dan hak akses. Apa yang
@@ -1020,7 +1024,10 @@ harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
   ```
 
   Pada tabel kosong, perintah itu tidak mengubah apa pun. Untuk sequence yang
-  menghitung mundur (`INCREMENT BY -1`), pakai `min(id)`.
+  menghitung mundur (`INCREMENT BY -1`), pakai `min(id)`. Bila semua id yang
+  disalin di bawah minimum sequence itu (biasanya 0 ke bawah), `setval`
+  menolaknya ("value 0 is out of bounds"): biarkan sequence di tempatnya,
+  nomor-nomornya masih bebas.
 - **Sequence yang tidak dimiliki kolom mana pun** (`DEFAULT
   nextval('users_seq')` yang ditulis tangan, di skema lama) tidak ditemukan
   `pg_get_serial_sequence`, dan `db:transfer` membiarkannya di tempatnya.

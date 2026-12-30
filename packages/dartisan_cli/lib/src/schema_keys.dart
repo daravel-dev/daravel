@@ -9,13 +9,18 @@ import 'schema_diff.dart';
 ///
 /// Two databases on the same kind of server write the same one alike, so
 /// the lines are compared as they are. The checks of SQLite, which has them
-/// in the text of the `CREATE TABLE` only, are left out.
+/// in the text of the `CREATE TABLE` only, are left out. A primary key there
+/// that reads as the rowid, which SQLite fills in, and is not says so:
+/// `PRIMARY KEY (id) (not the rowid)`.
 Future<Map<String, List<String>>> readKeys(
   DatabaseManager db,
   Iterable<String> tables,
 ) async {
   final schema = SchemaBuilder(await db.executor());
   final keys = {for (final table in tables) table: <String>[]};
+  if (keys.isEmpty) {
+    return keys;
+  }
   final dialect = schema.grammar.dialect;
   if (dialect == SqlDialect.postgres) {
     await _postgresKeys(db, keys);
@@ -90,6 +95,8 @@ Future<void> _postgresKeys(
   DatabaseManager db,
   Map<String, List<String>> keys,
 ) async {
+  final tables = [...keys.keys];
+  final asked = 'c.relname IN (${_placeholders(tables)})';
   final rows = await db.select(
     'SELECT c.relname AS tbl, '
     "CASE WHEN i.indisprimary THEN 'PRIMARY KEY ' "
@@ -103,13 +110,15 @@ Future<void> _postgresKeys(
     // Its own constraint: a foreign key has the index it refers to there.
     'LEFT JOIN pg_constraint k ON k.conindid = i.indexrelid '
     "AND k.contype IN ('p', 'u', 'x') "
-    'WHERE n.nspname = current_schema() '
+    'WHERE n.nspname = current_schema() AND $asked '
     'UNION ALL '
     "SELECT c.relname, '', pg_get_constraintdef(k.oid), '' "
     'FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid '
     'JOIN pg_namespace n ON n.oid = c.relnamespace '
     "WHERE n.nspname = current_schema() AND k.contype IN ('f', 'c', 'x') "
+    'AND $asked '
     'ORDER BY 1, 2, 3',
+    [...tables, ...tables],
   );
   for (final row in rows) {
     final def = '${row['def']}'.replaceFirst(_indexHead, '');
@@ -117,14 +126,22 @@ Future<void> _postgresKeys(
   }
 }
 
+String _placeholders(List<String> values) =>
+    List.filled(values.length, '?').join(', ');
+
 Future<void> _mySqlKeys(
   DatabaseManager db,
   Map<String, List<String>> keys,
 ) async {
+  final tables = [...keys.keys];
+  final asked = 'table_name IN (${_placeholders(tables)})';
   // Every column: `expression` is MySQL's from 8.0.13 only, `is_visible` its
   // own and `ignored` MariaDB's. MySQL names them in upper case.
-  Future<List<Map<String, Object?>>> read(String sql) async => [
-    for (final row in await db.select(sql))
+  Future<List<Map<String, Object?>>> read(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => [
+    for (final row in await db.select(sql, bindings))
       {
         for (final MapEntry(:key, :value) in row.entries)
           key.toLowerCase(): value,
@@ -133,8 +150,9 @@ Future<void> _mySqlKeys(
   final indexes = <(String, String), List<Map<String, Object?>>>{};
   for (final row in await read(
     'SELECT * FROM information_schema.statistics '
-    'WHERE table_schema = DATABASE() '
+    'WHERE table_schema = DATABASE() AND $asked '
     'ORDER BY table_name, index_name, seq_in_index',
+    tables,
   )) {
     indexes
         .putIfAbsent(('${row['table_name']}', '${row['index_name']}'), () => [])
@@ -180,7 +198,9 @@ Future<void> _mySqlKeys(
   for (final row in await read(
     'SELECT * FROM information_schema.table_constraints '
     "WHERE table_schema = DATABASE() AND constraint_type = 'CHECK' "
+    'AND $asked '
     'ORDER BY table_name, constraint_name',
+    tables,
   )) {
     final (table, name) = (row['table_name'], row['constraint_name']);
     if (clauses[(table, name)] ?? clauses[(null, name)] case final clause?) {
@@ -197,23 +217,34 @@ Future<void> _sqliteKeys(
   Map<String, List<String>> keys,
 ) async {
   for (final MapEntry(key: table, value: lines) in keys.entries) {
-    final primary = [
-      for (final row in await db.select(
-        'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
-        [table],
-      ))
-        _named(row['name'], '"'),
-    ];
-    if (primary.isNotEmpty) {
-      lines.add('PRIMARY KEY (${primary.join(', ')})');
-    }
-    for (final index in await db.select(
-      'SELECT l.name, l."unique" AS uniq, l.partial, m.sql '
+    final primary = await db.select(
+      'SELECT name, type FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+      [table],
+    );
+    final indexes = await db.select(
+      'SELECT l.name, l."unique" AS uniq, l.partial, l.origin, m.sql '
       'FROM pragma_index_list(?) l '
       "LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name "
-      "WHERE l.origin <> 'pk' ORDER BY l.name",
+      'ORDER BY l.name',
       [table],
-    )) {
+    );
+    if (primary.isNotEmpty) {
+      // The rowid has no index of its own. `INTEGER(8)`, `INTEGER PRIMARY KEY
+      // DESC` and a table WITHOUT ROWID have one: nobody numbers their rows.
+      final looksLikeRowid =
+          primary.length == 1 &&
+          bareSqliteType('${primary.single['type']}') == 'integer';
+      final other = indexes.any((index) => index['origin'] == 'pk');
+      lines.add(
+        'PRIMARY KEY '
+        '(${[for (final row in primary) _named(row['name'], '"')].join(', ')})'
+        '${looksLikeRowid && other ? ' (not the rowid)' : ''}',
+      );
+    }
+    for (final index in indexes) {
+      if (index['origin'] == 'pk') {
+        continue;
+      }
       final columns = await db.select(
         'SELECT name, "desc" AS descending, upper(coll) AS coll '
         'FROM pragma_index_xinfo(?) '
