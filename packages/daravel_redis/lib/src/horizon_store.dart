@@ -422,6 +422,9 @@ final class RedisHorizonStore implements BufferedHorizonStore {
     await client.command(['DEL', _key('tag:$tag')]);
   });
 
+  /// Later than this, a job is still among those of a monitored tag.
+  String get _kept => '(${_now - monitoredRetention.inMilliseconds}';
+
   @override
   Future<List<Map<String, Object?>>> monitored() async {
     final tags = [
@@ -434,7 +437,12 @@ final class RedisHorizonStore implements BufferedHorizonStore {
       for (final tag in tags)
         {
           'tag': tag,
-          'count': await client.command(['ZCARD', _key('tag:$tag')]),
+          'count': await client.command([
+            'ZCOUNT',
+            _key('tag:$tag'),
+            _kept,
+            '+inf',
+          ]),
         },
     ];
   }
@@ -444,9 +452,13 @@ final class RedisHorizonStore implements BufferedHorizonStore {
     (await client.command([
           'ZRANGE',
           _key('tag:$tag'),
-          '0',
-          '${limit - 1}',
+          '+inf',
+          _kept,
+          'BYSCORE',
           'REV',
+          'LIMIT',
+          0,
+          limit,
         ]))!
         as List<Object?>,
   );
@@ -584,6 +596,7 @@ for _, r in ipairs(records) do
     for i, t in ipairs(r.k.tags) do
       if redis.call('SISMEMBER', KEYS[1], r.tags[i]) == 1 then
         redis.call('ZADD', KEYS[t], r.at, r.uuid)
+        redis.call('ZREMRANGEBYSCORE', KEYS[t], '-inf', now - cfg.ttl.monitored)
         redis.call('PEXPIRE', KEYS[t], cfg.ttl.monitored)
         if cfg.ttl.monitored > keep then keep = cfg.ttl.monitored end
       end

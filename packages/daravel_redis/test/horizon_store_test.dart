@@ -171,6 +171,28 @@ void main() {
     }
   }, skip: cluster ? 'SCAN reaches one node of a cluster' : false);
 
+  test('a monitored tag lets go of jobs older than its retention, also while '
+      'new ones come', () async {
+    addTearDown(Clock.restore);
+    final store = make();
+    Clock.travelTo(start);
+    await store.monitor('billing');
+    await store.record(job('a', tags: ['billing']));
+    await store.flush();
+    expect((await store.monitored()).single['count'], 1);
+
+    final kept = store.monitoredRetention.inMilliseconds;
+    Clock.travelTo(start.add(Duration(milliseconds: kept + 1)));
+    expect((await store.monitored()).single['count'], 0);
+    expect(await store.tagged('billing'), isEmpty);
+    await store.record(job('b', later: kept + 1, tags: ['billing']));
+    await store.flush();
+    expect((await store.monitored()).single['count'], 1);
+    expect([for (final j in await store.tagged('billing')) j.uuid], ['b']);
+    final list = (await keys()).singleWhere((k) => k.endsWith('tag:billing'));
+    expect(await client.command(['ZCARD', list]), 1);
+  });
+
   test('the Laravel Horizon and other keys are not touched', () async {
     await client.command(['SET', 'laravel_horizon:supervisors', 'x']);
     await client.command(['SET', 'other', 'y']);

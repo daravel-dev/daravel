@@ -20,3 +20,4 @@
 - `daravel_redis`: `increment` or `decrement` of a tagged counter that had expired made one that never expires, and that no flush of its tag found once `cache:prune-stale-tags` had run.
 - `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.
 - `daravel_redis`: a `RedisBroadcastRelay` closed while it starts leaves no subscription and no heartbeat timer behind, and two starts at once are one.
+- `daravel_redis`: `HORIZON_STORE=redis`: a monitored tag lets go of jobs older than its retention also while new ones come, and its count is that of the jobs it can list; the list of a busy tag grew for ever.
