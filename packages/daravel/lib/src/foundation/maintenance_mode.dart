@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'file_owner.dart';
+
 /// Maintenance mode state in `storage/framework/down`, the file and JSON
 /// shape Laravel's `php artisan down` writes (`dartisan down` / `up`).
 final class MaintenanceMode {
@@ -73,16 +75,24 @@ final class MaintenanceMode {
   /// up. One that cannot be replaced stays as it is, and this throws.
   ///
   /// The folder in which it is written is of this user alone, for the secret;
-  /// the file then has the permissions of the one it replaces, or those of any
-  /// new file.
+  /// the file then has the owner and the permissions of the one it replaces, or
+  /// those of any new file. On Windows both have the permissions that they
+  /// inherit from the folder of the file.
+  ///
+  /// Where this user cannot give the file to the owner of the one before, who
+  /// could then not read it, it is written in place, as Laravel does.
   void _write(Map<String, Object?> payload) {
+    final options = jsonEncode(payload);
     final folder = (File(
       path,
     ).parent..createSync(recursive: true)).createTempSync('down.');
     try {
       final whole = File(p.join(folder.path, 'down'))
-        ..writeAsStringSync(jsonEncode(payload), flush: true);
-      _keepPermissions(whole);
+        ..writeAsStringSync(options, flush: true);
+      if (!_keepPermissions(whole)) {
+        File(path).writeAsStringSync(options, flush: true);
+        return;
+      }
       for (var attempt = 1; ; attempt++) {
         try {
           whole.renameSync(path);
@@ -104,28 +114,39 @@ final class MaintenanceMode {
     }
   }
 
-  void _keepPermissions(File whole) {
+  /// Whether [whole] can take the place of the file: false when that would
+  /// take it from an owner who alone may read it.
+  bool _keepPermissions(File whole) {
     if (Platform.isWindows) {
-      return;
+      return true;
     }
     final before = File(path).statSync();
-    final mode = before.mode & 0x1ff;
-    if (before.type == FileSystemEntityType.notFound ||
-        whole.statSync().mode & 0x1ff == mode) {
-      return;
+    if (before.type == FileSystemEntityType.notFound) {
+      return true;
     }
+    final mode = before.mode & 0x1ff;
     final name = whole.path.toNativeUtf8();
     try {
-      if (_chmod(name, mode) != 0) {
+      final owner = fileOwner(path);
+      if (owner != null &&
+          owner != fileOwner(whole.path) &&
+          !giveFile(whole.path, owner) &&
+          mode & _othersRead == 0) {
+        return false;
+      }
+      if (whole.statSync().mode & 0x1ff != mode && _chmod(name, mode) != 0) {
         throw FileSystemException(
           'The maintenance file could not be given its permissions',
           path,
         );
       }
+      return true;
     } finally {
       malloc.free(name);
     }
   }
+
+  static const int _othersRead = 0x4;
 
   static final int Function(Pointer<Utf8>, int) _chmod =
       DynamicLibrary.process().lookupFunction<
