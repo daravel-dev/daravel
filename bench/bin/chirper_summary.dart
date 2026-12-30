@@ -310,10 +310,12 @@ String _markdown(
   if (runs.any((run) => _value(run, 'window_cpu_percent.app') != null)) {
     out.writeln(
       '\n### CPU in the window that counts\n\n'
-      'Median of the runs [lowest–highest], in % of one core. Each container '
-      'has cores of its own (environment.txt): where MySQL, the proxy or k6 '
-      'is at the end of its cores and the app is not, the number above is '
-      'theirs and the app can do more.\n\n'
+      'Median of the runs [lowest–highest], in % of one core. The app has a '
+      'core that nothing else uses; which cores MySQL, the proxy and k6 have, '
+      'and whether they share them, is in environment.txt. Where one of the '
+      'three, or all of them on shared cores, is at the end of what it has '
+      'and the app is not, the number above is theirs and the app can do '
+      'more.\n\n'
       '| Profile | App | App | MySQL | Proxy | k6 |\n'
       '| --- | --- | --: | --: | --: | --: |',
     );

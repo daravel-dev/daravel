@@ -475,10 +475,11 @@ Anybody can start it on a runner of GitHub's:
 of about three hours that runs all five apps on one machine; the last job
 puts the rounds together, with the tables as its summary and the report,
 `summary.json`, `environment.txt` and the files of every run as its artifact.
-The runner is an Arm one with four cores: the app, MySQL, the proxy and k6
-have one each, where the run of 2026-12-13 gave the last three two each. A
-pull request that touches the benchmark gets a smoke run, a minute of each
-app, which only shows that every image builds and every app answers.
+The runner is an Arm one with four cores: the app has one, and MySQL, the
+proxy and k6 share the other three, where the run of 2026-12-13 gave each of
+them two. A pull request that touches the benchmark gets a smoke run, a
+minute of each app, which only shows that every image builds and every app
+answers.
 
 On a machine of your own:
 
