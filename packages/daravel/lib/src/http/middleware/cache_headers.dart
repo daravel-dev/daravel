@@ -436,6 +436,7 @@ final class CompressResponseMiddleware implements Middleware {
     if (header == null) {
       return false;
     }
+    var others = false;
     for (final part in header.split(',')) {
       final pieces = part.split(';');
       final coding = pieces.first.trim().toLowerCase();
@@ -444,12 +445,17 @@ final class CompressResponseMiddleware implements Middleware {
       }
       final q = pieces
           .skip(1)
-          .map((p) => p.trim())
+          .map((p) => p.trim().toLowerCase())
           .where((p) => p.startsWith('q='))
           .map((p) => double.tryParse(p.substring(2)) ?? 1)
           .firstOrNull;
-      return (q ?? 1) > 0;
+      final accepted = (q ?? 1) > 0;
+      if (coding == 'gzip') {
+        return accepted;
+      }
+      // `*` is every coding the header does not name: gzip may still come.
+      others = accepted;
     }
-    return false;
+    return others;
   }
 }

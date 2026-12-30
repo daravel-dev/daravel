@@ -29,3 +29,4 @@
 - Which of two matching routes answered could change with an unrelated route: a route went ahead of one registered before it when some earlier route had a parameter of the same name in that place.
 - `cache.headers` dropped every `Cache-Control` line of an answer but the first: an answer with `max-age=60` and, on a second line, `no-store` was sent as `max-age=60, private`.
 - A `206` with a compressible type was compressed and kept its `Content-Range`, so a client that joins the parts of a download got a broken file. It is sent as it is.
+- `Accept-Encoding: *, gzip;q=0` was answered with gzip, which the client refuses there, and `*;q=0, gzip` without: what the header says of gzip goes before `*`, wherever it stands.

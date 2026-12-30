@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -55,5 +57,31 @@ void main() {
       expect(response.headers.has('content-encoding'), isFalse);
       expect((response.body as BytesBody).bytes, slice);
     });
+
+    for (final (header, compressed) in [
+      ('*;q=1, gzip;q=0', false),
+      ('gzip;q=0, *;q=1', false),
+      ('*;q=0, gzip', true),
+      ('gzip, *;q=0', true),
+      ('br, *', true),
+      ('br, *;q=0', false),
+      ('gzip;Q=0', false),
+      ('identity', false),
+    ]) {
+      test('$header: gzip is ${compressed ? 'sent' : 'not sent'}', () async {
+        final response = await through(
+          const CompressResponseMiddleware(),
+          Response(
+            headers: Headers({'content-type': 'text/plain'}),
+            body: BytesBody(slice),
+          ),
+          headers: {'accept-encoding': header},
+        );
+
+        expect(response.headers.has('content-encoding'), compressed);
+        final bytes = (response.body as BytesBody).bytes;
+        expect(compressed ? gzip.decode(bytes) : bytes, slice);
+      });
+    }
   });
 }
