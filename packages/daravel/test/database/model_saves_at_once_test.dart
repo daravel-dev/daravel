@@ -213,6 +213,27 @@ void main() {
     expect(told.single, isA<QueryException>());
   });
 
+  test(
+    'an insert that is done and whose listener fails: no second row',
+    () async {
+      var isFirst = true;
+      db.listen((event) {
+        if (isFirst && event.sql.toUpperCase().startsWith('INSERT')) {
+          isFirst = false;
+          throw StateError('no place to log to');
+        }
+      });
+      final model = _Person.definition.query(db: db).make({'name': 'Ana'});
+      final first = model.save();
+      final second = model.save();
+      await [
+        expectLater(first, throwsStateError),
+        expectLater(second, throwsStateError),
+      ].wait;
+      expect(await names(), ['Ana']);
+    },
+  );
+
   test('a creating observer that saves the model itself: one row', () async {
     _Person.ears.add(
       _Ear((event, model) async {

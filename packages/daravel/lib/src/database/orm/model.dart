@@ -1419,6 +1419,11 @@ abstract base class Model extends _ModelHooks {
         return;
       }
       // When it was refused, this one tries for itself.
+      // When it was refused, this one tries for itself. Any other error, such
+      // as that of a listener, may stand beside a row that was made.
+      if (running.failure case (final error, final stack)?) {
+        Error.throwWithStackTrace(error, stack);
+      }
       await running.done.future;
     }
   }
@@ -1484,6 +1489,11 @@ abstract base class Model extends _ModelHooks {
     );
     final Object? id;
     try {
+    } on Object catch (error, stack) {
+      if (error is! QueryException) {
+        running.failure = (error, stack);
+      }
+      rethrow;
       id = await insert;
     } finally {
       if (identical(_inserting, running)) {
@@ -3122,3 +3132,6 @@ final class _PendingInsert {
   /// to the save that sent it, and would not reach one in another error zone.
   final Completer<void> done = Completer<void>();
 }
+
+  /// Its error, unless the database refused it.
+  (Object, StackTrace)? failure;
