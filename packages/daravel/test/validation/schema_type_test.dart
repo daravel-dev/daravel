@@ -87,4 +87,25 @@ void main() {
       });
     });
   });
+
+  test('a length is a whole number and not below zero', () async {
+    expect(property('string|min:1.5|max:3.5'), {
+      'type': 'string',
+      'minLength': 2,
+      'maxLength': 3,
+    });
+    expect(await takes('ab', 'string|min:1.5|max:3.5'), isTrue);
+    expect(await takes('a', 'string|min:1.5|max:3.5'), isFalse);
+    expect(property('list|between:-1,2.5'), {
+      'type': 'array',
+      'minItems': 0,
+      'maxItems': 2,
+    });
+    // A number keeps its bounds.
+    expect(property('numeric|between:-1.5,2.5'), {
+      'type': 'number',
+      'minimum': -1.5,
+      'maximum': 2.5,
+    });
+  });
 }

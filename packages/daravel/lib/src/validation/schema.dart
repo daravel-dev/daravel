@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'input_path.dart';
 import 'object_rules.dart';
 import 'php_compare.dart';
@@ -554,18 +556,22 @@ final class _Node {
     if (minKey == null || maxKey == null) {
       return; // Laravel's size rules depend on the type; unknown here.
     }
+    // A length is a whole number, not below zero; the server takes any bound.
+    final isLength = type == 'string' || type == 'array';
+    num low(num bound) => isLength ? max(bound.ceil(), 0) : bound;
+    num high(num bound) => isLength ? max(bound.floor(), 0) : bound;
     for (final rule in rules) {
       switch (rule) {
         case MinRule(:final min):
-          schema[minKey] = min;
+          schema[minKey] = low(min);
         case MaxRule(:final max):
-          schema[maxKey] = max;
+          schema[maxKey] = high(max);
         case BetweenRule(:final min, :final max):
-          schema[minKey] = min;
-          schema[maxKey] = max;
+          schema[minKey] = low(min);
+          schema[maxKey] = high(max);
         case SizeRule(:final size):
-          schema[minKey] = size;
-          schema[maxKey] = size;
+          schema[minKey] = low(size);
+          schema[maxKey] = high(size);
         default:
           break;
       }
