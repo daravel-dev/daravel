@@ -4,3 +4,8 @@
 - HTTP client: `timeout()` and a cancel also end a wait for the length of an attached file (a file system that does not answer); before, such an upload could wait for ever, held its place in `breaker(maxConcurrent:)`, and the request got its full time again after it. It is no failure of the service for the breaker.
 - HTTP client: a chain of redirects that gives the same relative address (`../`) from two places is followed; it failed with "Redirect loop detected".
 - HTTP client: an answer that is longer than `maxResponseSize()` counts for `breaker()` by its status; a service whose error pages were too long never opened it, and was called each time.
+- HTTP client: a faked answer keeps to the request's `timeout()`, its cancel and its `maxResponseSize()`. One stubbed with a stream that does not end made the test wait for ever, as did such an attachment, and a stub that is no stream was never too large; now a test sees what production does.
+
+### Upgrade notes
+
+- `Http.fake`: a stub longer than the request's `maxResponseSize()` (32 MiB without one) throws `ResponseTooLargeException`, and one whose stream does not end within the `timeout()` a `ConnectionException`, as a real answer does. A test that relied on the fake passing over these limits fails now.
