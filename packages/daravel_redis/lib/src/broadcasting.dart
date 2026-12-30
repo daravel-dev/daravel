@@ -1175,10 +1175,15 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
     void Function(String channel, String envelope) deliver,
     bool Function() wanted,
   ) async {
-    await state.beat();
-    if (!wanted()) {
-      throw const RedisConnectionException('The relay was closed.');
+    void check() {
+      if (!wanted()) {
+        throw const RedisConnectionException('The relay was closed.');
+      }
     }
+
+    check();
+    await state.beat();
+    check();
     // Before the heartbeat: on a client closed meanwhile it throws, and
     // the start fails with no timer left to keep the process alive.
     final subscription = _subscription = client.subscribe([_topic]);

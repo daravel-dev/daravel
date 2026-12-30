@@ -62,5 +62,7 @@ void main() {
     await here.close();
     await ended;
     expect(client.stats['subscriptions'], 0);
+    // Nor a heartbeat of a server that is none.
+    expect(await client.scan(match: '$prefix*').toList(), isEmpty);
   });
 }
