@@ -424,6 +424,28 @@ final class SqliteTableRebuilder {
             when !blueprint.dropColumns.any((c) => sqliteSameName(c, name)))
           sqliteFold(name): name,
     };
+    // SQLite takes a NULL in a primary key, and gives a number for it where
+    // the key is the rowid.
+    for (final name in {
+      ...?blueprint.primaryKey?.columns,
+      for (final change in blueprint.changedColumns)
+        if (change.isPrimary) change.name,
+    }) {
+      final source = sources[sqliteFold(name)];
+      if (source == null ||
+          existing.any((c) => c['name'] == source && c['pk'] != 0)) {
+        continue;
+      }
+      final empty = await _executor.select(
+        'SELECT 1 FROM $quoted WHERE ${_quote(source)} IS NULL LIMIT 1',
+      );
+      if (empty.isNotEmpty) {
+        throw StateError(
+          'Column [$name] of [$table] cannot be in the primary key: it is NULL '
+          'in a row. Give every row a value first. Nothing was changed.',
+        );
+      }
+    }
     final copied = [
       for (final column in sql.columns)
         if (!column.isGenerated)

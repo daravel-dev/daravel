@@ -70,6 +70,37 @@ void main() {
       expect(await db.table('alter_key_pivot').count(), 2);
     });
 
+    test('over a row without a value is refused, and the row stays', () async {
+      await schema.dropIfExists('alter_key_pivot');
+      await schema.create('alter_key_pivot', (t) {
+        t.integer('role_id').nullable();
+        t.string('note').nullable();
+      });
+      await db.table('alter_key_pivot').insert({'note': 'old'});
+      for (final make in <void Function(Blueprint t)>[
+        (t) => t.primary(['role_id']),
+        (t) => t.integer('role_id').primary().change(),
+        (t) => t.primary(['role_id', 'note']),
+      ]) {
+        await expectLater(
+          schema.table('alter_key_pivot', make),
+          throwsA(
+            db.dialectOf() == SqlDialect.sqlite
+                ? isA<StateError>().having(
+                    (e) => e.message,
+                    'message',
+                    contains('[role_id]'),
+                  )
+                : isA<QueryException>(),
+          ),
+        );
+      }
+      expect(await db.table('alter_key_pivot').get(), [
+        {'role_id': null, 'note': 'old'},
+      ]);
+      expect(await key(), isEmpty);
+    });
+
     test('of a table that has one is refused', () async {
       await schema.table('alter_key_pivot', (t) => t.primary(['user_id']));
       await expectLater(
