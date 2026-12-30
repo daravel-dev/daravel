@@ -132,4 +132,17 @@ void main() {
     expect(response.status, 302);
     expect(response.headers.first('location'), '/next');
   });
+
+  test('withQueryIfMissing reaches with dots, as withQuery does', () {
+    final uri = DaravelUri.of('http://e.test/?filter[status]=open');
+    expect(
+      uri.withQueryIfMissing({
+        'filter.status': 'closed',
+        'filter.owner': 'me',
+      }).query,
+      {
+        'filter': {'status': 'open', 'owner': 'me'},
+      },
+    );
+  });
 }

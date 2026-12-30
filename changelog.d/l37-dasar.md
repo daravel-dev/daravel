@@ -10,3 +10,4 @@
 - `.idempotent()`: a request that lost its lock (its isolate stood still) and stores its answer late no longer replaces the answer of the request that ran meanwhile, when an older entry of the key ended just then.
 - `EmbeddedWorkers.send` to a worker that is killed before it could take messages returns, where its caller waited for ever.
 - `.env.encrypted` is decrypted with `LARAVEL_ENV_ENCRYPTION_KEY` also when `DARAVEL_ENV_ENCRYPTION_KEY` is there and empty, as a deployment leaves a secret that is not set: the file was passed over without a word.
+- `DaravelUri.withQueryIfMissing` with a dotted key (`filter.status`) leaves a value that the query has there (`filter[status]=open`), as Laravel does; it replaced it.
