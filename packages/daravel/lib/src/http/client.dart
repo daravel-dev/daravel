@@ -545,7 +545,7 @@ final class HttpClientFactory {
       }
 
       var last = outgoing; // Of those sent, the one whose answer this is.
-      final followed = <Uri>[];
+      final followed = <(Uri, bool)>[];
       while (followRedirects && incoming.isRedirect) {
         redirected?.call();
         // To its end, so that the connection can be used again.
@@ -720,10 +720,11 @@ final class HttpClientFactory {
   // still comes from dart:io.
 
   /// Where the redirect [incoming], the answer to [sent], leads after the
-  /// addresses [followed] so far, with the errors of dart:io.
+  /// addresses [followed] so far, each with whether it was asked with
+  /// credentials; with the errors of dart:io.
   static Uri _redirectTarget(
     io.HttpClientResponse incoming,
-    List<Uri> followed,
+    List<(Uri, bool)> followed,
     io.HttpClientRequest sent,
   ) {
     if (followed.length >= sent.maxRedirects) {
@@ -737,14 +738,23 @@ final class HttpClientFactory {
       );
     }
     // Unlike dart:io, which compares the headers: `../` from two places is
-    // no loop.
+    // no loop. Nor is an address that is asked again without the credentials
+    // that another origin has cost: it may answer differently.
     final url = sent.uri.resolve(location);
-    if (followed.contains(url)) {
+    final step = (
+      url,
+      _isSameOrigin(sent.uri, url) &&
+          _originHeaders.any((name) => sent.headers[name] != null),
+    );
+    if (followed.contains(step)) {
       throw const io.RedirectException('Redirect loop detected', []);
     }
-    followed.add(url);
+    followed.add(step);
     return url;
   }
+
+  static bool _isSameOrigin(Uri a, Uri b) =>
+      a.scheme == b.scheme && a.host == b.host && a.port == b.port;
 
   /// The headers that say who asks: they stay on their origin (RFC 6454).
   static const Set<String> _originHeaders = {
@@ -773,10 +783,7 @@ final class HttpClientFactory {
     io.HttpClientRequest sent,
     io.HttpClientRequest next,
   ) {
-    final sameOrigin =
-        sent.uri.scheme == next.uri.scheme &&
-        sent.uri.host == next.uri.host &&
-        sent.uri.port == next.uri.port;
+    final sameOrigin = _isSameOrigin(sent.uri, next.uri);
     sent.headers.forEach((name, values) {
       if ((next.headers[name] == null || _defaultHeaders.contains(name)) &&
           (sameOrigin || !_originHeaders.contains(name.toLowerCase()))) {

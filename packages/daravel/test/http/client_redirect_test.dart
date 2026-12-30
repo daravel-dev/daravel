@@ -215,6 +215,32 @@ void main() {
     });
   });
 
+  test('nor is the same address, once without the credentials', () async {
+    final a = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => a.close(force: true));
+    final b = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => b.close(force: true));
+    final account = 'http://127.0.0.1:${a.port}/account';
+    a.listen((request) async {
+      if (request.uri.path == '/start') {
+        await request.response.redirect(Uri.parse('/account'));
+      } else if (request.headers['authorization'] != null) {
+        await request.response.redirect(
+          Uri.parse('http://127.0.0.1:${b.port}/logout'),
+        );
+      } else {
+        request.response.write('public');
+        await request.response.close();
+      }
+    });
+    b.listen((request) => request.response.redirect(Uri.parse(account)));
+    await app.run(() async {
+      final response = await Http.withToken('t')
+          .get('http://127.0.0.1:${a.port}/start');
+      expect(response.body, 'public');
+    });
+  });
+
   test('the user agent and the encodings are those the caller chose, also '
       'after a redirect', () async {
     final (base, got) = await redirecting({'/start': (302, '/end')});
