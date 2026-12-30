@@ -373,9 +373,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       expect(got, isEmpty, reason: 'its trace is being written');
       file.writeAsStringSync('(10): main\n#1 /app/b', mode: FileMode.append);
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (got.isEmpty && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Counted, not timed: the machine may stand still for seconds.
+      for (var looks = 0; got.isEmpty && looks < 40; looks++) {
+        await Future<void>.delayed(interval);
       }
       await subscription.cancel();
       expect(got.single.raw, endsWith('boom\n#0 /app/a.php(10): main'));
@@ -397,8 +397,7 @@ void main() {
         createFile: (_) => rotating,
       );
       Future<void> until(int entries) async {
-        final deadline = DateTime.now().add(const Duration(seconds: 5));
-        while (got.length < entries && DateTime.now().isBefore(deadline)) {
+        for (var looks = 0; got.length < entries && looks < 1000; looks++) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
       }
@@ -410,6 +409,47 @@ void main() {
       await subscription.cancel();
       expect(rotating.armed, isFalse);
       expect(got, ['message 1', 'message 2', 'message 3', 'message 4']);
+    });
+
+    test('tail: a file that another one took the place of, longer already, is '
+        'read from its start', () async {
+      for (final (what, between) in [
+        ('before the look at its length', false),
+        ('between that and the opening', true),
+      ]) {
+        final file = write('replaced.log', '${jsonLine(1)}\nhalf a li');
+        final next =
+            '${jsonLine(2)}\n${jsonLine(3)}\n${jsonLine(4)}\n'
+            '${jsonLine(5)}\n';
+        final got = <String>[];
+        final rotating = _Rotating(file, next, opens: true);
+        final subscription = IOOverrides.runZoned(
+          () =>
+              ReverseLogReader(file.path)
+                  .tail(from: 0, interval: const Duration(milliseconds: 10))
+                  .listen((entry) => got.add(entry.message)),
+          createFile: (_) => rotating,
+        );
+        Future<void> until(int entries) async {
+          for (var looks = 0; got.length < entries && looks < 1000; looks++) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        }
+
+        await until(1);
+        if (between) {
+          rotating.armed = true;
+          file.writeAsStringSync('ne\n', mode: FileMode.append);
+        } else {
+          file.writeAsStringSync(next);
+        }
+        await until(5);
+        // Nor does it begin anew with what is written to it later.
+        file.writeAsStringSync('${jsonLine(6)}\n', mode: FileMode.append);
+        await until(6);
+        await subscription.cancel();
+        expect(got, [for (var i = 1; i < 7; i++) 'message $i'], reason: what);
+      }
     });
 
     test('tail: a line longer than one read is cut, and the next one '
@@ -1300,9 +1340,11 @@ final class _Allow implements Middleware {
 }
 
 /// [file], which is gone as it is opened while [armed], with [next] in its
-/// place right after.
+/// place right after, or already then, so that it [opens].
 final class _Rotating implements File {
-  _Rotating(this.file, this.next);
+  _Rotating(this.file, this.next, {this.opens = false});
+
+  final bool opens;
 
   final File file;
   final String next;
@@ -1320,6 +1362,9 @@ final class _Rotating implements File {
     }
     armed = false;
     file.writeAsStringSync(next);
+    if (opens) {
+      return file.open(mode: mode);
+    }
     throw PathNotFoundException(file.path, const OSError('No such file', 2));
   }
 

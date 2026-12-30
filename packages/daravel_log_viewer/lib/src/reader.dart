@@ -407,6 +407,22 @@ final class ReverseLogReader {
   /// How many checks an entry waits for the rest of a line after it.
   static const int _mostIdle = 5;
 
+  /// How many bytes tell one file from another: some entries with their
+  /// times.
+  static const int _beginning = 512;
+
+  static bool _startsWith(Uint8List bytes, Uint8List beginning) {
+    if (bytes.length < beginning.length) {
+      return false;
+    }
+    for (var i = 0; i < beginning.length; i++) {
+      if (bytes[i] != beginning[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// [tail] as a generator, which sees that its reader is gone only when it
   /// has an entry to hand on: in a file that nobody writes to, never. So it
   /// asks [cancelled] with every check.
@@ -428,8 +444,10 @@ final class ReverseLogReader {
     var entryEnd = 0;
     // The checks in a row that found nothing new.
     var idle = 0;
-    // The file went away as it was opened.
+    // The file went away as it was opened, or is another one.
     var gone = false;
+    // How the file that is read begins.
+    var beginning = Uint8List(0);
 
     LogEntry? flush() {
       final offset = entryOffset;
@@ -457,6 +475,7 @@ final class ReverseLogReader {
           yield done;
         }
         position = lineOffset = 0;
+        beginning = Uint8List(0);
         line.clear();
         skipping = false;
       }
@@ -471,6 +490,16 @@ final class ReverseLogReader {
           continue;
         }
         try {
+          // What was opened may have taken the place of the file since, and
+          // be longer than that was: it begins otherwise.
+          final opened = await handle.length();
+          final start = await handle.read(math.min(opened, _beginning));
+          if (opened < (position ?? from) || !_startsWith(start, beginning)) {
+            gone = true;
+            position ??= 0;
+            continue;
+          }
+          beginning = start;
           if (position == null) {
             position = math.max(0, from);
             final lineStart = await _lineStart(handle, position);
@@ -479,7 +508,7 @@ final class ReverseLogReader {
           }
           await handle.setPosition(position);
           block = await handle.read(
-            math.min(length - position, 8 * 1024 * 1024),
+            math.min(opened - position, 8 * 1024 * 1024),
           );
         } finally {
           await handle.close();
