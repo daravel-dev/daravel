@@ -6,7 +6,7 @@
 - `daravel_medialibrary`: `MediaLibrary.performConversions`, a `PerformConversionsJob` and `media:regenerate` read the row of the media again, locked, in a short transaction when they record what they made. So does an upload for the conversions that it makes itself.
 - `daravel_medialibrary`: `setCustomProperty` and `forgetCustomProperty` of a `Media` take a name with a dot for a path (`crop.x` is `x` in `crop`), as Spatie does. A row that has such a name as one key, as the setter stored it before, keeps it: reading, setting and forgetting go to that key.
 - `daravel_medialibrary`: saving a `Media` with another `file_name` renames its file and its conversions, cleans the new name and refuses (`FileCannotBeAdded`) one that an upload may not have. An application that renamed the files itself before the save may go on so; one that did it afterwards finds them renamed.
-- `daravel_medialibrary`: a `PerformConversionsJob` may run for `MEDIA_CONVERSION_TIMEOUT` and a minute (3 minutes by default; an hour with `MEDIA_CONVERSION_TIMEOUT=0`) instead of one minute. `queue:work --timeout` still goes before that; look at it if your workers set it, and at how long a deployment waits for a worker to end.
+- `daravel_medialibrary`: a `PerformConversionsJob` may run for `MEDIA_CONVERSION_TIMEOUT` and a minute (3 minutes by default; an hour with `MEDIA_CONVERSION_TIMEOUT=0`) instead of one minute. `queue:work --timeout` still goes before that; look at it if your workers set it, and at how long a deployment waits for a worker to end. Set `QUEUE_RETRY_AFTER` (90 seconds by default) above the job's time too: the worker warns when it is not, and a job whose worker stops responding is handed over after it.
 
 ### Fixed
 
