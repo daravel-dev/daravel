@@ -436,6 +436,15 @@ void main() {
       );
       token.cancel();
       await cancelled;
+      // Nor when the time was up before anybody asked.
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          upload(Duration.zero).post(url()),
+          throwsA(
+            isA<ConnectionException>().having((e) => e.isTimeout, 'time', true),
+          ),
+        );
+      }
       expect(received, isEmpty);
     });
 

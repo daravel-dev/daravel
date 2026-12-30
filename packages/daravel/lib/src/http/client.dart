@@ -417,11 +417,10 @@ final class HttpClientFactory {
       var recorded = request;
       if (multipart != null) {
         // The fake records every part read, so tests can assert on them.
-        final time = left();
         try {
-          recorded = await _unlessCancelled(
-            multipart.recorded(request).timeout(time),
-            token,
+          recorded = await multipart.recorded(
+            request,
+            (part) => _readBody(part, left(), null, request.url, () {}, token),
           );
         } on TimeoutException {
           outOfTime(sent: true); // As a request that was being sent.
@@ -430,6 +429,8 @@ final class HttpClientFactory {
       final answer = fake._answer(recorded, preventStray: _preventStray);
       answering?.call();
       try {
+        token?.throwIfCancelled();
+        left(); // The stub may have taken it all.
         return await _fakeBody(
           answer,
           request.url,
@@ -2000,16 +2001,16 @@ final class _Multipart {
             sink.addError(_BodyError(error, stackTrace), stackTrace),
       );
 
-  /// [request] as [HttpFake] records it: every part read into memory.
-  Future<ClientRequest> recorded(ClientRequest request) async {
+  /// [request] as [HttpFake] records it: every part read into memory by
+  /// [readAll].
+  Future<ClientRequest> recorded(
+    ClientRequest request,
+    Future<Uint8List> Function(Stream<List<int>> part) readAll,
+  ) async {
     final all = BytesBuilder(copy: false);
     final read = <ClientPart>[];
     for (final part in parts) {
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in part.read()) {
-        bytes.add(chunk);
-      }
-      final contents = bytes.takeBytes();
+      final contents = await readAll(part.read());
       read.add(
         ClientPart(
           part.name,

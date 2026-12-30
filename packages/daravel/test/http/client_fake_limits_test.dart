@@ -80,6 +80,56 @@ void main() {
     );
   });
 
+  test('nor is it read any further then', () async {
+    await expectLater(
+      soon(
+        http
+            .request()
+            .timeout(short)
+            .attach('f', body.stream, filename: 'f.bin')
+            .post('https://h.test/upload'),
+      ),
+      timedOut,
+    );
+    body.add([2]);
+    await pumpEventQueue();
+    expect(left, isTrue);
+  });
+
+  test('time that is up before an attachment is read is a timeout', () async {
+    await expectLater(
+      http
+          .request()
+          .timeout(Duration.zero)
+          .attach('f', 'text', filename: 'f.txt')
+          .post('https://h.test/upload'),
+      timedOut,
+    );
+  });
+
+  test('a stub that takes too long, or cancels, gives no answer', () async {
+    final token = CancellationToken();
+    http = HttpClientFactory();
+    http.fake({
+      'https://h.test/late': (ClientRequest _) {
+        sleep(const Duration(milliseconds: 80));
+        return Http.response('ok');
+      },
+      'https://h.test/cancels': (ClientRequest _) {
+        token.cancel();
+        return Http.response('ok');
+      },
+    });
+    await expectLater(
+      http.request().timeout(short).get('https://h.test/late'),
+      timedOut,
+    );
+    await expectLater(
+      token.run(() => http.request().get('https://h.test/cancels')),
+      throwsA(isA<OperationCancelledException>()),
+    );
+  });
+
   test('an answer that is no stream is measured in bytes', () async {
     const url = 'https://h.test/text';
     await expectLater(
