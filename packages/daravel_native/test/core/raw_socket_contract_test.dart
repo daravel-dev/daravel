@@ -209,6 +209,22 @@ void main() {
         }
       });
 
+      test('is over before the first attempt: nobody is called', () async {
+        final server = await RawServerSocket.bind(unixAddress(), 0);
+        addTearDown(server.close);
+        final tcp = await ServerSocket.bind('127.0.0.1', 0);
+        addTearDown(tcp.close);
+        for (final (address, port) in [
+          (server.address, 0),
+          (tcp.address, tcp.port),
+        ]) {
+          await expectLater(
+            CoreSocket.connect(core!, address, port, timeout: Duration.zero),
+            timedOut,
+          );
+        }
+      });
+
       test('runs from the call, also while the isolate is busy', () async {
         final silent = await silence();
         final watch = Stopwatch()..start();

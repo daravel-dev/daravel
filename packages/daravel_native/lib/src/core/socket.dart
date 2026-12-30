@@ -132,17 +132,19 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     final limit = timeout ?? _noTimeout;
     var wait = _firstWait;
     while (true) {
+      // Before the first attempt as well, and when the isolate was busy for
+      // longer than the pause.
+      final rest = limit - watch.elapsed;
+      if (rest <= Duration.zero) throw _timedOut(address.address, port);
       try {
-        return await connectAny(core, [address], port, limit - watch.elapsed);
+        return await connectAny(core, [address], port, rest);
       } on SocketException catch (error) {
         if (error.osError?.errorCode != _queueFull) rethrow;
       }
-      final rest = limit - watch.elapsed;
-      if (rest > Duration.zero) {
-        await Future<void>.delayed(wait < rest ? wait : rest);
+      final left = limit - watch.elapsed;
+      if (left > Duration.zero) {
+        await Future<void>.delayed(wait < left ? wait : left);
       }
-      // Also when the isolate was busy for longer than the pause.
-      if (watch.elapsed >= limit) throw _timedOut(address.address, port);
       wait = wait * 2 < _longestWait ? wait * 2 : _longestWait;
     }
   }
