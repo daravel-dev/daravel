@@ -952,6 +952,10 @@ databases.
   source and a target that are one database are refused, also by another path
   of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
   server, or its socket and its port, are not known as one.
+- **A source in use.** Each chunk is a query of its own, not one snapshot:
+  rows that are written to the source while it is copied may be missing in the
+  target, and on MySQL a row may arrive without the one it refers to. Stop the
+  application and its workers first (`dartisan down` stops requests only).
 
 ### PostgreSQL sequences at a cutover
 

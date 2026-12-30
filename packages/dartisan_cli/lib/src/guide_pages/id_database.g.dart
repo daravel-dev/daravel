@@ -1010,6 +1010,11 @@ database.
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.
+- **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
+  satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
+  target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
+  Hentikan dulu aplikasi dan worker-nya (`dartisan down` hanya menghentikan
+  request).
 
 ### Sequence PostgreSQL saat cutover
 
