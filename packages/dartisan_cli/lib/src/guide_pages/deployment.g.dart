@@ -219,8 +219,8 @@ The Linux x64 bundles ran on WSL (Ubuntu 22.04), and CI builds the
 `libsqlite3.so.0`).
 
 If a build stops with "Hash of downloaded file libsqlite3...", the SQLite
-download from GitHub failed: `package:sqlite3` 3.8.0 does not check the
-HTTP status, so an error response shows up as a wrong hash. `dartisan
+download from GitHub failed: `package:sqlite3` before 3.9.1 does not check
+the HTTP status, so an error response shows up as a wrong hash. `dartisan
 build` says so; run it again, or build with `--no-sqlite --force` when the
 application uses PostgreSQL or MySQL.
 
@@ -329,7 +329,7 @@ What can be busy at once in one server process:
 | HTTP | `APP_ISOLATES`; with more than one, the main isolate next to them |
 | Hashing | up to `HASH_CONCURRENCY` for **each** HTTP isolate: every isolate has a pool of its own. Unset, what the number leaves (below) |
 | `Concurrency.run` | up to `Concurrency.maxWorkers` (the smaller of the processors and 4) for each isolate that calls it |
-| Embedded | one for `--embed-queue`, one for `--embed-scheduler`, one for each `--embed-worker` |
+| Embedded | one for `--embed-queue` (or as many as `SERVER_EMBED_QUEUE_WORKERS` names), one for `--embed-scheduler`, one for each `--embed-worker` |
 | The application's own | every isolate it spawns |
 
 With `APP_ISOLATES=8` on eight cores and nothing else set, that is
@@ -605,7 +605,8 @@ that is said above holds, with these differences to several processes:
   that long, and a task of the current minute can run in both. With
   `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis, which both releases share,
   `onOneServer()` keeps it to one run and `withoutOverlapping()` keeps two runs
-  apart; the `process` store does neither, since each release has its own.
+  apart. With the `process` store, which each release has for itself,
+  `withoutOverlapping()` does not, and a task with `onOneServer()` never runs.
 - The supervisor is one process more. It holds no database connection and
   answers no request; for the compiled starter application it took 25 MB of
   memory (20 MB of its own) beside the 33 MB of the server with four isolates,
@@ -1979,12 +1980,12 @@ is started again at once; a crashed one after a second per crash in the last
 minute, and once a minute, logged as an error each time, after more than
 five crashes in a minute, so it is never given up while the server runs. An
 uncaught asynchronous error in either isolate (a fire-and-forget future in a
-listener or a background task) is logged instead of ending it. On `SIGTERM` the current job or tick finishes before the process
-exits. Scheduled console commands run when
-the server is started with `dartisan serve`; started as `bin/server`, the
-embedded scheduler runs jobs, closures and `exec` tasks. Embedding needs a
-file or PostgreSQL database (an in-memory SQLite database is refused) and a
-queue other than `memory`, whose jobs stay in the isolate that dispatched
+listener or a background task) is logged instead of ending it. On `SIGTERM`
+the current job or tick has `SHUTDOWN_TIMEOUT` to finish. Scheduled console
+commands run when the server is started with `dartisan serve`; started as
+`bin/server`, the embedded scheduler runs jobs, closures and `exec` tasks.
+Embedding needs a database that is not in memory (`:memory:` is refused) and
+a queue other than `memory`, whose jobs stay in the isolate that dispatched
 them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
@@ -2460,9 +2461,9 @@ none. The swap behind nginx was not measured.
 
 #### Two processes on one port
 
-With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
-listen on the port while the old one still serves: start it, wait until it
-listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
+With `DARAVEL_ENGINE=native` and its `core` on Linux, a new process of the
+same user can listen on the port while the old one still serves: start it,
+wait until it listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
 requests a second, none of about 205,000 requests was lost. A process of your
 own that listens by mistake is let in the same way, and the log warns of it. It
 was tried on Linux only.
