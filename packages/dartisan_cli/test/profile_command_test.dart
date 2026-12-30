@@ -15,6 +15,7 @@ import 'package:test/test.dart';
 import '../../daravel/test/support/temp_directory.dart';
 
 const _app = r'''
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -153,6 +154,12 @@ Application createApp() => _coded(Application.configure())
           return {'first': true};
         });
         router.get('/guest', (Request _) => {'anybody': true});
+        router.post('/after', (Request _) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          // As a rollback, it comes when the route has answered.
+          Timer.run(() => burn(20000000));
+          return {'done': true};
+        });
         router.get(
           '/stream',
           (Request _) => Response.stream(
@@ -560,6 +567,22 @@ void main() {
     expect(code, 1);
     expect(out, isEmpty);
     expect(err, contains('the user of --as is not found any more'));
+  });
+
+  test('what the process does once a route that writes has answered is not '
+      "the route's", () async {
+    final (:code, :out, :err) = await profile([
+      'POST',
+      '/api/after',
+      '--times=10',
+      '--json',
+    ]);
+    expect(code, 0, reason: err);
+    final report = jsonDecode(out) as Map<String, Object?>;
+    final cpu =
+        (report['cpu_ms']! as num) + (report['unattributed_ms']! as num);
+    expect(cpu, lessThan(20));
+    expect(report['functions'].toString(), isNot(contains('burn')));
   });
 
   test('an answer that is a stream is not measured, and it says so', () async {

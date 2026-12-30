@@ -717,6 +717,27 @@ void main() {
     });
   });
 
+  test('a sample stands for the time between two of the same answer', () {
+    final samples = ProfileSamples()
+      ..add([
+        (at: 0, stack: const ProfileStack([_kernel], 1)),
+        (at: 1000, stack: const ProfileStack([_kernel], 1)),
+        // An answer that is not kept, and what lies between.
+        (at: 16000, stack: const ProfileStack([_kernel], 1)),
+        (at: 20000, stack: const ProfileStack([_kernel], 1)),
+      ])
+      ..add([
+        (at: 500, stack: const ProfileStack([_bcrypt], 1, elsewhere: true)),
+      ]);
+    expect(samples.between(0, 2000), hasLength(3));
+    expect(samples.tickUs([(from: 0, to: 2000)]), 1000);
+    expect(
+      samples.tickUs([(from: 0, to: 2000), (from: 15000, to: 21000)]),
+      2500,
+    );
+    expect(samples.tickUs(const []), 1000);
+  });
+
   test('relationIn finds the relation that a line of code loads', () {
     expect(relationIn('final a = await order.loadAuthor();'), 'author');
     expect(relationIn("await order.load(['author']);"), 'author');

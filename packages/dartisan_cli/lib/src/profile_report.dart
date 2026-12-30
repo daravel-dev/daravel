@@ -168,6 +168,73 @@ final class ProfileData {
   final int tickUs;
 }
 
+/// The samples of the CPU, on the clock of what was recorded.
+final class ProfileSamples {
+  final List<({int at, ProfileStack stack})> _all = [];
+  final List<List<int>> _times = [];
+  bool _sorted = true;
+
+  /// Adds those of one isolate.
+  void add(List<({int at, ProfileStack stack})> samples) {
+    _times.add([for (final sample in samples) sample.at]..sort());
+    _all.addAll(samples);
+    _sorted = false;
+  }
+
+  /// How long one sample stands for in the time of the [answers]: what lies
+  /// between two of them, on average, since a timer is late. Longer than the
+  /// coarsest timer is a CPU that was idle in between.
+  int tickUs(Iterable<({int from, int to})> answers) {
+    var sum = 0;
+    var count = 0;
+    for (final (:from, :to) in answers) {
+      for (final times in _times) {
+        for (
+          var i = _firstFrom(times, from) + 1;
+          i < times.length && times[i] < to;
+          i++
+        ) {
+          final gap = times[i] - times[i - 1];
+          if (gap <= 16000) {
+            sum += gap;
+            count++;
+          }
+        }
+      }
+    }
+    return count == 0 ? 1000 : sum ~/ count;
+  }
+
+  static int _firstFrom(List<int> times, int from) {
+    var low = 0;
+    var high = times.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      times[middle] < from ? low = middle + 1 : high = middle;
+    }
+    return low;
+  }
+
+  /// Those from [from] to [to].
+  List<ProfileStack> between(int from, int to) {
+    if (!_sorted) {
+      _all.sort((a, b) => a.at.compareTo(b.at));
+      _ats = [for (final sample in _all) sample.at];
+      _sorted = true;
+    }
+    return [
+      for (
+        var i = _firstFrom(_ats, from);
+        i < _all.length && _all[i].at < to;
+        i++
+      )
+        _all[i].stack,
+    ];
+  }
+
+  List<int> _ats = const [];
+}
+
 /// Whose code the CPU ran.
 enum ProfileOwner {
   /// The project.

@@ -328,11 +328,15 @@ final class _Recorder implements Middleware {
         ..waited = whole.elapsed - running.elapsed;
       // A stack for each query of the others would count as CPU of theirs.
       _trace = false;
+      if (_rollBack) {
+        _close(); // The rollback that follows is not the route's.
+      }
     }
   }
 
   /// The last answer ends where the next begins, or its reader asks: the
-  /// server has it to write after its middleware.
+  /// server has it to write after its middleware. One that is rolled back
+  /// ends before that.
   void _close() {
     if (_answered.lastOrNull case final last? when last.to == null) {
       last

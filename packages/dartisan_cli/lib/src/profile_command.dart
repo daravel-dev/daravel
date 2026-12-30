@@ -340,7 +340,13 @@ final class ProfileCommand extends DaravelCommand {
           others: others,
           asked: asked,
           bodyBytes: kept.values.last.bytes,
-          tickUs: samples.tickUs,
+          tickUs: samples.tickUs([
+            for (final answer
+                in (end['answers']! as List<Object?>)
+                    .cast<Map<String, Object?>>())
+              if (kept.containsKey(answer['number']))
+                (from: answer['from']! as int, to: answer['to']! as int),
+          ]),
         ),
       );
     } finally {
@@ -380,7 +386,7 @@ final class ProfileCommand extends DaravelCommand {
     Map<int, _Answer> kept,
     Map<String, Object?> measured,
     Map<String, Object?> traced,
-    _Samples samples,
+    ProfileSamples samples,
     String root,
   ) {
     List<Map<String, Object?>> of(Map<String, Object?> taken, String key) =>
@@ -699,14 +705,14 @@ final class _Server {
   }
 
   /// The stacks seen since [startSampling].
-  Future<_Samples> samples() async {
-    final samples = _Samples();
+  Future<ProfileSamples> samples() async {
+    final samples = ProfileSamples();
     await _samplesOf(_isolate, samples);
     await _others((id) => _samplesOf(id, samples));
     return samples;
   }
 
-  Future<void> _samplesOf(String isolate, _Samples into) async {
+  Future<void> _samplesOf(String isolate, ProfileSamples into) async {
     final taken = await _bounded(_service.getCpuSamples(isolate, 0, 1 << 52));
     final functions = [
       for (final function in taken.functions ?? const <vm.ProfileFunction>[])
@@ -725,7 +731,7 @@ final class _Server {
             elsewhere: isolate != _isolate,
           ),
         ),
-    ], period: taken.samplePeriod ?? 1000);
+    ]);
   }
 
   ProfileFrame _frameOf(vm.ProfileFunction function) {
@@ -780,57 +786,5 @@ final class _Server {
         return -1;
       },
     );
-  }
-}
-
-/// The samples of the CPU, on the clock of what was recorded.
-final class _Samples {
-  final List<({int at, ProfileStack stack})> _all = [];
-  final List<int> _gaps = [];
-  bool _sorted = true;
-
-  /// Adds those of one isolate, taken every [period] microseconds at best.
-  void add(
-    List<({int at, ProfileStack stack})> samples, {
-    required int period,
-  }) {
-    samples.sort((a, b) => a.at.compareTo(b.at));
-    for (var i = 1; i < samples.length; i++) {
-      _gaps.add(max(period, samples[i].at - samples[i - 1].at));
-    }
-    _all.addAll(samples);
-    _sorted = false;
-  }
-
-  /// How long one sample stands for: what lies between two of them, on
-  /// average, since a timer is late. Longer than the coarsest timer is a CPU
-  /// that was idle in between.
-  int get tickUs {
-    final gaps = _gaps.where((gap) => gap <= 16000);
-    return gaps.isEmpty
-        ? 1000
-        : gaps.fold(0, (sum, gap) => sum + gap) ~/ gaps.length;
-  }
-
-  int _firstFrom(int from) {
-    var low = 0;
-    var high = _all.length;
-    while (low < high) {
-      final middle = (low + high) ~/ 2;
-      _all[middle].at < from ? low = middle + 1 : high = middle;
-    }
-    return low;
-  }
-
-  /// Those from [from] to [to].
-  List<ProfileStack> between(int from, int to) {
-    if (!_sorted) {
-      _all.sort((a, b) => a.at.compareTo(b.at));
-      _sorted = true;
-    }
-    return [
-      for (var i = _firstFrom(from); i < _all.length && _all[i].at < to; i++)
-        _all[i].stack,
-    ];
   }
 }
