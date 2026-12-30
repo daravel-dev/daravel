@@ -331,6 +331,31 @@ void clusterRaceTests(RacingOpener open) {
     expect(await told(), isEmpty);
   });
 
+  test('a member who subscribes again as the heartbeat makes up for the leave '
+      'before stays', () async {
+    final (a, gate) = await server('a');
+    final (b, _) = await server('b');
+    await join(a, '7.1', '7');
+    gate.failing = 'broadcast_members';
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    gate.failing = null;
+    // It is about to delete the row.
+    final deleting = gate.hold('begin');
+    final beaten = a.beat();
+    await deleting.reached;
+    final joined = join(a, '7.1', '7');
+    // It may as well wait until the leave is made up for.
+    await Future.any([
+      joined,
+      Future<void>.delayed(const Duration(milliseconds: 300)),
+    ]);
+    deleting.open();
+    await beaten;
+    expect((await joined)['added'], isTrue, reason: 'they heard of a leave');
+    expect(await rows(), 1);
+    expect(await users(b), ['7']);
+  });
+
   group('a server that lives', () {
     test('puts a member back whose connection was refused as another '
         'user', () async {

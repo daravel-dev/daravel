@@ -225,49 +225,58 @@ final class DatabaseChannelState implements ChannelState {
         (channel: channel, socket: socket, present: present),
     ];
     var told = false;
-    for (final some in _chunks(late, 500)) {
-      final tells = await db.transaction(
-        () async {
-          final pairs = {for (final one in some) (one.channel, one.socket)};
-          final held = [
-            for (final row
-                in await _table('broadcast_members')
-                    .where('server', _life)
-                    .whereIn(
-                      'socket',
-                      {for (final one in some) one.socket}.toList(),
-                    )
-                    .select(['id', 'channel', 'socket', 'user_id'])
-                    .get())
-              if (pairs.contains(('${row['channel']}', '${row['socket']}')))
-                row,
-          ];
-          for (final ids in _chunks([
-            for (final row in held) row['id'],
-          ], 1000)) {
-            await _table('broadcast_members').whereIn('id', ids).delete();
-          }
-          return _tellGone({
-            for (final row in held)
-              if (row['user_id'] != null)
-                ('${row['channel']}', '${row['user_id']}'),
-            // Deleted by the try whose answer was lost.
-            for (final (:channel, socket: _, :present) in some)
-              if (present?.userId case final userId?) (channel, userId),
-          });
-        },
-        connection: connection,
-        attempts: 5,
-      );
+    for (final chunk in _chunks(late, 500)) {
+      // Without those that subscribed again meanwhile.
+      final some = [
+        for (final one in chunk)
+          if (_unleft.containsKey((one.channel, one.socket))) one,
+      ];
+      final tells = await _keepingOff(some, () => _leaveNow(some));
       told = told || tells;
-      for (final (:channel, :socket, :present) in some) {
-        _unleft.remove((channel, socket));
-        _forgetThat(channel, socket, present);
-      }
     }
     if (told) {
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
+  }
+
+  /// Deletes the rows of [some] and tells of the users who are gone with
+  /// them; whether there was one to tell of.
+  Future<bool> _leaveNow(List<_Late> some) async {
+    final told = await db.transaction(
+      () async {
+        final pairs = {for (final one in some) (one.channel, one.socket)};
+        final held = [
+          for (final row
+              in await _table('broadcast_members')
+                  .where('server', _life)
+                  .whereIn(
+                    'socket',
+                    {for (final one in some) one.socket}.toList(),
+                  )
+                  .select(['id', 'channel', 'socket', 'user_id'])
+                  .get())
+            if (pairs.contains(('${row['channel']}', '${row['socket']}'))) row,
+        ];
+        for (final ids in _chunks([for (final row in held) row['id']], 1000)) {
+          await _table('broadcast_members').whereIn('id', ids).delete();
+        }
+        return _tellGone({
+          for (final row in held)
+            if (row['user_id'] != null)
+              ('${row['channel']}', '${row['user_id']}'),
+          // Deleted by the try whose answer was lost.
+          for (final (:channel, socket: _, :present) in some)
+            if (present?.userId case final userId?) (channel, userId),
+        });
+      },
+      connection: connection,
+      attempts: 5,
+    );
+    for (final (:channel, :socket, :present) in some) {
+      _unleft.remove((channel, socket));
+      _forgetThat(channel, socket, present);
+    }
+    return told;
   }
 
   void _lose() {
@@ -311,28 +320,36 @@ final class DatabaseChannelState implements ChannelState {
         continue;
       }
       told = true;
-      final done = Completer<void>();
-      for (final (:channel, :socket, present: _) in some) {
-        _returning[(channel, socket)] = done.future;
-      }
-      try {
-        await _putBack(some, there);
-      } finally {
-        for (final (:channel, :socket, present: _) in some) {
-          unawaited(_returning.remove((channel, socket)));
-        }
-        done.complete();
-      }
+      await _keepingOff(some, () => _putBack(some, there));
     }
     if (told) {
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
   }
 
-  /// The connections [_restore] is at, and when it is through with them. One
-  /// of them that subscribes again waits for that: what is written and
-  /// deleted here is that of the subscription before.
+  /// The connections [_restore] or [_leaveLate] is at, and when it is through
+  /// with them. One of them that subscribes again waits for that: what is
+  /// written and deleted there is that of the subscription before.
   final Map<(String channel, String socket), Future<void>> _returning = {};
+
+  /// Runs [change] while the connections of [some] that subscribe again wait.
+  Future<T> _keepingOff<T>(
+    List<_Late> some,
+    Future<T> Function() change,
+  ) async {
+    final done = Completer<void>();
+    for (final (:channel, :socket, present: _) in some) {
+      _returning[(channel, socket)] = done.future;
+    }
+    try {
+      return await change();
+    } finally {
+      for (final (:channel, :socket, present: _) in some) {
+        unawaited(_returning.remove((channel, socket)));
+      }
+      done.complete();
+    }
+  }
 
   /// Writes those of [some] that are not [there], and tells of all of them.
   Future<void> _putBack(
@@ -883,6 +900,9 @@ final class DatabaseChannelState implements ChannelState {
     return users;
   }
 }
+
+/// A connection whose state is made up for, and what is known of it.
+typedef _Late = ({String channel, String socket, _Present? present});
 
 /// A connection on a channel, as [DatabaseChannelState] keeps it: the user on
 /// a presence channel, and the JSON of the user info.
