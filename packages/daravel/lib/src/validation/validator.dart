@@ -181,6 +181,10 @@ final class Validator {
 
   bool _running = false;
 
+  // Whether every rule of the last run was asked, or left out since one before
+  // it failed, and no hook threw: else nothing is known about the input.
+  bool _checked = false;
+
   /// Runs validation and returns the errors (empty when valid).
   ///
   /// The answer is held by this validator ([errors], [failed],
@@ -204,6 +208,7 @@ final class Validator {
       );
     }
     _running = true;
+    _checked = false;
     var waits = false;
     try {
       _errors = null;
@@ -223,6 +228,7 @@ final class Validator {
       final plan = _planned();
       final waiting = _next(plan);
       waits = waiting is Future<void> || _after.isNotEmpty;
+      _checked = !waits;
       return waits ? _finish(plan, waiting) : null;
     } finally {
       // Else [_finish] ends it, which it may have by now.
@@ -327,9 +333,13 @@ final class Validator {
         await waiting;
         waiting = _stops ? null : _next(plan);
       }
+      _checked = true;
       for (final hook in _after) {
         await hook(this);
       }
+    } on Object {
+      _checked = false; // A hook that threw may have been to refuse it.
+      rethrow;
     } finally {
       _running = false;
     }
@@ -351,27 +361,17 @@ final class Validator {
 
   /// Runs validation and throws [ValidationException] on failure; returns
   /// only the validated attributes otherwise.
-  Future<ValidatedData> validate() async {
-    final errors = await run();
-    if (errors.isNotEmpty) {
-      throw ValidationException(errors);
-    }
-    return validated();
-  }
+  Future<ValidatedData> validate() async => validateNow();
 
   /// [validate], at once when no rule gives a future and there is no hook.
+  /// The data is read as soon as the run ends: the next one may begin before
+  /// the caller goes on.
   @internal
   FutureOr<ValidatedData> validateNow() {
     final waiting = _run();
-    return waiting is Future<void> ? waiting.then((_) => _answer()) : _answer();
-  }
-
-  ValidatedData _answer() {
-    final errors = _errors;
-    if (errors != null && errors.isNotEmpty) {
-      throw ValidationException(errors);
-    }
-    return validated();
+    return waiting is Future<void>
+        ? waiting.then((_) => validated())
+        : validated();
   }
 
   static bool _excludesUnvalidated = true;
@@ -397,7 +397,35 @@ final class Validator {
   /// Laravel ([includeUnvalidatedArrayKeys] turns that off). `array:a,b`
   /// names its keys, and a parent without one of these rules (`required`
   /// alone) is named whole.
+  ///
+  /// After a run with [errors] it throws them as a [ValidationException], as
+  /// in Laravel. Before a run it runs the rules first, as there; where one of
+  /// them has to wait, or there is a hook, it is a [StateError]: [validate]
+  /// waits.
   ValidatedData validated() {
+    if (!_checked && !_running && _after.isEmpty) {
+      final waiting = _run();
+      if (waiting is Future<void>) {
+        waiting.ignore();
+      }
+    }
+    if (!_checked) {
+      throw StateError(
+        'Nothing is validated yet: await validate(), or run() before '
+        'validated().',
+      );
+    }
+    final errors = _errors;
+    if (errors != null && errors.isNotEmpty) {
+      throw ValidationException(errors);
+    }
+    return named();
+  }
+
+  /// What the rules name, whether they passed or not: [validated] once they
+  /// have.
+  @internal
+  ValidatedData named() {
     final resolved = _resolved ?? rules;
     final input = _input;
     if (_nestedPatterns.isEmpty &&

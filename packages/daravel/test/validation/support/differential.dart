@@ -1416,6 +1416,8 @@ final class Differential {
   Future<Outcome> today(DiffCase c) {
     final log = <String>[];
     return _observe(log, c, () {
+      // `named` and not `validated`, which throws after a failure; the frozen
+      // copy gives there what the rules name.
       final validator = Validator(
         c.data,
         {
@@ -1438,7 +1440,7 @@ final class Differential {
         errors: () => validator.errors,
         failed: validator.failed,
         validated: () {
-          final data = validator.validated();
+          final data = validator.named();
           return (map: data.toMap(), get: data.get, has: data.has);
         },
       );

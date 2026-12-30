@@ -424,7 +424,7 @@ void main() {
 
       final validator = Validator(data, rules);
       await validator.run();
-      walk(validator.validated().toMap(), data, []);
+      walk(validator.named().toMap(), data, []);
     }
   });
 
