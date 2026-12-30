@@ -142,6 +142,40 @@ void main() {
     expect(await migrator.run(), ['users']);
     expect(await schema.hasTable('users'), isTrue);
   });
+
+  for (final option in [null, 'off']) {
+    test('--step=2 takes two migrations back where one is recorded twice '
+        '(lock: ${option ?? 'on'})', () async {
+      final own = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'played',
+          connections: {
+            'played': ConnectionConfig(
+              driver: 'played',
+              database: ':memory:',
+              options: {'migration_lock_timeout': ?option},
+            ),
+          },
+        ),
+        drivers: {
+          'played': (name, connection) =>
+              _Driver(SqliteDriver(path: ':memory:', name: name), lock),
+        },
+      );
+      addTearDown(own.closeAll);
+      final migrator = Migrator(own, const [_Table('b'), _Table('a')]);
+      for (final again in [
+        () => migrator.rollback(migrations: 2),
+        migrator.rollback,
+        migrator.reset,
+      ]) {
+        await migrator.run();
+        await own.table('migrations').insert({'migration': 'b', 'batch': 1});
+        expect(await again(), unorderedEquals(['a', 'b']));
+        expect(await own.table('migrations').count(), 0);
+      }
+    });
+  }
 }
 
 final class _Table extends Migration {

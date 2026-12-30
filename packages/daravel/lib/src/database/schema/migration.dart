@@ -349,7 +349,7 @@ final class Migrator {
       return const <String>[];
     }
     final batches = <int>{};
-    final targets = <String>[];
+    final targets = <String>{};
     for (final row in rows) {
       final batch = (row['batch'] as num).toInt();
       if (!batches.contains(batch) && batches.length >= steps) {
@@ -358,7 +358,7 @@ final class Migrator {
       batches.add(batch);
       targets.add(row['migration'] as String);
     }
-    return _rollbackNames(targets, _recordedLastFirst);
+    return _rollbackNames(targets.toList(), _recordedLastFirst);
   }
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
@@ -518,8 +518,9 @@ final class Migrator {
   }
 
   /// The names, the one that ran last first: the order in which whole batches
-  /// are rolled back.
-  Future<List<String>> _recordedLastFirst() async => [
+  /// are rolled back. One that is recorded twice is here once, for [_forget]
+  /// takes both rows.
+  Future<List<String>> _recordedLastFirst() async => {
     for (final row
         in await _ledger()
             .select(['migration'])
@@ -527,11 +528,11 @@ final class Migrator {
             .orderByDesc('id')
             .get())
       row['migration'] as String,
-  ];
+  }.toList();
 
   /// The names in the order of `migrate:rollback --step`, that of Laravel's
-  /// `DatabaseMigrationRepository::getMigrations`.
-  Future<List<String>> _recordedByName() async => [
+  /// `DatabaseMigrationRepository::getMigrations`, each once.
+  Future<List<String>> _recordedByName() async => {
     for (final row
         in await _ledger()
             .select(['migration'])
@@ -539,7 +540,7 @@ final class Migrator {
             .orderByDesc('migration')
             .get())
       row['migration'] as String,
-  ];
+  }.toList();
 
   /// Deletes what is recorded of [name], by id: a collation of the database
   /// may take the name of another migration for the same. A name that is there
