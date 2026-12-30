@@ -43,17 +43,17 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
     final node = root.at(path)
       ..order = order++
       ..rules.addAll(parsed);
-    for (final rule in parsed) {
-      if (rule case ConfirmedRule(:final field?)) {
+    for (final rule in parsed.whereType<ConfirmedRule>()) {
+      if (rule.field case final field?) {
         confirming.add((node, field));
+      } else if (!identical(node.parent?.items, node)) {
+        // Made at once, to stand behind its field in the document.
+        root.at('${path}_confirmation').confirms.add(node);
       }
     }
   }
   for (final (node, field) in confirming) {
-    final other = root.at(field);
-    if (other.isBare) {
-      other.confirms.add(node);
-    }
+    root.at(field).confirms.add(node);
   }
   return root.toSchema(isRoot: true);
 }
@@ -71,11 +71,11 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
-  /// The fields that this one, without rules of its own, has to repeat.
-  final List<_Node> confirms = [];
+  /// The fields that this one has to repeat (`confirmed`).
+  final Set<_Node> confirms = {};
 
   /// Whether no rule names this field or one below it.
-  bool get isBare => rules.isEmpty && children.isEmpty && items == null;
+  bool get _isBare => rules.isEmpty && children.isEmpty && items == null;
 
   /// The field of a rule key, by its [key] from here; made when it is new.
   _Node at(String key) {
@@ -234,18 +234,39 @@ final class _Node {
 
   bool get _takesNull => !_neverNull && rules.any(_canBe<NullableRule>);
 
-  /// The schema of a field without rules of its own that repeats [fields].
-  static Map<String, Object?> _repeating(
-    List<_Node> fields, {
-    required List<String> names,
-    required bool takesNull,
-  }) {
-    final types = {for (final field in fields) field.typeName};
-    final type = types.length == 1 ? types.single : null;
+  /// Whether a field that is always sent refuses null, and so its repetition
+  /// here: by a rule such as `required`, or by its type without `nullable`.
+  bool get _repeatsNoNull => confirms.any(
+    (of) =>
+        _repeats(of) &&
+        (of._neverNull ||
+            !of._takesNull &&
+                of.rules.any(
+                  (rule) =>
+                      rule is ArrayRule || rule.schemaHint.containsKey('type'),
+                )),
+  );
+
+  /// The schema of a field without rules of its own, by those it repeats.
+  /// Its type is that of the fields that are always sent, where one is.
+  Map<String, Object?> _repeating() {
+    final always = confirms.where(_repeats);
+    final types = always.isEmpty
+        ? {for (final of in confirms) of.typeName}
+        : {for (final of in always) ?of.typeName};
+    final type = [
+      if (always.isNotEmpty || types.length == 1) ...types.nonNulls,
+    ];
+    final takesNull = !_repeatsNoNull && confirms.any((of) => of._takesNull);
     return <String, Object?>{
-      if (type != null) 'type': takesNull ? [type, 'null'] : type,
-      if (type == null && takesNull) 'nullable': true,
-      'description': 'Must match ${_all(names)}.',
+      if (type.length == 1 && !takesNull)
+        'type': type.single
+      else if (type.isNotEmpty)
+        'type': [...type, if (takesNull) 'null']
+      else if (takesNull)
+        'nullable': true,
+      'description':
+          'Must match ${_all([for (final of in confirms) of.path])}.',
     };
   }
 
@@ -357,19 +378,9 @@ final class _Node {
   static String _is(String other, List<String> values) =>
       '`$other` is ${_or(values)}';
 
-  /// Whether `<field>_confirmation` has to repeat this one.
-  bool get confirmed =>
-      rules.any((rule) => rule is ConfirmedRule && rule.field == null);
-
   Map<String, Object?> toSchema({bool isRoot = false}) {
-    if (confirms.isNotEmpty) {
-      return _repeating(
-        confirms,
-        names: [for (final of in confirms) of.path],
-        takesNull:
-            confirms.any((of) => of._takesNull) &&
-            !confirms.any((of) => !of._takesNull && _repeats(of)),
-      );
+    if (confirms.isNotEmpty && _isBare) {
+      return _repeating();
     }
     final schema = <String, Object?>{};
     final isArray = rules.any((r) => r is ArrayRule);
@@ -403,17 +414,6 @@ final class _Node {
         properties[name] = child.toSchema();
         if (child.required) {
           required.add(name);
-        }
-        if (child.confirmed) {
-          final confirmation = '${name}_confirmation';
-          properties[confirmation] = _repeating(
-            [child],
-            names: [name],
-            takesNull: child._takesNull,
-          );
-          if (child.required) {
-            required.add(confirmation);
-          }
         }
       }
       schema['properties'] = properties;
@@ -452,7 +452,7 @@ final class _Node {
       }
     }
     _applyBounds(schema);
-    if (_takesNull) {
+    if (_takesNull && !_repeatsNoNull) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];

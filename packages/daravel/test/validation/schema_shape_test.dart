@@ -159,6 +159,139 @@ void main() {
       expect((of['properties']! as Map).keys, ['pin', 'pin_confirmation']);
       expect(of['required'], ['pin', 'pin_confirmation']);
     });
+
+    test('without one and one that names it: a field required once', () {
+      final of = schema({
+        'pin': 'required|string|confirmed',
+        'code': 'required|string|confirmed:pin_confirmation',
+        'alias': 'nullable|string|confirmed:pin_confirmation',
+      });
+      expect(of['required'], ['pin', 'pin_confirmation', 'code']);
+      expect((of['properties']! as Map)['pin_confirmation'], {
+        'type': 'string',
+        'description': 'Must match `pin` and `code` and `alias`.',
+      });
+    });
+
+    test('without one, and rules for it: required once', () {
+      expect(
+        schema({
+          'pin': 'required|string|confirmed',
+          'pin_confirmation': 'required|string',
+        })['required'],
+        ['pin', 'pin_confirmation'],
+      );
+      expect(
+        schema({
+          'pin_confirmation': 'string',
+          'pin': 'required|string|confirmed',
+        })['required'],
+        ['pin_confirmation', 'pin'],
+      );
+    });
+
+    test('refuses null where one that is always sent does', () async {
+      const pin = {'pin': 'required|string|confirmed'};
+      const code = {'code': 'nullable|string|confirmed:pin_confirmation'};
+      for (final rules in [
+        {...pin, ...code},
+        {...code, ...pin},
+      ]) {
+        expect(
+          property('pin_confirmation', rules),
+          containsPair('type', 'string'),
+        );
+        expect(
+          await Validator(const {
+            'pin': '1234',
+            'pin_confirmation': null,
+          }, rules).passes(),
+          isFalse,
+        );
+      }
+      expect(
+        property('pin_confirmation', {
+          ...pin,
+          'pin_confirmation': 'nullable|string',
+        }),
+        {'type': 'string'},
+      );
+    });
+
+    test('of fields of two types has that of the one always sent', () async {
+      const rules = {
+        'n': 'nullable|integer|confirmed:repeat',
+        's': 'required|string|confirmed:repeat',
+      };
+      expect(property('repeat', rules), {
+        'type': 'string',
+        'description': 'Must match `n` and `s`.',
+      });
+      expect(
+        await Validator(const {'s': 'abc', 'repeat': null}, rules).passes(),
+        isFalse,
+      );
+      expect(
+        property('repeat', {
+          'n': 'required|integer|confirmed:repeat',
+          's': 'required|string|confirmed:repeat',
+        }),
+        containsPair('type', ['integer', 'string']),
+      );
+    });
+
+    test('of `present` without a type takes null as that one does', () async {
+      const rules = {
+        'a': 'present|confirmed:repeat',
+        'b': 'present|nullable|string|confirmed:repeat',
+      };
+      expect(
+        property('repeat', rules),
+        containsPair('type', ['string', 'null']),
+      );
+      expect(
+        await Validator(const {
+          'a': null,
+          'b': null,
+          'repeat': null,
+        }, rules).passes(),
+        isTrue,
+      );
+    });
+
+    test('with rules of its own keeps them, in any order', () async {
+      const own = {'pin_confirmation': 'required|string|max:9'};
+      const pin = {'pin': 'nullable|string|confirmed'};
+      for (final rules in [
+        {...own, ...pin},
+        {...pin, ...own},
+      ]) {
+        expect(property('pin_confirmation', rules), {
+          'type': 'string',
+          'maxLength': 9,
+        });
+        expect(schema(rules)['required'], ['pin_confirmation']);
+        expect(
+          await Validator(const {
+            'pin': null,
+            'pin_confirmation': null,
+          }, rules).passes(),
+          isFalse,
+        );
+      }
+    });
+
+    test('two fields that repeat each other', () {
+      final of = schema({
+        'a': 'required|string|confirmed:b',
+        'b': 'nullable|string|confirmed:a',
+      });
+      expect(of['properties'], {
+        'a': {'type': 'string'},
+        'b': {'type': 'string'},
+      });
+      expect(of['required'], ['a', 'b']);
+    });
   });
 
   group('nullable beside in', () {

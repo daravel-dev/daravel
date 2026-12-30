@@ -14,3 +14,4 @@
 - `exists:users,NULL,active,1` looks in the column named like the field, as in Laravel and as `unique` did; it asked for a column `NULL`.
 - `ValidatedData.integer`, `maybeInteger`, `list<int>` and a `Field<int>` refuse a number beyond 64 bits (`1e20` under `numeric`), which they gave as 9223372036854775807.
 - The JSON schema of rules, and so the OpenAPI document and the input schema of an MCP tool, takes what the server takes for a wildcard below a `map`, `confirmed` with a field, and `nullable` beside `in`.
+- The JSON schema of rules has the field that confirms another once. Rules for `<field>_confirmation` beside `confirmed` gave a schema that is not valid, with the name twice in `required`, or lost those rules, by the order of the keys; two fields confirmed by one gave the type of the last.
