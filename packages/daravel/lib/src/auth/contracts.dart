@@ -557,6 +557,9 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// answer with what the request holds by then. Code that asks a wrapped
   /// guard directly, beside the guard that wraps it, is not held by the
   /// wrapper: the two share the user of their name.
+  ///
+  /// When it throws, the guard has no answer, and whoever asks again asks
+  /// anew: a user that a guard it wraps has found is not kept.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -578,9 +581,18 @@ abstract base class RequestGuard<T extends Authenticatable>
               () => resolveUser(request),
               zoneValues: {_Resolving.key: resolve},
             );
-    } finally {
+    } on Object {
       resolve.done = true;
+      // No answer: what a guard asked inside has kept is none of this one's
+      // either, or whoever asks again would get a user it did not accept.
+      if (!resolve.orphan && state._set[name] == null) {
+        state.users.remove(name);
+        state.resolved.remove(name);
+      }
+      state._forgetWhere(name, (by) => by != null && by.within(resolve));
+      rethrow;
     }
+    resolve.done = true;
     final answered = state.resolved.contains(name);
     final held = answered ? state.users[name] : null;
     final same = user != null && held != null && _sameUser(held, user);
