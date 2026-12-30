@@ -1713,7 +1713,9 @@ final class Application {
       configure(auth);
     }
     _builder._eventsConfig?.call(events);
-    _builder._jobsConfig?.call(jobs);
+    for (final configure in _builder._jobsConfigs) {
+      configure(jobs);
+    }
     _builder._scheduleConfig?.call(schedule);
     events.afterCommitHook = (callback) =>
         container.make<DatabaseManager>().afterCommit(callback);
@@ -4980,7 +4982,7 @@ final class ApplicationBuilder {
   final List<void Function(IdParsers ids)> _idsConfigs = [];
   void Function(RateLimiter limiter)? _rateLimitsConfig;
   void Function(EventDispatcher events)? _eventsConfig;
-  void Function(JobRegistry jobs)? _jobsConfig;
+  final List<void Function(JobRegistry jobs)> _jobsConfigs = [];
   void Function(Schedule schedule)? _scheduleConfig;
   final List<JobDefinition> _jobs = <JobDefinition>[];
   final List<HealthCheck> _healthChecks = <HealthCheck>[];
@@ -5086,13 +5088,15 @@ final class ApplicationBuilder {
   }
 
   /// Registers job definitions (`bootstrap/jobs.dart`); [configure] may add
-  /// more, e.g. queued listeners.
+  /// more, e.g. queued listeners. Several calls all apply, in order.
   ApplicationBuilder withJobs(
     List<JobDefinition> jobs, {
     void Function(JobRegistry jobs)? configure,
   }) {
     _jobs.addAll(jobs);
-    _jobsConfig = configure;
+    if (configure != null) {
+      _jobsConfigs.add(configure);
+    }
     return this;
   }
 

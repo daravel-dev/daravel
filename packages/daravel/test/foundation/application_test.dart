@@ -78,6 +78,18 @@ ApplicationBuilder _builder(Map<String, String> env) =>
 void main() {
   tearDown(() => Container.setRoot(null));
 
+  test('what an earlier withJobs configured stays', () async {
+    final configured = <String>[];
+    final app = _builder({})
+        .withJobs(const [], configure: (_) => configured.add('first'))
+        .withJobs(const [])
+        .withJobs(const [], configure: (_) => configured.add('third'))
+        .create();
+    addTearDown(app.shutdown);
+    await app.boot();
+    expect(configured, ['first', 'third']);
+  });
+
   group('two applications in one isolate (#889)', () {
     Application? appOf() => Container.currentOrNull?.make<Application>();
 

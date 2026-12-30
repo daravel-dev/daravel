@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - `Container`: `instance`, `singleton`, `bind` and `scoped` for a type that was made an `alias` before take the place of that alias, as in Laravel, where `make` went on to resolve the target of the alias and nobody heard of it. An application that registers a type a second time after `alias` and relied on the target staying removes the second registration.
+- `withJobs`: the `configure` of every call runs, in order. Only that of the last call did; an application that calls it twice to replace the first one passes it once.
 
 ### Fixed
 
@@ -12,3 +13,4 @@
 - `.env.encrypted` is decrypted with `LARAVEL_ENV_ENCRYPTION_KEY` also when `DARAVEL_ENV_ENCRYPTION_KEY` is there and empty, as a deployment leaves a secret that is not set: the file was passed over without a word.
 - `DaravelUri.withQueryIfMissing` with a dotted key (`filter.status`) leaves a value that the query has there (`filter[status]=open`), as Laravel does; it replaced it.
 - A `withSupervisorHook` that has not returned when the server stops no longer keeps `serveWith` from ending, with the application, the embedded workers and the coordinator still open behind it: a warning names it, and what it returns later is called at once.
+- `withJobs` called a second time no longer drops the `configure` of the first call, and with it the queued listeners that were registered there: their jobs failed as unknown.
