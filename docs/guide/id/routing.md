@@ -437,7 +437,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:5cfe9261b2a1 -->
+<!-- sha256:e793d9337233 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -457,10 +457,12 @@ terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
 menghitung per pengguna seperti Laravel, dan tamu per domain route yang cocok
 dan alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
 route di bawah batas itu berbagi bucket pengguna yang sama; limiter bernama
-memakai key dari `Limit.by(...)`-nya sendiri. Batas yang hanya kadang-kadang
-dikembalikan sebuah limiter memerlukan key sendiri (atau `Limit.none()` sebagai
-gantinya, bila keduanya tanpa key): beberapa batas dengan key yang sama dalam
-satu list dihitung dengan nama lain daripada satu batas saja. Batasnya dibagi
+memakai key dari `Limit.by(...)`-nya sendiri. Limiter yang mengembalikan
+beberapa batas memberi masing-masing key sendiri, dengan sebuah kata di
+depannya: `by('minute|$ip')` dan `by('day|$ip')`. Batas-batas dalam satu list
+yang key-nya sama, atau tanpa key, juga dihitung sendiri-sendiri, tetapi dengan
+nama tersendiri (lihat di bawah), yang tidak dimiliki batas yang dikembalikan
+sendirian. Batasnya dibagi
 oleh setiap isolate dalam proses melalui coordinator. Seperti Laravel, sebuah
 jendela dimulai pada hit pertama dan di-reset setelah `decay`. Dengan beberapa
 isolate, key dengan batas longgar (32 percobaan atau lebih) dilayani dari lease
@@ -547,7 +549,10 @@ SHA-1 dari key itu, 40 karakter (`RateLimiter.storeKey`).
 key yang dihitung middleware (nama limiter, titik dua, lalu nilai
 `Limit.by`) membaca dan menghapus counter yang sama:
 `limiter.clear('login:$email|${request.ip}')` setelah login berhasil, atau
-`limiter.attempts(...)`. Sejak 1.28.0 counter disimpan di bawah hash: counter
+`limiter.attempts(...)`. Ini tidak berlaku untuk batas-batas yang dikembalikan
+bersama oleh satu limiter dengan key yang sama atau tanpa key: key-nya berakhir
+dengan `:attempts:<max>:decay:<milliseconds>`, jadi beri key sendiri bila kode
+Anda menanyakannya. Sejak 1.28.0 counter disimpan di bawah hash: counter
 yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 

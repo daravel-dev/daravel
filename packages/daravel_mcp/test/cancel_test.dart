@@ -80,7 +80,7 @@ void main() {
 
   test('a cancellation that the store does not take is logged', () async {
     await boot();
-    store.refuse = '.cancel.';
+    store.refuse = '.cancelled.';
     final response = await mcp.notify('notifications/cancelled', {
       'requestId': 99,
     });
@@ -104,8 +104,8 @@ void main() {
       await queue.flagCancel(mcp.sessionId!, id, 'x' * 5000);
     }
     expect(
-      store.keys.where((key) => key.contains('.cancel.')).length,
-      lessThanOrEqualTo(64),
+      store.keys.where((key) => key.contains('.cancelled.')).length,
+      lessThanOrEqualTo(256),
     );
     expect(await queue.cancelFlag(mcp.sessionId!, 499), hasLength(1000));
     // One of another call in the same place is not this one's.

@@ -307,7 +307,7 @@ final class Validator {
   /// list stays, or the indexes after it would shift.
   static Object? _without(Object? source, List<String> path) {
     final key = path.first;
-    // FROZEN: a map with another type of keys too (1.37).
+    // FROZEN: a map with another type of keys too (1.36.2).
     if (source is Map<Object?, Object?> && source.containsKey(key)) {
       final copy = source is Map<String, Object?>
           ? <String, Object?>{...source}

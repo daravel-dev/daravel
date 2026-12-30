@@ -25,10 +25,14 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 These are the changes since 1.36.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.36.2` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.36 requires Dart 3.14 or later.
 
-Most applications have nothing to change. Read the upgrade notes first when the application serves MCP resources with a URI template, or took the export of a table over from the guide.
+Most applications have nothing to change. Read the upgrade notes first when the application serves MCP resources with a URI template, has a named rate limiter that returns several limits, takes UGX, BHD, JOD, KWD, OMR or TND through Stripe, or took the export of a table over from the guide.
 
 ### Fixed
 
+- Rate limits: several limits of one named limiter that have the same key, such as `[Limit.perMinute(5).by(ip), Limit.perDay(20).by(ip)]`, or none, have a counter each, as in Laravel.
+- `daravel_payments`: Stripe takes UGX in hundredths, and BHD, JOD, KWD, OMR and TND in thousandths. A payment in shillings of Uganda charged a hundredth of its amount, and one in the other five a tenth, and the order was marked paid.
+- Validation: `exclude` and its kin leave a field out of a map whose type does not say that its keys are texts (`Map<dynamic, dynamic>` from `FormRequest.prepare`) too.
+- `daravel_mcp`: what one session keeps in the session store has a limit: 256 places for cancellations, the last 1000 messages (or `MCP_STREAM_REPLAY` when that is more), and 64 KB of `clientInfo` and `capabilities`.
 - `daravel_mcp`: what a stateful endpoint keeps for the requests of a batch ends with the batch, also when two of them have one `id`.
 - Validation: on MySQL and MariaDB `exists` and `unique` give the database a number, or `true`, as a text, as Laravel does. A column of texts is compared with it as a text, and one of numbers as before.
 - Auth, `daravel_permission`: on SQLite a key that is a text of more digits than 64 bits hold is refused where the column of the token or of the assignment is one of whole numbers, as other texts are since 1.36.1.
@@ -42,6 +46,9 @@ Most applications have nothing to change. Read the upgrade notes first when the 
 
 **Upgrading can change what an application sees:**
 
+- Rate limits: limits of one list that share a key, or have none, count under a key that ends in `:attempts:<max>:decay:<milliseconds>`, so `RateLimiter.clear('login:$id')`, `attempts`, `tooManyAttempts` and the like do not reach them. Give each limit a key of its own with `by`, such as `'minute|$id'` and `'day|$id'`, where the application asks for them by hand. Their counters start again with the upgrade.
+- `daravel_payments`: look through the orders in UGX, BHD, JOD, KWD, OMR and TND that were paid with Stripe: the customer was charged too little. A checkout in one of them that was started before the upgrade and is paid after it is an `amountMismatch`, as is one that a server of this release starts and one of an earlier release hears of: upgrade all servers together where these currencies are used. `UGX` is no longer in `zeroDecimalCurrencies`.
+- `daravel_mcp`: while servers of 1.36.1 and 1.36.2 share one session store, a cancellation does not go from one to the other, and the call runs to its end.
 - `daravel_mcp`: write `{+name}` in the URI template of a resource whose ids hold a `/` or a `\`, and check in the handler, or with `rules`, what a value that becomes a part of a path may be.
 - `Response.stream(DB.table('users')…streamJson())` as the guide had it in "Responses" writes every column of the table, those that a model hides among them. An application that took the sample over names the columns with `select([...])`; the guide does so now.
 

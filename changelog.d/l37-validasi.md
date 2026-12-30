@@ -8,7 +8,6 @@
 
 - `Validator.validate()` gives the data that its own run read. When the next `validate()` of the same validator began, or the input was changed, before the caller of the first went on, the first gave the data of the second, with a field in it that its own run had left out.
 - `Validator.validated()` after a failed run gave the values that the rules had refused.
-- `exclude` and the others leave a field out of a map whose type does not say that its keys are texts (a `Map<Object?, Object?>` or `Map<dynamic, dynamic>` from `FormRequest.prepare`) too: it stayed in `validated()`, and later rules saw it.
 - `exists` refused every `false` and `unique` let every one through, whatever the table held. In a list `false` and `0` are one value for `exists`.
 - `exists:users,NULL,active,1` looks in the column named like the field, as in Laravel and as `unique` did; it asked for a column `NULL`.
 - `ValidatedData.integer`, `maybeInteger`, `list<int>` and a `Field<int>` refuse a number beyond 64 bits (`1e20` under `numeric`), which they gave as 9223372036854775807.

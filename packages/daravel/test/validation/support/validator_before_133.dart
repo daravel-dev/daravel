@@ -465,7 +465,7 @@ final class Validator {
   static Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
-    // Not as it was: a map with another type of keys too (1.37).
+    // Not as it was: a map with another type of keys too (1.36.2).
     if (source is Map<Object?, Object?> && source.containsKey(segment.key)) {
       final copy = source is Map<String, Object?>
           ? <String, Object?>{...source}

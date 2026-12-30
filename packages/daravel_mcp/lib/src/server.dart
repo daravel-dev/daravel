@@ -511,7 +511,7 @@ final class McpServerDefinition {
         : mcpServerProtocolVersions.first;
     // Kept for as long as the session lives, and read with each request.
     final about = [params['clientInfo'], params['capabilities']];
-    if (jsonEncode(about).length > 64 * 1024) {
+    if (utf8.encode(jsonEncode(about)).length > 64 * 1024) {
       throw const McpError.invalidParams(
         'clientInfo and capabilities may take at most 64 KB.',
       );

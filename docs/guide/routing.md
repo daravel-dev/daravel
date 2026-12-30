@@ -422,9 +422,10 @@ request gets `429 {"message": "Too Many Attempts."}` with `Retry-After` and
 Laravel does, and a guest by the matched route's domain and the client address,
 never the `Host` header the client sends, so every route under that limit
 shares the user's bucket; a named limiter keys by its own `Limit.by(...)`. A
-limit that a limiter returns only sometimes needs a key of its own (or
-`Limit.none()` in its place, where neither has a key): limits with the same key
-in one list count under other names than one alone does. Limits are shared by
+limiter that returns several limits gives each a key of its own, with a word
+before it: `by('minute|$ip')` and `by('day|$ip')`. Limits of one list that have
+the same key, or none, count by themselves too, but under names of their own
+(see below), which one that is returned alone does not have. Limits are shared by
 every isolate of the process through the coordinator. Like Laravel, a window
 starts with the first hit and resets `decay` later. With several isolates, keys
 with generous limits (32 or more attempts) are served from small local leases
@@ -504,7 +505,10 @@ the middleware only; here `RateLimiter` hashes the key in every method, so
 a call with the key the middleware counts (the limiter's name, a colon and
 the `Limit.by` value) reads and clears the same counter:
 `limiter.clear('login:$email|${request.ip}')` after a successful login, or
-`limiter.attempts(...)`. Since 1.28.0 counters are stored under the hash:
+`limiter.attempts(...)`. This does not hold for limits that a limiter returns
+together with the same key, or without one: their keys end in
+`:attempts:<max>:decay:<milliseconds>`, so give them keys of their own when the
+code asks for them. Since 1.28.0 counters are stored under the hash:
 those counted before the upgrade are not read again, and every limit starts
 over once.
 

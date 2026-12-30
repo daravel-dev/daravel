@@ -179,7 +179,7 @@ pun.
   Nama parameter tidak lagi menentukan: teks tetap didahulukan dari parameter, lalu route
   yang didaftarkan lebih dulu, dan di antara beberapa route dengan `where('page', '.+')`
   yang masih punya bagian lebih banyak di belakangnya.
-- **Beri setiap limit dari satu limiter key sendiri dengan `by`** bila Anda menghapusnya dengan
+- **Dari sebelum 1.36.2: beri setiap limit dari satu limiter key sendiri dengan `by`** bila Anda menghapusnya dengan
   `RateLimiter.clear`, atau bila salah satunya hanya kadang-kadang dikembalikan. Limit
   dengan key yang sama dihitung terpisah, seperti di Laravel; hitungan yang sedang berjalan
   mulai lagi dari awal.
@@ -233,7 +233,7 @@ pun.
   mencetak perintah SQL-nya.
 - **`App.locale`, bukan `request.attributes['locale']`**, memuat locale dari
   `SetLocaleMiddleware` (`git grep -n "attributes\['locale'\]"`).
-- **`daravel_payments`: cari pembayaran dalam UGX, BHD, JOD, KWD, OMR, dan TND.** Stripe menarik
+- **Dari sebelum 1.36.2, `daravel_payments`: cari pembayaran dalam UGX, BHD, JOD, KWD, OMR, dan TND.** Stripe menarik
   seperseratus atau sepersepuluh dari jumlahnya, dan pesanannya ditandai lunas. Checkout
   dalam mata uang ini yang dimulai sebelum upgrade dan dibayar sesudahnya menjadi
   `amountMismatch`.

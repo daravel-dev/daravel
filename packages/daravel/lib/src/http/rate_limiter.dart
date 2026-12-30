@@ -1617,8 +1617,10 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
       }
       // Two limits with one key would share its counter: a request would
       // count twice, in a window as long as the first one's. As Laravel's
-      // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them.
-      if (limits.length > 1 && _sharesKey(limit, limits)) {
+      // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them. One
+      // without a key always, for another may name what it counts under.
+      if (limits.length > 1 &&
+          (limit.key == null || _sharesKey(limit, limits))) {
         signature =
             '$signature:attempts:${limit.maxAttempts}'
             ':decay:${limit.decay.inMilliseconds}';
@@ -1657,8 +1659,6 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
     return headers.isEmpty ? response : response.withHeaders(headers);
   }
 
-  /// As in Laravel, [Limit.none] counts with the limits that have no key, so
-  /// that these keep their counter where it stands in for one of them.
   static bool _sharesKey(Limit limit, List<Limit> limits) => limits
       .where((other) => _keyOf(other) == _keyOf(limit))
       .skip(1)

@@ -245,9 +245,9 @@ final class McpSessionStore {
   }
 
   /// Records that the client cancelled request [requestId], for the isolate
-  /// running it. A session has [_places] for them: a client that cancels what
-  /// never was must not fill the cache. Of two in one place at once the later
-  /// stays, and the other call runs to its end.
+  /// running it. A session has 256 places for them: a client that cancels
+  /// what never was must not fill the cache. Of two in one place at once the
+  /// later stays, and the other call runs to its end.
   Future<void> flagCancel(String id, Object? requestId, Object? reason) {
     final (key, name) = _cancelPlace(id, requestId);
     final text = reason is String ? reason : 'Cancelled by the client.';
@@ -286,12 +286,12 @@ final class McpSessionStore {
     }
   }
 
-  static const int _places = 64;
-
   /// Where the cancellation of [requestId] is kept, and the name it has
-  /// there: a hash, for a client may make the id as long as it likes.
+  /// there: a hash, for a client may make the id as long as it likes. Not
+  /// `cancel.<number>`: a server before 1.36.2 that shares the store takes
+  /// that for the request of this number.
   (String, String) _cancelPlace(String id, Object? requestId) {
     final hash = sha256.convert(utf8.encode(jsonEncode(requestId)));
-    return (_key(id, 'cancel.${hash.bytes.first % _places}'), '$hash');
+    return (_key(id, 'cancelled.${hash.bytes.first}'), '$hash');
   }
 }

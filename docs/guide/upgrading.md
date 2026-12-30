@@ -158,7 +158,7 @@ Look at these first. No compiler and no start reports them:
 - **Ask `dartisan route:explain GET /items/42` where two routes can answer one path.** What the
   parameters are called no longer decides: fixed text goes before a parameter, then the route
   registered first, and of several with `where('page', '.+')` the one with more behind it.
-- **Give limits of one limiter a key of their own with `by`** when you clear them with
+- **From before 1.36.2: give limits of one limiter a key of their own with `by`** when you clear them with
   `RateLimiter.clear`, or return one only sometimes. Limits with the same key count apart, as in
   Laravel; the running counters start again.
 - **Leave out a second `withEvents`, `withSchedule`, `withRateLimits` or `withJobs`** where it was
@@ -204,7 +204,7 @@ Look at these first. No compiler and no start reports them:
   rollback is to take it away: `migrate:rollback` leaves it, and prints the statement.
 - **`App.locale`, not `request.attributes['locale']`**, has the locale of `SetLocaleMiddleware`
   (`git grep -n "attributes\['locale'\]"`).
-- **`daravel_payments`: look for payments in UGX, BHD, JOD, KWD, OMR and TND.** Stripe took a
+- **From before 1.36.2, `daravel_payments`: look for payments in UGX, BHD, JOD, KWD, OMR and TND.** Stripe took a
   hundredth or a tenth of the amount, and the order was marked paid. A checkout of these that was
   begun before the upgrade and is paid after it is an `amountMismatch`.
 - **`daravel_session`: keep the name of the cookie with `SESSION_COOKIE`** where `APP_NAME` has an
