@@ -884,7 +884,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:6e7fda89f316 -->
+<!-- sha256:f8e06db7818b -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
