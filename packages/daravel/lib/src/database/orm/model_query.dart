@@ -84,8 +84,8 @@ final class ModelQuery<T extends Model> implements Subquery {
   bool _autoload = false;
   WhereClause Function()? _only;
 
-  // The loads of default relations this query is made by, when it is.
-  _DefaultLoad? _within;
+  // The loads without a constraint that this query is part of.
+  _PlainLoad? _within;
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -1477,12 +1477,11 @@ final class ModelQuery<T extends Model> implements Subquery {
           : (ModelQuery<Model> query) =>
                 query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
-      // What nobody asked for by name, but the definitions did.
-      _DefaultLoad? within;
+      // Null under a constraint, which can ask for less than the last time.
+      _PlainLoad? within;
       var parents = models;
-      if (_within != null ||
-          own == null && _isDefault(entry.key, entry.value.keys)) {
-        within = _DefaultLoad(definition, entry.key, entry.value.keys, _within);
+      if (own == null) {
+        within = _PlainLoad(definition, entry.key, entry.value.keys, _within);
         parents = within.take(models);
         if (parents.isEmpty) {
           continue;
@@ -1524,27 +1523,6 @@ final class ModelQuery<T extends Model> implements Subquery {
         }
       }
     }
-  }
-
-  /// Whether the definition loads [name] by itself, with the relations
-  /// [nested] under it and no others.
-  bool _isDefault(String name, Iterable<String> nested) {
-    if (definition.withRelations.isEmpty) {
-      return false;
-    }
-    final under = <String>{};
-    var isNamed = false;
-    for (final relation in definition.withRelations) {
-      if (relation == name) {
-        isNamed = true;
-      } else if (relation.startsWith('$name.')) {
-        isNamed = true;
-        under.add(relation.substring(name.length + 1));
-      }
-    }
-    return isNamed &&
-        under.length == nested.length &&
-        under.containsAll(nested);
   }
 
   /// Runs the query and returns the models, with eager loaded relations and
@@ -2190,21 +2168,20 @@ final class ModelQuery<T extends Model> implements Subquery {
 /// column, alias and constraint.
 typedef _Aggregate = (String, String, String, String, RelationConstraint?);
 
-/// The load of a relation that a definition names in `withRelations`, and the
-/// one it is part of. What it brings follows from the definitions and the
-/// row alone, so the same load on the same row inside itself would go on
-/// without end: two models that name each other. A tree whose rows name
-/// their children ends by itself, and is not cut.
-final class _DefaultLoad {
-  _DefaultLoad(this.definition, this.name, Iterable<String> nested, this.around)
-    : nested = {...nested};
+/// The load of a relation without a constraint, and the one it is part of.
+/// What it brings follows from the definitions and the row alone, so the same
+/// load on the same row inside itself would go on without end: two models
+/// whose `withRelations` name each other. A tree whose rows name their
+/// children ends by itself, and is not cut.
+final class _PlainLoad {
+  _PlainLoad(this.definition, this.name, this.nested, this.around);
 
   final ModelDefinition<Model> definition;
   final String name;
 
   /// The relations asked for under it.
-  final Set<String> nested;
-  final _DefaultLoad? around;
+  final Iterable<String> nested;
+  final _PlainLoad? around;
 
   List<Model> _models = const [];
 
@@ -2217,7 +2194,7 @@ final class _DefaultLoad {
       if (identical(outer.definition, definition) &&
           outer.name == name &&
           outer.nested.length == nested.length &&
-          outer.nested.containsAll(nested)) {
+          nested.every(outer.nested.contains)) {
         final keys = outer._keys;
         models = [
           for (final model in models)
