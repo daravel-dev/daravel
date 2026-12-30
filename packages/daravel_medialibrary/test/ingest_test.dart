@@ -677,6 +677,25 @@ void main() {
   });
 
   group('addMediaFromStream', () {
+    test('a stream over MEDIA_MAX_FILE_SIZE among its first bytes is read no '
+        'further, and no row is written', () async {
+      final app = await migrated({'MEDIA_MAX_FILE_SIZE': '4'});
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'S'});
+        Stream<List<int>> source() async* {
+          yield [1, 2, 3, 4, 5];
+          throw StateError('Read past the limit.');
+        }
+
+        await expectLater(
+          album.addMediaFromStream(source()).toMediaCollection(),
+          throwsA(isA<FileCannotBeAdded>()),
+        );
+        expect(await Media.query().count(), 0);
+        expect(tracked.putStreamCalls, 0);
+      });
+    });
+
     test('writes the stream as it arrives, never holding it', () async {
       final app = await migrated({'MEDIA_MAX_FILE_SIZE': '${16 << 20}'});
       await app.run(() async {

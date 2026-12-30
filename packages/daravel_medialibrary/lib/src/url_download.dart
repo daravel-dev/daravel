@@ -188,7 +188,7 @@ final class UrlDownloader {
         });
         handedOver = true;
         try {
-          final sniffed = await Sniffed.read(body.stream);
+          final sniffed = await Sniffed.read(body.stream, max: maxBytes);
           return UrlDownload._(sniffed, body);
         } on Object {
           await body.close();

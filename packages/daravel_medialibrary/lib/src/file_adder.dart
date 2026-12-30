@@ -273,6 +273,12 @@ FileCannotBeAdded fileTooBig(int size, int max) => FileCannotBeAdded(
   'the maximum allowed ${humanReadableFileSize(max)}',
 );
 
+/// For a file of more bytes than [max], whose size nobody has told.
+FileCannotBeAdded _pastLimit(int max) => FileCannotBeAdded(
+  'File has a size greater than the maximum allowed '
+  '${humanReadableFileSize(max)}',
+);
+
 /// Adds a file to a model (Spatie's `FileAdder`); finish with
 /// [toMediaCollection].
 ///
@@ -466,7 +472,7 @@ final class FileAdder {
       } else if (copyOnDisk) {
         header = await _header(_open!());
       } else {
-        sniffed = await Sniffed.read(_open!());
+        sniffed = await Sniffed.read(_open!(), max: config.maxFileSize);
         header = sniffed.header;
       }
       mimeType ??= detectMimeType(header);
@@ -810,10 +816,7 @@ final class FileAdder {
     await for (final chunk in source) {
       count += chunk.length;
       if (count > max) {
-        throw FileCannotBeAdded(
-          'File has a size greater than the maximum allowed '
-          '${humanReadableFileSize(max)}',
-        );
+        throw _pastLimit(max);
       }
       yield chunk;
     }
@@ -981,8 +984,13 @@ final class Sniffed {
   final StreamIterator<List<int>> _rest;
   bool _listened = false;
 
-  /// Reads the first bytes of [source]; the rest waits for [stream].
-  static Future<Sniffed> read(Stream<List<int>> source) async {
+  /// Reads the first bytes of [source]; the rest waits for [stream]. More
+  /// than [max] among them are refused with [FileCannotBeAdded], without
+  /// waiting for the next.
+  static Future<Sniffed> read(
+    Stream<List<int>> source, {
+    required int max,
+  }) async {
     final rest = StreamIterator(source);
     final chunks = <List<int>>[];
     var length = 0;
@@ -990,6 +998,9 @@ final class Sniffed {
       while (length < UploadedFile.headerLength && await rest.moveNext()) {
         chunks.add(rest.current);
         length += rest.current.length;
+        if (length > max) {
+          throw _pastLimit(max);
+        }
       }
     } on Object {
       await rest.cancel();

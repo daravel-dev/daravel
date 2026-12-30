@@ -1149,6 +1149,30 @@ void main() {
       });
     });
 
+    test('a body that grows over MEDIA_MAX_FILE_SIZE among its first bytes '
+        'and then stalls is refused at once', () async {
+      final app = await booted(env: {'MEDIA_MAX_FILE_SIZE': '1000'});
+      final end = Completer<void>();
+      server.routes['/stalls'] = (request) async {
+        final response = request.response
+          ..bufferOutput = false
+          ..add(Uint8List(1001));
+        await response.flush();
+        await end.future;
+        await response.close();
+      };
+      addTearDown(end.complete);
+      await app.run(() async {
+        final owner = await Photo.definition.query().create({'title': 'A'});
+        await expectLater(
+          owner
+              .addMediaFromUrl(url('/stalls'))
+              .timeout(const Duration(seconds: 5)),
+          throwsA(isA<FileCannotBeAdded>()),
+        );
+      });
+    });
+
     test('a compressed response is refused: nothing is decompressed', () async {
       final app = await booted();
       serve(

@@ -18,3 +18,4 @@
 - `daravel_medialibrary`: conversions of a media that is deleted while they are made leave no files behind.
 - `daravel_medialibrary`: a conversion that is defined differently for two collections (PNG for one, JPEG for the other) has the right file name for each. It went by whichever was asked for last, so a PNG could be stored as `.jpg`; and the URL of a PNG conversion ended in `.jpg` in a process that had not yet seen the model.
 - `daravel_medialibrary`: `addMediaFromUrl` refuses a `206 Partial Content` that holds only part of the file (`UnreachableUrl`). It did not ask for a part, and stored the part it got as the whole file.
+- `daravel_medialibrary`: a stream or a download without a length that passes `MEDIA_MAX_FILE_SIZE` within its first 64 KiB is refused at once, before a row is written. It read on for the rest of those, so one that stalled there kept the caller waiting, or failed with another error. Only for a limit below 64 KiB.
