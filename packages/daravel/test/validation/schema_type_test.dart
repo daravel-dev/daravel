@@ -55,4 +55,36 @@ void main() {
       expect(await takes(2026, rules), isTrue);
     }
   });
+
+  group('a pattern', () {
+    test(
+      'that a schema cannot say as the server reads it is left out',
+      () async {
+        for (final (rule, value) in const [
+          (r'regex:/^[a-z]+$/i', 'ABC'),
+          (r'regex:/^b$/m', 'a\nb'),
+          (r'regex:/^a.b$/s', 'a\nb'),
+          // No pattern of the dialect, which reads it with `u`: a validator
+          // refuses the whole document for it.
+          (r'regex:/^[a-z\_]+$/', 'a_b'),
+        ]) {
+          expect(property('required|$rule'), {'type': 'string'}, reason: rule);
+          expect(await takes(value, rule), isTrue, reason: rule);
+        }
+      },
+    );
+
+    test('is there otherwise', () {
+      for (final pattern in const [r'^[a-z\-]+$', r'^\d{4}$', r'^\p{L}+$']) {
+        expect(property('regex:/$pattern/u'), {
+          'type': 'string',
+          'pattern': pattern,
+        });
+      }
+      expect(property(r'regex:/^\d{4}$/'), {
+        'type': 'string',
+        'pattern': r'^\d{4}$',
+      });
+    });
+  });
 }

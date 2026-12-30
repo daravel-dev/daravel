@@ -1794,8 +1794,24 @@ final class RegexRule extends Rule {
   @override
   String get name => negate ? 'not_regex' : 'regex';
   @override
-  Map<String, Object?> get schemaHint =>
-      negate ? const {} : {'type': 'string', 'pattern': pattern.pattern};
+  Map<String, Object?> get schemaHint => negate
+      ? const {}
+      : {'type': 'string', if (_isPortable) 'pattern': pattern.pattern};
+
+  /// Whether a JSON Schema can say [pattern]: it has no place for flags, and
+  /// reads each as one of `u`, where `\_` is an error.
+  bool get _isPortable {
+    if (!pattern.isCaseSensitive || pattern.isMultiLine || pattern.isDotAll) {
+      return false;
+    }
+    try {
+      RegExp(pattern.pattern, unicode: true);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
