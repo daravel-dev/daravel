@@ -4,11 +4,14 @@ import 'package:test/test.dart';
 final class _Waits extends Rule {
   _Waits({this.broken = false});
   final bool broken;
+  int asked = 0;
   @override
   String get name => 'waits';
   @override
-  Future<String?> passes(ValidationContext context) async =>
-      broken ? throw const FormatException() : null;
+  Future<String?> passes(ValidationContext context) async {
+    asked++;
+    return broken ? throw const FormatException() : null;
+  }
 }
 
 /// `validated()` is what passed: after a run with errors it throws them, as
@@ -50,14 +53,16 @@ void main() {
   });
 
   test('after a run that threw there is nothing validated', () async {
+    final broken = _Waits(broken: true);
     final validator = Validator(
       {'age': 'abc'},
       {
-        'age': [_Waits(broken: true), Rules.integer()],
+        'age': [broken, Rules.integer()],
       },
     );
     await expectLater(validator.run(), throwsFormatException);
     expect(validator.validated, throwsStateError);
+    expect(broken.asked, 1, reason: 'the run that threw is not repeated');
 
     final hooked = Validator({'age': 7}, {'age': 'integer'})
       ..after((_) => throw const FormatException());
@@ -65,21 +70,32 @@ void main() {
     expect(hooked.validated, throwsStateError, reason: 'it may have refused');
   });
 
-  test('before a run it runs the rules that need no wait', () async {
-    Validator validator(Object? age, Object rule) =>
-        Validator({'age': age}, {'age': rule});
-    expect(
-      validator('abc', 'integer').validated,
-      throwsA(isA<ValidationException>()),
+  test('before a run it is a StateError, and no rule is asked', () async {
+    final waits = _Waits();
+    for (final rule in <Object>[
+      'integer',
+      [waits],
+    ]) {
+      final validator = Validator({'age': 7}, {'age': rule});
+      expect(validator.validated, throwsStateError);
+      expect(waits.asked, 0);
+      // Nothing is under way: what the message says to do works.
+      expect((await validator.validate()).toMap(), {'age': 7});
+      expect(validator.validated().toMap(), {'age': 7});
+    }
+  });
+
+  test('while a run is under way it is a StateError', () async {
+    final validator = Validator(
+      {'age': 7},
+      {
+        'age': [_Waits()],
+      },
     );
-    expect(validator(7, 'integer').validated().toMap(), {'age': 7});
-    // What has to wait is not waited for.
-    final waiting = validator(7, [_Waits()]);
-    expect(waiting.validated, throwsStateError);
-    expect(
-      (validator(7, 'integer')..after((_) {})).validated,
-      throwsStateError,
-    );
+    final run = validator.run();
+    expect(validator.validated, throwsStateError);
+    expect(await run, isEmpty);
+    expect(validator.validated().toMap(), {'age': 7});
   });
 
   test('a hook reads what the rules let through', () async {

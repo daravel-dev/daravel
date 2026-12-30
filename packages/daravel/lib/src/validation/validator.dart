@@ -399,20 +399,14 @@ final class Validator {
   /// alone) is named whole.
   ///
   /// After a run with [errors] it throws them as a [ValidationException], as
-  /// in Laravel. Before a run it runs the rules first, as there; where one of
-  /// them has to wait, or there is a hook, it is a [StateError]: [validate]
-  /// waits.
+  /// in Laravel. Before a run has ended, and after one that threw, it is a
+  /// [StateError]: Laravel runs the rules then, which may have to wait here, so
+  /// [validate] does it.
   ValidatedData validated() {
-    if (!_checked && !_running && _after.isEmpty) {
-      final waiting = _run();
-      if (waiting is Future<void>) {
-        waiting.ignore();
-      }
-    }
     if (!_checked) {
       throw StateError(
-        'Nothing is validated yet: await validate(), or run() before '
-        'validated().',
+        'Nothing is validated: no run of this validator has ended, or the '
+        'last one threw. Await validate(), or run() before validated().',
       );
     }
     final errors = _errors;
