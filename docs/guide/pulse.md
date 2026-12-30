@@ -237,8 +237,8 @@ storage, any storage the application binds, the database queue's sizes
 and failed jobs) are a savepoint of that transaction, so one that fails
 (the tables not made yet) does not end it on PostgreSQL. Those reads are
 not cut off after five seconds: they wait as the application's own
-queries do, up to `DB_QUERY_TIMEOUT`, so the savepoint is over before the
-dashboard answers. A read that uses no such connection (a Redis, memory or
+queries do, a statement up to `DB_QUERY_TIMEOUT` (`0` is no limit), so the
+savepoint is over before the dashboard answers. A read that uses no such connection (a Redis, memory or
 sync queue, failed jobs kept in memory, a database storage on another
 connection) keeps the five seconds. A queue driver of the application
 (`QueueManager.extend`) is read as one that may use the transaction's

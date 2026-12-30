@@ -203,7 +203,7 @@ dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
-<!-- sha256:6f7365fb08fe -->
+<!-- sha256:a3825c4adbc8 -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap
@@ -254,8 +254,8 @@ transaksi itu (storage database, storage apa pun yang di-bind aplikasi,
 ukuran antrean database dan job yang gagal) menjadi savepoint transaksi
 itu, sehingga bacaan yang gagal (tabelnya belum dibuat) tidak
 mengakhirinya di PostgreSQL. Bacaan itu tidak diputus setelah lima detik:
-ia menunggu seperti query aplikasi sendiri, sampai `DB_QUERY_TIMEOUT`,
-sehingga savepoint-nya sudah selesai sebelum dashboard menjawab. Bacaan yang
+ia menunggu seperti query aplikasi sendiri, tiap pernyataan sampai
+`DB_QUERY_TIMEOUT` (`0` berarti tanpa batas), sehingga savepoint-nya sudah selesai sebelum dashboard menjawab. Bacaan yang
 tidak memakai koneksi seperti itu (antrean Redis, memory, atau sync, job
 gagal yang disimpan di memory, storage database di koneksi lain) tetap
 mendapat lima detik. Driver antrean milik aplikasi (`QueueManager.extend`)
