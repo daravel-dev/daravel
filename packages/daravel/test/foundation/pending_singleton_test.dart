@@ -343,6 +343,26 @@ void main() {
     expect(tries, 2);
   });
 
+  test('what decorated one that was made does not decorate the next '
+      'registration', () async {
+    connecting.complete(Client());
+    await request(c, () => c.make<Future<Client>>());
+    c.extend<Future<Client>>((made, _) async {
+      await made;
+      return FastClient();
+    });
+    expect(await request(c, () => c.make<Future<Client>>()), isA<FastClient>());
+    final other = Client();
+    c.singleton<Future<Client>>((_) async => other);
+    expect(await request(c, () => c.make<Future<Client>>()), same(other));
+    // One that was there before anything was made stays, as in Laravel.
+    final early = Container()
+      ..singleton<Future<Client>>((_) async => Client())
+      ..extend<Future<Client>>((made, _) async => FastClient())
+      ..singleton<Future<Client>>((_) async => other);
+    expect(await early.make<Future<Client>>(), isA<FastClient>());
+  });
+
   for (final fails in [false, true]) {
     test('one replaced on its way stays replaced when it '
         '${fails ? 'fails' : 'succeeds'}', () async {

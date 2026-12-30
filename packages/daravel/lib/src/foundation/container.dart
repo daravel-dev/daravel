@@ -321,7 +321,16 @@ final class Container {
         return;
       }
       // One that fails is forgotten: the next is made from the binding, and
-      // decorated then.
+      // decorated then. Another registration is not decorated, as when this
+      // one had been there already.
+      _extenders
+          .putIfAbsent(key, () => [])
+          .add(
+            (instance, container) => identical(_bindings[key], binding)
+                ? decorator(instance as T, container)
+                : instance,
+          );
+      return;
     }
     _extenders
         .putIfAbsent(key, () => [])
