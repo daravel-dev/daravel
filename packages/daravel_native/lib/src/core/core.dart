@@ -502,6 +502,7 @@ final class NativeCore implements Finalizable {
     Duration timeout,
     CoreSocketEvents events,
   ) {
+    _hearFailure();
     _core; // Of a closed one nobody would hear.
     checkPort(port);
     final id = _nextSocket++;
@@ -653,6 +654,7 @@ final class NativeCore implements Finalizable {
     required Duration body,
     required Duration stall,
   }) {
+    _hearFailure();
     // The end of the server before this one, if it waits to be said.
     _say();
     final core = _core;
@@ -795,6 +797,13 @@ final class NativeCore implements Finalizable {
     } finally {
       _schedule();
     }
+  }
+
+  /// Tells of a failure that waits for its turn ([_turnAtOnce]) now. Before a
+  /// socket or a server is registered: it is on the new core, and would be
+  /// told that it is gone with those of the old one.
+  void _hearFailure() {
+    if (_held == _broken && !_closed) _failed();
   }
 
   /// Tells every socket that it is gone.
