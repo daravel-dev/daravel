@@ -17,3 +17,5 @@
 - `dartisan model:sync` writes no accessor for a column named like a method of `Model` or a static of the class (`load`, `update`, `related`, `definition`, `query`): the model did not compile. The column stays in `cols`, and a warning names it.
 - `dartisan model:sync` takes the names of the timestamps from the definition: with `createdAt: 'made_on'` the column gets no setter and is no parameter of `createWith`, and a `created_at` of a model with `timestamps: false` is a column like any other.
 - `dartisan model:sync --reset-regions User Post` empties the regions of every named model, not only of the first, and says with exit code 1 which name no model has.
+- `dartisan build --no-sqlite` keeps what somebody changes in `pubspec.yaml` while it compiles; it wrote the file of before the build back, and a dependency added meanwhile was gone.
+- `dartisan build --no-sqlite` takes its `hooks:` section out of `pubspec.yaml` also when it is ended by Ctrl+C or a `SIGTERM`, and the next build does so after a `SIGKILL`; the section stayed, and `dart test` had no bundled SQLite from then on.

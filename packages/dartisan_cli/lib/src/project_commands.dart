@@ -2640,7 +2640,22 @@ final class BuildCommand extends Command<int> {
     }
     // Only for the build: `dart run` and `dart test` keep the bundled SQLite
     // (tests often use an in-memory database).
+    if (withSqlite) {
+      _withoutLeftHooks(hooksPubspec(paths.root));
+    }
     final restore = withSqlite ? null : useSystemSqlite(paths.root);
+    // A signal would end the process before the `finally` below.
+    final signals = [
+      if (restore != null)
+        for (final signal in [
+          ProcessSignal.sigint,
+          if (!Platform.isWindows) ProcessSignal.sigterm,
+        ])
+          signal.watch().listen((signal) {
+            restore();
+            exit(128 + signal.signalNumber);
+          }),
+    ];
     try {
       for (final target in targets) {
         final out = target == 'bin/server.dart'
@@ -2660,6 +2675,9 @@ final class BuildCommand extends Command<int> {
       }
     } finally {
       restore?.call();
+      for (final signal in signals) {
+        await signal.cancel();
+      }
     }
     // Before the SQLite removal, which then also covers what this copies.
     if (r['with-cli'] as bool) {
@@ -2881,12 +2899,31 @@ bool systemSqliteConfigured(String root) =>
     RegExp(r'sqlite3:\s*\n\s+source:\s*system')
         .hasMatch(hooksPubspec(root).readAsStringSync());
 
+/// What a build without SQLite adds to the pubspec; the comment tells it from
+/// a section that the project wrote itself.
+const String _hooksOfBuild =
+    '\n\n# From dartisan build --no-sqlite, only while it runs.\n'
+    '$systemSqliteHooks';
+
+/// The text of [pubspec], after taking out of the file what a build that was
+/// killed left there.
+String _withoutLeftHooks(File pubspec) {
+  final text = pubspec.readAsStringSync();
+  if (!text.contains(_hooksOfBuild)) {
+    return text;
+  }
+  final own = text.replaceFirst(_hooksOfBuild, '\n');
+  pubspec.writeAsStringSync(own);
+  return own;
+}
+
 /// Adds [systemSqliteHooks] to [hooksPubspec] and returns a function that
-/// restores the file exactly. When the pubspec already has `hooks:`, it must
+/// restores the file exactly, or only takes them out again when somebody
+/// changed the file meanwhile. When the pubspec already has `hooks:`, it must
 /// already say `source: system` (it is never merged); otherwise this throws.
 void Function() useSystemSqlite(String root) {
   final pubspec = hooksPubspec(root);
-  final original = pubspec.readAsStringSync();
+  final original = _withoutLeftHooks(pubspec);
   if (RegExp(r'^hooks:', multiLine: true).hasMatch(original)) {
     if (systemSqliteConfigured(root)) {
       return () {};
@@ -2896,8 +2933,15 @@ void Function() useSystemSqlite(String root) {
       '"sqlite3: source: system" under hooks.user_defines yourself.',
     );
   }
-  pubspec.writeAsStringSync('${original.trimRight()}\n\n$systemSqliteHooks');
-  return () => pubspec.writeAsStringSync(original);
+  final written = '${original.trimRight()}$_hooksOfBuild';
+  pubspec.writeAsStringSync(written);
+  return () {
+    if (pubspec.readAsStringSync() == written) {
+      pubspec.writeAsStringSync(original);
+    } else {
+      _withoutLeftHooks(pubspec);
+    }
+  };
 }
 
 /// Puts dartisan, built by `dart build cli` into [cliBundle], into the
