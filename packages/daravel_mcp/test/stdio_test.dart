@@ -298,6 +298,44 @@ void main() {
     expect(users, 3);
   });
 
+  test('a cancellation in a batch, and one of a request in a batch that '
+      'waits, wait for no call', () async {
+    final stdio = StdioHarness(app, server, maxConcurrency: 1)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-03-26'}));
+    await stdio.response(1);
+    stdio.send(request(2, 'tools/call', {'name': 'slow'}));
+    await slowStarted.future;
+    stdio
+      ..send([request(3, 'ping'), request(4, 'ping')])
+      ..send(cancel(3))
+      ..send([cancel(2)]);
+    expect(await slowFinished.future, isTrue, reason: 'cancelled in time');
+    await stdio.close();
+    expect(stdio.messages.skip(1), [
+      [
+        {'jsonrpc': '2.0', 'id': 4, 'result': <String, Object?>{}},
+      ],
+    ]);
+  });
+
+  test('a batch behind the initialize that allows it is answered', () async {
+    // It is read before the initialize is done.
+    final stdio =
+        StdioHarness(
+            app,
+            server,
+            maxConcurrency: 1,
+            actingAs: () => Future.delayed(const Duration(milliseconds: 50)),
+          )
+          ..send(request(1, 'initialize', {'protocolVersion': '2025-03-26'}))
+          ..send([request(2, 'ping')])
+          ..send(<Object?>[]);
+    await stdio.close();
+    expect(stdio.messages, hasLength(3));
+    expect(jsonEncode(stdio.messages[1]), contains('"id":2,"result"'));
+    expect(jsonEncode(stdio.messages[2]), contains('Empty batch'));
+  });
+
   test(
     'what waits is read up to maxLineBytes, and all of it answered',
     () async {

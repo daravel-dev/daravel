@@ -86,97 +86,112 @@ final class McpStdioRunner {
     // The messages that have been read and not reached the server yet.
     final ahead = Set<Object?>.identity();
 
-    // Whether [payload] is a cancellation. It is followed at once, also when
-    // its request still waits for its turn or for the user of its scope.
-    bool cancels(Object? payload) {
-      if (payload
+    // Why [payload] is refused as a whole, or null.
+    Map<String, Object?>? refusal(Object? payload) {
+      if (payload is! List<Object?>) {
+        return null;
+      }
+      if (isModern(payload)) {
+        return modernError(
+          null,
+          const McpError(
+            McpErrorCode.invalidRequest,
+            'A message with its own protocol version comes alone.',
+          ),
+        );
+      }
+      final batches = mcpAllowsBatches(session.protocolVersion);
+      if (batches && payload.isNotEmpty && payload.length <= maxBatchSize) {
+        return null;
+      }
+      // One error, as for an empty one.
+      return jsonRpcError(
+        null,
+        McpErrorCode.invalidRequest,
+        payload.isEmpty
+            ? 'Empty batch'
+            : !batches
+            ? 'Batches are not supported in MCP ${session.protocolVersion}.'
+            : 'A batch holds 1 to $maxBatchSize messages.',
+      );
+    }
+
+    List<Object?> messagesOf(Object? payload) =>
+        payload is List<Object?> ? payload : [payload];
+
+    // Whether there is nothing left to do of [payload].
+    bool isDone(Object? payload) {
+      final messages = messagesOf(payload);
+      return messages.isNotEmpty &&
+          messages.every(
+            (m) => m is Map<String, Object?> && !ahead.contains(m),
+          );
+    }
+
+    // Follows [message] when it is a cancellation: at once, also when its
+    // request still waits for its turn or for the user of its scope.
+    void cancel(Object? message) {
+      if (message
           case {
             'jsonrpc': '2.0',
             'method': 'notifications/cancelled',
             'params': final Map<String, Object?> params,
           }
-          when !payload.containsKey('id')) {
+          when !message.containsKey('id')) {
         final id = params['requestId'];
         if (id is String || id is int) {
-          ahead.removeWhere(
-            (message) => message is Map<String, Object?> && message['id'] == id,
-          );
+          ahead
+            ..remove(message)
+            ..removeWhere((m) => m is Map<String, Object?> && m['id'] == id);
           waiting.removeWhere((entry) {
             final (payload, bytes) = entry;
-            if (payload is! Map<String, Object?> || ahead.contains(payload)) {
+            if (!isDone(payload)) {
               return false;
             }
             waitingBytes -= bytes;
             return true;
           });
           server.cancelRequest(session, id, params['reason']);
-          return true;
         }
       }
-      return false;
     }
 
     Future<void> handle(Object? payload) async {
-      if (payload is List<Object?> &&
-          (payload.isEmpty ||
-              payload.length > maxBatchSize ||
-              isModern(payload) ||
-              !mcpAllowsBatches(session.protocolVersion))) {
-        // The batch as a whole is refused: one error, as for an empty one.
-        if (isModern(payload)) {
-          write(
-            modernError(
-              null,
-              const McpError(
-                McpErrorCode.invalidRequest,
-                'A message with its own protocol version comes alone.',
-              ),
-            ),
-          );
-          return;
-        }
-        write(
-          jsonRpcError(
-            null,
-            McpErrorCode.invalidRequest,
-            payload.isEmpty
-                ? 'Empty batch'
-                : !mcpAllowsBatches(session.protocolVersion)
-                ? 'Batches are not supported in MCP '
-                      '${session.protocolVersion}.'
-                : 'A batch holds 1 to $maxBatchSize messages.',
-          ),
-        );
+      if (refusal(payload) case final error?) {
+        write(error);
+        ahead.removeAll(messagesOf(payload));
         return;
       }
+      // What has not been cancelled before it began.
+      List<Object?> take() => [
+        for (final message in messagesOf(payload))
+          if (message is! Map<String, Object?> || ahead.remove(message))
+            message,
+      ];
       List<Map<String, Object?>>? answers;
-      var begun = false;
+      List<Object?>? begun;
       try {
         await container.runScoped<void>('request', (_) async {
           final user = await actingAs?.call();
           if (user != null) {
             Auth.setUser(user);
           }
-          if (payload is Map<String, Object?> && !ahead.remove(payload)) {
-            answers = const []; // Cancelled before it began.
-            return;
-          }
-          begun = true;
-          answers = await server.handleMessage(
-            payload,
-            McpExchange(session: session, notify: write),
-          );
+          final messages = begun = take();
+          answers = messages.isEmpty
+              ? const []
+              : await server.handleMessage(
+                  payload is List<Object?> ? messages : payload,
+                  McpExchange(session: session, notify: write),
+                );
         });
       } on Object catch (error, stackTrace) {
         logFailure(server, error, stackTrace);
         // Nothing has been answered yet, unless the scope failed to end.
         answers ??= [
-          for (final message in payload is List<Object?> ? payload : [payload])
-            if (message case {'id': final Object id, 'method': String _}
-                when payload is List<Object?> || begun || ahead.remove(message))
+          for (final message in begun ?? take())
+            if (message case {'id': final Object id, 'method': String _})
               failureOf(id),
         ];
-        ahead.remove(payload); // A notification has no answer.
       }
       final lines = answers!.map((answer) => encodeAnswer(server, answer));
       if (payload is! List<Object?>) {
@@ -236,11 +251,13 @@ final class McpStdioRunner {
         write(jsonRpcError(null, McpErrorCode.parseError, 'Parse error'));
         continue;
       }
-      if (cancels(payload)) {
-        continue;
+      final messages = messagesOf(payload);
+      ahead.addAll(messages.whereType<Map<String, Object?>>());
+      if (refusal(payload) == null) {
+        messages.forEach(cancel);
       }
-      if (payload is Map<String, Object?>) {
-        ahead.add(payload);
+      if (isDone(payload)) {
+        continue;
       }
       if (running.length < maxConcurrency) {
         start(payload);
