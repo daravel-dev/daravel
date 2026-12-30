@@ -67,6 +67,18 @@ final class RedisTaggedCacheStore
     ]);
   }
 
+  /// Lists [key] before the value is there, so that a flush finds it whatever
+  /// happens in between, and once more right behind it: a flush that ran in
+  /// between has taken it off the lists, and none would find the value.
+  Future<void> _write(
+    String key,
+    Future<void> Function() value, {
+    Duration? ttl,
+  }) async {
+    await _addEntry(key, ttl: ttl);
+    await Future.wait([value(), _addEntry(key, ttl: ttl)]);
+  }
+
   static int _expiry(Duration ttl) =>
       Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000 +
       (ttl.inMilliseconds / 1000).ceil();
@@ -109,8 +121,7 @@ end''');
       await forget(key);
       return;
     }
-    await _addEntry(key, ttl: ttl);
-    await store.put(_value(key), value, ttl: ttl);
+    await _write(key, () => store.put(_value(key), value, ttl: ttl), ttl: ttl);
   }
 
   @override
@@ -164,22 +175,38 @@ end''');
     return true;
   }
 
-  @override
-  Future<int> increment(String key, [int by = 1]) async {
+  /// Counts with [change]. A counter that is there keeps its time, and its
+  /// entry with it; one that had expired begins anew without any, though the
+  /// lists still hold the expiry of the one before. Asked right behind the
+  /// change, as a flush in between has taken it off them ([_write]).
+  Future<int> _count(String key, Future<int> Function() change) async {
     await _addEntry(key, onlyNew: true);
-    return store.increment(_value(key), by);
+    final [number, left, ...listed] = await Future.wait<Object?>([
+      change(),
+      store.client.command(['PTTL', store.keyOf(_value(key))]),
+      for (final name in names)
+        store.client.command(['ZSCORE', _tag(name), _entry(key)]),
+    ]);
+    final ttl = left! as int;
+    if (ttl == -1 && listed.any((score) => score != '-1')) {
+      await _addEntry(key);
+    } else if (ttl > 0 && listed.contains(null)) {
+      await _addEntry(key, ttl: Duration(milliseconds: ttl), onlyNew: true);
+    }
+    return number! as int;
   }
 
   @override
-  Future<int> decrement(String key, [int by = 1]) async {
-    await _addEntry(key, onlyNew: true);
-    return store.decrement(_value(key), by);
-  }
+  Future<int> increment(String key, [int by = 1]) =>
+      _count(key, () => store.increment(_value(key), by));
+
+  @override
+  Future<int> decrement(String key, [int by = 1]) =>
+      _count(key, () => store.decrement(_value(key), by));
 
   @override
   Future<void> forever(String key, Object? value) async {
-    await _addEntry(key);
-    await store.forever(_value(key), value);
+    await _write(key, () => store.forever(_value(key), value));
   }
 
   @override
@@ -215,13 +242,14 @@ end''');
         start,
         start + 1000 > all.length ? all.length : start + 1000,
       );
-      await store.client.del([
-        for (final entry in chunk) store.keyOf('$prefix$entry'),
-      ]);
+      final values = [for (final entry in chunk) store.keyOf('$prefix$entry')];
+      await store.client.del(values);
       await Future.wait([
         for (final name in names)
           store.client.command(['ZREM', _tag(name), ...chunk]),
       ]);
+      // What was written since is on no list any more.
+      await store.client.del(values);
     }
   }
 
