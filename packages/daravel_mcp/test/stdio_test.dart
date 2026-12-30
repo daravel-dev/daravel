@@ -72,6 +72,12 @@ final class StdioHarness {
   }
 }
 
+/// An error that cannot even be told.
+final class _Unspeakable implements Exception {
+  @override
+  String toString() => throw _Unspeakable();
+}
+
 Map<String, Object?> request(
   Object id,
   String method, [
@@ -332,6 +338,19 @@ void main() {
         expect(answers.map((a) => a['id']), contains(4));
       });
     }
+
+    test('comes also when the server itself throws', () async {
+      final debug = buildApp(server: server, env: {'APP_DEBUG': 'true'});
+      await debug.boot();
+      addTearDown(debug.shutdown);
+      final stdio = StdioHarness(debug, returning(() => throw _Unspeakable()))
+        ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+      await stdio.response(1);
+      stdio.send(request(2, 'tools/call', {'name': 'odd'}));
+      final answer = await stdio.response(2);
+      expect(answer['error'], containsPair('code', -32603));
+      await stdio.close();
+    });
 
     test('comes also when the user cannot be looked up', () async {
       var down = true;

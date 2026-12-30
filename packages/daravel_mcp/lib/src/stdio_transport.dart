@@ -142,6 +142,7 @@ final class McpStdioRunner {
         return;
       }
       List<Map<String, Object?>>? answers;
+      var begun = false;
       try {
         await container.runScoped<void>('request', (_) async {
           final user = await actingAs?.call();
@@ -152,6 +153,7 @@ final class McpStdioRunner {
             answers = const []; // Cancelled before it began.
             return;
           }
+          begun = true;
           answers = await server.handleMessage(
             payload,
             McpExchange(session: session, notify: write),
@@ -159,11 +161,11 @@ final class McpStdioRunner {
         });
       } on Object catch (error, stackTrace) {
         logFailure(server, error, stackTrace);
-        // Of [actingAs]: nothing has been answered yet.
+        // Nothing has been answered yet, unless the scope failed to end.
         answers ??= [
           for (final message in payload is List<Object?> ? payload : [payload])
             if (message case {'id': final Object id, 'method': String _}
-                when payload is List<Object?> || ahead.remove(message))
+                when payload is List<Object?> || begun || ahead.remove(message))
               failureOf(id),
         ];
         ahead.remove(payload); // A notification has no answer.
