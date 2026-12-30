@@ -655,11 +655,11 @@ void main() {
           '"s3cret"',
           dialect: .mysql,
         ),
-        'select `a1` from t where a = ? and b = ?',
+        'select `a1` from t where a = ? …',
       );
       expect(
         statementText(
-          r"""select * from t where a = 'it\'s' and b = "s3cret" and c = x'ff'""",
+          r"""select * from t where a = 'it''s' and b = "s3cret" and c = x'ff'""",
           dialect: .mariadb,
         ),
         'select * from t where a = ? and b = ? and c = ?',
@@ -670,6 +670,38 @@ void main() {
           r"""select "b" from t where a = 'c:\' and b = 's3cret'""",
         ),
         'select "b" from t where a = ? and b = ?',
+      );
+    });
+
+    test('shows nothing more from a text on that can be read in two ways', () {
+      // NO_BACKSLASH_ESCAPES, or standard_conforming_strings = off.
+      for (final dialect in [
+        SqlDialect.mysql,
+        SqlDialect.mariadb,
+        SqlDialect.postgres,
+      ]) {
+        expect(
+          statementText(r"select a, 'C:\', 'blue' from t", dialect: dialect),
+          'select a, ? …',
+          reason: '$dialect',
+        );
+      }
+      expect(
+        statementText(r'select "C:\", "blue" from t', dialect: .mysql),
+        'select ? …',
+      );
+      // Its end is the same, however it is read.
+      expect(
+        statementText(r"select 'C:\temp', b from t", dialect: .mysql),
+        'select ?, b from t',
+      );
+      // MySQL runs what is in this one.
+      expect(
+        statementText(
+          "select a /*!40001 , 'b*/ s3cret' */ from t",
+          dialect: .mysql,
+        ),
+        'select a …',
       );
     });
 

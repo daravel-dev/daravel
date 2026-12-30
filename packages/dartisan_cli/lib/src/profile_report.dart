@@ -791,7 +791,8 @@ final class ProfileReport {
 /// [sql] without a value in it, on one line: each text and number becomes a
 /// `?`, and a list of them one, so that a statement written with its values
 /// in it is the same statement each time and shows none. Comments go, names
-/// stay. [dialect] says what is a text and what a name.
+/// stay. [dialect] says what is a text and what a name; from a text on that a
+/// setting of the server makes end elsewhere, nothing is shown.
 String statementText(String sql, {SqlDialect dialect = .sqlite}) {
   final token = dialect.isMySqlFamily
       ? _mysqlToken
@@ -800,6 +801,10 @@ String statementText(String sql, {SqlDialect dialect = .sqlite}) {
       : _sqliteToken;
   final out = StringBuffer();
   for (var at = 0; at < sql.length;) {
+    if (dialect.isMySqlFamily && _executed.matchAsPrefix(sql, at) != null) {
+      out.write(' …');
+      break;
+    }
     if (sql.startsWith('/*', at)) {
       out.write(' ');
       at = _commentEnd(sql, at, nested: dialect == .postgres);
@@ -808,6 +813,10 @@ String statementText(String sql, {SqlDialect dialect = .sqlite}) {
         match.namedGroup('name') ??
             (match.namedGroup('comment') == null ? '?' : ' '),
       );
+      if (dialect != .sqlite && _endsElsewhere(match)) {
+        out.write(' …');
+        break;
+      }
       at = match.end;
     } else {
       out.write(sql[at++]);
@@ -821,6 +830,18 @@ String statementText(String sql, {SqlDialect dialect = .sqlite}) {
       )
       .trim();
 }
+
+/// A comment that MySQL runs: `/*!40001 … */`, and `/*M! … */` of MariaDB.
+final RegExp _executed = RegExp(r'/\*M?!');
+
+/// Whether [token] is a text with a backslash before a quote, which ends it
+/// or not: `NO_BACKSLASH_ESCAPES` of MySQL and `standard_conforming_strings`
+/// of PostgreSQL say so, and nothing here knows them.
+bool _endsElsewhere(RegExpMatch token) =>
+    _eitherWay.hasMatch(token[0]!) && token.namedGroup('name') == null;
+
+/// Not `E'text'`, where it is always an escape, nor `$$text$$`.
+final RegExp _eitherWay = RegExp(r'''^(?:[xXbBnN]|[uU]&)?['"][\s\S]*\\['"]''');
 
 /// Where the comment that begins at [at] ends; one within it counts in
 /// PostgreSQL only.
