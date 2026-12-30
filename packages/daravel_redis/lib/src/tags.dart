@@ -68,15 +68,51 @@ final class RedisTaggedCacheStore
   }
 
   /// Lists [key] before the value is there, so that a flush finds it whatever
-  /// happens in between, and once more right behind it: a flush that ran in
-  /// between has taken it off the lists, and none would find the value.
+  /// happens in between, and once more behind it: a flush that ran in between
+  /// has taken it off the lists, and none would find the value.
   Future<void> _write(
     String key,
     Future<void> Function() value, {
     Duration? ttl,
   }) async {
     await _addEntry(key, ttl: ttl);
-    await Future.wait([value(), _addEntry(key, ttl: ttl)]);
+    await _behind(key, value(), () => _relist(key, ttl: ttl));
+  }
+
+  /// The results of [change], which is sent, and of what [after] asks the
+  /// tags' lists behind it. On one connection that is sent at once. In a
+  /// cluster the lists may be on other masters than the value, which answer
+  /// in any order: there it waits for the answer. Only one slot is sure to
+  /// stay on one master.
+  Future<List<Object?>> _behind(
+    String key,
+    Future<Object?> change,
+    Future<Object?> Function() after,
+  ) async {
+    final slot = store.client.slot(store.keyOf(_value(key)));
+    if (names.any((name) => store.client.slot(_tag(name)) != slot)) {
+      return [await change, await after()];
+    }
+    return Future.wait([change, after()]);
+  }
+
+  /// Lists [key] again once its value is there. Another request can have
+  /// written the key for longer in between: that stays, or a flush would miss
+  /// its value once the entry is pruned. An entry left too long goes at the
+  /// next flush.
+  Future<void> _relist(String key, {Duration? ttl}) async {
+    if (ttl == null) {
+      return _addEntry(key);
+    }
+    final expiry = _expiry(ttl);
+    await Future.wait([
+      for (final name in names)
+        store.client.eval(
+          _extend,
+          keys: [_tag(name)],
+          args: [expiry, _entry(key)],
+        ),
+    ]);
   }
 
   static int _expiry(Duration ttl) =>
@@ -135,10 +171,8 @@ end''');
   /// happens in between. The expiry on the lists is that of the value: one
   /// that was there already keeps its own.
   ///
-  /// The lists are written again after the value, for a key that was still
-  /// listed since one that expired. Another request can have written the key
-  /// for longer in between: that stays, or a flush would miss its value once
-  /// the entry is pruned. An entry left too long goes at the next flush.
+  /// The lists are written again after the value ([_relist]), for a key that
+  /// was still listed since one that expired.
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (ttl != null && ttl <= Duration.zero) {
@@ -148,19 +182,7 @@ end''');
     if (!await store.add(_value(key), value, ttl: ttl)) {
       return false;
     }
-    if (ttl == null) {
-      await _addEntry(key);
-    } else {
-      final expiry = _expiry(ttl);
-      await Future.wait([
-        for (final name in names)
-          store.client.eval(
-            _extend,
-            keys: [_tag(name)],
-            args: [expiry, _entry(key)],
-          ),
-      ]);
-    }
+    await _relist(key, ttl: ttl);
     return true;
   }
 
@@ -171,7 +193,7 @@ end''');
     if (!await store.replace(_value(key), value, ttl: ttl)) {
       return false;
     }
-    await _addEntry(key, ttl: ttl);
+    await _relist(key, ttl: ttl);
     return true;
   }
 
@@ -181,12 +203,19 @@ end''');
   /// change, as a flush in between has taken it off them ([_write]).
   Future<int> _count(String key, Future<int> Function() change) async {
     await _addEntry(key, onlyNew: true);
-    final [number, left, ...listed] = await Future.wait<Object?>([
-      change(),
-      store.client.command(['PTTL', store.keyOf(_value(key))]),
-      for (final name in names)
-        store.client.command(['ZSCORE', _tag(name), _entry(key)]),
-    ]);
+    final [counted, scores] = await _behind(
+      key,
+      Future.wait<Object?>([
+        change(),
+        store.client.command(['PTTL', store.keyOf(_value(key))]),
+      ]),
+      () => Future.wait([
+        for (final name in names)
+          store.client.command(['ZSCORE', _tag(name), _entry(key)]),
+      ]),
+    );
+    final [number, left] = counted! as List<Object?>;
+    final listed = scores! as List<Object?>;
     final ttl = left! as int;
     if (ttl == -1 && listed.any((score) => score != '-1')) {
       await _addEntry(key);

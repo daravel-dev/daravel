@@ -10,17 +10,19 @@ import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
 /// A way to the Redis server that runs a function before it passes on the
-/// first command whose name is [before].
+/// command that has [before] in it, the first one [after] so many.
 final class _Proxy {
   _Proxy._(this._server);
   final ServerSocket _server;
   bool ran = false;
   int get port => _server.port;
+  static final RegExp _nextCommand = RegExp(r'(?=\*\d+\r\n\$)');
 
   static Future<_Proxy> start(
     Uri to, {
     required String before,
     required Future<void> Function() run,
+    int after = 0,
   }) async {
     final proxy = _Proxy._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
@@ -29,11 +31,17 @@ final class _Proxy {
       final redis = await Socket.connect(to.host, to.port);
       redis.listen(client.add, onDone: client.destroy);
       await for (final bytes in client) {
-        if (!proxy.ran && latin1.decode(bytes).contains('\r\n$before\r\n')) {
-          proxy.ran = true;
-          await run();
+        // Each command by itself: some come together.
+        for (final command in latin1.decode(bytes).split(_nextCommand)) {
+          if (!proxy.ran &&
+              command.contains('\r\n$before\r\n') &&
+              after-- == 0) {
+            proxy.ran = true;
+            await run();
+          }
+          redis.add(latin1.encode(command));
+          await redis.flush();
         }
-        redis.add(bytes);
       }
       redis.destroy();
     });
@@ -71,10 +79,16 @@ void main() {
   /// The tagged store of a client whose first [command] waits for [run].
   Future<TaggedCacheStore> held(
     String command,
-    Future<void> Function() run,
-  ) async {
+    Future<void> Function() run, {
+    int after = 0,
+  }) async {
     final to = Uri.parse(url);
-    final proxy = await _Proxy.start(to, before: command, run: run);
+    final proxy = await _Proxy.start(
+      to,
+      before: command,
+      run: run,
+      after: after,
+    );
     addTearDown(proxy.close);
     addTearDown(() => expect(proxy.ran, isTrue, reason: 'no $command came'));
     final client = RedisClient(
@@ -120,6 +134,27 @@ void main() {
       expect(await other.get('k'), isNull);
     });
   }
+
+  test('a put does not shorten the entry of a newer forever', () async {
+    final other = on(direct);
+    final writing = await held(
+      '${prefix}tag:products:entries',
+      () => other.forever('k', 2),
+      after: 1,
+    );
+    await writing.put('k', 1, ttl: minute);
+    expect(await other.get('k'), 2);
+    final [_, score] =
+        (await direct.command([
+              'ZRANGE',
+              '${prefix}tag:products:entries',
+              0,
+              -1,
+              'WITHSCORES',
+            ]))!
+            as List;
+    expect(score, '-1');
+  });
 
   for (final name in ['increment', 'decrement']) {
     test('$name of a counter that has expired lists it for ever, as it '
