@@ -1,0 +1,143 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mcp/daravel_mcp.dart';
+import 'package:daravel_mcp/testing.dart';
+import 'package:daravel_test/daravel_test.dart';
+import 'package:test/test.dart';
+
+import 'support.dart';
+
+/// Cancellations that travel through the session store, and what two
+/// requests of one session do to it at the same time.
+void main() {
+  late _Watched store;
+  late Application app;
+  late McpTestClient mcp;
+  late McpServerDefinition server;
+  late List<String> logged;
+
+  Future<void> boot({String version = '2025-11-25'}) async {
+    slowStarted = Completer<void>();
+    slowFinished = Completer<bool>();
+    store = _Watched();
+    logged = [];
+    server = testServer();
+    app = Application.configure(basePath: '.')
+        .withEnv({
+          'APP_ENV': 'testing',
+          'APP_URL': 'https://shop.example.com',
+          'DB_DATABASE': ':memory:',
+          'MCP_STREAM_POLL': '20ms',
+          'MCP_SESSION_STORE': 'watched',
+        })
+        .withCacheStore('watched', (_) => store)
+        .withMcp(servers: [server])
+        .withRouting(web: (router) => router.mcp('/mcp', server: server))
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    app.container.instance<Logger>(Logger(handlers: [_Lines(logged)]));
+    mcp = McpTestClient(TestClient(app), protocolVersion: version);
+    await mcp.initialize();
+  }
+
+  Future<McpSessionStore> sessions() => app.run(
+    () async => McpSessionStore(
+      server,
+      cache: Cache.store('watched'),
+      ttl: const Duration(minutes: 5),
+    ),
+  );
+
+  Map<String, Object?> slow(Object id, int milliseconds) =>
+      McpTestClient.jsonRpcRequest(id, 'tools/call', {
+        'name': 'slow',
+        'arguments': {'ms': milliseconds},
+      });
+
+  Future<void> wait(int milliseconds) =>
+      Future<void>.delayed(Duration(milliseconds: milliseconds));
+
+  test('two calls of one id in a batch leave nothing behind that goes on '
+      'asking the store', () async {
+    await boot(version: '2025-03-26');
+    await mcp.post([slow(5, 30), slow(5, 120)]);
+    final asked = store.reads;
+    await wait(300);
+    expect(store.reads, asked);
+  });
+
+}
+
+final class _Lines implements LogHandler {
+  _Lines(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void handle(LogRecord record) => lines.add(record.message);
+
+  @override
+  Future<void> close() async {}
+}
+
+/// A cache that counts its reads, holds back the writing of a session while
+/// [hold] is set, and refuses the keys with [refuse] in them.
+final class _Watched implements ReplacingCacheStore, TouchableCacheStore {
+  final MemoryStore _store = MemoryStore();
+  final Set<String> keys = {};
+  int reads = 0;
+  Completer<void>? hold;
+  String? refuse;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> get(String key) {
+    reads++;
+    return _store.get(key);
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    if (refuse case final part? when key.contains(part)) {
+      throw StateError('no room');
+    }
+    if (key.endsWith('.session')) {
+      await hold?.future;
+    }
+    keys.add(key);
+    await _store.put(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (key.endsWith('.session')) {
+      await hold?.future;
+    }
+    return _store.replace(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<bool> touch(String key, Duration ttl) => _store.touch(key, ttl);
+
+  @override
+  Future<bool> forget(String key) => _store.forget(key);
+
+  @override
+  Future<int> increment(String key, [int by = 1]) => _store.increment(key, by);
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _store.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _store.releaseLock(name, owner);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
