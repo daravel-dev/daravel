@@ -842,7 +842,9 @@ final class QueryBuilder implements Subquery {
     return _add(JsonWhere(column, 'length', operator, actual, boolean: 'OR'));
   }
 
-  /// `whereAny(['a','b'], 'like', '%x%')` — any column matches.
+  /// `whereAny(['a','b'], 'like', '%x%')` — any column matches. Without
+  /// [columns] none does, so no row, as [whereIn] of an empty list; Laravel
+  /// leaves the condition out.
   QueryBuilder whereAny(List<String> columns, String operator, Object? value) =>
       _anyOf(columns, operator, value, 'AND');
 
@@ -883,11 +885,13 @@ final class QueryBuilder implements Subquery {
     String operator,
     Object? value,
     String boolean,
-  ) => whereNested((q) {
-    for (final column in columns) {
-      q.orWhere(column, operator, value);
-    }
-  }, boolean);
+  ) => columns.isEmpty
+      ? whereRaw('0 = 1', const [], boolean)
+      : whereNested((q) {
+          for (final column in columns) {
+            q.orWhere(column, operator, value);
+          }
+        }, boolean);
 
   QueryBuilder _noneOf(
     List<String> columns,

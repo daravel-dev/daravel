@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - `chunk()`, `chunkById()` and `lazy()` (and `streamJson()`, an Excel export from a query) keep to the `limit()` and `offset()` of their query, where they read every row of it: a walk that carries a limit which had no effect now ends there. A size below 1 is an `ArgumentError`, also the 0 with which `chunk()` and `chunkById()` did nothing.
+- `whereAny()` and `orWhereAny()` over an empty list of columns match no row (`0 = 1`), as `whereIn()` of an empty list, where Laravel and the releases before leave the condition out. A search over columns that are worked out at run time finds nothing when there are none: leave the call out where it has to find every row.
 
 ### Fixed
 
@@ -8,3 +9,4 @@
 - `cursorPaginate()` on a query with `offset()` passes over those rows on the first page alone. Every later page left out as many rows again, which no page showed.
 - `lazy()` and `chunk()` refuse a size below 1 before they read: `lazy(0)` sent the same empty query for ever, and a negative size gave the same rows again and again.
 - `whereRaw()`, `selectRaw()`, `havingRaw()`, `orderByRaw()` (with their `or` forms) and `DB.raw()` keep the bindings as they are when called. They held the caller's own list, so that a list filled anew for the next query changed the one before, also a subquery that another query held already: a delete removed the rows of the next batch.
+- `whereAny([], ...)` is no condition that vanishes: with an empty list of columns it was left out, and a `delete()` or `update()` behind it wrote the whole table. `whereAll([])` and `whereNone([])` hold for every row, as before.
