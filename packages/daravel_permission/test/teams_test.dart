@@ -3252,6 +3252,17 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       await copy.save();
       expect((await Role.findByName('editor')).id, isNot(admin.id));
     });
+    // The column stays when teams are turned off.
+    final off = await boot(env: const {});
+    await off.run(() async {
+      if ((await Schema.builder()).grammar.dialect == SqlDialect.postgres) {
+        return;
+      }
+      final read = await Role.findByName('admin');
+      final copy = read.replicate()..setAttr('name', 'writer');
+      await copy.save();
+      expect((await Role.findByName('writer')).id, isNot(read.id));
+    });
   });
 
   group('a role given once teams are turned off names no team: on a pivot', () {

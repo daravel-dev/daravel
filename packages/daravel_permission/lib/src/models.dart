@@ -316,13 +316,18 @@ final class Role extends Model {
         : names.contains(permission);
   }
 
-  /// Without `global_role` while `PERMISSION_TEAMS` is on: MySQL before
-  /// 8.0.13 keeps the index of the global role names on a generated column
-  /// of that name, shows it among the attributes, and refuses it in an
-  /// insert. With teams off a column of that name is the application's.
+  /// Without `global_role` for a role that has a team column, whether
+  /// `PERMISSION_TEAMS` is on or not: MySQL before 8.0.13 keeps the index of
+  /// the global role names on a generated column of that name, shows it among
+  /// the attributes, and refuses it in an insert. On a table without teams a
+  /// column of that name is the application's.
   @override
   Model replicate({List<String> except = const []}) => super.replicate(
-    except: [if (_registrar()?.teams ?? false) 'global_role', ...except],
+    except: [
+      if (attributes.containsKey(_registrar()?.teamsKey ?? 'team_id'))
+        'global_role',
+      ...except,
+    ],
   );
 
   @override
