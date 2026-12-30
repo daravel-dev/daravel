@@ -1275,7 +1275,6 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     final now = DateTime.now();
     var fresh = 0;
     if (_missing(now) case (final parts, :final all)) {
-      var more = false;
       for (final missing in parts) {
         final rows = await missing.orderBy('id').limit(_batch).get();
         for (final row in rows) {
@@ -1283,9 +1282,16 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           fresh++;
           hand(row);
         }
-        more = more || rows.length == _batch;
+        if (rows.length == _batch) {
+          // More of them: what comes after those is for the next read, which
+          // looks for all of them again.
+          if (all) {
+            _lookedAt = DateTime.fromMillisecondsSinceEpoch(0);
+          }
+          return fresh;
+        }
       }
-      if (all && !more) {
+      if (all) {
         // Given up once they were looked for after that time, not before: a
         // frame may have come since the last look.
         _gaps.removeWhere((gap) => now.difference(gap.since) > kept);

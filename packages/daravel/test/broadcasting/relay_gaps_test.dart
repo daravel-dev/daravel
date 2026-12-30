@@ -115,6 +115,17 @@ void main() {
     });
   });
 
+  test('more late messages than one read takes come in their order', () async {
+    await reading((delivered, commit, _) async {
+      await commit([for (var id = 1002; id <= 1502; id += 2) id]);
+      await until(() => delivered.length == 251);
+      delivered.clear();
+      await commit([...ids(1, 1001), 1501, 1503]);
+      await until(() => delivered.length == 1003);
+      expect(delivered, texts([...ids(1, 1001), 1501, 1503]));
+    });
+  });
+
   test('a message committed late is delivered also behind hundreds of ids that '
       'never come', () async {
     await reading((delivered, commit, _) async {
