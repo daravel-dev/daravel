@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
+import 'interacts_with_media.dart';
 import 'media.dart';
 import 'media_library.dart';
 
@@ -141,12 +142,19 @@ final class MediaCleanCommand extends DaravelCommand {
         if (owner == null) {
           continue;
         }
-        final expected = {
-          for (final conversion in MediaLibrary.conversionsOf(owner, item))
-            if (conversion.shouldBePerformedOn(item.collectionName))
-              item.path(conversion.name),
-        };
-        for (final file in await disk.files('${item.directory}/conversions')) {
+        final files = await disk.files('${item.directory}/conversions');
+        final expected = _conversionsOf(owner, item);
+        if (expected.containsAll(files)) {
+          continue;
+        }
+        // Renamed since the page was read, its files have other names now.
+        // Those of one that is deleted are looked at below.
+        final row = await Media.query().whereKey(item.id).first();
+        if (row == null) {
+          continue;
+        }
+        expected.addAll(_conversionsOf(owner, row));
+        for (final file in files) {
           if (!expected.contains(file)) {
             await remove(file);
           }
@@ -189,6 +197,13 @@ final class MediaCleanCommand extends DaravelCommand {
     return 0;
   });
 }
+
+/// The files of the conversions that [owner] defines for [media].
+Set<String> _conversionsOf(InteractsWithMedia owner, Media media) => {
+  for (final conversion in MediaLibrary.conversionsOf(owner, media))
+    if (conversion.shouldBePerformedOn(media.collectionName))
+      media.path(conversion.name),
+};
 
 /// How long a directory without a row is left alone after a file in it was
 /// written: the row may be of a transaction that has not ended.

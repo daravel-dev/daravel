@@ -63,6 +63,34 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  test('the conversions of a media that is renamed meanwhile stay', () async {
+    late Media media;
+    await app.run(() async {
+      media = await note
+          .addMediaFromBytes(base64.decode(_png), fileName: 'old.png')
+          .toMediaCollection('images');
+    });
+    // Between the look for the rows and that for their files.
+    _Note.read = () => app.run(() async {
+      _Note.read = null;
+      final row = await Media.query().findOrFail(media.id);
+      row.setAttr('file_name', 'new.png');
+      await row.save();
+    });
+    addTearDown(() => _Note.read = null);
+
+    expect(await clean(), 0);
+    expect(_Note.read, isNull);
+    final directory = '${media.id}/conversions';
+    expect(stored('$directory/new-thumb.jpg').existsSync(), isTrue);
+
+    // One that no model defines goes, all the same.
+    old('$directory/new-before.jpg');
+    expect(await clean(), 0);
+    expect(stored('$directory/new-before.jpg').existsSync(), isFalse);
+    expect(stored('$directory/new-thumb.jpg').existsSync(), isTrue);
+  });
+
   test('directories that are not of the library stay', () async {
     final others = [
       '2024/invoices/receipt.pdf',
@@ -138,13 +166,38 @@ void main() {
   });
 }
 
+const String _png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+    '+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
 final class _Note extends Model with InteractsWithMedia {
   static final ModelDefinition<_Note> definition = ModelDefinition<_Note>(
     table: 'notes',
     factory: _Note.new,
     fillable: ['title'],
+    observers: [const _Reads()],
   );
+
+  /// Runs when a note is read.
+  static Future<void> Function()? read;
 
   @override
   ModelDefinition<_Note> get modelDefinition => definition;
+
+  @override
+  void registerMediaConversions([Media? media]) =>
+      addMediaConversion('thumb')
+          .width(1)
+          .nonQueued()
+          .performOnCollections(['images']);
+}
+
+final class _Reads extends ModelObserver<_Note> {
+  const _Reads();
+
+  @override
+  Future<bool?> retrieved(_Note note) async {
+    await _Note.read?.call();
+    return null;
+  }
 }
