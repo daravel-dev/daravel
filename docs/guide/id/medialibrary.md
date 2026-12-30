@@ -796,12 +796,22 @@ tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
 setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
-<!-- sha256:b5567aecbe3f -->
+<!-- sha256:ff55e49b32b1 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Membuat ulang konversi setelah definisinya berubah |
 | `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris |
+
+`media:clean` boleh dijalankan saat berkas sedang ditambahkan, dan pada disk
+yang juga berisi selain media. Sebuah direktori hanya dihapus bila namanya
+adalah id yang tidak dimiliki baris `media` mana pun, apa pun disk yang
+disebut baris itu, dan isinya memang yang disimpan pustaka ini: satu berkas,
+`conversions`, dan `responsive-images` milik Spatie. Direktori dengan berkas
+yang ditulis dalam satu jam terakhir juga dibiarkan, sebab baris dari unggahan
+di dalam transaksi belum terlihat sebelum commit; dijalankan berikutnya baru
+dihapus. Setiap direktori tanpa baris yang dibiarkan dicetak sebagai `Left`,
+beserta alasannya.
 
 ## Pengaturan
 <!-- sha256:d8f91d277e36 -->

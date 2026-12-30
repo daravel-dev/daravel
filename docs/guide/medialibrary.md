@@ -750,6 +750,15 @@ waits about a minute; each waiting media holds its original in memory.
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Generates the conversions again, after their definitions changed |
 | `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row |
 
+`media:clean` may run while files are added, and on a disk that holds more
+than media. It deletes a directory only when it is named after an id that
+no row of `media` has, whatever disk that row names, and holds what the
+library stores: one file, `conversions` and Spatie's `responsive-images`. One
+with a file written within the last hour stays too, since the row of an
+upload in a transaction is not to be seen before the commit; the next run
+takes it. Each directory without a row that stays is listed as `Left`, with
+the reason.
+
 ## Settings
 
 | Variable | Default | |

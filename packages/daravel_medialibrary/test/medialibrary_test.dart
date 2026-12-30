@@ -668,7 +668,8 @@ void main() {
     stored('${media.id}/conversions/r-old.jpg').writeAsBytesSync([1]);
     stored('999/orphan.jpg')
       ..parent.createSync(recursive: true)
-      ..writeAsBytesSync([1]);
+      ..writeAsBytesSync([1])
+      ..setLastModifiedSync(DateTime.now().subtract(const Duration(hours: 2)));
 
     Future<int?> dartisan(List<String> args) =>
         DartisanRunner(build, commands: mediaLibraryCommands).run(args);
@@ -704,7 +705,10 @@ void main() {
     for (final id in [1001, 1600, 1601]) {
       stored('$id/r.jpg')
         ..parent.createSync(recursive: true)
-        ..writeAsBytesSync([1]);
+        ..writeAsBytesSync([1])
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(hours: 2)),
+        );
     }
 
     final reads = <String>[];

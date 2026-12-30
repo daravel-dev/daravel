@@ -155,13 +155,13 @@ final class MediaCleanCommand extends DaravelCommand {
       return true;
     });
 
-    // Directories named after a media id that no row has any more.
+    // Directories named after a media id that no row has any more, whatever
+    // disk the row names: another application may call this one otherwise.
     final directories = [
       for (final directory in await disk.directories(
         MediaLibrary.config.prefix,
       ))
-        if (int.tryParse(directory.split('/').last) case final id?)
-          (id, directory),
+        if (_mediaIdOf(directory) case final id?) (id, directory),
     ];
     for (var from = 0; from < directories.length; from += _chunk) {
       final part = directories.skip(from).take(_chunk).toList();
@@ -170,17 +170,17 @@ final class MediaCleanCommand extends DaravelCommand {
             in await DB
                 .table('media')
                 .whereIn('id', [for (final (id, _) in part) id])
-                .whereNested(
-                  (q) => q
-                      .where('disk', diskName)
-                      .orWhere('conversions_disk', diskName),
-                )
                 .select(['id'])
                 .get())
           int.parse('${row['id']}'),
       };
       for (final (id, directory) in part) {
-        if (!kept.contains(id)) {
+        if (kept.contains(id)) {
+          continue;
+        }
+        if (await _whyLeft(disk, directory) case final reason?) {
+          stdout.writeln('Left $directory: $reason.');
+        } else {
           await remove(directory, directory: true);
         }
       }
@@ -188,4 +188,47 @@ final class MediaCleanCommand extends DaravelCommand {
     stdout.writeln('${dryRun ? 'Would delete' : 'Deleted'} $deleted path(s).');
     return 0;
   });
+}
+
+/// How long a directory without a row is left alone after a file in it was
+/// written: the row may be of a transaction that has not ended.
+const Duration _unended = Duration(hours: 1);
+
+/// The media id that [directory] is named after, written as the library
+/// writes one: `7`, not `0007`.
+int? _mediaIdOf(String directory) {
+  final name = directory.split('/').last;
+  final id = int.tryParse(name);
+  return id != null && id > 0 && '$id' == name ? id : null;
+}
+
+/// Why `media:clean` leaves [directory], which no row of `media` has; null
+/// when it is one of a media that is gone: one file, and beside it only the
+/// directories of the conversions and of Spatie's responsive images.
+Future<String?> _whyLeft(Disk disk, String directory) async {
+  final files = await disk.files(directory, true);
+  if (files.isEmpty) {
+    return 'it holds no file, or one that is still written';
+  }
+  var originals = 0;
+  for (final file in files) {
+    final inside = file.substring(directory.length + 1).split('/');
+    if (inside.length == 1) {
+      originals++;
+    } else if (inside.first != 'conversions' &&
+        inside.first != 'responsive-images') {
+      return 'it is not a directory of the media library';
+    }
+  }
+  if (originals > 1) {
+    return 'it is not a directory of the media library';
+  }
+  final since = Clock.now().subtract(_unended);
+  for (final file in files) {
+    if ((await disk.lastModified(file)).isAfter(since)) {
+      return 'it was written within the last hour, and its transaction may '
+          'not have ended';
+    }
+  }
+  return null;
 }
