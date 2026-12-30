@@ -58,7 +58,7 @@ Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang 
 ---
 
 ## Mengapa Daravel?
-<!-- sha256:90693f7d9a4b -->
+<!-- sha256:0c3215d68b1e -->
 
 <p align="center"><img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-runtime.svg" alt="Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes." width="100%"></p>
 
@@ -68,9 +68,9 @@ main isolate; dengan `--processes=P`, masing-masing dari P proses punya coordina
 
 1. **Satu bundle native.** `dartisan build` mengompilasi aplikasi ahead-of-time menjadi kode
    mesin, dengan SQLite disertakan lewat build hook. Server tidak butuh Dart SDK, PHP-FPM, runtime
-   Node.js, maupun source code. Server menjawab request pertamanya sekitar 14 ms setelah
-   dijalankan, dan worker isolate berbagi kode yang sudah dikompilasi: sekitar 11 MB memori saat
-   idle dengan satu worker, 12 MB dengan empat.
+   Node.js, maupun source code. Server menjawab request pertamanya sekitar 11 ms setelah
+   dijalankan, dan worker isolate berbagi kode yang sudah dikompilasi: sekitar 23 MB memori saat
+   idle dengan satu worker, 25 MB dengan empat.
 2. **Tanpa reflection, tanpa langkah code generation.** `dart:mirrors` tidak ada di biner AOT, dan
    Daravel juga tidak butuh `build_runner`. `dartisan make:*` dan `model:sync` menulis Dart biasa
    ke registry dan region accessor yang eksplisit, sehingga compiler melihat persis kode yang Anda
@@ -106,10 +106,14 @@ main isolate; dengan `--processes=P`, masing-masing dari P proses punya coordina
 
 Diukur, bukan diklaim:
 [`bench/`](https://github.com/daravel-dev/daravel/blob/main/bench/README.md) mem-build server
-secara AOT dan melaporkan setiap skenario relatif terhadap server `dart:io` polos di run yang sama. Angka di atas berasal dari
-workflow benchmark di runner Linux GitHub Actions dengan 4 CPU, tempat `GET /ping` Daravel
-mencapai 55% throughput `dart:io` polos dengan satu isolate dan 78% dengan empat (generator beban
-berbagi mesin yang sama).
+secara AOT dan melaporkan setiap skenario relatif terhadap server `dart:io` polos di run yang sama. Angka di atas adalah
+median dari tiga kali menjalankan workflow benchmark (31 Desember 2026, 1.36.2) di runner Linux
+GitHub Actions dengan 4 CPU, tempat generator beban berbagi mesin yang sama. Di sana `GET /ping`
+Daravel mencapai 105% throughput `dart:io` polos dengan satu isolate dan 113% dengan empat (tiap
+run memberi 82% sampai 105% dan 97% sampai 129%), dan pada engine native 2,8 dan 2,0 kalinya.
+[Halaman benchmark](https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/benchmarks.md)
+menyandingkan kedua engine dengan Laravel, klasik dan di Octane, Laravel Go, dan Laravel Rust,
+dengan database di jalurnya.
 
 ---
 

@@ -49,7 +49,7 @@ in it, and elsewhere in Dart.
 
 1. **No SDK or Runtime on the Host:**
    Production servers do not need the Dart SDK, runtime interpreters, or massive dependency folders like `vendor/` or `node_modules/`. The bundle runs as it is on a Linux host with glibc 2.34 or newer.
-2. **Fast Cold Starts (*about 14 ms to the first response*):**
+2. **Fast Cold Starts (*about 11 ms to the first response*):**
    Without per-request bootstrapping penalties (PHP) or V8 engine startup times (Node.js), Daravel executes compiled machine code immediately. This is ideal for serverless autoscaling platforms like **Google Cloud Run, AWS Fargate, and Kubernetes KEDA** that scale to zero.
 3. **Slim Container Images:**
    Daravel runs inside minimal *Distroless* or *Debian Slim* images: with `dartisan build --docker --distroless`, a new project's image is about 84 MB ([Docker](#docker)), with no interpreter, extensions or `vendor/` to ship as a PHP-FPM image does, which shortens CI/CD transfers and lowers container registry costs.

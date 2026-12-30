@@ -63,8 +63,8 @@ hands each connection to a worker. The supervisor and the coordinator share the 
 
 1. **One native bundle.** `dartisan build` compiles the application ahead of time into machine
    code, with SQLite bundled by a build hook. The server needs no Dart SDK, PHP-FPM or Node.js
-   runtime, and no source code. It answers its first request about 14 ms after starting, and
-   worker isolates share the compiled code: about 11 MB of idle memory with one worker, 12 MB
+   runtime, and no source code. It answers its first request about 11 ms after starting, and
+   worker isolates share the compiled code: about 23 MB of idle memory with one worker, 25 MB
    with four.
 2. **No reflection, no code generation step.** `dart:mirrors` does not exist in AOT binaries, and
    Daravel does not need `build_runner` either. `dartisan make:*` and `model:sync` write plain Dart
@@ -99,10 +99,14 @@ hands each connection to a worker. The supervisor and the coordinator share the 
 
 Measured, not claimed:
 [`bench/`](https://github.com/daravel-dev/daravel/blob/main/bench/README.md) builds the servers
-AOT and reports every scenario relative to a plain `dart:io` server in the same run. The numbers above come from the
-benchmark workflow on a 4-CPU GitHub Actions Linux runner, where Daravel's `GET /ping` reaches
-55% of plain `dart:io` throughput with one isolate and 78% with four (the load generator
-shares the machine).
+AOT and reports every scenario relative to a plain `dart:io` server in the same run. The numbers above are the
+medians of three runs of the benchmark workflow (31 December 2026, 1.36.2) on 4-CPU GitHub Actions
+Linux runners, where the load generator shares the machine. There Daravel's `GET /ping` reaches
+105% of plain `dart:io` throughput with one isolate and 113% with four (the runs gave 82% to 105%
+and 97% to 129%), and on the native engine 2.8 and 2.0 times it. The
+[benchmarks page](https://github.com/daravel-dev/daravel/blob/main/docs/guide/benchmarks.md) sets
+both engines beside Laravel, classic and on Octane, Laravel Go and Laravel Rust, with databases in
+the path.
 
 ---
 

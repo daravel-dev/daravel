@@ -914,11 +914,12 @@ ditampilkan Pulse sebagai kartu *Reverb*. `PusherServer(observer:)`
 menerima `PusherObserver` buatan Anda sendiri.
 
 ## Kapasitas
-<!-- sha256:5acc0c18ddae -->
+<!-- sha256:9d944ad799f8 -->
 
 `bench/interop/connections.sh` membuka koneksi Echo idle ke build AOT,
 semuanya berlangganan satu channel, lalu mengukur waktu satu event sampai
-ke semuanya. Dengan 10 000 koneksi:
+ke semuanya. Dengan 10 000 koneksi, diukur dengan 1.11 pada Oktober 2026
+(server 1.36 memakai sekitar 23 MB saat idle):
 
 | | Memori (RSS) | Satu event ke semua |
 | :-- | --: | --: |

@@ -879,7 +879,8 @@ Pulse shows as its *Reverb* card. `PusherServer(observer:)` takes a
 
 `bench/interop/connections.sh` opens idle Echo connections against the AOT
 build, all subscribed to one channel, and times one event reaching every
-one of them. With 10 000 connections:
+one of them. With 10 000 connections, measured with 1.11 in October 2026
+(a server of 1.36 idles at about 23 MB):
 
 | | Memory (RSS) | One event to all |
 | :-- | --: | --: |

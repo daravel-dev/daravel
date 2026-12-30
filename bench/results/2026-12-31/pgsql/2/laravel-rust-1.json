@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "date": "2026-12-30T19:39:18.887401Z",
+    "os": "linux Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+    "cpus": 16,
+    "duration_s": 6,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 41487,
+      "errors": 0,
+      "rps": 6890,
+      "p50_us": 9175,
+      "p95_us": 10590,
+      "p99_us": 11928,
+      "server_cores": 0.99,
+      "client_cores": 1.18,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 13986,
+      "errors": 0,
+      "rps": 2320,
+      "p50_us": 27329,
+      "p95_us": 30130,
+      "p99_us": 32065,
+      "server_cores": 0.74,
+      "client_cores": 0.43,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 4820,
+      "errors": 0,
+      "rps": 792,
+      "p50_us": 79052,
+      "p95_us": 95167,
+      "p99_us": 109189,
+      "server_cores": 0.59,
+      "client_cores": 0.24,
+      "client_limit": 12
+    }
+  ]
+}

@@ -12,22 +12,28 @@ for Rust, doing the same work. The harness and the internal targets are in
 
 ## What is compared
 
-Five servers answer the same seven endpoints, on the same database and the
+Each server answers the same seven endpoints, on the same database and the
 same cores:
 
-- **Daravel**: the AOT build, with 1 and 4 worker isolates.
+- **Daravel**: the AOT build on each of its two HTTP engines: `dart:io`,
+  the default, and [native](deployment.md#native-http-engine-experimental)
+  (`DARAVEL_ENGINE=native`). A worker is an isolate.
+- **An earlier Daravel**, when the run names one: the AOT build of its tag,
+  so that two versions are compared on one machine, in one run.
 - **Laravel Octane**: Laravel 12 on PHP 8.4 with OPcache, on FrankenPHP's
-  worker mode (the application stays in memory between requests), with 1
-  and 4 workers.
+  worker mode (the application stays in memory between requests).
 - **Laravel classic**: the same Laravel on FrankenPHP without worker mode,
   which boots the application for every request, as php-fpm does. It has
   no worker setting and uses every core the servers have.
 - **Laravel Go** and **Laravel Rust**: Laravel's own frameworks for those
   languages, both betas when this was written, at the versions pinned in
-  `bench/laravel-go/` and `bench/laravel-rust/`, with 1 and 4 workers. A
-  worker is a thread that runs Go code (`GOMAXPROCS`) or a Tokio worker
-  thread (`TOKIO_WORKER_THREADS`): neither framework has a setting of its
-  own for it.
+  `bench/laravel-go/` and `bench/laravel-rust/`. A worker is a thread that
+  runs Go code (`GOMAXPROCS`) or a Tokio worker thread
+  (`TOKIO_WORKER_THREADS`): neither framework has a setting of its own for
+  it.
+
+Each is measured with one worker, and with as many as the run is given (four
+unless it says otherwise).
 
 | Scenario | Endpoint | Work |
 | :-- | :-- | :-- |
@@ -65,34 +71,47 @@ writes the results into `bench/results/<date>-<host>/`:
    side; it names the CPU by family, cores and threads, says whether the
    machine is virtualised, and leaves out the memory, the governor, the
    kernel, the Docker version and the load and containers before the run.
-2. **Five runs** of every scenario, 10 seconds each after a 2-second
-   warm-up, at 64 keep-alive connections. A table gives the median, with the
+2. **Several runs** of every scenario, five of 10 seconds each unless the
+   settings say otherwise, after a 2-second warm-up, at 64 keep-alive
+   connections. Each run begins with another server, so that none is always
+   the first on a cool machine. A table gives the median, with the
    lowest and highest run beside it, so one noisy run shows as spread
    instead of moving the number. A second table gives the cores each
    server kept busy: its CPU time over the time of the load.
-3. **PostgreSQL**: the scenarios that query (2 to 4, and the overloads of
-   scenarios 11 and 12), five runs again, against a fresh PostgreSQL 17 server.
-4. **Overload**: Daravel alone (Laravel has no equivalent) flooded with
-   512 connections on scenario 2's endpoint, without a limit, with
-   `HTTP_MAX_IN_FLIGHT` and with `HTTP_MAX_QUEUE_DELAY` added
+3. **Noise**: one server is measured again at the beginning and at the end
+   of each run. The report says how far it differs from itself, and a
+   difference between two servers that is no larger says nothing.
+4. **PostgreSQL**: the scenarios that query (2 to 4, and the overloads of
+   scenarios 11 and 12), as many runs again, against a fresh PostgreSQL 17
+   server.
+5. **Overload**: Daravel alone (Laravel has no equivalent) flooded with
+   512 connections on scenario 2's endpoint, without a limit, with none set
+   (what a server does by itself in production; the runs below were made
+   before this one was added), with `HTTP_MAX_IN_FLIGHT` and with
+   `HTTP_MAX_QUEUE_DELAY` added
    ([load shedding](deployment.md#load-shedding)): goodput, p99 of the
-   successful requests and the share refused with `503`, five runs. Twice:
+   successful requests and the share refused with `503`, in every run. Twice:
    with clients that retry at once (closed loop, scenario 11), and at a
    fixed arrival rate 1.5 times the capacity from clients that do not
    (open loop, scenario 12), the load that shedding is meant for.
-5. **A saturation curve**: `/ping` and the JSON scenario at 16, 64, 256 and
-   1 024 connections, with plain `dart:io` as the ceiling for `/ping`.
-6. **A second load generator**: [oha](https://github.com/hatoo/oha),
+6. **A saturation curve**: `/ping` and the JSON scenario at 16, 64, 256 and
+   1 024 connections, with plain `dart:io` beside them for `/ping`.
+7. **A second load generator**: [oha](https://github.com/hatoo/oha),
    written in Rust (pinned version, checksum verified), measures Daravel,
    Octane, Laravel Go and Laravel Rust on the GET scenarios. If its numbers and the harness's agree,
    the results do not come from the Dart load generator.
-7. **The raw data**: the JSON of every run stays next to `report.md` and
+8. **The raw data**: the JSON of every run stays next to `report.md` and
    `summary.json`.
 
 The servers (and PostgreSQL) get as many physical cores as the larger
 worker count, one thread of each, and the load generators every thread of
 the other cores, so they never compete for a core, and four workers have
 four cores whatever a server runs outside its workers.
+
+The load generator writes prepared requests to bare sockets and reads no more
+of an answer than its status and its end. Where it had no core left while the
+server still had, the number has a `≥` before it: the server can do that, and
+perhaps more.
 
 ### Differences that remain
 
@@ -131,79 +150,78 @@ The first two favour Laravel.
 
 ### Published runs
 
-**2026-12-07**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-07/report.md)
+**2026-12-31**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31/report.md)
 and raw data in
-[`bench/results/2026-12-07/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-07).
-An AMD EPYC, 24 cores / 48 threads, bare metal; the servers on CPUs 4–7,
-the load generators on CPUs 8–23 and 32–47. The machine was not given to the
-run alone: other processes could run on the same cores. Daravel 1.27.15,
-five runs of 10 seconds per scenario.
+[`bench/results/2026-12-31/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31).
+Daravel 1.36.2 on both engines, beside Daravel 1.27.15, the version of the
+run below, and Laravel Go and Laravel Rust 0.2.0, both betas. A laptop with
+an Intel Core i7 (8 cores / 16 threads), Linux in WSL2, no other containers
+running; the servers on two cores, the load generators on the other six.
+Five runs of 6 seconds per scenario. The numbers are this machine's: read
+the ratios.
 
-Four workers, 64 connections, median of the five runs:
+Two workers, 64 connections, requests per second, median of the five runs:
 
-| Scenario | Daravel | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
-| :-- | --: | --: | --: | --: | --: |
-| `GET /ping` | 47 914 req/s | 5 244 req/s | 2 153 req/s | 72 078 req/s | 174 270 req/s |
-| JSON + one query | 27 425 req/s | 3 894 req/s | 1 368 req/s | 27 417 req/s | 62 004 req/s |
-| validation + insert | 3 374 req/s | 2 412 req/s | 1 090 req/s | 6 565 req/s | 8 246 req/s |
-| eager loading (20 posts) | 3 887 req/s | 908 req/s | 594 req/s | 4 122 req/s | 1 605 req/s |
-| rate limited route | 39 985 req/s | 4 140 req/s | 1 896 req/s | 59 909 req/s | 123 083 req/s |
-| token + rate limit + cache | 13 825 req/s | 2 499 req/s | 1 065 req/s | 17 626 req/s | 31 904 req/s |
-| login (bcrypt) | 80 req/s | 78 req/s | 75 req/s | 70 req/s | 68 req/s |
-| PostgreSQL: JSON + one query | 13 605 req/s | 3 193 req/s | 491 req/s | 25 695 req/s | 37 659 req/s |
-| PostgreSQL: validation + insert | 5 978 req/s | 2 055 req/s | 444 req/s | 8 349 req/s | 10 242 req/s |
-| PostgreSQL: eager loading | 1 006 req/s | 804 req/s | 311 req/s | 3 843 req/s | 7 043 req/s |
+| Scenario | Daravel, native | Daravel, `dart:io` | Daravel 1.27.15 | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| `GET /ping` | 29 886 | 13 895 | 8 931 | 1 268 | 582 | 14 925 | 23 687 |
+| JSON + one query | 17 799 | 9 253 | 6 626 | 994 | 388 | 7 138 | 12 107 |
+| validation + insert | 4 624 | 3 068 | 2 611 | 716 | 295 | 2 653 | 2 636 |
+| eager loading (20 posts) | 2 395 | 2 045 | 1 134 | 225 | 162 | 1 226 | 1 496 |
+| rate limited route | 24 710 | 13 924 | 9 885 | 1 016 | 516 | 12 341 | 17 393 |
+| token + rate limit + cache | 9 828 | 6 462 | – | 664 | 308 | 4 729 | 7 732 |
+| login (bcrypt) | 36 | 36 | 36 | 35 | 34 | 32 | 31 |
+| PostgreSQL: JSON + one query | 9 707 | 5 047 | 3 228 | 593 | 163 | 5 734 | 7 394 |
+| PostgreSQL: validation + insert | 2 268 | 2 115 | 1 194 | 336 | 141 | 1 943 | 2 294 |
+| PostgreSQL: eager loading | 1 374 | 1 052 | 449 | 155 | 94 | 957 | 1 481 |
 
 What the run shows:
 
-- With four workers on SQLite, Daravel served 4.3 to 9.7 times Octane's throughput, except
-  validation + insert (1.4 times) and login, which hashing bounds.
-- With four workers, Laravel Go and Laravel Rust, both betas, were faster
-  than Daravel in most scenarios. On SQLite, Laravel Go was level on JSON + one query,
-  Laravel Rust was slower on eager loading, and both were slower on login;
-  on PostgreSQL both were 1.4 to 7 times Daravel, and Daravel's eager
-  loading was 1.3 times Octane's.
-- Load shedding at a fixed arrival rate above capacity (scenario 12), on
-  PostgreSQL with one worker: in every run 60% to 65% of the answered
-  requests were refused with `503` and none failed, and the p99 of the
-  successful ones was 19 to 42 ms in four runs of five and 1.2 to 1.3 s in
-  the fifth; without a limit the median p99 was 6.5 s. With four workers
-  it refused 53% to 54% of the answered requests, the median p99 was still
-  about 3.5 s, and every run had 17 000 to 20 000 errors. On SQLite no run
-  refused more than 1.8%, and every run had more than 20 000 errors:
-  requests still waiting in the load generator for a connection when the
-  run ended. With one worker few were refused because a `GET` refused with
-  `503` closed its keep-alive connection (fixed after this run), so the
-  clients reconnected and the worker's queue never looked full; with four
-  workers, about 128 connections each, a worker's queue stays under the
-  50 ms limit ([Load shedding](deployment.md#load-shedding)).
-- Each point of the saturation curve is one run. Daravel's `GET /ping` at
-  1 024 connections gave 17 792 req/s; three repeats of that point alone
-  afterwards, from the same tree, gave 29 530 to 29 939 req/s.
+- On `dart:io`, the default engine, Daravel served 4.3 to 13.7 times
+  Octane's throughput, except for login, which hashing bounds.
+- Beside 1.27.15 on the same engine, 1.36.2 served 1.2 to 1.8 times as much
+  on SQLite, login aside, and 1.6 to 2.3 times as much on PostgreSQL.
+- The native engine, still experimental, served 1.7 to 2.5 times Laravel Go
+  and 1.3 to 1.8 times Laravel Rust on SQLite, login aside. On PostgreSQL it
+  was 1.2 to 1.7 times Laravel Go, ahead of Laravel Rust on JSON + one query
+  and level with it on the other two, with a longer p99 on eager loading
+  (74 ms against 51).
+- Daravel on `dart:io` was 9% to 67% faster than Laravel Go in eight of the
+  ten scenarios and level with it on `GET /ping`; Laravel Go was 14% faster
+  on PostgreSQL's JSON + one query. Laravel Rust was faster than Daravel on
+  `dart:io` in seven of the ten.
+- With one worker on PostgreSQL, validation + insert was Daravel's weak
+  spot: 1 329 requests a second on the native engine and 1 303 on `dart:io`,
+  against 1 834 for Laravel Go and 2 320 for Laravel Rust.
+- On SQLite, which has one writer at a time, two workers inserted less than
+  one: 4 624 against 6 476 on the native engine.
+- Load shedding on PostgreSQL, one worker, 1.5 times the capacity from
+  clients that do not retry (scenario 12): with both limits 73% were
+  refused on the native engine and 47% on `dart:io`, no other request
+  failed, and the p99 of the successful ones was 22 and 16 ms; without a
+  limit it was over 4 s, with errors. Refusing costs throughput, and on the native
+  engine more than it has to: 4 162 requests a second succeeded, against
+  8 906 without a limit. There, requests that come together count as in
+  flight next to each other, also those that would end one after another.
+  On SQLite with two workers on `dart:io`, the p99 was still 2.7 s, with
+  errors: the load generator's 512 connections all waited, each within the
+  50 ms that the limit allows, and what was due waited for one of them.
+  Clients that retry at once (scenario 11) leave little: with one worker on
+  PostgreSQL, 157 successful requests a second on the native engine and 118
+  on `dart:io`, against 8 797 and 3 714 without a limit.
+- The same server measured at the beginning and at the end of each run
+  differed by up to 8.3%, so a smaller difference says nothing. In 15
+  comparisons oha gave 4% to 18% more than the table, the most for
+  `GET /ping` on the native engine.
 
-### Indicative run
-
-One run on 2026-10-26: WSL2 on a 16-thread laptop, with other containers
-running, 10 s per scenario, 64 connections, four workers, SQLite. A single
-run on a shared machine, so read the ratios rather than the absolute
-numbers.
-
-| Scenario | Daravel | Laravel Octane | Laravel classic |
-| :-- | --: | --: | --: |
-| `GET /ping` | 12 160 req/s | 2 254 req/s | 983 req/s |
-| JSON + one query | 9 594 req/s | 1 843 req/s | 720 req/s |
-| validation + insert | 2 918 req/s | 1 079 req/s | 551 req/s |
-| eager loading (20 posts) | 1 876 req/s | 440 req/s | 300 req/s |
-| rate limited route | 10 494 req/s | 1 721 req/s | 902 req/s |
-| login (bcrypt, cost 10) | 35 req/s (61 since 1.10) | 72 req/s | 68 req/s |
-
-With one worker Daravel served 6 to 10 times Octane's throughput on the
-first five scenarios. Login was the exception: `package:bcrypt` in pure
-Dart took 124 ms per hash where PHP's C bcrypt takes 70 ms. Since 1.10
-Daravel runs the system's C bcrypt on Linux (see [Hashing](auth.md#hashing));
-a second run of the login scenario on the same machine gave Daravel
-61 req/s, Octane 55 and classic 47, so login costs what it costs in
-Laravel.
+**2026-12-07**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-07/report.md)
+and raw data in
+[`bench/results/2026-12-07/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-07).
+Daravel 1.27.15 with four workers on an AMD EPYC (24 cores / 48 threads, bare
+metal). Do not compare its numbers with those above: it is another machine,
+and the load generator of that time was slower and could hold a fast server
+back. In that run, Daravel's `GET /ping` gave 47 914 requests a second,
+Octane's 5 244, Laravel Go's 72 078 and Laravel Rust's 174 270.
 
 For WebSocket connections (10 000 Laravel Echo clients on one server), see
 [Broadcasting](broadcasting.md#capacity).
