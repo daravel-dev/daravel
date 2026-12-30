@@ -1934,7 +1934,9 @@ final class QueryBuilder implements Subquery {
         ? const <String>[]
         : [for (final order in _ast.orders) _cursorKey(rows.first, order)];
     if (rows.isNotEmpty && _ast.joins.isNotEmpty) {
-      _ast.orders.forEach(_refuseNamesake);
+      for (final order in _ast.orders) {
+        _refuseNamesake(order, 'cursorPaginate()');
+      }
     }
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
@@ -2013,7 +2015,7 @@ final class QueryBuilder implements Subquery {
   /// the selection that has the name gives the value. One that is not known
   /// to be another column passes: a wildcard, an expression or another
   /// column under that alias, one that a join holds equal.
-  void _refuseNamesake(OrderClause order) {
+  void _refuseNamesake(OrderClause order, String method) {
     final column = (order.column as String).toLowerCase();
     if (!column.contains('.')) {
       return;
@@ -2045,7 +2047,7 @@ final class QueryBuilder implements Subquery {
           !column.endsWith('.$source') &&
           !_joinedAsEqual(source, column)) {
         throw CursorOrderError(
-          'cursorPaginate() needs each ordered column in the rows, and the '
+          '$method needs the column it goes on by in the rows, and the '
           '[$name] of the rows is [$source], not [${order.column}]. Select '
           '[${order.column}], and the other one under an alias.',
           order,
@@ -2241,7 +2243,9 @@ final class QueryBuilder implements Subquery {
   /// [callback] and then ends the work with a [StateError], as in Laravel.
   ///
   /// The limit and the offset of the query are those of all chunks together,
-  /// as in Laravel. A [size] below 1 is an [ArgumentError].
+  /// as in Laravel. A [size] below 1 is an [ArgumentError]. Over a join, rows
+  /// that hold another table's column under the name of [column] are a
+  /// [StateError]: select [column] under an [alias] there.
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
@@ -2253,6 +2257,7 @@ final class QueryBuilder implements Subquery {
     final key = alias ?? _rowName(column);
     // Qualified, a join may need it; a union's rows have the name alone.
     final by = _ast.unions.isEmpty ? column : key;
+    final joined = alias == null && query._ast.joins.isNotEmpty;
     Object? last;
     for (var page = 1; ; page++) {
       final q = query._walkPage(page, size)?.reorder(by);
@@ -2270,8 +2275,23 @@ final class QueryBuilder implements Subquery {
       if (rows.isEmpty) {
         return;
       }
+      final before = last;
       // Read before the callback, which may change the rows.
       last = rows.last[key];
+      if (joined) {
+        if (page == 1) {
+          query._refuseNamesake(OrderClause(by, 'ASC'), 'chunkById()');
+        }
+        // These rows lie behind the bound, or they are the same ones again.
+        if (before != null &&
+            (last == before || last is num && before is num && last < before)) {
+          throw StateError(
+            'The chunkById operation was aborted because the rows after '
+            '[$by] $before hold [$key] $last: it is the column of another '
+            'table. Select [$by] under an alias, and name that.',
+          );
+        }
+      }
       if (await callback(rows) == false) {
         return;
       }

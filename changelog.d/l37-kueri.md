@@ -4,6 +4,7 @@
 - `whereAny()` and `orWhereAny()` over an empty list of columns match no row (`0 = 1`), as `whereIn()` of an empty list, where Laravel and the releases before leave the condition out. A search over columns that are worked out at run time finds nothing when there are none: leave the call out where it has to find every row.
 - Breaking: `DB.table(...).truncate()` on PostgreSQL no longer adds `CASCADE`, which Laravel adds by default: a table that a foreign key of another one refers to is refused with a `QueryException` (`cannot truncate a table referenced in a foreign key constraint`), as on MySQL and MariaDB, and nothing is emptied. A seeder or a test that means the other tables too writes `truncate(cascade: true)`.
 - `cursorPaginate()` over a join throws a `CursorOrderError` where the rows hold another table's column under the name of the ordered one (`orderBy('posts.id')` with `authors.id` selected, or after `posts.*`): its cursors were made of the wrong value. Select the ordered column, and the other one under an alias (`authors.id as author_id`).
+- `chunkById(100, fn, column: 'posts.id')` over a join is a `StateError` where the rows hold another table's `id`, on the first page when the selection tells it, else at the first page that does not go on. Select the key under an alias and name it: `chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 ### Fixed
 
@@ -20,3 +21,4 @@
 - `update({'meta->ui->theme': 'dark'})` on PostgreSQL, MySQL and MariaDB writes the value also where the document has no `ui` yet: the objects above the path are made, as SQLite does. `jsonb_set` and `JSON_SET` leave the document as it is then, so the value was lost while the update counted the row. The SQL for a single key is as before; an item of a list (`meta->tags[3]->name`) is not made.
 - `paginate()` of a query that selects an aggregate in raw SQL (`selectRaw('COUNT(*) AS n')`) has the total of what it returns, one row. It counted the rows of the table and told of pages that do not exist, and on an empty table it left out the row with `n` 0.
 - The guide and the documentation of `upsert()` say that MySQL and MariaDB ignore its `uniqueBy`, as in Laravel: a row that meets another record at a second unique index changes that one.
+- `chunkById()` over a join does not go on from another table's column. With `column: 'posts.id'` and `authors.id` in the rows, the next chunk began after the author's id: the callback was given rows it had worked on already, without end when the ids stood still.

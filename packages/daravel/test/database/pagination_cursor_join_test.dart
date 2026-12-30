@@ -94,6 +94,64 @@ void cursorJoinTests(DatabaseOpener open) {
     expect(await walked(query), 2);
   });
 
+  group('chunkById() over a join', () {
+    Future<List<Object?>> worked(
+      QueryBuilder query, {
+      int size = 1,
+      String column = 'cj_posts.id',
+      String? alias,
+    }) async {
+      final done = <Object?>[];
+      await query.chunkById(
+        size,
+        (rows) {
+          done.addAll(rows.map((row) => row['post'] ?? row['id']));
+          return done.length < 9;
+        },
+        column: column,
+        alias: alias,
+      );
+      return done;
+    }
+
+    test('refuses the id of another table before any work', () async {
+      for (final columns in another.values) {
+        final done = <Object?>[];
+        await expectLater(
+          posts(columns).chunkById(1, done.addAll, column: 'cj_posts.id'),
+          throwsA(isA<CursorOrderError>()),
+        );
+        expect(done, isEmpty);
+      }
+    });
+
+    test('does no chunk twice where only the database knows', () async {
+      final done = <Object?>[];
+      await expectLater(
+        db
+            .table('cj_posts')
+            .join('cj_authors', 'cj_authors.id', '=', 'cj_posts.author_id')
+            .chunkById(1, (rows) {
+              done.addAll(rows);
+              return done.length < 9;
+            }, column: 'cj_posts.id'),
+        throwsStateError,
+      );
+      expect(done, hasLength(1));
+    });
+
+    test('goes on by its own column, or by the alias it is told', () async {
+      expect(await worked(posts(['cj_posts.id'])), [10, 20, 30]);
+      expect(
+        await worked(
+          posts(['cj_authors.id', 'cj_posts.id as post']),
+          alias: 'post',
+        ),
+        [10, 20, 30],
+      );
+    });
+  });
+
   final own = {
     'its own column': ['cj_posts.id', 'cj_authors.name'],
     'its own after the other': ['cj_authors.id', 'cj_posts.id'],
