@@ -5,7 +5,6 @@ import '../../foundation/container.dart';
 import '../../logging/logger.dart';
 import '../database_config.dart';
 import '../database_manager.dart';
-import '../query_executor.dart';
 import 'migration.dart';
 import 'schema_builder.dart';
 
@@ -65,11 +64,27 @@ mixin ConnectionTables on Migration {
   Future<void> down(SchemaBuilder schema) async {
     final on = await _schema(schema);
     for (final table in connectionTables.reversed) {
-      if (identical(on, schema) && !laravelTables) {
-        await on.dropIfExists(table);
-      } else if (identical(on, schema) || await _isEmpty(on, table)) {
-        await on.dropUnlessFilled(table);
+      if (identical(on, schema)) {
+        await (laravelTables
+            ? on.dropUnlessFilled(table)
+            : on.dropIfExists(table));
+      } else if (on.grammar.dialect.isMySqlFamily) {
+        // Its DDL ends a transaction.
+        await _dropIfEmpty(on, table);
+      } else {
+        // The migration is in no transaction there. This one keeps others
+        // from writing between the look and the drop.
+        await Container.current.make<DatabaseManager>().transaction(
+          () async => _dropIfEmpty(await _schema(schema), table),
+          connection: _elsewhere,
+        );
       }
+    }
+  }
+
+  Future<void> _dropIfEmpty(SchemaBuilder on, String table) async {
+    if (await _isEmpty(on, table)) {
+      await on.dropUnlessFilled(table);
     }
   }
 
@@ -78,15 +93,10 @@ mixin ConnectionTables on Migration {
   Future<bool> _isEmpty(SchemaBuilder on, String table) async {
     final connection = _elsewhere;
     final container = Container.current;
-    try {
-      final db = container.make<DatabaseManager>();
-      if (!await db.table(table, connection: connection).exists()) {
-        return true;
-      }
-    } on QueryException {
-      if (await on.hasTable(table)) {
-        rethrow;
-      }
+    final db = container.make<DatabaseManager>();
+    // Asked first: a query that fails ends a transaction of PostgreSQL.
+    if (!await on.hasTable(table) ||
+        !await db.table(table, connection: connection).exists()) {
       return true;
     }
     container.tryMake<Logger>()?.warning(

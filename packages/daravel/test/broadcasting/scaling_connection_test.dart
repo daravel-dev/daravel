@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 const _tables = [
@@ -92,6 +93,31 @@ void main() {
       expect(await tablesOn('relay'), _tables);
       await DB.table('broadcast_messages', connection: 'relay').delete();
       await App.make<Migrator>().rollback();
+      expect(await tablesOn('relay'), isEmpty);
+    });
+  });
+
+  test('a rollback there lets nobody write between its look and the '
+      'drop', () async {
+    await within(second, (logs) async {
+      await App.make<Migrator>().run();
+      final other = sqlite3.open('${dir.path}/relay.sqlite');
+      addTearDown(other.close);
+      final refused = <int>[];
+      DB.listen((query) {
+        if (query.sql == 'SELECT 1 FROM "broadcast_cache" LIMIT 1') {
+          try {
+            other.execute(
+              'INSERT INTO broadcast_cache (channel, frame, expires_at) '
+              "VALUES ('late', 'x', 1)",
+            );
+          } on SqliteException catch (error) {
+            refused.add(error.resultCode);
+          }
+        }
+      });
+      await App.make<Migrator>().rollback();
+      expect(refused, [5], reason: 'SQLITE_BUSY, or the row would be lost');
       expect(await tablesOn('relay'), isEmpty);
     });
   });
