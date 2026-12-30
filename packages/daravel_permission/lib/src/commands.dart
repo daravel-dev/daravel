@@ -93,25 +93,29 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
     final Role role;
     if (registrar.teams && argResults!['team'] != null) {
       final team = registrar.getPermissionsTeamId();
-      final own = await Role.query()
+      Future<Role?> own() => Role.query()
           .where('name', name)
           .where('guard_name', guard)
           .where(registrar.teamsKey, team)
           .first();
-      if (own != null) {
-        role = own;
-      } else {
+      Role? found = await own();
+      if (found == null) {
         try {
-          role = await Role.create(name, guard: guard, team: team);
+          found = await Role.create(name, guard: guard, team: team);
         } on RoleAlreadyExists {
-          stderr.writeln(
-            'Role `$name` (guard `$guard`) is a global role, and team $team '
-            'has none of its own: a team cannot take the name of a global '
-            'role. Nothing was changed.',
-          );
-          return 1;
+          // The team's own, when another request made it since.
+          found = await own();
         }
       }
+      if (found == null) {
+        stderr.writeln(
+          'Role `$name` (guard `$guard`) is a global role, and team $team '
+          'has none of its own: a team cannot take the name of a global '
+          'role. Nothing was changed.',
+        );
+        return 1;
+      }
+      role = found;
     } else {
       role = await Role.findOrCreate(name, guard: guard);
     }

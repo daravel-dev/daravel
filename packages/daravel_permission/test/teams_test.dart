@@ -1164,6 +1164,38 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     expect(await run(['permission:create-role', 'agent', '--team=7']), 0);
   });
 
+  test('permission:create-role --team goes on with the role that another '
+      'command made meanwhile', () async {
+    final app = await migrated();
+    addTearDown(() => Role.debugBeforeInsert = null);
+    Role.debugBeforeInsert = () async {
+      Role.debugBeforeInsert = null;
+      await insertRole('agent', team: 7);
+    };
+    final runner = DartisanRunner(
+      () => builder(
+        {'PERMISSION_TEAMS': 'true', 'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    );
+    expect(
+      await runner.run([
+        'permission:create-role',
+        'agent',
+        '--team=7',
+        '--permissions=calls.take',
+      ]),
+      0,
+    );
+    await app.run(() async {
+      setPermissionsTeamId(7);
+      final agent = await Role.findByName('agent');
+      expect(await agent.permissionNames(), ['calls.take']);
+      expect(await Role.query().count(), 1);
+    });
+  });
+
   test('the commands take --team', () async {
     final app = await migrated();
     await app.run(() async {
