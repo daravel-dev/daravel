@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:mime/mime.dart';
 
@@ -330,7 +331,8 @@ Future<Response> sendStaticFile(
 /// Deletes once the stream ended or the client went away. A HEAD or a 304
 /// never listens, so the file stays for the real download. So does one that
 /// has taken the place of the file described by [sent]: it is somebody
-/// else's, and may not have been sent to anybody.
+/// else's, and may not have been sent to anybody. As far as the size and the
+/// time tell, and until the moment of the deletion.
 Stream<List<int>> _readAndDelete(
   File file,
   FileStat sent,
@@ -338,10 +340,26 @@ Stream<List<int>> _readAndDelete(
   int end,
 ) async* {
   try {
-    if ((await file.stat()).size != sent.size) {
-      throw FileSystemException('Replaced before it was sent', file.path);
+    final opened = await file.open();
+    try {
+      // The time only after it was opened: what replaces the file later is
+      // not what is read.
+      final now = await file.stat();
+      if (await opened.length() != sent.size || now.modified != sent.modified) {
+        throw FileSystemException('Replaced before it was sent', file.path);
+      }
+      await opened.setPosition(start);
+      for (var left = end - start; left > 0;) {
+        final chunk = await opened.read(math.min(left, 64 * 1024));
+        if (chunk.isEmpty) {
+          break; // Cut short meanwhile.
+        }
+        left -= chunk.length;
+        yield chunk;
+      }
+    } finally {
+      await opened.close();
     }
-    yield* file.openRead(start, end);
   } finally {
     try {
       final now = await file.stat();

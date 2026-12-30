@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -380,6 +381,15 @@ void main() {
       expect(file.readAsStringSync(), 'the next report');
     });
 
+    test('nor the whole of one that is as long', () async {
+      final response = await Response.download(file, deleteFileAfterSend: true);
+      file
+        ..writeAsStringSync('abcdefghij')
+        ..setLastModifiedSync(DateTime.now().add(const Duration(hours: 1)));
+      await expectLater(text(response), throwsA(isA<FileSystemException>()));
+      expect(file.readAsStringSync(), 'abcdefghij');
+    });
+
     test('a file deleted after sending offers no ranges', () async {
       final response = await Response.download(
         file,
@@ -449,15 +459,40 @@ final class _ReplacedWhileSent implements File {
   Future<FileStat> stat() => file.stat();
 
   @override
-  Stream<List<int>> openRead([int? start, int? end]) async* {
-    yield file.readAsBytesSync().sublist(start ?? 0, end);
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _ReplacedHandle(file, await file.open(mode: mode));
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// What [_ReplacedWhileSent] opens: the file is replaced once it is read.
+final class _ReplacedHandle implements RandomAccessFile {
+  _ReplacedHandle(this.file, this.handle);
+
+  final File file;
+  final RandomAccessFile handle;
+
+  @override
+  Future<int> length() => handle.length();
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) =>
+      handle.setPosition(position);
+
+  @override
+  Future<Uint8List> read(int count) => handle.read(count);
+
+  @override
+  Future<void> close() async {
+    await handle.close();
     file
       ..renameSync('${file.path}.old')
       ..writeAsStringSync('the next report');
   }
-
-  @override
-  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
