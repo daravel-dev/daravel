@@ -283,6 +283,28 @@ void main() {
     expect((await api('POST', '/apps/$appId/events', {'name': 'x'})).$1, 422);
   });
 
+  test('the HTTP API refuses channels that are no names, and none at '
+      'all', () async {
+    final client = await connect();
+    await client.subscribe('null');
+    await client.subscribe('news');
+    for (final channels in [
+      [null, 42, 'news'],
+      ['news', <String>[]],
+      <String>[],
+    ]) {
+      final (status, body) = await api('POST', '/apps/$appId/events', {
+        'name': 'x',
+        'data': '{}',
+        'channels': channels,
+      });
+      expect(status, 422, reason: '$channels: $body');
+    }
+    await trigger('end', ['news'], const <String, Object?>{});
+    expect((await client.next())['event'], 'end', reason: 'nothing was sent');
+    await client.close();
+  });
+
   test(
     '/broadcasting/auth signs private channels the callback allows',
     () async {

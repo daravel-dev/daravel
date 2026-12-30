@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - Broadcasting over several servers with the `database` driver: a client that connects while the tables of `CreateBroadcastingTables` are missing, or the database is away, is refused with `4100` at once. It was let in before, and closed with its first subscription.
+- Broadcasting: `POST /apps/{id}/events` with an empty `channels`, or with something in it that is no text, is a 422. It was a 200 that published nothing, or to a channel named `null` or `42`.
 
 ### Fixed
 
@@ -11,4 +12,5 @@
 - Broadcasting: when the relay or the shared state did not answer to a client event or an unsubscribe, whatever the client sent after it (a `pusher:ping` too) had no answer, on a connection that stayed open. The connection is closed with `4100` after 30 seconds then, as for a subscription, and the client comes back.
 - Broadcasting: when the shared state did not answer as a connection that had ended left one of its channels, it never left the others, whose members stayed.
 - Broadcasting: `BroadcastShed` named every channel of a broadcast to several when only some of them were dropped. It names those that were.
+- Broadcasting: `POST /apps/{id}/events` published to channels named `null` and `42` when `channels` had such values in it.
 - Broadcasting over several servers with the `database` driver: with many ids in `broadcast_messages` that never came (`auto_increment_increment`, transactions that were rolled back), a message whose transaction ended later than those of 500 others was never delivered to the other servers. The last 5,000 gaps are looked for, for up to a minute.

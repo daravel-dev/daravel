@@ -689,10 +689,15 @@ final class PusherServer {
     final data = body?['data'];
     final channels = switch (body?['channels'] ?? body?['channel']) {
       final String channel => [channel],
-      final List<Object?> list => [for (final c in list) '$c'],
+      // Another value is no channel's name: `null` as a text is one.
+      final List<Object?> list when list.every((name) => name is String) =>
+        list.cast<String>(),
       _ => null,
     };
-    if (name is! String || data is! String || channels == null) {
+    if (name is! String ||
+        data is! String ||
+        channels == null ||
+        channels.isEmpty) {
       return _invalid('name, data and channels (or channel) are required.');
     }
     if (channels.any(_scopedName)) {
