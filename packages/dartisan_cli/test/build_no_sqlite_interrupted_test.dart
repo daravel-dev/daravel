@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,6 +35,56 @@ void main() {
       'name: app\ndependencies:\n  crypto: any\n'
       'environment:\n  sdk: ^3.14.0\n',
     );
+  });
+
+  for (final (what, kept) in [
+    ('line ends of Windows', (String text) => text),
+    ('no line end at the end', (String text) => text.trimRight()),
+  ]) {
+    test('the section goes also from a file saved with $what', () {
+      final restore = useSystemSqlite(root.path);
+      file.writeAsStringSync(
+        kept(
+          file
+              .readAsStringSync()
+              .replaceFirst('name: app', 'name: renamed')
+              .replaceAll('\n', '\r\n'),
+        ),
+      );
+      restore();
+      expect(
+        file.readAsStringSync(),
+        pubspec
+            .replaceFirst('name: app', 'name: renamed')
+            .replaceAll('\n', '\r\n'),
+      );
+    });
+  }
+
+  test('the compiler has ended before the pubspec is given back', () async {
+    final script = File(p.join(root.path, 'compiler.dart'))
+      ..writeAsStringSync('''
+import 'dart:async';
+void main() {
+  print('compiling');
+  Timer(const Duration(minutes: 2), () {});
+}
+''');
+    final compiler = await Process.start(Platform.resolvedExecutable, [
+      script.path,
+    ]);
+    addTearDown(() => compiler.kill(ProcessSignal.sigkill));
+    unawaited(compiler.stderr.drain<void>());
+    await compiler.stdout.first;
+    var ended = false;
+    unawaited(compiler.exitCode.then((_) => ended = true));
+    bool? endedBefore;
+    await endBuild(compiler, () => endedBefore = ended);
+    expect(endedBefore, isTrue);
+    // Without one that runs, the file is given back at once.
+    var restored = false;
+    unawaited(endBuild(null, () => restored = true));
+    expect(restored, isTrue);
   });
 
   test('a pubspec that no longer has the section is left as it is', () {

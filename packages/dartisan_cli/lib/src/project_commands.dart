@@ -2651,8 +2651,8 @@ final class BuildCommand extends Command<int> {
           ProcessSignal.sigint,
           if (!Platform.isWindows) ProcessSignal.sigterm,
         ])
-          signal.watch().listen((signal) {
-            restore();
+          signal.watch().listen((signal) async {
+            await endBuild(_compiler, restore);
             exit(128 + signal.signalNumber);
           }),
     ];
@@ -2733,10 +2733,13 @@ final class BuildCommand extends Command<int> {
     return 0;
   }
 
+  /// The `dart build` that runs.
+  Process? _compiler;
+
   /// Runs `dart` with [args], forwarding its output, and explains a failed
   /// SQLite download ([sqliteDownloadHint]).
   Future<int> _runBuild(List<String> args, String root) async {
-    final process = await Process.start(
+    final process = _compiler = await Process.start(
       dartExecutable(),
       args,
       workingDirectory: root,
@@ -2894,6 +2897,23 @@ File hooksPubspec(String root) {
   }
 }
 
+/// Ends an interrupted build: [restore] gives the pubspec back when
+/// [compiler], which reads it, has ended.
+@visibleForTesting
+Future<void> endBuild(Process? compiler, void Function() restore) async {
+  if (compiler != null) {
+    compiler.kill();
+    await compiler.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        compiler.kill(ProcessSignal.sigkill);
+        return compiler.exitCode;
+      },
+    );
+  }
+  restore();
+}
+
 /// Whether [hooksPubspec] already has `sqlite3: source: system`.
 bool systemSqliteConfigured(String root) =>
     RegExp(r'sqlite3:\s*\n\s+source:\s*system')
@@ -2905,14 +2925,26 @@ const String _hooksOfBuild =
     '\n\n# From dartisan build --no-sqlite, only while it runs.\n'
     '$systemSqliteHooks';
 
+/// [_hooksOfBuild] as an editor may have saved it: with the line ends of
+/// Windows, or without the last one.
+final RegExp _savedHooksOfBuild = RegExp(
+  '${RegExp.escape(_hooksOfBuild.trimRight()).replaceAll('\n', r'\r?\n')}'
+  r'(?:\r?\n|$)',
+);
+
 /// The text of [pubspec], after taking out of the file what a build that was
 /// killed left there.
 String _withoutLeftHooks(File pubspec) {
   final text = pubspec.readAsStringSync();
-  if (!text.contains(_hooksOfBuild)) {
+  final left = _savedHooksOfBuild.firstMatch(text);
+  if (left == null) {
     return text;
   }
-  final own = text.replaceFirst(_hooksOfBuild, '\n');
+  final own = text.replaceRange(
+    left.start,
+    left.end,
+    left[0]!.startsWith('\r') ? '\r\n' : '\n',
+  );
   pubspec.writeAsStringSync(own);
   return own;
 }
