@@ -503,9 +503,9 @@ abstract base class Model extends _ModelHooks {
 
   // An [Expando], as [_ManagerRef]'s: a copy that another isolate reads was
   // not made for the [withoutEvents] it was sent from.
-  static final Expando<bool> _eventsOff = Expando<bool>();
-  bool get _eventsEnabled => _eventsOff[this] != true;
-  set _eventsEnabled(bool enabled) => _eventsOff[this] = enabled ? null : true;
+  // How many of them run: two at once end in any order.
+  static final Expando<int> _eventsOff = Expando<int>();
+  bool get _eventsEnabled => _eventsOff[this] == null;
 
   /// Whether the model is persisted.
   bool exists = false;
@@ -2454,14 +2454,15 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// Runs [body] with model events disabled.
+  /// Runs [body] with model events disabled: those of this instance, until
+  /// the last of the calls that run at once is done.
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
-    final previous = _eventsEnabled;
-    _eventsEnabled = false;
+    _eventsOff[this] = (_eventsOff[this] ?? 0) + 1;
     try {
       return await body();
     } finally {
-      _eventsEnabled = previous;
+      final others = _eventsOff[this]! - 1;
+      _eventsOff[this] = others == 0 ? null : others;
     }
   }
 

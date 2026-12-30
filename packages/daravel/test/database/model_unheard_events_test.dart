@@ -286,6 +286,38 @@ void main() {
     expect(model.exists, isTrue);
   });
 
+  test('two withoutEvents at once: quiet until both are done, and heard '
+      'again after that', () async {
+    final model = Loud.definition.query(db: db).make({'text': 'a'});
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final a = model.withoutEvents(() => first.future);
+    final b = model.withoutEvents(() => second.future);
+    first.complete();
+    await a;
+    await model.save();
+    expect(_heard, isEmpty, reason: 'the second still runs');
+    second.complete();
+    await b;
+    model.fill({'text': 'b'});
+    await model.save();
+    expect(_heard, hasLength(4), reason: 'none runs any more');
+
+    // One inside the other, and one that throws.
+    _heard.clear();
+    await expectLater(
+      model.withoutEvents(() async {
+        await model.withoutEvents(() async {});
+        await model.fireEvent(ModelEvent.saved);
+        throw StateError('inside');
+      }),
+      throwsStateError,
+    );
+    expect(_heard, isEmpty);
+    await model.fireEvent(ModelEvent.saved);
+    expect(_heard, hasLength(1));
+  });
+
   group('What is set before the write is sent is part of it', () {
     // Turns that both kinds of model take before their statement is made.
     final writes = <String, (int, Future<void> Function(Model model))>{
