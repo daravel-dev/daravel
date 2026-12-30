@@ -460,17 +460,36 @@ then the same 10 authors and 200 chirps). It depends on the packages
 published on pub.dev at exact versions (`pubspec.lock`), not on this
 workspace, so it is not a workspace member and the workspace's
 `dart analyze` leaves it out: run `dart pub get`, `dart analyze` and
-`dart test` in its own directory.
+`dart test` in its own directory. It registers the native engine
+(`.withNativeEngine()`, `daravel_native`), and is otherwise what
+`dartisan new` writes today.
 
-`bench/chirper-run/` measures it next to Laravel's PHP, Go and Rust apps,
-built from Laravel's repository at the commit the post used:
+`bench/chirper-run/` measures it on both engines, `daravel` (`dart:io`, the
+default) and `daravel-native` (the same image with `DARAVEL_ENGINE=native`),
+next to Laravel's PHP, Go and Rust apps, built from Laravel's repository at
+the commit the post used.
+
+Anybody can start it on a runner of GitHub's:
+`.github/workflows/bench-chirper.yml`, by hand
+(`gh workflow run bench-chirper.yml -f rounds=[1,2,3]`). Each round is a job
+of about three hours that runs all five apps on one machine; the last job
+puts the rounds together, with the tables as its summary and the report,
+`summary.json`, `environment.txt` and the files of every run as its artifact.
+The runner is an Arm one with four cores: the app, MySQL, the proxy and k6
+have one each, where the run of 2026-12-13 gave the last three two each. A
+pull request that touches the benchmark gets a smoke run, a minute of each
+app, which only shows that every image builds and every app answers.
+
+On a machine of your own:
 
 ```bash
-WORK=/tmp/chirper bash bench/chirper-run/build.sh          # the four images
-WORK=/tmp/chirper OUT=/tmp/chirper/out SMOKE=1 bash bench/chirper-run/run.sh
-WORK=/tmp/chirper OUT=/tmp/chirper/out bash bench/chirper-run/run.sh   # about 6 hours
-WORK=/tmp/chirper bash bench/chirper-run/environment.sh > environment.txt
-cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.json
+export WORK=/tmp/chirper OUT=/tmp/chirper/out
+bash bench/chirper-run/build.sh                    # the four images
+SMOKE=1 bash bench/chirper-run/run.sh              # a minute of each app
+bash bench/chirper-run/run.sh                      # about 7 hours
+bash bench/chirper-run/environment.sh > environment.txt
+(cd bench && dart run bin/chirper_summary.dart "$OUT" --json=summary.json)
+bash bench/chirper-run/publish.sh "$OUT" /tmp/chirper/result   # without the samples
 ```
 
 - `fetch.sh` downloads Laravel's repository at that commit and checks
@@ -488,32 +507,40 @@ cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.js
   (`APP_CPUS`, `DB_CPUS`, `PROXY_CPUS`, `K6_CPUS`): the app one core and
   4 GiB, as on Cloud. Each round runs every app on the ramp profile (1 to
   2 000 requests per second over 20 minutes), then every app on the steady
-  one (50 per second for 5 minutes); `ROUNDS` (3). The cgroups of the app,
-  MySQL and k6 are read every second for CPU and memory.
+  one (50 per second for 5 minutes); `ROUNDS` (3), each beginning with
+  another app (`ROUND_OFFSET`). The cgroups of the app, MySQL, the proxy and
+  k6 are read every second for CPU and memory. `daravel-native` counts only
+  if its server has loaded the native library.
+- Every image is pinned by the digest of its multi-platform index, so x64
+  and arm64 build from the same pins.
 - `bin/chirper_summary.dart` computes the post's numbers from k6's samples
   (the method of the upstream README, tested in
   `test/chirper_summary_test.dart`): for the ramp, the full 10-second window
   without an HTTP failure that has the most successful requests; for the
   steady run, the full window with the most; p50, p95 and p99 of that
-  window; the highest CPU and memory of the run.
+  window; the highest CPU and memory of the run. A table of what the app,
+  MySQL, the proxy and k6 used in that window says which of them was the
+  limit. Daravel's version is the one `bench/chirper/pubspec.lock` pins.
 
 Daravel runs with its defaults for one core: one HTTP isolate
-(`APP_ISOLATES` is 1 unless set) and a pool of 10 MySQL connections for it
-(`DB_POOL_SIZE`), with the settings of the `Dockerfile` that
-`dartisan new` writes; no load shedding, since `HTTP_MAX_QUEUE_DELAY` is off by
-default in 1.28.2, the version `pubspec.lock` pins (a 1.28 project's
-`.env.example` sets 200 ms, and its Docker image has no `.env`). From
-1.29.0 it is 500 ms in production unless set, and new projects leave it
-unset. The results of 2026-12-13, what differs from the post (one machine
-with pinned cores instead of Laravel Cloud, the shared proxy, no TLS, the
-load generator on the same machine), and the post's Cloud numbers beside
-them as context are in
-[results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). In
-short, median of three runs on one core: on the ramp, Daravel's best
-window without a failure held 259 requests a second (p99 20 ms), Laravel
-PHP's 156 (p99 1 290 ms), and Laravel Go and Rust reached the profile's
-end at about 2 000; at 50 a second the p99 was 35 ms for Daravel, 42 ms
-for Laravel PHP and 7 and 5 ms for Laravel Go and Rust.
+(`APP_ISOLATES` is `auto`: one for each processor the container may use), a
+pool of 10 MySQL connections for it (`DB_POOL_SIZE`), load shedding at
+500 ms (`HTTP_MAX_QUEUE_DELAY` in production, so an overloaded server
+answers some requests `503`), and the settings of the `Dockerfile` that
+`dartisan new` writes.
+
+The only published result so far is the older run, of 2026-12-13, Daravel
+1.28.2 on `dart:io`:
+[results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). It has
+what differs from the post (one machine with pinned cores instead of Laravel
+Cloud, the shared proxy, no TLS, the load generator on the same machine) and
+the post's Cloud numbers beside its own as context. Load shedding was off by
+default in that version. Of 2026-12-13, Daravel 1.28.2, median of three runs
+on one core: on the ramp, Daravel's best window without a failure held 259
+requests a second (p99 20 ms), Laravel PHP's 156 (p99 1 290 ms), and Laravel
+Go and Rust reached the profile's end at about 2 000; at 50 a second the p99
+was 35 ms for Daravel, 42 ms for Laravel PHP and 7 and 5 ms for Laravel Go
+and Rust. They say nothing about the present version.
 
 ## The coordinator: ceiling, census and saturation
 
