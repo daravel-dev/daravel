@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 
 import 'client.dart';
+import 'resp.dart';
 
 /// Channel state shared by every broadcasting server through Redis
 /// (`REVERB_SCALING_DRIVER=redis`), with the same results as the
@@ -1137,6 +1138,9 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
   RedisSubscription? _subscription;
   Timer? _heartbeat;
 
+  /// The start under way, or done: every caller of [start] shares it.
+  SharedResult<void>? _started;
+
   @override
   bool get away => _subscription?.away ?? true;
 
@@ -1150,13 +1154,31 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
   );
 
   @override
-  Future<void> start(
+  Future<void> start(void Function(String channel, String envelope) deliver) {
+    late final SharedResult<void> own;
+    return (_started ??= own = SharedResult(() async {
+      // Once [_started] is set: it says whether [close] came meanwhile.
+      await null;
+      try {
+        await _start(deliver, () => identical(_started, own));
+      } on Object {
+        // Refused, or closed: the next start begins anew.
+        if (identical(_started, own)) {
+          await close();
+        }
+        rethrow;
+      }
+    })).value;
+  }
+
+  Future<void> _start(
     void Function(String channel, String envelope) deliver,
+    bool Function() wanted,
   ) async {
-    if (_subscription != null) {
-      return;
-    }
     await state.beat();
+    if (!wanted()) {
+      throw const RedisConnectionException('The relay was closed.');
+    }
     // Before the heartbeat: on a client closed meanwhile it throws, and
     // the start fails with no timer left to keep the process alive.
     final subscription = _subscription = client.subscribe([_topic]);
@@ -1175,21 +1197,15 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
         deliver('${data['c']}', '${data['f']}');
       }
     });
-    try {
-      await subscription.ready;
-    } on Object {
-      // Refused, or closed: the next start begins anew.
-      if (identical(_subscription, subscription)) {
-        await close();
-      }
-      rethrow;
-    }
+    await subscription.ready;
   }
 
   @override
   Future<void> close() async {
+    _started = null;
     _heartbeat?.cancel();
-    await _subscription?.cancel();
+    final subscription = _subscription;
     _subscription = null;
+    await subscription?.cancel();
   }
 }

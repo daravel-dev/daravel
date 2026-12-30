@@ -19,3 +19,4 @@
 - `daravel_redis`: server-sent events (`Redis.events`) go on after their stream has moved to another cluster master, from the last event sent; they stopped for good with the first `MOVED`. After a failover the slot map is read again for them.
 - `daravel_redis`: `increment` or `decrement` of a tagged counter that had expired made one that never expires, and that no flush of its tag found once `cache:prune-stale-tags` had run.
 - `daravel_redis`: closing the client, and `RedisSubscription.cancel`, no longer wait for ever for a listener of its messages that is paused.
+- `daravel_redis`: a `RedisBroadcastRelay` closed while it starts leaves no subscription and no heartbeat timer behind, and two starts at once are one.
