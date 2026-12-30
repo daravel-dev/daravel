@@ -2188,42 +2188,119 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
-  test('a permission made on another connection during a transaction is the '
-      'one findOrCreate returns there, and create says it exists', () async {
-    final app = await migrated();
-    final other = await boot();
-    addTearDown(Permission.definition.observers.clear);
-    late Permission theirs;
-    // Another request that commits between the check and the insert.
-    void race(String name) => Permission.definition.observers.add(
-      _BeforeInsert(() async {
-        Permission.definition.observers.clear();
-        theirs = await Zone.root.run(
-          () => other.run(() => Permission.create(name)),
-        );
+  /// Whether [their] ended before a request waited for a lock, as the
+  /// server says. MySQL and MariaDB show that to a user with the PROCESS
+  /// privilege only (`DARAVEL_TEST_MYSQL_ROOT`): without one, a second is
+  /// taken for a wait.
+  Future<bool> endedBeforeWaiting(Future<void> their) async {
+    var ended = false;
+    their.whenComplete(() => ended = true).ignore();
+    final root = Platform.environment['DARAVEL_TEST_MYSQL_ROOT'] ?? '';
+    final watch = await Zone.root.run(
+      () => boot(env: {if (!postgres && root.isNotEmpty) 'DB_URL': root}),
+    );
+    final time = Stopwatch()..start();
+    while (!ended) {
+      final waits = await Zone.root.run(
+        () => watch.run(() async {
+          try {
+            return (await DB.select(
+              postgres
+                  ? 'SELECT 1 FROM pg_stat_activity WHERE '
+                        "wait_event_type = 'Lock' "
+                        'AND datname = current_database()'
+                  : 'SELECT 1 FROM information_schema.INNODB_TRX '
+                        "WHERE trx_state = 'LOCK WAIT'",
+            )).isNotEmpty;
+          } on QueryException {
+            return time.elapsed > const Duration(seconds: 1);
+          }
+        }),
+      );
+      if (waits) {
+        return false;
+      }
+      if (time.elapsed > const Duration(seconds: 20)) {
+        fail('The other request neither ended nor waited for a lock.');
+      }
+      // InnoDB makes the table anew only when nobody read it for 0.1 s.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return true;
+  }
+
+  Future<void> on(Application other, Future<void> Function() body) async {
+    // As a value: no error leaves the zone it was thrown in.
+    final thrown = await Zone.root.run(
+      () => other.run<(Object, StackTrace)?>(() async {
+        try {
+          await body();
+          return null;
+        } on Object catch (error, stack) {
+          return (error, stack);
+        }
       }),
     );
+    if (thrown case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  test('a permission that another request is making is the one findOrCreate '
+      'returns, and create says it exists', () async {
+    final app = await migrated();
+    final other = await boot();
     await app.run(() async {
+      /// [ours] waits at its insert for another request, which then commits
+      /// [name]; its id.
+      Future<int> race(String name, Future<void> Function() ours) async {
+        late int id;
+        final made = Completer<void>();
+        final commit = Completer<void>();
+        final theirs = on(
+          other,
+          () => DB.transaction(() async {
+            id = (await Permission.create(name)).id;
+            made.complete();
+            await commit.future;
+          }),
+        );
+        await made.future;
+        final waiting = ours();
+        final endedFirst = await endedBeforeWaiting(waiting);
+        commit.complete();
+        await theirs;
+        await waiting;
+        expect(endedFirst, isFalse);
+        return id;
+      }
+
       final exists = throwsA(isA<PermissionAlreadyExists>());
+      late Permission found;
+      Future<void> find(String name) async =>
+          found = await Permission.findOrCreate(name);
+
       final blind = await snapshotOnly();
       await DB.transaction(() async {
         await member('Ana');
-        race('read');
         if (blind) {
           // No read of the transaction can see it.
-          await expectLater(Permission.findOrCreate('read'), exists);
+          await race('read', () => expectLater(find('read'), exists));
         } else {
-          expect((await Permission.findOrCreate('read')).id, theirs.id);
+          final id = await race('read', () => find('read'));
+          expect(found.id, id);
         }
         // The transaction is still usable.
         expect(await DB.table('users').count(), 1);
       });
-      await DB.transaction(() async {
-        race('write');
-        await expectLater(Permission.create('write'), exists);
-      });
-      race('delete');
-      expect((await Permission.findOrCreate('delete')).id, theirs.id);
+      await DB.transaction(
+        () => race(
+          'write',
+          () => expectLater(Permission.create('write'), exists),
+        ),
+      );
+      final id = await race('delete', () => find('delete'));
+      expect(found.id, id);
       expect(await DB.table('users').count(), 1);
       expect(await DB.table('permissions').count(), 3);
     });
@@ -4147,18 +4224,5 @@ final class _TeamSwitch extends ServiceProvider {
         setPermissionsTeamId(9);
       }
     });
-  }
-}
-
-/// Runs a callback before a permission is inserted.
-final class _BeforeInsert extends ModelObserver<Permission> {
-  _BeforeInsert(this._run);
-
-  final Future<void> Function() _run;
-
-  @override
-  Future<bool?> creating(Permission model) async {
-    await _run();
-    return null;
   }
 }
