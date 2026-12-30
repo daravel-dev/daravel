@@ -26,6 +26,15 @@ void main() {
     ]);
   });
 
+  test('finds a name that PostgreSQL has cut to 63 bytes', () async {
+    // What `unique()` calls it, in Laravel and here.
+    const name =
+        'users_national_identity_card_number_country_of_issue_team_id_unique';
+    final server = _Postgres(constraints: {name.substring(0, 63)});
+    await SchemaBuilder(server).table('users', (t) => t.dropUnique(name));
+    expect(server.statements.single, startsWith('ALTER TABLE "users" DROP'));
+  });
+
   test('a change that drops no index asks nothing', () async {
     final server = _Postgres(constraints: const {});
     await SchemaBuilder(server).table('users', (t) => t.dropColumn('email'));
@@ -52,8 +61,14 @@ void main() {
     );
     final users = {'email': 'a@example.com', 'name': 'Ani'};
     await db.table('drop_unique_users').insert(users);
+    final long = 'drop_unique_users_${'long' * 12}_unique';
+    await db.statement(
+      'alter table "drop_unique_users" add constraint "$long" '
+      'unique ("email", "name")',
+    );
     await schema.table('drop_unique_users', (t) {
       t.dropUnique('drop_unique_users_email_unique');
+      t.dropUnique(long);
       t.dropUnique('drop_unique_users_name_unique');
     });
     await db.table('drop_unique_users').insert(users);

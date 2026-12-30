@@ -123,7 +123,10 @@ final class SchemaBuilder {
         // with it.
         final constraints = await _uniqueConstraints(g, blueprint.table);
         for (final (i, name) in blueprint.dropIndexes.indexed) {
-          if (constraints.contains(name)) {
+          // PostgreSQL cuts a longer name to 63 bytes, here as in the table; a
+          // name has only ASCII.
+          final kept = name.length > 63 ? name.substring(0, 63) : name;
+          if (constraints.contains(kept)) {
             alter[blueprint.dropForeignKeys.length + i] =
                 'ALTER TABLE ${g.wrap(blueprint.table)} '
                 'DROP CONSTRAINT ${g.wrap(name)}';
