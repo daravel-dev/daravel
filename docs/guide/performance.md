@@ -125,6 +125,9 @@ configured and does not answer ends the command.
 - An answer whose body is a stream (server-sent events, a download, a proxied one)
   is not measured: most of it is made after the route has answered. The command
   says so and fails, as it does when the user of `--as` is gone meanwhile.
+- A route that ends the transaction around it with SQL of its own (`COMMIT`; on MySQL
+  and MariaDB a `CREATE`, `ALTER`, `DROP` or `TRUNCATE` too) cannot be rolled back:
+  the command ends with the first such request, and says that what it wrote stays.
 - Rate limits do not count: the process keeps its own counters and forgets them
   before each request.
 - The report shows no values of headers, no bindings of queries, and none of the

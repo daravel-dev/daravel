@@ -202,6 +202,11 @@ Application createApp() => _coded(Application.configure())
           return {'gone': true};
         });
         router.get('/places', places);
+        router.post('/commits', (Request _) async {
+          await DB.statement('insert into notes (body) values (?)', ['kept']);
+          await DB.unprepared('COMMIT');
+          return {'commits': true};
+        });
       },
     )
     .create();
@@ -630,6 +635,24 @@ void main() {
       database.select("select name from sqlite_master where name = 'firsts'"),
       isEmpty,
     );
+  });
+
+  test('a route that ends the transaction around it is asked once, and the '
+      'command says that what it wrote stays', () async {
+    final (:code, :out, :err) = await profile([
+      'POST',
+      '/api/commits',
+      '--times=3',
+    ]);
+    expect(code, 1);
+    expect(out, isEmpty);
+    expect(err, contains('what it wrote stays'));
+    // The route answers there as ever.
+    expect(err, isNot(contains('`dartisan serve` shows the error')));
+    final database = sqlite3.open(p.join(project.path, 'shop.sqlite'));
+    addTearDown(database.close);
+    final kept = database.select("select 1 from notes where body = 'kept'");
+    expect(kept, hasLength(1));
   });
 
   test('a user who is gone meanwhile ends it: the others would be asked as a '

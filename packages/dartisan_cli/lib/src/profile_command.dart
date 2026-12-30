@@ -277,6 +277,12 @@ final class ProfileCommand extends DaravelCommand {
             '$shown answers with a stream, which is not measured: most of it '
             'is made after the route has answered.',
           ),
+          profileSaved => throw _Refused(
+            '$shown cannot be profiled: it ends the transaction around it '
+            'itself, with a COMMIT or, on MySQL and MariaDB, a CREATE, ALTER, '
+            'DROP or TRUNCATE. So what it wrote stays, of '
+            '${asked == 1 ? 'one request' : '$asked requests'}.',
+          ),
           _ => answer,
         };
       }
@@ -499,8 +505,8 @@ final class _NotLocal implements Exception {
   final String environment;
 }
 
-/// [ends] says why the measurement cannot go on: [profileUserGone] or
-/// [profileStreamed].
+/// [ends] says why the measurement cannot go on: [profileUserGone],
+/// [profileStreamed] or [profileSaved].
 typedef _Answer = ({int status, int micros, int bytes, String? ends});
 
 final class _Request {

@@ -31,9 +31,11 @@ const String profileOnlyLocal = '--only-local';
 const String profileHeader = 'x-daravel-profile';
 
 /// The same header of an answer that ends the measurement: the user of
-/// `--as` is gone, or its body is a stream.
+/// `--as` is gone, its body is a stream, or the route ended the transaction
+/// that was to be rolled back.
 const String profileUserGone = 'user-gone';
 const String profileStreamed = 'streamed';
+const String profileSaved = 'saved';
 
 /// Gets the process ready for a route: `method`, `path`, `as` and `secret`.
 const String profilePrepare = 'ext.daravel.profile.prepare';
@@ -272,7 +274,13 @@ final class _Recorder implements Middleware {
       auth.guard(login.guard).setUser(user);
       auth.useForRequest(login.guard);
     }
-    Future<Response> answer() => _timed(answered, () => next(request));
+    var hasAnswered = false;
+    Future<Response> answer() async {
+      final response = await _timed(answered, () => next(request));
+      hasAnswered = true;
+      return response;
+    }
+
     try {
       final response = await (_rollBack
           ? _database!.rollbackAfter(answer)
@@ -281,6 +289,15 @@ final class _Recorder implements Middleware {
       return response.body is StreamBody
           ? response.withHeader(profileHeader, profileStreamed)
           : response;
+    } on StateError {
+      if (!hasAnswered) {
+        rethrow;
+      }
+      // Of `rollbackAfter`, and not the route's.
+      return Response.json(
+        const <String, Object?>{},
+        status: 500,
+      ).withHeader(profileHeader, profileSaved);
     } finally {
       answered.apart = whole.elapsed - answered.took;
     }
