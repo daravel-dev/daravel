@@ -388,6 +388,20 @@ void main() {
     }
   });
 
+  test('a file that cannot be read fails no health check', () async {
+    final middleware = PreventRequestsDuringMaintenance(mode, except: {'/up'});
+    Future<Response> ask(String path) => IOOverrides.runZoned(
+      () => middleware.handle(
+        Request.fake(path: path),
+        (_) async => Response.text('ok'),
+      ),
+      createFile: (_) => _Refused(13),
+    );
+    expect((await ask('/up')).status, 200);
+    // Nobody knows what it says: neither served nor let through.
+    await expectLater(ask('/x'), throwsA(isA<FileSystemException>()));
+  });
+
   test('the options keep the permissions that the file had', () {
     int permissions() => File(mode.path).statSync().mode & 0x1ff;
     mode.activate(secret: 's0');

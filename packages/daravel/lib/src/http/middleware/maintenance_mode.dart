@@ -47,7 +47,8 @@ import '../serve_clock.dart';
 /// error, and the read that succeeds after it as a notice. Laravel's
 /// middleware reads the store on every request and lets the error fail
 /// that request. The `down` file is read in place, as before: it is always
-/// known, and an error reading it fails the request.
+/// known, and an error reading it fails the request, unless it is one for a
+/// health route or an [except] path.
 final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// Answers 503 while the `down` file [mode] exists.
   PreventRequestsDuringMaintenance(
@@ -182,7 +183,14 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
     final file = _file;
     if (file != null) {
       if (_due) {
-        _state = file.read();
+        try {
+          _state = file.read();
+        } on FileSystemException {
+          if (_except.contains(request.path)) {
+            return null;
+          }
+          rethrow;
+        }
         _checked();
       }
       return _answer(_state, request);
