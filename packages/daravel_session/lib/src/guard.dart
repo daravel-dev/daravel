@@ -109,8 +109,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       request.attributes[_recallerCountsAttribute] = true;
       // A read-only session (a polling route) keeps its id: the user is
       // known for this request, and the next page logs them in. So does one
-      // that could not be read, which may be there again by then.
-      if (!session.isReadOnly && !session.isUnavailable) {
+      // that could not be read, which may be there again by then, and one that
+      // is being stored.
+      if (!session.isReadOnly &&
+          !session.isUnavailable &&
+          !session.isBeingStored) {
         await _updateSession(session, remembered);
       }
     } else if (id == null && outage != null) {

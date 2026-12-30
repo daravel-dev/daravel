@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'handlers.dart';
 import 'idempotent_route.dart';
@@ -121,6 +122,12 @@ final class Session implements SessionStore {
   /// Whether the session is read-only (`session.read`, a polling route):
   /// it is never saved, and a change stays in this request.
   bool get isReadOnly => _readOnly;
+
+  /// While the handler looks up whose session it stores: a guard that finds
+  /// the user by the remember cookie then must not give the session another id
+  /// and other contents under the write that is under way.
+  @internal
+  bool isBeingStored = false;
 
   /// Whether the store could not be read at [start]: what the session
   /// holds is not known, so reading or changing it, and [save], throw the

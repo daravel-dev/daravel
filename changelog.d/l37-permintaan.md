@@ -5,6 +5,7 @@
 - A request body that was refused, or that could not be read or parsed, is no longer an empty one for whoever asks for it next: malformed JSON or a multipart form that is cut off, caught by a middleware, was no input at all to the route behind it. Two reads at the same moment (`Future.wait` over two `request.input()`) both get the body, where the second got an empty one. A body refused for its declared `Content-Length` can be read once `maxBodyBytes` allows it.
 - A request whose `bodyStream()` was cancelled no longer counts as refused when its time runs out afterwards, which closed a connection that could be used again.
 - `SESSION_SAME_SITE` is read as Laravel reads it: `Lax` and `Strict` in any case, and `(null)` or `NULL` for a cookie without the attribute. The application did not start with them.
+- Sessions: a page that does not ask for the user keeps the session of a visitor with a remember cookie (`SESSION_DRIVER=database`). Storing it signed them in halfway, so what the session held was lost, or the cookie named a session that was not stored.
 
 ### Upgrade notes
 

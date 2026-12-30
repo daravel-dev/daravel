@@ -411,6 +411,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// or when the guard cannot read the user: the response is made by now, so
   /// that is no reason to fail it, and the row keeps the user it has.
   Future<Map<String, Object?>> _user() async {
+    final session = Session.current;
+    session?.isBeingStored = true;
     try {
       final auth = Container.current.tryMake<AuthManager>();
       return {
@@ -421,6 +423,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
       };
     } on Object {
       return const {};
+    } finally {
+      session?.isBeingStored = false;
     }
   }
 
