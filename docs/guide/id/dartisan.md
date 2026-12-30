@@ -282,7 +282,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:9ed4868a4eb7 -->
+<!-- sha256:b004cfa5af50 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -349,6 +349,10 @@ menyebut apa saja yang ditawarkan. Proses dartisan yang dijalankan
 sehingga `.env` yang diubah ke production setelah server berjalan tetap
 menolak command tersebut. Tetap jalankan ulang server supaya daftar yang
 ditawarkan benar. Pesan protokol memakai stdout; log masuk ke stderr.
+Permintaan lain tetap dijawab selama sebuah command berjalan. Command berjalan
+satu per satu, dan yang dibatalkan klien sebelum gilirannya tidak dijalankan;
+yang sudah berjalan tidak dihentikan, dan command yang macet menahan command
+sesudahnya sampai Anda mengakhirinya.
 
 Paket menambahkan tool lewat command yang mereka daftarkan: command yang
 merupakan `McpToolSource` membawa `McpTool`-nya. Dengan `redisCommands` di

@@ -1003,7 +1003,13 @@ database.
   dengan offset, dan setiap potongan lebih lama daripada yang sebelumnya; begitu
   juga tabel yang key-nya punya kolom yang boleh `NULL` di SQLite, atau yang bukan
   bilangan bulat, teks, atau UUID di database lain. `--tables=users,posts`
-  membatasi penyalinan.
+  membatasi penyalinan. `--truncate` berhenti bila ia akan menghapus atau
+  mengubah baris tabel yang tidak ikut disalin, lewat foreign key dengan
+  `ON DELETE CASCADE`, `SET NULL`, atau `SET DEFAULT` (sejak 1.37.0): salin
+  tabel itu juga, atau kosongkan sendiri. Sumber dan target yang merupakan satu
+  database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
+  `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
+  port-nya, tidak dikenali sebagai satu.
 
 ### Sequence PostgreSQL saat cutover
 

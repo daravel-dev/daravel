@@ -326,6 +326,10 @@ The dartisan process `run_command` starts checks again with the
 configuration it boots, so a `.env` changed to production after the server
 started still refuses those commands; restart the server anyway, so that
 the offered list is right. Protocol messages use stdout; logs go to stderr.
+Other requests are answered while a command runs. Commands run one after
+another, and one that the client cancels before its turn does not run; one that
+runs already is not stopped, and a command that hangs holds back those after
+it until you end it.
 
 Packages add tools through the commands they register: a command that is an
 `McpToolSource` brings its `McpTool`s. With `redisCommands` in

@@ -950,6 +950,12 @@ databases.
   and each chunk takes longer than the last; so is one whose key has a column
   that SQLite lets be `NULL`, or that is not a whole number, a text or a UUID
   on another database. `--tables=users,posts` limits the copy.
+  `--truncate` stops when it would delete or change rows of a table that is
+  not copied, through a foreign key with `ON DELETE CASCADE`, `SET NULL` or
+  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. A
+  source and a target that are one database are refused, also by another path
+  of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
+  server, or its socket and its port, are not known as one.
 
 ### PostgreSQL sequences at a cutover
 

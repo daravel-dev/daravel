@@ -342,6 +342,10 @@ menyebut apa saja yang ditawarkan. Proses dartisan yang dijalankan
 sehingga `.env` yang diubah ke production setelah server berjalan tetap
 menolak command tersebut. Tetap jalankan ulang server supaya daftar yang
 ditawarkan benar. Pesan protokol memakai stdout; log masuk ke stderr.
+Permintaan lain tetap dijawab selama sebuah command berjalan. Command berjalan
+satu per satu, dan yang dibatalkan klien sebelum gilirannya tidak dijalankan;
+yang sudah berjalan tidak dihentikan, dan command yang macet menahan command
+sesudahnya sampai Anda mengakhirinya.
 
 Paket menambahkan tool lewat command yang mereka daftarkan: command yang
 merupakan `McpToolSource` membawa `McpTool`-nya. Dengan `redisCommands` di

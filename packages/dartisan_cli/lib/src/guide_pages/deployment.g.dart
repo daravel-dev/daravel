@@ -162,8 +162,9 @@ dart run bin/dartisan.dart build --no-sqlite   # no SQLite library in bundle/lib
 
 `--no-sqlite` sets `package:sqlite3`'s `source: system` build option only for
 the build (in the workspace root's pubspec for a workspace member) and puts
-the file back afterwards, so `dart run` and `dart test` keep the bundled
-SQLite that tests usually rely on. It refuses when `DB_CONNECTION` is
+the file back afterwards, also after Ctrl+C or a `SIGTERM`, so `dart run` and
+`dart test` keep the bundled SQLite that tests usually rely on. After a
+`SIGKILL` the next build takes the section out. It refuses when `DB_CONNECTION` is
 `sqlite` (`--force` builds anyway, for servers that have `libsqlite3`); a
 server that then opens SQLite without the library gets an error that says
 so.

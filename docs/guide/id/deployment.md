@@ -96,7 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
-<!-- sha256:ce67d604fc43 -->
+<!-- sha256:55a4709ccdc4 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -172,8 +172,10 @@ dart run bin/dartisan.dart build --no-sqlite   # tanpa library SQLite di bundle/
 
 `--no-sqlite` men-set opsi build `source: system` milik `package:sqlite3`
 hanya selama build (di pubspec root workspace untuk anggota workspace) lalu
-mengembalikan file itu sesudahnya, sehingga `dart run` dan `dart test` tetap
-memakai SQLite bawaan yang biasanya diandalkan test. Opsi ini menolak bila
+mengembalikan file itu sesudahnya, juga setelah Ctrl+C atau `SIGTERM`,
+sehingga `dart run` dan `dart test` tetap memakai SQLite bawaan yang biasanya
+diandalkan test. Setelah `SIGKILL`, build berikutnya yang mengeluarkan bagian
+itu. Opsi ini menolak bila
 `DB_CONNECTION` bernilai `sqlite` (`--force` tetap mem-build, untuk server
 yang punya `libsqlite3`); server yang kemudian membuka SQLite tanpa library
 itu mendapat error yang menjelaskannya.
