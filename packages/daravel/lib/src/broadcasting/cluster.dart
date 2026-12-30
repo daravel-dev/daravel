@@ -951,9 +951,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// frames a second.
   static const int _mostGaps = 5000;
 
-  /// The most gaps named in one statement: SQLite takes no expression with
-  /// more than 1000 levels.
-  static const int _gapsAtOnce = 500;
+  /// The most gaps named in one statement. What SQLite needs for one grows
+  /// much faster than the gaps in it: seconds for 5000 at once, in which the
+  /// isolate stands still, and a tenth of one for them in parts.
+  static const int _gapsAtOnce = 250;
 
   /// The most frames read at once.
   static const int _batch = 1000;
