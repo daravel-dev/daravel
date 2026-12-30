@@ -355,7 +355,8 @@ final class _Recorder implements Middleware {
         ..time += query.time
         ..poolWait += query.poolWait;
       if (_trace) {
-        statement.origin ??= StackTrace.current;
+        final stack = '${StackTrace.current}';
+        statement.places[stack] = (statement.places[stack] ?? 0) + 1;
       }
     }
   }
@@ -386,13 +387,14 @@ final class _Recorder implements Middleware {
         );
         // Statements that differ in a value written into them only are one.
         texts[query] = numbers[text] ??= () {
-          statements.add({
-            'sql': text,
-            if (statement.origin case final origin?)
-              'origin': _projectFrames(origin),
-          });
+          statements.add({'sql': text, 'places': <Object?>[]});
           return statements.length - 1;
         }();
+        (statements[texts[query]!]['places']! as List<Object?>).addAll([
+          for (final MapEntry(key: stack, value: count)
+              in statement.places.entries)
+            {'count': count, 'frames': _projectFrames(stack)},
+        ]);
       }
     }
     return {
@@ -452,14 +454,16 @@ final class _Statement {
   int count = 0;
   Duration time = Duration.zero;
   Duration poolWait = Duration.zero;
-  StackTrace? origin;
+
+  /// The stacks that asked it, with how often.
+  final Map<String, int> places = {};
 }
 
 final RegExp _frame = RegExp(r'^#\d+\s+(.+) \((.+?):(\d+)(?::\d+)?\)$');
 
 /// The frames of [trace] that are the project's: name, file and line.
-List<Map<String, Object?>> _projectFrames(StackTrace trace) => [
-  for (final line in const LineSplitter().convert('$trace'))
+List<Map<String, Object?>> _projectFrames(String trace) => [
+  for (final line in const LineSplitter().convert(trace))
     if (_frame.firstMatch(line) case final match?)
       if (projectFile(_resolved(match[2]!), Directory.current.path)
           case final file?)

@@ -108,6 +108,15 @@ ApplicationBuilder _coded(ApplicationBuilder app) => File('coded').existsSync()
           )
     : app;
 
+/// Asks the same in two places, once in the first.
+Future<Map<String, Object?>> places(Request _) async {
+  await DB.select('select ? as name', [0]);
+  for (var i = 1; i < 25; i++) {
+    await DB.select('select ? as name', [i]);
+  }
+  return {'asked': true};
+}
+
 Application createApp() => _coded(Application.configure())
     .withProviders(const [Tables()])
     .withAuth((auth) => auth.token<Person>('token', const People()))
@@ -178,6 +187,7 @@ Application createApp() => _coded(Application.configure())
           File('gone').writeAsStringSync('no directory any more');
           return {'gone': true};
         });
+        router.get('/places', places);
       },
     )
     .create();
@@ -607,6 +617,22 @@ void main() {
     expect(code, 1);
     expect(out, isEmpty);
     expect(err, contains('/api/gone cannot be profiled: it failed with'));
+  });
+
+  test('a statement of several places is that of the one that asks it most, '
+      'and says that there is another', () async {
+    final (:code, :out, :err) = await profile([
+      'GET',
+      '/api/places',
+      '--times=5',
+      '--json',
+    ]);
+    expect(code, 0, reason: err);
+    final report = jsonDecode(out) as Map<String, Object?>;
+    final query = (report['queries']! as List<Object?>).single! as Map;
+    expect(query['count'], 25);
+    expect(query['from'], 'bootstrap/app.dart:98');
+    expect(query['other_places'], 1);
   });
 
   group('refuses before anything starts', () {

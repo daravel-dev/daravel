@@ -454,6 +454,33 @@ void main() {
       );
     });
 
+    test('of several places are those of the one that asks most, which says '
+        'that there are others', () {
+      ProfileReport report(int others) => ProfileReport(
+        _data(
+          queries: [
+            ProfiledQuery(
+              'select * from "users" where "id" = ?',
+              count: 26,
+              timeMs: 6,
+              origin: const [_call],
+              relation: 'editor',
+              otherPlaces: others,
+            ),
+          ],
+        ),
+      );
+      expect(
+        report(1).findings.single.sentence,
+        'The same query 26 times (6.0 ms): eager load `editor` '
+        '(lib/orders.dart:34). Another place asks it too, less often.',
+      );
+      expect(
+        report(2).findings.single.sentence,
+        endsWith('. 2 other places ask it too, less often.'),
+      );
+    });
+
     test('three times is not many, and is no finding', () {
       expect(
         ProfileReport(_data(queries: [author(count: 3)])).findings,

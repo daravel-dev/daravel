@@ -57,6 +57,7 @@ final class ProfiledQuery {
     required this.timeMs,
     this.poolWaitMs = 0,
     this.origin = const [],
+    this.otherPlaces = 0,
     this.relation,
   });
 
@@ -72,15 +73,22 @@ final class ProfiledQuery {
   /// How long they waited for a free connection.
   final double poolWaitMs;
 
-  /// The functions of the application that led to it, innermost first.
+  /// The functions of the application that led to it, innermost first, where
+  /// it is asked most.
   final List<ProfileFrame> origin;
+
+  /// How many other places ask it too, less often.
+  final int otherPlaces;
 
   /// The relation it loads, if the code that asks says so ([relationIn]).
   final String? relation;
 
   /// Where the application asks: the first of [origin] that is not one of
   /// the `load…()` helpers a model has for its relations.
-  ProfileFrame? get asked {
+  ProfileFrame? get asked => askedOf(origin);
+
+  /// The same for the stack [origin].
+  static ProfileFrame? askedOf(List<ProfileFrame> origin) {
     for (final frame in origin) {
       if (!_loader.hasMatch(frame.name)) {
         return frame;
@@ -393,6 +401,7 @@ final class ProfileReport {
               perAnswer /
               _middle.length,
           origin: all.first.origin,
+          otherPlaces: all.first.otherPlaces,
           relation: all.first.relation,
         ),
     ]..sort((a, b) => b.timeMs.compareTo(a.timeMs));
@@ -479,10 +488,15 @@ final class ProfileReport {
             ': eager load `$relation`${at == null ? '' : ' ($at)'}.',
           null => '${at == null ? '' : ', from $at'}: ${_once(query.sql)}.',
         };
+        final others = switch (query.otherPlaces) {
+          0 => '',
+          1 => ' Another place asks it too, less often.',
+          final more => ' $more other places ask it too, less often.',
+        };
         yield ProfileFinding(
           query.timeMs,
           'the same query $times times',
-          'The same query $times times ($time)$again',
+          'The same query $times times ($time)$again$others',
         );
       } else if (_each(query) >= 5 && _each(query) >= medianMs / 4) {
         final times = query.count > 1.05
@@ -770,6 +784,7 @@ final class ProfileReport {
           if (query.poolWaitMs > 0) 'pool_wait_ms': _round(query.poolWaitMs),
           'relation': ?query.relation,
           'from': ?query.asked?.location,
+          if (query.otherPlaces > 0) 'other_places': query.otherPlaces,
         },
     ],
     'functions': [

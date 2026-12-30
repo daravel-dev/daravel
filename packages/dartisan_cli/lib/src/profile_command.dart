@@ -391,19 +391,9 @@ final class ProfileCommand extends DaravelCommand {
   ) {
     List<Map<String, Object?>> of(Map<String, Object?> taken, String key) =>
         (taken[key]! as List<Object?>).cast<Map<String, Object?>>();
-    final origins = <String, List<ProfileFrame>>{
+    final origins = {
       for (final statement in of(traced, 'statements'))
-        statement['sql']! as String: [
-          for (final frame
-              in (statement['origin'] as List<Object?>? ?? const [])
-                  .cast<Map<String, Object?>>())
-            ProfileFrame(
-              frame['name']! as String,
-              file: frame['file']! as String,
-              line: frame['line']! as int,
-              application: true,
-            ),
-        ],
+        statement['sql']! as String: _placeOf(of(statement, 'places')),
     };
     final statements = [
       for (final statement in of(measured, 'statements'))
@@ -411,7 +401,7 @@ final class ProfileCommand extends DaravelCommand {
     ];
     final relations = {
       for (final sql in statements)
-        sql: _relation(origins[sql] ?? const [], root),
+        sql: _relation(origins[sql]?.frames ?? const [], root),
     };
     return [
       for (final answer in of(measured, 'answers'))
@@ -435,12 +425,44 @@ final class ProfileCommand extends DaravelCommand {
                   count: count.toDouble(),
                   timeMs: time / 1000,
                   poolWaitMs: wait / 1000,
-                  origin: origins[statements[statement]] ?? const [],
+                  origin: origins[statements[statement]]?.frames ?? const [],
+                  otherPlaces: origins[statements[statement]]?.others ?? 0,
                   relation: relations[statements[statement]],
                 ),
             ],
           ),
     ];
+  }
+
+  /// Of the [places] that ask a statement the one that does it most, and how
+  /// many others there are.
+  static ({List<ProfileFrame> frames, int others}) _placeOf(
+    List<Map<String, Object?>> places,
+  ) {
+    final counts = <String, ({List<ProfileFrame> frames, int count})>{};
+    for (final place in places) {
+      final frames = [
+        for (final frame
+            in (place['frames']! as List<Object?>).cast<Map<String, Object?>>())
+          ProfileFrame(
+            frame['name']! as String,
+            file: frame['file']! as String,
+            line: frame['line']! as int,
+            application: true,
+          ),
+      ];
+      final at = ProfiledQuery.askedOf(frames)?.location ?? '';
+      final before = counts[at];
+      counts[at] = (
+        frames: before?.frames ?? frames,
+        count: (before?.count ?? 0) + (place['count']! as int),
+      );
+    }
+    if (counts.isEmpty) {
+      return (frames: const [], others: 0);
+    }
+    final most = counts.values.reduce((a, b) => b.count > a.count ? b : a);
+    return (frames: most.frames, others: counts.length - 1);
   }
 
   static String? _relation(List<ProfileFrame> origin, String root) {
