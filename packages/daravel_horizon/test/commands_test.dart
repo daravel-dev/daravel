@@ -337,6 +337,25 @@ void main() {
       expect(out, contains('Horizon is inactive.'));
     });
 
+    test('a status that runs out while the command is still being sent is no '
+        'proof either', () async {
+      final others = signals.lock(
+        'horizon:horizon:commands:lock',
+        ttl: const Duration(seconds: 10),
+      );
+      expect(await others.get(), isTrue);
+      await status(const Duration(milliseconds: 13500));
+      final released = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(others.release()),
+      );
+      addTearDown(released.cancel);
+      final (code, out, err) = await terminate();
+      expect(code, 1);
+      expect(out, isNot(contains('inactive')));
+      expect(err, contains('not known'));
+    });
+
     test('a Horizon that was gone before is not waited for', () async {
       await status(const Duration(seconds: 16));
       final (code, out, _) = await terminate();
