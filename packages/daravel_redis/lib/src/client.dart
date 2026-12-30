@@ -275,6 +275,24 @@ abstract base class RedisClient {
     ..[0] = 'EVAL'
     ..[1] = script.source;
 
+  /// Whether [error] may be the answer of a script or function that ran: it
+  /// gives any text it likes, after its writes. Then [args] is not sent again;
+  /// the servers' own refusals, which come before the first write, are known
+  /// by their words.
+  static bool _mayHaveRun(RedisArgs args, RedisCommandException error) {
+    final name = args.text(0).toUpperCase();
+    return (name.startsWith('EVAL') || name.startsWith('FCALL')) &&
+        !_refusals.hasMatch(error.message);
+  }
+
+  static final RegExp _refusals = RegExp(
+    "^(?:(?:ERR Error running script.* -)?READONLY You can't write|"
+    r'MASTERDOWN Link with MASTER is down|'
+    r'(?:MOVED|ASK) \d+ \S*:\d+$|'
+    r'TRYAGAIN Multiple keys request)',
+    dotAll: true,
+  );
+
   static Object? _asItIs(Object? reply) => reply;
   static String? _asText(Object? reply) => reply as String?;
   static int _asCount(Object? reply) => reply! as int;
@@ -664,6 +682,7 @@ final class RedisNodeClient extends RedisClient {
   }) {
     if (error is! RedisUnavailableException ||
         !error.fromReplica ||
+        RedisClient._mayHaveRun(command.args, error) ||
         !_leave(connection)) {
       return false;
     }
@@ -1289,7 +1308,7 @@ final class RedisClusterClient extends RedisClient {
       unawaited(refresh().catchError((Object _) {}));
       rethrow;
     } on RedisCommandException catch (error) {
-      if (redirects >= _maxRedirects) {
+      if (redirects >= _maxRedirects || RedisClient._mayHaveRun(args, error)) {
         rethrow;
       }
       switch (error.code) {

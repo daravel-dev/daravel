@@ -7,3 +7,4 @@
 
 - `daravel_redis`: with `COMPAT_LARAVEL_VERSION=10` or lower, `cache:clear` deleted every key that begins with `CACHE_PREFIX`, without the `:` that the cache's keys have behind it: with the prefix `dar` the queue (`daravel:queue:…`) in the same database as well.
 - `daravel_redis`: `WAIT` and `WAITAOF` sent with `command` went on a connection of their own, where Redis answers for no write at all: `1` replica had a write that none had received.
+- `daravel_redis`: a script or function that answers an error of its own beginning with `READONLY`, `MASTERDOWN`, `MOVED`, `ASK` or `TRYAGAIN` is not sent again: it had run, with its writes. Only the server's own words mean that it did not.
