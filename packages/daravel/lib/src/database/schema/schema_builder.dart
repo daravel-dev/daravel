@@ -139,10 +139,16 @@ final class SchemaBuilder {
           blueprint.dropIndexes.length +
           blueprint.dropColumns.length +
           blueprint.renameColumns.length;
+      // Last, for a key made here may be what they refer to.
+      final foreignKeys = {
+        for (final key in blueprint.foreignKeys)
+          'ALTER TABLE ${g.wrap(blueprint.table)} '
+              'ADD ${g.compileForeignClause(blueprint.table, key)}',
+      };
       for (final statement in [
         ...alter.take(renamed),
         ...?valueChecks?.renames,
-        ...alter.skip(renamed),
+        ...alter.skip(renamed).where((s) => !foreignKeys.contains(s)),
         ...?checks,
       ]) {
         await _executor.execute(statement);
@@ -163,6 +169,9 @@ final class SchemaBuilder {
             );
           }
         }
+      }
+      for (final statement in foreignKeys) {
+        await _executor.execute(statement);
       }
       // Beside the lines of `migrate`, not in a log nobody has open.
       valueChecks?.notices.forEach(stderr.writeln);

@@ -63,6 +63,27 @@ void main() {
       }
     });
 
+    test('a foreign key of the same change may refer to it', () async {
+      await schema.dropIfExists('change_index_users');
+      await schema.create('change_index_users', (t) {
+        t.integer('code');
+        t.integer('parent_code').nullable();
+      });
+      await change((t) {
+        t.integer('code').unique().change();
+        t.foreign(['parent_code']).references('code').on('change_index_users');
+      });
+      await db.table('change_index_users').insert({'code': 1});
+      await db.table('change_index_users').insert({
+        'code': 2,
+        'parent_code': 1,
+      });
+      await expectLater(
+        db.table('change_index_users').insert({'code': 3, 'parent_code': 9}),
+        throwsA(isA<QueryException>()),
+      );
+    });
+
     test('an index of another name on the column serves', () async {
       await change((t) => t.unique(['email'], name: 'own'));
       await change((t) => t.string('email').unique().change());
@@ -91,6 +112,27 @@ void main() {
   });
 
   group('the statements of', () {
+    for (final dialect in [
+      SqlDialect.postgres,
+      SqlDialect.mysql,
+      SqlDialect.mariadb,
+    ]) {
+      test('${dialect.name} make a key before what refers to it', () async {
+        for (final key in <void Function(Blueprint t)>[
+          (t) => t.integer('code').unique().change(),
+          (t) => t.integer('code').primary().change(),
+          (t) => t.unique(['code']),
+        ]) {
+          final server = _Server(dialect, there: false);
+          await SchemaBuilder(server).table('categories', (t) {
+            t.foreign(['parent_code']).references('code').on('categories');
+            key(t);
+          });
+          expect(server.statements, hasLength(greaterThan(1)));
+          expect(server.statements.last, contains('FOREIGN KEY'));
+        }
+      });
+    }
     for (final (dialect, quote) in [
       (SqlDialect.postgres, '"'),
       (SqlDialect.mysql, '`'),
