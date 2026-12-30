@@ -1556,6 +1556,16 @@ final class ThrottleMiddleware implements RunsBeforeBindings {
         final found = _signature(request);
         signature = found is Future<String> ? await found : found;
       }
+      // Two limits with one key would share its counter: a request would
+      // count twice, in a window as long as the first one's. As Laravel's
+      // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them. One
+      // without a key always, for another may name what it counts under.
+      if (limits.length > 1 &&
+          (limit.key == null || _sharesKey(limit, limits))) {
+        signature =
+            '$signature:attempts:${limit.maxAttempts}'
+            ':decay:${limit.decay.inMilliseconds}';
+      }
       final key = '$prefix${name ?? ''}:$signature';
       final result = await limiter.attempt(
         key,
@@ -1589,6 +1599,14 @@ final class ThrottleMiddleware implements RunsBeforeBindings {
     final response = await next(request);
     return headers.isEmpty ? response : response.withHeaders(headers);
   }
+
+  static bool _sharesKey(Limit limit, List<Limit> limits) => limits
+      .where((other) => _keyOf(other) == _keyOf(limit))
+      .skip(1)
+      .isNotEmpty;
+
+  /// In its plain spelling: all others are counted with it.
+  static String _keyOf(Limit limit) => plainSpelling('${limit.key ?? ''}');
 
   /// The key of a limit without its own: the user's id when
   /// [userKeyResolver] finds one, else the matched route's domain and the
