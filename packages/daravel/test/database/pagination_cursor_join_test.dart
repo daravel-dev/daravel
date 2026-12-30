@@ -165,6 +165,61 @@ void cursorJoinTests(DatabaseOpener open) {
     );
   });
 
+  group('over two columns', () {
+    setUp(() async {
+      final schema = await freshSchema(db, ['cj_tags']);
+      addTearDown(() => schema.dropIfExists('cj_tags'));
+      await schema.create('cj_tags', (t) {
+        t.integer('id').primary();
+        t.integer('post');
+      });
+      await db.table('cj_tags').insert([
+        {'id': 15, 'post': 10},
+        {'id': 5, 'post': 20},
+      ]);
+    });
+
+    QueryBuilder tagged(String direction) => db
+        .table('cj_posts')
+        .join('cj_tags', 'cj_tags.post', '=', 'cj_posts.id')
+        .orderBy('cj_posts.author_id')
+        .orderBy('cj_posts.id', direction);
+
+    test('a circle in the second is refused', () async {
+      // Of the post 10 the tag 15, of the post 20 the tag 5.
+      await expectLater(
+        walked(tagged('asc')),
+        throwsA(isA<CursorOrderError>()),
+      );
+      final by = Cursor(const {
+        'cj_posts.author_id': 1,
+        'cj_posts.id': 12,
+      }, pointsToNext: false);
+      await expectLater(
+        tagged('asc').cursorPaginate(perPage: 1, cursor: by),
+        throwsA(isA<CursorOrderError>()),
+      );
+    });
+
+    test('and one that goes on in the first is not', () async {
+      await db.table('cj_authors').insert({'id': 2, 'name': 'Bo'});
+      await db.table('cj_posts').where('id', 10).update({'author_id': 2});
+      for (final direction in ['asc', 'desc']) {
+        final query = tagged(direction).select(['cj_posts.*', 'cj_tags.post']);
+        expect(await walked(query), 2, reason: direction);
+        final second = await query.cursorPaginate(
+          perPage: 1,
+          cursor: (await query.cursorPaginate(perPage: 1)).nextCursor,
+        );
+        final back = await query.cursorPaginate(
+          perPage: 1,
+          cursor: second.previousCursor,
+        );
+        expect(back.items.single['id'], 20, reason: direction);
+      }
+    });
+  });
+
   group('chunkById() over a join', () {
     Future<List<Object?>> worked(
       QueryBuilder query, {

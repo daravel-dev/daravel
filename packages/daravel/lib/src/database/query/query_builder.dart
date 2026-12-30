@@ -1992,13 +1992,17 @@ final class QueryBuilder implements Subquery {
       // The row furthest from the cursor lies behind it, or the next page
       // would be this one again, and so on without end.
       final last = make(forward ? rows.last : rows.first, forward)!.values;
-      final back = switch ((last[columns.first], from.values[columns.first])) {
+      final bound = from.values;
+      // The first column that differs decides, where it can be compared.
+      final order = _ast.orders
+          .where((order) => last[order.column] != bound[order.column])
+          .firstOrNull;
+      final back = switch ((last[order?.column], bound[order?.column])) {
         (final num a, final num b) =>
-          (_ast.orders.first.direction == 'ASC') == forward ? a < b : a > b,
-        _ => false,
+          (order!.direction == 'ASC') == forward ? a < b : a > b,
+        _ => order == null,
       };
-      if (back ||
-          columns.every((column) => last[column] == from!.values[column])) {
+      if (back) {
         throw CursorOrderError(
           'cursorPaginate() does not get on: the rows after the cursor do not '
           'lie behind it in [${columns.join(', ')}]. Over a join, select the '
