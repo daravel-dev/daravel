@@ -1114,7 +1114,10 @@ final class AddPermissionTeamFields extends Migration {
         '$pivot holds the assignments already, in columns of another type or '
         'collation than those of $before: an earlier release copied them and '
         'stopped before its end. Change them with "$change" and run it '
-        'again. No assignment was lost, and $before stays until then.',
+        'again; $before stays until then. That does not bring back a value '
+        'that did not fit the default column: the copy may have changed it '
+        "(a model_id '007' to 7, a long model_type cut), so compare $pivot "
+        'with a backup from before the first run.',
       );
     }
     await DB.statement(change);
