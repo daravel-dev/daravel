@@ -134,8 +134,10 @@ final class _ModelBatch {
   /// one of them reads nothing; the next is a refresh, as `load` always is.
   final Map<String, Set<Model>> _preloaded = <String, Set<Model>>{};
 
+  /// Whether a sibling's load brought [name] to [model], which still has it:
+  /// a refresh drops what was loaded.
   bool takePreloaded(Model model, String name) =>
-      _preloaded[name]?.remove(model) ?? false;
+      (_preloaded[name]?.remove(model) ?? false) && model.relationLoaded(name);
 
   Future<void> load(Model model, String name) {
     if (takePreloaded(model, name)) {

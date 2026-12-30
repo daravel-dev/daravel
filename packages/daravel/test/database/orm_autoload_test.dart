@@ -233,6 +233,18 @@ void main() {
     });
   });
 
+  test('after a refresh of a model that a sibling loaded for, load reads '
+      'again', () async {
+    Model.automaticallyEagerLoad = true;
+    await app.run(() async {
+      final books = await Book.definition.query().orderBy('id').get();
+      await books[0].load('writer');
+      await books[1].refresh();
+      await books[1].load('writer');
+      expect(books[1].related<Writer>('writer').key, 2);
+    });
+  });
+
   test('a relation from with_ can still be refreshed', () async {
     Model.automaticallyEagerLoad = true;
     final count = await counted(() async {
