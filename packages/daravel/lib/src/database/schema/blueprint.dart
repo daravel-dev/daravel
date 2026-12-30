@@ -561,7 +561,8 @@ final class Blueprint {
   ColumnDefinition id([String name = 'id']) =>
       _add(ColumnDefinition(name, ColumnType.increments));
 
-  /// UUID primary key (client generated). `UUID` on PostgreSQL, and on
+  /// UUID column (client generated), a key only with `.primary()`:
+  /// `table.uuid('id').primary()`. `UUID` on PostgreSQL, and on
   /// MariaDB from 10.7 with the `mariadb` driver; `CHAR(36)` on MySQL and
   /// with the `mysql` driver, as in Laravel. A foreign key needs the type of
   /// the column it refers to: `char('user_id', length: 36)` for one that is
