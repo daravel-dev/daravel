@@ -63,4 +63,40 @@ void main() => forEachDatabase((open) {
       expect(read.single, isNot(contains('(')));
     });
   });
+
+  group('updateOrInsert()', () {
+    test('writes the row that is deleted after it was seen', () async {
+      if (db.grammarFor().dialect != SqlDialect.sqlite) {
+        markTestSkipped('two connections, whose order nothing decides');
+        return;
+      }
+      // Its one connection takes the delete between the two statements.
+      Future<int>? deleted;
+      db.listen((query) {
+        if (query.sql.startsWith('SELECT EXISTS')) {
+          deleted ??= jobs().delete(1);
+        }
+      });
+      final done = await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
+      expect(await deleted, 1);
+      expect(done, isTrue);
+      expect((await jobs().find(1))?['status'], 'new');
+      expect(await jobs().count(), 3);
+    });
+
+    test('a row that holds the values already is no second row', () async {
+      expect(
+        await jobs().updateOrInsert({'id': 1}, {'status': 'open'}),
+        isTrue,
+      );
+      expect(await jobs().count(), 3);
+    });
+
+    test('an ordinary one reads once and writes once', () async {
+      final sent = <String>[];
+      db.listen((query) => sent.add(query.sql));
+      await jobs().updateOrInsert({'id': 1}, {'status': 'new'});
+      expect(sent, hasLength(2));
+    });
+  });
 });

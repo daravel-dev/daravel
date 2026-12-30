@@ -2547,13 +2547,16 @@ final class QueryBuilder implements Subquery {
       .._nestWheresHoldingOr()
       ..where(sought);
     Future<bool> write() async {
-      if (await q.exists()) {
-        if (changes.isNotEmpty) {
-          await q.update(changes);
-        }
-      } else {
-        await q._insert(row);
+      // An update of no row may have come after a delete by another
+      // connection: the row is asked for again, and inserted when it is gone.
+      // MySQL counts one that holds the values already as none, too.
+      if (await q.exists() &&
+          (changes.isEmpty ||
+              await q.update(changes) > 0 ||
+              await q.exists())) {
+        return true;
       }
+      await q._insert(row);
       return true;
     }
 
