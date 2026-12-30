@@ -6,7 +6,10 @@
 - HTTP client: an answer that is longer than `maxResponseSize()` counts for `breaker()` by its status; a service whose error pages were too long never opened it, and was called each time.
 - HTTP client: a faked answer keeps to the request's `timeout()`, its cancel and its `maxResponseSize()`. One stubbed with a stream that does not end made the test wait for ever, as did such an attachment, and a stub that is no stream was never too large; now a test sees what production does.
 - `deleteFileAfterSend` deletes the file it has sent, and no longer one that took its place meanwhile (another request that made the same report again): that one was gone before anybody had it. A file replaced before its sending began ends the response with an error, where the first bytes of the new one went out under the length of the old.
+- Files and downloads: `If-None-Match` and `If-Range` are compared with the `ETag` that the client was given, also when the application set its own in `headers`: it was never a 304, and its download never resumed. A weak one does not resume a download.
+- Files and downloads: `If-Range` with a date gives the whole file. Two versions of one second have the same date, so a client that went on by it could join halves of both. Every file response has an `ETag`, which a client that resumes has to send where there is one.
 
 ### Upgrade notes
 
 - `Http.fake`: a stub longer than the request's `maxResponseSize()` (32 MiB without one) throws `ResponseTooLargeException`, and one whose stream does not end within the `timeout()` a `ConnectionException`, as a real answer does. A test that relied on the fake passing over these limits fails now.
+- A download that goes on by date alone (`If-Range` with the `Last-Modified`, not the `ETag`) gets the whole file with 200 instead of the rest with 206.

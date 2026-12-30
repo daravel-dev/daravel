@@ -285,6 +285,50 @@ void main() {
       );
     });
 
+    test('an If-Range by date gives the whole file: two versions of one '
+        'second have the same date', () async {
+      final first = await Response.file(file, request: get());
+      final second = await Response.file(
+        file,
+        request: get({
+          'range': 'bytes=4-',
+          'if-range': first.headers.first('last-modified')!,
+        }),
+      );
+      expect(second.status, 200);
+      expect(await text(second), '0123456789');
+    });
+
+    for (final name in ['etag', 'ETag']) {
+      test('an $name of the application is the one compared', () async {
+        Future<Response> ask(Map<String, String> headers, [String? tag]) =>
+            Response.file(
+              file,
+              headers: {name: tag ?? '"revision-42"'},
+              request: get(headers),
+            );
+        final own = (await Response.file(
+          file,
+          request: get(),
+        )).headers.first('etag')!;
+        final first = await ask(const {});
+        expect(first.headers.all('etag'), ['"revision-42"']);
+        expect((await ask({'if-none-match': '"revision-42"'})).status, 304);
+        expect((await ask({'if-none-match': own})).status, 200);
+        const range = {'range': 'bytes=0-1'};
+        expect(
+          (await ask({...range, 'if-range': '"revision-42"'})).status,
+          206,
+        );
+        expect((await ask({...range, 'if-range': own})).status, 200);
+        // A weak tag does not say that the bytes are the same.
+        expect(
+          (await ask({...range, 'if-range': 'W/"r"'}, 'W/"r"')).status,
+          200,
+        );
+      });
+    }
+
     test('a stale If-Range gives the whole file', () async {
       final first = await Response.file(file, request: get());
       final fresh = await Response.file(

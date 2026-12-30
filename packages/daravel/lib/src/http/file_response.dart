@@ -170,14 +170,18 @@ Response _serve({
   Request? request,
   bool ranges = true,
 }) {
-  final etag =
+  var etag =
       '"${size.toRadixString(16)}-${modified.millisecondsSinceEpoch.toRadixString(16)}"';
-  final lastModified = HttpDate.format(modified);
+  headers?.forEach((name, value) {
+    if (name.toLowerCase() == 'etag') {
+      etag = value; // What the client gets, and sends back.
+    }
+  });
   final common = <String, Object>{
     'content-type': contentType,
     if (ranges) 'accept-ranges': 'bytes',
     'etag': etag,
-    'last-modified': lastModified,
+    'last-modified': HttpDate.format(modified),
     // A browser must not turn an upload into a page by sniffing it.
     'x-content-type-options': 'nosniff',
     'content-disposition': ?disposition,
@@ -195,7 +199,11 @@ Response _serve({
     return Response(status: 304, headers: Headers(common));
   }
   final ifRange = request?.headers.first('if-range');
-  final current = ifRange == null || ifRange == etag || ifRange == lastModified;
+  // Not by its date, which two versions of one second share: the client would
+  // join parts of both (RFC 9110 §13.1.5 asks for a strong validator, and has
+  // a client that was given an entity tag send that).
+  final current =
+      ifRange == null || (ifRange == etag && !etag.startsWith('W/'));
   final range = ranges && readable && current
       ? _parseRange(request!.headers.first('range'), size)
       : null;
