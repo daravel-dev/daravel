@@ -205,8 +205,12 @@ final class ModelUserProvider<T extends Authenticatable>
   }
 
   /// Whether [typed] is [stored], but for what a plain spelling leaves out;
-  /// what is neither a text nor a number is what the database says.
+  /// what is neither a text nor a number is what the database says, but for
+  /// a truth value, which MySQL compares with a text as the number 1 or 0.
   static bool _sameSpelling(Object? typed, Object? stored) {
+    if (typed is bool && stored is String) {
+      return _withoutZeros(plainSpelling(stored)) == (typed ? '1' : '0');
+    }
     final a = _spelling(typed);
     if (a == null) {
       return true;
