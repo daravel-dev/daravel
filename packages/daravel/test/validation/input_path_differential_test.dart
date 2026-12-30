@@ -24,10 +24,11 @@ import 'support/rule_catalog.dart';
 /// included, is compared as it is.
 ///
 /// The cases are the same on every run: [_seed] and the number of the
-/// chunk seed each chunk. A failure names its chunk and case, and prints
+/// chunk seed each chunk. A failure names its seed, chunk and case, and prints
 /// the case. `DARAVEL_DIFFERENTIAL_CHUNKS` (how many chunks),
-/// `DARAVEL_DIFFERENTIAL_FIRST` (the first one) and
-/// `DARAVEL_DIFFERENTIAL_SEED` run more of them, or others.
+/// `DARAVEL_DIFFERENTIAL_FIRST` (the first one) and `RENDAM_SEED`, or
+/// `DARAVEL_DIFFERENTIAL_SEED`, run more of them, or others; the seed is
+/// printed.
 void main() {
   // The catalogue less the rules added after the freeze, which the frozen
   // copy refuses as unknown (in the order the catalogue has without them,
@@ -42,12 +43,17 @@ void main() {
       int.tryParse(Platform.environment[name] ?? '') ?? otherwise;
   final chunks = setting('DARAVEL_DIFFERENTIAL_CHUNKS', _chunks);
   final first = setting('DARAVEL_DIFFERENTIAL_FIRST', 0);
-  final seed = setting('DARAVEL_DIFFERENTIAL_SEED', _seed);
+  final seed = setting(
+    'RENDAM_SEED',
+    setting('DARAVEL_DIFFERENTIAL_SEED', _seed),
+  );
   var chunksRun = 0;
   late RuleEnvironment environment;
   late Differential differential;
 
   setUpAll(() async {
+    // ignore: avoid_print
+    print('RENDAM_SEED=$seed, chunks $first to ${first + chunks - 1}');
     // What `validated()` gave before 1.32, as the frozen copy does.
     Validator.includeUnvalidatedArrayKeys();
     environment = await RuleEnvironment.start(rows: 4);

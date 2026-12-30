@@ -2648,9 +2648,12 @@ final class CompareRule extends Rule {
     final compared = context.root(target);
     final numeric = context.numeric || _decimalOf(context.value) != null;
     return {
-      'value': compared == null
-          ? context.displayName(target)
-          : sizeOf(compared, numeric: numeric),
+      // FROZEN: the size of a boolean, which it called null (1.36).
+      'value': switch (compared) {
+        null => context.displayName(target),
+        final bool compared => compared ? 1 : 0,
+        _ => sizeOf(compared, numeric: numeric),
+      },
     };
   }
 

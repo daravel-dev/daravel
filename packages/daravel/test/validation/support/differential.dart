@@ -1222,8 +1222,8 @@ final class Outcome {
   bool hasValidated = false;
 
   /// The first thing in which this outcome is not [other], with both; null
-  /// when they are the same. Each is compared as [asRead] gives it.
-  String? differsFrom(Outcome other, [String? Function(String?)? asRead]) {
+  /// when they are the same.
+  String? differsFrom(Outcome other) {
     final fields = <(String, String?, String?)>[
       ('the exception of the constructor', built, other.built),
       ('validated() before run()', early, other.early),
@@ -1236,7 +1236,7 @@ final class Outcome {
       ('what the rules and hooks were shown', log, other.log),
     ];
     for (final (name, mine, theirs) in fields) {
-      if (asRead == null ? mine != theirs : asRead(mine) != asRead(theirs)) {
+      if (mine != theirs) {
         return '$name\n  today:  $mine\n  frozen: $theirs';
       }
     }
@@ -1522,10 +1522,6 @@ final class Differential {
       stats?.distinctOverEmptyKeys++;
       return null;
     }
-    if (difference != null && now.differsFrom(then, _sizeAside) == null) {
-      stats?.sizesOfBooleans++;
-      return null;
-    }
     return difference;
   }
 
@@ -1576,6 +1572,17 @@ final class Differential {
       Iterable<MapEntry<String, List<Object?>>> below(Object? spec) =>
           switch (spec) {
             EachNested(:final rules) => rules.entries,
+            // One of the catalogue, whose callback does not read its item.
+            Twin(_today: final ForEachRule each) =>
+              each
+                  .compile((
+                    value: null,
+                    attribute: '',
+                    parent: null,
+                    input: const {},
+                  ))
+                  .nested
+                  .entries,
             Each(:final rules) => rules.expand(below),
             Conditional(:final rules, :final otherwise) => [
               ...rules,
@@ -1606,17 +1613,6 @@ final class Differential {
   /// with a backslash or holds `\.`.
   static bool _escapesDot(DiffCase c, Outcome outcome) =>
       '${c.rules}${outcome.log}'.contains(r'\.');
-
-  /// [text] without the size that `gt`, `gte`, `lt` and `lte` name of a
-  /// boolean: 1 or 0, where the frozen copy says "null".
-  static String? _sizeAside(String? text) => text?.replaceAllMapped(
-    _sizeOfBoolean,
-    (match) => '${match[1]} (a boolean)',
-  );
-
-  static final RegExp _sizeOfBoolean = RegExp(
-    r'(than|than or equal to|have) (?:null|[01])(?= characters| items|\.)',
-  );
 
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
 
@@ -1767,10 +1763,6 @@ final class DiffStats {
   /// can stand for nothing.
   int distinctOverEmptyKeys = 0;
 
-  /// Cases that differ only in the size of a boolean that a field is
-  /// compared with.
-  int sizesOfBooleans = 0;
-
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
   int keptKeys = 0;
@@ -1828,8 +1820,7 @@ final class DiffStats {
         '  differ where an exclude rule can leave out an element: '
         '$elementsLeftOut, where several keys reach one attribute: '
         '$keysMeeting, where a rule holds an escaped dot: $dotsEscaped, '
-        'where a * of distinct stands for nothing: $distinctOverEmptyKeys, '
-        'only in the size of a boolean compared with: $sizesOfBooleans\n'
+        'where a * of distinct stands for nothing: $distinctOverEmptyKeys\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '
