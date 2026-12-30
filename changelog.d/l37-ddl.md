@@ -9,3 +9,4 @@
 - SQLite: `dropForeign()` drops the foreign key of the name it is given. A second key on the same column, whatever its name, went with it.
 - SQLite: a migration that rebuilds a table and fails while it asks whether foreign keys are off turns them on again. The connection went on without them, and took rows that refer to nothing.
 - SQLite: a migration that rebuilds a table inside a transaction finds the rows an `ON DELETE` action would take also where a temporary table has the name of the table they are in. They were deleted, or lost their key.
+- `Migrator.fresh()` inside `Migrator.locked()` asks whether it still has the lock before it drops the tables, and ends with a `MigrationLockException` when not. A process whose lock connection had broken dropped the tables that the next one was making.

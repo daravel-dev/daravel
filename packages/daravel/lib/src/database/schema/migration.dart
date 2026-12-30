@@ -235,13 +235,15 @@ final class Migrator {
 
   /// Before each migration: a lock lost meanwhile (its connection was
   /// closed) may already be another process's.
-  Future<void> _ensureLocked() async {
+  Future<void> _ensureLocked([
+    String stopped =
+        'Stopped before the next migration; the ones before it are recorded.',
+  ]) async {
     final lock = _heldLock()?.lock;
     if (lock != null && !await lock.isHeld()) {
-      throw const MigrationLockException(
+      throw MigrationLockException(
         'The connection that held the migration lock was lost, so another '
-        'process may be migrating by now. Stopped before the next '
-        'migration; the ones before it are recorded. Run it again.',
+        'process may be migrating by now. $stopped Run it again.',
       );
     }
   }
@@ -328,6 +330,8 @@ final class Migrator {
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
   Future<List<String>> fresh() => locked(() async {
     final schema = SchemaBuilder(await _db.executor());
+    // A `locked` around this may have begun long ago.
+    await _ensureLocked('No table was dropped.');
     await schema.dropAllTables();
     return _run();
   });

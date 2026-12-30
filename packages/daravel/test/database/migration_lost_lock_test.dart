@@ -1,0 +1,139 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// What a migrator does once its lock is another process's, and what one
+/// does beside a migration that outlived its lock. The lock and the other
+/// process are played here; `postgres_migration_lock_test.dart` has the
+/// server's.
+void main() {
+  late _Lock lock;
+  late DatabaseManager db;
+  late SchemaBuilder schema;
+
+  setUp(() async {
+    lock = _Lock();
+    db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'played',
+        connections: {
+          'played': ConnectionConfig(driver: 'played', database: ':memory:'),
+        },
+      ),
+      drivers: {
+        'played': (name, connection) =>
+            _Driver(SqliteDriver(path: ':memory:', name: name), lock),
+      },
+    );
+    schema = SchemaBuilder(await db.executor());
+  });
+  tearDown(() => db.closeAll());
+
+  Matcher lockError(Object message) => throwsA(
+    isA<MigrationLockException>().having((e) => e.message, 'message', message),
+  );
+
+  test('fresh() drops nothing once the lock is lost', () async {
+    await schema.create('customers', (t) => t.id());
+    final migrator = Migrator(db, const [_Table('users')]);
+    await expectLater(
+      migrator.locked(() {
+        lock.held = false;
+        return migrator.fresh();
+      }),
+      lockError(contains('lost')),
+    );
+    expect(await schema.getTables(), ['customers']);
+  });
+}
+
+final class _Table extends Migration {
+  const _Table(this.table, [String? name]) : name = name ?? table;
+
+  final String table;
+
+  @override
+  final String name;
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create(table, (t) => t.id());
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.drop(table);
+}
+
+/// The lock of [_Driver], as a test wants it.
+final class _Lock {
+  bool held = true;
+
+  /// What another process does to its end while the first transaction of a
+  /// migration waits for it; once.
+  Future<void> Function()? beforeJoin;
+}
+
+/// SQLite with a lock that can be lost.
+final class _Driver implements AdvisoryLockingDriver {
+  _Driver(this._inner, this._lock);
+
+  final SqliteDriver _inner;
+  final _Lock _lock;
+
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async => AdvisoryLock(
+    check: () async => _lock.held,
+    release: () async {},
+    join: (tx) async {
+      final other = _lock.beforeJoin;
+      _lock.beforeJoin = null;
+      if (other == null) {
+        return true;
+      }
+      // Once this transaction has ended, whose turn it is.
+      unawaited(Zone.root.run(() => Future(other)));
+      return false;
+    },
+    keepAlive: null,
+  );
+
+  @override
+  String get name => _inner.name;
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+
+  @override
+  bool get isConnected => _inner.isConnected;
+
+  @override
+  Future<void> connect() => _inner.connect();
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction(body);
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+}
