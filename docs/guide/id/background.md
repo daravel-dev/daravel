@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:2bac66634ae8 -->
+<!-- sha256:772646a54a5d -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -36,7 +36,7 @@ milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
 milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 `process` atau Redis. `replace` dan `forget` untuk key yang sama punya
 gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
-`replace`, seperti di setiap store. `put`, `replace`, dan `forget` tidak
+`replace`, seperti di setiap store. `put` dan `replace` tidak
 menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
 yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `flush` pada store
 `file` juga tidak menunggu giliran: `replace` pada saat yang sama bisa menulis
@@ -333,7 +333,7 @@ store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
 di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:3d5dcfafd4cc -->
+<!-- sha256:64e534adf140 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -525,11 +525,11 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   - `dartisan horizon:list` menampilkan worker seperti itu sebagai busy dan
     "not reporting for N s", serta mendaftar percobaan yang dibunuh karena
     melewati timeout.
-  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah tiga
+  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah empat
     heartbeat (lease-nya). Worker melaporkan job begitu driver
     mereservasinya, sebelum `fromJson`: worker yang terblok di `fromJson`
-    sudah dikenal menjalankan job itu, dinilai dengan timeout job, dan
-    job-nya langsung tersedia lagi. Yang tersisa hanya celah di dalam I/O
+    sudah dikenal menjalankan job itu dan dinilai dengan timeout job, seperti
+    job yang sedang berjalan. Yang tersisa hanya celah di dalam I/O
     driver sebelum pop kembali, tanpa kode aplikasi di sana.
   - `HORIZON_HEARTBEAT_MS` di bawah beberapa ratus milidetik membuat worker
     sehat dibunuh pada host yang sibuk (lease-nya hanya empat heartbeat);
@@ -695,8 +695,7 @@ Horizon):
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
-  di satu tempat. `withoutDelay()` pada dispatch mengabaikan delay yang dideklarasikan
-  job.
+  di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
   Model yang hilang kini langsung menggagalkan job, seperti di Laravel, bukan
   menghabiskan jatah percobaan.
@@ -855,7 +854,7 @@ hanya bisa diterima sekali, jadi pesan yang dikirim ke banyak port tetap berupa
 `String`.
 
 ## Context
-<!-- sha256:b560c5c1db1f -->
+<!-- sha256:67191fb1a165 -->
 
 `Context` dari Laravel 11 menyimpan data tentang request, job, atau command
 yang sedang berjalan. Entri yang terlihat ditambahkan ke setiap record log,
@@ -871,8 +870,9 @@ Context.addHidden('api_token', token);    // ikut terbawa, tidak pernah di-log
 final tenantId = Context.get<int>('tenant_id');
 ```
 
-`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, `all()`, dan
-padanan `…Hidden`-nya melengkapinya. Setiap request dimulai kosong. Nilainya
+`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, dan `all()`
+melengkapinya, bersama `getHidden`, `hasHidden`, `forgetHidden`, dan
+`allHidden`. Setiap request dimulai kosong. Nilainya
 harus bisa di-encode ke JSON, seperti data job, dan nilai tersembunyi
 disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.

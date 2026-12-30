@@ -37,7 +37,7 @@ milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
 milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 `process` atau Redis. `replace` dan `forget` untuk key yang sama punya
 gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
-`replace`, seperti di setiap store. `put`, `replace`, dan `forget` tidak
+`replace`, seperti di setiap store. `put` dan `replace` tidak
 menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
 yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `flush` pada store
 `file` juga tidak menunggu giliran: `replace` pada saat yang sama bisa menulis
@@ -523,11 +523,11 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   - `dartisan horizon:list` menampilkan worker seperti itu sebagai busy dan
     "not reporting for N s", serta mendaftar percobaan yang dibunuh karena
     melewati timeout.
-  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah tiga
+  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah empat
     heartbeat (lease-nya). Worker melaporkan job begitu driver
     mereservasinya, sebelum `fromJson`: worker yang terblok di `fromJson`
-    sudah dikenal menjalankan job itu, dinilai dengan timeout job, dan
-    job-nya langsung tersedia lagi. Yang tersisa hanya celah di dalam I/O
+    sudah dikenal menjalankan job itu dan dinilai dengan timeout job, seperti
+    job yang sedang berjalan. Yang tersisa hanya celah di dalam I/O
     driver sebelum pop kembali, tanpa kode aplikasi di sana.
   - `HORIZON_HEARTBEAT_MS` di bawah beberapa ratus milidetik membuat worker
     sehat dibunuh pada host yang sibuk (lease-nya hanya empat heartbeat);
@@ -693,8 +693,7 @@ Horizon):
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
-  di satu tempat. `withoutDelay()` pada dispatch mengabaikan delay yang dideklarasikan
-  job.
+  di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
   Model yang hilang kini langsung menggagalkan job, seperti di Laravel, bukan
   menghabiskan jatah percobaan.
@@ -865,8 +864,9 @@ Context.addHidden('api_token', token);    // ikut terbawa, tidak pernah di-log
 final tenantId = Context.get<int>('tenant_id');
 ```
 
-`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, `all()`, dan
-padanan `…Hidden`-nya melengkapinya. Setiap request dimulai kosong. Nilainya
+`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, dan `all()`
+melengkapinya, bersama `getHidden`, `hasHidden`, `forgetHidden`, dan
+`allHidden`. Setiap request dimulai kosong. Nilainya
 harus bisa di-encode ke JSON, seperti data job, dan nilai tersembunyi
 disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.

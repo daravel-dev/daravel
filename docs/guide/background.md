@@ -30,8 +30,7 @@ turns, other keys do not wait, and one that dies leaves no lock behind. A
 turn costs less than a millisecond, handing it to another isolate or process
 one or two more, so a key that every request counts is faster on `process`
 or Redis. `replace` and `forget` of one key take turns of their own, so what
-was forgotten is not written back by a `replace`, as in every store. `put`,
-`replace` and `forget` do not wait for the turns of the first four: an
+was forgotten is not written back by a `replace`, as in every store. `put` and `replace` do not wait for the turns of the first four: an
 `increment` or a `touch` at the same moment can write the value it had read
 over theirs. `flush` of the `file` store waits for no turn either: a `replace`
 at the same moment can write its key back.
@@ -470,11 +469,10 @@ fire until the loop ends.
     "left to retry_after".
   - `dartisan horizon:list` shows such a worker as busy and "not reporting
     for N s", and lists the attempts killed past their timeout.
-  - Only an idle worker that stops answering is killed after three
+  - Only an idle worker that stops answering is killed after four
     heartbeats (its lease). A worker reports a job the moment the driver
     reserved it, before `fromJson`: one blocked in a job's `fromJson` is
-    known to run that job, judged by the job's timeout, and its job made
-    available again at once. What is left is only the driver's own I/O
+    known to run that job, judged by the job's timeout as a running one is. What is left is only the driver's own I/O
     before the pop returns, where no application code runs.
   - A `HORIZON_HEARTBEAT_MS` under a few hundred milliseconds gets healthy
     workers killed on a busy host (their lease is four heartbeats);
@@ -628,7 +626,7 @@ on):
   database:emails`; `QueueWorker.pause()` / `resume()` do the same for one
   worker.
 - `Queue.manager.route<SendEmail>(queue: 'emails')` says where a job type goes,
-  in one place. `withoutDelay()` on a dispatch ignores the delay a job declares.
+  in one place. `withoutDelay()` on a dispatch takes back its `delay(...)`.
 - `bool get deleteWhenMissingModels => true` drops a job whose model is gone. A
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
@@ -783,8 +781,8 @@ Context.addHidden('api_token', token);    // carried, never logged
 final tenantId = Context.get<int>('tenant_id');
 ```
 
-`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, `all()` and
-the `…Hidden` counterparts complete it. Each request starts empty. Values
+`addMany`, `addIf`, `push(key, [values])`, `has`, `forget` and `all()`
+complete it, with `getHidden`, `hasHidden`, `forgetHidden` and `allHidden`. Each request starts empty. Values
 must be JSON-encodable, like job data, and hidden values are stored in the
 job payload (the `jobs` table), so keep real secrets out of it.
 
