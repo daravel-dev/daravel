@@ -67,7 +67,7 @@ menyimpan file lalu mengirim path-nya lewat email menjaga payload antrean
 tetap kecil, alih-alih membawa byte-nya.
 
 ## PDF dari Dart: `package:pdf`
-<!-- sha256:383afde77ae9 -->
+<!-- sha256:fa9c8566c7af -->
 
 [`package:pdf`](https://pub.dev/packages/pdf) (Apache-2.0) menyusun PDF
 dari widget tata letak di Dart: teks, tabel, gambar, dan font TrueType.
@@ -107,9 +107,14 @@ Future<Uint8List> resultCard(Map<String, Object?> card) async {
   return doc.save();
 }
 
+// Fungsi tersendiri: closure yang dibuat di controller bisa ikut membawa
+// request, yang tidak bisa dikirim ke isolate lain.
+Future<List<Uint8List>> printResultCard(Map<String, Object?> card) =>
+    Concurrency.runBytes([() => resultCard(card)]);
+
 // Di controller atau job:
 final data = {'name': student.name, 'scores': await scoresOf(student)};
-final [pdf] = await Concurrency.runBytes([() => resultCard(data)]);
+final [pdf] = await printResultCard(data);
 return Response.pdf(pdf, filename: 'result-${student.id}.pdf');
 ```
 
@@ -255,7 +260,7 @@ tepercaya:
   mewarisi environment aplikasi, termasuk rahasianya.
 
 ## View dicetak Gotenberg
-<!-- sha256:55be60d93674 -->
+<!-- sha256:ca8b052ef0e7 -->
 
 [Gotenberg](https://gotenberg.dev) (MIT) adalah Chromium (dan LibreOffice
 untuk file office) di balik API HTTP, dalam container:
@@ -272,6 +277,7 @@ adalah PDF:
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/html.dart';
 
 Future<Uint8List> printWithGotenberg(HtmlDocument view) async {
   final response = await Http.timeout(const Duration(seconds: 60))

@@ -392,7 +392,8 @@ dan stream berakhir saat server melakukan drain.
 
 ### stdio
 
-Dengan `mcpAppCommands` di `bootstrap/commands.dart`,
+Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
+`bootstrap/commands.dart`,
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
 `withMcp` lewat stdin dan stdout, untuk client desktop, termasuk di bundle
 AOT. stdout hanya berisi pesan protokol; log dan `print` dikirim ke

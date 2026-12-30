@@ -38,7 +38,7 @@ AWS_SECRET_ACCESS_KEY=...
 AWS_DEFAULT_REGION=ap-southeast-1
 AWS_BUCKET=my-app-files
 AWS_URL=https://cdn.example.com   # optional public base URL (a CDN)
-AWS_VISIBILITY=private            # or public: objects get x-amz-acl public-read
+AWS_VISIBILITY=private            # Daravel's own; public: objects get x-amz-acl public-read
 # AWS_SESSION_TOKEN=...           # temporary credentials
 ```
 
@@ -212,7 +212,11 @@ The client sends the file with exactly the returned `headers`:
 
 ```dart
 // Flutter, package:http
-await http.put(Uri.parse(json['url']), headers: json['headers'], body: bytes);
+await http.put(
+  Uri.parse(json['url']),
+  headers: Map<String, String>.from(json['headers']),
+  body: bytes,
+);
 ```
 
 `contentType` and `contentLength` are part of the signature: S3 rejects an

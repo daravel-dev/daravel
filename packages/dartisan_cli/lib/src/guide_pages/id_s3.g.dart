@@ -39,7 +39,7 @@ AWS_SECRET_ACCESS_KEY=...
 AWS_DEFAULT_REGION=ap-southeast-1
 AWS_BUCKET=my-app-files
 AWS_URL=https://cdn.example.com   # opsional: base URL publik (CDN)
-AWS_VISIBILITY=private            # atau public: objek mendapat x-amz-acl public-read
+AWS_VISIBILITY=private            # milik Daravel; public: objek mendapat x-amz-acl public-read
 # AWS_SESSION_TOKEN=...           # kredensial sementara
 ```
 
@@ -220,7 +220,11 @@ Client mengirim file dengan `headers` persis seperti yang dikembalikan:
 
 ```dart
 // Flutter, package:http
-await http.put(Uri.parse(json['url']), headers: json['headers'], body: bytes);
+await http.put(
+  Uri.parse(json['url']),
+  headers: Map<String, String>.from(json['headers']),
+  body: bytes,
+);
 ```
 
 `contentType` dan `contentLength` termasuk dalam tanda tangan: S3 menolak

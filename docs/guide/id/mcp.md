@@ -396,9 +396,10 @@ menggantikan stream lama, sehingga tidak ada pesan yang terkirim dua kali,
 dan stream berakhir saat server melakukan drain.
 
 ### stdio
-<!-- sha256:65ef6230f6fb -->
+<!-- sha256:6b3307661aa7 -->
 
-Dengan `mcpAppCommands` di `bootstrap/commands.dart`,
+Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
+`bootstrap/commands.dart`,
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
 `withMcp` lewat stdin dan stdout, untuk client desktop, termasuk di bundle
 AOT. stdout hanya berisi pesan protokol; log dan `print` dikirim ke

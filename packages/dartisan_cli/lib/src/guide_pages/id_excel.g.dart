@@ -293,7 +293,7 @@ dilewati dan baris lainnya tetap disimpan.
 | `SkipsOnFailure` / `SkipsFailures` | lewati baris gagal alih-alih berhenti |
 | `WithSheetSelection` / `WithMultipleSheetImports` | pilih sheet berdasarkan indeks atau nama, atau satu import per sheet |
 
-Sel terbaca sebagai `int`, `double`, `bool`, atau `String`. Sel tanggal
+Sel terbaca sebagai `int`, `double`, `bool`, atau `String`, sel kosong sebagai `null`. Sel tanggal
 berupa nomor seri Excel, seperti yang dikembalikan Laravel Excel:
 `ExcelDate.toDateTime` mengubah nomor itu menjadi `DateTime`. Workbook
 yang disimpan dengan sistem tanggal 1904 (opsi Excel untuk Mac) menyimpan

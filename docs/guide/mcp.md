@@ -373,8 +373,8 @@ so no message is sent twice, and streams end when the server drains.
 
 ### stdio
 
-With `mcpAppCommands` in `bootstrap/commands.dart`,
-`dartisan mcp:app [name]` serves one of the servers given to `withMcp` over
+With `mcpAppCommands` (from `package:daravel_mcp/commands.dart`) in
+`bootstrap/commands.dart`, `dartisan mcp:app [name]` serves one of the servers given to `withMcp` over
 stdin and stdout, for a desktop client: in the AOT bundle too. stdout
 carries only protocol messages; logs and `print` go to stderr.
 `--user=<id>` authenticates every message as that user.

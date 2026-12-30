@@ -283,7 +283,7 @@ saved.
 | `SkipsOnFailure` / `SkipsFailures` | skip failing rows instead of stopping |
 | `WithSheetSelection` / `WithMultipleSheetImports` | a sheet by index or name, or an import per sheet |
 
-Cells come as `int`, `double`, `bool` or `String`. A date cell is its
+Cells come as `int`, `double`, `bool` or `String`, an empty one as `null`. A date cell is its
 Excel serial number, as Laravel Excel returns it: `ExcelDate.toDateTime`
 turns that number into a `DateTime`. A workbook saved with the 1904 date
 system (an option of Excel for Mac) holds serials 1,462 days lower. Within
