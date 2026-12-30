@@ -101,6 +101,69 @@ void main() {
       expect(await key(), isEmpty);
     });
 
+    test(
+      'of a new column that the rows have no value for is refused',
+      () async {
+        for (final make in <void Function(Blueprint t)>[
+          (t) => t
+            ..integer('code').nullable()
+            ..primary(['code']),
+          (t) => t
+            ..integer('code')
+            ..primary(['code']),
+          (t) => t.integer('code').primary(),
+          (t) => t.string('code').primary(),
+          (t) => t
+            ..string('code').nullable()
+            ..primary(['code', 'user_id']),
+          (t) => t
+            ..dropColumn('note')
+            ..integer('note').primary(),
+        ]) {
+          await expectLater(
+            schema.table('alter_key_pivot', make),
+            throwsA(
+              db.dialectOf() == SqlDialect.sqlite
+                  ? isA<StateError>().having(
+                      (e) => e.message,
+                      'message',
+                      allOf(contains('primary key'), contains('table.id(')),
+                    )
+                  : isA<QueryException>(),
+            ),
+          );
+          expect(await key(), isEmpty);
+        }
+        expect(await db.table('alter_key_pivot').orderBy('user_id').get(), [
+          {'role_id': 1, 'user_id': 1, 'note': 'a'},
+          {'role_id': 1, 'user_id': 2, 'note': 'b'},
+        ]);
+      },
+    );
+
+    test('of a new column is made where it has a value, or no row', () async {
+      await schema.table('alter_key_pivot', (t) {
+        t.string('kind').defaultTo('x');
+        t.primary(['kind', 'user_id']);
+      });
+      expect(await key(), {'kind', 'user_id'});
+      expect(await db.table('alter_key_pivot').pluck('kind'), ['x', 'x']);
+
+      await schema.dropIfExists('alter_key_pivot');
+      await schema.create('alter_key_pivot', (t) => t.string('note'));
+      await schema.table('alter_key_pivot', (t) => t.integer('code').primary());
+      expect(await key(), {'code'});
+    });
+
+    test('of id() numbers the rows', () async {
+      await schema.table('alter_key_pivot', (t) => t.id());
+      expect(await key(), {'id'});
+      expect(await db.table('alter_key_pivot').orderBy('id').pluck('id'), [
+        1,
+        2,
+      ]);
+    });
+
     test('of a table that has one is refused', () async {
       await schema.table('alter_key_pivot', (t) => t.primary(['user_id']));
       await expectLater(

@@ -114,6 +114,45 @@ void main() {
     });
   });
 
+  test(
+    'a NULL in a key of text gets no number when the key becomes one',
+    () async {
+      await run([
+        'CREATE TABLE members (code TEXT PRIMARY KEY, note TEXT)',
+        "INSERT INTO members VALUES (NULL, 'old'), ('7', 'new')",
+      ]);
+      final rows = await db.select('SELECT * FROM members ORDER BY note');
+      for (final make in <void Function(Blueprint t)>[
+        (t) => t.integer('code').primary().change(),
+        (t) => t.bigInteger('code').nullable().change(),
+      ]) {
+        await expectLater(
+          schema.table('members', make),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('[code]'), contains('NULL')),
+            ),
+          ),
+        );
+        expect(await db.select('SELECT * FROM members ORDER BY note'), rows);
+      }
+      // SQLite takes it in a key of text, and another change leaves it there.
+      await schema.table(
+        'members',
+        (t) => t.string('note').nullable().change(),
+      );
+      expect(await db.select('SELECT * FROM members ORDER BY note'), rows);
+      // id() asks for numbers.
+      await schema.table('members', (t) => t.id('code').change());
+      expect(
+        await db.select('SELECT code FROM members WHERE code IS NULL'),
+        isEmpty,
+      );
+    },
+  );
+
   group('dropForeign()', () {
     Future<List<String>> left(String keys, String dropped) async {
       await run([

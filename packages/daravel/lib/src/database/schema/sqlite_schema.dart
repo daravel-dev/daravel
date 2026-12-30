@@ -424,28 +424,6 @@ final class SqliteTableRebuilder {
             when !blueprint.dropColumns.any((c) => sqliteSameName(c, name)))
           sqliteFold(name): name,
     };
-    // SQLite takes a NULL in a primary key, and gives a number for it where
-    // the key is the rowid.
-    for (final name in {
-      ...?blueprint.primaryKey?.columns,
-      for (final change in blueprint.changedColumns)
-        if (change.isPrimary) change.name,
-    }) {
-      final source = sources[sqliteFold(name)];
-      if (source == null ||
-          existing.any((c) => c['name'] == source && c['pk'] != 0)) {
-        continue;
-      }
-      final empty = await _executor.select(
-        'SELECT 1 FROM $quoted WHERE ${_quote(source)} IS NULL LIMIT 1',
-      );
-      if (empty.isNotEmpty) {
-        throw StateError(
-          'Column [$name] of [$table] cannot be in the primary key: it is NULL '
-          'in a row. Give every row a value first. Nothing was changed.',
-        );
-      }
-    }
     final copied = [
       for (final column in sql.columns)
         if (!column.isGenerated)
@@ -467,10 +445,21 @@ final class SqliteTableRebuilder {
     );
     await _executor.execute('DROP TABLE $quoted');
     await _executor.execute('$sql');
+    final keyIsRowid = await _keyIsRowid(table);
+    await _checkKey(
+      table,
+      blueprint,
+      backup: backup,
+      sources: sources,
+      before: {
+        for (final column in existing)
+          if (column['pk'] != 0) column['name'],
+      },
+      isRowid: keyIsRowid,
+    );
     // An INTEGER PRIMARY KEY is the rowid itself, and is copied (or, when
     // it is new, numbers the rows) as a column.
-    final newRowid =
-        rowid == null || sql.isWithoutRowid || await _keyIsRowid(table)
+    final newRowid = rowid == null || sql.isWithoutRowid || keyIsRowid
         ? null
         : _rowidName(sql);
     if (copied.isNotEmpty || newRowid != null) {
@@ -539,6 +528,51 @@ final class SqliteTableRebuilder {
           'Rebuilding [$table] would break the $object: $error. Drop what '
           'reads the old table before the change, and create it again after '
           'it. Nothing was changed.',
+        );
+      }
+    }
+  }
+
+  /// Refuses a primary key over a row that has no value for it. SQLite takes
+  /// a NULL there, and makes up a number for it where the key [isRowid]. A
+  /// NULL in a key that was there [before] stays, unless it would get a number
+  /// now; only `id()` asks for the numbers.
+  Future<void> _checkKey(
+    String table,
+    Blueprint blueprint, {
+    required String backup,
+    required Map<String, String> sources,
+    required Set<Object?> before,
+    required bool isRowid,
+  }) async {
+    for (final column in await sqliteTableColumns(_executor, _quote(table))) {
+      final name = column['name'] as String;
+      if (column['pk'] == 0 ||
+          blueprint.columns.any(
+            (c) => c.isAutoIncrement && sqliteSameName(c.name, name),
+          )) {
+        continue;
+      }
+      final source = sources[sqliteFold(name)];
+      final value = '${column['dflt_value'] ?? 'NULL'}'.toUpperCase();
+      if (!isRowid &&
+          (source == null ? value != 'NULL' : before.contains(source))) {
+        continue;
+      }
+      final empty = await _executor.select(
+        'SELECT 1 FROM $backup'
+        '${source == null ? '' : ' WHERE ${_quote(source)} IS NULL'} LIMIT 1',
+      );
+      if (empty.isNotEmpty) {
+        final why = source == null
+            ? 'it is new, and the rows that are there have no value of their '
+                  'own for it. Add it with nullable(), fill it, and make it the '
+                  "key in a later change, or use table.id('$name'), which "
+                  'numbers the rows.'
+            : 'it is NULL in a row. Give every row a value first.';
+        throw StateError(
+          'Column [$name] of [$table] cannot be in the primary key: $why '
+          'Nothing was changed.',
         );
       }
     }
