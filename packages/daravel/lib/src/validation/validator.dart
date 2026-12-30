@@ -399,9 +399,11 @@ final class Validator {
   /// alone) is named whole.
   ///
   /// After a run with [errors] it throws them as a [ValidationException], as
-  /// in Laravel. Before a run has ended, and after one that threw, it is a
-  /// [StateError]: Laravel runs the rules then, which may have to wait here, so
-  /// [validate] does it.
+  /// in Laravel. Before the rules of a run are through, and after one that
+  /// threw, it is a [StateError]: Laravel runs the rules then, which may have
+  /// to wait here, so [validate] does it. An [after] hook runs behind the
+  /// rules and may call it, but what it gets there is not final: that hook or
+  /// a later one can still refuse the input with [addError].
   ValidatedData validated() {
     if (!_checked) {
       throw StateError(

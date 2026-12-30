@@ -105,4 +105,17 @@ void main() {
     expect(await validator.passes(), isTrue);
     expect(seen, {'a': 1});
   });
+
+  test(
+    'a hook that read them, or a later one, can still refuse them',
+    () async {
+      Map<String, Object?>? seen;
+      final validator = Validator({'a': 1}, {'a': 'integer'})
+        ..after((validator) => seen = validator.validated().toMap())
+        ..after((validator) => validator.addError('a', 'Closed.'));
+      expect(await validator.passes(), isFalse);
+      expect(seen, {'a': 1});
+      expect(validator.validated, throwsA(isA<ValidationException>()));
+    },
+  );
 }

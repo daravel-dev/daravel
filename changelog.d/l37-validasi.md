@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- `Validator.validated()` throws the `ValidationException` of a run that failed, as in Laravel, where it gave the refused input. Before a run has ended, and after one that threw, it is a `StateError`, where it gave the input unchecked (Laravel runs the rules then): await `validate()`. `validate()`, `request.validate` and form requests are as before.
+- `Validator.validated()` throws the `ValidationException` of a run that failed, as in Laravel, where it gave the refused input. Before the rules of a run are through, and after one that threw, it is a `StateError`, where it gave the input unchecked (Laravel runs the rules then): await `validate()`. An `after` hook may call it, and that hook or a later one can still refuse the input. `validate()`, `request.validate` and form requests are as before.
 - `exists` and `unique` ask the database for `false`, as the text `0`, as Laravel does. `unique` lets a `false` through only when no row holds it, and `exists` takes one that a row holds.
 - The OpenAPI document changes, and with it what `dartisan api:breaking` compares, for three kinds of rules: a wildcard below a `map` is the `additionalProperties` of an object, where it was the `items` of an array; `confirmed:repeat` asks for `repeat`, where it asked for `<field>_confirmation`; `nullable` with `in` has `null` among the values, and the field that repeats a `nullable` one takes `null`. The server takes what it took before.
 
