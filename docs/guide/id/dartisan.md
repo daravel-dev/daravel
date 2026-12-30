@@ -185,7 +185,8 @@ di proyek yang CLI-nya lebih tua dari command ini. Baca
 sebelum pindah ke versi minor baru.
 
 Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
-sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru.
+sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru,
+atau untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat.
 Yang ia ketahui adalah catatan versinya sendiri: jalankan
 `dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
 `dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`

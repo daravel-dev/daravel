@@ -950,6 +950,61 @@ return end;
       }
     });
 
+    test('truncate() without cascade, and the keys that a migration did not '
+        'make, from 1.37 on', () {
+      write('lib/clear.dart', "await DB.table('users').truncate();\n");
+      write('database/seeders/users.dart', 'User.query().truncate( );\n');
+      write('lib/all.dart', "DB.table('users').truncate(cascade: true);\n");
+      write('lib/sink.dart', 'await file.truncate(0);\n');
+      write('test/a_test.dart', "await DB.table('users').truncate();\n");
+      const migrations = 'database/migrations';
+      final passedOver = {
+        '1_unique.dart': "t.string('email').unique().change();",
+        '2_index.dart': "t.string('a', length: 9).index().nullable().change();",
+        '3_lines.dart': "t.string('email')\n    .unique()\n    .change();",
+        '4_primary.dart':
+            "schema.table('role_user', (t) {\n  t.primary(['a', 'b']);\n});",
+      };
+      for (final MapEntry(key: name, value: text) in passedOver.entries) {
+        write('$migrations/$name', '$text\n');
+      }
+      // Made as they are written, or no key at all.
+      write('$migrations/5_create.dart', '''
+await schema.table('a', (t) => t.string('b').nullable().change());
+await schema.create('role_user', (t) {
+  t.string('email').unique();
+  t.string('name').change();
+  t.primary(['a', 'b']);
+});
+''');
+      String of(String path) => p.joinAll(path.split('/'));
+      for (final from in ['1.35.0', '1.36.1', null]) {
+        final notes = upgradeNotes(project.path, from: from, to: '1.37.0');
+        expect(
+          notes,
+          unorderedEquals([
+            allOf(
+              startsWith(
+                '${of('database/seeders/users.dart')}, '
+                '${of('lib/clear.dart')}: ',
+              ),
+              contains('truncate(cascade: true)'),
+            ),
+            allOf(
+              startsWith(
+                '${[for (final name in passedOver.keys) of('$migrations/$name')].join(', ')}: ',
+              ),
+              contains('dartisan schema:diff'),
+            ),
+          ]),
+          reason: '$from',
+        );
+      }
+      for (final (from, to) in [('1.35.0', '1.36.1'), ('1.37.0', '1.37.1')]) {
+        expect(upgradeNotes(project.path, from: from, to: to), isEmpty);
+      }
+    });
+
     test('a version too large for an int still gets the notes', () {
       write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
       expect(

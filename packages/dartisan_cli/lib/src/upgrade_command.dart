@@ -545,9 +545,10 @@ final class UpgradeCommand extends Command<int> {
 /// also counts queries waiting for a pooled connection), a Dart file that
 /// names an API or a command 1.31 removed when the move crosses 1.31, the
 /// files that register singletons when it crosses 1.33, those whose SQL may end
-/// a transaction when it crosses 1.34, and a test under `test/` that names
-/// [from] beside `daravelVersion` (it may pin it) when [to] is another
-/// version.
+/// a transaction when it crosses 1.34, those that empty a table with
+/// `truncate()` and the migrations whose keys were passed over when it crosses
+/// 1.37, and a test under `test/` that names [from] beside `daravelVersion`
+/// (it may pin it) when [to] is another version.
 ///
 /// The notes are advice after an upgrade that is done: a file it cannot
 /// read or parse is left out, and links are not followed, into `test/` or
@@ -694,6 +695,44 @@ List<String> upgradeNotes(
       );
     }
   }
+  if (reaches(to, 37) && (from == null || !reaches(from, 37))) {
+    final truncates = <String>[];
+    final keys = <String>[];
+    for (final file in _dartFiles(root)) {
+      try {
+        if (p.isWithin(testsPath, file.path)) {
+          continue;
+        }
+        final text = file.readAsStringSync();
+        final path = p.relative(file.path, from: root);
+        if (_truncate.hasMatch(text)) {
+          truncates.add(path);
+        }
+        if (p.basename(p.dirname(file.path)) == 'migrations' &&
+            _keyPassedOver.hasMatch(text)) {
+          keys.add(path);
+        }
+      } on Exception {
+        continue;
+      }
+    }
+    if (truncates.isNotEmpty) {
+      notes.add(
+        '${(truncates..sort()).join(', ')}: calls truncate(). On PostgreSQL it '
+        'emptied the tables that refer to this one as well; from 1.37 on it is '
+        'refused for such a table. Write truncate(cascade: true) where they '
+        'are meant too.',
+      );
+    }
+    if (keys.isNotEmpty) {
+      notes.add(
+        '${(keys..sort()).join(', ')}: may name a key that was not made before '
+        '1.37 (.unique().change(), .index().change(), table.primary([...]) in '
+        'schema.table). `dartisan schema:diff` names those that the database '
+        'lacks: make them in a new migration.',
+      );
+    }
+  }
   if (from != null &&
       from != to &&
       FileSystemEntity.isDirectorySync(testsPath) &&
@@ -734,6 +773,17 @@ final RegExp _transactionEnd = RegExp(
   r'''execute\s+(?:immediate\b|[\w`]+\s*(?:;|$|using\b|['"])))''',
   caseSensitive: false,
   multiLine: true,
+);
+
+/// A `truncate()` of a query that does not name `cascade`.
+final RegExp _truncate = RegExp(r'\.truncate\(\s*\)');
+
+/// A key that a migration of an existing table names, and that was passed over
+/// before 1.37: on a column that ends in `change()`, or a `primary([...])` in
+/// `schema.table`.
+final RegExp _keyPassedOver = RegExp(
+  r'\.(?:unique|index|primary)\(\)(?:\s*\.\w+\([^()]*\))*\s*\.change\('
+  r'|\.table\((?:(?!\.create\()[^])*?\.primary\(\s*\[',
 );
 
 /// What 1.31 removed, as a Dart file names it, and what to do about it.
