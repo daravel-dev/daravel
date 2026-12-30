@@ -1239,7 +1239,11 @@ abstract base class Model extends _ModelHooks {
   ///
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
-  /// not used to pick another one.
+  /// not used to pick another one. When that row is gone, a save that
+  /// changes the key throws a [ModelNotFoundException] and the model keeps
+  /// the key it had, where Laravel takes the new one, which can be another
+  /// row's; a save that does not writes nothing and returns `true`, as in
+  /// Laravel.
   ///
   /// As in Laravel, `created`, `updated` and `saved` observers see the
   /// values before the save in [original], and [isDirty] true for what it
@@ -1283,8 +1287,16 @@ abstract base class Model extends _ModelHooks {
         }
         final changes = _changesToRow();
         final key = keyForSaveQuery;
-        await _query().whereKey(key).builder.update(_forDriver(changes));
+        final affected = await _query()
+            .whereKey(key)
+            .builder
+            .update(_forDriver(changes));
         if (changes[modelDefinition.primaryKey] case final newKey?) {
+          // The new key is this model's once its row has it: the row that
+          // has it already is another one's.
+          if (affected == 0 && '$newKey' != '$key') {
+            throw ModelNotFoundException(modelDefinition.morphClass, [key]);
+          }
           _keysWritten = {..._keysWritten, key, newKey};
         }
         _changes = changes;

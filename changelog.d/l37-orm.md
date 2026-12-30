@@ -1,0 +1,7 @@
+### Upgrade notes
+
+- `save()` of a model whose primary key was changed throws a `ModelNotFoundException` when its row is not there any more, and the model keeps the key it had. It returned `true` and took the new key. A `save()` that leaves the key alone still returns `true` for a row that is gone, as in Laravel.
+
+### Fixed
+
+- A model whose row somebody else had deleted, and whose primary key was changed and saved, took the new key for its own although no row was written: a `delete()`, `increment()` or `save()` after that reached another row, the one that has this key. The save is refused now. It asks the database nothing more: it looks at the number of rows its update wrote.
