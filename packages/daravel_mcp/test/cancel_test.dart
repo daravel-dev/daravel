@@ -96,6 +96,41 @@ void main() {
     expect(await (await sessions()).cancelFlag(mcp.sessionId!, id), 'enough');
   });
 
+  test('cancellations of calls that never were take a small part of the '
+      'cache', () async {
+    await boot();
+    final queue = await sessions();
+    for (var id = 0; id < 500; id++) {
+      await queue.flagCancel(mcp.sessionId!, id, 'x' * 5000);
+    }
+    expect(
+      store.keys.where((key) => key.contains('.cancel.')).length,
+      lessThanOrEqualTo(64),
+    );
+    expect(await queue.cancelFlag(mcp.sessionId!, 499), hasLength(1000));
+    // One of another call in the same place is not this one's.
+    var found = 0;
+    for (var id = 500; id < 1000; id++) {
+      found += await queue.cancelFlag(mcp.sessionId!, id) == null ? 0 : 1;
+    }
+    expect(found, 0);
+  });
+
+  test('a client says who it is in at most 64 KB', () async {
+    await boot();
+    for (final (size, code) in [(60000, null), (70000, -32602)]) {
+      final response = await McpTestClient(TestClient(app)).post(
+        McpTestClient.jsonRpcRequest(1, 'initialize', {
+          'protocolVersion': '2025-11-25',
+          'clientInfo': {'name': 'x' * size, 'version': '1'},
+          'capabilities': <String, Object?>{},
+        }),
+      );
+      final body = jsonDecode(response.body) as Map<String, Object?>;
+      expect((body['error'] as Map<String, Object?>?)?['code'], code);
+    }
+  });
+
   test('a change of the session is saved before the stream says so', () async {
     await boot(version: '2025-03-26');
     final hold = store.hold = Completer<void>();

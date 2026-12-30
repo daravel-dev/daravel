@@ -5,6 +5,7 @@
 ### Upgrade notes
 
 - With `MCP_SESSION_STORE=database` a request that changes its session (`logging/setLevel`, `notifications/initialized`) takes a lock, in the table `cache_locks` of the cache migration.
+- An `initialize` whose `clientInfo` and `capabilities` take more than 64 KB is a `-32602`: both are kept with the session and read with each of its requests.
 
 ### Fixed
 
@@ -18,4 +19,4 @@
 - Over stdio (`dartisan mcp:app`) a client waited for ever for the answer of a tool that returned a `DateTime`, an enum or a `BigInt` in a map, and an error that nobody caught could end the process; so it was when `--user` could not be looked up (the database was down). Answers are written as over HTTP now, and one that has no JSON (a `NaN`), or whose user cannot be looked up, is an error with the code `-32603`; the cause is in the log.
 - An MCP response that is a stream ended without an answer when the result, or a log or progress message, had no JSON (a `NaN`): the client went on waiting. Such an answer is an error with the code `-32603`, and such a message is an error of the handler that sends it; the cause is in the log.
 - `Mcp.notify` for a session whose client reads no messages kept every one of them for `MCP_SESSION_TTL`: a few busy sessions pushed others out of the `process` cache store (`CACHE_PROCESS_MAX_ENTRIES`, 10000), whose clients then got a 404. The last 1000 of a session are kept, or `MCP_STREAM_REPLAY` when that is more.
-- `resources/read` of a URI whose percent-encoding is no UTF-8 (`%FF`) was an internal error, logged as one, when a resource template came that far. It is `-32002` (resource not found), as for any URI that nothing matches.
+- Cancellations of MCP requests that never were each took an entry of the session store for ten minutes. A session has 64 places for them now, and of a reason the first 1,000 characters are kept.

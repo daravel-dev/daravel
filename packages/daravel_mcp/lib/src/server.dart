@@ -509,6 +509,13 @@ final class McpServerDefinition {
     final version = mcpServerProtocolVersions.contains(requested)
         ? requested
         : mcpServerProtocolVersions.first;
+    // Kept for as long as the session lives, and read with each request.
+    final about = [params['clientInfo'], params['capabilities']];
+    if (jsonEncode(about).length > 64 * 1024) {
+      throw const McpError.invalidParams(
+        'clientInfo and capabilities may take at most 64 KB.',
+      );
+    }
     session._initialize(
       protocolVersion: version,
       clientInfo: switch (params['clientInfo']) {

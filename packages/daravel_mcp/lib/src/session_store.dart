@@ -245,22 +245,38 @@ final class McpSessionStore {
   }
 
   /// Records that the client cancelled request [requestId], for the isolate
-  /// running it.
-  Future<void> flagCancel(String id, Object? requestId, Object? reason) =>
-      cache.put(
-        _cancelKey(id, requestId),
-        reason is String ? reason : 'Cancelled by the client.',
-        ttl: const Duration(minutes: 10),
-      );
+  /// running it. A session has [_places] for them: a client that cancels what
+  /// never was must not fill the cache. Of two in one place at once the later
+  /// stays, and the other call runs to its end.
+  Future<void> flagCancel(String id, Object? requestId, Object? reason) {
+    final (key, name) = _cancelPlace(id, requestId);
+    final text = reason is String ? reason : 'Cancelled by the client.';
+    return cache.put(
+      key,
+      jsonEncode([name, text.length > 1000 ? text.substring(0, 1000) : text]),
+      ttl: const Duration(minutes: 10),
+    );
+  }
 
   /// The reason request [requestId] was cancelled from another isolate,
   /// or null. It is given once: it was for that request, not for a later
   /// one of the same id.
   Future<String?> cancelFlag(String id, Object? requestId) async {
-    final key = _cancelKey(id, requestId);
-    final reason = await _read(key);
-    if (reason is! String) {
+    final (key, name) = _cancelPlace(id, requestId);
+    final kept = await _read(key);
+    if (kept is! String) {
       return null;
+    }
+    final String reason;
+    try {
+      if (jsonDecode(kept) case [final String of, final String text]
+          when of == name) {
+        reason = text;
+      } else {
+        return null; // Of another request.
+      }
+    } on FormatException {
+      return null; // Of a server of an earlier release.
     }
     try {
       // Another that looked at the same time may have taken it.
@@ -270,8 +286,12 @@ final class McpSessionStore {
     }
   }
 
-  /// With a hash of [requestId], which a client may make as long as it
-  /// likes, and the key column of a database not.
-  String _cancelKey(String id, Object? requestId) =>
-      _key(id, 'cancel.${sha256.convert(utf8.encode(jsonEncode(requestId)))}');
+  static const int _places = 64;
+
+  /// Where the cancellation of [requestId] is kept, and the name it has
+  /// there: a hash, for a client may make the id as long as it likes.
+  (String, String) _cancelPlace(String id, Object? requestId) {
+    final hash = sha256.convert(utf8.encode(jsonEncode(requestId)));
+    return (_key(id, 'cancel.${hash.bytes.first % _places}'), '$hash');
+  }
 }

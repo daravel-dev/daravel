@@ -406,7 +406,8 @@ carries only protocol messages; logs and `print` go to stderr.
   servers) pass.
 - **Limits.** Bodies above `MCP_MAX_BODY` (4 MiB) are a 413, JSON deeper
   than `MCP_MAX_JSON_DEPTH` (64) a 400 before it is decoded, URIs longer
-  than 4 096 characters a `-32602`. `dartisan mcp:app` keeps to the same
+  than 4 096 characters a `-32602`, as is an `initialize` whose `clientInfo`
+  and `capabilities` take more than 64 KB. `dartisan mcp:app` keeps to the same
   settings: a line above the body limit is a parse error without being held
   whole, and one that nests deeper, or a larger batch, a `-32600`.
 - **Sessions** are bound to their user, their ids never stored as cache
