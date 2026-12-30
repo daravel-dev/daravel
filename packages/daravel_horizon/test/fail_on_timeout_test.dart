@@ -182,6 +182,77 @@ final class _HoldsLate implements ExtendingQueueDriver, ReclaimableQueueDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// The database queue of a job that its worker releases just before the
+/// master asks to hold it.
+final class _ReleasedBefore
+    implements
+        ExtendingQueueDriver,
+        AttemptReclaimableQueueDriver,
+        ReservationQueueDriver {
+  _ReleasedBefore(this.inner);
+
+  final DatabaseQueue inner;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => inner.retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<DateTime?> extend(QueuedJob job) async {
+    await inner.release(job, const Duration(minutes: 1));
+    return inner.extend(job);
+  }
+
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) =>
+      inner.reservationOf(job);
+
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => inner.reclaimReservation(queue, jobId, attempts: attempts);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A store of the signals that keeps what the master ever wrote.
+final class _Written implements CacheStore {
+  final MemoryStore inner = MemoryStore();
+  final List<String> puts = [];
+
+  @override
+  StateScope get scope => inner.scope;
+
+  @override
+  Future<Object?> get(String key) => inner.get(key);
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) {
+    puts.add(key);
+    return inner.put(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<void> forever(String key, Object? value) => inner.forever(key, value);
+
+  @override
+  Future<bool> forget(String key) => inner.forget(key);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Application fotApp() => _fotApp('90s');
 
 /// Workers whose queue gives a reserved job to another after 4 s.
@@ -325,6 +396,7 @@ void main() {
     Application? driverApp,
     ApplicationFactory factory = fotApp,
     QueueDriver Function(QueueDriver)? as,
+    CacheStore? signals,
   }) {
     final queues = (driverApp ?? app).container.make<QueueManager>();
     return HorizonMaster(
@@ -358,7 +430,7 @@ void main() {
       coordinator: coordinator.listen(),
       store: LocalCoordinatorChannel(coordinator),
       failedJobs: queues.processor.failedJobs,
-      signals: queues.signalStore,
+      signals: signals == null ? queues.signalStore : CacheRepository(signals),
       failsAfterTimeout: (payload, attempts, {tries}) async {
         await beforeDeciding?.call();
         return queues.processor.failsAfterTimeout(
@@ -665,6 +737,23 @@ void main() {
     await until(() => timedOut().isNotEmpty, 'the timeout told');
     expect(reclaims, isEmpty);
     expect(timedOut().single['fate'], 'left to retry_after');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a job that its worker released just before the kill is never '
+      'marked: another worker may reserve it at once', () async {
+    await app.run(
+      () => Queue.push(const Blocks('left', failsOnTimeout: true), queue: 'a'),
+    );
+    final signals = _Written();
+    final m = master(
+      as: (queue) => _ReleasedBefore(queue as DatabaseQueue),
+      signals: signals,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(signals.puts, isEmpty);
+    expect(timedOut().single['fate'], 'was no longer its reservation');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stop() waits until a job killed for its timeout meanwhile is marked '

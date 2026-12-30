@@ -1581,10 +1581,11 @@ final class HorizonMaster {
       final deciding = decide(settings, attempt, tries: w.plan.tries);
       final holding = _hold(w, job, settings);
       final fails = await deciding;
-      if (await holding case final held?) {
-        w._heldUntil = expiry = held;
+      final (:until, :lost) = await holding;
+      if (until != null) {
+        w._heldUntil = expiry = until;
       }
-      if (!fails || _stopped || ended()) {
+      if (!fails || lost || _stopped || ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
@@ -1615,13 +1616,16 @@ final class HorizonMaster {
   /// Asks the queue to keep [job], which [w] is killed for, as long again as
   /// a pop does: the kill may come right before its reservation ends, and
   /// the decision then has that long. Returns until when; null when the
-  /// queue cannot ([ExtendingQueueDriver]), does not answer, or no longer
-  /// has it as this reservation: the end known before stands then.
-  Future<DateTime?> _hold(
+  /// queue cannot ([ExtendingQueueDriver]), does not answer, or extended
+  /// nothing: the end known before stands then. `lost` when the queue says
+  /// that the job is no longer this reservation ([ReservationQueueDriver]):
+  /// it ended, or was released, just before.
+  Future<({DateTime? until, bool lost})> _hold(
     HorizonWorker w,
     Heartbeat job,
     JobPayload settings,
   ) async {
+    const nothing = (until: null, lost: false);
     final (id, queue, attempt) = (job.jobId, job.queue, job.attempt);
     try {
       final target = driver(w.plan.connection);
@@ -1629,25 +1633,30 @@ final class HorizonMaster {
           id == null ||
           queue == null ||
           attempt == null) {
-        return null;
+        return nothing;
       }
-      return await _answer(
-        target.extend(
-          QueuedJob(
-            id: _key(id),
-            queue: queue,
-            payload: settings,
-            attempts: attempt,
-            raw: '',
-            reservation: job.jobReservation,
-          ),
-        ),
+      final reserved = QueuedJob(
+        id: _key(id),
+        queue: queue,
+        payload: settings,
+        attempts: attempt,
+        raw: '',
+        reservation: job.jobReservation,
       );
+      final until = await _answer(target.extend(reserved));
+      if (until != null || target is! ReservationQueueDriver) {
+        return (until: until, lost: false);
+      }
+      // Also null for one that ends there already.
+      final state = await _answer(
+        (target as ReservationQueueDriver).reservationOf(reserved),
+      );
+      return (until: null, lost: state != ReservationState.held);
     } on Object catch (e) {
       if (!_stopped) {
         logger.warning('Could not hold job $id of ${w.name}: $e');
       }
-      return null;
+      return nothing;
     }
   }
 
