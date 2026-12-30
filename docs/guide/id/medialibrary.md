@@ -810,7 +810,7 @@ tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
 setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
-<!-- sha256:e1295d7b7dad -->
+<!-- sha256:5ca189db1099 -->
 
 | Command | Fungsinya |
 | :-- | :-- |

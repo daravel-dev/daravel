@@ -54,8 +54,8 @@ void main() {
   test(
     'an encrypted file of the environment without its key is told',
     () async {
-          File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=local\n');
-    File(p.join(root.path, '.env.local.encrypted')).writeAsStringSync('x');
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=local\n');
+      File(p.join(root.path, '.env.local.encrypted')).writeAsStringSync('x');
       // The file of another environment is not read at boot.
       File(p.join(root.path, '.env.staging.encrypted')).writeAsStringSync('x');
       final found = [

@@ -282,7 +282,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:b004cfa5af50 -->
+<!-- sha256:c0e5d4815811 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
