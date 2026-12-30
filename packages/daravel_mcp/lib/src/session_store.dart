@@ -167,6 +167,8 @@ final class McpSessionStore {
   /// is more: a session without one must not fill the cache.
   static const int _unread = 1000;
 
+  int get _kept => max(replay, _unread);
+
   /// Queues [message] for the `GET` stream of session [id] and returns its
   /// event number. The last 1000 are kept, or [replay] when that is more.
   Future<int> push(String id, Map<String, Object?> message) async {
@@ -176,7 +178,7 @@ final class McpSessionStore {
       final seq = await cache.increment(seqKey);
       await cache.touch(seqKey, ttl);
       await cache.put(_key(id, 'ev.$seq'), jsonEncode(message), ttl: ttl);
-      final old = seq - max(replay, _unread);
+      final old = seq - _kept;
       if (old > 0) {
         try {
           await cache.forget(_key(id, 'ev.$old'));
@@ -198,11 +200,11 @@ final class McpSessionStore {
     };
   }
 
-  /// The messages after event [after], oldest first, as (number, JSON
-  /// text). A missing message stops the list
-  /// (`gap` is its number): it may be numbered but not stored yet by
-  /// another isolate, and comes next time. With [skipGaps] missing
-  /// messages (expired, evicted) are skipped instead.
+  /// The messages after event [after] that are still kept, oldest first, as
+  /// (number, JSON text). A missing message stops the list (`gap` is its
+  /// number): it may be numbered but not stored yet by another isolate, and
+  /// comes next time. With [skipGaps] missing messages (expired, evicted)
+  /// are skipped instead.
   Future<({List<(int, String)> events, int? gap})> eventsAfter(
     String id,
     int after, {
@@ -210,7 +212,7 @@ final class McpSessionStore {
   }) async {
     final last = await lastEvent(id);
     final events = <(int, String)>[];
-    for (var n = after + 1; n <= last; n++) {
+    for (var n = max(after, last - _kept) + 1; n <= last; n++) {
       final text = await _read(_key(id, 'ev.$n'));
       if (text is! String) {
         if (skipGaps) {

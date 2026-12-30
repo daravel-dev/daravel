@@ -137,6 +137,11 @@ void main() {
     final kept = await queue.eventsAfter(mcp.sessionId!, 5);
     expect(kept.events, hasLength(1000));
     expect(kept.gap, isNull);
+    // One that is far behind goes on with what is there, and asks for no more.
+    final asked = store.reads;
+    final behind = await queue.eventsAfter(mcp.sessionId!, 0);
+    expect(behind.events, hasLength(1000));
+    expect(store.reads - asked, 1001);
   });
 
   test('a session says no to a level that could not be saved, and yes to the '
