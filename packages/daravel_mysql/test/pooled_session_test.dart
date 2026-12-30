@@ -137,6 +137,7 @@ void main() {
       ('a USE behind a comment', '/* tenant */ use`information_schema`'),
       ('a USE in a script', 'SELECT 1; USE information_schema; SELECT 2'),
       ('a USE in a comment that is run', '/*! USE information_schema */'),
+      ('a USE right behind a version', '/*!40100USE information_schema */'),
     ]) {
       for (final fails in [false, true]) {
         test('is back in its own database after $what in a transaction that '

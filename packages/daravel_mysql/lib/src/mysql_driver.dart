@@ -3385,9 +3385,10 @@ final class _MySqlExecutor
     return _use.hasMatch(sql);
   }
 
-  /// `USE` as a word that is not part of an index hint.
+  /// `USE` as a word that is not part of an index hint, also right behind the
+  /// version of a comment that is run (`/*!50000USE`).
   static final RegExp _use = RegExp(
-    r'\buse\b(?!\s+(?:index|key)\b)',
+    r'(?<![a-z_$])use\b(?!\s+(?:index|key)\b)',
     caseSensitive: false,
   );
 
