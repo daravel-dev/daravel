@@ -1,0 +1,110 @@
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+// A cursor holds the values of the ordered columns. Over a join a row may
+// have another table's column under the same name: a cursor made of that
+// leads back to the same page, and the walk does not end.
+
+void main() => forEachDatabase((open) {
+  late DatabaseManager db;
+
+  setUp(() async {
+    db = open();
+    addTearDown(db.closeAll);
+    final schema = await freshSchema(db, ['cj_posts', 'cj_authors']);
+    addTearDown(() async {
+      await schema.dropIfExists('cj_posts');
+      await schema.dropIfExists('cj_authors');
+    });
+    await schema.create('cj_authors', (t) {
+      t.integer('id').primary();
+      t.string('name');
+    });
+    await schema.create('cj_posts', (t) {
+      t.integer('id').primary();
+      t.integer('author_id');
+    });
+    await db.table('cj_authors').insert({'id': 1, 'name': 'Ana'});
+    await db.table('cj_posts').insert([
+      {'id': 10, 'author_id': 1},
+      {'id': 20, 'author_id': 1},
+      {'id': 30, 'author_id': 1},
+    ]);
+  });
+
+  QueryBuilder posts([List<Object> columns = const []]) {
+    final query = db
+        .table('cj_posts')
+        .join('cj_authors', 'cj_authors.id', '=', 'cj_posts.author_id')
+        .orderBy('cj_posts.id');
+    return columns.isEmpty ? query : query.select(columns);
+  }
+
+  Future<int> walked(QueryBuilder query) async {
+    var pages = 0;
+    Cursor? cursor;
+    do {
+      final page = await query.cursorPaginate(perPage: 1, cursor: cursor);
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor != null && pages < 9);
+    return pages;
+  }
+
+  final another = {
+    'its column alone': ['cj_authors.id', 'cj_authors.name'],
+    'after all of the table': ['cj_posts.*', 'cj_authors.id'],
+    'in raw SQL': [const RawExpression('cj_authors.name, cj_authors.id')],
+  };
+  for (final MapEntry(key: name, value: columns) in another.entries) {
+    test("the id of another table is refused at once: $name", () async {
+      await expectLater(
+        posts(columns).cursorPaginate(perPage: 1),
+        throwsA(
+          isA<CursorOrderError>().having(
+            (e) => e.message,
+            'message',
+            contains('[cj_posts.id]'),
+          ),
+        ),
+      );
+    });
+  }
+
+  test('where only the database knows whose id it is, the walk that stands '
+      'still ends', () async {
+    await expectLater(walked(posts()), throwsA(isA<CursorOrderError>()));
+  });
+
+  test('a column that the join holds equal stands for the other', () async {
+    final query = db
+        .table('cj_authors')
+        .join('cj_posts', 'cj_posts.id', '=', 'cj_authors.id')
+        .select(['cj_authors.id'])
+        .orderBy('cj_posts.id');
+    await db.table('cj_authors').insert([
+      {'id': 10, 'name': 'Bo'},
+      {'id': 20, 'name': 'Cy'},
+    ]);
+    expect(await walked(query), 2);
+  });
+
+  final own = {
+    'its own column': ['cj_posts.id', 'cj_authors.name'],
+    'its own after the other': ['cj_authors.id', 'cj_posts.id'],
+    'all of the table after the other': ['cj_authors.id', 'cj_posts.*'],
+    'the other under an alias': ['cj_posts.*', 'cj_authors.id as author'],
+    'its own under its name': ['cj_authors.id as a', 'cj_posts.id as id'],
+    'an expression of that name': [
+      'cj_authors.name',
+      const RawExpression('cj_posts.id + 0 AS id'),
+    ],
+  };
+  for (final MapEntry(key: name, value: columns) in own.entries) {
+    test('$name is followed to the end', () async {
+      expect(await walked(posts(columns)), 3);
+    });
+  }
+});

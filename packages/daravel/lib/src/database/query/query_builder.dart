@@ -1827,7 +1827,9 @@ final class QueryBuilder implements Subquery {
   /// each must be a column of the rows under its own name: where it is not
   /// (not selected, selected under an alias, written in another case, a
   /// path into a JSON column), a page that holds rows is a [StateError]
-  /// naming it, whether or not it would issue a cursor.
+  /// naming it, whether or not it would issue a cursor. So it is over a join
+  /// where the rows hold another table's column under that name, and where a
+  /// page read from a cursor ends at that same cursor.
   ///
   /// A walk by `next_cursor` visits every row only when the ordered columns
   /// together are unique and hold no `NULL` (`orderBy('id')`). A cursor
@@ -1928,6 +1930,9 @@ final class QueryBuilder implements Subquery {
     final keys = rows.isEmpty
         ? const <String>[]
         : [for (final order in _ast.orders) _cursorKey(rows.first, order)];
+    if (rows.isNotEmpty && _ast.joins.isNotEmpty) {
+      _ast.orders.forEach(_refuseNamesake);
+    }
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -1940,6 +1945,19 @@ final class QueryBuilder implements Subquery {
       for (final (i, column) in columns.indexed)
         column: Cursor.held(row[keys[i]]),
     }, pointsToNext: next);
+    if (from != null && rows.isNotEmpty && _ast.joins.isNotEmpty) {
+      // The row furthest from the cursor lies behind it, or the next page
+      // would be this one again, and so on without end.
+      final last = make(forward ? rows.last : rows.first, forward)!.values;
+      if (columns.every((column) => last[column] == from!.values[column])) {
+        throw CursorOrderError(
+          'cursorPaginate() does not get on: the rows after the cursor hold '
+          'the values of the cursor itself in [${columns.join(', ')}]. Over a '
+          'join, select the ordered columns and no other of their names.',
+          _ast.orders.first,
+        );
+      }
+    }
     final next = rows.isEmpty
         ? null
         : (forward
@@ -1986,6 +2004,70 @@ final class QueryBuilder implements Subquery {
       order,
     );
   }
+
+  /// Refuses an [order] by a column whose name is that of another table's in
+  /// the rows (`posts.id` where `authors.id` is selected): the last entry of
+  /// the selection that has the name gives the value. One that is not known
+  /// to be another column passes: a wildcard, an expression or another
+  /// column under that alias, one that a join holds equal.
+  void _refuseNamesake(OrderClause order) {
+    final column = (order.column as String).toLowerCase();
+    if (!column.contains('.')) {
+      return;
+    }
+    final name = _rowName(column);
+    final entries = [
+      for (final entry in _ast.columns)
+        if (entry is RawExpression)
+          for (final part in Projection.parts(
+            Projection.withoutComments(entry.sql),
+            backslashEscapes: dialect?.isMySqlFamily ?? false,
+          ))
+            RawExpression(part)
+        else
+          entry,
+    ];
+    for (final entry in entries.reversed) {
+      final read = Projection([entry], _ast.tableName, dialect: dialect);
+      if (read.outputs.isEmpty) {
+        return;
+      }
+      if (read.outputs.single.toLowerCase() != name) {
+        continue;
+      }
+      final source = read.sources.keys.firstOrNull?.toLowerCase();
+      if (source != null &&
+          _rowName(source) == name &&
+          source != column &&
+          !column.endsWith('.$source') &&
+          !_joinedAsEqual(source, column)) {
+        throw CursorOrderError(
+          'cursorPaginate() needs each ordered column in the rows, and the '
+          '[$name] of the rows is [$source], not [${order.column}]. Select '
+          '[${order.column}], and the other one under an alias.',
+          order,
+        );
+      }
+      return;
+    }
+  }
+
+  /// Whether an inner join holds the columns [a] and [b] equal.
+  bool _joinedAsEqual(String a, String b) => _ast.joins.any(
+    (join) =>
+        join.type == JoinType.inner &&
+        join.conditions.every((on) => on.boolean == 'AND') &&
+        join.conditions.any((on) {
+          final sides = {
+            '${on.first}'.toLowerCase(),
+            '${on.second}'.toLowerCase(),
+          };
+          return !on.isValue &&
+              on.operator == '=' &&
+              sides.contains(a) &&
+              sides.contains(b);
+        }),
+  );
 
   /// The [size] + 1 rows after [cursor] (before it, in reversed order, for
   /// a cursor that points to the previous items), or the first ones
