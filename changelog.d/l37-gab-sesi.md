@@ -1,3 +1,7 @@
 ### Upgrade notes
 
 - A middleware of your own that has to run before `auth`, such as one that chooses the tenant or the connection whose users are looked up, may run after it now. That is so where a `throttle` stands before both: with `throttle:api` on the group and `[ChooseTenant(), 'auth']` on the route, `auth` goes ahead of the throttle, as in Laravel, and so ahead of what stands between them. The user is then looked up before the tenant is known. `dartisan route:list` shows the order that runs. To keep yours before `auth`, name its type in `m.priority([ChooseTenant])`, or let it implement `PrioritizedMiddleware` with `MiddlewarePriority.authenticate` and write it before `auth`. A global middleware (`m.use`) runs before all of these, as it did.
+
+### Fixed
+
+- Auth: when a user signs in twice at once (a double click) and the sign-in makes their password a new hash, such as the first one after `BCRYPT_ROUNDS` was raised, both sessions and remember cookies fit the hash that is stored. Since 1.36.1 the later of the two was made with the old hash, and `auth.session` signed that browser out again at its next request.
