@@ -234,7 +234,7 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 20));
         // There is room before the connect looks again, and it is too late then.
-        server.listen(sockets.add);
+        server.listen((peer) => peer.close());
         sleep(const Duration(milliseconds: 300));
         await ended;
         for (final socket in sockets) {
