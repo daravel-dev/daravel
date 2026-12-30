@@ -197,6 +197,23 @@ void main() {
     expect(store.owners, isEmpty);
   });
 
+  test('a minute that is another day\'s when the locks are there starts '
+      'nothing', () async {
+    task('both');
+    schedule.tasks.last.onOneServer();
+    final answer = Completer<void>();
+    store.acquiring['both'] = answer.future;
+    final results = await run(
+      beside: (_) => Timer(const Duration(milliseconds: 50), () {
+        Clock.fake(at.add(const Duration(hours: 23)));
+        answer.complete();
+      }),
+    );
+    expect(results.single.skipped, 'late');
+    expect(ran, isEmpty);
+    expect(store.owners, isEmpty);
+  });
+
   test('a task that still runs elsewhere gives its minute back', () async {
     task('both');
     schedule.tasks.last.onOneServer();

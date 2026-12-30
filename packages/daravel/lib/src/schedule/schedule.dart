@@ -1512,6 +1512,11 @@ final class Scheduler {
       await _releaseLogged(task, lock);
       return (skip: 'late', execution: null);
     }
+    if (task.singleServer && _past(serverUntil)) {
+      // So did the time of the lock that another server may have had.
+      await _releaseLogged(task, lock);
+      return _tooLate(task);
+    }
     starting?.call();
     final execution = _execute(task, releaseLock: lock);
     _running[execution] = lock;
@@ -1527,7 +1532,8 @@ final class Scheduler {
     logger?.warning(
       'Scheduled task [${task.name}] came more than '
       '${_serverLockTime.inHours} hours after its minute, held up by the '
-      'tasks before it, and does not run: another server may have run it.',
+      'tasks before it or its locks, and does not run: another server may '
+      'have run it.',
     );
     return (skip: 'late', execution: null);
   }
