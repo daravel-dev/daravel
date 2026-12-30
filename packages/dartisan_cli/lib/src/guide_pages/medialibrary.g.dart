@@ -459,6 +459,10 @@ own, are seen after `load(['media'])`; until then
 media the relation holds, as Spatie's do. A single-file or
 `onlyKeepLatest` collection counts its media in the database, as Spatie
 does with a fresh model, so it keeps its limit whatever is loaded.
+The file that was just added always stays, also when `setOrder` puts it
+before the others; of those the last in order stay. One that still waits for
+its file does not count, for its upload may fail: such a collection then
+holds one more until the next file is added.
 
 ## Conversions
 

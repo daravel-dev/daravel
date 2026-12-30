@@ -352,6 +352,10 @@ final class FileAdder {
   /// not (a download's connection).
   final Future<void> Function()? _release;
 
+  /// The UUIDs of the media in this isolate that have a row and wait for
+  /// their file.
+  static final Set<String> _unfinished = {};
+
   /// The upload of a presigned form, when the file is one.
   final UploadClaim? _claim;
   String _mediaName;
@@ -467,6 +471,7 @@ final class FileAdder {
       }
       mimeType ??= detectMimeType(header);
     }
+    final uuid = Str.uuid();
     final Media media;
     try {
       if (knownSize != null) {
@@ -481,11 +486,14 @@ final class FileAdder {
         mimeType: mimeType,
         diskName: diskName,
         size: knownSize ?? 0,
+        uuid: uuid,
       );
       // Before anything is stored: a full queue leaves nothing behind.
       checkUploadConversionRoom(_subject, media);
+      _unfinished.add(uuid);
       await media.save();
     } on Object {
+      _unfinished.remove(uuid);
       await sniffed?.cancel();
       rethrow;
     }
@@ -539,6 +547,8 @@ final class FileAdder {
         () => Media.query().whereKey(media.id).builder.delete(),
       );
       rethrow;
+    } finally {
+      _unfinished.remove(uuid);
     }
     return CancellationToken.uncancellable(
       () => _stored(media, mediaCollection),
@@ -698,6 +708,7 @@ final class FileAdder {
     } on UniqueConstraintViolationException {
       throw FileCannotBeAdded('The upload was already added.');
     }
+    _unfinished.add(claim.uuid);
     try {
       // With the type that was checked: the staged object has the form's.
       await target.copyWithOptions(
@@ -741,6 +752,8 @@ final class FileAdder {
         () => Media.query().whereKey(media.id).builder.delete(),
       );
       rethrow;
+    } finally {
+      _unfinished.remove(claim.uuid);
     }
     return CancellationToken.uncancellable(() async {
       // Not before the commit: a rollback takes the media away again.
@@ -811,9 +824,12 @@ final class FileAdder {
         : bytes;
   }
 
-  /// Keeps the newest `collectionSizeLimit` media of the collection, as far
-  /// as [added]: one added later may still wait for its file, and applies the
-  /// limit itself once it has it.
+  /// Keeps [added] and the newest other media of the collection, up to
+  /// `collectionSizeLimit` with it, as far as [added]: one added later may
+  /// still wait for its file, and applies the limit itself once it has it.
+  /// One added before that still waits for its file does not count, for it
+  /// may never get it; the collection then holds one more until the next is
+  /// added.
   Future<void> _applyCollectionSizeLimit(
     MediaCollection collection,
     Media added,
@@ -822,6 +838,8 @@ final class FileAdder {
     if (limit == null) {
       return;
     }
+    // Before the rows are read: one that ends meanwhile is unfinished there.
+    final unfinished = {..._unfinished};
     // From the database, as Spatie's `$this->subject->fresh()->getMedia()`:
     // a loaded relation misses what another instance of the model added.
     final items = await _subject
@@ -834,7 +852,18 @@ final class FileAdder {
     if (items.length <= limit) {
       return;
     }
-    final keep = items.reversed.take(limit).map((m) => m.id).toSet();
+    final keep = {added.id};
+    var finished = 1;
+    for (final item in items.reversed) {
+      if (finished >= limit) {
+        break;
+      }
+      if (keep.add(item.id) &&
+          !unfinished.contains(item.uuid) &&
+          await _hasItsFile(item)) {
+        finished++;
+      }
+    }
     final deleted = <int>{};
     try {
       for (final item in items) {
@@ -845,6 +874,20 @@ final class FileAdder {
       }
     } finally {
       forgetLoadedMedia(_subject, deleted);
+    }
+  }
+
+  /// Whether [media] is not the row of a stream that another isolate or
+  /// process still reads: that has the size 0 until its file is there. The
+  /// disk is asked only for those.
+  static Future<bool> _hasItsFile(Media media) async {
+    if (media.size != 0) {
+      return true;
+    }
+    try {
+      return await Storage.disk(media.disk).size(media.path()) == 0;
+    } on StorageException {
+      return false;
     }
   }
 

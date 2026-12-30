@@ -475,6 +475,11 @@ menghapus media yang ada di relasi, seperti di Spatie. Collection
 single-file atau `onlyKeepLatest` menghitung media-nya di database,
 seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
 terjaga apa pun yang sudah dimuat.
+Berkas yang baru ditambahkan selalu tinggal, juga bila `setOrder`
+menempatkannya sebelum yang lain; dari yang lain, yang tinggal adalah yang
+urutannya terakhir. Media yang masih menunggu berkasnya tidak dihitung, sebab
+unggahannya bisa gagal: koleksi seperti itu lalu memuat satu berkas lebih
+sampai berkas berikutnya ditambahkan.
 
 ## Konversi
 

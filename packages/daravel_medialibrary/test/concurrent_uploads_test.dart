@@ -101,11 +101,11 @@ void _tests(
     dir.deleteSync(recursive: true);
   });
 
-  /// Adds [name], whose content is its name, as the cover; answers the
+  /// Adds [name], whose content is its name, to [collection]; answers the
   /// error instead of throwing it.
-  Future<Object?> add(String name) => album
+  Future<Object?> add(String name, [String collection = 'cover']) => album
       .addMediaFromBytes(utf8.encode(name), fileName: name)
-      .toMediaCollection('cover')
+      .toMediaCollection(collection)
       .then<Object?>((media) => media, onError: (Object e) => e);
 
   Future<Object> names() =>
@@ -193,6 +193,74 @@ void _tests(
     }
   }
 
+  test('an upload that fails has pushed no file out of a collection that '
+      'keeps the latest two', () async {
+    await app.run(() async {
+      await add('1.txt', 'recent');
+      disk.hold(['2.txt']);
+      final failing = add('2.txt', 'recent');
+      await disk.reached('2.txt');
+      expect(await add('3.txt', 'recent'), isA<Media>());
+      disk.release('2.txt', error: StateError('full'));
+      expect(await failing, isStateError);
+      expect(await names(), ['1.txt', '3.txt']);
+
+      expect(await add('4.txt', 'recent'), isA<Media>());
+      expect(await names(), ['3.txt', '4.txt']);
+    });
+  });
+
+  test('nor does a stream that another process still reads, but an empty '
+      'file counts', () async {
+    await app.run(() async {
+      await add('1.txt', 'recent');
+      final second = await add('2.txt', 'recent') as Media;
+      // As the other process leaves its row until the file is there.
+      await DB.table('media').where('id', second.id).update({'size': 0});
+      await disk.delete(second.path());
+      expect(await add('3.txt', 'recent'), isA<Media>());
+      expect(await names(), ['1.txt', '2.txt', '3.txt']);
+
+      await disk.put(second.path(), '');
+      expect(await add('4.txt', 'recent'), isA<Media>());
+      expect(await names(), ['3.txt', '4.txt']);
+      await add('5.txt', 'recent');
+      await album
+          .addMediaFromBytes(const [], fileName: 'empty.txt')
+          .toMediaCollection('recent');
+      await add('6.txt', 'recent');
+      expect(await names(), ['empty.txt', '6.txt']);
+    });
+  });
+
+  test('the file that was added stays, whatever its order', () async {
+    await app.run(() async {
+      for (final (collection, kept) in [
+        ('cover', ['new.txt']),
+        ('recent', ['b.txt', 'new.txt']),
+      ]) {
+        for (final (name, order) in [('a.txt', 10), ('b.txt', 20)]) {
+          await album
+              .addMediaFromBytes(utf8.encode(name), fileName: name)
+              .setOrder(order)
+              .toMediaCollection(collection);
+        }
+        final added = await album
+            .addMediaFromBytes(utf8.encode('new'), fileName: 'new.txt')
+            .setOrder(1)
+            .toMediaCollection(collection);
+        expect(
+          await Media.query().builder
+              .where('collection_name', collection)
+              .orderBy('id')
+              .pluck('file_name'),
+          kept,
+        );
+        expect(await disk.exists(added.path()), isTrue);
+      }
+    });
+  });
+
   test('a transaction that rolls back takes the files added in it '
       'away', () async {
     await app.run(() async {
@@ -260,7 +328,10 @@ final class _Album extends Model with InteractsWithMedia {
   ModelDefinition<_Album> get modelDefinition => definition;
 
   @override
-  void registerMediaCollections() => addMediaCollection('cover').singleFile();
+  void registerMediaCollections() {
+    addMediaCollection('cover').singleFile();
+    addMediaCollection('recent').onlyKeepLatest(2);
+  }
 }
 
 final class _CreateAlbums extends Migration {
@@ -317,6 +388,12 @@ final class _HeldDisk implements Disk {
 
   @override
   Future<bool> exists(String path) => _inner.exists(path);
+
+  @override
+  Future<int> size(String path) => _inner.size(path);
+
+  @override
+  Future<bool> delete(Object paths) => _inner.delete(paths);
 
   @override
   Future<List<String>> files([String directory = '', bool recursive = false]) =>
