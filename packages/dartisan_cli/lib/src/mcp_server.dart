@@ -1223,7 +1223,7 @@ Future<({List<Map<String, Object?>> rows, bool truncated})> readOnlySelect(
   }
   final dialect = db.dialectOf();
   if (dialect.isMySqlFamily &&
-      RegExp(r'\bget_lock\s*\(', caseSensitive: false).hasMatch(statement)) {
+      RegExp(r'\bget_lock\b', caseSensitive: false).hasMatch(statement)) {
     throw ArgumentError(
       'GET_LOCK does not run: a named lock outlives the rollback.',
     );

@@ -128,7 +128,8 @@ void main() {
       final config = ConnectionConfig.fromUrl(pg!);
       final db = manager(config);
       addTearDown(() async {
-        await Migrator(db, migrations).reset();
+        // Its own batch: another suite may have left rows of its migrations.
+        await Migrator(db, migrations).rollback();
         await db.closeAll();
       });
       await onlyUsers(config);
