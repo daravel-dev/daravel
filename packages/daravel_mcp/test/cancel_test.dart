@@ -200,6 +200,17 @@ void main() {
     expect(await queue.push(mcp.sessionId!, {'n': 2}), 2);
   });
 
+  test('of two that look for a cancellation at once one gets it', () async {
+    await boot();
+    final queue = await sessions();
+    await queue.flagCancel(mcp.sessionId!, 5, 'enough');
+    final reasons = await [
+      queue.cancelFlag(mcp.sessionId!, 5),
+      queue.cancelFlag(mcp.sessionId!, 5),
+    ].wait;
+    expect(reasons.nonNulls, ['enough']);
+  });
+
   group('a newer stream', () {
     Future<EventReader> connect() async {
       final response = await app.handle(

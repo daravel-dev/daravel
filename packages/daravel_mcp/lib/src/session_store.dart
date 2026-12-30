@@ -263,11 +263,11 @@ final class McpSessionStore {
       return null;
     }
     try {
-      await cache.forget(key);
+      // Another that looked at the same time may have taken it.
+      return await cache.forget(key) ? reason : null;
     } on CacheUnreachableException {
-      // It ends by itself.
+      return reason; // The entry ends by itself.
     }
-    return reason;
   }
 
   /// With a hash of [requestId], which a client may make as long as it
