@@ -18181,7 +18181,7 @@ type MatchPredicate <T extends Object> typedef bool Function(T, Map<String, Stri
 type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
-type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
+type MemoryDisk final class implements Disk, TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist

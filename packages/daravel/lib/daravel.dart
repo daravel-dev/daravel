@@ -224,6 +224,8 @@ export 'src/observability/health.dart';
 export 'src/observability/live_doctor.dart';
 export 'src/observability/metrics.dart';
 export 'src/storage/read_through_disk.dart';
+// Utf8Disk, for the disks of the framework's packages.
+// ignore: invalid_export_of_internal_element
 export 'src/storage/storage.dart';
 export 'src/storage/temporary_urls.dart';
 export 'src/storage/write_options.dart';
