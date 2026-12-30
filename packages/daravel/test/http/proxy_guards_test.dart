@@ -116,6 +116,7 @@ void main() {
           );
           await socket.flush();
           await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.done.ignore(); // The proxy has closed it.
           socket.write('HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok');
         }, onError: (Object _) {}),
       );
@@ -125,6 +126,26 @@ void main() {
         'GET /legacy/page HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
       );
       expect(reply, startsWith('HTTP/1.1 502'));
+    });
+
+    test('nor compared by the shadow', () async {
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      final closed = Completer<void>();
+      hints.listen(
+        (socket) => socket.listen(
+          (_) => socket.write('HTTP/1.1 103 Early Hints\r\n\r\n'),
+          onError: (Object _) {},
+          onDone: closed.complete,
+        ),
+      );
+      final proxy = UpstreamProxy(Uri.parse('http://127.0.0.1:${hints.port}'));
+      addTearDown(proxy.close);
+      expect(
+        await proxy.shadow(Request.fake(path: '/x'), maxBytes: 99),
+        isNull,
+      );
+      await closed.future.timeout(const Duration(seconds: 5));
     });
 
     test('a header with bytes past ASCII reaches the upstream, a cookie as '

@@ -159,12 +159,7 @@ final class UpstreamProxy {
       if (answer.statusCode < 200) {
         // A 103, say: dart:io gives it as the answer, and not the one behind
         // it. Its connection is of no more use.
-        unawaited(
-          answer.detachSocket().then<void>(
-            (socket) => socket.destroy(),
-            onError: (Object _) {},
-          ),
-        );
+        _closeUnread(answer);
         throw const HttpException(502, 'Bad Gateway');
       }
       answered = true;
@@ -222,6 +217,14 @@ final class UpstreamProxy {
     );
   }
 
+  /// Closes the connection of [answer], whose body nobody reads.
+  static void _closeUnread(HttpClientResponse answer) => unawaited(
+    answer.detachSocket().then<void>(
+      (socket) => socket.destroy(),
+      onError: (Object _) {},
+    ),
+  );
+
   /// What is left of [timeout] since [started]; throws once it is spent.
   Duration _left(Stopwatch started) {
     final left = timeout - started.elapsed;
@@ -275,6 +278,10 @@ final class UpstreamProxy {
         ..set(HttpHeaders.acceptEncodingHeader, 'identity');
       final left = _left(deadline); // First: past it, nothing is sent.
       final answer = await sending.close().timeout(left);
+      if (answer.statusCode < 200) {
+        _closeUnread(answer); // As in [forward].
+        return null;
+      }
       final body = BytesBuilder(copy: false);
       // One deadline for the whole answer: a timeout of the stream would
       // start anew with every chunk.
