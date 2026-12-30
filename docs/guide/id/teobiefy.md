@@ -19,7 +19,8 @@ Protokolnya, seperti yang diimplementasikan aplikasi Laravel:
    IETF, base64) dengan header `X-Session-Id` didekripsi, lalu objek JSON-nya
    digabungkan ke input request.
 3. **Response.** Field `data` dari jawaban JSON di-encode, dikompresi ke
-   frame zstd, disegel dengan kunci `tx` sesi, lalu diganti dengan
+   frame zstd, di-encode base64 (tidak dengan
+   `LIBSODIUM_PAYLOAD_V2_ENABLED=true`), disegel dengan kunci `tx` sesi, lalu diganti dengan
    `data_enc` dan `nonce`.
 
 ```bash
@@ -499,8 +500,10 @@ teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `teobiefy.profile`:
 
 ```dart
+// bootstrap/app.dart, yang berjalan sebelum `.env` dibaca: key dengan id
+// datang dari environment prosesnya (`dart:io`).
 .withTeobiefyProfiles(
-  keys: {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')},
+  keys: {'v1': Platform.environment['TEOBIEFY_ENCRYPTION_KEY_V1'] ?? ''},
   responseProfiles: {'api/v1/exams/*': 'encrypted'},
   requestProfiles: {'api/v1/exams/*': 'encrypted'},
 )
@@ -521,9 +524,10 @@ karakternya. Bila pihak lain menandatangani dengan karakternya, tulis
 `base64:` diikuti base64 dari karakter itu. Pemeriksaan konfigurasi menyebut
 key yang panjangnya lain.
 
-Pola dicocokkan dengan nama atau path route, seperti `route_profiles` di
-`config/teobiefy.php`, dan dengan path sebagaimana router membacanya, yaitu
-sudah di-decode dan tanpa garis miring di akhir.
+Pasang `'teobiefy.profile'` pada route atau grupnya: pola hanya berlaku di
+tempat middleware itu berjalan. Pola dicocokkan dengan nama atau path route,
+seperti `route_profiles` di `config/teobiefy.php`, dan dengan path sebagaimana
+router membacanya, yaitu sudah di-decode dan tanpa garis miring di akhir.
 `'teobiefy.profile:encrypted,plain'` pada route
 menetapkan profil response dan request, seperti attribute `ResponseProfile`
 dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
