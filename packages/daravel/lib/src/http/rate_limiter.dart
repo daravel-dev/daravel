@@ -1296,43 +1296,53 @@ final class ProcessRateLimitStore implements RateLimitStore {
   }
 
   @override
-  Future<int> attempts(String key, Duration decay) => _ask(
-    RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
-    () => _own.attemptsSync(key, decay),
-    answered: (counted) {
-      final spent = counted - _unspent(key);
-      return spent < 0 ? 0 : spent;
-    },
-  );
+  Future<int> attempts(String key, Duration decay) {
+    final lease = _leases[key];
+    return _ask(
+      RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
+      () => _own.attemptsSync(key, decay),
+      answered: (counted) {
+        final spent = counted - _unspent(key, lease);
+        return spent < 0 ? 0 : spent;
+      },
+    );
+  }
 
   /// The hits of [key] that the coordinator counts as made, and this worker
   /// still holds: no attempt yet. Those another worker holds stay counted
-  /// until it spends them or gives them back ([leaseTtl]).
-  int _unspent(String key) {
-    final lease = _leases[key];
-    return lease == null || ProcessClock.now >= lease.grant._end
-        ? 0
-        : lease.tokens;
-  }
+  /// until it spends them or gives them back ([leaseTtl]). [asked] is the
+  /// lease there was when the coordinator was asked: of a later one nobody
+  /// knows whether the answer counts it, and too many attempts are better
+  /// than too few.
+  int _unspent(String key, _Lease? asked) =>
+      asked == null ||
+          !identical(asked, _leases[key]) ||
+          ProcessClock.now >= asked.grant._end
+      ? 0
+      : asked.tokens;
 
   @override
   Future<Duration> availableIn(
     String key,
     int maxAttempts,
     Duration decay,
-  ) async => Duration(
-    milliseconds: await _ask(
-      RateLimitMessage(
-        'availableIn',
-        key,
-        max: maxAttempts,
-        decayMs: decay.inMilliseconds,
+  ) async {
+    final lease = _leases[key];
+    return Duration(
+      milliseconds: await _ask(
+        RateLimitMessage(
+          'availableIn',
+          key,
+          max: maxAttempts,
+          decayMs: decay.inMilliseconds,
+        ),
+        () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
+        // The next attempt spends one of them, if it is of the same limit.
+        answered: (left) =>
+            lease?.limit == maxAttempts && _unspent(key, lease) > 0 ? 0 : left,
       ),
-      () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
-      // The next attempt spends one of them.
-      answered: (left) => _unspent(key) > 0 ? 0 : left,
-    ),
-  );
+    );
+  }
 
   /// Forgets the attempts of [key]. When the coordinator does not answer in
   /// time, [onError] is told and only what this isolate counted is surely

@@ -12,6 +12,9 @@ final class _Remote implements CoordinatorChannel {
   final LocalCoordinatorChannel _local;
   final List<String> ops = [];
 
+  /// Runs when the coordinator has done [op], before the answer is here.
+  Future<void> Function(String op)? beforeAnswer;
+
   @override
   StateScope get scope => StateScope.process;
 
@@ -31,7 +34,9 @@ final class _Remote implements CoordinatorChannel {
       throw CoordinatorException('asked 200 times');
     }
     await Future<void>.delayed(Duration.zero);
-    return _local.call(service, op, args, timeout: timeout);
+    final answer = await _local.call(service, op, args, timeout: timeout);
+    await beforeAnswer?.call(op);
+    return answer;
   }
 }
 
@@ -163,5 +168,49 @@ void main() {
       await limiter.availableIn('k', 40, minute),
       greaterThan(Duration.zero),
     );
+  });
+
+  group('what a worker holds is taken off', () {
+    late RateLimiter limiter;
+    setUp(
+      () => limiter = RateLimiter(
+        store: ProcessRateLimitStore(
+          remote,
+          leaseTtl: const Duration(seconds: 10),
+          timeout: const Duration(seconds: 2),
+        ),
+      ),
+    );
+
+    test('a count only that has it', () async {
+      // Leases of 1, 2, 4, 8 and 16: all spent.
+      for (var i = 0; i < 31; i++) {
+        expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+      }
+      // The nine that are left are leased, and one is spent, after the
+      // coordinator has counted and before its answer is here.
+      remote.beforeAnswer = (op) async {
+        if (op == 'attempts') {
+          remote.beforeAnswer = null;
+          expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+        }
+      };
+
+      expect(await limiter.attempts('k', minute), 31);
+      expect(await limiter.attempts('k', minute), 32);
+    });
+
+    test('for the limit only that it is of', () async {
+      for (var i = 0; i < 32; i++) {
+        expect((await limiter.attempt('k', 40, minute)).allowed, isTrue);
+      }
+
+      expect(await limiter.availableIn('k', 40, minute), Duration.zero);
+      expect(
+        await limiter.availableIn('k', 32, minute),
+        greaterThan(Duration.zero),
+      );
+      expect((await limiter.attempt('k', 32, minute)).allowed, isFalse);
+    });
   });
 }
