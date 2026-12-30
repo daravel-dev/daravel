@@ -233,6 +233,22 @@ void main() {
       await reader.waitFor(() => reader.events.length == 2);
       expect(sent(reader), ['1 one', '2 two']);
     });
+
+    for (final replay in [0, 2]) {
+      test('MCP_STREAM_REPLAY=$replay is for a client that reconnects, and '
+          'takes nothing from an open stream', () async {
+        await boot({'MCP_STREAM_REPLAY': '$replay'});
+        final live = await connect();
+        await [for (var i = 1; i <= 5; i++) push('$i')].wait;
+        await live.waitFor(() => live.events.length == 5);
+        await live.cancel();
+        final again = await connect('1');
+        await wait(300);
+        expect(sent(again).map((e) => e.split(' ').first), [
+          if (replay == 2) ...['4', '5'],
+        ]);
+      });
+    }
   });
 
   test('ending the session ends its stream', () async {

@@ -590,7 +590,7 @@ final class McpHttpEndpoint {
     final seen = int.tryParse(request.header('last-event-id') ?? '') ?? last;
     // A number that was not given yet: the store has lost the count, and all
     // that it has counted since is new to the client.
-    final start = seen > last ? 0 : seen;
+    final start = max(seen > last ? 0 : seen, max(0, last - store.replay));
     return Response.sse(
       _outbox(store, id, owner, start, config.streamPollInterval),
       endStreamWith: null,

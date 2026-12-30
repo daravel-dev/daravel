@@ -161,7 +161,7 @@ final class McpSessionStore {
   }
 
   /// The messages after event [after], oldest first, as (number, JSON
-  /// text): at most the last [replay]. A missing message stops the list
+  /// text). A missing message stops the list
   /// (`gap` is its number): it may be numbered but not stored yet by
   /// another isolate, and comes next time. With [skipGaps] missing
   /// messages (expired, evicted) are skipped instead.
@@ -171,9 +171,8 @@ final class McpSessionStore {
     bool skipGaps = false,
   }) async {
     final last = await lastEvent(id);
-    final first = max(after + 1, last - replay + 1);
     final events = <(int, String)>[];
-    for (var n = first; n <= last; n++) {
+    for (var n = after + 1; n <= last; n++) {
       final text = await _read(_key(id, 'ev.$n'));
       if (text is! String) {
         if (skipGaps) {
