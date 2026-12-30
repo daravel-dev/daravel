@@ -1419,23 +1419,27 @@ abstract class QueryGrammar {
   );
 
   /// Whether [column] makes one row of all, also of none: it holds an
-  /// aggregate outside its subqueries that is no window function.
+  /// aggregate outside its subqueries that is no window function. Its
+  /// comments and strings are read as [dialect] writes them.
   @internal
-  static bool givesOneRow(Object column) {
+  static bool givesOneRow(Object column, {SqlDialect? dialect}) {
     if (column is! RawExpression || !_aggregateCall.hasMatch(column.sql)) {
       return false;
     }
-    final sql = Projection.withoutComments(column.sql);
+    final sql = Projection.withoutComments(column.sql, dialect: dialect);
+    final skip = dialect?.isMySqlFamily ?? false
+        ? SqlBindings.skipMySqlText
+        : SqlBindings.skipText;
     for (var i = 0; i < sql.length; i++) {
-      final text = SqlBindings.skipText(sql, i);
+      final text = skip(sql, i);
       if (text > i) {
         i = text - 1;
       } else if (_selects.matchAsPrefix(sql, i) != null) {
-        i = _closing(sql, i);
+        i = _closing(sql, i, skip);
       } else if (i == 0 || !_word.hasMatch(sql[i - 1])) {
         final call = _aggregateCall.matchAsPrefix(sql, i);
         if (call != null) {
-          if (!_isWindow(sql, _closing(sql, call.end - 1) + 1)) {
+          if (!_isWindow(sql, _closing(sql, call.end - 1, skip) + 1, skip)) {
             return true;
           }
           // An aggregate may be in the window function's arguments.
@@ -1446,7 +1450,11 @@ abstract class QueryGrammar {
     return false;
   }
 
-  static bool _isWindow(String sql, int behind) {
+  static bool _isWindow(
+    String sql,
+    int behind,
+    int Function(String sql, int start) skip,
+  ) {
     var at = behind;
     while (true) {
       final match = _behindCall.matchAsPrefix(sql, at);
@@ -1456,16 +1464,21 @@ abstract class QueryGrammar {
       at = match.end;
       final open = sql.indexOf('(', at);
       if (open >= 0 && sql.substring(at, open).trim().isEmpty) {
-        at = _closing(sql, open) + 1;
+        at = _closing(sql, open, skip) + 1;
       }
     }
   }
 
-  /// The place of the parenthesis that closes the one at [open], or the last.
-  static int _closing(String sql, int open) {
+  /// The place of the parenthesis that closes the one at [open], or the last;
+  /// [skip] passes over a string.
+  static int _closing(
+    String sql,
+    int open,
+    int Function(String sql, int start) skip,
+  ) {
     var depth = 0;
     for (var i = open; i < sql.length; i++) {
-      final text = SqlBindings.skipText(sql, i);
+      final text = skip(sql, i);
       if (text > i) {
         i = text - 1;
       } else if (sql[i] == '(') {
@@ -1479,8 +1492,8 @@ abstract class QueryGrammar {
 
   /// Whether [column] may make one row of all, which has no address; an
   /// aggregate in a subquery does not.
-  static bool _isAggregate(Object column) =>
-      givesOneRow(column) ||
+  bool _isAggregate(Object column) =>
+      givesOneRow(column, dialect: dialect) ||
       column is RawExpression &&
           _aggregate.hasMatch(column.sql) &&
           !_subquery.hasMatch(column.sql);
@@ -1495,12 +1508,13 @@ abstract class QueryGrammar {
 
   /// Whether [order] is by a position in the select list (`1 desc`), which
   /// a write does not have.
-  static bool _isOrdinal(OrderClause order) => switch (order) {
+  bool _isOrdinal(OrderClause order) => switch (order) {
     OrderClause(:final raw?) => Projection.parts(
-      Projection.withoutComments(raw.sql),
+      Projection.withoutComments(raw.sql, dialect: dialect),
+      backslashEscapes: dialect.isMySqlFamily,
     ).any(_ordinal.hasMatch),
     OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
-      Projection.withoutComments(sql),
+      Projection.withoutComments(sql, dialect: dialect),
     ),
     _ => false,
   };

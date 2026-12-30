@@ -159,6 +159,34 @@ void paginationTotalTests(DatabaseOpener open) {
     }
   });
 
+  test("one in MySQL's comment or string is none", () async {
+    const texts = [
+      'total_items.id, total_parts.id # count(*)',
+      r"total_items.id, total_parts.id, 'it\'s count(*)' AS label",
+    ];
+    for (final sql in texts) {
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        final column = RawExpression(sql);
+        expect(
+          QueryGrammar.givesOneRow(column, dialect: dialect),
+          isFalse,
+          reason: sql,
+        );
+      }
+      if (db.grammarFor().dialect.isMySqlFamily) {
+        final page = await db
+            .table('total_items')
+            .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
+            .selectRaw(sql)
+            .paginate(page: 1, perPage: 3);
+        expect((page.total, page.items.length), (4, 3), reason: sql);
+      }
+    }
+    // A string ends there on the others.
+    const ended = RawExpression(r"'\', count(*)");
+    expect(QueryGrammar.givesOneRow(ended, dialect: .postgres), isTrue);
+  });
+
   test('an aggregate behind the name of its schema is one row', () async {
     if (db.grammarFor().dialect != SqlDialect.postgres) {
       return;

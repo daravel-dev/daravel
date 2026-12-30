@@ -980,6 +980,24 @@ void main() {
       );
     });
 
+    test("a position beside MySQL's own comment is seen there", () {
+      for (final order in ['1 # the first\n', '# the first\n 1 desc', '1 #']) {
+        final queries = [
+          jobs().orderByRaw(order).limit(1),
+          jobs().orderBy(RawExpression(order)).limit(1),
+        ];
+        for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+          for (final query in queries) {
+            expect(
+              () => QueryGrammar.forDialect(dialect).compileDelete(query.ast),
+              throwsUnsupportedError,
+              reason: order,
+            );
+          }
+        }
+      }
+    });
+
     test('with a limit', () {
       final query = jobs().where('status', 'x').orderBy('id').limit(3).ast;
       final [sqlite, postgres, mysql, mariadb] = [
