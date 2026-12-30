@@ -243,6 +243,45 @@ void main() {
     });
   });
 
+  test('what is sent now does not wait for every part of what came '
+      'late', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      final delivered = <String>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(seconds: 1),
+      );
+      await relay.start((channel, envelope) => delivered.add(envelope));
+      await commit([5001]);
+      await until(() => delivered.length == 1);
+      await db.transaction(() async {
+        for (var from = 1; from < 4500; from += 500) {
+          await commit(ids(from, from + 499));
+        }
+        await commit([5002]);
+      });
+      await until(() => delivered.length > 1);
+      final since = Stopwatch()..start();
+      await until(() => delivered.contains('5002'));
+      expect(since.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(delivered, hasLength(4502));
+      await relay.close();
+    });
+  });
+
   test('ids that never come cost a read a second, and nothing without '
       'them', () async {
     await reading((delivered, commit, queries) async {

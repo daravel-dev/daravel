@@ -121,6 +121,10 @@ final class DatabaseChannelState implements ChannelState {
   /// else would, for as long as this server lives.
   final Map<(String channel, String socket), _Present?> _unleft = {};
 
+  /// Users who may be there after all, and whom [_tellBack] could not tell of
+  /// yet.
+  final Set<(String channel, String userId)> _untold = {};
+
   /// How often this server found that others may have taken it for dead.
   int _losses = 0;
 
@@ -211,6 +215,10 @@ final class DatabaseChannelState implements ChannelState {
       await _restore(all: _restores == 1);
       _restores--;
     }
+    if (_untold.isNotEmpty) {
+      await _tellBack(const {});
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
     if (_unleft.isNotEmpty) {
       await _leaveLate();
     }
@@ -226,11 +234,16 @@ final class DatabaseChannelState implements ChannelState {
     ];
     var told = false;
     for (final chunk in _chunks(late, 500)) {
-      // Without those that subscribed again meanwhile.
+      // Without those that subscribed again meanwhile, and maybe left again.
       final some = [
         for (final one in chunk)
-          if (_unleft.containsKey((one.channel, one.socket))) one,
+          if (_unleft.containsKey((one.channel, one.socket)) &&
+              identical(_unleft[(one.channel, one.socket)], one.present))
+            one,
       ];
+      if (some.isEmpty) {
+        continue;
+      }
       final tells = await _keepingOff(some, () => _leaveNow(some));
       told = told || tells;
     }
@@ -475,11 +488,13 @@ final class DatabaseChannelState implements ChannelState {
   /// Tells of those in [gone] who are there after all, once the transaction
   /// that deleted their rows is through. A server they joined meanwhile may
   /// have seen those rows still, and told nobody. A client that knows one
-  /// does not hear of it again.
+  /// does not hear of it again. When it fails, [beat] does it.
   Future<void> _tellBack(Set<(String channel, String userId)> gone) async {
-    if (gone.isEmpty) {
+    _untold.addAll(gone);
+    if (_untold.isEmpty) {
       return;
     }
+    gone = {..._untold};
     final live = await _liveServers();
     final back = <(String channel, String userId), String?>{};
     final channels = {for (final (channel, _) in gone) channel}.toList();
@@ -501,6 +516,7 @@ final class DatabaseChannelState implements ChannelState {
       for (final MapEntry(key: (channel, userId), value: info) in back.entries)
         (channel, _memberAdded(channel, userId, info)),
     ]);
+    _untold.removeAll(gone);
   }
 
   static Iterable<List<T>> _chunks<T>(List<T> all, int size) sync* {
@@ -722,7 +738,35 @@ final class DatabaseChannelState implements ChannelState {
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
-    _unleft.remove((channel, socket));
+    final late = _unleft.containsKey((channel, socket));
+    final unleft = _unleft.remove((channel, socket));
+    var isOn = false;
+    try {
+      final joined = await _joinAs(
+        channel,
+        socket,
+        present,
+        maxMembers,
+        before,
+      );
+      isOn = joined['full'] != true;
+      return joined;
+    } finally {
+      if (late && !isOn) {
+        // Not on the channel, and what it left there is there still.
+        _unleft.putIfAbsent((channel, socket), () => unleft);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _joinAs(
+    String channel,
+    String socket,
+    _Present present,
+    int maxMembers,
+    _Present? before,
+  ) async {
+    final userId = present.userId;
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;
@@ -838,7 +882,10 @@ final class DatabaseChannelState implements ChannelState {
       }
       if (all.length > 1) {
         // Written twice by an older version.
-        await _mine(channel, socket).where('id', '!=', previous['id']).delete();
+        await _mine(channel, socket).whereIn('id', [
+          for (final row in all)
+            if (!identical(row, previous)) row['id'],
+        ]).delete();
       }
     } else {
       if (all.isNotEmpty) {
@@ -1180,9 +1227,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         _asking = _asked;
         _asked = null;
       }
+      var more = false;
       try {
         final int fresh;
-        var more = false;
         try {
           (fresh, :more) = await _read(deliver);
         } finally {
@@ -1205,6 +1252,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       } catch (error) {
         onError?.call(error);
       }
+      if (more) {
+        continue; // what is new comes after that
+      }
       // Notified servers still read once a second, in case one was missed.
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
@@ -1222,7 +1272,11 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     if (!_running || _closed) {
       return Future<void>.value();
     }
-    final asked = _asked ??= _Asked();
+    var asked = _asked;
+    if (asked == null || asked.done.isCompleted) {
+      // Not that of one who waited a second in vain.
+      asked = _asked = _Asked();
+    }
     if (_wake case final wake? when !wake.isCompleted) {
       wake.complete();
     }

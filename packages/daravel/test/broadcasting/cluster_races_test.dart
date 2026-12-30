@@ -272,6 +272,25 @@ void clusterRaceTests(RacingOpener open) {
     expect(await rows(), 1);
   });
 
+  test(
+    'and also when another server deletes both of them as it does',
+    () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      final row = (await db.table('broadcast_members').first())!..remove('id');
+      await db.table('broadcast_members').insert(row);
+      final writing = gate.hold(
+        RegExp('^update.*broadcast_members', caseSensitive: false),
+      );
+      final again = join(a, '7.1', '7');
+      await writing.reached;
+      await db.table('broadcast_members').delete();
+      writing.open();
+      await again;
+      expect(await rows(), 1);
+    },
+  );
+
   test('the members of a silent server take no place under a limit', () async {
     final (a, _) = await server('a');
     await join(a, '7.1', '7', max: 1);
@@ -316,6 +335,75 @@ void clusterRaceTests(RacingOpener open) {
     expect(await told(), ['-8']);
     await a.beat();
     expect(await told(), ['-8'], reason: 'told once');
+  });
+
+  for (final how in ['refused', 'failed']) {
+    test('also when its connection subscribed since, which was $how', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7', max: 1);
+      gate.failing = 'broadcast_members';
+      await expectLater(leave(a, '7.1'), throwsStateError);
+      if (how == 'refused') {
+        gate.failing = null;
+        expect((await join(a, '7.1', '8', max: 1))['full'], isTrue);
+      } else {
+        await expectLater(join(a, '7.1', '7'), throwsStateError);
+        gate.failing = null;
+      }
+      await a.beat();
+      expect(await rows(), 0);
+      expect(await told(), ['-7']);
+    });
+  }
+
+  test('a leave that failed as the heartbeat makes up for others is the one '
+      'that is told', () async {
+    final (a, gate) = await server('a');
+    // More than one part of them.
+    gate.failing = 'broadcast_members';
+    for (var i = 0; i < 500; i++) {
+      await expectLater(
+        a.call('leave', {'channel': 'news', 'socket': '1.$i'}),
+        throwsStateError,
+      );
+    }
+    gate.failing = null;
+    await join(a, '7.1', '7');
+    gate.failing = 'broadcast_members';
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    gate.failing = null;
+    final first = gate.hold('begin');
+    final beaten = a.beat();
+    await first.reached;
+    await join(a, '7.1', '8');
+    gate.losing = RegExp('^delete.*broadcast_members', caseSensitive: false);
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    first.open();
+    await beaten;
+    await a.beat();
+    expect(await told(), ['-8']);
+  });
+
+  test('who joined elsewhere as their leave was made up for is told of with '
+      'the next heartbeat, when the database went away', () async {
+    final (a, gate) = await steady('a');
+    final (b, _) = await server('b');
+    await join(a, '7.1', '7');
+    gate.failing = 'broadcast_members';
+    await expectLater(leave(a, '7.1'), throwsStateError);
+    gate.failing = null;
+    final deleted = gate.hold('begin', after: true);
+    final done = expectLater(a.beat(), throwsStateError);
+    await deleted.reached;
+    await join(b, '7.2', '7');
+    gate.failing = 'broadcast_members';
+    deleted.open();
+    await done;
+    gate.failing = null;
+    await a.beat();
+    expect(await told(), ['-7', '+7']);
+    await a.beat();
+    expect(await told(), ['-7', '+7'], reason: 'told once');
   });
 
   // On PostgreSQL and MySQL the other server may join while the delete is not

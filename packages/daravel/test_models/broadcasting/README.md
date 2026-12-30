@@ -187,6 +187,7 @@ and `cursor`. The others are what was mended with it: `unchanged`, `name`,
   and tells that the user is there when they joined elsewhere meanwhile
   (`_tellBack`). No step stands for that: a leave of theirs between the look and
   the message would be told first, as in `Rounds.Exact`, until the comparison.
+  What it could not send it sends with the next heartbeat.
 - Several members, channels or applications, and limits of members. That a
   server reads once for all its connections, spreads its channels over the
   period and asks for a hundred at most is for the tests; so is that it reads

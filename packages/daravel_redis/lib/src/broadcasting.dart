@@ -247,19 +247,28 @@ return had
   /// Makes the leaves up for that failed ([_unleft]), and tells every server's
   /// clients which users are gone with them.
   Future<void> _leaveLate() async {
-    for (final MapEntry(key: (channel, socket), value: present)
-        in _unleft.entries.toList()) {
-      if (!_unleft.containsKey((channel, socket))) {
-        continue; // it subscribed again meanwhile
+    // In a cluster one node may be away, and the others not: each channel is
+    // tried, one that fails once.
+    final failed = <String>{};
+    (Object, StackTrace)? first;
+    for (final (channel, socket) in _unleft.keys.toList()) {
+      if (!_unleft.containsKey((channel, socket)) || failed.contains(channel)) {
+        continue; // it subscribed again meanwhile, or would fail too
       }
       final done = Completer<void>();
       _returning[(channel, socket)] = done.future;
       try {
-        await _leaveAndTell(channel, socket, present);
+        await _leaveAndTell(channel, socket, _unleft[(channel, socket)]);
+      } on Object catch (error, stackTrace) {
+        failed.add(channel);
+        first ??= (error, stackTrace);
       } finally {
         unawaited(_returning.remove((channel, socket)));
         done.complete();
       }
+    }
+    if (first case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
     }
   }
 
@@ -271,10 +280,19 @@ return had
   ) async {
     final left = await _leave(channel, socket, present);
     if (left case (removed: final userId?, told: false)) {
-      await client.publish(
-        _topic,
-        _memberEvent('removed', channel, {'user_id': userId}),
-      );
+      try {
+        await client.publish(
+          _topic,
+          _memberEvent('removed', channel, {'user_id': userId}),
+        );
+      } on Object {
+        // Told by the next heartbeat, as a leave whose answer was lost.
+        _unleft.putIfAbsent((
+          channel,
+          socket,
+        ), () => present ?? _Present(userId, null, 0));
+        rethrow;
+      }
     }
   }
 
@@ -877,7 +895,36 @@ return reply
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
-    _unleft.remove((channel, socket));
+    final late = _unleft.containsKey((channel, socket));
+    final unleft = _unleft.remove((channel, socket));
+    var isOn = false;
+    try {
+      final joined = await _joinAs(
+        channel,
+        socket,
+        userId,
+        userInfo,
+        maxMembers,
+        before,
+      );
+      isOn = joined['full'] != true;
+      return joined;
+    } finally {
+      if (late && !isOn) {
+        // Not on the channel, and what it left there is there still.
+        _unleft.putIfAbsent((channel, socket), () => unleft);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _joinAs(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+    int maxMembers,
+    _Present? before,
+  ) async {
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;

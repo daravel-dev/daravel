@@ -211,6 +211,28 @@ void main() {
     });
   });
 
+  test('who asks after that second waits anew', () async {
+    await app.run(() async {
+      final gate = SqlGate();
+      final (b, relay) = server('b', gate);
+      await connect(b);
+      await relay.caughtUp();
+      final held = gate.hold(
+        RegExp('^select.*broadcast_messages', caseSensitive: false),
+      );
+      final first = relay.caughtUp();
+      await held.reached;
+      final second = relay.caughtUp();
+      await Future.wait([first, second]).timeout(const Duration(seconds: 5));
+      var through = false;
+      final third = relay.caughtUp().then((_) => through = true);
+      await pumpEventQueue();
+      expect(through, isFalse);
+      held.open();
+      await third.timeout(const Duration(seconds: 5));
+    });
+  });
+
   test('comes to a client after all servers have heard of it', () async {
     await app.run(() async {
       final (a, _) = server('a');
