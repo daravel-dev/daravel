@@ -4532,9 +4532,6 @@ final class Application {
         'own). Use the database or redis queue.',
       );
     }
-    if (!isolates && !resolved.embedQueue) {
-      return; // The scheduler alone takes and releases its own locks.
-    }
     // Its values (the queue's signals) and its locks (unique jobs, the
     // scheduler's overlap locks), which a lock store of
     // CacheManager.extend can keep apart.

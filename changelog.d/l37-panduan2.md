@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- `serve --embed-scheduler` (`SERVER_EMBED_SCHEDULER=true`) refuses to start with `QUEUE_CONNECTION=memory`, as `--embed-queue` and several isolates do: a job that the schedule dispatched waited in the scheduler's isolate, where no worker takes it, and was lost at the next restart without a word. Use the `database` or `redis` queue.
+- `serve --embed-scheduler` (`SERVER_EMBED_SCHEDULER=true`) refuses to start with `QUEUE_CONNECTION=memory`, as `--embed-queue` and several isolates do: a job that the schedule dispatched waited in the scheduler's isolate, where no worker takes it, and was lost at the next restart without a word. Use the `database` or `redis` queue. It refuses `QUEUE_UNIQUE_LOCK_STORE=memory` too: the scheduler and the server would each dispatch a unique job. `process`, the default, is shared by them.
 
 ### Fixed
 
