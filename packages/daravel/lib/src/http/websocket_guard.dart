@@ -1763,9 +1763,10 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
     }
   }
 
-  /// Answers a client's PING with [payload], between the WebSocket's frames.
+  /// Answers a client's PING with [payload], between the WebSocket's frames;
+  /// not once the last of them, the CLOSE, has been handed on.
   void _pong(Uint8List payload) {
-    if (_destroyed) {
+    if (_destroyed || _finishing) {
       return;
     }
     final frame = Uint8List(2 + payload.length)
