@@ -591,11 +591,9 @@ final class MySqlDriver
   bool _warnedOfAutocommit = false;
 
   /// The server's `VERSION()`, read once by the first connection that
-  /// needs it (strict sql_mode, the session timeout, MariaDB detection).
-  String? _version;
-
-  /// What the server called itself in its greeting when [_version] was asked.
-  String? _versionTold;
+  /// needs it (strict sql_mode, the session timeout, MariaDB detection), and
+  /// what that one was greeted with.
+  ({String? greeting, String? version})? _versionOf;
 
   /// Whether statements are bounded by the server right now.
   bool get serverSideTimeouts =>
@@ -839,35 +837,35 @@ final class MySqlDriver
     // side statement timeout, and whether a `mysql` connection is MariaDB
     // (its idle_transaction_timeout). Again when another one answers: a pool
     // outlives the upgrade of its server, and MySQL 8 refuses the sql_mode of
-    // 5.7.
-    if (_versionTold != connection.serverVersion) {
-      _versionTold = connection.serverVersion;
-      _version = null;
-    }
-    if (_version == null &&
+    // 5.7. Two may open at once, to servers of two versions: each goes by its
+    // own.
+    final greeting = connection.serverVersion;
+    var version = switch (_versionOf) {
+      final known? when known.greeting == greeting => known.version,
+      _ => null,
+    };
+    if (version == null &&
         ((strict == true && modes == null) ||
             serverTimeout ||
             (idleTransactionTimeout != null &&
                 dialect != SqlDialect.mariadb))) {
       final result = await connection.execute('SELECT VERSION() AS v');
-      _version = result.rows.first.colByName('v') as String?;
+      version = result.rows.first.colByName('v') as String?;
+      _versionOf = (greeting: greeting, version: version);
     }
-    connection.isMariaDb = isMariaDb(
-      _version ?? connection.serverVersion,
-      dialect,
-    );
+    connection.isMariaDb = isMariaDb(version ?? greeting, dialect);
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
       await _setLockWait(connection, timeout, serverTimeouts: serverTimeout);
     }
-    for (final statement in sessionStatements(_version)) {
+    for (final statement in sessionStatements(version)) {
       await connection.execute(statement);
     }
     if (serverTimeout) {
       try {
         await connection.execute(
-          sessionTimeoutStatement(timeout, version: _version, dialect: dialect),
+          sessionTimeoutStatement(timeout, version: version, dialect: dialect),
         );
         if (connection.isMariaDb) {
           connection.serverLimit = timeout;
