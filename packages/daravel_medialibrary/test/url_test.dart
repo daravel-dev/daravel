@@ -1109,6 +1109,46 @@ void main() {
       });
     });
 
+    test('part of a file is not taken for the whole of it', () async {
+      final app = await booted();
+      final whole = jpeg(8, 8);
+      for (final (path, range) in [
+        ('/part.jpg', 'bytes 0-99/10000'),
+        ('/unknown.jpg', 'bytes 0-${whole.length - 1}/*'),
+        ('/none.jpg', null),
+        ('/whole.jpg', 'bytes 0-${whole.length - 1}/${whole.length}'),
+      ]) {
+        server.routes[path] = (request) async {
+          final response = request.response..statusCode = 206;
+          if (range != null) {
+            response.headers.set('content-range', range);
+          }
+          response.contentLength = whole.length;
+          response.add(whole);
+          await response.close();
+        };
+      }
+      await app.run(() async {
+        final owner = await Photo.definition.query().create({'title': 'A'});
+        for (final path in ['/part.jpg', '/unknown.jpg', '/none.jpg']) {
+          await expectLater(
+            owner.addMediaFromUrl(url(path)),
+            throwsA(
+              isA<UnreachableUrl>().having(
+                (e) => e.reason,
+                'reason',
+                'the server sent only part of the file (status 206)',
+              ),
+            ),
+            reason: path,
+          );
+        }
+        final media = await (await owner.addMediaFromUrl(url('/whole.jpg')))
+            .toMediaCollection();
+        expect(media.size, whole.length);
+      });
+    });
+
     test('a compressed response is refused: nothing is decompressed', () async {
       final app = await booted();
       serve(

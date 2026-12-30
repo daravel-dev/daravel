@@ -262,7 +262,7 @@ sendiri (SSRF):
   ditolak, jadi tidak ada yang didekompresi.
 
 Host yang tidak ditemukan atau bukan publik, redirect yang ditolak, status
-selain 2xx, response terkompresi, koneksi atau handshake TLS yang gagal,
+selain 2xx, `206` yang hanya memuat sebagian berkas, response terkompresi, koneksi atau handshake TLS yang gagal,
 dan unduhan yang lebih lama dari `MEDIA_DOWNLOADER_TIMEOUT` (30 detik,
 dari pemanggilan sampai akhir body; tiap koneksi beserta handshake TLS-nya
 mendapat `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 detik) melempar

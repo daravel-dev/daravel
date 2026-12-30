@@ -258,7 +258,8 @@ a user gives cannot reach the application's own network (SSRF):
   nothing is decompressed.
 
 A host that is not found or not public, a refused redirect, a status
-other than 2xx, a compressed response, a failed connection or TLS
+other than 2xx, a `206` that holds only part of the file, a compressed
+response, a failed connection or TLS
 handshake, and a download that takes longer than `MEDIA_DOWNLOADER_TIMEOUT`
 (30 s, from the call to the end of the body; each connection and its TLS
 handshake get `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 s) throw

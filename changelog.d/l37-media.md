@@ -17,3 +17,4 @@
 - `daravel_medialibrary`: when a conversion fails, or the disk that it is written to, those written before it are recorded. Their files were there and the row said nothing of them.
 - `daravel_medialibrary`: conversions of a media that is deleted while they are made leave no files behind.
 - `daravel_medialibrary`: a conversion that is defined differently for two collections (PNG for one, JPEG for the other) has the right file name for each. It went by whichever was asked for last, so a PNG could be stored as `.jpg`; and the URL of a PNG conversion ended in `.jpg` in a process that had not yet seen the model.
+- `daravel_medialibrary`: `addMediaFromUrl` refuses a `206 Partial Content` that holds only part of the file (`UnreachableUrl`). It did not ask for a part, and stored the part it got as the whole file.
