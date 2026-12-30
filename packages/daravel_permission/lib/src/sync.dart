@@ -16,6 +16,9 @@ import 'package:daravel/daravel.dart';
 /// which goes by the rows there are now, is made without one, and may keep
 /// changes of other models waiting until the caller commits.
 ///
+/// A model that was deleted meanwhile gets nothing, which the next one with
+/// its key would hold: a [ModelNotFoundException].
+///
 /// A model on another connection than the permission tables has no row that
 /// this transaction can lock: two syncs of it at once may leave what both
 /// gave.
@@ -31,12 +34,17 @@ Future<void> replaceHeld(
   Future<void> replace() => DB.transaction(() async {
     if (_isBesidePivots(model)) {
       final definition = model.modelDefinition;
-      await DB
+      final row = await DB
           .table(definition.table)
           .where(definition.primaryKey, model.key)
           .select([definition.primaryKey])
           .lockForUpdate()
           .get();
+      if (row.isEmpty && model.exists) {
+        throw ModelNotFoundException(Relation.morphClassOf(definition), [
+          model.key,
+        ]);
+      }
     }
     wait.throwIfCancelled();
     // ignore: invalid_use_of_internal_member (what a wait is for)
