@@ -70,9 +70,9 @@ final class Post extends Model with InteractsWithMedia {
 `query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
 
 `registerMediaConversions` menerima media yang dikonversi. Saat file
-ditambahkan, method ini juga dipanggil dengan media yang belum disimpan
-(`id`-nya null), untuk memeriksa antrean konversi sebelum apa pun
-disimpan.
+ditambahkan, method ini juga dipanggil dengan media yang belum disimpan,
+untuk memeriksa antrean konversi sebelum apa pun disimpan. Media itu belum
+punya `id`, dan membacanya melempar error: periksa `media.exists` lebih dulu.
 
 Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.

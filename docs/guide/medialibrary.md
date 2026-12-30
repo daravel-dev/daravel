@@ -67,8 +67,9 @@ final class Post extends Model with InteractsWithMedia {
 `query()` and `findOrFail` are two of the statics `make:model` writes.
 
 `registerMediaConversions` gets the media the conversions are for. While a
-file is added, it is also called with the media not saved yet (its `id`
-null), to check the conversion queue before anything is stored.
+file is added, it is also called with the media not saved yet, to check the
+conversion queue before anything is stored. That media has no `id`, and
+reading it throws: look at `media.exists` first.
 
 A model that soft deletes keeps its media until it is force deleted.
 `post.deletePreservingMedia()` deletes the model and keeps them.
