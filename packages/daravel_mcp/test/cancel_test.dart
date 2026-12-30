@@ -212,12 +212,16 @@ void main() {
   });
 
   group('a newer stream', () {
-    Future<EventReader> connect() async {
+    Future<EventReader> connect({String? lastEventId}) async {
       final response = await app.handle(
         Request.fake(
           method: 'GET',
           path: '/mcp',
-          headers: {...mcp.headers, 'accept': 'text/event-stream'},
+          headers: {
+            ...mcp.headers,
+            'accept': 'text/event-stream',
+            'last-event-id': ?lastEventId,
+          },
         ),
       );
       final reader = EventReader((response.body as StreamBody).stream);
@@ -257,6 +261,28 @@ void main() {
         [
           ['1', '2'],
           <String>[],
+        ],
+      );
+    });
+
+    test('that never says where it begins ends the older one all the '
+        'same', () async {
+      await boot();
+      final queue = await sessions();
+      final older = await connect();
+      await wait(50);
+      // Its isolate went before it had read the count.
+      await queue.claimStream(mcp.sessionId!, 'gone');
+      await queue.push(mcp.sessionId!, {'n': 1});
+      await older.waitFor(() => older.done);
+      // The client comes again and gets the message.
+      final again = await connect(lastEventId: '0');
+      await again.waitFor(() => again.events.isNotEmpty);
+      expect(
+        [numbers(older), numbers(again)],
+        [
+          <String>[],
+          ['1'],
         ],
       );
     });
