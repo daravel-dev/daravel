@@ -69,12 +69,14 @@ void main() {
       '2025/january.pdf',
       '2025/february.pdf',
       '0007/report.txt',
+      // Without its file, no directory of a media.
+      '82/conversions/photo-thumb.jpg',
+      '83/responsive-images/chart.png',
     ]..forEach(old);
     final gone = [
       '81/photo.jpg',
       '81/conversions/photo-thumb.jpg',
       '81/responsive-images/photo___media_library_original_10_10.jpg',
-      '82/conversions/photo-thumb.jpg',
     ]..forEach(old);
 
     expect(await clean(), 0);

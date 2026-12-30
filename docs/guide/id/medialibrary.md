@@ -810,22 +810,30 @@ tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
 setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
-<!-- sha256:f02b779bc407 -->
+<!-- sha256:e1295d7b7dad -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Membuat ulang konversi setelah definisinya berubah |
 | `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris; di production hanya dengan `--force` |
 
-`media:clean` boleh dijalankan saat berkas sedang ditambahkan, dan pada disk
-yang juga berisi selain media. Sebuah direktori hanya dihapus bila namanya
-adalah id yang tidak dimiliki baris `media` mana pun, apa pun disk yang
-disebut baris itu, dan isinya memang yang disimpan pustaka ini: satu berkas,
-`conversions`, dan `responsive-images` milik Spatie. Direktori dengan berkas
-yang ditulis dalam satu jam terakhir juga dibiarkan, sebab baris dari unggahan
-di dalam transaksi belum terlihat sebelum commit; dijalankan berikutnya baru
-dihapus. Setiap direktori tanpa baris yang dibiarkan dicetak sebagai `Left`,
-beserta alasannya.
+`media:clean` boleh dijalankan saat berkas sedang ditambahkan. Sebuah direktori
+hanya dihapus bila namanya adalah id yang tidak dimiliki baris `media` mana
+pun, apa pun disk yang disebut baris itu, dan bentuknya seperti direktori
+pustaka ini: tepat satu berkas, dan di sampingnya hanya `conversions` dan
+`responsive-images` milik Spatie. Direktori dengan berkas yang ditulis dalam
+satu jam terakhir juga dibiarkan, sebab baris dari unggahan di dalam transaksi
+belum terlihat sebelum commit; dijalankan berikutnya baru dihapus. Setiap
+direktori tanpa baris yang dibiarkan dicetak sebagai `Left`, beserta alasannya.
+Konversi pada disk tersendiri (`conversions_disk`) tidak punya berkas di
+sampingnya, jadi sisanya di sana dihapus dengan tangan.
+
+> **Direktori aplikasi lain yang bentuknya persis seperti direktori pustaka ini
+> ikut dihapus.** `2024/report.pdf`, sendirian di `2024/`, bagi perintah ini
+> adalah media yang barisnya sudah tidak ada. Pada disk yang juga berisi selain
+> media, beri pustaka ini direktori sendiri dengan `MEDIA_PREFIX` sejak awal
+> (berkas yang sudah ada tidak ikut pindah), atau disk sendiri, dan lihat dulu
+> hasil `--dry-run`.
 
 ## Pengaturan
 <!-- sha256:d8f91d277e36 -->

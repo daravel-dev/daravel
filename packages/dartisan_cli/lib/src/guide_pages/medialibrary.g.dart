@@ -768,14 +768,22 @@ waits about a minute; each waiting media holds its original in memory.
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Generates the conversions again, after their definitions changed |
 | `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row; in production only with `--force` |
 
-`media:clean` may run while files are added, and on a disk that holds more
-than media. It deletes a directory only when it is named after an id that
-no row of `media` has, whatever disk that row names, and holds what the
-library stores: one file, `conversions` and Spatie's `responsive-images`. One
-with a file written within the last hour stays too, since the row of an
-upload in a transaction is not to be seen before the commit; the next run
-takes it. Each directory without a row that stays is listed as `Left`, with
-the reason.
+`media:clean` may run while files are added. It deletes a directory only when
+it is named after an id that no row of `media` has, whatever disk that row
+names, and looks like one of the library: exactly one file, and beside it
+nothing but `conversions` and Spatie's `responsive-images`. One with a file
+written within the last hour stays too, since the row of an upload in a
+transaction is not to be seen before the commit; the next run takes it. Each
+directory without a row that stays is listed as `Left`, with the reason.
+Conversions on a disk of their own (`conversions_disk`) have no file beside
+them, so what is left of them there is deleted by hand.
+
+> **A directory of another application that looks exactly like one of the
+> library is deleted.** `2024/report.pdf`, alone in `2024/`, is a media whose
+> row is gone as far as the command can see. On a disk that holds more than
+> media, give the library a directory of its own with `MEDIA_PREFIX` from the
+> start (files that are there do not move with it), or a disk of its own, and
+> look at `--dry-run` first.
 
 ## Settings
 

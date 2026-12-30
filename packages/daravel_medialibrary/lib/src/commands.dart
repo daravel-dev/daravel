@@ -203,8 +203,9 @@ int? _mediaIdOf(String directory) {
 }
 
 /// Why `media:clean` leaves [directory], which no row of `media` has; null
-/// when it is one of a media that is gone: one file, and beside it only the
-/// directories of the conversions and of Spatie's responsive images.
+/// when it looks as one of a media that is gone: exactly one file, and beside
+/// it only the directories of the conversions and of Spatie's responsive
+/// images. One of another application that looks so is not told apart.
 Future<String?> _whyLeft(Disk disk, String directory) async {
   final files = await disk.files(directory, true);
   if (files.isEmpty) {
@@ -219,6 +220,9 @@ Future<String?> _whyLeft(Disk disk, String directory) async {
         inside.first != 'responsive-images') {
       return 'it is not a directory of the media library';
     }
+  }
+  if (originals == 0) {
+    return 'it holds no file beside its conversions, as that of a media does';
   }
   if (originals > 1) {
     return 'it is not a directory of the media library';
