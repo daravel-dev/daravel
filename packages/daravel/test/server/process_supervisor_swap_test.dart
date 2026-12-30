@@ -82,6 +82,9 @@ void main() {
   /// be written to before.
   final deafened = <int>{};
 
+  /// Ports of new children that take the word once this is completed.
+  final slowToHear = <int, Completer<void>>{};
+
   /// Ports whose children no signal ends.
   final unkillable = <int>{};
 
@@ -111,6 +114,7 @@ void main() {
     redirected.clear();
     deaf.clear();
     deafened.clear();
+    slowToHear.clear();
     unkillable.clear();
     heldStarts.clear();
     holdStart = Completer<void>();
@@ -250,6 +254,7 @@ void main() {
             unkillable: unkillable.contains(at),
             deaf: deaf.contains(at),
             deafened: deafened.contains(at),
+            hears: slowToHear[at]?.future,
           );
           children.add(child);
           await serve(child);
@@ -436,6 +441,21 @@ void main() {
       children[4].environment.keys,
       isNot(contains('DARAVEL_PROCESS_TAKES_OVER')),
     );
+  });
+
+  test('a stop while the new children are told that they take over asks the '
+      'old ones too, at once', () async {
+    final manager = await started();
+    final heard = slowToHear[port + 3] = Completer<void>();
+    final swap = manager.swap();
+    await pumpUntil(() => manager.generation == 1);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+    final stopping = manager.stop();
+    expect(children.map((c) => c.signals), everyElement([_stopSignal]));
+    heard.complete();
+    await swap;
+    await stopping;
+    expect(children.map((c) => c.signals), everyElement([_stopSignal]));
   });
 
   group('another program on a port of the first start', () {
@@ -1784,6 +1804,7 @@ final class _FakeChild implements Process {
     this.unkillable = false,
     this.deaf = false,
     this.deafened = false,
+    this.hears,
   });
 
   /// Whether no signal ends it.
@@ -1794,6 +1815,9 @@ final class _FakeChild implements Process {
 
   /// Whether that begins when it is told that it takes over.
   final bool deafened;
+
+  /// When it has heard that it takes over; at once without one.
+  final Future<void>? hears;
 
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
@@ -1839,6 +1863,8 @@ final class _FakeChild implements Process {
   late final IOSink stdin = _Told(
     told,
     isBroken: () => deaf || deafened && told.toString().contains('taken over'),
+    hears: () async =>
+        told.toString().contains('taken over') ? await hears : null,
   );
 
   @override
@@ -1855,16 +1881,18 @@ final class _FakeChild implements Process {
 
 /// The stdin of a [_FakeChild].
 final class _Told implements IOSink {
-  _Told(this._told, {required this.isBroken});
+  _Told(this._told, {required this.isBroken, required this.hears});
 
   final StringBuffer _told;
   final bool Function() isBroken;
+  final Future<void> Function() hears;
 
   @override
   Future<void> flush() async {
     if (isBroken()) {
       throw const SocketException('Write failed (OS Error: Broken pipe)');
     }
+    await hears();
   }
 
   @override

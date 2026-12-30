@@ -1039,9 +1039,10 @@ final class ProcessSupervisor {
     }
     _restarts.clear();
     // Before the first await: a start that returns during it signals its
-    // own child, which this loop must not signal again. The generation a
-    // swap replaced is already draining.
-    _children.values.forEach(_drain);
+    // own child, which this loop must not signal again. The generation that a
+    // swap has replaced may not have been asked yet: the new one is told
+    // first.
+    [..._children.values, ..._outgoing].forEach(_drain);
     // The swap stops the generation it is starting.
     final failed = _incomingFailed;
     if (failed != null && !failed.isCompleted) {
