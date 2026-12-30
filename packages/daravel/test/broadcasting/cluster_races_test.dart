@@ -318,6 +318,35 @@ void clusterRaceTests(RacingOpener open) {
     expect(await told(), ['-8'], reason: 'told once');
   });
 
+  // On PostgreSQL and MySQL the other server may join while the delete is not
+  // committed: it sees the row that goes, and says nobody new came.
+  for (final how in ['leave is made up for', 'server is buried']) {
+    test('a member who joins elsewhere as their $how is told of '
+        'again', () async {
+      final (a, gate) = await steady('a');
+      final (b, _) = await server('b');
+      final (c, _) = await server('c');
+      if (how == 'server is buried') {
+        await join(c, '7.1', '7');
+        await silence('c');
+      } else {
+        await join(a, '7.1', '7');
+        gate.failing = 'broadcast_members';
+        await expectLater(leave(a, '7.1'), throwsStateError);
+        gate.failing = null;
+      }
+      // Done, and the answer is on its way.
+      final deleted = gate.hold('begin', after: true);
+      final done = how == 'server is buried' ? a.prune() : a.beat();
+      await deleted.reached;
+      await join(b, '7.2', '7');
+      deleted.open();
+      await done;
+      expect(await users(a), ['7']);
+      expect(await told(), ['-7', '+7'], reason: 'they show who is there');
+    });
+  }
+
   test('a member whose row went with a try whose answer was lost is told of '
       'with the next heartbeat', () async {
     final (a, gate) = await server('a');

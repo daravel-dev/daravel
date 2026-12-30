@@ -242,7 +242,7 @@ final class DatabaseChannelState implements ChannelState {
   /// Deletes the rows of [some] and tells of the users who are gone with
   /// them; whether there was one to tell of.
   Future<bool> _leaveNow(List<_Late> some) async {
-    final told = await db.transaction(
+    final gone = await db.transaction(
       () async {
         final pairs = {for (final one in some) (one.channel, one.socket)};
         final held = [
@@ -276,7 +276,8 @@ final class DatabaseChannelState implements ChannelState {
       _unleft.remove((channel, socket));
       _forgetThat(channel, socket, present);
     }
-    return told;
+    await _tellBack(gone);
+    return gone.isNotEmpty;
   }
 
   void _lose() {
@@ -410,14 +411,14 @@ final class DatabaseChannelState implements ChannelState {
   /// one of [seenAt] it lives, or another server buried it. A heartbeat that
   /// comes meanwhile waits, and finds no row.
   Future<void> _bury(String server, int seenAt) async {
-    final told = await db.transaction(
+    final gone = await db.transaction(
       () async {
         final buried = await _table('broadcast_servers')
             .where('server', server)
             .where('seen_at', seenAt)
             .delete();
         if (buried == 0) {
-          return false;
+          return <(String, String)>{};
         }
         final held = await _table('broadcast_members')
             .where('server', server)
@@ -438,16 +439,19 @@ final class DatabaseChannelState implements ChannelState {
       connection: connection,
       attempts: 5,
     );
-    if (told) {
+    if (gone.isNotEmpty) {
+      await _tellBack(gone);
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
   }
 
   /// Tells every server's clients that the users in [gone] left, except those
-  /// with a connection elsewhere; whether there was one to tell of.
-  Future<bool> _tellGone(Set<(String channel, String userId)> gone) async {
+  /// with a connection elsewhere; who they were told of.
+  Future<Set<(String channel, String userId)>> _tellGone(
+    Set<(String channel, String userId)> gone,
+  ) async {
     if (gone.isEmpty) {
-      return false;
+      return gone;
     }
     final live = await _liveServers();
     final channels = {for (final (channel, _) in gone) channel}.toList();
@@ -465,7 +469,38 @@ final class DatabaseChannelState implements ChannelState {
       for (final (channel, userId) in gone)
         (channel, _memberRemoved(channel, userId)),
     ]);
-    return gone.isNotEmpty;
+    return gone;
+  }
+
+  /// Tells of those in [gone] who are there after all, once the transaction
+  /// that deleted their rows is through. A server they joined meanwhile may
+  /// have seen those rows still, and told nobody. A client that knows one
+  /// does not hear of it again.
+  Future<void> _tellBack(Set<(String channel, String userId)> gone) async {
+    if (gone.isEmpty) {
+      return;
+    }
+    final live = await _liveServers();
+    final back = <(String channel, String userId), String?>{};
+    final channels = {for (final (channel, _) in gone) channel}.toList();
+    for (final some in _chunks(channels, 200)) {
+      for (final row
+          in await _table('broadcast_members')
+              .whereIn('channel', some)
+              .whereIn('server', live)
+              .whereNotNull('user_id')
+              .select(['channel', 'user_id', 'user_info'])
+              .get()) {
+        final user = ('${row['channel']}', '${row['user_id']}');
+        if (gone.contains(user)) {
+          back[user] ??= row['user_info'] as String?;
+        }
+      }
+    }
+    await _tell([
+      for (final MapEntry(key: (channel, userId), value: info) in back.entries)
+        (channel, _memberAdded(channel, userId, info)),
+    ]);
   }
 
   static Iterable<List<T>> _chunks<T>(List<T> all, int size) sync* {

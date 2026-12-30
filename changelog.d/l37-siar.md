@@ -10,6 +10,7 @@
 - Presence channels over several servers with the `database` driver: a client that joined just as another one subscribed again to the same channel could get a list of members without that one, and was not told of it afterwards.
 - Broadcasting over several servers: while the start of the relay hung, each new connection waited without an answer and without an end. It is refused with `4100` after 30 seconds, counted from when the start began, and served as soon as the relay has started.
 - Broadcasting: when the relay or the shared state did not answer to a client event or an unsubscribe, whatever the client sent after it (a `pusher:ping` too) had no answer, on a connection that stayed open. The connection is closed with `4100` after 30 seconds then, as for a subscription, and the client comes back.
+- Presence channels over several servers with the `database` driver on PostgreSQL, MySQL and MariaDB: a user whose server had crashed, and who joined on another one just as their old connections were deleted, could be missing from the lists of the others from then on. They get `member_added`.
 - Broadcasting: when the shared state did not answer as a connection that had ended left one of its channels, it never left the others, whose members stayed.
 - Broadcasting: `BroadcastShed` named every channel of a broadcast to several when only some of them were dropped. It names those that were.
 - Broadcasting: `POST /apps/{id}/events` published to channels named `null` and `42` when `channels` had such values in it.
