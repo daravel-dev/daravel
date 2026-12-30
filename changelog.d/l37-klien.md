@@ -13,6 +13,7 @@
 - `dartisan static:hash` and `StaticFiles.writeManifest` read each file again, as they say. After a scan in the same process, a file changed with its size and time kept (a deployment that keeps times) kept its old version, under which browsers hold the old file for a year.
 - Uploads: the client name of a file sent as `C:\fakepath\name.png` is `name.png`; it was `C:fakepathname.png`. In the header of a part a backslash escapes a quote and a backslash only, as in PHP.
 - `ShadowCompare.bytes` with `shadowNormalizeKeys`: outside of the named values every byte is compared. The JSON was decoded and written again, so two large numbers that are one `double` were equal, and so were other spaces and escapes.
+- `withUpstream`: a request with a header that holds bytes past ASCII reaches Laravel, each such byte as `%XX` (`dart:io` sends no others). It was answered 500: a visitor whose cookie a script had set to `José`, or whose city a proxy in front had added as `São Paulo`, saw no page of the Laravel application.
 
 ### Upgrade notes
 

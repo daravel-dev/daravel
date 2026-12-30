@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -332,7 +333,7 @@ final class UpstreamProxy {
         continue;
       }
       for (final value in values) {
-        out.add(name, value, preserveHeaderCase: true);
+        out.add(name, _ascii(value), preserveHeaderCase: true);
       }
     }
     // What the client sent through any proxy in front, then this hop; not
@@ -344,7 +345,7 @@ final class UpstreamProxy {
     out
       ..set(
         'x-forwarded-for',
-        chain == null || chain.isEmpty ? peer : '$chain, $peer',
+        chain == null || chain.isEmpty ? peer : '${_ascii(chain)}, $peer',
       )
       ..set('x-forwarded-proto', request.scheme)
       ..set('x-forwarded-host', request.host);
@@ -352,6 +353,27 @@ final class UpstreamProxy {
         ? request.uri.port
         : (request.scheme == 'https' ? 443 : 80);
     out.set('x-forwarded-port', '$port');
+  }
+
+  /// [value] with each byte past ASCII as `%XX`: dart:io sends none, and
+  /// throws. In a cookie, where browsers send what a script has set, PHP
+  /// reads the same.
+  static String _ascii(String value) {
+    final units = value.codeUnits;
+    if (!units.any((unit) => unit > 0x7f)) {
+      return value;
+    }
+    // A header that came from a client has a byte in each unit.
+    final bytes = units.any((unit) => unit > 0xff) ? utf8.encode(value) : units;
+    final result = StringBuffer();
+    for (final byte in bytes) {
+      if (byte > 0x7f) {
+        result.write('%${byte.toRadixString(16).toUpperCase()}');
+      } else {
+        result.writeCharCode(byte);
+      }
+    }
+    return result.toString();
   }
 
   /// Closes the connections to the upstream.

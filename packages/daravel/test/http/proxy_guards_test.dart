@@ -106,6 +106,30 @@ void main() {
       expect(open, 0, reason: 'the upstream connection was aborted');
     });
 
+    test('a header with bytes past ASCII reaches the upstream, a cookie as '
+        'PHP reads it', () async {
+      final seen = <String, List<String>?>{};
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      upstream.listen((request) async {
+        for (final name in ['cookie', 'x-city']) {
+          seen[name] = request.headers[name];
+        }
+        request.response.write('ok');
+        await request.response.close();
+      });
+      await start('http://127.0.0.1:${upstream.port}', const {});
+      final reply = await raw(
+        engine.port!,
+        'GET /legacy/page HTTP/1.1\r\nHost: client.example\r\n'
+        'Cookie: nama=José; b=100%; c=%C3%A9\r\nX-City: São Paulo\r\n'
+        'Connection: close\r\n\r\n',
+      );
+      expect(reply, startsWith('HTTP/1.1 200'));
+      expect(seen['cookie'], ['nama=Jos%C3%A9; b=100%; c=%C3%A9']);
+      expect(seen['x-city'], ['S%C3%A3o Paulo']);
+    });
+
     test('Connection: host keeps preserveHost; an x-forwarded-for it names '
         'is not passed on', () async {
       final seen = <String, String?>{};
