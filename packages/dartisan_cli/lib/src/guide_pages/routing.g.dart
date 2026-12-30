@@ -266,7 +266,23 @@ Global middleware is configured in `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), groups with `m.group('api', [...])`,
 and routes with `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (the aliases `'auth'` and `'can:update,post'`). The order is global →
-group → route, sorted by the middleware priority list.
+group → route as written, but for the middleware that Laravel's
+`$middlewarePriority` names. On a route these run in its order, however the
+route and its groups write them: the cookies, the session, `auth`,
+`throttle`, `auth.session`, the route bindings, `can`. So
+`['can:view,match', 'throttle:rooms']` is the same as the other way round:
+the throttle counts first, also what is refused then, and the policy gets
+the model. What the list does not name stays where it was written, as in
+Laravel: a middleware of the list that has to run earlier goes right before
+the one that it has to precede.
+
+A middleware of your own runs before the bindings when it implements
+`RunsBeforeBindings`, has the place of `auth` (or of another of the list)
+with `PrioritizedMiddleware`, and runs after the bindings with
+`RunsAfterBindings`. `m.priority([...])` puts the types it names first, in
+its order; the others follow as above. A route on which it puts `can`
+before the model is bound is refused at boot. `dartisan route:list` shows
+the order that runs.
 
 `withRouting(web:)` routes run the `web` middleware group, as Laravel's
 `routes/web.php` does, when the application registers one by the time the

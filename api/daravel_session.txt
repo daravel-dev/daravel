@@ -115,6 +115,7 @@ member ArraySessionHandler.write(request:) optional Request?
 member AuthenticateSessionMiddleware.handle method -> Future<Response>
 member AuthenticateSessionMiddleware.handle(0) required Request
 member AuthenticateSessionMiddleware.handle(1) required Future<Response> Function(Request)
+member AuthenticateSessionMiddleware.priority getter -> MiddlewarePriority
 member CacheSessionHandler.cache field final CacheRepository
 member CacheSessionHandler.destroy method -> Future<void>
 member CacheSessionHandler.destroy(0) required String
@@ -168,6 +169,7 @@ member EncryptCookiesMiddleware.except field final List<String>
 member EncryptCookiesMiddleware.handle method -> Future<Response>
 member EncryptCookiesMiddleware.handle(0) required Request
 member EncryptCookiesMiddleware.handle(1) required Future<Response> Function(Request)
+member EncryptCookiesMiddleware.priority getter -> MiddlewarePriority
 member FileSessionHandler.destroy method -> Future<void>
 member FileSessionHandler.destroy(0) required String
 member FileSessionHandler.directory field final String
@@ -365,6 +367,7 @@ member StartSessionMiddleware.handle method -> Future<Response>
 member StartSessionMiddleware.handle(0) required Request
 member StartSessionMiddleware.handle(1) required Future<Response> Function(Request)
 member StartSessionMiddleware.lottery field final Random?
+member StartSessionMiddleware.priority getter -> MiddlewarePriority
 member StartSessionMiddleware.readOnly field final bool
 member VerifyCsrfTokenMiddleware.addHttpCookie field final bool
 member VerifyCsrfTokenMiddleware.except field final List<String>
@@ -381,12 +384,12 @@ top rememberIntendedUrl function -> Future<Response?>
 top rememberIntendedUrl(0) required AuthenticationException
 top rememberIntendedUrl(1) required Request
 type ArraySessionHandler final class implements RenewingSessionHandler
-type AuthenticateSessionMiddleware final class implements RunsBeforeBindings
+type AuthenticateSessionMiddleware final class implements PrioritizedMiddleware
 type CacheSessionHandler final class implements RenewingSessionHandler
 type CookieValuePrefix abstract final class
 type CreateSessionsTable final class extends Migration with ConnectionTables
 type DatabaseSessionHandler final class implements ReplacingSessionHandler
-type EncryptCookiesMiddleware final class implements RunsBeforeBindings
+type EncryptCookiesMiddleware final class implements PrioritizedMiddleware
 type FileSessionHandler final class implements ReplacingSessionHandler, SweepsInRounds
 type ReadOnlySessionMiddleware final class extends StartSessionMiddleware
 type RenewingSessionHandler abstract interface class implements ReplacingSessionHandler
@@ -400,7 +403,7 @@ type SessionGarbageCollector final class
 type SessionGuard <T extends Authenticatable> final class extends RequestGuard<T> implements StatefulGuard<T>
 type SessionHandler abstract interface class
 type SessionManager final class
-type StartSessionMiddleware final class implements RunsBeforeBindings
+type StartSessionMiddleware final class implements PrioritizedMiddleware
 type SweepsInRounds abstract interface class implements SessionHandler
 type TokenMismatchException final class extends HttpException
 type VerifyCsrfTokenMiddleware final class implements RunsBeforeBindings

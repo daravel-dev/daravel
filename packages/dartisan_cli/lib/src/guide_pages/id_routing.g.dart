@@ -278,7 +278,24 @@ Middleware global dikonfigurasi di `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), grup dengan `m.group('api', [...])`,
 dan per route dengan `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (alias `'auth'` dan `'can:update,post'`). Urutannya global → grup →
-route, diurutkan menurut daftar prioritas middleware.
+route seperti yang ditulis, kecuali middleware yang disebut
+`$middlewarePriority` Laravel. Pada sebuah route, middleware itu berjalan
+menurut urutan daftar tersebut, bagaimana pun route dan grupnya
+menuliskannya: cookie, sesi, `auth`, `throttle`, `auth.session`, binding
+route, `can`. Jadi `['can:view,match', 'throttle:rooms']` sama dengan urutan
+sebaliknya: throttle menghitung lebih dulu, juga permintaan yang kemudian
+ditolak, dan policy menerima modelnya. Yang tidak disebut daftar itu tetap di
+tempat ia ditulis, seperti di Laravel: middleware dari daftar yang harus
+berjalan lebih awal dipindahkan tepat ke depan middleware yang harus
+didahuluinya.
+
+Middleware buatan sendiri berjalan sebelum binding bila mengimplementasikan
+`RunsBeforeBindings`, mendapat tempat `auth` (atau yang lain dari daftar itu)
+dengan `PrioritizedMiddleware`, dan berjalan sesudah binding dengan
+`RunsAfterBindings`. `m.priority([...])` menaruh tipe yang disebutnya paling
+depan, menurut urutannya; yang lain mengikuti aturan di atas. Route yang
+membuat `can` berjalan sebelum modelnya di-bind ditolak saat boot.
+`dartisan route:list` menampilkan urutan yang berjalan.
 
 Route `withRouting(web:)` menjalankan middleware group `web`, seperti
 `routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route

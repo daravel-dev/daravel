@@ -464,7 +464,7 @@ final class AuthorizationGate {
 
 /// Middleware `can:ability,param1,param2` — route parameters are passed as
 /// their bound models (see `Router.bind`) or raw strings.
-final class AuthorizeMiddleware implements Middleware {
+final class AuthorizeMiddleware implements RunsAfterBindings {
   /// The `can` middleware: 403 (or the status that the policy gave) unless
   /// [ability] is allowed, with route parameters [params] as arguments.
   const AuthorizeMiddleware(this.ability, [this.params = const <String>[]]);
@@ -484,6 +484,9 @@ final class AuthorizeMiddleware implements Middleware {
 
   /// The route parameters passed to the check.
   final List<String> params;
+
+  @override
+  List<String> get boundParameters => params;
 
   @override
   Future<Response> handle(Request request, Next next) async {

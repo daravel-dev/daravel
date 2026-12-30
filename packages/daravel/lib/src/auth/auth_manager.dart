@@ -744,7 +744,10 @@ final class AuthManager {
 /// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`,
 /// or a redirect to the login page for a browser ([guestRedirectFor]).
 final class AuthenticateMiddleware
-    implements RunsBeforeBindings, MiddlewareStep {
+    implements PrioritizedMiddleware, MiddlewareStep {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.authenticate;
+
   /// The `auth` middleware: 401 unless one of [guards] (the default one
   /// when empty) authenticates the request.
   const AuthenticateMiddleware([this.guards = const <String>[]]);

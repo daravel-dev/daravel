@@ -519,7 +519,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 ///
 /// Runs after the session: `withSession(authenticateSessions: true)` puts it
 /// in the `web` group.
-final class AuthenticateSessionMiddleware implements RunsBeforeBindings {
+final class AuthenticateSessionMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.authenticateSession;
+
   /// Compares the passwords of the session's users.
   const AuthenticateSessionMiddleware();
 

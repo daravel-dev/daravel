@@ -66,9 +66,10 @@ void main() {
     // The group lost an entry: the ones it keeps are written out.
     expect(middleware['one-throttle'], [
       'throttle:burst',
+      // Written last; it runs before `can`, as in Laravel.
+      'throttle:1,1',
       'can:read',
       'Stamp',
-      'throttle:1,1',
     ]);
     expect(middleware['no-can'], ['limits', 'can:write']);
     expect(middleware['bare'], isEmpty);
@@ -77,7 +78,7 @@ void main() {
   test('route:list: the table shows them too', () async {
     final (code, text) = await routeList(['--name=one-throttle']);
     expect(code, 0);
-    expect(text, contains('throttle:burst, can:read, Stamp, throttle:1,1'));
+    expect(text, contains('throttle:burst, throttle:1,1, can:read, Stamp'));
     expect(text, isNot(contains('throttle:60,1')));
     expect(text, isNot(contains('limits')));
   });
@@ -92,7 +93,7 @@ void main() {
 
     tearDownAll(() => app.shutdown());
 
-    const kept = ['throttle:burst', 'can:read', 'Stamp', 'throttle:1,1'];
+    const kept = ['throttle:burst', 'throttle:1,1', 'can:read', 'Stamp'];
 
     test('mcp:serve lists the middleware that run', () async {
       final response = (await McpServer(app).handle({

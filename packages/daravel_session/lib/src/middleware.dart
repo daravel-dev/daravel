@@ -61,7 +61,10 @@ import 'session.dart';
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
 /// warning.
-final class StartSessionMiddleware implements RunsBeforeBindings {
+final class StartSessionMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.startSession;
+
   /// Starts the session of each request and saves it after the response.
   const StartSessionMiddleware({this.lottery}) : readOnly = false;
 
@@ -387,7 +390,10 @@ abstract final class CookieValuePrefix {
 /// route that names its own, directly or under another alias), one only
 /// calls the next layer, so the outer one's [except] is the one that
 /// counts.
-final class EncryptCookiesMiddleware implements RunsBeforeBindings {
+final class EncryptCookiesMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.encryptCookies;
+
   /// Encrypts every cookie except [except], as Laravel's.
   const EncryptCookiesMiddleware({this.except = const <String>[]});
 

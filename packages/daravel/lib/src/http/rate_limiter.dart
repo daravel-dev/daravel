@@ -1378,7 +1378,10 @@ final class ThrottleRequestsException extends HttpException {
 /// `throttle:60,1` (max attempts, decay minutes) or `throttle:api`
 /// (named limiter). Adds `X-RateLimit-Limit`/`X-RateLimit-Remaining` to
 /// responses and answers 429 with `Retry-After` when exceeded.
-final class ThrottleMiddleware implements RunsBeforeBindings {
+final class ThrottleMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.throttle;
+
   /// [maxAttempts] per [decay], or the limiter named [limiterName].
   const ThrottleMiddleware({
     this.maxAttempts = 60,
