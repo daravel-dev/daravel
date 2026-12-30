@@ -24,7 +24,9 @@ Future<Object?> createCharge(String apiKey) async {
   `json:`, `form:` or a raw `body:`), `delete`.
 - Options: `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`,
   `withUserAgent`, `accept` / `acceptJson`, `asForm` (send `json:` maps as a
-  form), `timeout` (30 s by default, as in Laravel: one deadline for
+  form, lists and maps in them as `items[0][price]=…`, a boolean as `1` or
+  `0`, a `null` not at all, as from Laravel), `timeout` (30 s by default, as
+  in Laravel: one deadline for
   connecting, sending and reading the whole body; when it passes the
   connection is closed), `maxResponseSize(bytes)` (32 MiB by default,
   `HttpClientFactory.maxResponseBytes`; a larger body throws

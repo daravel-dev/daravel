@@ -28,7 +28,9 @@ Future<Object?> createCharge(String apiKey) async {
   (dengan `json:`, `form:`, atau `body:` mentah), `delete`.
 - Opsi: `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`,
   `withUserAgent`, `accept` / `acceptJson`, `asForm` (mengirim map `json:`
-  sebagai form), `timeout` (default 30 detik, seperti di Laravel: satu
+  sebagai form; list dan map di dalamnya menjadi `items[0][price]=…`,
+  boolean menjadi `1` atau `0`, dan `null` tidak dikirim, seperti dari
+  Laravel), `timeout` (default 30 detik, seperti di Laravel: satu
   tenggat untuk koneksi, pengiriman, dan pembacaan seluruh body; begitu
   lewat, koneksi ditutup), `maxResponseSize(bytes)` (default 32 MiB,
   `HttpClientFactory.maxResponseBytes`; body yang lebih besar melempar

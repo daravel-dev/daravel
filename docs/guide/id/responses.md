@@ -791,7 +791,7 @@ dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
 Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
-<!-- sha256:aa706d2778af -->
+<!-- sha256:d1a98f7f3c40 -->
 
 ```dart
 return Response.download('storage/report.xlsx', name: 'Report.xlsx');
@@ -809,9 +809,13 @@ error. File yang tidak ada menjadi 404.
 
 Kirim `request` untuk `Range`: 206 untuk satu range, 416 jika melewati akhir file,
 seperti yang dibutuhkan penampil PDF dan pemutar iOS, serta 304 untuk
-`If-None-Match`. Request dengan beberapa range menerima file utuh.
-`deleteFileAfterSend` menghapus file setelah terkirim dan tidak menawarkan range,
-karena range kecil pertama dari penampil akan menghapusnya.
+`If-None-Match`. Request dengan beberapa range menerima file utuh, begitu juga
+`If-Range` yang bukan `ETag`: tanggal tidak dapat membedakan dua versi dalam
+detik yang sama. `etag` Anda sendiri di `headers:` menggantikan milik kami untuk
+semua ini. `deleteFileAfterSend` menghapus file setelah terkirim dan tidak
+menawarkan range, karena range kecil pertama dari penampil akan menghapusnya.
+File lain yang sementara itu menggantikannya tidak dihapus; tetap beri setiap
+request nama file sendiri.
 
 Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk

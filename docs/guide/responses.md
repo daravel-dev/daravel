@@ -756,8 +756,12 @@ an error. A missing file is a 404.
 
 Pass `request` for `Range`: 206 for one range, 416 past the end, as PDF viewers
 and iOS players need, and 304 for `If-None-Match`. A request for several ranges
-gets the whole file. `deleteFileAfterSend` removes the file once it was sent and
-offers no ranges, because a viewer's first small range would delete it.
+gets the whole file, and so does an `If-Range` that is not the `ETag`: a date
+cannot tell two versions of one second apart. An `etag` of your own in
+`headers:` takes the place of ours in all of this. `deleteFileAfterSend`
+removes the file once it was sent and offers no ranges, because a viewer's
+first small range would delete it. A file that has replaced it meanwhile stays;
+give each request a name of its own all the same.
 
 A disk reads from the start to reach a range, which on S3 means downloading what
 comes before it. Do not build the path of `Response.file` from user input; a

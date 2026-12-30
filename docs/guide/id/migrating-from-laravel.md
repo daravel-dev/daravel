@@ -206,7 +206,7 @@ port-nya masing-masing.
 Mengembalikan sebuah endpoint cukup dengan mengubah satu baris di proxy,
 karena kedua aplikasi tetap bekerja dengan data yang sama.
 ### Atau Daravel di depan
-<!-- sha256:8bcc71e99396 -->
+<!-- sha256:fcdbf55a5dbc -->
 
 Tanpa proxy sendiri, Daravel bisa berdiri di depan Laravel: request yang
 punya route di Daravel dijawab Daravel; selebihnya, apa pun method-nya,
@@ -223,7 +223,9 @@ berikutnya, tanpa konfigurasi proxy yang perlu diubah. `GET /api/orders` di
 Daravel tidak membuat `POST /api/orders` menjadi 405: request itu tetap
 diteruskan ke Laravel. Body di-stream ke dua arah (upload dan download tidak
 ditahan di memori), redirect, cookie (setiap `Set-Cookie`), dan body yang
-terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Satu jenis
+terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Byte di luar
+ASCII dalam header request tiba sebagai `%XX`, yang didekode PHP dalam cookie.
+Satu jenis
 body ditahan di memori: `POST` form atau multipart ke path yang punya route
 `PUT`, `PATCH`, atau `DELETE` di Daravel dibaca seluruhnya untuk
 mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`

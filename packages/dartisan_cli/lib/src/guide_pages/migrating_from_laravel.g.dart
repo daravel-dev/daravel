@@ -212,7 +212,9 @@ with no proxy configuration to change. A `GET /api/orders` in Daravel does
 not turn a `POST /api/orders` into a 405: it still goes to Laravel. Bodies
 stream both ways (uploads and downloads are not held in memory), redirects,
 cookies (every `Set-Cookie`) and compressed bodies pass through as they
-are, and `X-Powered-By` is removed. One body is held in memory: a form or
+are, and `X-Powered-By` is removed. A byte past ASCII in a request header
+arrives as `%XX`, which PHP decodes in a cookie.
+One body is held in memory: a form or
 multipart `POST` to a path that has a `PUT`, `PATCH` or `DELETE` route in
 Daravel is read whole to find its `_method`, also when it then goes to
 Laravel. A `bodyLimit` of those routes counts for it (the largest one), so an
