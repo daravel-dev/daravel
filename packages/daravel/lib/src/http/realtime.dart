@@ -559,6 +559,12 @@ final class SseStateChannel {
     final done = _closeDone = Completer<void>();
     _closing = true;
     _stopTimers();
+    // A busy isolate runs a timer late: the period may be over all the same.
+    for (final MapEntry(key: name, value: (_, _, mark)) in _waiting.entries) {
+      if (_throttled(name) == null) {
+        _queue.add(_Queued(() => _sendWaiting(name, mark)));
+      }
+    }
     if (!_running) {
       _drain();
     }

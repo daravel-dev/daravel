@@ -13,4 +13,5 @@
 - Broadcasting: when the shared state did not answer as a connection that had ended left one of its channels, it never left the others, whose members stayed.
 - Broadcasting: `BroadcastShed` named every channel of a broadcast to several when only some of them were dropped. It names those that were.
 - Broadcasting: `POST /apps/{id}/events` published to channels named `null` and `42` when `channels` had such values in it.
+- `SseStateChannel.close()` lost a throttled change whose period had ended when the isolate was too busy for its timer to have run; the subscribers get it before the end.
 - Broadcasting over several servers with the `database` driver: with many ids in `broadcast_messages` that never came (`auto_increment_increment`, transactions that were rolled back), a message whose transaction ended later than those of 500 others was never delivered to the other servers. The last 5,000 gaps are looked for, for up to a minute.

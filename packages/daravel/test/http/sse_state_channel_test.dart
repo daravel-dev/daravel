@@ -371,6 +371,30 @@ void main() {
     expect(seen, ['leaderboard=v1', 'leaderboard=v2']);
   });
 
+  test('close() sends a throttled change whose period has ended before its '
+      'timer ran, and drops one within its period', () async {
+    Clock.fake(DateTime.utc(2026, 12, 30, 12));
+    final channel = SseStateChannel(
+      throttle: {
+        'score': const Duration(seconds: 1),
+        'board': const Duration(seconds: 10),
+      },
+    );
+    final seen = collect(channel.subscribe());
+    channel.publish([
+      const SseEvent('10', event: 'score'),
+      const SseEvent('a', event: 'board'),
+    ]);
+    channel.publish([
+      const SseEvent('20', event: 'score'),
+      const SseEvent('b', event: 'board'),
+    ]);
+    // The isolate was busy: the time is over, and no timer ran.
+    Clock.travel(const Duration(milliseconds: 1200));
+    await channel.close();
+    expect(seen, ['score=10', 'board=a', 'score=20']);
+  });
+
   test('a changeKey that returns a collection, which == compares by '
       'identity, is refused', () {
     final channel = SseStateChannel(changeKey: (event) => {'x': event.data});
