@@ -66,7 +66,9 @@ extension RedisApplicationBuilder on ApplicationBuilder {
       .withCacheStore('redis', _redisStore)
       .withCacheStore('tiered', (c) {
         final redis = c.make<ConfigRepository>().section<RedisConfig>();
-        final shared = _redisStore(c);
+        // The tiered store puts CACHE_PREFIX before its keys and locks as it is
+        // on every version, so a flush has to look for them without the `:`.
+        final shared = _redisStore(c, laravelCompat: 11);
         return TieredStore(
           RedisStore(
             shared.client,
@@ -74,6 +76,7 @@ extension RedisApplicationBuilder on ApplicationBuilder {
             prefix: '${redis.prefix}tiered:',
             flushPrefix: shared.flushPrefix,
             serializer: redis.serializer,
+            laravelCompat: shared.laravelCompat,
           ),
           shared: shared,
           maxKeys: redis.tieredMaxKeys,
@@ -286,7 +289,7 @@ HorizonStore _horizonStore(Container c) {
   );
 }
 
-RedisStore _redisStore(Container c) {
+RedisStore _redisStore(Container c, {int? laravelCompat}) {
   final config = c.make<ConfigRepository>();
   final redis = config.section<RedisConfig>();
   final manager = c.make<RedisManager>();
@@ -296,6 +299,7 @@ RedisStore _redisStore(Container c) {
     prefix: redis.prefix,
     flushPrefix: config.section<CacheConfig>().prefix,
     serializer: redis.serializer,
+    laravelCompat: laravelCompat,
   );
 }
 
