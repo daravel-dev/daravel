@@ -1147,6 +1147,13 @@ final class ServerEngine {
   /// first alone does, and not its replacement.
   @internal
   static bool tellsChoice = true;
+
+  /// How long after its start a server has old uploads deleted. Not at once:
+  /// nobody waits for it, and what a server does before its first answers is
+  /// time in which it does not answer.
+  @internal
+  static Duration sweepsAfter = const Duration(seconds: 10);
+  Timer? _sweepTimer;
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals =
       <StreamSubscription<ProcessSignal>>[];
@@ -2356,18 +2363,17 @@ final class ServerEngine {
         'keep the rest of the timeout.',
       );
     }
-    if (tellsChoice) {
-      unawaited(sweepUploads());
-    }
     // Made outside that zone, where the caller is: a future hands its
     // error to the listeners of its own error zone only.
     final started = Completer<void>();
     runZonedGuarded(() {
       unawaited(
-        _start().then<void>(
-          (_) => started.complete(),
-          onError: started.completeError,
-        ),
+        _start().then<void>((_) {
+          if (tellsChoice && !_stopping) {
+            _sweepTimer = Timer(sweepsAfter, () => unawaited(sweepUploads()));
+          }
+          started.complete();
+        }, onError: started.completeError),
       );
     }, _uncaught);
     return started.future;
@@ -2841,6 +2847,7 @@ final class ServerEngine {
     }
     if (!_stopping) {
       _stopping = true;
+      _sweepTimer?.cancel();
       _sinceStop.start();
       _connections.begin();
       if (_listener case final listener?) {
