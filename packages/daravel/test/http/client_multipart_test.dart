@@ -453,6 +453,19 @@ void main() {
       },
     );
 
+    test('also when another request has measured it meanwhile', () async {
+      final log = file('app.log', utf8.encode('one\n'));
+      final factory = HttpClientFactory();
+      addTearDown(factory.close);
+      final upload = factory.request().attach('f', _GrowingFile(log));
+      // Both measure the file before either has a connection.
+      await Future.wait([upload.post(url()), upload.post(url())]);
+      expect(
+        received.map((r) => utf8.decode(r.parts.single.bytes)),
+        unorderedEquals(['one\n', 'one\ntwo\n']),
+      );
+    });
+
     test('a file is sent again on retry, a stream is not', () async {
       status = 500;
       final response = await HttpClientFactory(sleep: (_) async {})
@@ -576,7 +589,7 @@ final class _GrowingFile implements File {
 
   @override
   Future<int> length() async {
-    final length = await file.length();
+    final length = file.lengthSync();
     file.writeAsStringSync('two\n', mode: FileMode.append);
     return length;
   }

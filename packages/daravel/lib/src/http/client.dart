@@ -451,10 +451,10 @@ final class HttpClientFactory {
       ..connectionTimeout = connectTimeout
       ..maxConnectionsPerHost = maxConnectionsPerHost;
 
-    Future<int?> lengthOf(_Multipart multipart) async {
-      final time = left();
+    Future<List<int?>> lengthsOf(_Multipart multipart) async {
       try {
-        return await _unlessCancelled(multipart.length().timeout(time), token);
+        final time = left();
+        return await _unlessCancelled(multipart.lengths().timeout(time), token);
       } on Object {
         guard?.excuse(); // A disk of ours that does not answer.
         rethrow;
@@ -500,7 +500,9 @@ final class HttpClientFactory {
     try {
       // File lengths first: a file that cannot be read fails before a
       // connection opens.
-      final bodyLength = multipart == null ? null : await lengthOf(multipart);
+      final lengths = multipart == null
+          ? const <int?>[]
+          : await lengthsOf(multipart);
       outgoing = await open(request.method, diverted ?? request.url)
         // Followed below: dart:io keeps the request it follows one with to
         // itself, and nothing could stop that one.
@@ -518,10 +520,10 @@ final class HttpClientFactory {
       if (multipart != null) {
         // Streamed part by part: addStream waits for the socket, so a file
         // is never held in memory. Without every length, chunked.
-        outgoing.contentLength = bodyLength ?? -1;
+        outgoing.contentLength = multipart.total(lengths) ?? -1;
         final time = left();
         await _unlessCancelled(
-          outgoing.addStream(multipart.body()).timeout(time),
+          outgoing.addStream(multipart.body(lengths)).timeout(time),
           token,
         );
       } else if (request.body.isNotEmpty) {
@@ -1854,28 +1856,24 @@ final class _Attachment {
           ? null
           : lookupMimeType(filename!) ?? 'application/octet-stream');
 
-  /// The length of a file when it was last asked for.
-  int? _measured;
-
   /// The length of the contents, or null for a stream without one.
   Future<int?> size() async => switch (contents) {
     final String text => utf8.encode(text).length,
     final List<int> bytes => bytes.length,
-    final io.File file => _measured = await file.length(),
+    final io.File file => await file.length(),
     _ => length,
   };
 
-  /// The contents, read as they are sent.
-  Stream<List<int>> read() async* {
+  /// The contents, read as they are sent; of a file no more than the
+  /// [measured] bytes that its request has announced.
+  Stream<List<int>> read([int? measured]) async* {
     switch (contents) {
       case final String text:
         yield utf8.encode(text);
       case final List<int> bytes:
         yield bytes;
       case final io.File file:
-        // Not what was written to it since: a log would be longer than the
-        // request has said.
-        yield* file.openRead(0, _measured);
+        yield* file.openRead(0, measured);
       case final Stream<List<int>> stream:
         final expected = length;
         var count = 0;
@@ -1952,35 +1950,38 @@ final class _Multipart {
 
   List<int> get _tail => utf8.encode('--$boundary--\r\n');
 
-  /// The length of the whole body, or null when a stream's is unknown.
-  /// Reads the length of each file, so a missing one throws here, as a
-  /// [_BodyError].
-  Future<int?> length() async {
-    var total = _tail.length;
-    var known = true;
-    for (final part in parts) {
-      final int? size;
-      try {
-        size = await part.size();
-      } on Object catch (error, stackTrace) {
-        throw _BodyError(error, stackTrace);
-      }
-      if (size == null) {
-        known = false;
-      } else {
-        total += _head(part).length + size + _crlf.length;
-      }
+  /// The length of each part, null for a stream's that is unknown. They
+  /// belong to one try: another one of the same request may find a file
+  /// longer. A missing file throws here, as a [_BodyError].
+  Future<List<int?>> lengths() async {
+    try {
+      return [for (final part in parts) await part.size()];
+    } on Object catch (error, stackTrace) {
+      throw _BodyError(error, stackTrace);
     }
-    return known ? total : null;
   }
 
-  /// The body, each file and stream read as it is sent. An error of a
-  /// part comes out as a [_BodyError].
-  Stream<List<int>> body() async* {
-    for (final part in parts) {
+  /// The length of the whole body whose parts have [lengths], or null when
+  /// one is unknown.
+  int? total(List<int?> lengths) {
+    var total = _tail.length;
+    for (final (i, part) in parts.indexed) {
+      final size = lengths[i];
+      if (size == null) {
+        return null;
+      }
+      total += _head(part).length + size + _crlf.length;
+    }
+    return total;
+  }
+
+  /// The body, each file and stream read as it is sent, a file as long as in
+  /// [lengths]. An error of a part comes out as a [_BodyError].
+  Stream<List<int>> body(List<int?> lengths) async* {
+    for (final (i, part) in parts.indexed) {
       yield _head(part);
       // yield* passes a part's errors on as they are: wrap them.
-      yield* part.read().transform(_wrapErrors);
+      yield* part.read(lengths[i]).transform(_wrapErrors);
       yield _crlf;
     }
     yield _tail;
