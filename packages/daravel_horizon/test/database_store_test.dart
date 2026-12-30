@@ -146,7 +146,7 @@ void main() {
       expect(dropped(first) + dropped(second), 0);
     }, skip: name.contains('SQLite') ? 'one connection: no race' : null);
 
-    // The schedulers of two machines may ask at once. Rounds with and
+    // The schedulers of two machines may ask at once: rounds with and
     // without a cursor from before.
     test(
       '$name: two snapshots at once count each job once',
@@ -176,8 +176,14 @@ void main() {
             DatabaseHorizonStore(
               app.container.make<DatabaseManager>(),
               flushEvery: const Duration(hours: 1),
-            )..snapshotLag = Duration.zero,
+            )..snapshotLag = const Duration(milliseconds: 1),
         ];
+        // The next one counts what the one before it saw.
+        Future<void> snapshotLater() async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await stores.first.snapshot();
+        }
+
         final counted = <int>[];
         for (var round = 0; round < 6; round++) {
           await apps.first.run(() async {
@@ -200,7 +206,12 @@ void main() {
             );
           }
           await stores.first.flush();
+          if (round < 4) {
+            await snapshotLater();
+          }
           await Future.wait([for (final store in stores) store.snapshot()]);
+          await snapshotLater();
+          await snapshotLater();
           final queues =
               (await stores.last.metrics())['queues']! as Map<String, Object?>;
           counted.add(

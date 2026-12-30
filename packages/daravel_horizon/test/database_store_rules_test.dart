@@ -246,10 +246,11 @@ void main() {
     expect(await rows('horizon_jobs'), 11, reason: 'the first and the last');
   });
 
-  test('a snapshot leaves the newest rows to the next one: a worker may not '
-      'have committed yet what comes before them', () async {
-    final master = DatabaseHorizonStore(db);
+  group('what a snapshot counts', () {
     final start = DateTime.utc(2026, 12, 29, 12);
+    late DatabaseHorizonStore master;
+    setUp(() => master = DatabaseHorizonStore(db));
+
     Future<void> commit(int id, int second) => app.run(
       () => DB.table('horizon_job_counts').insert({
         'id': id,
@@ -270,16 +271,62 @@ void main() {
       ];
     }
 
-    await commit(1, 0);
-    expect(await snapshotAt(300), [1]);
-    // Two workers write at once, and the one with the lower id commits last.
-    await commit(3, 599);
-    expect(await snapshotAt(600), [1, 0]);
-    await commit(2, 599);
-    // One whose clock is ahead holds nothing up.
-    await commit(4, 5000);
-    expect(await snapshotAt(900), [1, 0, 3]);
-    expect(await snapshotAt(1200), [1, 0, 3, 0]);
+    test('is what the one before it saw: a worker may not have committed yet '
+        'what comes before the newest rows, however old its jobs', () async {
+      await commit(1, 0);
+      await snapshotAt(300);
+      // Two workers write at once, long after the end of their jobs, and the
+      // one with the lower id commits last.
+      await commit(3, 580);
+      await snapshotAt(600);
+      await commit(2, 580);
+      await snapshotAt(900);
+      expect(await snapshotAt(1200), [1, 2, 0]);
+    });
+
+    test('is nothing right after another one: what that one saw may lack '
+        'rows still', () async {
+      await commit(2, 0);
+      await snapshotAt(300);
+      await commit(4, 599);
+      await snapshotAt(600);
+      expect(await snapshotAt(603), [1, 0]);
+      await commit(3, 599);
+      expect(await snapshotAt(900), [1, 0, 2]);
+    });
+
+    test('is not what a release without a cursor has counted', () async {
+      await commit(1, 99);
+      await app.run(
+        () => DB.table('horizon_snapshots').insert([
+          for (final (kind, key) in [
+            ('job', 'SendInvoice'),
+            ('queue', 'default'),
+          ])
+            {
+              'kind': kind,
+              'key': key,
+              'taken_at': start.millisecondsSinceEpoch + 100 * 1000,
+              'count': 1,
+            },
+        ]),
+      );
+      await commit(2, 103);
+      await snapshotAt(105);
+      await snapshotAt(120);
+      expect(await snapshotAt(420), [1, 0, 1, 0]);
+    });
+
+    test('begins anew when the table was emptied', () async {
+      await commit(7, 0);
+      await snapshotAt(300);
+      await snapshotAt(600);
+      await app.run(() => DB.table('horizon_job_counts').delete());
+      await snapshotAt(900);
+      await commit(1, 1000);
+      await snapshotAt(1200);
+      expect(await snapshotAt(1500), [1, 0, 0, 1]);
+    });
   });
 
   test('a snapshot counts a job that a worker wrote after the one before it, '
@@ -302,6 +349,8 @@ void main() {
     await master.snapshot();
     await workers.flush();
     Clock.travelTo(start.add(const Duration(seconds: 600)));
+    await master.snapshot();
+    Clock.travelTo(start.add(const Duration(seconds: 900)));
     await master.snapshot();
     final metrics = await master.metrics();
     for (final (kind, key) in [
