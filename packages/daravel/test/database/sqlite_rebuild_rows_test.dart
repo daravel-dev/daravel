@@ -67,4 +67,50 @@ void main() {
       {'id': 1, 'token': null, 'name': 'Ani'},
     ]);
   });
+
+  group('names that differ in the case of a letter beyond ASCII', () {
+    setUp(
+      () => run([
+        'CREATE TABLE t ("Ä" TEXT, "ä" TEXT, flag INTEGER)',
+        "INSERT INTO t VALUES ('upper', 'lower', 1)",
+      ]),
+    );
+
+    test('are two columns, each with its values', () async {
+      await schema.table('t', (t) => t.integer('flag').nullable().change());
+      expect(await db.select('SELECT * FROM t'), [
+        {'Ä': 'upper', 'ä': 'lower', 'flag': 1},
+      ]);
+    });
+
+    test('are dropped one at a time', () async {
+      await schema.table('t', (t) {
+        t.dropColumn('ä');
+        t.string('x').nullable().unique();
+      });
+      expect(await db.select('SELECT * FROM t'), [
+        {'Ä': 'upper', 'flag': 1, 'x': null},
+      ]);
+    });
+
+    test('are two tables, one of which can refer to the other', () async {
+      await run([
+        'CREATE TABLE "Ö" (id INTEGER PRIMARY KEY, a TEXT)',
+        'CREATE TABLE "ö" (o INTEGER REFERENCES "Ö" (id) ON DELETE CASCADE)',
+        'INSERT INTO "Ö" VALUES (1, NULL)',
+        'INSERT INTO "ö" VALUES (1)',
+      ]);
+      await expectLater(
+        db.transaction(
+          () async =>
+              SqliteTableRebuilder(await db.executor())
+                  .rebuild(Blueprint('Ö', alter: true)),
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(await db.select('SELECT * FROM "ö"'), [
+        {'o': 1},
+      ]);
+    });
+  });
 }

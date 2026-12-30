@@ -92,8 +92,15 @@ List<SqliteToken> sqliteTokens(String sql) => [
       ),
 ];
 
+/// [name] in lower case as SQLite compares names: only the letters of ASCII
+/// have one, so `"Ä"` and `"ä"` can be two columns of a table.
+String sqliteFold(String name) => name.replaceAllMapped(
+  RegExp('[A-Z]'),
+  (letter) => letter[0]!.toLowerCase(),
+);
+
 /// Whether SQLite takes [a] and [b] for the same name.
-bool sqliteSameName(String a, String b) => a.toLowerCase() == b.toLowerCase();
+bool sqliteSameName(String a, String b) => sqliteFold(a) == sqliteFold(b);
 
 /// What a [SqliteClause] says.
 enum SqliteClauseKind {

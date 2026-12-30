@@ -415,12 +415,12 @@ final class SqliteTableRebuilder {
       for (final row in existing)
         if (row['name'] as String case final name
             when !blueprint.dropColumns.any((c) => sqliteSameName(c, name)))
-          name.toLowerCase(): name,
+          sqliteFold(name): name,
     };
     final copied = [
       for (final column in sql.columns)
         if (!column.isGenerated)
-          if (sources[column.name.toLowerCase()] case final source?)
+          if (sources[sqliteFold(column.name)] case final source?)
             (from: _quote(source), to: _quote(column.name)),
     ];
     // Two columns of one name would take each other's values.
@@ -714,7 +714,7 @@ final class SqliteTableRebuilder {
         final object =
             '${schema == 'temp' ? 'temporary ' : ''}${row['type']} [$name]';
         if (row['type'] == 'trigger') {
-          (triggers[target.toLowerCase()] ??= {}).add(quoted);
+          (triggers[sqliteFold(target)] ??= {}).add(quoted);
         }
         if (!sql.toLowerCase().contains(table.toLowerCase())) {
           continue;
@@ -757,7 +757,7 @@ final class SqliteTableRebuilder {
       }
       for (final trigger in named) {
         await _executor.execute('SAVEPOINT daravel_probe');
-        for (final other in triggers[target.toLowerCase()]!) {
+        for (final other in triggers[sqliteFold(target)]!) {
           if (other != trigger.quoted) {
             await _executor.execute('DROP TRIGGER $other');
           }
@@ -1114,7 +1114,7 @@ final class SqliteTableRebuilder {
   /// its rows of `PRAGMA foreign_key_list` (one per column).
   Future<List<({String child, List<Map<String, Object?>> key})>>
   _referencingKeys(String table) async {
-    final name = table.toLowerCase();
+    final name = sqliteFold(table);
     final result = <({String child, List<Map<String, Object?>> key})>[];
     final tables = await _executor.select(
       // `_` escaped, as in [compileListTables]: `sqlitex` is a table too.
@@ -1123,7 +1123,7 @@ final class SqliteTableRebuilder {
     );
     for (final row in tables) {
       final child = row['name'] as String;
-      if (child.toLowerCase() == name) {
+      if (sqliteFold(child) == name) {
         // Its own rows are copied aside before the drop, and
         // `foreign_key_check` of the table itself covers a self-reference.
         continue;
@@ -1135,7 +1135,7 @@ final class SqliteTableRebuilder {
         keys.putIfAbsent(key['id'], () => []).add(key);
       }
       for (final key in keys.values) {
-        if ('${key.first['table']}'.toLowerCase() == name) {
+        if (sqliteFold('${key.first['table']}') == name) {
           result.add((child: child, key: key));
         }
       }
@@ -1154,7 +1154,7 @@ final class SqliteTableRebuilder {
     Set<String> children,
   ) async {
     final counts = <String, int>{};
-    final name = table.toLowerCase();
+    final name = sqliteFold(table);
     for (final checked in [table, ...children]) {
       final columns = <Object?, List<Object?>>{};
       for (final key in await _executor.select(
@@ -1167,7 +1167,7 @@ final class SqliteTableRebuilder {
       )) {
         final child = '${row['table']}';
         final parent = '${row['parent']}';
-        if (child.toLowerCase() == name || parent.toLowerCase() == name) {
+        if (sqliteFold(child) == name || sqliteFold(parent) == name) {
           final key = '$child -> $parent (${columns[row['fkid']]?.join(', ')})';
           counts[key] = (counts[key] ?? 0) + 1;
         }
