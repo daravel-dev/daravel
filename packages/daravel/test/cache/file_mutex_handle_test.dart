@@ -68,16 +68,12 @@ void main() {
   });
 
   test('a second close closes nothing', () async {
-    final temp = Directory.systemTemp.createTempSync('daravel_mutex');
-    addTearDown(() => temp.deleteSync(recursive: true));
-    final mutex = await FileMutex.open(File('${temp.path}/lock'));
+    // On Linux and macOS a file is a number, which another one has by then.
+    final handle = _Handle(0);
+    final mutex = HandleMutex(handle);
     await mutex.close();
-    // On Linux and macOS it gets the number that the mutex had.
-    final other = await File('${temp.path}/other').open(mode: FileMode.write);
     await mutex.close();
-    await other.writeString('there');
-    await other.close();
-    expect(File('${temp.path}/other').readAsStringSync(), 'there');
+    expect(handle.closed, 1);
   });
 }
 
@@ -86,6 +82,9 @@ final class _Handle implements RandomAccessFile {
   _Handle(this.code);
 
   final int code;
+
+  /// How often it was closed.
+  int closed = 0;
 
   @override
   Future<RandomAccessFile> lock([
@@ -99,7 +98,7 @@ final class _Handle implements RandomAccessFile {
       throw const FileSystemException('unlock failed', 'f', OSError('', 158));
 
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closed++;
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
