@@ -4461,9 +4461,10 @@ final class Application {
 
   /// Why `serveWith` would refuse the queue settings with [options] once
   /// booted (a queue, or the values or locks of `QUEUE_UNIQUE_LOCK_STORE`,
-  /// kept in one isolate, with several isolates or the embedded queue
-  /// worker), or null. With `APP_PROCESSES` the process that starts the
-  /// others refuses it before it starts them. For `dartisan doctor`.
+    /// kept in one isolate, with several isolates or the embedded queue
+  /// worker; a queue also with the embedded scheduler), or null. With
+  /// `APP_PROCESSES` the process that starts the others refuses it before it
+  /// starts them. For `dartisan doctor`.
   String? queueRefusal(ServeOptions options) {
     try {
       _ensureQueueServeable(options);
@@ -4507,16 +4508,17 @@ final class Application {
   }
 
   /// Queue state kept in one isolate cannot serve several isolates (HTTP
-  /// workers, the embedded queue worker): refuse it at start rather than
-  /// let jobs or their locks go missing.
+  /// workers, the embedded queue worker, the embedded scheduler): refuse it
+  /// at start rather than let jobs or their locks go missing.
   void _ensureQueueServeable(ServeOptions resolved) {
     final isolates = resolved.isolates > 1;
-    if (!isolates && !resolved.embedQueue) {
+    if (!isolates && !resolved.embedQueue && !resolved.embedScheduler) {
       return;
     }
     final where = [
       if (isolates) '${resolved.isolates} isolates',
       if (resolved.embedQueue) 'the embedded queue worker',
+      if (resolved.embedScheduler) 'the embedded scheduler',
     ].join(' and ');
     final queue = config.section<QueueConfig>();
     final driver = container.make<QueueManager>().connection(
@@ -4526,9 +4528,12 @@ final class Application {
       throw ConfigException(
         'QUEUE_CONNECTION=${queue.defaultConnection} keeps its jobs in the '
         'isolate that dispatches them, so with $where they would never be '
-        'processed (the embedded worker and every HTTP isolate have a queue '
-        'of their own). Use the database or redis queue.',
+        'processed (every embedded and every HTTP isolate has a queue of its '
+        'own). Use the database or redis queue.',
       );
+    }
+    if (!isolates && !resolved.embedQueue) {
+      return; // The scheduler alone takes and releases its own locks.
     }
     // Its values (the queue's signals) and its locks (unique jobs, the
     // scheduler's overlap locks), which a lock store of
