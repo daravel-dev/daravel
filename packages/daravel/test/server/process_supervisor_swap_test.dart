@@ -724,6 +724,18 @@ void main() {
         expect(children.map((child) => child.exited), [false, false]);
       });
 
+      test('also when that one told nothing of itself at the first '
+          'look', () async {
+        final tells = manager.holder!;
+        var looks = 0;
+        manager.holder = () async => looks++ == 0 ? null : tells();
+        await manager.start();
+        expect(manager.report, isNull);
+        await before.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+      });
+
       test('no more when it is stopped meanwhile', () async {
         // An error, when it is stopped before its children listen.
         final ended = manager.run().then((_) {}, onError: (Object _) {});

@@ -512,12 +512,10 @@ final class ProcessSupervisor {
       final at = accepts.indexOf(true);
       if (at < 0) {
         if (takeReport case final take? when report == null) {
-          report = await take(warn: before == null);
+          report = await take(warn: false);
           if (report == null) {
             _refuseBeside(await _holder());
-            if (before != null) {
-              _taking = _takeLater(take);
-            }
+            _taking = _takeLater(take);
           }
         }
         return;
