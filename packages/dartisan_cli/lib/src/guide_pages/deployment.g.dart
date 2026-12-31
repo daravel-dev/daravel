@@ -431,12 +431,17 @@ process is not started: an error in the log names the port, and each try
 counts as one more exit and as such a start. The start of the server looks at
 the ports too, before it starts the first process: a warning names one that
 another program has, and the start fails when that is still so after 10 seconds,
-or after `SERVER_READY_TIMEOUT` when that is shorter. When it is a server of
-this application that serves there, or on the ports of the other bank after a
-swap, and does not stop, as after a second start by mistake, the start fails
-after two seconds and names its pid; one that stops is waited for. It does not look again: a
-program that takes a port between this look and the moment the process listens
-is taken for the process, until that one exits because its port is taken.
+or after `SERVER_READY_TIMEOUT` when that is shorter. A server of
+this application with the same `APP_PORT` that runs already and does not stop, as after a second start by mistake, fails the start after two seconds. The
+error names its pid and its ports, whatever these are since a swap or with
+another `APP_PROCESSES`, and also while a process of it is started again. One that
+stops is waited for, on the ports it has, for the same time as another program.
+Once it listens no more, the new one starts; `serve:swap` finds that one when
+the last requests of the other have ended. A server with another `APP_PORT` runs
+beside it from the same `storage/`; when one of its ports is needed, the error
+names that server. The ports are not looked at again: a program that takes a port
+between this look and the moment the process listens is taken for the process,
+until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without
 it, and `/up/ready` answers 503 until it is back. Only an application that
 waits for its database in its own boot (a service provider that runs a query)
