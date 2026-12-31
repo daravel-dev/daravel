@@ -161,12 +161,11 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.macro('name')` | Tipe yang didaftarkan dengan `FilterMacroRegistry.register` |
 
 Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
-`.required()`. `range` dengan alias `v` membaca `v_min` dan `v_max`, dan
-`views_min` atau `views_max` dari nama yang dideklarasikan hanya untuk batas
-yang aliasnya tidak dikirim: bila keduanya dikirim, alias yang berlaku, seperti
-pada setiap filter. `dateRange` menamai parameternya sendiri, jadi alias tidak
-berpengaruh di sana. Default keduanya adalah list berisi dua batas, untuk
-request tanpa satu pun batas, dan `null` membiarkan satu batas terbuka:
+`.required()`. Dengan alias, filter tidak lagi membaca nama yang dideklarasikan;
+`range` dengan alias `v` membaca `v_min` dan `v_max`. `dateRange`
+menamai parameternya sendiri, jadi alias tidak berpengaruh di sana. Default
+keduanya adalah list berisi dua batas, untuk request tanpa satu pun batas, dan
+`null` membiarkan satu batas terbuka:
 `Filter.range().withDefault([100, null])`. Dengan `.required()`, salah satu
 batas harus ada; nama yang dideklarasikan saja (`?views=1`) tidak cukup.
 Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari keyword Dart.
@@ -227,7 +226,9 @@ didefinisikan model selalu melempar error, pada sort pertama.
 `PostQueryFilter().validationRules` memberi form request aturan untuk
 parameter listing dan setiap filter (`HasQueryFilterRules` dari
 laravel-teorion); `openApiParameters` mendeskripsikannya untuk referensi
-API. Sebuah range tercantum dengan kedua batasnya (`views_min`, `views_max`).
+API. Sebuah range tercantum dengan kedua batasnya (`views_min`, `views_max`);
+filter yang Anda deklarasikan dengan nama salah satunya menggantikan
+keterangan untuk parameter itu.
 
 Dengan `TEORION_AUDIT_ENABLED=true`, setiap listing mengirim `QueryAudited`
 berisi fingerprint (SHA-256 dari filter, model, dan parameter request, tanpa

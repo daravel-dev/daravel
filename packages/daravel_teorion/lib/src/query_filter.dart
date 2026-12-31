@@ -91,9 +91,28 @@ abstract class QueryFilter<T extends Model> {
   /// the listing parameters' shapes plus each filter's rule.
   Map<String, String> get validationRules => {
     ...baseRules,
-    for (final MapEntry(key: param, value: filter) in filters.entries)
-      for (final name in filter.parameters(param)) name: filter.validationRule,
+    for (final MapEntry(key: name, value: (filter, _)) in _parameters.entries)
+      name: filter.validationRule,
   };
+
+  /// The filter that describes each request parameter, and all that it reads.
+  /// One that is declared by the name goes before a range with such an end.
+  Map<String, (Filter, List<String>)> get _parameters {
+    final described = <String, (Filter, List<String>)>{};
+    final byName = <String>{};
+    for (final MapEntry(key: param, value: filter) in filters.entries) {
+      final names = filter.parameters(param);
+      for (final name in names) {
+        if (name == filter.readKey(param)) {
+          byName.add(name);
+        } else if (byName.contains(name)) {
+          continue;
+        }
+        described[name] = (filter, names);
+      }
+    }
+    return described;
+  }
 
   /// The listing parameters every query filter accepts.
   static const Map<String, String> baseRules = {
@@ -119,17 +138,16 @@ abstract class QueryFilter<T extends Model> {
   /// The query parameters as OpenAPI 3.1 parameter objects, for an API
   /// reference.
   List<Map<String, Object?>> get openApiParameters => [
-    for (final MapEntry(key: param, value: filter) in filters.entries)
-      if (filter.parameters(param) case final names)
-        for (final name in names)
-          {
-            'name': name,
-            'in': 'query',
-            'required': filter.isRequired && names.length == 1,
-            if (filter.isRequired && names.length > 1)
-              'description': 'One of ${names.join(', ')} is required.',
-            'schema': {'type': 'string'},
-          },
+    for (final MapEntry(key: name, value: (filter, names))
+        in _parameters.entries)
+      {
+        'name': name,
+        'in': 'query',
+        'required': filter.isRequired && names.length == 1,
+        if (filter.isRequired && names.length > 1)
+          'description': 'One of ${names.join(', ')} is required.',
+        'schema': {'type': 'string'},
+      },
     if (allowedSorts.isNotEmpty)
       {
         'name': 'sort',

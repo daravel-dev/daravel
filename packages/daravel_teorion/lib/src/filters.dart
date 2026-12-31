@@ -44,9 +44,8 @@ abstract base class Filter {
   String resolveColumn(String param) => column ?? param;
 
   /// Reads the value from `?<alias>=` instead of the declared name; [range]
-  /// reads `<alias>_min` and `<alias>_max`, and that of the declared name for
-  /// an end whose alias is not sent. [dateRange] names its parameters itself
-  /// and has no use for it.
+  /// reads `<alias>_min` and `<alias>_max`. [dateRange] names its parameters
+  /// itself and has no use for it.
   Filter alias(String name) {
     _alias = name;
     return this;
@@ -395,14 +394,8 @@ final class _Range extends Filter {
     return ['${key}_min', '${key}_max'];
   }
 
-  /// `<alias>_min`, or `<param>_min` as without an alias.
-  Future<Object?> _end(Request request, String param, String end) async {
-    final key = readKey(param);
-    final value = await request.input<Object?>('${key}_$end');
-    return key == param || _filled(value)
-        ? value
-        : await request.input<Object?>('${param}_$end');
-  }
+  Future<Object?> _end(Request request, String param, String end) =>
+      request.input<Object?>('${readKey(param)}_$end');
 
   @override
   Future<bool> presentIn(Request request, String param) async =>

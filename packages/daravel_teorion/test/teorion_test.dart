@@ -526,12 +526,12 @@ void teorionTests({String? databaseUrl}) {
         post.getAttr<int>('id'),
     ]..sort();
     const always = 'start_date=2026-01-01&end_date=2027-01-01';
-    // The posts 1 to 3 have 150, 20 and 300 views. The alias, and the
-    // declared name beside it.
+    // The posts 1 to 3 have 150, 20 and 300 views.
     expect(await ids('$always&v_max=50'), [2]);
-    expect(await ids('$always&views_max=50'), [2]);
     // The default stands in when neither end is sent, open at its null.
     expect(await ids(always), [1, 3]);
+    // With an alias the declared name is not read, as with every filter.
+    expect(await ids('$always&views_max=50'), [1, 3]);
 
     // The default of the dates leaves out the first post.
     expect(await ids('v_min=0'), [2, 3]);
@@ -540,7 +540,7 @@ void teorionTests({String? databaseUrl}) {
 
   test('a required range needs one of its ends, not its name', () async {
     for (final (name, sent, missing) in [
-      ('views', 'views=1&v=1', 'v_min or v_max'),
+      ('views', 'views=1&v=1&views_min=5', 'v_min or v_max'),
       ('created', 'created=1', 'start_date or end_date'),
     ]) {
       for (final query in ['', sent]) {
@@ -558,7 +558,6 @@ void teorionTests({String? databaseUrl}) {
       }
     }
     await list('v_max=5', _RequiredRanges('views'));
-    await list('views_min=5', _RequiredRanges('views'));
     await list('end_date=2026-12-31', _RequiredRanges('created'));
   });
 
@@ -1227,6 +1226,44 @@ void teorionTests({String? databaseUrl}) {
     expect(withs['description'], contains('author (name)'));
   });
 
+  test('a filter declared by the name of an end of a range keeps its rule, '
+      'and is listed once', () {
+    for (final rangeFirst in [true, false]) {
+      final filter = _NamedEnd(rangeFirst: rangeFirst);
+      expect(
+        filter.validationRules,
+        allOf(
+          containsPair('period_min', 'nullable|date'),
+          containsPair('period_max', 'nullable'),
+        ),
+        reason: 'range first: $rangeFirst',
+      );
+      final listed = [
+        for (final p in filter.openApiParameters)
+          if ('${p['name']}'.startsWith('period')) p,
+      ];
+      expect(
+        listed,
+        unorderedEquals([
+          {
+            'name': 'period_min',
+            'in': 'query',
+            'required': true,
+            'schema': {'type': 'string'},
+          },
+          {
+            'name': 'period_max',
+            'in': 'query',
+            'required': false,
+            'description': 'One of period_min, period_max is required.',
+            'schema': {'type': 'string'},
+          },
+        ]),
+        reason: 'range first: $rangeFirst',
+      );
+    }
+  });
+
   test('the rules and the OpenAPI parameters of a range are those it '
       'reads', () {
     final rules = {
@@ -1265,6 +1302,20 @@ void teorionTests({String? databaseUrl}) {
       ],
     );
   });
+}
+
+/// A range, and a filter declared by the name of one of its ends.
+final class _NamedEnd extends QueryFilter<Post> {
+  _NamedEnd({required this.rangeFirst});
+
+  final bool rangeFirst;
+
+  @override
+  Map<String, Filter> get filters => {
+    if (rangeFirst) 'period': Filter.range('views').required(),
+    'period_min': Filter.date('created_at').required(),
+    if (!rangeFirst) 'period': Filter.range('views').required(),
+  };
 }
 
 final class _RequiredRanges extends QueryFilter<Post> {
