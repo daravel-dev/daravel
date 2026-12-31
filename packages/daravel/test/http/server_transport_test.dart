@@ -785,6 +785,9 @@ void main() {
 
     test('HTTP_MAX_IN_FLIGHT: those that wait for something are in flight, '
         'and who came with them is refused', () async {
+      // There is time to tell all of them, however slow this machine is.
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
       final (engine, fake) = await serve(options: limited(maxInFlight: 2));
       release = Completer<void>();
       final statuses = <int>[];
