@@ -314,6 +314,28 @@ final class _JsonPlan {
   ColumnTable? _lastTable;
   List<_JsonColumn> _lastColumns = const [];
 
+  /// The columns of [table] as the writer of Daravel takes them.
+  JsonRow row(ColumnTable table) {
+    if (identical(table, _lastRowTable)) {
+      return _lastRow!;
+    }
+    final columns = this.table(table);
+    final kinds = table.kinds!;
+    _lastRowTable = table;
+    return _lastRow = JsonRow([
+      for (var i = 0; i < columns.length; i++)
+        (
+          key: columns[i].key,
+          form: columns[i].kind.form,
+          cellKind: kinds[i],
+          shown: columns[i].shown,
+        ),
+    ]);
+  }
+
+  ColumnTable? _lastRowTable;
+  JsonRow? _lastRow;
+
   /// The columns of [table] as [writer] wants them.
   Uint8List cells(JsonCells writer, ColumnTable table) {
     if (identical(table, _lastCellTable) && identical(writer, _cellWriter)) {
@@ -480,20 +502,24 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     final columns = plan.table(table);
     final cells = buffer == null || shows != null ? null : JsonCells.current;
     for (var i = 0; i < columns.length; i++) {
-      if (cells != null && !live) {
-        i = out.writeCells(cells, plan.cells(cells, table), buffer!, row, i);
+      if (buffer != null && shows == null && !live) {
+        i = cells == null
+            ? out.writeRow(plan.row(table), buffer, row, i)
+            : out.writeCells(cells, plan.cells(cells, table), buffer, row, i);
         if (i == columns.length) {
           break;
         }
       }
       final column = columns[i];
       if (shows == null ? column.shown : shows(table.names[i])) {
-        out.writeKey(column.key);
+        // What a native engine or the row left.
         if (buffer != null &&
             !live &&
-            _writeCell(column.kind, buffer, row, i, out)) {
+            (cells != null || shows != null) &&
+            out.writeCell(plan.row(table), buffer, row, i)) {
           continue;
         }
+        out.writeKey(column.key);
         final raw = attributes.cell(i);
         if (live || !_writeRaw(column.kind, raw, out)) {
           live =
@@ -688,52 +714,6 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       final json = Model._serialize(value);
       plans.clear();
       out.writeValue(json);
-  }
-}
-
-/// Writes a cell of [buffer] from its bytes, without making its value; false,
-/// with nothing written, for one whose value has to be made. What is written
-/// is what [_writeRaw] writes for that value.
-bool _writeCell(
-  _JsonKind kind,
-  ResultBuffer buffer,
-  int row,
-  int column,
-  JsonUtf8Writer out,
-) {
-  if (kind == .any) {
-    return false;
-  }
-  if (buffer.isNull(row, column)) {
-    out.writeNull();
-    return true;
-  }
-  final cell = buffer.kindOf(column);
-  switch (kind) {
-    case .plain || .string:
-      if (cell == CellKind.text) {
-        return out.writeTextCell(buffer, row, column);
-      }
-      // PostgreSQL's dates are no strings, but are written as their text
-      // where no cast reads them.
-      if (cell >= CellKind.mysqlDate ||
-          kind == .plain && cell >= CellKind.pgDate) {
-        return out.writeAsciiCell(buffer, row, column, quoted: true);
-      }
-      return kind == .plain &&
-          cell >= CellKind.digits &&
-          cell != CellKind.boolean &&
-          out.writeAsciiCell(buffer, row, column, quoted: false);
-    case .integer:
-      return cell >= CellKind.digits &&
-          cell < CellKind.pgDate &&
-          cell != CellKind.boolean &&
-          out.writeAsciiCell(buffer, row, column, quoted: false);
-    case .dateTime || .date:
-      return (cell == CellKind.text || cell >= CellKind.pgDate) &&
-          out.writeDateCell(buffer, row, column, dateOnly: kind == .date);
-    case .double || .boolean || .any:
-      return false;
   }
 }
 

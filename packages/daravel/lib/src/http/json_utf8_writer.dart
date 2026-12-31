@@ -148,6 +148,57 @@ final class JsonKey {
   Uint8List get bytes => Uint8List.sublistView(_words, 0).sublist(0, _length);
 }
 
+/// The columns of a result as [JsonUtf8Writer.writeRow] writes them: what the
+/// cast of an attribute makes of the kind its cells have is worked out once,
+/// not for each row.
+final class JsonRow {
+  /// The [columns] in their order. One that is not `shown` is left out.
+  JsonRow(
+    List<({JsonKey key, JsonCellForm form, int cellKind, bool shown})> columns,
+  ) : _keys = List.generate(
+        columns.length,
+        (i) => columns[i].key,
+        growable: false,
+      ),
+      _kinds = Uint8List.fromList([for (final c in columns) c.cellKind]),
+      _ways = Uint8List.fromList([
+        for (final (key: _, :form, :cellKind, :shown) in columns)
+          _way(form, cellKind) + (shown ? 0 : _hidden),
+      ]);
+
+  final List<JsonKey> _keys;
+  final Uint8List _kinds;
+  final Uint8List _ways;
+
+  /// Not from its bytes: a value has to be made. Then those that are written
+  /// from them.
+  static const int _value = 0,
+      _text = 1,
+      _number = 2,
+      _quoted = 3,
+      _dateTime = 4,
+      _date = 5;
+
+  /// Added for a column that does not show.
+  static const int _hidden = 8;
+
+  static int _way(JsonCellForm form, int cell) => switch (form) {
+    .plain || .string when cell == CellKind.text => _text,
+    // PostgreSQL's dates are no strings, but are written as their text where
+    // no cast reads them.
+    .plain || .string when cell >= CellKind.mysqlDate => _quoted,
+    .plain when cell >= CellKind.pgDate => _quoted,
+    .plain || .integer
+        when cell == CellKind.digits ||
+            cell >= CellKind.flag && cell <= CellKind.uint64Le =>
+      _number,
+    .dateTime when cell == CellKind.text || cell >= CellKind.pgDate =>
+      _dateTime,
+    .date when cell == CellKind.text || cell >= CellKind.pgDate => _date,
+    _ => _value,
+  };
+}
+
 /// What a writer's caller keeps while one value is written, cleared when
 /// code of the application may have run.
 abstract interface class JsonWriterState {
@@ -420,18 +471,18 @@ final class JsonUtf8Writer {
     return units < 0x80 && _finishDate(length, dateOnly);
   }
 
-  /// [writeSqlDate] for a date of [buffer], as text or as PostgreSQL and
-  /// MySQL send it.
-  bool writeDateCell(
+  /// [writeSqlDate] for the date [start] to [end] of [buffer], a cell of the
+  /// [CellKind] [kind]: text, or as PostgreSQL and MySQL send it.
+  bool _writeDateCell(
     ResultBuffer buffer,
-    int row,
-    int column, {
+    int kind,
+    int start,
+    int end, {
     required bool dateOnly,
   }) {
     _ensure(_dateRoom);
-    if (buffer.kindOf(column) == CellKind.text) {
-      final start = buffer.startOf(row, column);
-      final length = buffer.endOf(row, column) - start;
+    if (kind == CellKind.text) {
+      final length = end - start;
       if (length == 19) {
         return _writeMoment(buffer, start, dateOnly);
       }
@@ -446,7 +497,7 @@ final class JsonUtf8Writer {
       }
       return _finishDate(length, dateOnly);
     }
-    var moment = buffer.momentOf(row, column);
+    var moment = buffer.momentAt(kind, start, end);
     if (moment < 0) {
       return false;
     }
@@ -501,7 +552,7 @@ final class JsonUtf8Writer {
     return 0x3030 + tens + ((value - 10 * tens) << 8);
   }
 
-  /// [writeDateCell] for the 19 bytes `Y-m-d H:i:s` (or with `T`) that stand
+  /// [_writeDateCell] for the 19 bytes `Y-m-d H:i:s` (or with `T`) that stand
   /// at [start], as nearly every date of SQLite does: read, looked at and
   /// written eight at a time. There is room for it.
   bool _writeMoment(ResultBuffer buffer, int start, bool dateOnly) {
@@ -670,9 +721,72 @@ final class JsonUtf8Writer {
   static int _readTwo(Uint8List bytes, int at) =>
       bytes[at] * 10 + bytes[at + 1] - 0x210;
 
+  /// Writes the columns of [row] from [from] on, each with its key, by their
+  /// [plan]; the column it stopped at, of which nothing is written: its value
+  /// has to be made.
+  int writeRow(JsonRow plan, ResultBuffer buffer, int row, int from) {
+    final ways = plan._ways;
+    for (var i = from; i < ways.length; i++) {
+      final way = ways[i];
+      if (way < JsonRow._hidden && !_writeCell(plan, way, buffer, row, i)) {
+        return i;
+      }
+    }
+    return ways.length;
+  }
+
+  /// [writeRow] for one [column], whether it shows or not; false for one it
+  /// would stop at.
+  bool writeCell(JsonRow plan, ResultBuffer buffer, int row, int column) =>
+      _writeCell(
+        plan,
+        plan._ways[column] & (JsonRow._hidden - 1),
+        buffer,
+        row,
+        column,
+      );
+
+  @pragma('vm:prefer-inline')
+  bool _writeCell(
+    JsonRow plan,
+    int way,
+    ResultBuffer buffer,
+    int row,
+    int column,
+  ) {
+    if (way == JsonRow._value) {
+      return false;
+    }
+    final before = _length;
+    writeKey(plan._keys[column]);
+    final cells = buffer.cells;
+    final at = 2 * (row * plan._ways.length + column);
+    final start = cells[at];
+    if (start < 0) {
+      writeNull();
+      return true;
+    }
+    final written = switch (way) {
+      JsonRow._text => _writeTextCell(buffer, start, cells[at + 1]),
+      JsonRow._number => _writeAsciiCell(buffer, row, column, quoted: false),
+      JsonRow._quoted => _writeAsciiCell(buffer, row, column, quoted: true),
+      _ => _writeDateCell(
+        buffer,
+        plan._kinds[column],
+        start,
+        cells[at + 1],
+        dateOnly: way == JsonRow._date,
+      ),
+    };
+    if (!written) {
+      _length = before;
+    }
+    return written;
+  }
+
   /// Writes a number of [buffer], or with [quoted] the text of a date; false,
   /// with nothing written, where [ResultBuffer.putAscii] gives none.
-  bool writeAsciiCell(
+  bool _writeAsciiCell(
     ResultBuffer buffer,
     int row,
     int column, {
@@ -721,13 +835,12 @@ final class JsonUtf8Writer {
     return done ~/ JsonCells.columnUnit;
   }
 
-  /// Writes a UTF-8 text of [buffer] as a string. False, with nothing
+  /// Writes the UTF-8 text [start] to [end] of [buffer] as a string. False, with nothing
   /// written, for bytes that are no UTF-8, and for a text that starts with a
   /// byte order mark, which its value is without.
-  bool writeTextCell(ResultBuffer buffer, int row, int column) {
+  bool _writeTextCell(ResultBuffer buffer, int start, int end) {
     final bytes = buffer.bytes;
-    var i = buffer.startOf(row, column);
-    final end = buffer.endOf(row, column);
+    var i = start;
     _ensure(end - i + 2);
     var out = _buffer;
     var at = _length;
@@ -753,7 +866,7 @@ final class JsonUtf8Writer {
     }
     if (i < end) {
       if (bytes[i] == 0xEF &&
-          i == buffer.startOf(row, column) &&
+          i == start &&
           end - i > 2 &&
           bytes[i + 1] == 0xBB &&
           bytes[i + 2] == 0xBF) {
@@ -761,7 +874,7 @@ final class JsonUtf8Writer {
       }
       // Six bytes at most for one, and the quote. A new buffer takes over
       // what [_length] covers.
-      final start = _length;
+      final before = _length;
       _length = at;
       _ensure((end - i) * 6 + 1);
       out = _buffer;
@@ -770,7 +883,7 @@ final class JsonUtf8Writer {
         if (byte >= 0x80) {
           final more = _continuation(bytes, i, end, byte);
           if (more < 0) {
-            _length = start;
+            _length = before;
             return false;
           }
           out[at++] = byte;

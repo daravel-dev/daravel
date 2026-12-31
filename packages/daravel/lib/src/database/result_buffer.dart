@@ -280,28 +280,24 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     return _putNumber(number, out, at);
   }
 
-  /// A date of PostgreSQL or MySQL as one number: from the lowest bit on the
+  /// The date [start] to [end] of [bytes], a cell of the [CellKind] [kind] of
+  /// PostgreSQL or MySQL, as one number: from the lowest bit on the
   /// microseconds (20 bits), the second and the minute (6 each), the hour and
   /// the day (5 each), the month (4) and the year. The digits of a second are
   /// those [putAscii] writes.
   ///
-  /// Gives -1 for any other cell, and for what is no day of the calendar or
+  /// Gives -1 for any other kind, and for what is no day of the calendar or
   /// lies outside the years 1 to 9999 (0 to 9999 for MySQL).
   @internal
-  int momentOf(int row, int column) {
-    final cell = 2 * (row * columns.names.length + column);
-    final start = cells[cell];
-    if (start < 0) {
-      return -1;
-    }
-    switch (_kinds[column]) {
+  int momentAt(int kind, int start, int end) {
+    switch (kind) {
       case CellKind.pgTimestamp || CellKind.pgTimestampTz:
         return _pgMoment(_int64Be(_data, start));
       case CellKind.pgDate:
         final days = _data.getInt32(start);
         return days < _firstDay || days > _lastDay ? -1 : _LastDay.moment(days);
-      case final kind && >= CellKind.mysqlDate:
-        return _mysqlMoment(kind, bytes, _data, start, cells[cell + 1]);
+      case >= CellKind.mysqlDate:
+        return _mysqlMoment(kind, bytes, _data, start, end);
       default:
         return -1;
     }
@@ -497,7 +493,7 @@ int _putMysqlDate(
   return at + 20 + (digits == 0 ? 6 : digits);
 }
 
-/// [ResultBuffer.momentOf] for MySQL, whose server may have been told to
+/// [ResultBuffer.momentAt] for MySQL, whose server may have been told to
 /// keep any day (`ALLOW_INVALID_DATES`).
 int _mysqlMoment(int kind, Uint8List bytes, ByteData data, int start, int end) {
   final year = data.getUint16(start, Endian.little);
@@ -591,7 +587,7 @@ abstract final class _LastDay {
   /// Its century, the year in that, the month and the day, a byte each.
   static int _date = 20 << 24 | 1 << 8 | 1;
 
-  /// The day as [ResultBuffer.momentOf] has it.
+  /// The day as [ResultBuffer.momentAt] has it.
   static int _moment = 2000 << 46 | 1 << 42 | 1 << 37;
 
   @pragma('vm:prefer-inline')
@@ -666,7 +662,7 @@ int _putPgTimestamp(int micros, bool zoned, Uint8List out, int at) {
   return end;
 }
 
-/// [ResultBuffer.momentOf] for [micros] since 2000-01-01.
+/// [ResultBuffer.momentAt] for [micros] since 2000-01-01.
 int _pgMoment(int micros) {
   if (micros < _firstDay * _microsPerDay ||
       micros >= (_lastDay + 1) * _microsPerDay) {

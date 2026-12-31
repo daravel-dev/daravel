@@ -110,4 +110,21 @@ void main() {
       same(text, random.nextInt(9));
     }
   });
+
+  test('results of one model whose columns are of other kinds', () {
+    // What was worked out for the first is not what the second needs.
+    final number = Texted.definition.hydrateAll(
+      ResultBuffer(
+        ColumnTable(['text'], Uint8List.fromList([CellKind.int64Le])),
+        1,
+        Uint8List.fromList([7, 0, 0, 0, 0, 0, 0, 0]),
+        Int32List.fromList([0, 8]),
+      ),
+    );
+    final text = hydrated(ascii.encode('seven'), 0);
+    expect(
+      sent([...text, ...number, ...text]),
+      '[{"text":"seven"},{"text":7},{"text":"seven"}]',
+    );
+  });
 }
