@@ -88,6 +88,7 @@ ctor HorizonMaster.new(failedJobs:) optional FailedJobProvider?
 ctor HorizonMaster.new(failsAfterTimeout:) optional Future<bool> Function(JobPayload, int, {int? tries})?
 ctor HorizonMaster.new(horizonStore:) optional HorizonStore?
 ctor HorizonMaster.new(idleLease:) optional Duration?
+ctor HorizonMaster.new(isDownForMaintenance:) optional Future<bool> Function()?
 ctor HorizonMaster.new(logger:) required Logger
 ctor HorizonMaster.new(name:) optional String = 'horizon'
 ctor HorizonMaster.new(onEvent:) optional void Function(String, Map<String, Object?>)?
@@ -136,6 +137,7 @@ ctor HorizonWorkerStart.new(backoffSeconds:) optional List<int>?
 ctor HorizonWorkerStart.new(connection:) optional String?
 ctor HorizonWorkerStart.new(coordinator:) optional SendPort?
 ctor HorizonWorkerStart.new(factory:) required Application Function()
+ctor HorizonWorkerStart.new(force:) optional bool = false
 ctor HorizonWorkerStart.new(heartbeat:) required Duration
 ctor HorizonWorkerStart.new(idleTransactionTimeout:) optional Duration?
 ctor HorizonWorkerStart.new(master:) required SendPort
@@ -209,6 +211,7 @@ ctor SupervisorPlan.new(balance:) optional BalanceStrategy = BalanceStrategy.aut
 ctor SupervisorPlan.new(balanceCooldown:) optional Duration = const Duration(seconds: 3)
 ctor SupervisorPlan.new(balanceMaxShift:) optional int = 1
 ctor SupervisorPlan.new(connection:) optional String?
+ctor SupervisorPlan.new(force:) optional bool = false
 ctor SupervisorPlan.new(maxJobs:) optional int?
 ctor SupervisorPlan.new(maxProcesses:) optional int = 1
 ctor SupervisorPlan.new(maxTime:) optional Duration?
@@ -483,6 +486,7 @@ member HorizonMaster.failedJobs field final FailedJobProvider?
 member HorizonMaster.failsAfterTimeout field final Future<bool> Function(JobPayload, int, {int? tries})?
 member HorizonMaster.horizonStore field final HorizonStore?
 member HorizonMaster.idleLease field final Duration
+member HorizonMaster.isDownForMaintenance field final Future<bool> Function()?
 member HorizonMaster.logger field final Logger
 member HorizonMaster.longWaitEvery field static const Duration
 member HorizonMaster.memoryCheck field static const Duration
@@ -660,6 +664,7 @@ member HorizonWorkerStart.backoffSeconds field final List<int>?
 member HorizonWorkerStart.connection field final String?
 member HorizonWorkerStart.coordinator field final SendPort?
 member HorizonWorkerStart.factory field final Application Function()
+member HorizonWorkerStart.force field final bool
 member HorizonWorkerStart.heartbeat field final Duration
 member HorizonWorkerStart.idleTransactionTimeout field final Duration?
 member HorizonWorkerStart.master field final SendPort
@@ -738,6 +743,7 @@ member SupervisorPlan.balance field final BalanceStrategy
 member SupervisorPlan.balanceCooldown field final Duration
 member SupervisorPlan.balanceMaxShift field final int
 member SupervisorPlan.connection field final String?
+member SupervisorPlan.force field final bool
 member SupervisorPlan.maxJobs field final int?
 member SupervisorPlan.maxProcesses field final int
 member SupervisorPlan.maxTime field final Duration?
