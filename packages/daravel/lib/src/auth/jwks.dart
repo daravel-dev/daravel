@@ -139,7 +139,8 @@ final class JsonWebKeySet {
 ///
 /// **Lifetime of the keys.** The set is fetched on first use and kept for
 /// the rest of its `Cache-Control: max-age`, or else until its `Expires`,
-/// less the response's `Age` ([defaultCacheFor] without either), a day at
+/// less its age: its `Age`, or the time since its `Date` when that is more
+/// ([defaultCacheFor] without `max-age` and `Expires`), a day at
 /// most. `no-store`, `no-cache` and a `max-age` or `Expires` that cannot be
 /// read give it the shortest life there is, [refetchInterval]: a provider
 /// is not asked for every request. A token whose `kid` is not in the set
@@ -775,9 +776,16 @@ final class JwksVerifier {
     final whole = maxAge == null
         ? _untilExpires(response) ?? defaultCacheFor
         : Duration(seconds: maxAge);
-    final age =
+    final said =
         _seconds((response.header('age') ?? '').split(',').first.trim()) ?? 0;
-    final left = whole - Duration(seconds: age);
+    // A cache on the way may not say that the answer is old, but its Date
+    // does (§4.2.3). One in the future says nothing.
+    final date = _httpDate(response.header('date'));
+    final age = _longer(
+      Duration(seconds: said),
+      date == null ? Duration.zero : _clock().difference(date),
+    );
+    final left = whole - age;
     return left > _maxCacheFor ? _maxCacheFor : left;
   }
 

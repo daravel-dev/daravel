@@ -162,6 +162,22 @@ void main() {
     expect(header(got[1], 'authorization'), header(got[0], 'authorization'));
   });
 
+  test('a loop over another origin, with the login in the address', () async {
+    final to = <String, (int, String?)>{};
+    final (there, _) = await redirecting(to);
+    final (base, got) = await redirecting({
+      '/start': (302, '/account'),
+      '/account': (302, '$there/logout'),
+    });
+    final own = base.replaceFirst('//', '//ann:pw@');
+    to['/logout'] = (302, '$own/account');
+    await expectLater(
+      app.run(() => Http.get('$own/start')),
+      throwsA(isA<ConnectionException>()),
+    );
+    expect(got.map((r) => r.uri.path), ['/start', '/account']);
+  });
+
   test('a loop, a sixth redirect and one without an address are '
       'errors', () async {
     final (base, got) = await redirecting({
@@ -190,6 +206,54 @@ void main() {
         Http.get('$base/nowhere'),
         failsWith('no Location header'),
       );
+    });
+  });
+
+  test('the same relative address from two places is no loop', () async {
+    final (base, got) = await redirecting({
+      '/a/b/': (302, '../'),
+      '/a/': (302, '../'),
+      '/loop/': (302, './'),
+    });
+    await app.run(() async {
+      expect((await Http.get('$base/a/b/')).status, 200);
+      expect(got, hasLength(3));
+      await expectLater(
+        Http.get('$base/loop/'),
+        throwsA(
+          isA<ConnectionException>().having(
+            (e) => e.message,
+            'message',
+            contains('Redirect loop detected'),
+          ),
+        ),
+      );
+    });
+  });
+
+  test('nor is the same address, once without the credentials', () async {
+    final a = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => a.close(force: true));
+    final b = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => b.close(force: true));
+    final account = 'http://127.0.0.1:${a.port}/account';
+    a.listen((request) async {
+      if (request.uri.path == '/start') {
+        await request.response.redirect(Uri.parse('/account'));
+      } else if (request.headers['authorization'] != null) {
+        await request.response.redirect(
+          Uri.parse('http://127.0.0.1:${b.port}/logout'),
+        );
+      } else {
+        request.response.write('public');
+        await request.response.close();
+      }
+    });
+    b.listen((request) => request.response.redirect(Uri.parse(account)));
+    await app.run(() async {
+      final response = await Http.withToken('t')
+          .get('http://127.0.0.1:${a.port}/start');
+      expect(response.body, 'public');
     });
   });
 

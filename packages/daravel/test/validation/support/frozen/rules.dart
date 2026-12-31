@@ -2648,9 +2648,12 @@ final class CompareRule extends Rule {
     final compared = context.root(target);
     final numeric = context.numeric || _decimalOf(context.value) != null;
     return {
-      'value': compared == null
-          ? context.displayName(target)
-          : sizeOf(compared, numeric: numeric),
+      // FROZEN: the size of a boolean, which it called null (1.36).
+      'value': switch (compared) {
+        null => context.displayName(target),
+        final bool compared => compared ? 1 : 0,
+        _ => sizeOf(compared, numeric: numeric),
+      },
     };
   }
 
@@ -3311,9 +3314,10 @@ const Object _noMatch = Object();
 /// does in effect: `true` is `"1"` there, so `1` here (a boolean binding
 /// fails against a number column on PostgreSQL); `false` is `""`, which
 /// no key holds: [_noMatch].
+// FROZEN: a boolean is bound as text, and `false` is asked for (1.37).
 Object? _bindable(Object? value) => switch (value) {
-  true => 1,
-  false => _noMatch,
+  true => '1',
+  false => '0',
   _ => value,
 };
 
@@ -3408,7 +3412,12 @@ final class ExistsRule extends Rule {
       }
       final distinct = <String, Object?>{};
       for (final v in value) {
-        distinct.putIfAbsent(_phpText(v), () => v);
+        // FROZEN: `null` is refused, and `false` and `0` are one (1.37).
+        final value = _bindable(v);
+        if (value == null) {
+          return 'exists';
+        }
+        distinct.putIfAbsent(_phpText(value), () => value);
       }
       if (distinct.isEmpty) {
         return null;

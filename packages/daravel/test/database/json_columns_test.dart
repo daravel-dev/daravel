@@ -61,6 +61,118 @@ void main() {
       );
     });
 
+    String written(SqlDialect dialect, List<String> path) {
+      final grammar = QueryGrammar.forDialect(dialect);
+      return grammar.jsonUpdate(grammar.wrap('meta'), [
+        (path, 'x'),
+      ], Compilation(grammar));
+    }
+
+    test('an update makes the missing parents of its path', () {
+      expect(
+        written(SqlDialect.postgres, ['a', 'b', 'c']),
+        "jsonb_set(jsonb_set(jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), "
+        "'{\"a\"}', coalesce(\"meta\"::jsonb->'a', '{}'::jsonb)), "
+        "'{\"a\",\"b\"}', coalesce(\"meta\"::jsonb->'a'->'b', '{}'::jsonb)), "
+        "'{\"a\",\"b\",\"c\"}', \$1::jsonb)",
+      );
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        expect(
+          written(dialect, ['a', 'b', 'c']),
+          "json_set(json_insert(coalesce(`meta`, '{}'), "
+          r"""'$."a"', json_extract('{}', '$'), """
+          r"""'$."a"."b"', json_extract('{}', '$')), """
+          r"""'$."a"."b"."c"', ?)""",
+        );
+      }
+    });
+
+    test('an object of the same update is written before what is in it', () {
+      String both(SqlDialect dialect) {
+        final grammar = QueryGrammar.forDialect(dialect);
+        return grammar.jsonUpdate(grammar.wrap('meta'), [
+          (['ui'], {'size': 12}),
+          (['ui', 'theme', 'name'], 'dark'),
+        ], Compilation(grammar));
+      }
+
+      const ui = "coalesce(\"meta\"::jsonb->'ui', '{}'::jsonb)";
+      const set =
+          "jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), '{\"ui\"}', "
+          r'$1::jsonb)';
+      expect(
+        both(SqlDialect.postgres),
+        "jsonb_set((select jsonb_set(v, '{\"ui\",\"theme\"}', "
+        "coalesce(v->'ui'->'theme', '{}'::jsonb)) "
+        'from (select $set as v offset 0) as made), '
+        "'{\"ui\",\"theme\",\"name\"}', \$2::jsonb)",
+      );
+      expect(both(SqlDialect.postgres), isNot(contains(ui)));
+      expect(
+        both(SqlDialect.mysql),
+        "json_set(json_insert(json_set(coalesce(`meta`, '{}'), "
+        r"""'$."ui"', json_extract(?, '$')), """
+        r"""'$."ui"."theme"', json_extract('{}', '$')), """
+        r"""'$."ui"."theme"."name"', ?)""",
+      );
+    });
+
+    test('an object in a value of the same update is made once', () {
+      String deep(SqlDialect dialect, int keys) {
+        final grammar = QueryGrammar.forDialect(dialect);
+        return grammar.jsonUpdate(grammar.wrap('meta'), [
+          (['n'], RawExpression('made_by(?)', [1])),
+          for (var i = 0; i < keys; i++) (['n', 'a', 'b', 'k$i'], i),
+        ], Compilation(grammar));
+      }
+
+      for (final dialect in [SqlDialect.postgres, SqlDialect.mysql]) {
+        final [one, two, three] = [
+          for (final keys in [1, 2, 3]) deep(dialect, keys),
+        ];
+        expect('made_by('.allMatches(three), hasLength(1), reason: three);
+        expect(three.length - two.length, two.length - one.length);
+      }
+      expect('json_insert('.allMatches(deep(.mysql, 9)), hasLength(1));
+      expect('(select '.allMatches(deep(.postgres, 9)), hasLength(2));
+    });
+
+    test('and again after a value that replaces it', () {
+      final grammar = QueryGrammar.forDialect(SqlDialect.mysql);
+      final sql = grammar.jsonUpdate(grammar.wrap('meta'), [
+        (['n', 'a', 'x'], 1),
+        (['n'], {'size': 12}),
+        (['n', 'a', 'y'], 2),
+        (['n', 'a', 'z'], 3),
+        (['n', 'a'], {'size': 13}),
+        (['n', 'a', 'w'], 4),
+      ], Compilation(grammar));
+      expect('json_insert('.allMatches(sql), hasLength(2), reason: sql);
+    });
+
+    test('and is as ever for one key, and for the items of a list', () {
+      expect(
+        written(SqlDialect.postgres, ['a']),
+        "jsonb_set(coalesce(\"meta\"::jsonb, '{}'::jsonb), '{\"a\"}', "
+        r'$1::jsonb)',
+      );
+      expect(
+        written(SqlDialect.mysql, ['a']),
+        r"""json_set(coalesce(`meta`, '{}'), '$."a"', ?)""",
+      );
+      for (final path in [
+        ['a[0]', 'b'],
+        ['a', '0', 'b'],
+      ]) {
+        for (final dialect in [SqlDialect.postgres, SqlDialect.mysql]) {
+          expect(
+            written(dialect, path),
+            isNot(anyOf(contains('insert'), contains('->'))),
+          );
+        }
+      }
+    });
+
     test('the path of a PostgreSQL update quotes its keys', () {
       final pg = QueryGrammar.forDialect(SqlDialect.postgres);
       expect(

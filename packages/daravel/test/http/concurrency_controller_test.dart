@@ -111,6 +111,17 @@ void main() {
       expect(read(running: 400, waiting: 290), 112);
     });
 
+    test('counts a handler once that waited for a quiet pool and then '
+        'worked', () {
+      start(ConcurrencyController(max: 10), 2);
+      final quiet = PoolUse(4);
+      pools.add(quiet);
+      quiet.waiting = 4;
+      read(running: 10, waiting: 6, elsewhere: 4, forMs: 25);
+      quiet.waiting = 0;
+      expect(read(running: 10, waiting: 6, forMs: 25), 6);
+    });
+
     test('never brings the limit below the pool and two: also when others '
         'hold its connections', () {
       expect(read(running: 16, waiting: 16), 12);

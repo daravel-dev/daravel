@@ -58,6 +58,8 @@ final class ModelQuery<T extends Model> implements Subquery {
     _withoutGlobalScopes = other._withoutGlobalScopes;
     _autoload = other._autoload;
     _only = other._only;
+    _within = other._within;
+    _given = other._given;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
   }
 
@@ -82,6 +84,12 @@ final class ModelQuery<T extends Model> implements Subquery {
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
   WhereClause Function()? _only;
+
+  // The loads without a constraint that this query is part of.
+  _PlainLoad? _within;
+
+  // What each model this query makes is given ([giveNew]).
+  Map<String, Object?> _given = const {};
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -167,6 +175,36 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// [QueryBuilder.orderByVectorDistance].
   ModelQuery<T> orderByVectorDistance(String column, List<num> vector) {
     builder.orderByVectorDistance(column, vector);
+    return this;
+  }
+
+  /// [QueryBuilder.selectVectorDistance].
+  ModelQuery<T> selectVectorDistance(
+    String column,
+    List<num> vector, {
+    String? alias,
+  }) {
+    builder.selectVectorDistance(column, vector, alias: alias);
+    return this;
+  }
+
+  /// [QueryBuilder.whereVectorDistanceLessThan].
+  ModelQuery<T> whereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) {
+    builder.whereVectorDistanceLessThan(column, vector, maxDistance);
+    return this;
+  }
+
+  /// [QueryBuilder.orWhereVectorDistanceLessThan].
+  ModelQuery<T> orWhereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) {
+    builder.orWhereVectorDistanceLessThan(column, vector, maxDistance);
     return this;
   }
 
@@ -809,7 +847,8 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   /// Only soft deleted models: `deleted_at IS NOT NULL` holds for the whole
   /// query from now on, also after [withTrashed], [withoutGlobalScopes]
-  /// and in [forceDelete].
+  /// and in [forceDelete]. On a model without soft deletes it changes
+  /// nothing that is read, and a bulk write after it is a [StateError].
   ModelQuery<T> onlyTrashed() {
     _onlyTrashed = true;
     _withTrashed = true;
@@ -961,14 +1000,14 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Filters on a `MorphTo` relation whose owner is one of [types] and
   /// matches [constraint] (called with each type).
   ModelQuery<T> whereHasMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint);
 
   /// [whereHasMorph] joined with `OR`.
   ModelQuery<T> orWhereHasMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint, boolean: 'OR');
@@ -976,14 +1015,14 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Rows whose `MorphTo` owner is one of [types] but does not match
   /// [constraint] (or no longer exists).
   ModelQuery<T> whereDoesntHaveMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(_morphTo(relation), types, constraint, not: true);
 
   /// [whereDoesntHaveMorph] joined with `OR`.
   ModelQuery<T> orWhereDoesntHaveMorph(
-    String relation,
+    Object relation,
     List<ModelDefinition<Model>> types, [
     MorphConstraint? constraint,
   ]) => _hasMorph(
@@ -1086,7 +1125,8 @@ final class ModelQuery<T extends Model> implements Subquery {
     return this;
   }
 
-  MorphTo _morphTo(String name) {
+  MorphTo _morphTo(Object named) {
+    final name = _relationName(named);
     final relation = definition.requireRelation(name);
     if (relation is! MorphTo) {
       throw StateError(
@@ -1098,11 +1138,12 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   /// `whereHas` + `with` with the same constraint.
   ModelQuery<T> withWhereHas(
-    String relation, [
+    Object relation, [
     RelationConstraint? constraint,
   ]) {
-    whereHas(relation, constraint);
-    _with[relation] = constraint;
+    final name = _relationName(relation);
+    whereHas(name.split(':').first, constraint);
+    _with.addAll(parseWith({name: constraint}));
     return this;
   }
 
@@ -1191,6 +1232,11 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// picked (`HasOne.ofMany`). [condition] is asked each time the query runs.
   @internal
   void holdOnly(WhereClause Function() condition) => _only = condition;
+
+  /// Has every model that this query makes hold [values], over what its
+  /// caller gives: the foreign key of the parent a relation's query is of.
+  @internal
+  void giveNew(Map<String, Object?> values) => _given = {..._given, ...values};
 
   /// The builder this query runs: a copy with the global scopes, the soft
   /// delete constraint and the `withCount` columns applied. The query itself
@@ -1408,7 +1454,10 @@ final class ModelQuery<T extends Model> implements Subquery {
     return models;
   }
 
-  /// Eager loads [wants] (possibly nested `a.b.c`) onto [models].
+  /// Eager loads [wants] (possibly nested `a.b.c`) onto [models]. A default
+  /// relation ([ModelDefinition.withRelations]) is not loaded again on the
+  /// rows it is being loaded on, when it comes back to all of them.
+
   Future<void> loadRelationsOn(
     List<Model> models,
     Map<String, RelationConstraint?> wants, {
@@ -1430,14 +1479,30 @@ final class ModelQuery<T extends Model> implements Subquery {
     }
     for (final entry in byRoot.entries) {
       final relation = definition.requireRelation(entry.key);
-      final own = rootConstraints[entry.key];
+      final asked = rootConstraints[entry.key];
+      // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
+      // out would bring the same rows again for each batch of parents.
+      final own = asked == null
+          ? null
+          : (ModelQuery<Model> query) =>
+                query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
+      // Null under a constraint, which can ask for less than the last time.
+      _PlainLoad? within;
+      if (own == null) {
+        final nested = entry.value.keys;
+        within = _PlainLoad(definition, entry.key, nested, _within, models);
+        if (within.isAgain) {
+          continue;
+        }
+      }
       await relation.eagerLoad(
         models,
         _db,
-        nested.isEmpty
+        nested.isEmpty && within == null
             ? own
             : (ModelQuery<Model> query) {
+                query._within = within;
                 refuseFuture(own?.call(query) as Object?);
                 // The children's own relations read these columns.
                 Relation.keepColumns(query.builder, query.tableName, [
@@ -1458,9 +1523,12 @@ final class ModelQuery<T extends Model> implements Subquery {
         }
         for (final MapEntry(key: childDefinition, value: children)
             in byDefinition.entries) {
-          await childDefinition
-              .query(db: _db)
-              .loadRelationsOn(children, entry.value, autoload: autoload);
+          final query = childDefinition.query(db: _db).._within = within;
+          await query.loadRelationsOn(
+            children,
+            entry.value,
+            autoload: autoload,
+          );
         }
       }
     }
@@ -1794,16 +1862,24 @@ final class ModelQuery<T extends Model> implements Subquery {
   // Writes
   // ---------------------------------------------------------------------------
 
-  /// Creates and saves a model.
+  /// Creates and saves a model. Of the query of a `hasMany`, `hasOne`,
+  /// `morphMany` or `morphOne` relation
+  /// (`user.relatedQuery<Post>('posts').create({...})`) it belongs to the
+  /// parent, as in Laravel, whatever [attributes] say; so does one that
+  /// [make], [firstOrNew], [firstOrCreate], [createOrFirst] and
+  /// [updateOrCreate] make.
   Future<T> create([Map<String, Object?> attributes = const {}]) async {
-    final model = definition.newInstance(attributes, _db);
+    final model = make(attributes);
     await model.save();
     return model;
   }
 
   /// Creates without saving.
-  T make([Map<String, Object?> attributes = const {}]) =>
-      definition.newInstance(attributes, _db);
+  T make([Map<String, Object?> attributes = const {}]) {
+    final model = definition.newInstance(attributes, _db);
+    _given.forEach(model.setAttr);
+    return model;
+  }
 
   /// The row matching [attributes], or one created with [values] too;
   /// when another request creates it first, that row (through
@@ -1813,7 +1889,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final query = _copy();
-    final key = {...attributes};
+    final key = _lookedFor(attributes);
     final rest = {...values};
     return await query._copy().where(key).first() ??
         await query.createOrFirst(key, rest);
@@ -1829,7 +1905,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
-    final key = {...attributes};
+    final key = _lookedFor(attributes);
     final query = _copy();
     try {
       return _db.inTransactionOn(definition.connection)
@@ -1854,17 +1930,31 @@ final class ModelQuery<T extends Model> implements Subquery {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
-    return await _copy().where(attributes).first() ?? make(row);
+    return await _copy().where(_lookedFor(attributes)).first() ?? make(row);
   }
+
+  /// [attributes] with what the relation gives in place of the caller's, as
+  /// in the model that [make] makes of them.
+  Map<String, Object?> _lookedFor(Map<String, Object?> attributes) => {
+    for (final MapEntry(:key, :value) in attributes.entries)
+      key: _given.containsKey(key) ? _given[key] : value,
+  };
 
   /// The row matching [attributes] updated with [values], or created with
   /// both; safe against a concurrent create (Laravel 12's
-  /// `updateOrCreate`).
+  /// `updateOrCreate`). Of the query of a relation, a key of the parent that
+  /// [attributes] name is the parent's in [values] too; one named in [values]
+  /// alone moves the row, as in Laravel.
   Future<T> updateOrCreate(
     Map<String, Object?> attributes,
     Map<String, Object?> values,
   ) async {
-    final changes = {...values};
+    final changes = {
+      for (final MapEntry(:key, :value) in values.entries)
+        key: attributes.containsKey(key) && _given.containsKey(key)
+            ? _given[key]
+            : value,
+    };
     final model = await firstOrCreate(attributes, values);
     if (!model.wasRecentlyCreated) {
       await model.update(changes);
@@ -1876,10 +1966,22 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// write of [kind] with [values]; one that throws stops the write.
   /// Returns the query to write: this one as it is now, a copy, so what the
   /// caller adds to it while the guards run is not part of the write.
+  ///
+  /// A write to soft deleted rows alone ([restore], or one after
+  /// [onlyTrashed]) of a model without soft deletes is a [StateError]:
+  /// nothing would hold it to them, and it would reach every row.
   Future<ModelQuery<T>> _guard(
     BulkWriteKind kind,
     Map<String, Object?> values,
   ) async {
+    if (!definition.softDeletes &&
+        (_onlyTrashed || kind == BulkWriteKind.restore)) {
+      throw StateError(
+        'Model [${definition.table}] does not use soft deletes: '
+        '${_onlyTrashed ? 'onlyTrashed()' : 'restore()'} would write rows '
+        'that were never deleted.',
+      );
+    }
     final query = ModelQuery<T>._copyOf(this);
     final guards = definition.bulkWriteGuards;
     if (guards.isNotEmpty) {
@@ -1948,7 +2050,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
   /// say (Laravel's `restore` writes every matching row). The query itself
-  /// is left as it is.
+  /// is left as it is. A [StateError] on a model without soft deletes.
   Future<int> restore() async {
     final written = {
       definition.deletedAt: null,
@@ -2057,6 +2159,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
       .._only = _only
+      .._given = _given
       .._withoutNamedScopes.addAll(_withoutNamedScopes);
     final alias = _tableAlias;
     if (alias != null) {
@@ -2096,6 +2199,53 @@ final class ModelQuery<T extends Model> implements Subquery {
 /// A `with{Count,Sum,Avg,Min,Max,Exists}` column: relation, function,
 /// column, alias and constraint.
 typedef _Aggregate = (String, String, String, String, RelationConstraint?);
+
+/// The load of a relation without a constraint, and the one it is part of.
+/// What it brings follows from the definitions and the row alone, so the same
+/// load on the same rows inside itself would go on without end: two models
+/// whose `withRelations` name each other. Any other rows, some of the same
+/// among them, can end by themselves: a tree of which one query read more
+/// than one level is not cut. Not those that are deeper inside loads like
+/// theirs than these have rows: each has come back to itself on its way.
+final class _PlainLoad {
+  _PlainLoad(this.definition, this.name, this.nested, this.around, this.models);
+
+  final ModelDefinition<Model> definition;
+  final String name;
+
+  /// The relations asked for under it.
+  final Iterable<String> nested;
+  final _PlainLoad? around;
+  final List<Model> models;
+
+  /// The rows it loads on, made when it is met again: by their keys, and one
+  /// without a key by all it holds.
+  late final Set<Object?> _rows = {
+    for (final model in models) model.key ?? '${model.attributes}',
+  };
+
+  /// Whether it is part of the same load on the same rows.
+  bool get isAgain {
+    var depth = 1;
+    Set<Object?>? rows;
+    for (var outer = around; outer != null; outer = outer.around) {
+      if (!identical(outer.definition, definition) ||
+          outer.name != name ||
+          outer.nested.length != nested.length ||
+          !nested.every(outer.nested.contains)) {
+        continue;
+      }
+      if (outer._rows.length == _rows.length &&
+          outer._rows.containsAll(_rows)) {
+        return true;
+      }
+      depth++;
+      (rows ??= {..._rows}).addAll(outer._rows);
+    }
+    // Rings of 5, 7 and 11 rows are the same rows after 385 levels only.
+    return rows != null && depth > rows.length;
+  }
+}
 
 /// The settings of a [ModelQuery] that decide which rows it reaches, besides
 /// its where conditions: the trash flags, the global scopes left out, and

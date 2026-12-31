@@ -16,6 +16,34 @@ final class _Paper extends Model {
   ModelDefinition<_Paper> get modelDefinition => _Paper.definition;
 }
 
+final class _Draft extends Model {
+  static final ModelDefinition<_Draft> definition = ModelDefinition<_Draft>(
+    table: 'drafts',
+    factory: _Draft.new,
+    fillable: ['id', 'title'],
+    keyType: KeyType.manualInt,
+    softDeletes: true,
+    observers: const [_DraftEar()],
+  );
+
+  static final List<String> heard = [];
+  static Future<void> Function(ModelEvent event, _Draft model)? act;
+
+  @override
+  ModelDefinition<_Draft> get modelDefinition => _Draft.definition;
+}
+
+final class _DraftEar extends ModelObserver<_Draft> {
+  const _DraftEar();
+
+  @override
+  Future<bool?> handle(ModelEvent event, _Draft model) async {
+    _Draft.heard.add(event.name);
+    await _Draft.act?.call(event, model);
+    return null;
+  }
+}
+
 void main() {
   late DatabaseManager db;
   ModelQuery<_Paper> papers() => _Paper.definition.query(db: db);
@@ -35,6 +63,12 @@ void main() {
       table.id();
       table.string('title');
       table.timestamps();
+    });
+    await SchemaBuilder(await db.executor()).create('drafts', (table) {
+      table.unsignedBigInteger('id').primary();
+      table.string('title').nullable();
+      table.timestamps();
+      table.softDeletes();
     });
   });
   tearDown(() => db.closeAll());
@@ -64,6 +98,89 @@ void main() {
     expect(await model.save(), isTrue);
     expect(model.exists, isTrue);
     expect(await titles(), ['Two']);
+  });
+
+  test('restore() of a model deleted for good, or never saved, writes '
+      'nothing and tells nobody', () async {
+    final model = await _Draft.definition.query(db: db).create({
+      'id': 42,
+      'title': 'One',
+    });
+    await model.delete();
+    await model.forceDelete();
+    _Draft.heard.clear();
+    expect(await model.restore(), isFalse);
+    expect(model.exists, isFalse);
+    expect(await db.table('drafts').count(), 0);
+
+    final made = _Draft.definition.query(db: db).make({'id': 43});
+    expect(await made.restore(), isFalse);
+    expect(await db.table('drafts').count(), 0);
+    expect(_Draft.heard, isEmpty);
+  });
+
+  for (final during in [ModelEvent.restoring, ModelEvent.saving]) {
+    test('restore() of a model that a ${during.name} observer deletes for '
+        'good writes nothing', () async {
+      final model = await _Draft.definition.query(db: db).create({
+        'id': 42,
+        'title': 'One',
+      });
+      await model.delete();
+      addTearDown(() => _Draft.act = null);
+      _Draft.act = (event, model) async {
+        if (event == during) {
+          await model.forceDelete();
+        }
+      };
+      _Draft.heard.clear();
+      expect(await model.restore(), isFalse);
+      expect(model.exists, isFalse);
+      expect(await db.table('drafts').count(), 0);
+      expect(_Draft.heard, isNot(contains('restored')));
+    });
+  }
+
+  test('nor one that an observer restores itself and then deletes for '
+      'good', () async {
+    final model = await _Draft.definition.query(db: db).create({
+      'id': 42,
+      'title': 'One',
+    });
+    await model.delete();
+    addTearDown(() => _Draft.act = null);
+    var once = true;
+    _Draft.act = (event, model) async {
+      if (event == ModelEvent.saving && once) {
+        once = false;
+        await model.restore();
+        await model.forceDelete();
+      }
+    };
+    expect(await model.restore(), isFalse);
+    expect(model.exists, isFalse);
+    expect(await db.table('drafts').count(), 0);
+  });
+
+  test('an observer of restore() that deletes the model for good can save it '
+      'again', () async {
+    final model = await _Draft.definition.query(db: db).create({
+      'id': 42,
+      'title': 'One',
+    });
+    await model.delete();
+    addTearDown(() => _Draft.act = null);
+    var once = true;
+    _Draft.act = (event, model) async {
+      if (event == ModelEvent.saving && once) {
+        once = false;
+        await model.forceDelete();
+        expect(await model.saveQuietly(), isTrue);
+      }
+    };
+    await model.restore();
+    expect(model.exists, isTrue);
+    expect(await db.table('drafts').whereNull('deleted_at').count(), 1);
   });
 
   test('refresh() gives a model without a row back as it is', () async {

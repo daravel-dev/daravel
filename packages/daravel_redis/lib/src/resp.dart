@@ -69,7 +69,7 @@ final class RedisUnavailableException extends RedisCommandException
       // Before Redis 7 a script that a replica stopped at its first write.
       'ERR'
           when message.startsWith('ERR Error running script') &&
-              message.contains(' -READONLY ') =>
+              message.contains(" -READONLY You can't write") =>
         RedisUnavailableException(message, code: 'READONLY'),
       _ => error,
     };

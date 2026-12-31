@@ -141,6 +141,19 @@ void main() {
     expect(toMinorUnits(500, 'JPY'), 500);
   });
 
+  test('a currency without decimals is rounded from the amount that the '
+      "order's column holds", () {
+    // DECIMAL(15,2) makes 10000.50 of it, and the notification is compared
+    // with that.
+    expect(toMinorUnits(10000.499, 'VND'), toMinorUnits(10000.5, 'VND'));
+    expect(toMinorUnits(10000.499, 'VND'), 10001);
+    expect(toMinorUnits(10000.49, 'VND'), 10000);
+    expect(toMinorUnits(-10000.499, 'JPY'), -10001);
+    expect(toMinorUnits(10000, 'JPY'), 10000);
+    // Whole already: times 100 it is more than 64 bits hold.
+    expect(toMinorUnits(1 << 62, 'JPY'), 1 << 62);
+  });
+
   test('minor units round like the decimal amount stored for the order', () {
     expect(toMinorUnits(1.005, 'USD'), 101);
     expect(toMinorUnits(-0.145, 'usd'), -15);
@@ -206,6 +219,77 @@ void main() {
         });
       },
     );
+
+    test('Midtrans gets the first 50 characters of an item name, none of them '
+        'cut in half', () async {
+      await app.run(() async {
+        final http = Http.fake({
+          'app.sandbox.midtrans.com/snap/v1/transactions': Http.response({
+            'token': 'snap-token',
+            'redirect_url': 'https://app.sandbox.midtrans.com/snap/v4/x',
+          }, 201),
+        });
+        await MidtransGateway(serverKey: serverKey).create(
+          PaymentRequest(
+            orderId: 'ORDER-42',
+            amount: 1000,
+            items: [PaymentItem(name: '${'a' * 49}🎁 gift', price: 1000)],
+          ),
+        );
+        final body =
+            jsonDecode(http.recorded.single.body) as Map<String, Object?>;
+        final items = body['item_details']! as List<Object?>;
+        expect(
+          (items.single! as Map<String, Object?>)['name'],
+          '${'a' * 49}🎁',
+        );
+      });
+    });
+
+    test('an amount worked out with doubles is a whole one', () async {
+      // 11 % tax on a price of 100000.
+      const amount = 100000 * 1.11;
+      expect('$amount', '111000.00000000001');
+      const request = PaymentRequest(
+        orderId: 'ORDER-42',
+        amount: amount,
+        items: [PaymentItem(name: 'Kursus', price: amount)],
+      );
+      await app.run(() async {
+        final http = Http.fake({
+          'app.sandbox.midtrans.com/*': Http.response({
+            'token': 'snap-token',
+            'redirect_url': 'https://app.sandbox.midtrans.com/snap/v4/x',
+          }, 201),
+          'api.xendit.co/*': Http.response({
+            'id': 'inv-1',
+            'invoice_url': 'https://checkout-staging.xendit.co/web/inv-1',
+          }),
+        });
+        await XenditGateway(secretKey: 'x', callbackToken: 't').create(request);
+        await MidtransGateway(serverKey: serverKey).create(request);
+        final [xendit, midtrans] = [
+          for (final sent in http.recorded)
+            jsonDecode(sent.body) as Map<String, Object?>,
+        ];
+        expect(xendit['amount'], 111000);
+        expect((xendit['items']! as List<Object?>).single, {
+          'name': 'Kursus',
+          'quantity': 1,
+          'price': 111000,
+        });
+        expect(midtrans['transaction_details'], {
+          'order_id': 'ORDER-42',
+          'gross_amount': 111000,
+        });
+        expect(
+          () =>
+              MidtransGateway(serverKey: serverKey)
+                  .create(const PaymentRequest(orderId: 'X', amount: 10.01)),
+          throwsArgumentError,
+        );
+      });
+    });
 
     test('Stripe Checkout: form fields, amounts in minor units', () async {
       await app.run(() async {

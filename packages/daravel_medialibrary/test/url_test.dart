@@ -1109,6 +1109,80 @@ void main() {
       });
     });
 
+    test('part of a file is not taken for the whole of it', () async {
+      final app = await booted();
+      final whole = jpeg(8, 8);
+      for (final (path, range) in [
+        ('/part.jpg', 'bytes 0-99/10000'),
+        ('/unknown.jpg', 'bytes 0-${whole.length - 1}/*'),
+        ('/none.jpg', null),
+        ('/short.jpg', 'bytes 0-9999/10000'),
+        ('/chunked.jpg', 'bytes 0-9999/10000'),
+        ('/whole.jpg', 'bytes 0-${whole.length - 1}/${whole.length}'),
+      ]) {
+        server.routes[path] = (request) async {
+          final response = request.response..statusCode = 206;
+          if (range != null) {
+            response.headers.set('content-range', range);
+          }
+          if (path != '/chunked.jpg') {
+            response.contentLength = whole.length;
+          }
+          response.add(whole);
+          await response.close();
+        };
+      }
+      await app.run(() async {
+        final owner = await Photo.definition.query().create({'title': 'A'});
+        for (final path in [
+          '/part.jpg',
+          '/unknown.jpg',
+          '/none.jpg',
+          '/short.jpg',
+          '/chunked.jpg',
+        ]) {
+          await expectLater(
+            owner.addMediaFromUrl(url(path)),
+            throwsA(
+              isA<UnreachableUrl>().having(
+                (e) => e.reason,
+                'reason',
+                'the server sent only part of the file (status 206)',
+              ),
+            ),
+            reason: path,
+          );
+        }
+        final media = await (await owner.addMediaFromUrl(url('/whole.jpg')))
+            .toMediaCollection();
+        expect(media.size, whole.length);
+      });
+    });
+
+    test('a body that grows over MEDIA_MAX_FILE_SIZE among its first bytes '
+        'and then stalls is refused at once', () async {
+      final app = await booted(env: {'MEDIA_MAX_FILE_SIZE': '1000'});
+      final end = Completer<void>();
+      server.routes['/stalls'] = (request) async {
+        final response = request.response
+          ..bufferOutput = false
+          ..add(Uint8List(1001));
+        await response.flush();
+        await end.future;
+        await response.close();
+      };
+      addTearDown(end.complete);
+      await app.run(() async {
+        final owner = await Photo.definition.query().create({'title': 'A'});
+        await expectLater(
+          owner
+              .addMediaFromUrl(url('/stalls'))
+              .timeout(const Duration(seconds: 5)),
+          throwsA(isA<FileCannotBeAdded>()),
+        );
+      });
+    });
+
     test('a compressed response is refused: nothing is decompressed', () async {
       final app = await booted();
       serve(
@@ -1197,11 +1271,14 @@ void main() {
       };
       await app.run(() async {
         final owner = await Photo.definition.query().create({'title': 'A'});
-        final adder = await owner.addMediaFromUrl(url('/endless'));
-        await expectLater(
-          adder.toMediaCollection(),
-          throwsA(isA<FileCannotBeAdded>()),
-        );
+        // Refused by the first call where the bytes it looks at are past the
+        // limit already (they come in pieces of any size), else by the second.
+        Future<void> add() async {
+          final adder = await owner.addMediaFromUrl(url('/endless'));
+          await adder.toMediaCollection();
+        }
+
+        await expectLater(add(), throwsA(isA<FileCannotBeAdded>()));
         expect(await Media.query().count(), 0);
         expect(storedFiles(), isEmpty);
       });

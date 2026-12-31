@@ -92,7 +92,10 @@ abstract class Job {
   /// takes it, unless the next dispatch replaces it before that.
   Duration? get debounceMaxWait => null;
 
-  /// The id that groups debounced dispatches; empty for no debounce.
+  /// The id that groups debounced dispatches, such as that of the customer a
+  /// job updates. Empty (the default), all dispatches of the class are one
+  /// group, whatever they hold, and only the last of them runs, as in Laravel.
+  /// For a job that is not to be debounced, [debounceFor] is null.
   String get debounceId => '';
 
   /// Human readable name (`displayName` in the payload).

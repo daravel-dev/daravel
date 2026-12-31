@@ -811,6 +811,10 @@ final class _Lease {
   final int expiresAt;
 }
 
+/// What came of a lease request: whether the answer came before its window
+/// was over, and the refusal when no hit was left.
+typedef _Answered = ({bool inTime, RateLimitResult? refused});
+
 /// Process-wide counters via the coordinator. An attempt the coordinator
 /// cannot count (an error, a timeout) is counted in this isolate's memory and
 /// [onError] is notified, so an overloaded coordinator neither takes the site
@@ -895,8 +899,8 @@ final class ProcessRateLimitStore implements RateLimitStore {
 
   /// The lease request in flight per key (single flight). [clear] and
   /// [flush] take it away: what it answers is of the count that is gone.
-  final Map<String, SharedResult<bool>> _acquiring =
-      <String, SharedResult<bool>>{};
+  final Map<String, SharedResult<_Answered>> _acquiring =
+      <String, SharedResult<_Answered>>{};
 
   /// Attempts waiting for the lease request of their key.
   final Map<String, int> _waiting = <String, int>{};
@@ -1012,18 +1016,26 @@ final class ProcessRateLimitStore implements RateLimitStore {
     Duration decay,
   ) async {
     var tooLate = false;
+    // Whether the coordinator has just answered this attempt: what it
+    // granted is spent then even if the lease is over by now, and what it
+    // refused is refused even if nobody remembers it ([leaseTtl] and
+    // [blockedCacheTtl] are for the attempts after this one). Asking again
+    // would be for ever.
+    var answered = false;
     while (true) {
       final now = ProcessClock.now;
       final blocked = _blocked[key];
       if (blocked != null) {
-        if (now < blocked.$1) {
+        if (now >= blocked.$1) {
+          _blocked.remove(key);
+        } else if (blocked.$2.limit == maxAttempts) {
           return blocked.$2;
         }
-        _blocked.remove(key);
       }
       final lease = _leases[key];
       if (lease != null) {
-        if (now >= lease.expiresAt || lease.limit != maxAttempts) {
+        if (now >= (answered ? lease.grant._end : lease.expiresAt) ||
+            lease.limit != maxAttempts) {
           _retire(key, lease, usedUp: false);
         } else if (lease.tokens > 0) {
           lease.tokens--;
@@ -1051,14 +1063,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
       // Single flight: concurrent misses wait for the request in flight
       // and spend its lease, instead of each leasing (and overwriting) its
       // own batch.
-      final bool inTime;
+      final _Answered answer;
       final inFlight = _acquiring[key];
       if (inFlight != null) {
         _waiting[key] = (_waiting[key] ?? 0) + 1;
         try {
           // Its error, if any, raised here in this caller's zone: the
           // attempts of other requests wait on it too.
-          inTime = await inFlight.value;
+          answer = await inFlight.value;
         } finally {
           final left = (_waiting[key] ?? 1) - 1;
           if (left > 0) {
@@ -1068,9 +1080,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
           }
         }
       } else {
-        inTime = await _request(key, maxAttempts, decay);
+        answer = await _request(key, maxAttempts, decay);
       }
-      if (!inTime) {
+      final refused = answer.refused;
+      if (refused != null && refused.limit == maxAttempts) {
+        return refused;
+      }
+      answered = answer.inTime;
+      if (!answer.inTime) {
         // The window was over when the answer came, so the next answer is of
         // a new one. That one over too: a window shorter than the way to the
         // coordinator, for which no answer comes in time.
@@ -1087,12 +1104,16 @@ final class ProcessRateLimitStore implements RateLimitStore {
 
   /// Asks for a lease of [key], for every attempt that comes for it
   /// meanwhile; whether the answer came before the window it is of was over.
-  Future<bool> _request(String key, int maxAttempts, Duration decay) async {
+  Future<_Answered> _request(
+    String key,
+    int maxAttempts,
+    Duration decay,
+  ) async {
     // Shared with the concurrent misses of other requests, so it never
     // fails as a future (an error would not reach a request waiting from
     // another zone, which would hang instead of failing open).
-    late final SharedResult<bool> acquiring;
-    acquiring = SharedResult<bool>(
+    late final SharedResult<_Answered> acquiring;
+    acquiring = SharedResult<_Answered>(
       () => _acquire(
         key,
         maxAttempts,
@@ -1114,8 +1135,8 @@ final class ProcessRateLimitStore implements RateLimitStore {
   /// or the attempts waiting for them, whichever is larger, up to
   /// [maxLease]. Stores the lease, or the block when none is left, unless
   /// the key was cleared meanwhile (not [wanted] any more) or the window is
-  /// over; false for the latter.
-  Future<bool> _acquire(
+  /// over; not in time for the latter.
+  Future<_Answered> _acquire(
     String key,
     int maxAttempts,
     Duration decay,
@@ -1158,10 +1179,10 @@ final class ProcessRateLimitStore implements RateLimitStore {
       // ask again. The coordinator takes the hits back where the count is
       // still that one.
       _release(key, grant.granted, grant);
-      return true;
+      return (inTime: true, refused: null);
     }
     if (left <= 0) {
-      return false;
+      return (inTime: false, refused: null);
     }
     if (grant.granted == 0) {
       final result = RateLimitResult(
@@ -1178,7 +1199,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
       _blocked[key] = (now + (left < ttl ? left : ttl), result);
       _batch.remove(key);
       _startReaper();
-      return true;
+      return (inTime: true, refused: result);
     }
     final replaced = _leases[key];
     if (replaced != null) {
@@ -1194,7 +1215,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
       now + (left < ttl ? left : ttl),
     );
     _startReaper();
-    return true;
+    return (inTime: true, refused: null);
   }
 
   /// Starts the timer that retires expired leases and blocks.
@@ -1257,9 +1278,14 @@ final class ProcessRateLimitStore implements RateLimitStore {
 
   /// Asks the coordinator, or [own] when it does not answer: [attempt] counts
   /// there meanwhile. Throws instead when [failClosed].
-  Future<int> _ask(RateLimitMessage message, int Function() own) async {
+  Future<int> _ask(
+    RateLimitMessage message,
+    int Function() own, {
+    int Function(int answer)? answered,
+  }) async {
     try {
-      return await _call(message) as int;
+      final answer = await _call(message) as int;
+      return answered == null ? answer : answered(answer);
     } on CoordinatorException catch (error) {
       if (failClosed) {
         rethrow;
@@ -1270,27 +1296,57 @@ final class ProcessRateLimitStore implements RateLimitStore {
   }
 
   @override
-  Future<int> attempts(String key, Duration decay) => _ask(
-    RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
-    () => _own.attemptsSync(key, decay),
-  );
+  Future<int> attempts(String key, Duration decay) {
+    final lease = _leases[key];
+    return _ask(
+      RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
+      () => _own.attemptsSync(key, decay),
+      answered: (counted) {
+        final spent = counted - _unspent(key, lease);
+        return spent < 0 ? 0 : spent;
+      },
+    );
+  }
+
+  /// The hits of [key] that the coordinator counts as made, and this worker
+  /// still holds: no attempt yet. Those another worker holds stay counted
+  /// until it spends them or gives them back ([leaseTtl]). [asked] is the
+  /// lease there was when the coordinator was asked: of a later one nobody
+  /// knows whether the answer counts it, and too many attempts are better
+  /// than too few.
+  int _unspent(String key, _Lease? asked) =>
+      asked == null ||
+          !identical(asked, _leases[key]) ||
+          ProcessClock.now >= asked.grant._end
+      ? 0
+      : asked.tokens;
 
   @override
   Future<Duration> availableIn(
     String key,
     int maxAttempts,
     Duration decay,
-  ) async => Duration(
-    milliseconds: await _ask(
-      RateLimitMessage(
-        'availableIn',
-        key,
-        max: maxAttempts,
-        decayMs: decay.inMilliseconds,
+  ) async {
+    return Duration(
+      milliseconds: await _ask(
+        RateLimitMessage(
+          'availableIn',
+          key,
+          max: maxAttempts,
+          decayMs: decay.inMilliseconds,
+        ),
+        () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
+        // The next attempt spends one of them, if it is of the same limit:
+        // also of a lease that came after the coordinator was asked.
+        answered: (left) {
+          final lease = _leases[key];
+          return lease?.limit == maxAttempts && _unspent(key, lease) > 0
+              ? 0
+              : left;
+        },
       ),
-      () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
-    ),
-  );
+    );
+  }
 
   /// Forgets the attempts of [key]. When the coordinator does not answer in
   /// time, [onError] is told and only what this isolate counted is surely
@@ -1470,7 +1526,10 @@ final class ThrottleRequestsException extends HttpException {
 /// `throttle:60,1` (max attempts, decay minutes) or `throttle:api`
 /// (named limiter). Adds `X-RateLimit-Limit`/`X-RateLimit-Remaining` to
 /// responses and answers 429 with `Retry-After` when exceeded.
-final class ThrottleMiddleware implements RunsBeforeBindings {
+final class ThrottleMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.throttle;
+
   /// [maxAttempts] per [decay], or the limiter named [limiterName].
   const ThrottleMiddleware({
     this.maxAttempts = 60,

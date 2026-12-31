@@ -128,7 +128,7 @@ void main() {
       dir
           .listSync(recursive: true)
           .whereType<File>()
-          .single
+          .singleWhere((file) => file.path.endsWith('.json'))
           .writeAsStringSync('');
       expect(await handler.read('id'), isNull);
       await handler.write('id', 'new');

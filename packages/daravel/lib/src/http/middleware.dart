@@ -36,6 +36,44 @@ abstract interface class TerminableMiddleware implements Middleware {
 /// these on a route, or first when it has none.
 abstract interface class RunsBeforeBindings implements Middleware {}
 
+/// Middleware that reads what the route bindings bound, as `can` does (the
+/// entries below `SubstituteBindings` in Laravel's `$middlewarePriority`).
+/// It runs after every [RunsBeforeBindings] of its route, wherever the
+/// route names it.
+abstract interface class RunsAfterBindings implements Middleware {
+  /// The names of the route parameters it reads.
+  List<String> get boundParameters;
+}
+
+/// The middleware before the bindings that Laravel's `$middlewarePriority`
+/// names, in the order they run on a route ([PrioritizedMiddleware]).
+enum MiddlewarePriority {
+  /// Laravel's `EncryptCookies`.
+  encryptCookies,
+
+  /// Laravel's `StartSession`.
+  startSession,
+
+  /// Laravel's `AuthenticatesRequests` (`auth`).
+  authenticate,
+
+  /// Laravel's `ThrottleRequests` (`throttle`).
+  throttle,
+
+  /// Laravel's `AuthenticatesSessions` (`auth.session`).
+  authenticateSession,
+}
+
+/// Route middleware with a place in Laravel's order: on a route it runs
+/// before those with a later [priority], in whatever order the route names
+/// them. A middleware of an application that authenticates in place of
+/// `auth` implements this, as one in Laravel implements
+/// `AuthenticatesRequests`.
+abstract interface class PrioritizedMiddleware implements RunsBeforeBindings {
+  /// Its place.
+  MiddlewarePriority get priority;
+}
+
 /// Middleware backed by a closure.
 final class FunctionalMiddleware implements Middleware {
   /// Middleware from a function: `FunctionalMiddleware((request, next) =>
@@ -221,7 +259,9 @@ final class MiddlewareRegistry {
       _groups[name] = List<Object>.of(entries);
 
   /// Orders resolved middleware by type: types listed here run first, in
-  /// this order; other middleware keeps its relative order afterwards.
+  /// this order; other middleware keeps its relative order afterwards: on a
+  /// route the one of Laravel's `$middlewarePriority`
+  /// ([PrioritizedMiddleware], [RunsAfterBindings]), which needs no call.
   void priority(List<Type> order) {
     _priority = List<Type>.of(order);
     _ordered = null;
@@ -294,6 +334,46 @@ final class MiddlewareRegistry {
   List<Middleware> applyPriority(List<Middleware> middleware) =>
       applyPriorityOrder(_priority, middleware);
 
+  /// [middleware] of a route in the order of Laravel's
+  /// `$middlewarePriority`, as its `SortedMiddleware` makes it: one that has
+  /// to run before the last one named so far goes right before that one, and
+  /// what the list does not name stays where it was written. A
+  /// [RunsBeforeBindings] without a place in the list only goes before a
+  /// [RunsAfterBindings].
+  @internal
+  static List<Middleware> inLaravelOrder(List<Middleware> middleware) {
+    final after = MiddlewarePriority.values.length;
+    final sorted = List<Middleware>.of(middleware);
+    var last = 0;
+    var lastRank = -1;
+    for (var i = 0; i < sorted.length; i++) {
+      final layer = sorted[i];
+      final int rank;
+      if (layer is PrioritizedMiddleware) {
+        rank = layer.priority.index;
+      } else if (layer is RunsAfterBindings) {
+        rank = after;
+      } else if (layer is RunsBeforeBindings && lastRank == after) {
+        rank = after - 1;
+      } else {
+        continue;
+      }
+      if (rank < lastRank) {
+        sorted
+          ..removeAt(i)
+          ..insert(last, layer);
+        // From the start again, as Laravel does: it may have to go further.
+        i = -1;
+        last = 0;
+        lastRank = -1;
+        continue;
+      }
+      last = i;
+      lastRank = rank;
+    }
+    return sorted;
+  }
+
   /// The order [priority] set last; a later call sets another list, so
   /// this one stays as it is.
   @internal
@@ -348,7 +428,7 @@ final class RequestIdMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) {
     if (response.isOwn) {
-      response.headers.set('x-request-id', request.id);
+      response.headers.setChecked('x-request-id', request.id);
       return response;
     }
     return response.withHeader('x-request-id', request.id);

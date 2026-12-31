@@ -1221,7 +1221,6 @@ final class Score extends Model {
         ['migrate', '--seed'],
         ['migrate', '--help'],
         ['serve', '--watch'],
-        ['make:e2e', 'login'],
       ]) {
         expect(
           GlobalDartisanRunner.delegates(args, inProject: true),

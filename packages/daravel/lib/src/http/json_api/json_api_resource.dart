@@ -132,6 +132,10 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   bool _includesLoaded = false;
 
   List<_Include>? _includes;
+
+  /// The query [_includes] is for: another one asks for other relations. It
+  /// knows its request, which a resource that is kept must not keep with it.
+  WeakReference<JsonApiQuery>? _compiledFor;
   Map<String, Object?> _identifiers = const {};
 
   String _id(Request? request) {
@@ -150,9 +154,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
       _requested ?? (_includesLoaded ? .none : query.included);
 
   void _compile(JsonApiQuery query) {
-    if (_includes != null) {
+    if (_includes != null && identical(_compiledFor?.target, query)) {
       return;
     }
+    _compiledFor = WeakReference(query);
+    _identifiers = const {};
     final includes = _includes = <_Include>[];
     final model = resource;
     if (model is! Model) {
@@ -296,6 +302,10 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   ) async {
     if (resources.isEmpty) {
       return;
+    }
+    for (final resource in resources) {
+      // Compiled before the load below, it would miss what that brings.
+      resource._includes = null;
     }
     final query = JsonApiQuery.of(request);
     final first = resources.first;

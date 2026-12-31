@@ -1,5 +1,5 @@
 <!-- source: permissions.md -->
-<!-- sha256:2c70ba7b0908 -->
+<!-- sha256:0ab05b7765da -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -23,13 +23,17 @@ Application createApp() => Application.configure(basePath: basePath)
 ```
 
 `CreatePermissionTables` membuat `roles`, `permissions`, `model_has_roles`,
-`model_has_permissions`, dan `role_has_permissions` dengan kolom, key, dan
-nama index dari Spatie, dan tidak melakukan apa pun bila `permissions` sudah
-ada, sehingga database yang sudah menjalankan migration Spatie tetap
-memakainya.
+`model_has_permissions`, dan `role_has_permissions` dengan kolom, key, dan nama
+index dari Spatie, dan tidak melakukan apa pun bila `permissions` sudah ada,
+sehingga database yang sudah menjalankan migration Spatie tetap memakainya.
+Rollback juga membiarkan tabel-tabel itu bila tabel `migrations` mencatat
+migration tersebut (`<timestamp>_create_permission_tables`), dan selain itu
+menghapusnya beserta isinya. Bila hanya sebagian tabel lainnya yang ada (run di
+MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
+belum ada.
 
 ## Model
-<!-- sha256:ba6c17f116d5 -->
+<!-- sha256:76c4cb5e7150 -->
 
 ```dart
 final class User extends Model with AuthenticatableModel, HasRoles {
@@ -77,12 +81,24 @@ await user.revokePermissionTo('posts.publish');
 ```
 <!-- /include -->
 
+`syncRoles` dan `syncPermissions` berjalan dalam transaksi yang lebih dulu
+mengunci baris model itu sendiri, jadi dari dua sync untuk satu model pada saat
+yang sama, yang belakangan menunggu lalu mengganti apa yang diberikan yang
+lain. Model yang tabelnya ada di koneksi lain daripada tabel permission tidak
+punya kunci itu: ia bisa tetap memegang pemberian keduanya. Begitu juga model
+yang di-sync di PostgreSQL dalam transaksi Anda sendiri dengan isolation level
+`REPEATABLE READ`: transaksi itu tidak melihat apa yang di-commit sejak ia
+mulai. Di MySQL dan MariaDB, sync dalam transaksi Anda sendiri juga bisa
+membuat perubahan pada model lain menunggu sampai Anda commit, jadi buatlah
+transaksi itu singkat.
+
 Seperti di Spatie, role atau permission harus ada sebelum diberikan:
 `assignRole` melempar `RoleDoesNotExist` dan `givePermissionTo` melempar
 `PermissionDoesNotExist` untuk nama yang tidak ada barisnya.
 `hasPermissionTo` juga melempar `PermissionDoesNotExist` untuk permission
 yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
-`checkPermissionTo` menjawab `false`. `hasDirectPermission` dan
+`checkPermissionTo` menjawab `false`, seperti keduanya bila wildcard aktif.
+`hasDirectPermission` dan
 `role.hasPermissionTo` menjawab `false` untuk nama seperti itu, sedangkan
 Spatie melempar exception. `givePermissionTo` juga menerima id
 (`givePermissionTo(3)`). `Role.create` menolak duplikat
@@ -279,7 +295,7 @@ berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
 ulang ini berhenti bila proses yang membuat perubahan berakhir.
 
 ## Teams
-<!-- sha256:9804bcb5e31b -->
+<!-- sha256:c015e1eccf96 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -401,7 +417,8 @@ team `1`, seperti migration Spatie: pindahkan dengan `UPDATE` bila team
 pertama Anda punya key lain. `model_has_roles` dan `model_has_permissions`
 masing-masing disalin ke tabel baru, karena primary key tidak bisa diubah
 di tempat pada semua database; kolom team-nya tetap ber-default `1`, seperti
-yang diberikan migration Spatie. Setiap langkah dilewati bila sudah
+yang diberikan migration Spatie, dan kolom lainnya tetap memakai tipe,
+panjang, dan collation semula (di SQLite, milik tabel baru). Setiap langkah dilewati bila sudah
 selesai, sehingga run yang berhenti di tengah (MySQL tidak bisa
 membatalkan perubahan schema) diselesaikan oleh run berikutnya; unique
 index lama di `roles` dicari dari kolomnya, apa pun namanya, dan pivot
@@ -428,7 +445,18 @@ setiap perubahan schema, dan pembangunan ulang itu tidak bisa berjalan di
 dalam transaksi. Rollback `AddPermissionTeamFields` membiarkan tabelnya apa
 adanya, seperti milik migration Spatie: kolom team, index di bawah, dan semua
 pemberian tetap ada, dan `migrate` berikutnya mendapati setiap langkah sudah
-selesai.
+selesai. Yang mematikan team adalah `PERMISSION_TEAMS`: tanpa itu tidak ada
+yang membaca team, sehingga role yang diberikan di satu team berlaku di mana
+saja, dan role yang sama yang diberikan kepada satu model di dua team menjadi
+satu. Rollback itu mencatat peringatan yang menghitung keduanya bila role atau
+permission diberikan di lebih dari satu team (model yang tersimpan dengan dua
+tipe, alias morph dan class-nya, dihitung sebagai dua di sana); cabut yang
+tidak boleh berlaku sebelum Anda mematikan team. Yang diberikan sejak saat itu
+tidak menyebut team. Di pivot yang di-upgrade `AddPermissionTeamFields`, ia
+masuk ke team `1`, default kolom team-nya. Di pivot yang dibuat selagi team
+menyala, oleh Laravel atau Daravel, kolom itu tidak punya default: PostgreSQL,
+MySQL, dan MariaDB menolak barisnya, dan SQLite melewatkannya tanpa error. Beri
+dulu kolom team di kedua pivot sebuah default.
 
 Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
 global bernama sama, karena SQL tidak menganggap dua null sama. Kedua
@@ -438,13 +466,17 @@ aplikasi Laravel yang menulis ke tabel itu: partial index di PostgreSQL
 dan SQLite, ekspresi di dalam index di MySQL mulai 8.0.13, dan di MariaDB,
 serta MySQL sebelum 8.0.13, kolom generated `global_role` (1 untuk role
 global) yang dicakup index itu. MariaDB menyembunyikannya dari
-`SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya. Kolom
+`SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya, dan
+`$role->replicate()` di Laravel ikut menyalinnya, yang ditolak server saat
+insert: tulis `$role->replicate(['global_role'])` di sana (milik Daravel
+melewatkannya sendiri untuk role yang punya kolom team). Kolom
 `global_role` yang bukan kolom itu (milik aplikasi) ditolak sebelum ada
 yang diubah, tidak pernah diberi index. Kolom team bernama `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) ditolak di semua database, sebelum ada
 tabel yang dibuat. Di SQLite, index bernama itu yang menyebut collation
 sendiri (`name COLLATE BINARY`) dibuat ulang, sehingga membandingkan nama
-seperti kolomnya. Untuk
+seperti kolomnya, begitu pula index di MySQL dan MariaDB yang hanya memuat
+awal nama (`name(50)`), yang menolak dua nama berawalan sama. Untuk
 tabel team yang dibuat aplikasi Laravel, cantumkan juga
 `AddPermissionTeamFields` agar index itu ditambahkan. Bila `roles` sudah
 berisi role global yang sama dua kali, menurut cara database membandingkan
@@ -456,6 +488,50 @@ dihapus, karena masing-masing bisa sudah diberikan dan memberi
 permission. Pindahkan pemberian (`model_has_roles`) dan grant
 (`role_has_permissions`) ke role yang dipertahankan, hapus yang lain, lalu
 jalankan lagi.
+
+## Tabel buatan rilis sebelumnya
+<!-- sha256:5890ca5cffe3 -->
+
+Migrasi yang sudah tercatat tidak dijalankan lagi, jadi bagian tabel yang
+terlewat oleh rilis sebelumnya tetap tidak ada. Periksa tabelnya sekali setelah
+upgrade ke 1.37:
+
+1. Jalankan `dartisan schema:diff`. Perintah ini menyebut tabel yang tidak ada,
+   kolom dengan tipe lain, serta key, indeks, atau foreign key yang tidak ada
+   atau berbeda.
+2. Bandingkan yang tidak diperiksanya: collation `model_has_roles` dan
+   `model_has_permissions`, dengan `SHOW CREATE TABLE` (MySQL, MariaDB) atau
+   `\d` (PostgreSQL), dan bila memakai tim, apakah
+   `roles_global_role_names_unique` mencakup nama utuh (bukan `name(50)`) dalam
+   collation kolomnya.
+
+Bila `permissions` ada tetapi salah satu tabel lain tidak ada, atau di MySQL dan
+MariaDB sebuah foreign key tidak ada:
+
+1. Catat `batch` pada baris `2026_10_27_000000_create_permission_tables` di
+   `migrations`, lalu hapus baris itu.
+2. Jalankan `dartisan migrate`. Migrasi menyebut yang kurang dan tidak mengubah
+   apa pun. Tambahkan yang kurang, lalu jalankan lagi sampai tidak ada yang
+   disebut: saat itulah barisnya dicatat kembali.
+3. Segera kembalikan `batch` lama pada baris itu. Sebelum itu ia adalah batch
+   terakhir, dan `dartisan migrate:rollback` berikutnya akan menghapus
+   tabel-tabel ini beserta semua role dan permission di dalamnya.
+
+Tiga keadaan ditangani dengan cara lain:
+
+- `permissions` sendiri yang tidak ada: jangan lakukan langkah di atas, karena
+  migrasi akan membuatnya lalu berhenti di tabel berikutnya yang sudah ada.
+  Pulihkan tabel itu dari cadangan, dengan id yang disebut tabel lain.
+- Foreign key di PostgreSQL: migrasi tidak memeriksanya di sana. Tambahkan
+  sendiri yang kurang.
+- `roles_global_role_names_unique` tidak ada atau hanya mencakup sebagian nama:
+  hapus baris `2026_12_20_000000_add_teams_fields` dan jalankan
+  `dartisan migrate` dengan `PERMISSION_TEAMS` menyala. Indeksnya dibuat, dan
+  yang sudah selesai dilewati.
+
+Kolom pivot yang diberi tipe atau collation bawaan oleh
+`AddPermissionTeamFields` versi lama tidak diubah kembali: lakukan itu dengan
+`ALTER TABLE`.
 
 ## Konfigurasi
 <!-- sha256:7217751fc49d -->
@@ -473,7 +549,7 @@ jalankan lagi.
 | `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | Kolom team |
 
 ## Perintah
-<!-- sha256:ddc54d5a7f65 -->
+<!-- sha256:c2315f583fb1 -->
 
 Tambahkan ke `bootstrap/commands.dart`, dari library tersendiri sehingga
 server tidak ikut mengompilasi CLI:
@@ -488,12 +564,12 @@ final List<CommandFactory> commands = [...permissionCommands];
 | :-- | :-- |
 | `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Membuat role, dan memberinya permission |
 | `permission:create-permission <name> [--guard]` | Membuat permission |
-| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
+| `permission:assign <id> <role> [--model] [--guard] [--team] [--id]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
 | `permission:show [--guard]` | Role terhadap permission |
 | `permission:cache-reset` | Melupakan role dan permission yang di-cache |
 
 ## Bersama Laravel
-<!-- sha256:60e25879529e -->
+<!-- sha256:c4bbf42a2bb0 -->
 
 `bench/interop/permission.sh` menjalankan Laravel 12 dengan
 spatie/laravel-permission 6 dan Daravel di satu database: Laravel
@@ -501,8 +577,11 @@ menjalankan migration dan memberi role, Daravel membacanya, Daravel memberi
 role, lalu Laravel membacanya (`hasRole`, `can`), pada tabel tanpa teams.
 Tabel teams memakai bentuk dan aturan Spatie (role diberikan di satu team,
 role global dengan team null), sehingga aplikasi Laravel dengan
-`'teams' => true` bisa berbagi tabel itu; script tersebut belum menjalankan
-varian itu, juga belum model dengan [key berupa teks](#key-berupa-teks).
+`'teams' => true` bisa berbagi tabel itu. Script tersebut tidak menjalankan
+varian itu: `test/laravel_teams_rows_test.dart` di package ini memeriksanya
+terhadap tabel dan baris yang ditulis source Spatie, dari kedua arah.
+Model dengan [key berupa teks](#key-berupa-teks) juga tidak dijalankan di
+sana.
 
 ## Padanan Laravel
 <!-- sha256:929f62c732f7 -->

@@ -12,6 +12,14 @@ import 'sqlite_ddl.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
 
+// No member of SchemaGrammar: a class that implements it would lack it.
+extension on SchemaGrammar {
+  /// Quotes [name], which the database itself gave for a table or a key,
+  /// whatever characters it has: another tool may have made it.
+  String wrapExisting(String name) =>
+      '$quoteOpen${name.replaceAll(quoteClose, quoteClose * 2)}$quoteClose';
+}
+
 /// Executes schema operations against a [QueryExecutor] (`Schema::create`,
 /// `Schema::table`, `Schema::dropIfExists`, `Schema::hasTable`...).
 final class SchemaBuilder {
@@ -98,28 +106,137 @@ final class SchemaBuilder {
         }
       }
       final valueChecks =
-          g is PostgresSchemaGrammar && blueprint.changedColumns.isNotEmpty
+          g is PostgresSchemaGrammar &&
+              (blueprint.changedColumns.isNotEmpty ||
+                  blueprint.renameColumns.isNotEmpty)
           ? PostgresValueChecks(_executor, g)
           : null;
       final checks = await valueChecks?.plan(blueprint);
+      final indexes = [
+        for (final index in _changedIndexes(blueprint))
+          if (!index.vector || !g.skipsVectorIndex)
+            (index, g.compileIndex(blueprint.table, index)),
+      ];
       final alter = g.compileAlter(blueprint);
+      if (g.dialect == .postgres && blueprint.dropIndexes.isNotEmpty) {
+        // Laravel's unique() is a constraint there, and its index goes only
+        // with it.
+        final constraints = await _uniqueConstraints(g, blueprint.table);
+        for (final (i, name) in blueprint.dropIndexes.indexed) {
+          // PostgreSQL cuts a longer name to 63 bytes, here as in the table; a
+          // name has only ASCII.
+          final kept = name.length > 63 ? name.substring(0, 63) : name;
+          if (constraints.contains(kept)) {
+            alter[blueprint.dropForeignKeys.length + i] =
+                'ALTER TABLE ${g.wrap(blueprint.table)} '
+                'DROP CONSTRAINT ${g.wrap(name)}';
+          }
+        }
+      }
       // [SchemaGrammar.compileAlter] drops, renames, then does the rest.
       final renamed =
           blueprint.dropForeignKeys.length +
           blueprint.dropIndexes.length +
           blueprint.dropColumns.length +
           blueprint.renameColumns.length;
+      // Last, for a key made here may be what they refer to.
+      final foreignKeys = {
+        for (final key in blueprint.foreignKeys)
+          'ALTER TABLE ${g.wrap(blueprint.table)} '
+              'ADD ${g.compileForeignClause(blueprint.table, key)}',
+      };
       for (final statement in [
         ...alter.take(renamed),
         ...?valueChecks?.renames,
-        ...alter.skip(renamed),
+        ...alter.skip(renamed).where((s) => !foreignKeys.contains(s)),
         ...?checks,
       ]) {
+        await _executor.execute(statement);
+      }
+      // Asked now that indexes and columns have been dropped and renamed.
+      for (final (index, statement) in indexes) {
+        if (!await _hasIndex(g, blueprint.table, index)) {
+          await _executor.execute(statement);
+        }
+      }
+      if (g.dialect == .postgres) {
+        // The other databases take the key in the definition of the column.
+        for (final column in blueprint.changedColumns) {
+          if (column.isPrimary && !await _isKey(blueprint.table, column.name)) {
+            await _executor.execute(
+              'ALTER TABLE ${g.wrap(blueprint.table)} '
+              'ADD PRIMARY KEY (${g.wrap(column.name)})',
+            );
+          }
+        }
+      }
+      for (final statement in foreignKeys) {
         await _executor.execute(statement);
       }
       // Beside the lines of `migrate`, not in a log nobody has open.
       valueChecks?.notices.forEach(stderr.writeln);
     });
+  }
+
+  /// What `unique()` and `index()` of a changed column ask for, as Laravel's
+  /// `Blueprint::addFluentIndexes`.
+  static List<IndexDefinition> _changedIndexes(Blueprint blueprint) => [
+    for (final column in blueprint.changedColumns) ...[
+      if (column.isUnique) IndexDefinition([column.name], unique: true),
+      if (column.hasIndex)
+        IndexDefinition(
+          [column.name],
+          unique: false,
+          vector: column.type == .vector,
+        ),
+    ],
+  ];
+
+  /// Whether [table] has an index on just the column of [index], a unique one
+  /// if it is, of whatever name. Laravel does not ask, and a second `change()`
+  /// of a unique column fails there.
+  Future<bool> _hasIndex(
+    SchemaGrammar g,
+    String table,
+    IndexDefinition index,
+  ) async {
+    final column = index.columns.single;
+    final rows = g.dialect == .postgres
+        ? await _executor.select(
+            'SELECT 1 AS found FROM pg_index i JOIN pg_attribute a '
+            r'ON a.attrelid = i.indrelid AND a.attname = $2::text '
+            r'WHERE i.indrelid = to_regclass($1::text) '
+            'AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum '
+            'AND i.indpred IS NULL AND i.indisvalid'
+            '${index.unique ? ' AND i.indisunique' : ''} LIMIT 1',
+            [g.wrap(table), column],
+          )
+        : await _executor.select(
+            'SELECT index_name AS name FROM information_schema.statistics '
+            'WHERE table_schema = DATABASE() AND table_name = ? '
+            'GROUP BY index_name '
+            'HAVING COUNT(*) = 1 AND MAX(column_name) = ? '
+            'AND MAX(sub_part) IS NULL'
+            '${index.unique ? ' AND MAX(non_unique) = 0' : ''} LIMIT 1',
+            [...g.tableBindings(table), column],
+          );
+    return rows.isNotEmpty;
+  }
+
+  /// The names of the unique constraints of [table] on PostgreSQL.
+  Future<Set<Object?>> _uniqueConstraints(SchemaGrammar g, String table) async {
+    final rows = await _executor.select(
+      'SELECT conname::text AS name FROM pg_constraint '
+      r"WHERE conrelid = to_regclass($1::text) AND contype = 'u'",
+      [g.wrap(table)],
+    );
+    return {for (final row in rows) row['name']};
+  }
+
+  /// Whether [column] alone is the primary key of [table].
+  Future<bool> _isKey(String table, String column) async {
+    final key = (await getColumns(table)).where((c) => c.primary);
+    return key.length == 1 && key.single.name == column;
   }
 
   /// Drops [table]; fails when it does not exist.
@@ -145,9 +262,60 @@ final class SchemaBuilder {
   Future<void> dropIfExists(String table) =>
       _changing(() => _executor.execute(grammar.compileDropIfExists(table)));
 
+  /// The rollback of a migration that keeps a table it finds, for that table
+  /// may be Laravel's: drops [table] only when it has no rows. One with rows
+  /// stays, and a line on stderr says so, with the statement that drops it.
+  ///
+  /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
+  /// is seen, but not at REPEATABLE READ or above, where the transaction of the
+  /// migration goes on seeing the table as it was when it began. Rows that row
+  /// level security hides are an error. A transaction of SQLite keeps other
+  /// writers out. On MySQL and MariaDB, whose DDL ends a transaction, a row that
+  /// comes between the look and the drop goes with the table.
+  @internal
+  Future<void> dropUnlessFilled(String table) async {
+    if (!await hasTable(table)) {
+      return;
+    }
+    final name = grammar.wrap(table);
+    final bool filled;
+    if (grammar.dialect == .postgres) {
+      // One statement, so it holds the lock outside a transaction too.
+      await _changing(
+        () => _executor.execute(
+          'DO \$daravel\$ BEGIN '
+          'SET LOCAL row_security = off; '
+          'LOCK TABLE $name IN ACCESS EXCLUSIVE MODE; '
+          'IF NOT EXISTS (SELECT 1 FROM $name) THEN '
+          '${grammar.compileDrop(table)}; END IF; '
+          'END \$daravel\$',
+        ),
+      );
+      filled = await hasTable(table);
+    } else {
+      filled = (await _executor.select('SELECT 1 FROM $name LIMIT 1'))
+          .isNotEmpty;
+      if (!filled) {
+        await drop(table);
+      }
+    }
+    if (filled) {
+      stderr.writeln(
+        'The rollback left the table [$table], because it has rows. To drop '
+        'it with them, run: ${grammar.compileDrop(table)}',
+      );
+    }
+  }
+
   /// Renames the table [from] to [to].
-  Future<void> rename(String from, String to) =>
-      _changing(() => _executor.execute(grammar.compileRename(from, to)));
+  Future<void> rename(String from, String to) => _changing(() async {
+    final checks = grammar.dialect == .postgres
+        ? await PostgresValueChecks(_executor, grammar).planRename(from, to)
+        : const <String>[];
+    for (final statement in [grammar.compileRename(from, to), ...checks]) {
+      await _executor.execute(statement);
+    }
+  });
 
   /// Whether the table [table] exists.
   Future<bool> hasTable(String table) async {
@@ -195,7 +363,7 @@ final class SchemaBuilder {
         ? [
             for (final row in await sqliteTableColumns(
               _executor,
-              g.wrap(table),
+              g.wrapExisting(table),
             ))
               if (row['hidden'] != 1) row,
           ]
@@ -279,12 +447,14 @@ final class SchemaBuilder {
       );
       for (final key in keys) {
         await _executor.execute(
-          grammar.compileDropForeign('${key['tbl']}', '${key['name']}'),
+          'ALTER TABLE ${grammar.wrapExisting('${key['tbl']}')} '
+          'DROP FOREIGN KEY ${grammar.wrapExisting('${key['name']}')}',
         );
       }
       if (tables.isNotEmpty) {
         await _executor.execute(
-          'DROP TABLE IF EXISTS ${tables.map(grammar.wrap).join(', ')}',
+          'DROP TABLE IF EXISTS '
+          '${tables.map(grammar.wrapExisting).join(', ')}',
         );
       }
       return;
@@ -294,7 +464,10 @@ final class SchemaBuilder {
     }
     try {
       for (final table in tables) {
-        await dropIfExists(table);
+        await _executor.execute(
+          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}'
+          '${grammar.dialect == .postgres ? ' CASCADE' : ''}',
+        );
       }
     } finally {
       if (grammar is SqliteSchemaGrammar) {

@@ -226,7 +226,13 @@ final class Unreliable implements WakeableQueueDriver {
 /// and whose `LISTEN` connection can drop.
 final class FakeNotifying implements NotifyingDriver {
   bool down = false;
+
+  /// Until when the server takes no connection, and says nothing.
+  Completer<void>? silent;
   final List<StreamController<String>> listens = [];
+
+  /// Gives the same stream to everybody.
+  bool same = false;
 
   @override
   String get name => 'fake';
@@ -239,12 +245,16 @@ final class FakeNotifying implements NotifyingDriver {
     if (down) {
       throw const SocketException('Connection refused');
     }
+    await silent?.future;
   }
 
   @override
   Future<void> close() async {}
   @override
   Stream<String> listen(String channel) {
+    if (same && listens.isNotEmpty) {
+      return listens.first.stream;
+    }
     final controller = StreamController<String>();
     listens.add(controller);
     return controller.stream;
@@ -1534,6 +1544,100 @@ void main() {
       expect(driver.listens, hasLength(1));
       driver.listens.single.add('default');
       await waiting;
+    });
+
+    test(
+      'a server that does not answer does not make the wait longer',
+      () async {
+        final queue = DatabaseQueue(db);
+        final silent = driver.silent = Completer();
+        await queue
+            .waitForWork(['default'], const Duration(milliseconds: 50))
+            .timeout(const Duration(seconds: 5));
+
+        // The next wait has the connection, once it is there.
+        final waiting = queue.waitForWork([
+          'default',
+        ], const Duration(hours: 1));
+        silent.complete();
+        await pumpEventQueue();
+        driver.listens.single.add('default');
+        await waiting.timeout(const Duration(seconds: 5));
+        await queue.stopWaiting();
+        expect(driver.listens.single.hasListener, isFalse);
+      },
+    );
+
+    test('nor does it leave a LISTEN to a worker that has stopped', () async {
+      final queue = DatabaseQueue(db);
+      final silent = driver.silent = Completer();
+      final waiting = queue.waitForWork([
+        'default',
+      ], const Duration(milliseconds: 50));
+      await queue.stopWaiting();
+      silent.complete();
+      await waiting;
+      await pumpEventQueue();
+      expect(driver.listens.where((listen) => listen.hasListener), isEmpty);
+
+      // A worker that starts again listens again.
+      unawaited(queue.waitForWork(['default'], Duration.zero));
+      await pumpEventQueue();
+      expect(driver.listens.last.hasListener, isTrue);
+      await queue.stopWaiting();
+    });
+
+    test('an answer after listenRetry is too late, and the server is asked '
+        'again', () async {
+      final queue = DatabaseQueue(
+        db,
+        listenRetry: const Duration(milliseconds: 100),
+      );
+      addTearDown(queue.stopWaiting);
+      final silent = driver.silent = Completer();
+      await queue.waitForWork(['default'], const Duration(milliseconds: 300));
+      silent.complete();
+      await pumpEventQueue();
+      expect(driver.listens.where((listen) => listen.hasListener), isEmpty);
+      await queue.waitForWork(['default'], const Duration(milliseconds: 300));
+      expect(
+        driver.listens.where((listen) => listen.hasListener),
+        hasLength(1),
+      );
+    });
+
+    test(
+      'a stream that cannot be listened to is a LISTEN that failed',
+      () async {
+        driver.same = true;
+        final queue = DatabaseQueue(db);
+        await queue.waitForWork(['default'], Duration.zero);
+        await queue.stopWaiting();
+        await queue.waitForWork(['default'], Duration.zero);
+        await pumpEventQueue();
+        await queue.stopWaiting();
+      },
+    );
+
+    test('a worker that has stopped waits for no answer', () async {
+      final timers = <Timer>[];
+      driver.silent = Completer();
+      await runZoned(
+        () async {
+          final queue = DatabaseQueue(db);
+          await queue.waitForWork(['default'], Duration.zero);
+          await queue.stopWaiting();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            timers.add(timer);
+            return timer;
+          },
+        ),
+      );
+      expect(timers, isNotEmpty);
+      expect(timers.where((timer) => timer.isActive), isEmpty);
     });
 
     test('a dropped LISTEN is opened again after listenRetry', () async {

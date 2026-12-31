@@ -4,7 +4,8 @@ import 'package:daravel/daravel.dart';
 /// its column order and index names.
 ///
 /// It creates nothing when the table exists: a Laravel application that
-/// ran Spatie's migration owns it.
+/// ran Spatie's migration owns it. So its rollback drops the table only when
+/// it has no rows.
 final class CreateMediaTable extends Migration {
   /// The migration creating `media`, as Spatie's.
   const CreateMediaTable();
@@ -42,5 +43,7 @@ final class CreateMediaTable extends Migration {
   }
 
   @override
-  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('media');
+  Future<void> down(SchemaBuilder schema) =>
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      schema.dropUnlessFilled('media');
 }

@@ -166,6 +166,32 @@ void main() {
       isNot(contains('String get title')),
     );
   });
+  test('--reset-regions empties every model that is named', () async {
+    expect((await run(['migrate'])).$1, 0);
+    expect((await run(['model:sync', '--boot'])).$1, 0);
+    bool filled(String name) =>
+        model(name).readAsStringSync().contains('getAttr(');
+    expect(['user', 'session', 'assessment'].map(filled), everyElement(isTrue));
+    final (code, _) = await run([
+      'model:sync', '--reset-regions', 'User', 'Session', //
+    ]);
+    expect(code, 0);
+    expect(
+      [
+        'user',
+        'session',
+        'assessment',
+      ].map((name) => model(name).readAsStringSync().contains('getAttr(')),
+      [false, false, true],
+    );
+    // A name that no model has is told, as a sync tells it.
+    final (unknown, out) = await run([
+      'model:sync', '--reset-regions', 'Assessment', 'Usr', //
+    ]);
+    expect(unknown, 1);
+    expect(out, contains('Model [usr] not found.'));
+    expect(out, contains('assessment.dart: the accessors region'));
+  });
   test('one model class in two model files is refused with both paths, '
       'before anything is written (#480)', () async {
     expect((await run(['migrate'])).$1, 0);

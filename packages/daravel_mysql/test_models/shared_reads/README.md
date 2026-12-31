@@ -3,7 +3,8 @@
 TLA+ slices of `DB_MYSQL_SHARED_READS`: reads of several callers that go out in
 one write over one connection of the pool, the `KILL QUERY` for one that holds
 the others up, its second run, and the way of the connection back to the pool;
-and the prepared statements that a connection keeps. TLC tries every order of
+the prepared statements that a connection keeps; and what the server's own limit
+on a statement has hit. TLC tries every order of
 their steps within the bounds below.
 
 They are a drawing of the code, made by hand. What TLC says holds for the
@@ -32,11 +33,14 @@ way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (900s) and
 ## The slices
 
 `Shared.tla` has the callers, the connections and the KILL, `Kept.tla` the
-statements of one connection. W is a transaction or a write that wants a
+statements of one connection, `Limit.tla` its batches one after the other, on a
+MariaDB with a limit (`max_statement_time`) that stops a read without an error
+at times. W is a transaction or a write that wants a
 connection too. "Lost" is how many connections may end, the pool's, one that is
 being opened or that of a KILL; "odd" how often the server, or something in
 between, gives one answer too many or too few; "error" how many reads the server
-refuses; "gone" how many callers are cancelled; "asked" how often the driver asks,
+refuses; "gone" how many callers are cancelled, or have no time left, which nobody
+notices until somebody looks; "asked" how often the driver asks,
 behind the last answer of a batch, how many statements the server's own limit has
 hit.
 
@@ -47,10 +51,29 @@ hit.
 | `Two` | 3,483,375 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
 | `Live` | 165,598 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
 | `Kept` | 6,006,164 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
+| `Limit` | 24,274 | 3 batches of up to 2 reads on one session; the limit is 3 steps of time, and the driver asks from 2 on |
 
 `Three` takes longest: six and a half minutes with four workers, on a laptop that
 had other work. With "lost 1" as well it has 15,191,424 states, and holds, too,
-in twice the time.
+in twice the time. `Limit` holds with 3 reads in a batch too (868,291 states).
+
+TLC takes two states for one when both have the same fingerprint. It has 131
+functions for that and picks one at random, unless told which. `check.sh` tells it
+27, so that a run is the same each time. What that costs: two states that
+this one mixes up are mixed up in every run, and what is behind the second is
+never seen, while another function would tell them apart. TLC says how likely
+that is at the end of each run. `TLC_FP=5 ./check.sh` takes another (0 to 130);
+do that now and then.
+
+"Division by zero" at the end of a run that has found nothing was no matter of
+that function, though it seemed so. The Java that comes with an IDE of JetBrains
+(seen with 25.0.4 on Windows) reads and writes files in a way of its own, and
+loses some of what TLC writes to two of them at once. TLC then finds the same
+number twice among its fingerprints. `check.sh` switches that off
+(`jbr.java.io.use.nio`); another Java does not know the word. `Clear` of the
+coordinator failed in four runs of five with function 27 before, and in none of
+eleven since. As long as all states fit into memory, as here, the file is written
+at the end only, and what TLC had found by then was right.
 
 ## What holds, within those bounds
 
@@ -72,6 +95,8 @@ in twice the time.
   nothing unread on it; so it does to the next that runs once more. (A second
   time is seen where nobody waits for it: whoever waits has it at once, and
   then it looks like theirs.)
+- `EndsOnce`: a batch ends once, also when its time is up while the driver asks
+  what the server's own limit has hit.
 - `AtMost`: no more connections of the pool are open, or being opened, than
   allowed. That of a KILL is not one of the pool, and comes on top.
 
@@ -92,6 +117,20 @@ server may say nothing any more:
 - `NoneLeft`: the server holds none that the client neither keeps nor is about to
   close.
 
+`Limit`:
+
+- `LimitTold`: nobody gets the answer to nothing of a read that the limit has cut
+  short, also when several answers are read at once, when nobody answers the
+  question how many it has hit, when it hits that question, or when the driver
+  did not know the count before.
+- `NotAgain`: as long as the driver knows the count, no read runs once more
+  because of it unless the limit has hit one of its batch without an error.
+- `NeverMore`: the driver never believes in more hits than there were.
+
+`LimitTold` holds as long as nobody sets the count back (`FLUSH STATUS`) between
+two batches: with that, as many hits as before look like none (mutant `flush`;
+the comment in `_LimitCheck._end` says so).
+
 `mutants.sh` breaks each of them at least once.
 
 ## What it has found
@@ -109,6 +148,27 @@ of before, by which only an error made a read run once more, breaks `NothingCut`
 (mutant `cut`; `shared_reads_test.dart`, "whose KILL ends … with the answer to
 nothing").
 
+That a look can end the wait of the caller it looks at was not found here either,
+but by a random test on a real server, before the release of 1.36.0. Work whose
+time is up is cancelled by whoever looks at it first, and that can be the driver
+while it puts a batch together for others: the wait of that caller ended there,
+the driver ended it once more behind the look, which threw, and the batch was
+never sent. The model had a caller go only between two steps of the driver. Now
+`Notices` is that look, inside of `Use`, and a driver that ends the wait again
+breaks `ToldOnce` after 6 steps (mutant `joins`; `shared_reads_test.dart`, "one
+whose time is up when its turn comes"; `time_storm_test.dart` looks for others of
+the kind). It is in `One`, `Two` and `Live`; in `Three` nobody goes.
+
+That a batch could end twice was found by a reader, not here, and in no version
+of the driver but one without the rule that prevents it: no test missed that
+rule. When nobody waits for a batch any more, its connection has five seconds,
+and is closed then. If the driver has just asked what the server's limit has hit,
+that question has a time of its own (`TimeLimit.settling`); without that rule the
+batch fails with the question open, and the question ends it once more. The model
+let the batch end there as well, and took no notice. Now `Grace` waits for the
+question, and without that `EndsOnce` is broken (mutant `settling`;
+`shared_reads_test.dart`, "a batch that nobody waits for any more ends once").
+
 Something else came up when the model was compared with the code once more, in
 what it leaves out: the pool asked a connection that had rested for a minute
 `SELECT 1` without a limit, and one whose server says nothing any more kept its
@@ -117,7 +177,7 @@ place in the pool. Now it has the limit that the same question has after an erro
 
 ## Which code a step stands for
 
-By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
+By line as of 1.35.0, those of later without; `stamps.txt` has them by name. *driver* is
 `lib/src/mysql_driver.dart`; *connection*, *pool* are files of
 `lib/src/wire/src/mysql_client/`.
 
@@ -127,6 +187,7 @@ By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
 | `Open`, `Live` | pool 383 `_getFreeConnection`, 718 `_mayOpen`, 756 `_wakeNextWaiter` |
 | `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2455 `_whenFree` |
 | `WaitOver` | driver 2561 `_watchWaits` |
+| `Notices`, `Joins` | driver `_SharedRead.goInto`, `_goTogether`, `_whenFree` (`wait.cancelled`, `joins`); `CancellationToken.throwIfCancelled` of daravel |
 | `Use`, `Together`, `Alone` | driver 2188 `_goTogether`, 2960 `_SharedRead.goInto`; connection 4462 `ReadBatch.send` |
 | `Read`, `Result` | connection 4575 `ReadBatch.packet`, 4606 `_answered`; driver 2374 `_finish`, 2902 `_SentReads.undone` |
 | `Ended`, `Over`, `AfterKill` | connection 4660 `ReadBatch._end`, 4688 `_finish`; driver 2246 `ended` in `_goTogether` |
@@ -139,11 +200,17 @@ By line as of 1.35.0; `stamps.txt` has them by name. *driver* is
 | `KillLate`, `Stopped` | driver 2358 `_stop` |
 | `Late` | connection 4537 `ReadBatch._tellLate`; driver 2237 `onLate`, 2983 `_SharedRead.next` |
 | `LateAlone` | connection 2566 `_stopCommand` |
-| `Grace` | connection 4565 `ReadBatch._tooLate` |
+| `Grace` | connection 4565 `ReadBatch._tooLate`, `_timeLimit` (`settling`); `TimeLimit._rang` in `time_limit.dart` |
 | `Lost` | connection 3165 `_forceClose` |
 
 `Serve`, `Odd`, `KillRuns` and `StaleRuns` are the server's, `Gone` the
 application's.
+
+| Step of `Limit` | Code |
+| --- | --- |
+| `Send`, `Read` | connection `ReadBatch.send`, `_answered`, `_mayBeHit` |
+| `End`, `Settle` | connection `ReadBatch._end`, `_settle` |
+| `Counted`, `Lost` | connection `_LimitCheck._end`, `fail` |
 
 | Step of `Kept` | Code |
 | --- | --- |
@@ -168,6 +235,9 @@ application's.
   nor is an OK that comes before that of the PING.
 - What comes behind the answer to the PING comes with it. An answer too many
   that comes after that, when the next statement is out, is taken for its answer.
+- In `Limit`: what the limit cuts short without an error has found nothing (no
+  rows, or a count of 0), or else is whole. It hits nothing that took less, the
+  error 1969 is one hit, and the two clocks differ by less than a tenth.
 - `DB_QUERY_TIMEOUT` is set. Without it nobody is told that a server says nothing
   any more, and neither `Heard` nor `ComesBack` holds.
 - What the client does between two events is one step, as Dart runs it to its end
@@ -184,10 +254,26 @@ application's.
   it is not the right one.
 - A read alone, or a transaction, is one statement here, and its own time limit
   one step: its KILL is that of every statement, and older than the shared reads.
-- Nothing about the server's own limit, which a MariaDB may apply without an
-  error too: only that a question goes out behind the last answer then, and that
-  nobody may answer it (`AskLate`), not what the count says that it asks for.
-  `shared_batch_test.dart` and `shared_reads_test.dart` have that.
+- In `Shared`, nothing about the server's own limit: only that a question goes
+  out behind the last answer then, and that nobody may answer it (`AskLate`).
+  What the count says is in `Limit`, without a KILL, callers who leave or a
+  statement alone, whose answer has a rule of its own (`_BufferedReply`).
+- Nothing about the `COMMIT` behind a statement on a connection that was not
+  opened in autocommit: such a connection never shares its reads.
+- Each caller has work of its own. That several belong to the same, and one look
+  ends the waits of them all, is not in it, nor what an application does when its
+  work is cancelled. `time_storm_test.dart` has both.
+- An answer carries the number of its read, so that `OwnRows` can say whose it
+  is. The driver has no such number: what it cannot see on the wire is under
+  "What it takes for granted". Answers that change places are not drawn.
+- A value that cannot be written: `ReadBatch.add` throws then, for its own caller,
+  while the batch is put together (`shared_batch_test.dart`).
+- A read that finds no company goes out as any other statement (`Alone`). That
+  `ReadBatch.send` would take a batch of one is not drawn: the driver has none.
+- `Nothing` in `Limit` is one kind of answer. In the code (`_saysNothing`) it is no
+  row, or one row whose values are all NULL, 0, an empty text or a text that is
+  a zero. A read that was cut short and gives something else, as `COUNT(*) + 1`
+  would, is not noticed when the count of hits is not known.
 - Nothing about the order in which those run that have to run once more: the one
   that took long is the last of them.
 - Nothing about the `SELECT 1` after an error and after a long rest, how old a

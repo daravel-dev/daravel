@@ -10,58 +10,6 @@ import 'package:test/test.dart';
 
 import 'support.dart';
 
-/// Reads a server-sent event stream as it arrives.
-final class EventReader {
-  EventReader(Stream<List<int>> bytes) {
-    _subscription = bytes
-        .transform(utf8.decoder)
-        .listen(
-          (chunk) {
-            _text.write(chunk);
-            _changed.add(null);
-          },
-          onDone: () {
-            done = true;
-            _changed.add(null);
-          },
-        );
-  }
-
-  late final StreamSubscription<String> _subscription;
-  final StringBuffer _text = StringBuffer();
-  final StreamController<void> _changed = StreamController<void>.broadcast();
-  bool done = false;
-
-  String get text => _text.toString();
-
-  /// The `message` events so far: (id, JSON).
-  List<(String?, Map<String, Object?>)> get events => [
-    for (final block in text.split('\n\n'))
-      if (block.contains('data: {'))
-        (
-          RegExp(r'^id: (.*)$', multiLine: true).firstMatch(block)?[1],
-          jsonDecode(
-            RegExp(r'^data: (.*)$', multiLine: true).firstMatch(block)![1]!,
-          ) as Map<String, Object?>,
-        ),
-  ];
-
-  Future<void> waitFor(bool Function() condition) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (!condition()) {
-      if (DateTime.now().isAfter(deadline)) {
-        fail('Timed out; the stream so far:\n$text');
-      }
-      await _changed.stream.first.timeout(
-        const Duration(milliseconds: 200),
-        onTimeout: () {},
-      );
-    }
-  }
-
-  Future<void> cancel() => _subscription.cancel();
-}
-
 void main() {
   late Application app;
   late McpServerDefinition server;
@@ -144,6 +92,202 @@ void main() {
     expect(first.events, isEmpty);
     await second.cancel();
   });
+
+  group('a session in use', () {
+    late Application app;
+    late McpTestClient mcp;
+
+    Future<void> boot(Map<String, String> env) async {
+      app = buildApp(server: server, env: env);
+      await app.boot();
+      addTearDown(app.shutdown);
+      mcp = McpTestClient(TestClient(app, transport: TestTransport.inProcess));
+      await mcp.initialize();
+    }
+
+    Future<void> push(String text) => app.run(
+      () => Mcp.notify(
+        server,
+        mcp.sessionId!,
+        'notifications/x',
+        params: {'text': text},
+      ),
+    );
+
+    Future<EventReader> connect([String? lastEventId]) async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'GET',
+          path: mcp.path,
+          headers: {
+            'accept': 'text/event-stream',
+            'mcp-session-id': mcp.sessionId!,
+            'last-event-id': ?lastEventId,
+          },
+        ),
+      );
+      final reader = EventReader((response.body as StreamBody).stream);
+      addTearDown(reader.cancel);
+      return reader;
+    }
+
+    // `<id> <text>` of each message.
+    List<String> sent(EventReader reader) => [
+      for (final (id, message) in reader.events)
+        '$id ${(message['params']! as Map)['text']}',
+    ];
+
+    Future<void> wait(int milliseconds) =>
+        Future<void>.delayed(Duration(milliseconds: milliseconds));
+
+    // 2h (MCP_SESSION_TTL) is the lifetime of an idle session.
+    Future<void> hoursOfUse() async {
+      for (var i = 0; i < 3; i++) {
+        travel(const Duration(minutes: 90));
+        (await mcp.ping()).assertSuccessful();
+      }
+    }
+
+    test('keeps its stream past MCP_SESSION_TTL', () async {
+      await boot(const {});
+      final reader = await connect();
+      await push('one');
+      await reader.waitFor(() => reader.events.length == 1);
+      await hoursOfUse();
+      await wait(300);
+      expect(reader.done, isFalse, reason: 'the session is still there');
+      await push('two');
+      await reader.waitFor(() => reader.events.length == 2);
+      expect(sent(reader), ['1 one', '2 two']);
+    });
+
+    test('goes on counting its messages while no stream is open', () async {
+      await boot(const {});
+      await push('one');
+      await push('two');
+      await hoursOfUse();
+      await push('three');
+      final reader = await connect('2');
+      await reader.waitFor(() => reader.events.isNotEmpty);
+      expect(sent(reader), ['3 three']);
+    });
+
+    test('whose count the store has lost sends what comes after it, whatever '
+        'Last-Event-ID says', () async {
+      await boot(const {});
+      await push('one');
+      final reader = await connect('7');
+      await push('two');
+      await reader.waitFor(() => reader.events.length == 2);
+      expect(sent(reader), ['1 one', '2 two']);
+    });
+
+    test('of an endpoint with a sessionTtl of its own keeps its messages as '
+        'long, when Mcp.notify is told', () async {
+      app = buildApp(
+        server: server,
+        routes: (router, server) => router.mcp(
+          '/mcp/long',
+          server: server,
+          sessionTtl: const Duration(hours: 24),
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      mcp = McpTestClient(
+        TestClient(app, transport: TestTransport.inProcess),
+        path: '/mcp/long',
+      );
+      await mcp.initialize();
+      await app.run(
+        () => Mcp.notify(
+          server,
+          mcp.sessionId!,
+          'notifications/x',
+          params: {'text': 'one'},
+          sessionTtl: const Duration(hours: 24),
+        ),
+      );
+      travel(const Duration(hours: 3));
+      final reader = await connect('0');
+      await reader.waitFor(() => reader.events.isNotEmpty);
+      expect(sent(reader), ['1 one']);
+    });
+
+    for (final replay in [0, 2]) {
+      test('MCP_STREAM_REPLAY=$replay is for a client that reconnects, and '
+          'takes nothing from an open stream', () async {
+        await boot({'MCP_STREAM_REPLAY': '$replay'});
+        final live = await connect();
+        await [for (var i = 1; i <= 5; i++) push('$i')].wait;
+        await live.waitFor(() => live.events.length == 5);
+        await live.cancel();
+        final again = await connect('1');
+        await wait(300);
+        expect(sent(again).map((e) => e.split(' ').first), [
+          if (replay == 2) ...['4', '5'],
+        ]);
+      });
+    }
+
+    test('sends a message on one stream when a newer one takes over: on the '
+        'older what came before it, on the newer the rest', () async {
+      await boot(const {'MCP_STREAM_POLL': '300ms'});
+      final older = await connect();
+      // Past its first look, the one at which it asks whose stream it is.
+      await wait(100);
+      await push('before');
+      final newer = await connect();
+      await push('after');
+      await older.waitFor(() => older.done);
+      await newer.waitFor(() => newer.events.isNotEmpty);
+      await wait(700);
+      expect(sent(older), ['1 before']);
+      expect(sent(newer), ['2 after']);
+    });
+  });
+
+  for (final version in ['2025-11-25', '2026-07-28']) {
+    test('a call of $version that streams is answered, also when its result or '
+        'its log message has no JSON', () async {
+      final app = buildApp(
+        server: McpServerDefinition(
+          name: 'odd',
+          tools: [
+            McpServerTool.from(
+              name: 'result',
+              description: 'Streams, then returns what has no JSON.',
+              handle: (input, context) async {
+                context.progress(1);
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                throw McpError(-32050, 'odd', data: double.nan);
+              },
+            ),
+            McpServerTool.from(
+              name: 'log',
+              description: 'Streams, then reports what has no JSON.',
+              handle: (input, context) async {
+                context.progress(1);
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                context.progress(2, total: double.nan);
+                return 'done';
+              },
+            ),
+          ],
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      final mcp = McpTestClient(TestClient(app), protocolVersion: version);
+      await mcp.initialize();
+      final result = await mcp.callTool('result', const {}, 'p');
+      expect(result.streamed, isTrue);
+      result.assertError(McpErrorCode.internalError);
+      final log = await mcp.callTool('log', const {}, 'p');
+      expect(log.streamed, isTrue);
+      log.assertToolFailed();
+    });
+  }
 
   test('ending the session ends its stream', () async {
     final mcp = McpTestClient(

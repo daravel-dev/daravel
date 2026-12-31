@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// `bin/server serve:swap` (#447) with real processes: a server as `dartisan
 /// new` makes it, and the same program asked to swap it. The swap itself needs
@@ -30,26 +31,6 @@ void main() {
 
   tearDownAll(() => deleteTempDirectory(directory));
 
-  Future<int> freePorts() async {
-    final random = Random();
-    while (true) {
-      final port = 12000 + random.nextInt(4996);
-      final bound = <ServerSocket>[];
-      try {
-        for (var i = 0; i < 4; i++) {
-          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
-        }
-        return port;
-      } on SocketException {
-        // Taken: try another.
-      } finally {
-        for (final socket in bound) {
-          await socket.close();
-        }
-      }
-    }
-  }
-
   void release(String version) =>
       File(p.join(directory.path, 'version')).writeAsStringSync(version);
 
@@ -57,7 +38,7 @@ void main() {
     output.clear();
     release('1');
     Directory(p.join(directory.path, 'storage')).createSync();
-    port = await freePorts();
+    port = await freePort(4);
     environment = {
       'SERVED_DIRECTORY': directory.path,
       'APP_PORT': '$port',

@@ -45,9 +45,12 @@ final class _Renderer<T extends Object> {
 }
 
 final class _Reporter<T extends Object> {
-  const _Reporter(this.report);
+  _Reporter(this.report);
 
   final ExceptionReporter<T> report;
+
+  /// Whether an answer went out without it, and it has ended nothing since.
+  bool isLate = false;
 
   FutureOr<void> tryReport(
     Object error,
@@ -117,6 +120,10 @@ final class _SolutionProvider<T extends Object> {
 /// that one line a second as well. The line after some that were left out says
 /// how many (`suppressed`), and carries the stack trace once a minute. A
 /// reporter hears of each.
+///
+/// A reporter never decides on the answer: one that throws is logged and the
+/// next one is told, and the answer waits for them for [reportTimeout] at
+/// most.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -155,6 +162,13 @@ final class ExceptionHandler {
   /// a locator that finds nothing (a compiled executable) leaves the
   /// excerpts out.
   SourceLocator sourceLocator = const PackageSourceLocator();
+
+  /// How long an answer waits for the reporters of its error, all together,
+  /// with those of the errors that its renderers throw.
+  /// One that takes longer goes on by itself, and until one of its reports
+  /// has ended no other answer waits for it: a monitoring service that hangs
+  /// costs a request this time once, and not each one.
+  Duration reportTimeout = const Duration(seconds: 3);
 
   /// Attaches the logger used for default reporting.
   set logger(Logger logger) => _logger = logger;
@@ -202,11 +216,20 @@ final class ExceptionHandler {
     if (request.attributes[rethrowAttribute] == true) {
       Error.throwWithStackTrace(error, stackTrace);
     }
-    await _report(error, stackTrace, request);
+    // One for the answer: a renderer that fails is reported as well.
+    final waited = Stopwatch();
+    await _report(error, stackTrace, request, waited);
     Object failure;
     StackTrace trace;
+    // Whether the exception's own `render` has had its turn: not again then.
+    var rendered = false;
     try {
-      return await _render(error, stackTrace, request);
+      final answer = await _registered(error, request);
+      if (answer != null) {
+        return answer;
+      }
+      rendered = true;
+      return _defaultRender(error, stackTrace, request);
     } catch (second, secondTrace) {
       failure = second;
       trace = secondTrace;
@@ -216,7 +239,7 @@ final class ExceptionHandler {
       // Once: a page that fails for its own 404 as well is a page that
       // fails.
       try {
-        await _report(failure, trace, request);
+        await _report(failure, trace, request, waited);
         known = true;
         return await _render(failure, trace, request);
       } catch (third, thirdTrace) {
@@ -225,8 +248,15 @@ final class ExceptionHandler {
         trace = thirdTrace;
       }
     }
-    await _reportRenderer(failure, trace, request, error: error, known: known);
-    return _fallback(error, stackTrace, request);
+    await _reportRenderer(
+      failure,
+      trace,
+      request,
+      waited,
+      error: error,
+      known: known,
+    );
+    return _fallback(error, stackTrace, request, selfRender: !rendered);
   }
 
   /// The answer of the first renderer that has one, else the default.
@@ -234,14 +264,19 @@ final class ExceptionHandler {
     Object error,
     StackTrace stackTrace,
     Request request,
-  ) async {
+  ) async =>
+      await _registered(error, request) ??
+      _defaultRender(error, stackTrace, request);
+
+  /// The answer of the first registered renderer that has one.
+  Future<Response?> _registered(Object error, Request request) async {
     for (final renderer in _renderers) {
       final response = await renderer.tryRender(error, request);
       if (response != null) {
         return response;
       }
     }
-    return _defaultRender(error, stackTrace, request);
+    return null;
   }
 
   /// Whether a renderer threw [error] as its answer: what `abort` throws, a
@@ -252,14 +287,25 @@ final class ExceptionHandler {
       error is HttpException &&
           (error.status < 500 || error.runtimeType == HttpException);
 
-  /// The default answer to [error] whose own renderer failed. A browser was
+  /// The default answer to [error] whose renderer failed; with [selfRender]
+  /// the exception's own `render` was not asked yet. A browser was
   /// to get a page, so it gets one, with nothing of either error in it.
-  Response _fallback(Object error, StackTrace stackTrace, Request request) {
+  Response _fallback(
+    Object error,
+    StackTrace stackTrace,
+    Request request, {
+    required bool selfRender,
+  }) {
     Response answer;
     try {
-      answer = _defaultRender(error, stackTrace, request);
+      answer = _defaultRender(
+        error,
+        stackTrace,
+        request,
+        selfRender: selfRender,
+      );
     } on Object {
-      // The exception's own `render`, which failed before.
+      // The exception's own `render`.
       answer = _defaultRender(error, stackTrace, request, selfRender: false);
     }
     if (error is ValidationException ||
@@ -287,7 +333,8 @@ final class ExceptionHandler {
   Future<void> _reportRenderer(
     Object failure,
     StackTrace trace,
-    Request request, {
+    Request request,
+    Stopwatch waited, {
     required Object error,
     required bool known,
   }) async {
@@ -309,12 +356,72 @@ final class ExceptionHandler {
         }
       }
       if (!known) {
-        for (final reporter in _reporters) {
-          await reporter.tryReport(failure, trace, request);
-        }
+        await _tell(failure, trace, request, waited);
       }
     } on Object {
       // Said above.
+    }
+  }
+
+  /// Tells every reporter of [error]. [waited] runs while the answer waits
+  /// for them, up to [reportTimeout].
+  Future<void> _tell(
+    Object error,
+    StackTrace stackTrace,
+    Request request,
+    Stopwatch waited,
+  ) async {
+    waited.start();
+    for (final reporter in _reporters) {
+      final FutureOr<void> told;
+      try {
+        told = reporter.tryReport(error, stackTrace, request);
+      } catch (failure, trace) {
+        _reporterFailed(failure, trace, request);
+        continue;
+      }
+      if (told is! Future<void>) {
+        continue;
+      }
+      final ended = told
+          .then<void>(
+            (_) {},
+            onError: (Object failure, StackTrace trace) =>
+                _reporterFailed(failure, trace, request),
+          )
+          .whenComplete(() => reporter.isLate = false);
+      if (reporter.isLate) {
+        continue;
+      }
+      await ended.timeout(
+        reportTimeout - waited.elapsed,
+        onTimeout: () {
+          reporter.isLate = true;
+          _reporterFailed(
+            TimeoutException('The report has not ended', reportTimeout),
+            null,
+            request,
+          );
+        },
+      );
+    }
+    waited.stop();
+  }
+
+  /// Logs what became of a reporter, once a second: it fails for every error
+  /// there is.
+  void _reporterFailed(Object failure, StackTrace? trace, Request request) {
+    if (_admit((failure.runtimeType, 'reporter')) case final line?) {
+      _logger?.error(
+        'An exception reporter failed while handling ${request.methodText} '
+        '${request.path}; the answer does not depend on it',
+        error: failure,
+        stackTrace: line.traced ? trace : null,
+        context: <String, Object?>{
+          'request_id': request.id,
+          if (line.suppressed > 0) 'suppressed': line.suppressed,
+        },
+      );
     }
   }
 
@@ -322,9 +429,10 @@ final class ExceptionHandler {
     Object error,
     StackTrace stackTrace,
     Request request,
+    Stopwatch waited,
   ) async {
-    for (final reporter in _reporters) {
-      await reporter.tryReport(error, stackTrace, request);
+    if (_reporters.isNotEmpty) {
+      await _tell(error, stackTrace, request, waited);
     }
     if (_dontReport.any((predicate) => predicate(error))) {
       return;
@@ -367,7 +475,7 @@ final class ExceptionHandler {
     if (line == null) {
       return;
     }
-    _logger?.error(
+    _logger?.errorWithNotes(
       'Unhandled exception while handling ${request.methodText} '
       '${request.path}',
       error: error,
@@ -376,6 +484,9 @@ final class ExceptionHandler {
         'request_id': request.id,
         if (line.suppressed > 0) 'suppressed': line.suppressed,
       },
+      notes: debug
+          ? () => ErrorReport.terminalNotes(error, stackTrace, sourceLocator)
+          : null,
     );
   }
 

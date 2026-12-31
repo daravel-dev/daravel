@@ -28,14 +28,16 @@ export 'src/file_adder.dart'
         fileTooBig,
         guardMimeType,
         guardNameMatchesContent,
+        readHeader,
         shownUrl,
         streamingFileAdder;
 export 'src/interacts_with_media.dart';
 export 'src/jobs.dart';
-export 'src/media.dart' hide filesStayOf;
+export 'src/media.dart' hide changedConversions, filesStayOf;
 export 'src/media_library.dart'
     hide
         checkUploadConversionRoom,
+        conversionOf,
         performCheckedUploadJob,
         performUploadConversions;
 export 'src/migration.dart';

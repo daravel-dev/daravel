@@ -36,10 +36,10 @@ tanpa `batch_uuid`); paket ini mengikuti v4 (4.x), yang didukung Laravel
 12 bersama v5.
 
 Dengan `ACTIVITY_LOGGER_DB_CONNECTION`, tabelnya dibuat di koneksi itu; tabel
-`migrations` tetap di koneksi default. Rollback menghapus tabel di sana hanya
-bila kosong. Tabel yang berisi baris dibiarkan, karena database itu mungkin
-juga dipakai aplikasi lain, dan log menyebut nama tabel, koneksinya, dan
-perintah untuk menghapusnya. Aplikasi yang menjalankan migration ini sebelum
+`migrations` tetap di koneksi default. Rollback menghapus tabelnya hanya bila
+kosong, di koneksi mana pun. Tabel yang berisi baris dibiarkan, karena baris itu
+mungkin milik aplikasi lain, dan keluarannya (atau log, untuk koneksi
+tersendiri) menyebut perintah untuk menghapusnya. Aplikasi yang menjalankan migration ini sebelum
 memilih koneksi tersebut punya tabelnya di koneksi default dan migration-nya
 sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: mencatat
 aktivitas lalu gagal, dan log menyebut apa yang harus dijalankan. Jalankan
@@ -125,7 +125,7 @@ seperti itu dengan `logExcept`.
 | `logFillable()` / `logUnguarded()` | `fillable` model, atau atribut yang tidak ada di `guarded` |
 | `logExcept([...])` | kecuali atribut ini |
 | `logOnlyDirty()` | saat update, hanya atribut tercatat yang berubah |
-| `dontSubmitEmptyLogs()` | tidak mencatat apa pun bila tidak ada atribut tercatat yang berubah |
+| `dontSubmitEmptyLogs()` | bersama `logOnlyDirty()`, tidak mencatat apa pun bila tidak ada atribut tercatat yang berubah |
 | `dontLogIfAttributesChangedOnly([...])` | tidak mencatat bila hanya atribut ini yang berubah (`updated_at`, sebuah counter) |
 | `useLogName('...')` | `log_name` (selain itu log default) |
 | `setDescriptionForEvent((event) => ...)` | deskripsinya; deskripsi kosong tidak mencatat apa pun |
@@ -144,7 +144,8 @@ Isi nilainya saat membuat model agar catatan seperti itu tidak muncul.
 
 Aktivitas ditulis di dalam transaksi model: rollback menghapusnya bersama
 perubahan yang dicatatnya, sehingga log tidak pernah memuat perubahan yang
-tidak terjadi.
+tidak terjadi. Ini tidak berlaku bila tabelnya ada di koneksi lain
+(`ACTIVITY_LOGGER_DB_CONNECTION`).
 
 ## Mencatat secara manual
 
@@ -249,7 +250,7 @@ final List<CommandFactory> commands = [...activitylogCommands];
 ```dart
 // routes/console.dart
 void consoleRoutes(Schedule schedule) {
-  schedule.command('activitylog:clean').daily();
+  schedule.command('activitylog:clean', ['--force']).daily();
 }
 ```
 

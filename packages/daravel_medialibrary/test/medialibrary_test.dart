@@ -226,6 +226,36 @@ void main() {
     });
   });
 
+  test('a media on a disk without public URLs is JSON all the same', () async {
+    final app = await migrated({'MEDIA_DISK': 'local'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'P'});
+      final media = await post
+          .addMediaFromBytes(jpeg(60, 40), fileName: 'p.jpg')
+          .toMediaCollection();
+      expect(media.hasGeneratedConversion('preview'), isTrue);
+      final json = media.toJson();
+      expect(json['file_name'], 'p.jpg');
+      expect((json['original_url'], json['preview_url']), ('', ''));
+      expect(media.url, throwsA(isA<StorageException>()));
+    });
+  });
+
+  test('the job of queued conversions has the time that they have', () async {
+    for (final (seconds, limit) in [
+      (null, const Duration(minutes: 3)),
+      ('300', const Duration(minutes: 6)),
+      ('0', const Duration(hours: 1)),
+    ]) {
+      final app = build({'MEDIA_CONVERSION_TIMEOUT': ?seconds});
+      await app.boot();
+      apps.add(app);
+      await app.run(() {
+        expect(PerformConversionsJob(1).timeout, limit, reason: seconds);
+      });
+    }
+  });
+
   test('queued conversions wait for the worker', () async {
     final app = await migrated({'QUEUE_CONNECTION': 'database'});
     await app.run(() async {
@@ -620,12 +650,19 @@ void main() {
         final ghost = await post
             .addMediaFromBytes(jpeg(20, 20), fileName: 'ghost.jpg')
             .toMediaCollection();
-        // Removed by another query: the save matches no row and the model
-        // takes the key all the same, as in Laravel.
+        // Removed by another query: the save matches no row, and the model
+        // does not take the key.
+        final row = {...ghost.attributes};
         await Media.query().where('id', ghost.id).delete();
         ghost.setAttr('id', id);
-        await ghost.save();
-        await expectLater(ghost.delete(), throwsStateError, reason: '$id');
+        await expectLater(
+          ghost.save(),
+          throwsA(isA<ModelNotFoundException>()),
+          reason: '$id',
+        );
+        // One that was read with it all the same.
+        final read = Media.definition.hydrate({...row, 'id': id});
+        await expectLater(read.delete(), throwsStateError, reason: '$id');
       }
       expect(folder('invoices').existsSync(), isTrue);
       expect(folder('${second.id}').existsSync(), isTrue);
@@ -668,7 +705,8 @@ void main() {
     stored('${media.id}/conversions/r-old.jpg').writeAsBytesSync([1]);
     stored('999/orphan.jpg')
       ..parent.createSync(recursive: true)
-      ..writeAsBytesSync([1]);
+      ..writeAsBytesSync([1])
+      ..setLastModifiedSync(DateTime.now().subtract(const Duration(hours: 2)));
 
     Future<int?> dartisan(List<String> args) =>
         DartisanRunner(build, commands: mediaLibraryCommands).run(args);
@@ -704,7 +742,10 @@ void main() {
     for (final id in [1001, 1600, 1601]) {
       stored('$id/r.jpg')
         ..parent.createSync(recursive: true)
-        ..writeAsBytesSync([1]);
+        ..writeAsBytesSync([1])
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(hours: 2)),
+        );
     }
 
     final reads = <String>[];

@@ -83,7 +83,8 @@ The layout mirrors Laravel 12:
 Daravel uses no reflection and no code generation at build time. What
 Laravel discovers automatically is listed explicitly in `bootstrap/`;
 `dartisan make:*` generators add the entries for you, and
-`dartisan lint` reports files missing from a registry.
+`dartisan lint` reports migrations, seeders, jobs, commands and models missing
+from their registry. It does not check policies and listeners.
 
 ## Generators
 

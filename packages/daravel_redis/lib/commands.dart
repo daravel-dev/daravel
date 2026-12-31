@@ -11,3 +11,4 @@
 library;
 
 export 'src/commands.dart';
+export 'src/info.dart';

@@ -38,6 +38,7 @@ void idempotentDatabaseTests(StoreServer server) {
   /// What a middleware around the route does.
   late Future<Response> Function(Future<Response> Function() route) around;
 
+  tearDown(Clock.restore);
   setUp(() {
     runs = 0;
     answer = () => Response.created({'run': runs});
@@ -105,6 +106,15 @@ void idempotentDatabaseTests(StoreServer server) {
 
   Future<int> orders(Application app) =>
       app.run(() => DB.table('orders').count());
+
+  /// A second of the frozen [Clock], by which a lock expires, and at least one
+  /// extension of a lock of two seconds before it is over: the holder extends it
+  /// on the clock of the machine, three times in those two seconds, and what is
+  /// due first runs first, however late both are.
+  Future<void> secondOfALock() async {
+    await Future<void>.delayed(const Duration(seconds: 1));
+    Clock.travel(const Duration(seconds: 1));
+  }
 
   /// Twenty requests at once, half to each of [apps]: one runs, and the
   /// others are refused meanwhile or get its answer.
@@ -202,6 +212,7 @@ void idempotentDatabaseTests(StoreServer server) {
   test('the key of a process that died is taken until its lock ends, and '
       'then by one', () async {
     final apps = [await boot(), await boot()];
+    Clock.freeze();
     // The lock of the key, as its holder wrote it.
     late Map<String, Object?> lock;
     answer = () async {
@@ -214,7 +225,7 @@ void idempotentDatabaseTests(StoreServer server) {
       () => DB.table('cache_locks').insert({
         ...lock,
         'owner': 'died',
-        'expiration': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3,
+        'expiration': Clock.now().millisecondsSinceEpoch ~/ 1000 + 3,
       }),
     );
     answer = () async {
@@ -224,7 +235,7 @@ void idempotentDatabaseTests(StoreServer server) {
     final refused = await send(apps.last);
     expect((refused.status, runs), (409, 1));
     expect(refused.headers['retry-after'], '1');
-    await Future<void>.delayed(const Duration(milliseconds: 3100));
+    Clock.travel(const Duration(seconds: 3));
     await race(apps);
     expect(await orders(apps.first), 2);
   });
@@ -234,16 +245,22 @@ void idempotentDatabaseTests(StoreServer server) {
       await boot(lockFor: const Duration(seconds: 2)),
       await boot(lockFor: const Duration(seconds: 2)),
     ];
+    final began = Completer<void>();
+    final end = Completer<void>();
     answer = () async {
-      await Future<void>.delayed(const Duration(seconds: 5));
+      began.complete();
+      await end.future;
       return Response.created({'run': runs});
     };
+    Clock.freeze();
     final first = send(apps.first);
+    await began.future;
     final statuses = <int>[];
-    for (var i = 0; i < 9; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+    for (var i = 0; i < 5; i++) {
+      await secondOfALock();
       statuses.add((await send(apps.last)).status);
     }
+    end.complete();
     expect(statuses, everyElement(409));
     expect((await first).status, 201);
     await expectReplay(apps.last);
@@ -254,6 +271,7 @@ void idempotentDatabaseTests(StoreServer server) {
     if (server.otherZone.isNotEmpty) ('another time zone', server.otherZone),
   ]) {
     test('an answer is kept for its time and no longer, in $zone', () async {
+      Clock.freeze();
       final app = await boot(ttl: const Duration(seconds: 3), env: env);
       expect((await send(app)).status, 201);
       await expectReplay(app);
@@ -263,11 +281,11 @@ void idempotentDatabaseTests(StoreServer server) {
       );
       expect(await prune(), 0);
       await expectReplay(app);
-      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      Clock.travel(const Duration(seconds: 4));
       final again = await send(app);
       expect((again.status, replayed(again), runs), (201, false, 2));
       await expectReplay(app, run: 2);
-      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      Clock.travel(const Duration(seconds: 4));
       expect(await prune(), 1);
     });
   }
@@ -828,9 +846,12 @@ void idempotentDatabaseTests(StoreServer server) {
         if (!began.isCompleted) {
           began.complete();
         }
-        await Future<void>.delayed(const Duration(seconds: 5));
+        for (var i = 0; i < 5; i++) {
+          await secondOfALock();
+        }
         return Response.created({'run': runs});
       };
+      Clock.freeze();
       final first = send(apps.first);
       await began.future;
       around = (route) => route();

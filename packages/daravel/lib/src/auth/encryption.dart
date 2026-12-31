@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_sha256.dart';
 import '../foundation/native_cipher.dart';
@@ -353,12 +355,26 @@ final class Encrypter implements StringEncrypter {
     return clear is Future<Uint8List?> ? clear.then(_textOf) : _textOf(clear);
   }
 
+  /// The text of [bytes], also with a byte order mark in front, which
+  /// `utf8.decode` leaves out: PHP has the text back as it was given. A
+  /// [FormatException] when they are not UTF-8.
+  @internal
+  static String decodeText(List<int> bytes) {
+    final text = utf8.decode(bytes);
+    return bytes.length >= 3 &&
+            bytes[0] == 0xef &&
+            bytes[1] == 0xbb &&
+            bytes[2] == 0xbf
+        ? '\uFEFF$text'
+        : text;
+  }
+
   static String? _textOf(Uint8List? clear) {
     if (clear == null) {
       return null;
     }
     try {
-      return utf8.decode(clear);
+      return decodeText(clear);
     } on FormatException {
       return null;
     }

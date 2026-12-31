@@ -372,7 +372,10 @@ final class ModelDefinition<T extends Model> {
   /// Relations whose parent `updated_at` is touched when this model saves.
   final List<String> touches;
 
-  /// Relations eager loaded on every query (`$with`).
+  /// Relations eager loaded on every query (`$with`). Name one way of a
+  /// pair that leads back (`children`, not `parent` as well): several such
+  /// relations are each followed inside the others, and the number of
+  /// queries grows many times over with the rows.
   final List<String> withRelations;
 
   /// `public static $snakeAttributes` on one model: overrides

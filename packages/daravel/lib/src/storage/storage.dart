@@ -4,9 +4,11 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
+import '../foundation/directory_listing.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/file_mutex.dart';
@@ -17,6 +19,11 @@ final class StorageException extends DaravelException {
   /// A storage failure.
   const StorageException(super.message);
 }
+
+/// A disk whose [get] is its [getBytes] read as UTF-8, so that one read gives
+/// both.
+@internal
+abstract interface class Utf8Disk implements Disk {}
 
 /// A filesystem abstraction (Laravel `Filesystem`; BLUEPRINT_V2 §7.10.1).
 /// Paths are relative, `/`-separated and never escape the disk root.
@@ -129,7 +136,7 @@ List<int> _bytesOf(Object contents) => switch (contents) {
 };
 
 /// Local filesystem disk rooted at [root].
-final class LocalDisk implements Disk {
+final class LocalDisk implements Utf8Disk {
   /// A disk named [name] in the directory root, with public URLs under
   /// [baseUrl].
   LocalDisk(this.name, String root, {this.baseUrl})
@@ -482,7 +489,8 @@ final class LocalDisk implements Disk {
       return const <String>[];
     }
     final result = <String>[];
-    await for (final entity in dir.list(
+    await for (final entity in listDirectory(
+      dir,
       recursive: recursive,
       followLinks: false,
     )) {
@@ -535,7 +543,8 @@ final class LocalDisk implements Disk {
 /// (`<url>?expiration=<unix time>`), so code that hands them out can be
 /// tested; nothing is signed and nothing checks the upload: a test writes
 /// the file itself with [put].
-final class MemoryDisk implements TemporaryUrlDisk, TemporaryUploadDisk {
+final class MemoryDisk
+    implements Utf8Disk, TemporaryUrlDisk, TemporaryUploadDisk {
   /// A disk in memory named [name], for tests.
   MemoryDisk(this.name, {this.baseUrl});
 

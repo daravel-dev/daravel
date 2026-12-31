@@ -250,6 +250,22 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
             activeKid: profiles.signingKid,
             singleKey: profiles.signingKey,
           ),
+          ?_keyLengthIssue(
+            'keys',
+            keys,
+            'TEOBIEFY_ENCRYPTION_KEY',
+            singleKey: profiles.encryptionKey,
+            fits: (length) => length == 32,
+            needed: '32 bytes',
+          ),
+          ?_keyLengthIssue(
+            'signingKeys',
+            signingKeys,
+            'TEOBIEFY_SIGNING_KEY',
+            singleKey: profiles.signingKey,
+            fits: (length) => length >= 32,
+            needed: 'at least 32 bytes',
+          ),
         ];
       })
       .withBindings(
@@ -321,6 +337,39 @@ ConfigIssue? _activeKeyIssue(
     'new ones are written with (withTeobiefyProfiles($argument:) has '
     '${ids.join(', ')}).',
   );
+}
+
+/// Which of [keys] and [singleKey] are not of a length that [fits]: a body
+/// written or read with one is a 500. Named by their ids; a warning, as
+/// [_activeKeyIssue]'s: it may be a key that nothing uses any more.
+ConfigIssue? _keyLengthIssue(
+  String argument,
+  Map<String, String> keys,
+  String variable, {
+  required String? singleKey,
+  required bool Function(int length) fits,
+  required String needed,
+}) {
+  bool wrong(String? material) =>
+      material != null &&
+      material.isNotEmpty &&
+      !fits(TeobiefyKeyRing.decodeMaterial(material).length);
+  final ids = [
+    for (final MapEntry(:key, :value) in keys.entries)
+      if (wrong(value)) key,
+  ];
+  final named = [
+    if (wrong(singleKey)) variable,
+    if (ids.isNotEmpty) '$argument ${ids.join(', ')}',
+  ];
+  return named.isEmpty
+      ? null
+      : ConfigIssue(
+          ConfigIssueLevel.warning,
+          '${named.join(', ')} ($variable): not $needed, so every '
+          'body written or read with it is a 500. Give base64 of the bytes, '
+          'or the text itself; hex is not decoded.',
+        );
 }
 
 /// teobiefy from anywhere in a request.

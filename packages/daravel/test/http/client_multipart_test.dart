@@ -408,6 +408,73 @@ void main() {
       expect(received, isEmpty);
     });
 
+    test('a file whose length nobody answers ends with the timeout or the '
+        'cancel, and is no failure of the service', () async {
+      final factory = HttpClientFactory();
+      addTearDown(factory.close);
+      PendingRequest upload(Duration timeout) => factory
+          .request()
+          .timeout(timeout)
+          .breaker(failures: 1, share: 0)
+          .attach('f', _StalledFile(), filename: 'f.bin');
+      await expectLater(
+        upload(const Duration(milliseconds: 50))
+            .post(url())
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<ConnectionException>()
+              .having((e) => e.isTimeout, 'isTimeout', isTrue)
+              .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isFalse),
+        ),
+      );
+      final token = CancellationToken();
+      final cancelled = expectLater(
+        token
+            .run(() => upload(const Duration(seconds: 30)).post(url()))
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      token.cancel();
+      await cancelled;
+      // Nor when the time was up before anybody asked.
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          upload(Duration.zero).post(url()),
+          throwsA(
+            isA<ConnectionException>().having((e) => e.isTimeout, 'time', true),
+          ),
+        );
+      }
+      expect(received, isEmpty);
+    });
+
+    test(
+      'a file that grows while it is sent goes as it was measured',
+      () async {
+        final log = file('app.log', utf8.encode('one\n'));
+        final response = await HttpClientFactory()
+            .request()
+            .attach('f', _GrowingFile(log))
+            .post(url());
+        expect(response.status, status);
+        expect(utf8.decode(received.single.parts.single.bytes), 'one\n');
+        expect(log.readAsStringSync(), 'one\ntwo\n');
+      },
+    );
+
+    test('also when another request has measured it meanwhile', () async {
+      final log = file('app.log', utf8.encode('one\n'));
+      final factory = HttpClientFactory();
+      addTearDown(factory.close);
+      final upload = factory.request().attach('f', _GrowingFile(log));
+      // Both measure the file before either has a connection.
+      await Future.wait([upload.post(url()), upload.post(url())]);
+      expect(
+        received.map((r) => utf8.decode(r.parts.single.bytes)),
+        unorderedEquals(['one\n', 'one\ntwo\n']),
+      );
+    });
+
     test('a file is sent again on retry, a stream is not', () async {
       status = 500;
       final response = await HttpClientFactory(sleep: (_) async {})
@@ -506,4 +573,40 @@ void main() {
       expect('$error', contains('page=2'));
     });
   });
+}
+
+/// A file on a disk that does not answer.
+final class _StalledFile implements File {
+  @override
+  String get path => 'f.bin';
+
+  @override
+  Future<int> length() => Completer<int>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A log that gets another line after its length was asked for.
+final class _GrowingFile implements File {
+  _GrowingFile(this.file);
+
+  final File file;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<int> length() async {
+    final length = file.lengthSync();
+    file.writeAsStringSync('two\n', mode: FileMode.append);
+    return length;
+  }
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) =>
+      file.openRead(start, end);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

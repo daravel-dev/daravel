@@ -452,7 +452,8 @@ final class AuthManager {
       if (publicKey == null || publicKey.isEmpty) {
         throw const ConfigException(
           'JWT_ALGO=EdDSA requires JWT_PUBLIC_KEY (and JWT_PRIVATE_KEY to '
-          'sign). Generate them with `dartisan jwt:keygen`.',
+          'sign): the base64 of `publicKey` and `seed` of '
+          '`Ed25519JwtKey.generate()`.',
         );
       }
       final seed = config.jwtPrivateKey;
@@ -463,8 +464,9 @@ final class AuthManager {
           return base64.decode(value);
         } on FormatException {
           throw ConfigException(
-            'JWT_ALGO=EdDSA: $name is not base64. Generate the keys with '
-            '`dartisan jwt:keygen`.',
+            'JWT_ALGO=EdDSA: $name is not base64. JWT_PUBLIC_KEY and '
+            'JWT_PRIVATE_KEY are the base64 of `publicKey` and `seed` of '
+            '`Ed25519JwtKey.generate()`.',
           );
         }
       }
@@ -657,14 +659,16 @@ final class AuthManager {
 
   /// Authenticates the current request only (no token/session).
   Future<bool> once(Map<String, Object?> credentials, {String? guard}) async {
+    // The request may have another active guard once the user is found.
+    final asked = this.guard(guard);
     final user = await retrieveByCredentials<Authenticatable>(
       credentials,
-      guard: guard,
+      guard: asked.name,
     );
     if (user == null) {
       return false;
     }
-    setUser(user, guard: guard);
+    asked.setUser(user);
     return true;
   }
 
@@ -673,9 +677,10 @@ final class AuthManager {
     Object id, {
     String? guard,
   }) async {
-    final user = await this.guard(guard).provider?.retrieveById(id);
+    final asked = this.guard(guard);
+    final user = await asked.provider?.retrieveById(id);
     if (user != null) {
-      setUser(user, guard: guard);
+      asked.setUser(user);
     }
     return user as T?;
   }
@@ -741,7 +746,10 @@ final class AuthManager {
 /// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`,
 /// or a redirect to the login page for a browser ([guestRedirectFor]).
 final class AuthenticateMiddleware
-    implements RunsBeforeBindings, MiddlewareStep {
+    implements PrioritizedMiddleware, MiddlewareStep {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.authenticate;
+
   /// The `auth` middleware: 401 unless one of [guards] (the default one
   /// when empty) authenticates the request.
   const AuthenticateMiddleware([this.guards = const <String>[]]);

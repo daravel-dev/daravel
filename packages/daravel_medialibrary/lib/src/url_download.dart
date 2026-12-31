@@ -154,6 +154,11 @@ final class UrlDownloader {
         if (status < 200 || status > 299) {
           throw unreachable('the server answered with status $status');
         }
+        if (status == HttpStatus.partialContent && !_isWhole(response)) {
+          throw unreachable(
+            'the server sent only part of the file (status 206)',
+          );
+        }
         final encodings = [
           for (final value
               in response.headers[HttpHeaders.contentEncodingHeader] ??
@@ -183,7 +188,7 @@ final class UrlDownloader {
         });
         handedOver = true;
         try {
-          final sniffed = await Sniffed.read(body.stream);
+          final sniffed = await Sniffed.read(body.stream, max: maxBytes);
           return UrlDownload._(sniffed, body);
         } on Object {
           await body.close();
@@ -195,6 +200,22 @@ final class UrlDownloader {
         }
       }
     }
+  }
+
+  /// Whether a `206 Partial Content`, which was not asked for, holds the file
+  /// from its first byte to its last: by its `Content-Range`, and with as many
+  /// bytes by its `Content-Length`, which the client holds the server to.
+  static bool _isWhole(HttpClientResponse response) {
+    final ranges = response.headers[HttpHeaders.contentRangeHeader];
+    final range = ranges?.length == 1
+        ? RegExp(
+            r'^bytes 0-(\d{1,18})/(\d{1,18})$',
+            caseSensitive: false,
+          ).firstMatch(ranges!.single.trim())
+        : null;
+    return range != null &&
+        int.parse(range[1]!) + 1 == int.parse(range[2]!) &&
+        int.parse(range[2]!) == response.contentLength;
   }
 
   Future<List<InternetAddress>> _resolve(String host) async {

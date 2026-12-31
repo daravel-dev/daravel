@@ -26,8 +26,6 @@ extension MediaLibraryApplicationBuilder on ApplicationBuilder {
 final class _MediaLibraryProvider extends ServiceProvider {
   @override
   void boot(Container container) {
-    // Into the registry, not withJobs(): that would replace the
-    // application's own `configure` callback.
     if (container.bound<JobRegistry>()) {
       container.make<JobRegistry>().register(PerformConversionsJob.definition);
     }

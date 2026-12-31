@@ -270,6 +270,20 @@ void main() {
           '${(await db.select('SELECT @@innodb_rollback_on_timeout AS it')).single['it']}' ==
           '1';
 
+      /// Of such a server: the 1205 that ended it.
+      final rolledBackWhole = throwsA(
+        predicate<Object>(
+          (e) => '$e'.contains('1205') && '$e'.contains('rolled back by'),
+          'the lock wait timeout that ended it',
+        ),
+      );
+
+      /// What is saved, as another connection sees it.
+      Future<List<Object?>> saved() async => [
+        for (final row in await connect().table('ic_more').orderBy('n').get())
+          row['n'],
+      ];
+
       /// Runs [work] while another connection has the row 1 of `ic_rows`.
       Future<void> withRowLocked(Future<void> Function() work) async {
         await create('ic_rows');
@@ -300,7 +314,8 @@ void main() {
             await db.select('SELECT 1');
             await db.transaction(() => more(2));
           });
-          await (rolledBack ? expectLater(work, gone) : work);
+          await (rolledBack ? expectLater(work, rolledBackWhole) : work);
+          expect(await saved(), rolledBack ? isEmpty : [1, 2]);
         });
       });
 
@@ -329,17 +344,17 @@ void main() {
               });
             });
             // The driver cannot tell with autocommit off, and does not guess.
-            await (rolledBack || what == 'no autocommit'
+            await (rolledBack
+                ? expectLater(work, rolledBackWhole)
+                : what == 'no autocommit'
                 ? expectLater(work, gone)
                 : work);
           });
-          if (await whole()) {
-            return;
-          }
-          expect(await db.table('ic_more').count(), switch (what) {
-            'a write' => 2,
-            'no autocommit' => 0,
-            _ => 1,
+          expect(await saved(), switch (what) {
+            _ when await whole() => isEmpty,
+            'a write' => [2, 3],
+            'no autocommit' => isEmpty,
+            _ => [2],
           });
         });
       }

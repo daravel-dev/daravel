@@ -88,7 +88,7 @@ pre{margin:0;padding:10px 12px;background:var(--soft);border-radius:6px;overflow
 'use strict';
 const base = document.body.dataset.base;
 const levels = ['emergency','alert','critical','error','warning','notice','info','debug'];
-const state = {file: new URLSearchParams(location.search).get('file'), next: null, levels: new Set(), search: '', source: null};
+const state = {file: new URLSearchParams(location.search).get('file'), next: null, asked: 0, loading: false, levels: new Set(), search: '', source: null};
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const qs = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString();
 const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -110,9 +110,10 @@ let typing;
 byId('search').addEventListener('input', (e) => { clearTimeout(typing); typing = setTimeout(() => { state.search = e.target.value.trim(); reload(); }, 300); });
 byId('live').addEventListener('click', () => setLive(byId('live').getAttribute('aria-pressed') !== 'true'));
 byId('download').addEventListener('click', () => { location.href = base + '/api/download?' + qs({file: state.file}); });
+const xsrf = () => { const m = document.cookie.match(/(?:^|; *)XSRF-TOKEN=([^;]*)/); return m ? {'X-XSRF-TOKEN': decodeURIComponent(m[1])} : {}; };
 byId('delete').addEventListener('click', async () => {
   if (!state.file || !window.confirm('Delete ' + state.file + '?')) return;
-  const r = await fetch(base + '/api/files?' + qs({file: state.file}), {method: 'DELETE'});
+  const r = await fetch(base + '/api/files?' + qs({file: state.file}), {method: 'DELETE', headers: xsrf()});
   if (r.ok) { state.file = null; loadFiles(); } else { status('Delete failed (' + r.status + ')'); }
 });
 
@@ -151,37 +152,51 @@ function select(name) {
 }
 
 async function reload() {
-  state.next = null;
+  state.source?.close(); state.source = null;
+  state.next = state.size = null;
   byId('list').replaceChildren();
-  await page();
+  state.loading = true;
+  if (!await page()) return;
+  state.loading = false;
   if (byId('live').getAttribute('aria-pressed') === 'true') setLive(true);
 }
 
 async function page() {
   status('Loading…');
+  const before = state.next;
+  // Another file or filter may be chosen before the answer is there.
+  const asked = ++state.asked;
   try {
-    const data = await api('/api/entries?' + qs({file: state.file, before: state.next, levels: [...state.levels].join(','), search: state.search}));
+    const data = await api('/api/entries?' + qs({file: state.file, before, levels: [...state.levels].join(','), search: state.search}));
+    if (asked !== state.asked) return false;
     const list = byId('list');
     list.querySelector('.more')?.remove();
     for (const entry of data.entries) list.append(render(entry, false));
     if (!list.querySelector('.entry')) list.append(el('p', 'empty', 'No entries match.'));
     state.next = data.next;
-    state.size = data.size;
+    // Live goes on from here; older pages are not news.
+    if (before == null) state.size = data.size;
     if (data.next != null) {
       const more = el('button', 'btn more', 'Older entries');
       more.addEventListener('click', page);
       const wrap = el('div', 'more'); wrap.append(more); list.append(wrap);
     }
     status(data.entries.length + (data.entries.length === 1 ? ' entry' : ' entries') + ' · ' + size(data.size));
-  } catch (e) { status(e.message); }
+  } catch (e) {
+    if (asked !== state.asked) return false;
+    status(e.message);
+  }
+  return true;
 }
 
 function setLive(on) {
   byId('live').setAttribute('aria-pressed', String(on));
   state.source?.close(); state.source = null;
-  if (!on || !state.file) return;
-  const source = new EventSource(base + '/api/tail?' + qs({file: state.file, levels: [...state.levels].join(','), search: state.search}));
+  // The tail begins where the first page ends: reload() comes back here.
+  if (!on || !state.file || state.loading) return;
+  const source = new EventSource(base + '/api/tail?' + qs({file: state.file, from: state.size, levels: [...state.levels].join(','), search: state.search}));
   source.addEventListener('entry', (e) => {
+    state.size = Number(e.lastEventId) || state.size;
     const list = byId('list');
     list.querySelector('.empty')?.remove();
     list.prepend(render(JSON.parse(e.data), true));

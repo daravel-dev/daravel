@@ -649,6 +649,54 @@ void main() {
     expect(sent, lessThan(64 << 20));
   });
 
+  test('REVERB_METRICS_URL slow in each part: one timeout for all of '
+      'it', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((r) async {
+      const pause = Duration(milliseconds: 1300);
+      try {
+        await Future<void>.delayed(pause);
+        r.response
+          ..bufferOutput = false
+          ..write('# nothing\n');
+        await r.response.flush();
+        for (var i = 0; i < 3; i++) {
+          await Future<void>.delayed(pause);
+          r.response.write('# nothing\n');
+          await r.response.flush();
+        }
+        await r.response.close();
+      } on Object {
+        // The dashboard closed the connection.
+      }
+    });
+    final app = await booted(
+      appWith(
+        env: {'REVERB_METRICS_URL': 'http://127.0.0.1:${server.port}/metrics'},
+      ),
+    );
+    final watch = Stopwatch()..start();
+    final stats = await TestClient(app).get('/reverb/api/stats');
+    expect(stats.status, 503);
+    // The answer began after 1.3 seconds: two more for the rest of it would
+    // end after 3.3.
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 3200)));
+  });
+
+  test('the live page keeps "Metrics unreachable" on show: an update with an '
+      'error does not say "Live"', () async {
+    final app = await booted(appWith());
+    final page = (await TestClient(app).get('/reverb')).body;
+    final update = RegExp(r"addEventListener\('update',e=>\{(.*?)\}\);")
+        .firstMatch(page)!
+        .group(1)!;
+    // render() shows the error in the same place.
+    expect(page, contains('if(s.error){status(s.error);return;}'));
+    expect(update, contains('render(d.stats,d.at);'));
+    expect(update, contains("if(!d.stats.error)status('Live '"));
+  });
+
   test('REVERB_METRICS_URL is http(s) only', () {
     final env = Env.fromMap({'REVERB_METRICS_URL': 'file:///etc/passwd'});
     final config = ConfigRepository()

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
 import 'cancellation.dart';
+import 'clock.dart';
 import 'exceptions.dart';
 import 'wait_marks.dart';
 
@@ -225,9 +227,11 @@ final class Container {
   // Registration
   // ---------------------------------------------------------------------------
 
-  /// Registers an already constructed [value] as a singleton instance.
+  /// Registers an already constructed [value] as a singleton instance. As
+  /// every registration for [T], it takes the place of an [alias] of it.
   void instance<T extends Object>(T value, {String? name}) {
     final key = BindingKey(T, name);
+    _aliases.remove(key);
     _bindings.remove(key);
     _pending.remove(key);
     _instances[key] = value;
@@ -284,6 +288,7 @@ final class Container {
     bool keepsScoped = false,
   }) {
     final key = BindingKey(T, name);
+    _aliases.remove(key);
     _instances.remove(key);
     _pending.remove(key);
     _bindings[key] = _Binding(
@@ -306,12 +311,25 @@ final class Container {
     if (existing != null) {
       final binding = _bindings[key];
       final made = _forSingleton(key, () => decorator(existing as T, this));
-      if (binding != null) {
-        _keep(key, binding, made);
-      } else {
+      if (binding == null) {
         // An [instance]: nothing would make it again.
         _instances[key] = made;
+        return;
       }
+      _keep(key, binding, made);
+      if (made is! Future<Object?>) {
+        return;
+      }
+      // One that fails is forgotten: the next is made from the binding, and
+      // decorated then. Another registration is not decorated, as when this
+      // one had been there already.
+      _extenders
+          .putIfAbsent(key, () => [])
+          .add(
+            (instance, container) => identical(_bindings[key], binding)
+                ? decorator(instance as T, container)
+                : instance,
+          );
       return;
     }
     _extenders
@@ -413,7 +431,10 @@ final class Container {
     final scope = currentScope;
 
     if (scope != null) {
-      final scopedInstance = scope._get(key);
+      // What the scope was given under the alias itself is nearer.
+      final scopedInstance =
+          (identical(key, requested) ? null : scope._given(requested)) ??
+          scope._get(key);
       if (scopedInstance != null) {
         if (_building != null) {
           scope._refuseSingleton(key);
@@ -470,22 +491,27 @@ final class Container {
           .._ensureActive();
         final created = _build(key, binding);
         scope._put(key, created);
+        (scope._made ??= {}).add(key);
         return created;
     }
   }
 
   /// Like [make] but returns `null` instead of throwing when [T] is unknown.
+  /// One that is known and needs something that is not throws as [make] does.
   T? tryMake<T extends Object>({String? name}) {
     try {
       return make<T>(name: name);
     } on BindingResolutionException {
+      if (bound<T>(name: name)) {
+        rethrow;
+      }
       return null;
     }
   }
 
   /// Returns the cached singleton/instance for [T] without constructing it.
   T? resolved<T extends Object>({String? name}) {
-    final key = BindingKey(T, name);
+    final key = _canonical(BindingKey(T, name));
     return (_instances[key] ?? _pending[key]?.forCaller) as T?;
   }
 
@@ -806,11 +832,11 @@ final class Container {
   /// What [body] fails with goes to [onFailure], outside the scope and once
   /// that has ended; everything else to [onUncaughtError].
   ///
-  /// [zoneValues] is a map of this call's own, which it adds to: every request
-  /// comes this way.
+  /// Every request comes this way: no map is made for its zone but the one the
+  /// zone makes.
   @internal
   void startScopedWith(
-    Map<Object?, Object?> zoneValues,
+    Map<Object?, Object?>? zoneValues,
     String scopeName,
     FutureOr<void> Function(Scope scope) body, {
     required void Function(Object error, StackTrace stackTrace) onUncaughtError,
@@ -853,9 +879,7 @@ final class Container {
         });
       },
       onUncaughtError,
-      zoneValues: zoneValues
-        ..[_containerKey] = this
-        ..[_scopeKey] = scope,
+      zoneValues: _ScopeValues(this, scope, zoneValues),
     );
   }
 
@@ -948,7 +972,8 @@ final class Container {
 
 /// Per-request/job/command/test storage created by [Container.runScoped].
 final class Scope {
-  Scope._(this.name, this.container);
+  Scope._(this.name, this.container)
+    : openedAt = frameworkNames.contains(name) ? null : Clock.now();
 
   /// Scope name, e.g. `request`, `job`, `command`, `test`.
   final String name;
@@ -974,6 +999,41 @@ final class Scope {
       }
     }
   }
+
+  /// The job or the scheduled task that runs in the scope, by its name: what
+  /// [name] (`job`, `schedule`) does not say. Null in every other scope, that
+  /// of a worker around its jobs, also named `job`, included.
+  @internal
+  String? work;
+
+  /// The names of the framework's own scopes; any other is the application's.
+  @internal
+  static const Set<String> frameworkNames = {
+    'request',
+    'job',
+    'command',
+    'schedule',
+    'schema:diff',
+  };
+
+  /// When the scope was opened, if the application named it: a request pays
+  /// for no time that nobody asks for.
+  @internal
+  final DateTime? openedAt;
+
+  static final Object _loopKey = Object();
+
+  /// The scope in which the innermost loop around the current code runs that
+  /// may never end (a queue worker, the scheduler): what is asked in that
+  /// scope by the loop, not by what runs beside it, is no unit of anything.
+  @internal
+  static Scope? get looping => Zone.current[_loopKey] as Scope?;
+
+  /// Runs [body], such a loop, in the current scope ([looping]). What it throws
+  /// before its first `await` is in the future as well.
+  @internal
+  static Future<T> loop<T>(Future<T> Function() body) =>
+      runZoned(() async => body(), zoneValues: {_loopKey: current});
 
   /// The last opened of the waits the scope's work has open.
   @internal
@@ -1001,7 +1061,18 @@ final class Scope {
   /// Whether [dispose] has already run.
   bool get disposed => _disposed;
 
+  /// Those of [_instances] that a [Container.scoped] binding made, which
+  /// nobody [put] there. Null until there is one: most requests have none.
+  Set<BindingKey>? _made;
+
   Object? _get(BindingKey key) => _instances[key];
+
+  /// [_get], for what was [put] only: what a binding made is not nearer than
+  /// the alias that took its place since.
+  Object? _given(BindingKey key) => switch (_instances[key]) {
+    final given? when !(_made?.contains(key) ?? false) => given,
+    _ => null,
+  };
 
   void _put(BindingKey key, Object value) {
     _ensureActive();
@@ -1033,6 +1104,7 @@ final class Scope {
     final key = BindingKey(T, name);
     _refuseSingleton(key);
     _put(key, instance);
+    _made?.remove(key);
   }
 
   /// [get] for the framework's records of the work itself (the log context,
@@ -1093,4 +1165,36 @@ final class Scope {
       throw StateError('Scope "$name" is already disposed.');
     }
   }
+}
+
+/// The values of the zone of a scope, for [Zone.fork], which goes through them
+/// once and keeps a map of its own. So a scope needs no map made for that,
+/// unless its zone gets more values than the scope's: those come in one.
+final class _ScopeValues extends UnmodifiableMapBase<Object?, Object?> {
+  _ScopeValues(this._container, this._scope, this._more);
+
+  final Container _container;
+  final Scope _scope;
+  final Map<Object?, Object?>? _more;
+
+  @override
+  void forEach(void Function(Object? key, Object? value) action) {
+    _more?.forEach(action);
+    action(Container._containerKey, _container);
+    action(Container._scopeKey, _scope);
+  }
+
+  @override
+  Iterable<Object?> get keys => [
+    ...?_more?.keys,
+    Container._containerKey,
+    Container._scopeKey,
+  ];
+
+  @override
+  Object? operator [](Object? key) => switch (key) {
+    Container._containerKey => _container,
+    Container._scopeKey => _scope,
+    _ => _more?[key],
+  };
 }

@@ -491,7 +491,7 @@ pub mod mio {
             fn takes(&self, b: &[u8]) -> io::Result<usize> {
                 self.on(|s| {
                     if s.shut || s.reset || s.local && s.fin {
-                        return Err(ErrorKind::BrokenPipe.into());
+                        return Err(io::Error::from_raw_os_error(32));
                     }
                     let n = if s.stage == Stage::Up { s.room.min(b.len()) } else { 0 };
                     s.full |= n < b.len();
@@ -570,6 +570,29 @@ pub mod socket2 {
         }
         pub fn set_keepalive(&self, _: bool) -> std::io::Result<()> {
             Ok(())
+        }
+        pub fn set_tcp_keepalive(&self, _: &TcpKeepalive) -> std::io::Result<()> {
+            Ok(())
+        }
+        pub fn set_tcp_user_timeout(&self, _: Option<std::time::Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub struct TcpKeepalive;
+    impl TcpKeepalive {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            TcpKeepalive
+        }
+        pub fn with_time(self, _: std::time::Duration) -> Self {
+            self
+        }
+        pub fn with_interval(self, _: std::time::Duration) -> Self {
+            self
+        }
+        pub fn with_retries(self, _: u32) -> Self {
+            self
         }
     }
 }

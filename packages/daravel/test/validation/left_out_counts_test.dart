@@ -259,11 +259,7 @@ Future<String> _outcome(_Case generated) async {
   _given = data;
   final validator = Validator(data, rules);
   final errors = await validator.run();
-  return jsonEncode([
-    errors,
-    validator.failed(),
-    validator.validated().toMap(),
-  ]);
+  return jsonEncode([errors, validator.failed(), validator.named().toMap()]);
 }
 
 /// The checks as they are written in the rules, for the text of a failure.

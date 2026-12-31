@@ -11,10 +11,14 @@ import '../support/temp_directory.dart';
 void main() {
   late Directory temp;
 
+  final sweepsAfter = ServerEngine.sweepsAfter;
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('daravel_upload_sweep_');
   });
-  tearDown(() => deleteTempDirectory(temp));
+  tearDown(() {
+    ServerEngine.sweepsAfter = sweepsAfter;
+    return deleteTempDirectory(temp);
+  });
 
   File left(String directory, String name, Duration age) =>
       File(p.join(temp.path, directory, name))
@@ -31,7 +35,11 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
   }
 
-  Future<ServerEngine> served() async {
+  // How often a server asked where the temporary directory is.
+  var looks = 0;
+
+  Future<ServerEngine> served({Duration after = Duration.zero}) async {
+    ServerEngine.sweepsAfter = after;
     final app = Application.configure(basePath: temp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withRouting(api: (router) => router.get('/ping', (_) => 'pong'))
@@ -46,7 +54,10 @@ void main() {
     );
     await IOOverrides.runZoned(
       engine.start,
-      getSystemTempDirectory: () => temp,
+      getSystemTempDirectory: () {
+        looks++;
+        return temp;
+      },
     );
     addTearDown(engine.stop);
     return engine;
@@ -147,4 +158,23 @@ void main() {
     await until(() => true);
     expect(temp.listSync(), isEmpty);
   });
+
+  test(
+    'it does not look for them before it serves, nor once it is stopped',
+    () async {
+      looks = 0;
+      // As it is set for every server, which is long enough for the first
+      // answers.
+      expect(sweepsAfter, greaterThanOrEqualTo(const Duration(seconds: 5)));
+      final engine = await served(after: const Duration(seconds: 2));
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.get('127.0.0.1', engine.port!, '/ping');
+      await (await request.close()).drain<void>();
+      expect(looks, 0);
+      await engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
+      expect(looks, 0);
+    },
+  );
 }

@@ -39,7 +39,7 @@ AWS_SECRET_ACCESS_KEY=...
 AWS_DEFAULT_REGION=ap-southeast-1
 AWS_BUCKET=my-app-files
 AWS_URL=https://cdn.example.com   # opsional: base URL publik (CDN)
-AWS_VISIBILITY=private            # atau public: objek mendapat x-amz-acl public-read
+AWS_VISIBILITY=private            # milik Daravel; public: objek mendapat x-amz-acl public-read
 # AWS_SESSION_TOKEN=...           # kredensial sementara
 ```
 
@@ -119,6 +119,16 @@ menulisnya kembali, karena S3 tidak bisa menambahkan isi ke objek.
 sendiri bila tidak. URL ini hanya bisa diakses bila objeknya publik (bucket
 policy atau `AWS_VISIBILITY=public`); untuk objek privat gunakan temporary
 URL.
+
+### Pindah dari disk lain
+
+`ReadThroughDisk(primary: s3, fallback: old)` melayani file di disk lama selama
+file-file itu pindah: file yang belum ada di bucket dibaca dari disk lama lalu
+disalin ke bucket, dan penulisan masuk ke bucket. Selama itu tidak boleh ada
+yang lain yang menulis ke disk lama, termasuk aplikasi Laravel: file yang diganti
+di sana saat sebuah pembacaan menyalinnya meninggalkan versi lamanya di bucket,
+dan semua pembacaan berikutnya mendapat versi itu. Kedua disk harus membaca teks
+dengan cara yang sama (`get`): begitu file ada di bucket, ia dibaca sebagai UTF-8.
 
 ## Streaming file besar
 
@@ -210,7 +220,11 @@ Client mengirim file dengan `headers` persis seperti yang dikembalikan:
 
 ```dart
 // Flutter, package:http
-await http.put(Uri.parse(json['url']), headers: json['headers'], body: bytes);
+await http.put(
+  Uri.parse(json['url']),
+  headers: Map<String, String>.from(json['headers']),
+  body: bytes,
+);
 ```
 
 `contentType` dan `contentLength` termasuk dalam tanda tangan: S3 menolak
@@ -291,14 +305,15 @@ pada CI, atau di server apa pun yang kompatibel dengan S3:
 ## Di jaringan
 
 Sebuah request boleh memakai `timeout` (5 menit) untuk mengirim body dan
-menerima header response-nya, dan body response boleh diam selama itu;
-lewat dari itu request dibatalkan atau body-nya diputus dengan
+menerima header response-nya, dan body response boleh diam selama itu; lewat
+dari itu request dibatalkan atau body-nya diputus dengan
 `ConnectionException` (`isTimeout`), dan socket-nya tidak dikembalikan ke
 pool. Pemanggilan yang dijawab S3 dengan `500`, `502`, `503` (`SlowDown`)
-atau `504`, atau yang koneksinya gagal sebelum ada response, dikirim ulang
-paling banyak `retries` (3) kali lagi setelah `retryDelay` (100 ms) yang
-digandakan tiap kali dengan jitter, seperti SDK AWS; setiap pemanggilan
-membawa seluruh body-nya, sehingga pengiriman ulang persis sama.
+atau `504`, atau `408` atau `429` dari server lain, atau yang koneksinya
+gagal sebelum ada response, dikirim ulang paling banyak `retries` (3) kali
+lagi setelah `retryDelay` (100 ms) yang digandakan tiap kali dengan jitter,
+seperti SDK AWS; setiap pemanggilan membawa seluruh body-nya, sehingga
+pengiriman ulang persis sama.
 
 ## Batasan
 
@@ -308,6 +323,9 @@ membawa seluruh body-nya, sehingga pengiriman ulang persis sama.
   sementara); instance role dan web identity token belum dibaca.
 - Setiap part multipart upload, kecuali yang terakhir, minimal 5 MiB;
   `S3Disk(..., partSize: ...)` mengubah default 8 MiB.
+- Satu multipart upload berisi paling banyak 10.000 part, yaitu sekitar 78 GiB
+  dengan default itu. Untuk file yang lebih besar, beri `partSize` yang lebih
+  besar; setiap upload menyimpan satu part di memori.
 
 ## Padanan Laravel
 

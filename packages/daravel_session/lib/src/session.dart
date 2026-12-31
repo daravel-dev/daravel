@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'handlers.dart';
 import 'idempotent_route.dart';
@@ -121,6 +123,12 @@ final class Session implements SessionStore {
   /// it is never saved, and a change stays in this request.
   bool get isReadOnly => _readOnly;
 
+  /// While the handler looks up whose session it stores: a guard that finds
+  /// the user by the remember cookie then must not give the session another id
+  /// and other contents under the write that is under way.
+  @internal
+  bool isBeingStored = false;
+
   /// Whether the store could not be read at [start]: what the session
   /// holds is not known, so reading or changing it, and [save], throw the
   /// [ServiceUnavailableHttpException] (503) of the handler. A request that
@@ -167,6 +175,7 @@ final class Session implements SessionStore {
   Map<String, Object?> get all {
     _check();
     _touched = true;
+    _own = null;
     return Map.unmodifiable(_attributes);
   }
 
@@ -578,15 +587,48 @@ final class Session implements SessionStore {
     return value;
   }
 
-  /// Appends [value] to the list under [key].
+  /// Appends [value] to the list under [key]; a PHP array with a gap in its
+  /// numbers, which is a map here, gets it under the next one.
   void push(String key, Object? value) {
-    final list = get<List<Object?>>(key) ?? <Object?>[];
-    put(key, [...list, value]);
+    put(key, switch (_lookup(key).$2) {
+      final List<Object?> list => [...list, value],
+      // A PHP array with a gap in its numbers, or with names.
+      final Map<Object?, Object?> map => <String, Object?>{
+        ..._named(map),
+        '${_next(map)}': value,
+      },
+      _ => <Object?>[value],
+    });
   }
 
-  /// Adds [amount] to the integer at [key] and returns it.
+  /// The number PHP gives an item that is added to [map]; an error, as there,
+  /// when the largest there is is taken.
+  static int _next(Map<Object?, Object?> map) {
+    final last = map.keys.fold(-1, (n, key) => max(n, _place('$key') ?? -1));
+    if (last == 0x7fffffffffffffff) {
+      throw StateError(
+        'Cannot add an element to the array: the next element is already '
+        'occupied.',
+      );
+    }
+    return last + 1;
+  }
+
+  /// Adds [amount] to the integer at [key], which may be text that is a
+  /// number, as PHP adds to it, and returns it.
   int increment(String key, [int amount = 1]) {
-    final value = (get<num>(key) ?? 0).toInt() + amount;
+    final held = switch (get<Object>(key)) {
+      final String text =>
+        int.tryParse(text, radix: 10) ?? double.tryParse(text),
+      final other => other,
+    };
+    final number = switch (held) {
+      final int number => number,
+      // Further on, an int is not what the double says.
+      final double number when number.abs() <= 1 << 53 => number.toInt(),
+      _ => 0,
+    };
+    final value = number + amount;
     put(key, value);
     return value;
   }
@@ -594,9 +636,9 @@ final class Session implements SessionStore {
   /// Subtracts [amount] from the integer at [key] and returns it.
   int decrement(String key, [int amount = 1]) => increment(key, -amount);
 
-  /// Puts [key] only when it is missing.
+  /// The value of [key], or [value]'s, put there, when it is missing or null.
   T remember<T>(String key, T Function() value) {
-    if (exists(key)) {
+    if (has(key)) {
       return get<T>(key) as T;
     }
     final created = value();
@@ -653,7 +695,7 @@ final class Session implements SessionStore {
     for (final key in _stringList('_flash.old')) {
       forget(key);
     }
-    put('_flash.old', get<List<Object?>>('_flash.new') ?? <Object?>[]);
+    put('_flash.old', _stringList('_flash.new'));
     put('_flash.new', <Object?>[]);
   }
 
@@ -669,10 +711,15 @@ final class Session implements SessionStore {
     ]);
   }
 
-  List<String> _stringList(String key) => [
-    if (_lookup(key).$2 case final List<Object?> items)
-      for (final item in items) '$item',
-  ];
+  /// The names under [key]: a map when Laravel left a gap in its numbers
+  /// (`array_unique`, `array_diff`).
+  List<String> _stringList(String key) => switch (_lookup(key).$2) {
+    final List<Object?> items => [for (final item in items) '$item'],
+    final Map<Object?, Object?> items => [
+      for (final item in items.values) '$item',
+    ],
+    _ => [],
+  };
 
   // -- Token, id and previous URL --------------------------------------------
 
@@ -775,11 +822,13 @@ final class Session implements SessionStore {
         : const {};
   }
 
-  /// `old('name')`: the input of the failed request.
+  /// `old('name')`: the input of the failed request; `old('user.name')` that
+  /// of a field in another.
   @override
   T? old<T>(String key, [T? fallback]) {
-    final input = get<Object>('_old_input');
-    final value = input is Map ? input[key] : null;
+    final input = _get('_old_input');
+    final (named, own) = _entry(input, key);
+    final value = named ? own : _walk(input, key.split('.')).$2;
     return value is T ? value : fallback;
   }
 
@@ -806,9 +855,16 @@ final class Session implements SessionStore {
     final value = _lookup(key).$2;
     if (!_isPlain(value)) {
       _touched = true;
+      _own = null;
     }
     return value;
   }
+
+  /// The maps and lists in the session that nobody else holds: copies that
+  /// [_container] made. None once the application has been given a map or a
+  /// list, which may be one of them or have one in it. Held weakly: one that
+  /// was forgotten is gone.
+  Expando<bool>? _own;
 
   static bool _isPlain(Object? value) => switch (value) {
     null || String() || num() || bool() => true,
@@ -827,15 +883,49 @@ final class Session implements SessionStore {
 
   (bool, Object?) _lookup(String key) {
     _check();
-    Object? node = _attributes;
-    for (final part in key.split('.')) {
-      if (node is! Map || !node.containsKey(part)) {
+    return _walk(_attributes, key.split('.'));
+  }
+
+  static (bool, Object?) _walk(Object? node, Iterable<String> parts) {
+    for (final part in parts) {
+      final (found, child) = _entry(node, part);
+      if (!found) {
         return (false, null);
       }
-      node = node[part];
+      node = child;
     }
     return (true, node);
   }
+
+  /// The entry [part] of [node]: of a list the item at that place, since a
+  /// PHP array with the keys 0, 1, 2, ... is one here.
+  static (bool, Object?) _entry(Object? node, String part) {
+    if (node is Map) {
+      return (node.containsKey(part), node[part]);
+    }
+    final at = _place(part);
+    return node is List && at != null && at < node.length
+        ? (true, node[at])
+        : (false, null);
+  }
+
+  /// The place in a list that [part] names: a number as PHP takes one for an
+  /// array key, so neither `01` nor `-1`.
+  static int? _place(String part) =>
+      _number.hasMatch(part) ? int.tryParse(part) : null;
+
+  static final RegExp _number = RegExp(r'^(0|[1-9][0-9]{0,18})$');
+
+  /// A copy of [map], with its keys as a dotted one names them.
+  static Map<String, Object?> _named(Map<Object?, Object?> map) => {
+    for (final MapEntry(:key, :value) in map.entries) '$key': value,
+  };
+
+  /// The entries of [list] by their numbers, without the one at [except].
+  static Map<String, Object?> _numbered(List<Object?> list, {int? except}) => {
+    for (var i = 0; i < list.length; i++)
+      if (i != except) '$i': list[i],
+  };
 
   void _set(String key, Object? value) {
     _writing("put('$key')");
@@ -843,39 +933,77 @@ final class Session implements SessionStore {
     if (_isLogin(parts.first)) {
       _loggedIn.add(parts.first);
     }
-    Map<Object?, Object?> node = _attributes;
-    for (final part in parts.take(parts.length - 1)) {
-      final child = node[part];
-      if (child is Map<Object?, Object?>) {
-        node = child;
-      } else {
-        final created = <String, Object?>{};
-        node[part] = created;
-        node = created;
-        _touched = true;
+    _assign(parts, value);
+  }
+
+  /// The map or list that the last of [parts] is in, made when it is missing,
+  /// for a change. It and those around it are copies: the application may hold
+  /// what is there, or it takes no change. One that is [_own] stays, or many
+  /// changes in a row would copy all of it each time.
+  Object _container(List<String> parts) {
+    Object node = _attributes;
+    for (var i = 0; i < parts.length - 1; i++) {
+      final (_, child) = _entry(node, parts[i]);
+      final isOwn = (child is Map || child is List) && _own?[child!] == true;
+      final Object next = switch (child) {
+        final Map<Object?, Object?> map => isOwn ? map : _named(map),
+        // A map once its keys are no longer 0, 1, 2, ...
+        final List<Object?> list => switch (_place(parts[i + 1])) {
+          final at? when at <= list.length =>
+            isOwn ? list : List<Object?>.of(list),
+          _ => _numbered(list),
+        },
+        _ => <String, Object?>{},
+      };
+      if (!identical(next, child)) {
+        _store(node, parts[i], next);
+        (_own ??= Expando<bool>())[next] = true;
       }
+      node = next;
     }
-    if (!_isSame(node[parts.last], value) || !node.containsKey(parts.last)) {
-      node[parts.last] = value;
+    return node;
+  }
+
+  void _assign(List<String> parts, Object? value) {
+    final node = _container(parts);
+    final (found, held) = _entry(node, parts.last);
+    if (!found || !_isSame(held, value)) {
+      _store(node, parts.last, value);
       _touched = true;
+    }
+  }
+
+  static void _store(Object node, String part, Object? value) {
+    if (node is List<Object?>) {
+      final at = _place(part)!;
+      at < node.length ? node[at] = value : node.add(value);
+    } else if (node is Map<Object?, Object?>) {
+      node[part] = value;
     }
   }
 
   void _remove(String key) {
     _writing("forget('$key')");
     final parts = key.split('.');
-    Map<Object?, Object?> node = _attributes;
-    for (final part in parts.take(parts.length - 1)) {
-      final child = node[part];
-      if (child is! Map<Object?, Object?>) {
-        return;
+    if (!_walk(_attributes, parts).$1) {
+      return;
+    }
+    final node = _container(parts);
+    if (node is List<Object?>) {
+      final at = _place(parts.last)!;
+      if (at == node.length - 1) {
+        node.removeLast();
+      } else {
+        // As in PHP, the items after it keep their numbers.
+        _assign(
+          parts.sublist(0, parts.length - 1),
+          _numbered(node, except: at),
+        );
       }
-      node = child;
-    }
-    if (node.containsKey(parts.last)) {
+    } else if (node is Map<Object?, Object?>) {
       node.remove(parts.last);
-      _touched = true;
     }
+    _touched = true;
   }
 }
 

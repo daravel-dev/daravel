@@ -78,6 +78,86 @@ ApplicationBuilder _builder(Map<String, String> env) =>
 void main() {
   tearDown(() => Container.setRoot(null));
 
+  test('what an earlier withJobs configured stays', () async {
+    final configured = <String>[];
+    final app = _builder({})
+        .withJobs(const [], configure: (_) => configured.add('first'))
+        .withJobs(const [])
+        .withJobs(const [], configure: (_) => configured.add('third'))
+        .create();
+    addTearDown(app.shutdown);
+    await app.boot();
+    expect(configured, ['first', 'third']);
+  });
+
+  test('the listeners, tasks and limits of an earlier call stay', () async {
+    final heard = <String>[];
+    final app = _builder({})
+        .withEvents((events) => events.listen<_Paid>((_) => heard.add('app')))
+        .withEvents(
+          (events) => events.listen<_Paid>((_) => heard.add('payments')),
+        )
+        .withSchedule((schedule) => schedule.call(() {}).daily().named('a'))
+        .withSchedule((schedule) => schedule.call(() {}).daily().named('b'))
+        .withRateLimits(
+          (limiter) => limiter.define('a', (_) => Limit.perMinute(1)),
+        )
+        .withRateLimits(
+          (limiter) => limiter.define('b', (_) => Limit.perMinute(1)),
+        )
+        .create();
+    addTearDown(app.shutdown);
+    await app.boot();
+    await app.container.make<EventDispatcher>().dispatch(_Paid());
+    final limiter = app.container.make<RateLimiter>();
+    expect(
+      (
+        heard: heard.join(' '),
+        tasks: [
+          for (final task in app.container.make<Schedule>().tasks) task.name,
+        ].join(' '),
+        limits: [
+          for (final name in ['a', 'b'])
+            if (limiter.hasLimiter(name)) name,
+        ].join(' '),
+      ),
+      (heard: 'app payments', tasks: 'a b', limits: 'a b'),
+    );
+  });
+
+  for (final (name, value) in [
+    ('UPSTREAM_SHADOW_SAMPLE', '0,01'),
+    ('UPSTREAM_SHADOW_SAMPLE', '1%'),
+    ('UPSTREAM_SHADOW_SAMPLE', 'NaN'),
+    ('UPSTREAM_SHADOW_MAX_CONCURRENCY', 'many'),
+  ]) {
+    test('$name=$value is refused, not taken for unset', () async {
+      final app = _builder({'UPSTREAM_SHADOW_SAMPLE': '1', name: value})
+          .withUpstream(url: 'http://127.0.0.1:1')
+          .create();
+      addTearDown(app.shutdown);
+      await expectLater(
+        app.boot(),
+        throwsA(isA<Exception>().having((e) => '$e', 'text', contains(name))),
+      );
+    });
+  }
+
+  // The second is read with a sample above 0 only.
+  for (final sample in ['', '1']) {
+    test(
+      'empty shadow settings are unset, with the sample "$sample"',
+      () async {
+        final app = _builder({
+          'UPSTREAM_SHADOW_SAMPLE': sample,
+          'UPSTREAM_SHADOW_MAX_CONCURRENCY': '',
+        }).withUpstream(url: 'http://127.0.0.1:1').create();
+        addTearDown(app.shutdown);
+        await app.boot();
+      },
+    );
+  }
+
   group('two applications in one isolate (#889)', () {
     Application? appOf() => Container.currentOrNull?.make<Application>();
 
@@ -370,3 +450,5 @@ final class _BillingConfig implements ConfigSection {
   @override
   Map<String, Object?> toMap() => {'currency': currency};
 }
+
+final class _Paid {}

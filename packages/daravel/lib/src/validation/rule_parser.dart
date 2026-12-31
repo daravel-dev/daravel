@@ -332,7 +332,7 @@ abstract final class RuleParser {
         segment,
       ),
       'exists' => _withConditions(
-        Rules.exists(args[0], args.length > 1 ? args[1] : null),
+        Rules.exists(args[0], _column(args)),
         args.length > 2 ? args.sublist(2) : const [],
         segment,
       ),
@@ -350,12 +350,17 @@ abstract final class RuleParser {
     final meant => ' (did you mean "$meant"?)',
   };
 
+  /// The column of `unique` and `exists`: the name of the field where it is
+  /// left out or `NULL` (13.x getQueryColumn).
+  static String? _column(List<String> args) =>
+      args.length > 1 && args[1] != 'NULL' ? args[1] : null;
+
   /// `unique:table,column,ignore,idColumn`. The ignore is Laravel's
   /// (13.x getUniqueIds 1136-1141, prepareUniqueId 1149-1164): `[field]`
   /// reads the key from that input field when the rule runs; otherwise
   /// [UniqueRule.skippedKey] (`null` in any case skips nothing).
   static UniqueRule _unique(List<String> args) {
-    final column = args.length > 1 && args[1] != 'NULL' ? args[1] : null;
+    final column = _column(args);
     final idColumn = args.length > 3 ? args[3] : 'id';
     if (args.length < 3) {
       return Rules.unique(args[0], column, null, idColumn);

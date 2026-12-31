@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
 /// `DB.listen` (Laravel's `DB::listen`): every query of the builder, raw
@@ -40,6 +41,78 @@ void main() {
       expect(where.bindings, ['Hello']);
       expect(where.connectionName, 'sqlite');
       expect(where.time, isA<Duration>());
+    });
+  });
+
+  test('what a listener throws is told as it is, for the query has '
+      'run', () async {
+    await app.run(() async {
+      await DB.statement('CREATE TABLE keys (id INTEGER PRIMARY KEY)');
+      final heard = <String>[];
+      final unique = SqliteException(
+        extendedResultCode: 2067,
+        message: 'of the table of the listener',
+      );
+      for (final error in <Object>[
+        const FormatException('metrics'),
+        unique,
+        StateError('metrics'),
+      ]) {
+        final removes = [
+          DB.listen((_) => throw error),
+          DB.listen((event) => heard.add(event.sql)),
+        ];
+        final StackTrace trace;
+        try {
+          await DB.statement('INSERT INTO keys DEFAULT VALUES');
+          fail('no error');
+        } on Object catch (thrown, stack) {
+          expect(thrown, same(error));
+          trace = stack;
+        } finally {
+          for (final remove in removes) {
+            remove();
+          }
+        }
+        expect('$trace', contains('query_listener_test.dart'));
+      }
+      expect(heard, hasLength(3), reason: 'those behind it hear of it too');
+      expect(await DB.table('keys').count(), 3);
+    });
+  });
+
+  test('one function registered twice is told twice, and each stops for '
+      'itself', () async {
+    await app.run(() async {
+      final db = app.container.make<DatabaseManager>();
+      var queries = 0;
+      var transactions = 0;
+      void query(QueryExecuted _) => queries++;
+      void transaction(TransactionEvent _) => transactions++;
+      final stops = [DB.listen(query), DB.listen(query)];
+      final ends = [
+        db.listenTransactions(transaction),
+        db.listenTransactions(transaction),
+      ];
+
+      Future<(int, int)> heard() async {
+        queries = transactions = 0;
+        await DB.select('SELECT 1');
+        final ofQuery = queries;
+        await DB.transaction(() async {});
+        return (ofQuery, transactions);
+      }
+
+      final (_, both) = await heard();
+      expect(queries, greaterThan(0));
+      stops.first();
+      stops.first();
+      ends.first();
+      ends.first();
+      expect(await heard(), (1, both ~/ 2), reason: 'the other one stays');
+      stops.last();
+      ends.last();
+      expect(await heard(), (0, 0));
     });
   });
 

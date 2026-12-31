@@ -236,6 +236,15 @@ final class CursorPostFilter extends QueryFilter<Post> {
 }
 
 /// A multi-column search over no column: its group is empty.
+final class CreatedPostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => {
+    'created': Filter.dateRange('created_at', 'start_date', 'end_date'),
+    'from': Filter.gt('created_at', true),
+    'before': Filter.lt('created_at'),
+  };
+}
+
 final class NoColumnsPostFilter extends QueryFilter<Post> {
   @override
   Map<String, Filter> get filters => {'q': Filter.multiLike(const [])};
@@ -454,6 +463,41 @@ void teorionTests({String? databaseUrl}) {
     expect(await titles('ids[]=2'), ['Laravel notes']);
     expect(await titles('has_comments=1'), ['Dart tips']);
     expect(await titles('has_comments=0'), ['Daravel launch', 'Laravel notes']);
+  });
+
+  test('dateRange: an end that is a date is the start of that day; with its '
+      'time, the whole day is in it', () async {
+    await app.run(
+      () => DB.table('posts').update({'created_at': '2026-12-31 15:30:00'}),
+    );
+    Future<int> found(String query) async => ((await list(
+      query,
+      CreatedPostFilter(),
+    )) as ModelCollection<Post>).length;
+    const start = 'start_date=2026-12-01';
+    expect(await found('$start&end_date=2026-12-31'), 0);
+    expect(await found('$start&end_date=2026-12-31%2023:59:59'), 3);
+    // Alone, each is a day.
+    expect(await found('end_date=2026-12-31'), 3);
+    expect(await found('start_date=2026-12-31'), 3);
+
+    // With fractions of a second, up to the next day and without it. The
+    // column needs a precision for them: that of `timestamps()` has none,
+    // and MySQL and PostgreSQL round to the second there.
+    await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.table('posts', (t) {
+        t.timestamp('created_at', precision: 6).nullable().change();
+      });
+      await DB.table('posts').where('id', 1).update({
+        'created_at': '2026-12-31 23:59:59.500000',
+      });
+      await DB.table('posts').where('id', 2).update({
+        'created_at': '2027-01-01 00:00:00.000000',
+      });
+    });
+    expect(await found('$start&end_date=2026-12-31%2023:59:59'), 1);
+    expect(await found('from=2026-12-01&before=2027-01-01'), 2);
   });
 
   test('multiLike over no column adds no condition', () async {
@@ -773,6 +817,19 @@ void teorionTests({String? databaseUrl}) {
             ),
       ),
     );
+    // One model by its id: refused also when there is none with it.
+    for (final id in [1, 999]) {
+      await expectLater(
+        app.run(
+          () => Post.definition.query().findFiltered(
+            Request.fake(path: '/posts/$id?visibles[]=body'),
+            id,
+          ),
+        ),
+        throwsA(isA<DisallowedVisibleException>()),
+        reason: '$id',
+      );
+    }
   });
 
   test('pagination: is_paginate, per_page, max_results, cursor', () async {

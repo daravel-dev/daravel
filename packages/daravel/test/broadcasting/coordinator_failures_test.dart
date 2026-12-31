@@ -421,6 +421,32 @@ void main() {
       await Future.wait(sessions);
     });
 
+    test('a relay whose start stands still refuses who waits for it, and '
+        'serves again once it has started', () async {
+      final held = relay.held = Completer<void>();
+      pusher.subscriptionLimit = const Duration(milliseconds: 500);
+      final clients = await Future.wait([connect(), connect()]);
+      for (final client in clients) {
+        final refused = await client.next().timeout(const Duration(seconds: 5));
+        expect(refused['event'], 'pusher:error');
+        await client.ended;
+        expect(client.socket.closeCode, 4100);
+      }
+      // Its time is over: nobody waits as long for it again.
+      pusher.subscriptionLimit = const Duration(hours: 1);
+      final late = await connect();
+      final refused = await late.next().timeout(const Duration(seconds: 5));
+      expect(refused['event'], 'pusher:error');
+      await late.ended;
+      held.complete();
+      await pumpEventQueue();
+      final after = await connect();
+      expect((await after.next())['event'], 'pusher:connection_established');
+      expect(relay.starts, 1, reason: 'never two at once');
+      await after.socket.close();
+      await Future.wait(sessions);
+    });
+
     test('after a failed start, clients are refused without a new try for '
         'the pause; the first after it starts the relay again', () async {
       relay.failures = 1;
@@ -513,12 +539,16 @@ final class _FlakyRelay implements BroadcastRelay {
   int starts = 0;
   Duration delay = Duration.zero;
 
+  /// The start waits for it.
+  Completer<void>? held;
+
   @override
   Future<void> start(
     void Function(String channel, String envelope) deliver,
   ) async {
     starts++;
     await Future<void>.delayed(delay);
+    await held?.future;
     if (failures > 0) {
       failures--;
       throw const SocketException('Connection refused');

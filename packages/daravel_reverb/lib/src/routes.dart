@@ -140,14 +140,21 @@ abstract final class ReverbDashboard {
     // dart:io directly, redirects not followed: the token goes to the
     // host named, and to no other one a redirect points at.
     final client = HttpClient()..connectionTimeout = metricsTimeout;
+    // One deadline for the connection, the head and the whole body.
+    final elapsed = Stopwatch()..start();
+    Duration left() {
+      final left = metricsTimeout - elapsed.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     final String body;
     try {
-      final request = await client.getUrl(uri).timeout(metricsTimeout);
+      final request = await client.getUrl(uri).timeout(left());
       request.followRedirects = false;
       if (token != null && token.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
-      final response = await request.close().timeout(metricsTimeout);
+      final response = await request.close().timeout(left());
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
         throw MetricsUnreachable('REVERB_METRICS_URL answered $status');
@@ -160,7 +167,7 @@ abstract final class ReverbDashboard {
               throw const MetricsUnreachable('REVERB_METRICS_URL is too long');
             }
           })
-          .timeout(metricsTimeout);
+          .timeout(left());
       body = utf8.decode(bytes.takeBytes());
     } on MetricsUnreachable {
       rethrow;

@@ -109,8 +109,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       request.attributes[_recallerCountsAttribute] = true;
       // A read-only session (a polling route) keeps its id: the user is
       // known for this request, and the next page logs them in. So does one
-      // that could not be read, which may be there again by then.
-      if (!session.isReadOnly && !session.isUnavailable) {
+      // that could not be read, which may be there again by then, and one that
+      // is being stored.
+      if (!session.isReadOnly &&
+          !session.isUnavailable &&
+          !session.isBeingStored) {
         await _updateSession(session, remembered);
       }
     } else if (id == null && outage != null) {
@@ -129,10 +132,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (segments == null) {
       return null;
     }
-    // A number only where it is the same text again: `0007` is another key
-    // than `7` where keys are texts.
-    final number = int.tryParse(segments[0]);
-    final Object id = '$number' == segments[0] ? number! : segments[0];
+    final id = _userId(segments[0]);
     final user = await provider!.retrieveByToken(id, segments[1]);
     final password = user?.authPassword;
     // Laravel 11 and older let a user without a password in.
@@ -141,6 +141,22 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     }
     return password != null && _fits(password, segments[2]) ? user : null;
   }
+
+  /// The id [text] of a remember cookie as the users have it: digits are a
+  /// number, unless the key of the model is text.
+  Object _userId(String text) => switch (provider) {
+    ModelUserProvider<T>(
+      definition: ModelDefinition(
+        keyType: KeyType.string || KeyType.uuid || KeyType.ulid,
+      ),
+    ) =>
+      text,
+    _ => switch (int.tryParse(text)) {
+      // `0007` is another key than `7` where keys are texts.
+      final number? when '$number' == text => number,
+      _ => text,
+    },
+  };
 
   /// Whether [stored], from a session or a remember cookie, is of the password
   /// hash [password]: its HMAC, or the hash itself, which Laravel wrote before
@@ -510,7 +526,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 ///
 /// Runs after the session: `withSession(authenticateSessions: true)` puts it
 /// in the `web` group.
-final class AuthenticateSessionMiddleware implements RunsBeforeBindings {
+final class AuthenticateSessionMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.authenticateSession;
+
   /// Compares the passwords of the session's users.
   const AuthenticateSessionMiddleware();
 

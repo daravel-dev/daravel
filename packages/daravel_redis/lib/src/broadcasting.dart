@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 
 import 'client.dart';
+import 'resp.dart';
 
 /// Channel state shared by every broadcasting server through Redis
 /// (`REVERB_SCALING_DRIVER=redis`), with the same results as the
@@ -59,6 +60,11 @@ final class RedisChannelState implements ChannelState {
   /// The connections this state holds, by channel and socket: what
   /// [_restore] puts back.
   final Map<String, Map<String, _Present>> _present = {};
+
+  /// The connections whose leave failed, with what was known of them: their
+  /// entries may be there still, and [beat] drops them ([_leaveLate]). Nobody
+  /// else would, for as long as this server lives.
+  final Map<(String channel, String socket), _Present?> _unleft = {};
 
   /// How often this server found that others may have taken it for dead: a
   /// part of the entries it writes.
@@ -142,6 +148,9 @@ final class RedisChannelState implements ChannelState {
     }
     if (_unsure > 0) {
       _unsure--;
+    }
+    if (_unleft.isNotEmpty) {
+      await _leaveLate();
     }
     if (_mayBury && _steady % _sweepEvery == 0) {
       await _sweep();
@@ -235,9 +244,61 @@ return had
     }
   }
 
-  /// The connections [_restore] is at, and when it is through with them. One
-  /// of them that subscribes again waits for that: what is written and
-  /// dropped here is that of the subscription before.
+  /// Makes the leaves up for that failed ([_unleft]), and tells every server's
+  /// clients which users are gone with them.
+  Future<void> _leaveLate() async {
+    // In a cluster one node may be away, and the others not: each channel is
+    // tried, one that fails once.
+    final failed = <String>{};
+    (Object, StackTrace)? first;
+    for (final (channel, socket) in _unleft.keys.toList()) {
+      if (!_unleft.containsKey((channel, socket)) || failed.contains(channel)) {
+        continue; // it subscribed again meanwhile, or would fail too
+      }
+      final done = Completer<void>();
+      _returning[(channel, socket)] = done.future;
+      try {
+        await _leaveAndTell(channel, socket, _unleft[(channel, socket)]);
+      } on Object catch (error, stackTrace) {
+        failed.add(channel);
+        first ??= (error, stackTrace);
+      } finally {
+        unawaited(_returning.remove((channel, socket)));
+        done.complete();
+      }
+    }
+    if (first case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  /// [_leave] where no connection asked, whose server would tell the others.
+  Future<void> _leaveAndTell(
+    String channel,
+    String socket,
+    _Present? present,
+  ) async {
+    final left = await _leave(channel, socket, present);
+    if (left case (removed: final userId?, told: false)) {
+      try {
+        await client.publish(
+          _topic,
+          _memberEvent('removed', channel, {'user_id': userId}),
+        );
+      } on Object {
+        // Told by the next heartbeat, as a leave whose answer was lost.
+        _unleft.putIfAbsent((
+          channel,
+          socket,
+        ), () => present ?? _Present(userId, null, 0));
+        rethrow;
+      }
+    }
+  }
+
+  /// The connections [_restore] or [_leaveLate] is at, and when it is through
+  /// with them. One of them that subscribes again waits for that: what is
+  /// written and dropped there is that of the subscription before.
   final Map<(String channel, String socket), Future<void>> _returning = {};
 
   Future<void> _putBack(
@@ -271,13 +332,7 @@ return had
     // Those that left as they were written.
     for (final MapEntry(key: socket, value: present) in some) {
       if (present.left) {
-        final left = await _leave(channel, socket, present);
-        if (left case (removed: final userId?, told: false)) {
-          await client.publish(
-            _topic,
-            _memberEvent('removed', channel, {'user_id': userId}),
-          );
-        }
+        await _leaveAndTell(channel, socket, present);
       }
     }
   }
@@ -840,6 +895,36 @@ return reply
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
+    final late = _unleft.containsKey((channel, socket));
+    final unleft = _unleft.remove((channel, socket));
+    var isOn = false;
+    try {
+      final joined = await _joinAs(
+        channel,
+        socket,
+        userId,
+        userInfo,
+        maxMembers,
+        before,
+      );
+      isOn = joined['full'] != true;
+      return joined;
+    } finally {
+      if (late && !isOn) {
+        // Not on the channel, and what it left there is there still.
+        _unleft.putIfAbsent((channel, socket), () => unleft);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _joinAs(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+    int maxMembers,
+    _Present? before,
+  ) async {
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;
@@ -1019,6 +1104,21 @@ return reply
     // with those of a server taken for dead, or by a try whose answer was
     // lost, and the clients may show the user still.
     final known = (leaving ?? _present[channel]?[socket])?..left = true;
+    try {
+      final left = await _leaveAs(channel, socket, known);
+      _unleft.remove((channel, socket));
+      return left;
+    } on Object {
+      _unleft[(channel, socket)] = known;
+      rethrow;
+    }
+  }
+
+  Future<({String? removed, bool told})> _leaveAs(
+    String channel,
+    String socket,
+    _Present? known,
+  ) async {
     final String? userId;
     if (known != null) {
       userId = known.userId;
@@ -1137,6 +1237,9 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
   RedisSubscription? _subscription;
   Timer? _heartbeat;
 
+  /// The start under way, or done: every caller of [start] shares it.
+  SharedResult<void>? _started;
+
   @override
   bool get away => _subscription?.away ?? true;
 
@@ -1150,13 +1253,36 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
   );
 
   @override
-  Future<void> start(
+  Future<void> start(void Function(String channel, String envelope) deliver) {
+    late final SharedResult<void> own;
+    return (_started ??= own = SharedResult(() async {
+      // Once [_started] is set: it says whether [close] came meanwhile.
+      await null;
+      try {
+        await _start(deliver, () => identical(_started, own));
+      } on Object {
+        // Refused, or closed: the next start begins anew.
+        if (identical(_started, own)) {
+          await close();
+        }
+        rethrow;
+      }
+    })).value;
+  }
+
+  Future<void> _start(
     void Function(String channel, String envelope) deliver,
+    bool Function() wanted,
   ) async {
-    if (_subscription != null) {
-      return;
+    void check() {
+      if (!wanted()) {
+        throw const RedisConnectionException('The relay was closed.');
+      }
     }
+
+    check();
     await state.beat();
+    check();
     // Before the heartbeat: on a client closed meanwhile it throws, and
     // the start fails with no timer left to keep the process alive.
     final subscription = _subscription = client.subscribe([_topic]);
@@ -1175,21 +1301,15 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
         deliver('${data['c']}', '${data['f']}');
       }
     });
-    try {
-      await subscription.ready;
-    } on Object {
-      // Refused, or closed: the next start begins anew.
-      if (identical(_subscription, subscription)) {
-        await close();
-      }
-      rethrow;
-    }
+    await subscription.ready;
   }
 
   @override
   Future<void> close() async {
+    _started = null;
     _heartbeat?.cancel();
-    await _subscription?.cancel();
+    final subscription = _subscription;
     _subscription = null;
+    await subscription?.cancel();
   }
 }

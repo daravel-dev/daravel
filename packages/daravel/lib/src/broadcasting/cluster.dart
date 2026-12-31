@@ -116,6 +116,15 @@ final class DatabaseChannelState implements ChannelState {
   /// [_restore] puts back.
   final Map<String, Map<String, _Present>> _present = {};
 
+  /// The connections whose leave failed, with what was known of them: their
+  /// rows may be there still, and [beat] deletes them ([_leaveLate]). Nobody
+  /// else would, for as long as this server lives.
+  final Map<(String channel, String socket), _Present?> _unleft = {};
+
+  /// Users who may be there after all, and whom [_tellBack] could not tell of
+  /// yet.
+  final Set<(String channel, String userId)> _untold = {};
+
   /// How often this server found that others may have taken it for dead.
   int _losses = 0;
 
@@ -206,6 +215,82 @@ final class DatabaseChannelState implements ChannelState {
       await _restore(all: _restores == 1);
       _restores--;
     }
+    if (_untold.isNotEmpty) {
+      await _tellBack(const {});
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+    if (_unleft.isNotEmpty) {
+      await _leaveLate();
+    }
+  }
+
+  /// Makes the leaves up for that failed ([_unleft]), and tells every server's
+  /// clients which users are gone with them.
+  Future<void> _leaveLate() async {
+    final late = [
+      for (final MapEntry(key: (channel, socket), value: present)
+          in _unleft.entries)
+        (channel: channel, socket: socket, present: present),
+    ];
+    var told = false;
+    for (final chunk in _chunks(late, 500)) {
+      // Without those that subscribed again meanwhile, and maybe left again.
+      final some = [
+        for (final one in chunk)
+          if (_unleft.containsKey((one.channel, one.socket)) &&
+              identical(_unleft[(one.channel, one.socket)], one.present))
+            one,
+      ];
+      if (some.isEmpty) {
+        continue;
+      }
+      final tells = await _keepingOff(some, () => _leaveNow(some));
+      told = told || tells;
+    }
+    if (told) {
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+  }
+
+  /// Deletes the rows of [some] and tells of the users who are gone with
+  /// them; whether there was one to tell of.
+  Future<bool> _leaveNow(List<_Late> some) async {
+    final gone = await db.transaction(
+      () async {
+        final pairs = {for (final one in some) (one.channel, one.socket)};
+        final held = [
+          for (final row
+              in await _table('broadcast_members')
+                  .where('server', _life)
+                  .whereIn(
+                    'socket',
+                    {for (final one in some) one.socket}.toList(),
+                  )
+                  .select(['id', 'channel', 'socket', 'user_id'])
+                  .get())
+            if (pairs.contains(('${row['channel']}', '${row['socket']}'))) row,
+        ];
+        for (final ids in _chunks([for (final row in held) row['id']], 1000)) {
+          await _table('broadcast_members').whereIn('id', ids).delete();
+        }
+        return _tellGone({
+          for (final row in held)
+            if (row['user_id'] != null)
+              ('${row['channel']}', '${row['user_id']}'),
+          // Deleted by the try whose answer was lost.
+          for (final (:channel, socket: _, :present) in some)
+            if (present?.userId case final userId?) (channel, userId),
+        });
+      },
+      connection: connection,
+      attempts: 5,
+    );
+    for (final (:channel, :socket, :present) in some) {
+      _unleft.remove((channel, socket));
+      _forgetThat(channel, socket, present);
+    }
+    await _tellBack(gone);
+    return gone.isNotEmpty;
   }
 
   void _lose() {
@@ -249,28 +334,36 @@ final class DatabaseChannelState implements ChannelState {
         continue;
       }
       told = true;
-      final done = Completer<void>();
-      for (final (:channel, :socket, present: _) in some) {
-        _returning[(channel, socket)] = done.future;
-      }
-      try {
-        await _putBack(some, there);
-      } finally {
-        for (final (:channel, :socket, present: _) in some) {
-          unawaited(_returning.remove((channel, socket)));
-        }
-        done.complete();
-      }
+      await _keepingOff(some, () => _putBack(some, there));
     }
     if (told) {
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
   }
 
-  /// The connections [_restore] is at, and when it is through with them. One
-  /// of them that subscribes again waits for that: what is written and
-  /// deleted here is that of the subscription before.
+  /// The connections [_restore] or [_leaveLate] is at, and when it is through
+  /// with them. One of them that subscribes again waits for that: what is
+  /// written and deleted there is that of the subscription before.
   final Map<(String channel, String socket), Future<void>> _returning = {};
+
+  /// Runs [change] while the connections of [some] that subscribe again wait.
+  Future<T> _keepingOff<T>(
+    List<_Late> some,
+    Future<T> Function() change,
+  ) async {
+    final done = Completer<void>();
+    for (final (:channel, :socket, present: _) in some) {
+      _returning[(channel, socket)] = done.future;
+    }
+    try {
+      return await change();
+    } finally {
+      for (final (:channel, :socket, present: _) in some) {
+        unawaited(_returning.remove((channel, socket)));
+      }
+      done.complete();
+    }
+  }
 
   /// Writes those of [some] that are not [there], and tells of all of them.
   Future<void> _putBack(
@@ -331,14 +424,14 @@ final class DatabaseChannelState implements ChannelState {
   /// one of [seenAt] it lives, or another server buried it. A heartbeat that
   /// comes meanwhile waits, and finds no row.
   Future<void> _bury(String server, int seenAt) async {
-    final told = await db.transaction(
+    final gone = await db.transaction(
       () async {
         final buried = await _table('broadcast_servers')
             .where('server', server)
             .where('seen_at', seenAt)
             .delete();
         if (buried == 0) {
-          return false;
+          return <(String, String)>{};
         }
         final held = await _table('broadcast_members')
             .where('server', server)
@@ -350,38 +443,80 @@ final class DatabaseChannelState implements ChannelState {
         for (final ids in _chunks([for (final row in held) row['id']], 1000)) {
           await _table('broadcast_members').whereIn('id', ids).delete();
         }
-        final gone = {
+        return _tellGone({
           for (final row in held)
             if (row['user_id'] != null)
               ('${row['channel']}', '${row['user_id']}'),
-        };
-        if (gone.isEmpty) {
-          return false;
-        }
-        final live = await _liveServers();
-        final channels = {for (final (channel, _) in gone) channel}.toList();
-        for (final some in _chunks(channels, 200)) {
-          for (final row
-              in await _table('broadcast_members')
-                  .whereIn('channel', some)
-                  .whereIn('server', live)
-                  .select(['channel', 'user_id'])
-                  .get()) {
-            gone.remove(('${row['channel']}', '${row['user_id']}'));
-          }
-        }
-        await _tell([
-          for (final (channel, userId) in gone)
-            (channel, _memberRemoved(channel, userId)),
-        ]);
-        return gone.isNotEmpty;
+        });
       },
       connection: connection,
       attempts: 5,
     );
-    if (told) {
+    if (gone.isNotEmpty) {
+      await _tellBack(gone);
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
     }
+  }
+
+  /// Tells every server's clients that the users in [gone] left, except those
+  /// with a connection elsewhere; who they were told of.
+  Future<Set<(String channel, String userId)>> _tellGone(
+    Set<(String channel, String userId)> gone,
+  ) async {
+    if (gone.isEmpty) {
+      return gone;
+    }
+    final live = await _liveServers();
+    final channels = {for (final (channel, _) in gone) channel}.toList();
+    for (final some in _chunks(channels, 200)) {
+      for (final row
+          in await _table('broadcast_members')
+              .whereIn('channel', some)
+              .whereIn('server', live)
+              .select(['channel', 'user_id'])
+              .get()) {
+        gone.remove(('${row['channel']}', '${row['user_id']}'));
+      }
+    }
+    await _tell([
+      for (final (channel, userId) in gone)
+        (channel, _memberRemoved(channel, userId)),
+    ]);
+    return gone;
+  }
+
+  /// Tells of those in [gone] who are there after all, once the transaction
+  /// that deleted their rows is through. A server they joined meanwhile may
+  /// have seen those rows still, and told nobody. A client that knows one
+  /// does not hear of it again. When it fails, [beat] does it.
+  Future<void> _tellBack(Set<(String channel, String userId)> gone) async {
+    _untold.addAll(gone);
+    if (_untold.isEmpty) {
+      return;
+    }
+    gone = {..._untold};
+    final live = await _liveServers();
+    final back = <(String channel, String userId), String?>{};
+    final channels = {for (final (channel, _) in gone) channel}.toList();
+    for (final some in _chunks(channels, 200)) {
+      for (final row
+          in await _table('broadcast_members')
+              .whereIn('channel', some)
+              .whereIn('server', live)
+              .whereNotNull('user_id')
+              .select(['channel', 'user_id', 'user_info'])
+              .get()) {
+        final user = ('${row['channel']}', '${row['user_id']}');
+        if (gone.contains(user)) {
+          back[user] ??= row['user_info'] as String?;
+        }
+      }
+    }
+    await _tell([
+      for (final MapEntry(key: (channel, userId), value: info) in back.entries)
+        (channel, _memberAdded(channel, userId, info)),
+    ]);
+    _untold.removeAll(gone);
   }
 
   static Iterable<List<T>> _chunks<T>(List<T> all, int size) sync* {
@@ -603,6 +738,35 @@ final class DatabaseChannelState implements ChannelState {
     }
     // Not to be put back as it was, while it is written anew.
     final before = _forget(channel, socket);
+    final late = _unleft.containsKey((channel, socket));
+    final unleft = _unleft.remove((channel, socket));
+    var isOn = false;
+    try {
+      final joined = await _joinAs(
+        channel,
+        socket,
+        present,
+        maxMembers,
+        before,
+      );
+      isOn = joined['full'] != true;
+      return joined;
+    } finally {
+      if (late && !isOn) {
+        // Not on the channel, and what it left there is there still.
+        _unleft.putIfAbsent((channel, socket), () => unleft);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _joinAs(
+    String channel,
+    String socket,
+    _Present present,
+    int maxMembers,
+    _Present? before,
+  ) async {
+    final userId = present.userId;
     // The clients may have been told that the user left, while this server was
     // silent. One that knows the user does not hear of it again.
     var added = userId != null && before != null && _restores > 0;
@@ -700,11 +864,35 @@ final class DatabaseChannelState implements ChannelState {
     // A connection subscribing to a channel it is on already (Pusher
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.
-    final previous = await _mine(channel, socket).first();
+    final all = await _mine(channel, socket).get();
+    final previous = all.where((row) => row['user_id'] == userId).firstOrNull;
     if (previous != null) {
-      await _mine(channel, socket).delete();
+      // In place: between a delete and an insert the user is not there for
+      // whoever reads the list, and nobody tells them of it afterwards.
+      final mine = _mine(channel, socket).where('id', previous['id']);
+      if (await mine.update({
+                'user_info': present.userInfo,
+                'created_at': _now,
+              }) ==
+              0 &&
+          !await mine.exists()) {
+        // Deleted meanwhile; on MySQL also one that is as it was.
+        await _table('broadcast_members')
+            .insert(_row(channel, socket, present));
+      }
+      if (all.length > 1) {
+        // Written twice by an older version.
+        await _mine(channel, socket).whereIn('id', [
+          for (final row in all)
+            if (!identical(row, previous)) row['id'],
+        ]).delete();
+      }
+    } else {
+      if (all.isNotEmpty) {
+        await _mine(channel, socket).delete();
+      }
+      await _table('broadcast_members').insert(_row(channel, socket, present));
     }
-    await _table('broadcast_members').insert(_row(channel, socket, present));
     if (userId == null) {
       return {'added': false, 'members': null};
     }
@@ -717,9 +905,7 @@ final class DatabaseChannelState implements ChannelState {
       // id, not the only one: of two that join at once each may see both,
       // and then neither was the only one. Both may be told as first, when
       // the lower id commits later; a client hears one of them.
-      'added':
-          '${first?['socket']}' == socket &&
-          (previous == null || '${previous['user_id']}' != userId),
+      'added': '${first?['socket']}' == socket && previous == null,
       'members': _users(rows),
     };
   }
@@ -750,6 +936,21 @@ final class DatabaseChannelState implements ChannelState {
     // those of a server taken for dead, or by a try whose answer was lost,
     // and the clients may show the user still.
     final known = (leaving ?? _present[channel]?[socket])?..left = true;
+    try {
+      final left = await _leaveAs(channel, socket, known);
+      _unleft.remove((channel, socket));
+      return left;
+    } on Object {
+      _unleft[(channel, socket)] = known;
+      rethrow;
+    }
+  }
+
+  Future<Map<String, Object?>> _leaveAs(
+    String channel,
+    String socket,
+    _Present? known,
+  ) async {
     final row = await _mine(channel, socket).first();
     if (row != null) {
       // Every row of it: rows written twice before this fix go too.
@@ -784,6 +985,27 @@ final class DatabaseChannelState implements ChannelState {
     return users;
   }
 }
+
+/// The wait of all who asked the relay for one read: until it is over, or
+/// took a second.
+final class _Asked {
+  _Asked() {
+    _limit = Timer(const Duration(seconds: 1), done.complete);
+  }
+
+  final Completer<void> done = Completer<void>();
+  late final Timer _limit;
+
+  void complete() {
+    _limit.cancel();
+    if (!done.isCompleted) {
+      done.complete();
+    }
+  }
+}
+
+/// A connection whose state is made up for, and what is known of it.
+typedef _Late = ({String channel, String socket, _Present? present});
 
 /// A connection on a channel, as [DatabaseChannelState] keeps it: the user on
 /// a presence channel, and the JSON of the user info.
@@ -848,8 +1070,14 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
   /// The most gaps remembered, the oldest forgotten first: with servers
   /// that write to a database each (`auto_increment_increment`), most ids
-  /// never come.
-  static const int _mostGaps = 500;
+  /// never come, and each frame leaves a gap. Those of a minute, with 80
+  /// frames a second.
+  static const int _mostGaps = 5000;
+
+  /// The most gaps named in one statement. What SQLite needs for one grows
+  /// much faster than the gaps in it: seconds for 5000 at once, in which the
+  /// isolate stands still, and about 0.2 s for them in parts.
+  static const int _gapsAtOnce = 250;
 
   /// The most frames read at once.
   static const int _batch = 1000;
@@ -874,6 +1102,11 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   Duration get idlePoll =>
       poll > const Duration(seconds: 1) ? poll : const Duration(seconds: 1);
   Completer<void>? _wake;
+
+  /// Those who wait for what the next read brings ([caughtUp]), and those the
+  /// reads of now are for.
+  _Asked? _asked;
+  _Asked? _asking;
   int _highest = 0;
 
   /// The ids below [_highest] that were not there, by when they were passed.
@@ -908,6 +1141,8 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   }
 
   /// Starts reading the other servers' frames into [deliver] until [close].
+  /// Fails when the database does not say where the frames of now begin, and
+  /// can be called again then.
   @override
   Future<void> start(void Function(String channel, String envelope) deliver) {
     if (_running) {
@@ -950,6 +1185,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       // Which of those further back are there nobody asked: they are deleted
       // a minute later than the others.
       _seen = (after: after, highest: _highest, gaps: [..._gaps]);
+    } on Object catch (error, stackTrace) {
+      // Not read on without its place: every frame kept, sent before this
+      // server started, would go to its clients as a new one.
+      _running = false;
+      state._relayed = false;
+      ready.completeError(_explained(error), stackTrace);
+      return;
+    }
+    try {
       final stream = await db.notifications(
         notification,
         connection: connection,
@@ -972,15 +1216,28 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         },
       );
     } catch (error) {
-      onError?.call(_explained(error));
+      onError?.call(error);
     } finally {
       ready.complete();
     }
     var lastBeat = DateTime.now();
     var lastPrune = DateTime.now();
     while (!_closed) {
+      if (_asking == null) {
+        _asking = _asked;
+        _asked = null;
+      }
+      var more = false;
       try {
-        final fresh = await _read(deliver);
+        final int fresh;
+        try {
+          (fresh, :more) = await _read(deliver);
+        } finally {
+          if (!more) {
+            _asking?.complete();
+            _asking = null;
+          }
+        }
         _wait = fresh > 0 ? poll : _slower(_wait);
         final now = DateTime.now();
         if (now.difference(lastBeat) >= const Duration(seconds: 10)) {
@@ -995,10 +1252,35 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       } catch (error) {
         onError?.call(error);
       }
+      if (more) {
+        continue; // what is new comes after that
+      }
       // Notified servers still read once a second, in case one was missed.
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
+    _asking?.complete();
+    _asked?.complete();
     await wakeups?.cancel();
+  }
+
+  /// Completes once the frames there are now were handed out, or could not be
+  /// read: with a read that begins at once, or as many as it takes. All who
+  /// ask meanwhile wait for the same, a second at most, also when the relay
+  /// stands still.
+  @internal
+  Future<void> caughtUp() {
+    if (!_running || _closed) {
+      return Future<void>.value();
+    }
+    var asked = _asked;
+    if (asked == null || asked.done.isCompleted) {
+      // Not that of one who waited a second in vain.
+      asked = _asked = _Asked();
+    }
+    if (_wake case final wake? when !wake.isCompleted) {
+      wake.complete();
+    }
+    return asked.done.future;
   }
 
   /// [error], and what to do when it is a table missing on a [connection] of
@@ -1009,10 +1291,13 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       db,
       connection,
     );
-    return advice == null ? error : '$error $advice';
+    return advice == null ? error : StateError('$error $advice');
   }
 
   Future<void> _sleep(Duration duration) async {
+    if (_asking != null || _asked != null) {
+      return; // there was more, or somebody asked since the read before
+    }
     final wake = _wake = Completer<void>();
     final timer = Timer(duration, () {
       if (!wake.isCompleted) {
@@ -1035,17 +1320,29 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   Future<void> _prune() async {
     final seen = _seen;
     _seen = (after: 0, highest: _highest, gaps: [..._gaps]);
-    final frames = _messages
-        .where('id', '>', seen.after)
-        .where('id', '<=', seen.highest);
-    for (final gap in seen.gaps) {
+    // In the order of their ids, as they were passed.
+    final parts = DatabaseChannelState._chunks(seen.gaps, _gapsAtOnce).toList();
+    var after = seen.after;
+    for (var i = 0; i < parts.length - 1; i++) {
+      final gaps = parts[i];
+      await _deleteBetween(after, gaps.last.last, gaps);
+      after = gaps.last.last;
+    }
+    await _deleteBetween(after, seen.highest, parts.lastOrNull ?? const []);
+  }
+
+  /// Deletes the frames above [after], up to [last], that are in no gap.
+  Future<void> _deleteBetween(int after, int last, List<_Gap> gaps) async {
+    final frames = _messages.where('id', '>', after).where('id', '<=', last);
+    for (final gap in gaps) {
       frames.whereNotBetween('id', gap.first, gap.last);
     }
     await frames.delete();
   }
 
-  /// Reads the frames not seen yet; returns how many there were.
-  Future<int> _read(
+  /// Reads the frames not seen yet; returns how many there were, and whether
+  /// there may be more.
+  Future<(int, {bool more})> _read(
     void Function(String channel, String envelope) deliver,
   ) async {
     void hand(Map<String, Object?> row) {
@@ -1056,14 +1353,24 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
     final now = DateTime.now();
     var fresh = 0;
-    if (_missing(now) case (final missing, :final all)) {
-      final rows = await missing.orderBy('id').limit(_batch).get();
-      for (final row in rows) {
-        _found((row['id']! as num).toInt());
-        fresh++;
-        hand(row);
+    if (_missing(now) case (final parts, :final all)) {
+      for (final missing in parts) {
+        final rows = await missing.orderBy('id').limit(_batch).get();
+        for (final row in rows) {
+          _found((row['id']! as num).toInt());
+          fresh++;
+          hand(row);
+        }
+        if (rows.length == _batch) {
+          // More of them: what comes after those is for the next read, which
+          // looks for all of them again.
+          if (all) {
+            _lookedAt = DateTime.fromMillisecondsSinceEpoch(0);
+          }
+          return (fresh, more: true);
+        }
       }
-      if (all && rows.length < _batch) {
+      if (all) {
         // Given up once they were looked for after that time, not before: a
         // frame may have come since the last look.
         _gaps.removeWhere((gap) => now.difference(gap.since) > kept);
@@ -1081,7 +1388,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       fresh++;
       hand(row);
     }
-    return fresh;
+    return (fresh, more: rows.length == _batch);
   }
 
   /// Remembers the ids between [before] and [id], when there are any.
@@ -1094,9 +1401,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     }
   }
 
-  /// The frames of the ids that were not there, to be looked for [now], and
-  /// whether these are all of them; null when there are none.
-  (QueryBuilder, {bool all})? _missing(DateTime now) {
+  /// The frames of the ids that were not there, to be looked for [now], in
+  /// statements of [_gapsAtOnce], and whether these are all of them; null when
+  /// there are none.
+  (List<QueryBuilder>, {bool all})? _missing(DateTime now) {
     if (_gaps.isEmpty) {
       return null;
     }
@@ -1113,19 +1421,28 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     if (wanted.isEmpty) {
       return null;
     }
-    final frames = _messages.where((QueryBuilder query) {
-      query.whereIn('id', [
-        for (final gap in wanted)
-          if (gap.first == gap.last) gap.first,
-      ]);
-      for (final gap in wanted) {
-        if (gap.first != gap.last) {
-          query.orWhereBetween('id', gap.first, gap.last);
-        }
-      }
-    });
-    return (frames, all: all);
+    return (
+      [
+        for (final gaps in DatabaseChannelState._chunks(wanted, _gapsAtOnce))
+          _within(gaps),
+      ],
+      all: all,
+    );
   }
+
+  /// The frames with the ids in [gaps].
+  QueryBuilder _within(List<_Gap> gaps) =>
+      _messages.where((QueryBuilder query) {
+        query.whereIn('id', [
+          for (final gap in gaps)
+            if (gap.first == gap.last) gap.first,
+        ]);
+        for (final gap in gaps) {
+          if (gap.first != gap.last) {
+            query.orWhereBetween('id', gap.first, gap.last);
+          }
+        }
+      });
 
   /// [id] was there after all: what is left of its gap is still missing.
   void _found(int id) {

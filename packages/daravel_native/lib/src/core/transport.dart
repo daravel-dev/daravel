@@ -31,35 +31,41 @@ final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
   /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
-  /// answer (0 for no limit). [note] is that of its [info].
+  /// answer (0 for no limit; that of the `ServeOptions` without it). [note] is
+  /// that of its [info].
   CoreTransport({
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
-    this.sendTimeout = defaultSendTimeout,
+    this.sendTimeout,
     this.note,
   });
 
   /// From `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS` and
-  /// `HTTP_NATIVE_SEND_TIMEOUT`.
+  /// `HTTP_NATIVE_SEND_TIMEOUT` (without that, `HTTP_SEND_TIMEOUT` counts).
   /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
   /// strictly as `dart:io`, and takes such a body as that does.
   factory CoreTransport.fromEnv(daravel.Env env, {String? note}) =>
       CoreTransport(
         inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
         maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
-        sendTimeout: env.duration(
-          'HTTP_NATIVE_SEND_TIMEOUT',
-          defaultSendTimeout,
-        ),
+        sendTimeout: switch (env.maybeString('HTTP_NATIVE_SEND_TIMEOUT')) {
+          final value? when value.trim().isNotEmpty => env.duration(
+            'HTTP_NATIVE_SEND_TIMEOUT',
+          ),
+          _ => null,
+        },
         note: note,
       );
 
   static const int defaultInlineBody = 1 << 20;
-  static const Duration defaultSendTimeout = Duration(seconds: 60);
+
+  /// That of `ServeOptions.sendTimeout`, which counts without a
+  /// [sendTimeout] here.
+  static const Duration defaultSendTimeout = Duration(seconds: 300);
 
   final int inlineBody;
   final int maxConnections;
-  final Duration sendTimeout;
+  final Duration? sendTimeout;
   final String? note;
 
   /// Why there is no library to serve with, in sentences: that of this build
@@ -146,7 +152,7 @@ final class CoreTransport implements daravel.ServerTransport {
       idle: options.idleTimeout,
       head: timeout,
       body: timeout,
-      stall: sendTimeout,
+      stall: sendTimeout ?? options.sendTimeout,
     );
     server._listen = listen;
     try {
@@ -165,10 +171,12 @@ final class CoreTransport implements daravel.ServerTransport {
     return server;
   }
 
-  static void _warn(String message) {
+  /// The server listens by now, and nobody else could close it: nothing is
+  /// thrown.
+  static void _warn(String message) => NativeCore.tell((message) {
     final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
     logger == null ? stderr.writeln(message) : logger.warning(message);
-  }
+  }, message);
 
   @override
   daravel.ServerTransportInfo get info => daravel.ServerTransportInfo(
@@ -277,7 +285,8 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     } on Object catch (error) {
       // The core failed in there once more, and that has seen to it.
       if (attempt != _tries) return;
-      _core.log(
+      NativeCore.tell(
+        _core.log,
         'The server cannot listen on port $port again ($error). It takes no '
         'connection until it can: the next try is in a second.',
       );
@@ -494,7 +503,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     p += methodLength;
     final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
-    final headers = daravel.Headers.unread(b, from: p, count: count);
+    final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
     p += headers.unreadLength;
     return _Exchange._(
       server,
@@ -502,7 +511,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       method,
       target,
       headers,
-      _peer(b, at),
+      _peer(b, d, at),
       d.getUint32(at + 32, Endian.little),
       b[at + 16] == 0 ? '1.0' : '1.1',
       streams
@@ -520,18 +529,23 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     );
   }
 
-  static final Uint8List _lastIp = Uint8List(17);
+  // The peer of the last request, as two halves of its 16 bytes and its family.
+  static int _lastHigh = 0;
+  static int _lastLow = 0;
+  static int _lastFamily = 0;
   static String _last = '';
 
-  static String _peer(Uint8List b, int at) {
-    var same = _last.isNotEmpty && _lastIp[16] == b[at + 17];
-    for (var i = 0; same && i < 16; i++) {
-      same = _lastIp[i] == b[at + 36 + i];
-    }
-    if (!same) {
-      _lastIp
-        ..setRange(0, 16, b, at + 36)
-        ..[16] = b[at + 17];
+  static String _peer(Uint8List b, ByteData d, int at) {
+    final high = d.getUint64(at + 36);
+    final low = d.getUint64(at + 44);
+    final family = b[at + 17];
+    if (high != _lastHigh ||
+        low != _lastLow ||
+        family != _lastFamily ||
+        _last.isEmpty) {
+      _lastHigh = high;
+      _lastLow = low;
+      _lastFamily = family;
       _last = InternetAddress.fromRawAddress(
         Uint8List.fromList(
           Uint8List.sublistView(b, at + 36, at + (b[at + 17] == 1 ? 52 : 40)),
@@ -601,19 +615,25 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     // After the body, which may be a list of an application's making: nothing
     // of it runs from here until the core has the answer.
     final headers = response.headers;
-    if (!close && (headers.valuesOf('connection')?.any(_saysClose) ?? false)) {
-      close = true;
+    // The core alone says whether the connection goes on: it also closes one
+    // that the application would keep, as while the server stops.
+    var ownConnection = close;
+    String? connection;
+    if (headers.valuesOfLower('connection') case final values?) {
+      ownConnection = true;
+      close = close || values.any(_saysClose);
+      connection = _otherWords(values);
     }
     final CoreFields fields;
     if (headers.isChecked) {
-      fields = CoreFields.of(headers, close: close);
+      fields = CoreFields.of(headers, close: ownConnection);
     } else {
       // An application may have changed the lists in it since.
       fields = CoreFields();
       headers.forEachList((name, values) {
         if (name == 'content-length' ||
             name == 'transfer-encoding' ||
-            (close && name == 'connection')) {
+            (ownConnection && name == 'connection')) {
           return;
         }
         for (final value in values) {
@@ -621,6 +641,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         }
       });
     }
+    if (connection != null) fields.add('connection', connection);
     if (!whole ||
         (response.stream == null && (declared == null || declared == length))) {
       if (!_isGone) {
@@ -699,6 +720,20 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   static bool _saysClose(String value) =>
       value.toLowerCase().split(',').any((word) => word.trim() == 'close');
 
+  /// What is in the `connection` fields [values] but whether it stays open,
+  /// such as `upgrade` or the name of a field that is for this connection only.
+  static String? _otherWords(List<String> values) {
+    final words = [
+      for (final value in values)
+        for (final word in value.split(','))
+          if (word.trim() case final word
+              when word.isNotEmpty &&
+                  !const {'keep-alive', 'close'}.contains(word.toLowerCase()))
+            word,
+    ];
+    return words.isEmpty ? null : words.join(', ');
+  }
+
   /// Ends a stream that nobody will read, so that what it holds is freed.
   static void _letGo(Stream<List<int>> stream) {
     try {
@@ -741,7 +776,13 @@ final class _Incoming {
         _take();
       },
       onResume: _take,
-      onCancel: () => _isLetGo = true,
+      onCancel: () {
+        _isLetGo = true;
+        // This comes before the listener hears of the end, however it asked for
+        // that. Nothing of a whole body is left on the connection either when
+        // the listener takes no more of it.
+        if (_isWhole) isReadToEnd = true;
+      },
     );
   }
 
@@ -760,6 +801,9 @@ final class _Incoming {
   /// Whether the application read the body to its end.
   bool isReadToEnd = false;
 
+  /// Whether the body came whole.
+  bool _isWhole = false;
+
   Stream<List<int>> get stream => _controller.stream;
 
   void _take() {
@@ -771,6 +815,7 @@ final class _Incoming {
   void add(int end, Uint8List bytes) {
     if (_isOver || _isLetGo) return;
     _isOver = end != 0;
+    _isWhole = end == 1;
     // Before the listener hears the last of it, who may answer at once; also
     // when what was read last is still being worked on.
     if (end == 1 && _controller.hasListener && !_controller.isPaused) {
@@ -786,7 +831,6 @@ final class _Incoming {
         return;
       case 1:
         unawaited(_controller.close());
-        unawaited(_controller.done.then((_) => isReadToEnd = true));
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:

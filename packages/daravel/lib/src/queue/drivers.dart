@@ -21,6 +21,15 @@ import '../database/schema/schema_builder.dart';
 import '../server/coordinator.dart';
 import 'job.dart';
 
+/// [seconds] since the epoch, for a time that is only shown: 0, as when there
+/// is none, when a [DateTime] cannot hold it, which would keep the job from
+/// running and from failing.
+int _shownMoment(num? seconds) =>
+    // Not `abs()`: that of the least int is itself.
+    seconds != null && seconds >= -8640000000000 && seconds <= 8640000000000
+    ? seconds.toInt()
+    : 0;
+
 /// JSON envelope stored by every driver. Top-level keys mirror Laravel's
 /// payload (`uuid`, `displayName`, `job`, `maxTries`, …); `data` holds the
 /// Dart job's own JSON, so payloads are not cross-runtime (§4.4).
@@ -90,7 +99,7 @@ final class JobPayload {
     timeout: Duration(
       milliseconds: (((json['timeout'] as num?) ?? 60) * 1000).round(),
     ),
-    pushedAt: (json['pushedAt'] as num?)?.toInt() ?? 0,
+    pushedAt: _shownMoment(json['pushedAt'] as num?),
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
     uniqueOwner: json['uniqueOwner'] as String?,
@@ -416,7 +425,8 @@ final class QueuedJobView {
     final job = json['job'];
     final jobName = job is String ? job : '';
     final display = json['displayName'];
-    final pushed = json['pushedAt'];
+    final pushedAt = json['pushedAt'];
+    final pushed = _shownMoment(pushedAt is num ? pushedAt : null);
     return QueuedJobView(
       id: id,
       uuid: json['uuid'] is String ? json['uuid']! as String : '',
@@ -430,11 +440,8 @@ final class QueuedJobView {
                 : const <Object?>[])
           if (tag is String) tag,
       ],
-      pushedAt: pushed is num && pushed > 0
-          ? DateTime.fromMillisecondsSinceEpoch(
-              pushed.toInt() * 1000,
-              isUtc: true,
-            )
+      pushedAt: pushed > 0
+          ? DateTime.fromMillisecondsSinceEpoch(pushed * 1000, isUtc: true)
           : null,
       availableAt: availableAt,
       attempts: attempts,
@@ -671,6 +678,11 @@ final class MemoryQueue
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
   final DateTime Function() _clock;
+
+  /// [DatabaseQueue.onCleared], of this queue.
+  @internal
+  Future<void> Function(JobPayload payload)? onCleared;
+
   final List<_MemoryEntry> _entries = <_MemoryEntry>[];
   int _nextId = 0;
 
@@ -778,9 +790,14 @@ final class MemoryQueue
 
   @override
   Future<int> clear(String queue) async {
-    final before = _entries.length;
+    final cleared = _entries.where((e) => e.queue == queue).toList();
     _entries.removeWhere((e) => e.queue == queue);
-    return before - _entries.length;
+    for (final _MemoryEntry(:payload, :reserved) in cleared) {
+      if (!reserved && payload.uniqueOwner != null) {
+        await onCleared?.call(payload);
+      }
+    }
+    return cleared.length;
   }
 
   @override
@@ -903,6 +920,12 @@ final class DatabaseQueue
   /// cannot be claimed ([pop]).
   final Logger? logger;
 
+  /// Told of each job with a unique lock that [clear] took away while it
+  /// waited, to give the lock back: nobody else would, and dispatches of that
+  /// id were skipped until it ended. Set by the queue manager.
+  @internal
+  Future<void> Function(JobPayload payload)? onCleared;
+
   /// The database holding the jobs.
   final DatabaseManager db;
 
@@ -917,7 +940,7 @@ final class DatabaseQueue
   final Duration retryAfter;
 
   /// How long after a `LISTEN` that failed or dropped (PostgreSQL) the
-  /// next wait listens again.
+  /// next wait listens again; one that has no answer for as long has failed.
   final Duration listenRetry;
 
   /// Called once per foreign job (pushed by a Laravel app sharing the
@@ -945,6 +968,16 @@ final class DatabaseQueue
 
   /// Selects per [pop] while looking past foreign rows.
   static const int _maxPolls = 8;
+
+  /// The queues whose last [pop] ended after [_maxPolls], below its cursor or
+  /// behind it, with rows left that it had not looked at.
+  final Set<String> _unseen = {};
+
+  /// Whether the last [pop] of [queue] found nothing among the foreign rows it
+  /// read, and there are more: the next one goes on behind them. The queue may
+  /// hold a job for this worker all the same.
+  @internal
+  bool hasUnseen(String queue) => _unseen.contains(queue);
 
   /// Slack for clocks of other processes that write `available_at` and
   /// `reserved_at` ([_Cursor.since]).
@@ -1006,6 +1039,22 @@ final class DatabaseQueue
 
   int get _now => _clock().millisecondsSinceEpoch ~/ 1000;
 
+  /// The time by the clock of this queue, which its reservations count on.
+  @internal
+  DateTime get time => _clock();
+
+  /// The `available_at` of a job that waits for [delay] from now.
+  ///
+  /// It counts whole seconds. A [delay] with part of a second (the rest of a
+  /// rate limit window) ends at the next whole one, never before it: a job
+  /// taken again before its window ends loses a try each time.
+  int _availableAt(Duration delay) =>
+      delay <= Duration.zero || delay == Duration(seconds: delay.inSeconds)
+      ? _now + delay.inSeconds
+      : (_clock().add(delay).microsecondsSinceEpoch /
+                Duration.microsecondsPerSecond)
+            .ceil();
+
   QueryBuilder _query() => db.table(table, connection: connection);
 
   @override
@@ -1022,7 +1071,7 @@ final class DatabaseQueue
         'payload': payload.encode(),
         'attempts': 0,
         'reserved_at': null,
-        'available_at': now + (delay?.inSeconds ?? 0),
+        'available_at': _availableAt(delay ?? Duration.zero),
         'created_at': now,
       });
       // Wakes idle workers on every machine (PostgreSQL; sent at commit when
@@ -1051,8 +1100,19 @@ final class DatabaseQueue
   /// False once the database answered that it has no notifications.
   bool _notifiable = true;
 
-  /// The subscription being opened, shared by concurrent waits.
-  Future<void>? _subscribing;
+  /// Whether a subscription is being opened, for all waits together.
+  bool _subscribing = false;
+
+  /// The waits that hear when that has ended, whatever came of it. One that is
+  /// over takes itself out: with a server that is silent for a day, each wait
+  /// would leave a listener behind on the same future.
+  final Set<Completer<void>> _untilSubscribed = {};
+
+  /// Counts [stopWaiting]: what was being opened before the last is not used.
+  int _stops = 0;
+
+  /// Until when the subscription being opened may take.
+  Timer? _listenDeadline;
 
   /// No `LISTEN` before this (wall clock): set after one failed or dropped.
   DateTime? _listenAfter;
@@ -1063,54 +1123,103 @@ final class DatabaseQueue
   /// is tried again after [listenRetry]; meanwhile the wait is a sleep.
   @override
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
-    await (_subscribing ??= _subscribe().whenComplete(
-      () => _subscribing = null,
-    ));
-    if (_notifications == null) {
-      return Future<void>.delayed(maxWait);
-    }
+    // From here on: the server may take long to answer, or never do so.
+    final over = Completer<void>();
+    final timer = Timer(maxWait, over.complete);
     final waiter = Completer<void>();
-    for (final queue in queues) {
-      (_waiting[queue] ??= []).add(waiter);
-    }
-    await _within(waiter.future, maxWait);
-    for (final queue in queues) {
-      _waiting[queue]?.remove(waiter);
+    final subscribed = Completer<void>();
+    try {
+      _untilSubscribed.add(subscribed);
+      if (!_subscribing) {
+        _subscribing = true;
+        final stops = _stops;
+        unawaited(
+          _subscribe().whenComplete(() {
+            if (stops == _stops) {
+              _subscribed();
+            }
+          }),
+        );
+      }
+      await Future.any([subscribed.future, over.future]);
+      if (_notifications == null) {
+        return await over.future;
+      }
+      for (final queue in queues) {
+        (_waiting[queue] ??= []).add(waiter);
+      }
+      await Future.any([waiter.future, over.future]);
+    } finally {
+      timer.cancel();
+      _untilSubscribed.remove(subscribed);
+      for (final queue in queues) {
+        _waiting[queue]?.remove(waiter);
+      }
     }
   }
 
+  void _subscribed() {
+    _subscribing = false;
+    for (final wait in _untilSubscribed) {
+      wait.complete();
+    }
+    _untilSubscribed.clear();
+  }
+
+  /// How long the server has to answer; it is asked again after
+  /// [listenRetry].
+  Duration get _listenPatience =>
+      listenRetry > Duration.zero ? listenRetry : const Duration(seconds: 30);
+
   Future<void> _subscribe() async {
+    final stops = _stops;
     final after = _listenAfter;
     if (_notifications != null ||
         !_notifiable ||
         (after != null && DateTime.now().isBefore(after))) {
       return;
     }
-    final Stream<String>? stream;
-    try {
-      stream = await db.notifications(_channel, connection: connection);
-    } on Object {
-      _listenAfter = DateTime.now().add(listenRetry);
-      return;
-    }
-    if (stream == null) {
-      _notifiable = false;
-      return;
-    }
-    _listenAfter = null;
-    _notifications = stream.listen(
-      (queue) {
-        for (final waiter
-            in _waiting.remove(queue) ?? const <Completer<void>>[]) {
-          if (!waiter.isCompleted) {
-            waiter.complete();
-          }
-        }
-      },
-      // A dropped connection: sleep and poll, and listen again later.
-      onError: (Object _) => unawaited(_dropNotifications(retry: true)),
-      onDone: () => unawaited(_dropNotifications(retry: true)),
+    // Not `Future.timeout`, whose timer [stopWaiting] could not cancel: it
+    // would keep the process of a worker that has stopped alive.
+    final tooLate = Completer<Never>()..future.ignore();
+    final deadline = _listenDeadline = Timer(
+      _listenPatience,
+      () => tooLate.completeError(TimeoutException('No answer to a LISTEN')),
     );
+    try {
+      // One that comes later is not listened to, and so holds no connection.
+      final stream = await Future.any([
+        db.notifications(_channel, connection: connection),
+        tooLate.future,
+      ]);
+      if (stops != _stops) {
+        return; // Nobody waits any more, and nobody would close it.
+      }
+      if (stream == null) {
+        _notifiable = false;
+        return;
+      }
+      _notifications = stream.listen(
+        (queue) {
+          for (final waiter
+              in _waiting.remove(queue) ?? const <Completer<void>>[]) {
+            if (!waiter.isCompleted) {
+              waiter.complete();
+            }
+          }
+        },
+        // A dropped connection: sleep and poll, and listen again later.
+        onError: (Object _) => unawaited(_dropNotifications(retry: true)),
+        onDone: () => unawaited(_dropNotifications(retry: true)),
+      );
+      _listenAfter = null;
+    } on Object {
+      if (stops == _stops) {
+        _listenAfter = DateTime.now().add(listenRetry);
+      }
+    } finally {
+      deadline.cancel();
+    }
   }
 
   Future<void> _dropNotifications({bool retry = false}) async {
@@ -1124,6 +1233,9 @@ final class DatabaseQueue
 
   @override
   Future<void> stopWaiting() async {
+    _stops++;
+    _listenDeadline?.cancel();
+    _subscribed();
     _listenAfter = null;
     _notifiable = true;
     await _dropNotifications();
@@ -1155,22 +1267,32 @@ final class DatabaseQueue
     final now = _now;
     final stale = now - retryAfter.inSeconds;
     var cursor = _cursors[queue];
-    if (cursor != null && now - cursor.since >= retryAfter.inSeconds) {
+    // Not halfway: a worker that looks seldom would never see the rest.
+    if (!_unseen.remove(queue) &&
+        cursor != null &&
+        now - cursor.since >= retryAfter.inSeconds) {
       _cursors.remove(queue);
       cursor = null;
     }
     if (cursor != null) {
       // Below the cursor: only what became available since it was set,
       // a page at a time, so foreign rows in that window hide nothing.
-      Object after = 0;
-      for (var page = 0; page < _maxPolls; page++) {
+      cursor.began ??= now;
+      for (var page = 1; ; page++) {
+        final since = cursor.seen;
         final rows = await _available(queue, now, stale)
-            .where('id', '>', after)
+            .where('id', '>', cursor.below)
             .where('id', '<=', cursor.through)
             .where((QueryBuilder q) {
-              q
-                  .where('available_at', '>', cursor!.since - _clockSlack)
-                  .whereNull('reserved_at', not: true, boolean: 'OR');
+              if (since == null) {
+                q
+                    .where('available_at', '>', cursor!.since - _clockSlack)
+                    .whereNull('reserved_at', not: true, boolean: 'OR');
+              } else {
+                q
+                    .where('available_at', '>', since)
+                    .orWhere('reserved_at', '>', since - retryAfter.inSeconds);
+              }
             })
             .orderBy('id')
             .limit(_maxPollBatch)
@@ -1180,9 +1302,25 @@ final class DatabaseQueue
           return job;
         }
         if (rows.length < _maxPollBatch) {
+          cursor.below = 0;
+          if (cursor.began == now) {
+            cursor
+              ..seen = null
+              ..began = null;
+            break;
+          }
+          // It took several looks. Once more for what fell due meanwhile, in
+          // the part that they had read by then.
+          cursor
+            ..seen = cursor.began
+            ..began = now;
+        } else {
+          cursor.below = rows.last['id']!;
+        }
+        if (page == _maxPolls) {
+          _unseen.add(queue);
           break;
         }
-        after = rows.last['id']!;
       }
     }
     var batch = _pollBatch;
@@ -1207,6 +1345,9 @@ final class DatabaseQueue
       }
       if (foreignThrough == rows.last['id']) {
         batch = math.min(batch * 4, _maxPollBatch);
+        if (poll == _maxPolls - 1 && foreignThrough is int) {
+          _unseen.add(queue);
+        }
       }
     }
     return null;
@@ -1428,21 +1569,12 @@ final class DatabaseQueue
   /// reservation ([_owned]); otherwise it does nothing and warns once.
   /// Stricter than Laravel, whose `deleteAndRelease` checks only that the
   /// row exists.
-  ///
-  /// `available_at` counts whole seconds. A [delay] with part of a second
-  /// (the rest of a rate limit window) ends at the next whole one, never
-  /// before it: a job taken again before its window ends loses a try each
-  /// time.
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _whileReserved(() async {
         final updated = await _owned(job).update(<String, Object?>{
           'reserved_at': null,
-          'available_at': delay == Duration(seconds: delay.inSeconds)
-              ? _now + delay.inSeconds
-              : (_clock().add(delay).microsecondsSinceEpoch /
-                        Duration.microsecondsPerSecond)
-                    .ceil(),
+          'available_at': _availableAt(delay),
         });
         if (updated == 0) {
           _notOwner(job, 'release');
@@ -1547,8 +1679,105 @@ final class DatabaseQueue
         : Duration(seconds: now - (oldest as num).toInt());
   }
 
+  /// Deletes the rows that [queue] has now, as Laravel's; those that wait and
+  /// may have a unique lock a page at a time ([onCleared]). The lock of a job
+  /// that a worker has is given back by that worker, when it is done.
+  ///
+  /// A job pushed meanwhile stays: its lock was never looked at.
   @override
-  Future<int> clear(String queue) => _query().where('queue', queue).delete();
+  Future<int> clear(String queue) async {
+    final last = await _query().where('queue', queue).max('id');
+    if (last == null) {
+      return 0;
+    }
+    QueryBuilder rows() =>
+        _query().where('queue', queue).where('id', '<=', last);
+    if (onCleared == null) {
+      return rows().delete();
+    }
+    var cleared = 0;
+    do {
+      // By ranges of ids: with a limit alone, each page would go through the
+      // ordinary jobs before its first unique one again.
+      Object? after;
+      do {
+        QueryBuilder range() =>
+            after == null ? rows() : rows().where('id', '>', after);
+        final end = (await range()
+            .select(['id'])
+            .orderBy('id')
+            .offset(_maxPollBatch - 1)
+            .first())?['id'];
+        cleared += await _clearWaiting(
+          end == null ? range() : range().where('id', '<=', end),
+        );
+        after = end;
+      } while (after != null);
+      final stale = _now - retryAfter.inSeconds;
+      cleared += await rows()
+          .where(
+            (QueryBuilder q) => q
+                .where('payload', 'not like', _uniquePayload)
+                .orWhere('reserved_at', '>', stale),
+          )
+          .delete();
+      // What a worker released in between waits again, with its lock. The rows
+      // as they are now: in a transaction of the caller, MySQL would show the
+      // ones that others have deleted since it began, for ever.
+    } while (await rows().select(['id']).lockForUpdate().first() != null);
+    return cleared;
+  }
+
+  /// Which payloads may name the owner of a unique lock, whoever wrote them
+  /// and with whatever white space; the decoded one says whether it does.
+  static const String _uniquePayload = '%"uniqueOwner"%';
+
+  /// Deletes those of [rows] that wait and may have a unique lock, and gives
+  /// those locks back; how many rows there were. They are held from the read
+  /// on: no worker takes one, and no other clear deletes it, that this one
+  /// gives the lock of back.
+  Future<int> _clearWaiting(QueryBuilder rows) => db.transaction(
+    () async {
+      final stale = _now - retryAfter.inSeconds;
+      final page = await rows
+          .clone()
+          .select(['id', 'payload'])
+          .where('payload', 'like', _uniquePayload)
+          .where(
+            (QueryBuilder q) =>
+                q.whereNull('reserved_at').orWhere('reserved_at', '<=', stale),
+          )
+          .orderBy('id')
+          .lockForUpdate()
+          .get();
+      if (page.isEmpty) {
+        return 0;
+      }
+      await _query().whereIn('id', [
+        for (final row in page) row['id'],
+      ]).delete();
+      await db.afterCommitOn(connection, () async {
+        for (final row in page) {
+          await _giveBackLock(row['payload']! as String);
+        }
+      });
+      return page.length;
+    },
+    connection: connection,
+    attempts: 3,
+  );
+
+  Future<void> _giveBackLock(String raw) async {
+    final JobPayload payload;
+    try {
+      payload = JobPayload.decode(raw);
+    } on Object {
+      return; // Another release's, or Laravel's.
+    }
+    if (payload.uniqueKey != null && payload.uniqueOwner != null) {
+      await onCleared?.call(payload);
+    }
+  }
 
   /// Unreserved rows whose `available_at` has come, by `available_at` and
   /// then `id`. Rows pushed by Laravel are listed as well.
@@ -1775,10 +2004,12 @@ abstract interface class FailedJobProvider {
   /// Every failed job, newest first.
   Future<List<FailedJob>> all();
 
-  /// The failed job [id] (a row id or UUID), or null.
+  /// The failed job [id] (a row id or UUID), or null. A text that is the UUID
+  /// of one and the row id of another is the UUID.
   Future<FailedJob?> find(Object id);
 
-  /// Deletes the failed job [id]; returns whether it existed.
+  /// Deletes the failed job [id], the one [find] answers; returns whether it
+  /// existed.
   Future<bool> forget(Object id);
 
   /// Deletes every failed job and returns how many there were.
@@ -1918,21 +2149,12 @@ final class MemoryFailedJobProvider
   Future<List<FailedJob>> all() async => List<FailedJob>.unmodifiable(_jobs);
 
   @override
-  Future<FailedJob?> find(Object id) async {
-    for (final job in _jobs) {
-      if (job.id == id || '${job.id}' == '$id' || job.uuid == id) {
-        return job;
-      }
-    }
-    return null;
-  }
+  Future<FailedJob?> find(Object id) async =>
+      _jobs.where((job) => job.uuid == id).firstOrNull ??
+      _jobs.where((job) => '${job.id}' == '$id').firstOrNull;
 
   @override
-  Future<bool> forget(Object id) async {
-    final before = _jobs.length;
-    _jobs.removeWhere((j) => j.id == id || '${j.id}' == '$id' || j.uuid == id);
-    return _jobs.length < before;
-  }
+  Future<bool> forget(Object id) async => _jobs.remove(await find(id));
 
   @override
   Future<int> flush() async {
@@ -2065,30 +2287,40 @@ final class DatabaseFailedJobProvider
   }) => _between(after, upTo, queue).count();
 
   @override
-  Future<FailedJob?> find(Object id) async {
-    final row = await _named(id).first();
-    return row == null ? null : _fromRow(row);
+  Future<FailedJob?> find(Object id) async => switch (await _named(id)) {
+    final row? => _fromRow(row),
+    null => null,
+  };
+
+  /// What a text names is deleted by its row id: two that forget one record
+  /// at once do not reach the record that has this text as its row id.
+  @override
+  Future<bool> forget(Object id) async {
+    final rowId = id is int ? id : (await _named(id))?['id'];
+    return rowId != null && await _query().where('id', rowId).delete() > 0;
   }
 
-  @override
-  Future<bool> forget(Object id) async => await _named(id).delete() > 0;
-
-  /// The failed job [id] names: by its `uuid` (Laravel's
-  /// `DatabaseUuidFailedJobProvider` looks up only that), and by its row
-  /// id as well when [id] is a row id: an `int`, or a string an `int`
-  /// writes back exactly (`'12'`; not `'012'`, `'+12'`, `' 12'` or a value
-  /// past 64 bits). Any other value is never compared with the integer
-  /// `id` column, where a database would reject it or read its leading
-  /// digits.
-  QueryBuilder _named(Object id) {
+  /// The row of the failed job that [id] names: an `int` is a row id. A text
+  /// is a `uuid` (Laravel's `DatabaseUuidFailedJobProvider` looks up only
+  /// that), or else a row id when an `int` writes it back exactly (`'12'`;
+  /// not `'012'`, `'+12'`, `' 12'` or a value past 64 bits). Any other value
+  /// is never compared with the integer `id` column, where a database would
+  /// reject it or read its leading digits.
+  ///
+  /// One query for both, so that they are of the same moment.
+  Future<Map<String, Object?>?> _named(Object id) async {
     final rowId = _failedJobRowId(id);
-    return _query().where((QueryBuilder q) {
-      if (rowId == null) {
-        q.where('uuid', '$id');
-      } else {
-        q.where('id', rowId).orWhere('uuid', '$rowId');
-      }
-    });
+    if (id is int) {
+      return _query().where('id', rowId).first();
+    }
+    final query = _query().where('uuid', '$id');
+    if (rowId == null) {
+      return query.first();
+    }
+    final rows = await query.orWhere('id', rowId).get();
+    // One with another id is here for its uuid.
+    return rows.where((row) => row['id'] != rowId).firstOrNull ??
+        rows.firstOrNull;
   }
 
   @override
@@ -2306,6 +2538,18 @@ final class _Cursor {
 
   /// The id through which the rows read were foreign.
   Object through = 0;
+
+  /// Where the look at what became available below [through] goes on: the last
+  /// one ended among foreign rows. From the start when 0.
+  Object below = 0;
+
+  /// When that look began (seconds, the queue's clock); null when none is
+  /// under way.
+  int? began;
+
+  /// What that look asks for became available after this moment, which another
+  /// one has read already; null for all since the cursor was set.
+  int? seen;
 }
 
 /// [id] as a row id of `failed_jobs`: an `int`, or a string an `int`

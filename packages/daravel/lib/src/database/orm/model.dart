@@ -19,6 +19,7 @@ import '../column_rows.dart';
 import '../database_manager.dart';
 import '../postgres/pg_value_text.dart';
 import '../query/query_ast.dart';
+import '../query/query_builder.dart' show QueryBuilder;
 import '../query_executor.dart';
 import '../result_buffer.dart';
 import 'casts.dart';
@@ -134,8 +135,10 @@ final class _ModelBatch {
   /// one of them reads nothing; the next is a refresh, as `load` always is.
   final Map<String, Set<Model>> _preloaded = <String, Set<Model>>{};
 
+  /// Whether a sibling's load brought [name] to [model], which still has it:
+  /// a refresh drops what was loaded.
   bool takePreloaded(Model model, String name) =>
-      _preloaded[name]?.remove(model) ?? false;
+      (_preloaded[name]?.remove(model) ?? false) && model.relationLoaded(name);
 
   Future<void> load(Model model, String name) {
     if (takePreloaded(model, name)) {
@@ -456,37 +459,52 @@ abstract base class Model extends _ModelHooks {
     modelDefinition.attributes,
   );
   bool _attributesShared = false;
-
-  // What the row holds, from the moment a save or increment wrote it until
-  // its observers have run and `_original` takes it: they still see the
-  // state before the write, while a save, increment or [keyForSaveQuery] in
-  // one of them goes by the row. Null otherwise. Replaced, never changed
-  // in place, as `_original` is.
-  Map<String, Object?>? _written;
+  // The same for [relations]: [_writableRelations] copies a shared map.
+  Map<String, Object?> _relations = <String, Object?>{};
+  bool _relationsShared = false;
 
   // Whether the model holds a row that was read, rather than one the
   // application made and set [exists] on.
   bool _wasRead = false;
   Map<String, Object?> get _row => _written ?? _original;
 
-  // Columns written by a save whose observer then threw: the row holds
-  // the value or, when a transaction rolled back, the one before. The next
-  // save writes them whatever they are.
-  Set<String> _unsure = const {};
+  // Null until the first write: a page of rows is read far more often than
+  // one of them is saved, and each field here is one in every model.
+  _Writes? _writes;
+  _Writes get _forWrites => _writes ??= _Writes();
 
-  // The keys the row may have after such a save changed it: the one from
-  // before and the new one. [_findRow] asks the database which. Null when
-  // the key is known.
-  Set<Object?>? _unsureKeys;
+  Map<String, Object?>? get _written => _writes?.written;
+  set _written(Map<String, Object?>? row) =>
+      row == null ? _writes?.written = null : _forWrites.written = row;
 
-  // The keys the row had and got in the writes whose observers are running,
-  // [_writing] of them, one inside the other. When one throws, a rollback
-  // can have put the row back to any of them.
-  Set<Object?> _keysWritten = const {};
-  int _writing = 0;
-  // The same for [relations]: [_writableRelations] copies a shared map.
-  Map<String, Object?> _relations = <String, Object?>{};
-  bool _relationsShared = false;
+  Set<String> get _unsure => _writes?.unsure ?? const {};
+  set _unsure(Set<String> columns) =>
+      columns.isEmpty ? _writes?.unsure = columns : _forWrites.unsure = columns;
+
+  Set<Object?>? get _unsureKeys => _writes?.unsureKeys;
+  set _unsureKeys(Set<Object?>? keys) =>
+      keys == null ? _writes?.unsureKeys = null : _forWrites.unsureKeys = keys;
+
+  Set<Object?> get _keysWritten => _writes?.keysWritten ?? const {};
+  set _keysWritten(Set<Object?> keys) => _forWrites.keysWritten = keys;
+
+  int get _writing => _writes?.writing ?? 0;
+  set _writing(int count) => _forWrites.writing = count;
+
+  Set<String> get _columnsWritten => _writes?.columnsWritten ?? const {};
+  set _columnsWritten(Set<String> columns) =>
+      _forWrites.columnsWritten = columns;
+
+  _PendingInsert? get _inserting => _writes?.inserting;
+  set _inserting(_PendingInsert? insert) => _forWrites.inserting = insert;
+
+  bool get _forceDeleting => _writes?.isForceDeleting ?? false;
+  set _forceDeleting(bool isSo) => _forWrites.isForceDeleting = isSo;
+
+  bool get _restoring => _writes?.isRestoring ?? false;
+  set _restoring(bool isSo) =>
+      isSo ? _forWrites.isRestoring = true : _writes?.isRestoring = false;
+
   // Made when an instance is given names of its own: most never are.
   Set<String>? _hiddenExtra;
   Set<String>? _visibleExtra;
@@ -503,9 +521,9 @@ abstract base class Model extends _ModelHooks {
 
   // An [Expando], as [_ManagerRef]'s: a copy that another isolate reads was
   // not made for the [withoutEvents] it was sent from.
-  static final Expando<bool> _eventsOff = Expando<bool>();
-  bool get _eventsEnabled => _eventsOff[this] != true;
-  set _eventsEnabled(bool enabled) => _eventsOff[this] = enabled ? null : true;
+  // How many of them run: two at once end in any order.
+  static final Expando<int> _eventsOff = Expando<int>();
+  bool get _eventsEnabled => _eventsOff[this] == null;
 
   /// Whether the model is persisted.
   bool exists = false;
@@ -1126,11 +1144,12 @@ abstract base class Model extends _ModelHooks {
   /// a change.)
   void _takeAsOriginal(Map<String, Object?> row) {
     _original = row;
-    for (final MapEntry(:key, :value) in row.entries) {
+    // Not by its entries, each of which would be an object.
+    row.forEach((key, value) {
       if (_isMutable(value) && _isTwin(_attributes[key], value)) {
         _writableAttributes[key] = value;
       }
-    }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1217,17 +1236,34 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Ends a write counted in [_writing]. When it [threw], the row can have
-  /// any key it had since the outermost one began.
+  /// any key it had since the outermost one began, and lack what was written
+  /// since then.
   void _endWrite({bool threw = false}) {
     if (threw && _keysWritten.isNotEmpty) {
       _unsureKeys = {...?_unsureKeys, ..._keysWritten};
     }
+    if (threw && _columnsWritten.isNotEmpty) {
+      _unsure = {..._unsure, ..._columnsWritten};
+    }
     if (--_writing == 0) {
       _keysWritten = const {};
+      _columnsWritten = const {};
+    }
+  }
+
+  /// Keeps [columns], just written, when an observer of another write did.
+  void _noteInner(Iterable<String> columns, {int outer = 0}) {
+    if (_writing > outer) {
+      _columnsWritten = {..._columnsWritten, ...columns};
     }
   }
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
+  ///
+  /// A new model saved again before its first [save] is done is inserted
+  /// once: the second waits for the insert and writes what the row does not
+  /// hold yet. (Not when it is called in a transaction that the first is no
+  /// part of: that inserts its own.)
   ///
   /// The generated columns of `ModelDefinition.generated` are left out of
   /// the insert and the update: the database computes them. A model whose
@@ -1238,7 +1274,11 @@ abstract base class Model extends _ModelHooks {
   ///
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
-  /// not used to pick another one.
+  /// not used to pick another one. When that row is gone, a save that
+  /// changes the key throws a [ModelNotFoundException] and the model keeps
+  /// the key it had, where Laravel takes the new one, which can be another
+  /// row's; a save that does not writes nothing and returns `true`, as in
+  /// Laravel.
   ///
   /// As in Laravel, `created`, `updated` and `saved` observers see the
   /// values before the save in [original], and [isDirty] true for what it
@@ -1251,7 +1291,28 @@ abstract base class Model extends _ModelHooks {
   /// one from before when a transaction rolled the write back. It throws a
   /// [ModelNotFoundException] when neither has a row, and a [StateError]
   /// when both do. So do [increment] and a soft delete.
-  Future<bool> save() async {
+  Future<bool> save() => _unheard ? _save() : _counted(_save);
+
+  /// [write] counted in [_writing] from its first observer on: one can save
+  /// the model itself before anything else is written, and what it wrote is
+  /// rolled back with the rest.
+  Future<bool> _counted(Future<bool> Function() write) async {
+    _writing++;
+    final bool done;
+    try {
+      done = await write();
+    } on Object {
+      _endWrite(threw: true);
+      rethrow;
+    }
+    _endWrite();
+    return done;
+  }
+
+  Future<bool> _save() async {
+    // Of this save alone, not of those that its observers make.
+    final restoring = _restoring;
+    _restoring = false;
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
@@ -1264,7 +1325,13 @@ abstract base class Model extends _ModelHooks {
       return false;
     }
     if (!exists) {
-      return _insert();
+      if (restoring) {
+        return false;
+      }
+      if (await _insert() case final saved?) {
+        return saved;
+      }
+      // Another save() made the row: the rest is an update of it.
     }
     if (_hasUnsaved) {
       _requireKey();
@@ -1276,13 +1343,25 @@ abstract base class Model extends _ModelHooks {
       // Not when an observer put the values back or saved them itself.
       if (_hasUnsaved) {
         if (modelDefinition.timestamps &&
-            !_isUnsaved(modelDefinition.updatedAt)) {
+            !_isUnsaved(modelDefinition.updatedAt) &&
+            !identical(Zone.current[_untouched], this)) {
           setAttr(modelDefinition.updatedAt, _now());
         }
         final changes = _changesToRow();
-        final key = keyForSaveQuery;
-        await _query().whereKey(key).builder.update(_forDriver(changes));
+        final written = _forDriver(changes);
+        var key = keyForSaveQuery;
+        var affected = await _query().whereKey(key).builder.update(written);
+        // Another save of this model has given the row its new key meanwhile.
+        while (affected == 0 && '$key' != '$keyForSaveQuery') {
+          key = keyForSaveQuery;
+          affected = await _query().whereKey(key).builder.update(written);
+        }
         if (changes[modelDefinition.primaryKey] case final newKey?) {
+          // The new key is this model's once its row has it: the row that
+          // has it already is another one's.
+          if (affected == 0 && '$newKey' != '$key') {
+            throw ModelNotFoundException(modelDefinition.morphClass, [key]);
+          }
           _keysWritten = {..._keysWritten, key, newKey};
         }
         _changes = changes;
@@ -1294,6 +1373,16 @@ abstract base class Model extends _ModelHooks {
     _dropUnwrittenGenerated();
     return _finishSave(wrote: false);
   }
+
+  /// Where a zone has the model that [saveUntouched] is saving in it: other
+  /// saves of the same model meanwhile are not that one.
+  static final Object _untouched = Object();
+
+  /// [save] that leaves `updated_at` of a stored model as it is, as Laravel's
+  /// does while `$timestamps` of the model is false.
+  @internal
+  Future<bool> saveUntouched() =>
+      runZoned(save, zoneValues: {_untouched: this});
 
   /// The key of a model without one, where the application makes it.
   void _setGeneratedKey() {
@@ -1324,8 +1413,31 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// The insert of [save].
-  Future<bool> _insert() async {
+  /// Waits for the insert that another [save] of this instance has sent. Not
+  /// in a transaction, or a savepoint, that one is no part of: it can wait
+  /// for the very connection this one holds.
+  Future<void> _awaitInsert() async {
+    while (true) {
+      final running = _inserting;
+      if (running == null) {
+        return;
+      }
+      final own = database.transactionOn(modelDefinition.connection);
+      if (own != null && !identical(own, running.transaction)) {
+        return;
+      }
+      await running.done.future;
+      // When it was refused, this one tries for itself. Any other error, such
+      // as that of a listener, may stand beside a row that was made.
+      if (running.failure case (final error, final stack)?) {
+        Error.throwWithStackTrace(error, stack);
+      }
+    }
+  }
+
+  /// The insert of [save]; null when another save of this instance made the
+  /// row since it was called.
+  Future<bool?> _insert() async {
     // Before the event, as Laravel's performInsert() does.
     _setGeneratedKey();
     if (modelDefinition.uniqueIds.isNotEmpty) {
@@ -1336,6 +1448,13 @@ abstract base class Model extends _ModelHooks {
     } else if (!await _fire(ModelEvent.creating)) {
       return false;
     }
+    if (_inserting != null) {
+      await _awaitInsert();
+    }
+    if (exists) {
+      return null;
+    }
+    // No turn from here until the insert is sent.
     if (modelDefinition.timestamps) {
       // Each column the model did not set, as Laravel's
       // updateTimestamps() stamps it: one set, even to null, is kept.
@@ -1356,23 +1475,42 @@ abstract base class Model extends _ModelHooks {
       );
     }
     final values = _withoutGenerated(_attributes);
-    for (final MapEntry(:key, :value) in values.entries) {
+    // Text, numbers and dates only, as in nearly every row.
+    var isPlain = true;
+    values.forEach((key, value) {
       if (_isMutable(value)) {
+        isPlain = false;
         values[key] = _copied(value);
       }
-    }
-    final row = _forDriver(values);
-    if (modelDefinition.keyType == .autoInt) {
-      final id = await _query().builder.insertGetId(
-        row,
-        idColumn: modelDefinition.primaryKey,
-      );
-      if (id != null) {
-        _writableAttributes[modelDefinition.primaryKey] = id;
-        values[modelDefinition.primaryKey] = id;
+    });
+    final row = isPlain ? _forWrite(values) : _forDriver(values);
+    final isCounted = modelDefinition.keyType == .autoInt;
+    final insert = isCounted
+        ? _query().builder.insertGetId(
+            row,
+            idColumn: modelDefinition.primaryKey,
+          )
+        : _query().builder.insert(row);
+    final running = _inserting = _PendingInsert(
+      database.transactionOn(modelDefinition.connection),
+    );
+    final Object? id;
+    try {
+      id = await insert;
+    } on Object catch (error, stack) {
+      if (error is! QueryException) {
+        running.failure = (error, stack);
       }
-    } else {
-      await _query().builder.insert(row);
+      rethrow;
+    } finally {
+      if (identical(_inserting, running)) {
+        _inserting = null;
+      }
+      running.done.complete();
+    }
+    if (isCounted && id != null) {
+      _writableAttributes[modelDefinition.primaryKey] = id;
+      values[modelDefinition.primaryKey] = id;
     }
     exists = true;
     _wasRead = false;
@@ -1385,32 +1523,54 @@ abstract base class Model extends _ModelHooks {
     return _afterWrite(values, ModelEvent.created);
   }
 
-  /// The rest of a save that wrote [written]: [event], then [_finishSave].
-  Future<bool> _afterWrite(
-    Map<String, Object?> written,
-    ModelEvent event,
-  ) async {
+  /// The rest of a save that wrote [written]: [event], then [_finishSave]; at
+  /// once when nobody hears of it.
+  FutureOr<bool> _afterWrite(Map<String, Object?> written, ModelEvent event) {
     // Not null in a save inside an observer of another.
     final before = _written;
     _written = _row.isEmpty ? written : {..._row, ...written};
     _settle(written.keys);
+    _noteInner(written.keys);
     _dropUnwrittenGenerated();
     _writing++;
     try {
+      if (_unheard && modelDefinition.touches.isEmpty) {
+        final saved = _syncSaved();
+        _endWrite();
+        return saved;
+      }
+    } on Object {
+      _writeThrew(written, before);
+      rethrow;
+    }
+    return _tellWritten(written, before, event);
+  }
+
+  Future<bool> _tellWritten(
+    Map<String, Object?> written,
+    Map<String, Object?>? before,
+    ModelEvent event,
+  ) async {
+    try {
+      // When nobody hears of it there are owners, as was asked just now.
+      var isAlone = false;
       if (!_unheard) {
         await _fire(event);
+        isAlone = _unheard && modelDefinition.touches.isEmpty;
       }
-      final saved = _unheard && modelDefinition.touches.isEmpty
-          ? _syncSaved()
-          : await _finishSave(wrote: true);
+      final saved = isAlone ? _syncSaved() : await _finishSave(wrote: true);
       _endWrite();
       return saved;
     } on Object {
-      _written = before;
-      _unsure = {..._unsure, ...written.keys};
-      _endWrite(threw: true);
+      _writeThrew(written, before);
       rethrow;
     }
+  }
+
+  void _writeThrew(Map<String, Object?> written, Map<String, Object?>? before) {
+    _written = before;
+    _unsure = {..._unsure, ...written.keys};
+    _endWrite(threw: true);
   }
 
   /// Laravel's `finishSave()`: `saved`, then the owners touched when the
@@ -1438,7 +1598,7 @@ abstract base class Model extends _ModelHooks {
 
   /// Whether a save has something to write ([_changesToRow]).
   bool get _hasUnsaved =>
-      _unsure.isNotEmpty || _attributes.keys.any(_isUnsaved);
+      _unsure.any(_attributes.containsKey) || _attributes.keys.any(_isUnsaved);
 
   /// Whether the model holds a value for [key] that the row does not.
   bool _isUnsaved(String key) =>
@@ -1534,7 +1694,9 @@ abstract base class Model extends _ModelHooks {
   /// A soft delete writes `deleted_at` (and `updated_at` with timestamps)
   /// and marks only those saved, as Laravel's `runSoftDelete`: other
   /// unsaved changes stay dirty and are not written.
-  Future<bool> delete() async {
+  Future<bool> delete() => _counted(_deleteRow);
+
+  Future<bool> _deleteRow() async {
     if (!exists) {
       return false;
     }
@@ -1568,6 +1730,9 @@ abstract base class Model extends _ModelHooks {
           .builder
           .update(_forWrite(written));
       _markSaved(written);
+      // Not for the delete itself, which is counted: a save() after one that
+      // failed is no delete.
+      _noteInner(written.keys, outer: 1);
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
@@ -1585,10 +1750,10 @@ abstract base class Model extends _ModelHooks {
   /// Its observers hear `forceDeleting`, then `deleting` and `deleted` as of
   /// any delete, with [isForceDeleting] true, then `forceDeleted`. A
   /// [delete] the model overrides is not called, where Laravel calls it.
-  Future<bool> forceDelete() async {
-    if (!modelDefinition.softDeletes) {
-      return delete();
-    }
+  Future<bool> forceDelete() =>
+      modelDefinition.softDeletes ? _counted(_forceDeleteRow) : delete();
+
+  Future<bool> _forceDeleteRow() async {
     if (!exists) {
       return false;
     }
@@ -1616,26 +1781,45 @@ abstract base class Model extends _ModelHooks {
   /// Whether a [forceDelete] is at its delete: true for the observers of its
   /// `deleting` and `deleted`, as Laravel's `isForceDeleting()`.
   bool get isForceDeleting => _forceDeleting;
-  bool _forceDeleting = false;
 
-  /// Restores a soft-deleted model.
-  Future<bool> restore() async {
+  /// Restores a soft-deleted model. One without a row, new or deleted for
+  /// good, is left as it is: the result is `false`, nothing is written and
+  /// its observers hear nothing. [save] inserts one. It is `false` too, and
+  /// `restored` does not fire, when an observer deletes this instance for good
+  /// meanwhile. A row that somebody else deletes goes unseen, as in [save].
+  Future<bool> restore() => _counted(_restoreRow);
+
+  Future<bool> _restoreRow() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
     }
-    if (exists) {
-      _requireKey();
-      if (_unsureKeys != null) {
-        await _requireRow();
-      }
+    if (!exists) {
+      return false;
+    }
+    _requireKey();
+    if (_unsureKeys != null) {
+      await _requireRow();
     }
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.restoring)) {
       return false;
     }
+    // Not inserted when an observer deletes it for good, here or in save().
+    if (!exists) {
+      return false;
+    }
     setAttr(modelDefinition.deletedAt, null);
-    final saved = await save();
+    final bool saved;
+    _restoring = true;
+    try {
+      saved = await save();
+    } finally {
+      _restoring = false;
+    }
+    if (!exists) {
+      return false;
+    }
     if (!_unheard) {
       await _fire(ModelEvent.restored);
     }
@@ -1936,6 +2120,8 @@ abstract base class Model extends _ModelHooks {
       if (!wasUnsaved || given.containsKey(column)) {
         _settle([column]);
       }
+      // This one is counted already.
+      _noteInner([column, if (stamped) definition.updatedAt], outer: 1);
       if (!_unheard) {
         await _fire(ModelEvent.updated);
       }
@@ -2255,16 +2441,23 @@ abstract base class Model extends _ModelHooks {
     return this;
   }
 
-  /// Loads the relations that are not loaded yet.
-  Future<Model> loadMissing(List<String> relations) async {
+  /// Loads the relations that are not loaded yet: names, or the model's typed
+  /// relations, which are names at run time. Of `posts.comments`, the
+  /// comments of the posts that lack them when the posts are there.
+  Future<Model> loadMissing(List<Object> relations) async {
     final batch = _batches[this];
     final missing = <String>[];
-    for (final relation in relations) {
-      final root = relation.split('.').first.split(':').first.trim();
+    for (final relation in [
+      for (final r in relations) QueryBuilder.columnName(r, 'relations'),
+    ]) {
+      final (:root, :nested) = _rootOf(relation);
       if (!relationLoaded(root)) {
         missing.add(relation);
       } else {
         batch?.takePreloaded(this, root);
+        if (nested != null) {
+          await loadMissingOn([this], relation);
+        }
       }
     }
     final names = batch == null ? null : _plainNames(missing);
@@ -2276,6 +2469,69 @@ abstract base class Model extends _ModelHooks {
       await modelDefinition.eagerLoad([this], missing, db: _db);
     }
     return this;
+  }
+
+  /// The first relation of the path [relation] without its columns, and the
+  /// rest of the path.
+  static ({String root, String? nested}) _rootOf(String relation) {
+    final dot = relation.indexOf('.');
+    final head = dot == -1 ? relation : relation.substring(0, dot);
+    return (
+      root: head.split(':').first.trim(),
+      // A dot in the columns (`posts:posts.id`) is none of the path.
+      nested: dot == -1 || head.contains(':')
+          ? null
+          : relation.substring(dot + 1),
+    );
+  }
+
+  /// Loads the path [relation] on those of [models] that lack its first
+  /// relation, and the rest of it under the others, as Laravel's `loadMissingRelation`.
+  @internal
+  static Future<void> loadMissingOn(List<Model> models, String relation) async {
+    if (models.isEmpty) {
+      return;
+    }
+    final modelDefinition = models.first.modelDefinition;
+    if (models.any((m) => !identical(m.modelDefinition, modelDefinition))) {
+      for (final group in _byDefinition(models)) {
+        await loadMissingOn(group, relation);
+      }
+      return;
+    }
+    final (:root, :nested) = _rootOf(relation);
+    final lacking = <Model>[];
+    final having = <Model>[];
+    for (final model in models) {
+      (model.relationLoaded(root) ? having : lacking).add(model);
+    }
+    // A list can hold models of more than one database.
+    final byDatabase = <DatabaseManager, List<Model>>{};
+    for (final model in lacking) {
+      byDatabase.putIfAbsent(model.database, () => []).add(model);
+    }
+    for (final MapEntry(key: db, value: group) in byDatabase.entries) {
+      await modelDefinition.eagerLoad(group, [relation], db: db);
+    }
+    if (nested == null || having.isEmpty) {
+      return;
+    }
+    // Of a MorphTo each type has relations of its own.
+    final children = modelDefinition.requireRelation(root).loadedModels(having);
+    for (final group in _byDefinition(children)) {
+      await loadMissingOn(group, nested);
+    }
+  }
+
+  /// Each of [models] once, in lists of one definition each.
+  static Iterable<List<Model>> _byDefinition(Iterable<Model> models) {
+    final groups = <ModelDefinition<Model>, Set<Model>>{};
+    for (final model in models) {
+      groups.putIfAbsent(model.modelDefinition, Set<Model>.identity).add(model);
+    }
+    return [
+      for (final group in groups.values) [...group],
+    ];
   }
 
   /// Attaches [related] through a `BelongsToMany` relation [name].
@@ -2402,14 +2658,15 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// Runs [body] with model events disabled.
+  /// Runs [body] with model events disabled: those of this instance, until
+  /// the last of the calls that run at once is done.
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
-    final previous = _eventsEnabled;
-    _eventsEnabled = false;
+    _eventsOff[this] = (_eventsOff[this] ?? 0) + 1;
     try {
       return await body();
     } finally {
-      _eventsEnabled = previous;
+      final others = _eventsOff[this]! - 1;
+      _eventsOff[this] = others == 0 ? null : others;
     }
   }
 
@@ -2875,3 +3132,58 @@ class RecordNotFound implements Exception {
 
 /// Convenience alias used by generated code.
 typedef Models<T extends Model> = ModelCollection<T>;
+
+/// What a [Model] keeps for its writes alone, made by the first of them.
+final class _Writes {
+  /// What the row holds, from the moment a save or increment wrote it until
+  /// its observers have run and `_original` takes it: they still see the
+  /// state before the write, while a save, increment or
+  /// [Model.keyForSaveQuery] in one of them goes by the row. Null otherwise.
+  /// Replaced, never changed in place, as `_original` is.
+  Map<String, Object?>? written;
+
+  /// Columns written by a save whose observer then threw: the row holds
+  /// the value or, when a transaction rolled back, the one before. The next
+  /// save writes them whatever they are.
+  Set<String> unsure = const {};
+
+  /// The keys the row may have after such a save changed it: the one from
+  /// before and the new one. [Model._findRow] asks the database which. Null
+  /// when the key is known.
+  Set<Object?>? unsureKeys;
+
+  /// The keys the row had and got in the writes whose observers are running,
+  /// [writing] of them, one inside the other. When one throws, a rollback
+  /// can have put the row back to any of them.
+  Set<Object?> keysWritten = const {};
+  int writing = 0;
+
+  /// The columns written meanwhile by the inner ones: a rollback takes them
+  /// back too.
+  Set<String> columnsWritten = const {};
+
+  /// The insert that is on its way.
+  _PendingInsert? inserting;
+
+  /// Whether a [Model.forceDelete] is at its delete.
+  bool isForceDeleting = false;
+
+  /// Whether the [Model.save] that begins now is that of [Model.restore],
+  /// which inserts nothing.
+  bool isRestoring = false;
+}
+
+/// An insert that a [Model.save] has sent.
+final class _PendingInsert {
+  _PendingInsert(this.transaction);
+
+  /// The level it is part of ([DatabaseManager.transactionOn]).
+  final Object? transaction;
+
+  /// Completed once it has ended, also when it was refused: its error belongs
+  /// to the save that sent it, and would not reach one in another error zone.
+  final Completer<void> done = Completer<void>();
+
+  /// Its error, unless the database refused it.
+  (Object, StackTrace)? failure;
+}

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'amounts.dart';
 import 'secrets.dart';
 import 'types.dart';
 import 'webhook_checks.dart';
@@ -40,16 +41,15 @@ final class MidtransGateway implements PaymentGateway {
   PendingRequest get _http =>
       Http.withBasicAuth(serverKey, '').acceptJson().asJson();
 
-  static int _rupiah(num amount) {
-    if (amount != amount.roundToDouble()) {
-      throw ArgumentError.value(
+  static int _rupiah(num amount, String what) =>
+      exactMinorUnits(
         amount,
-        'amount',
-        'Midtrans takes whole rupiah',
-      );
-    }
-    return amount.round();
-  }
+        'IDR',
+        gateway: 'Midtrans',
+        what: what,
+        whole: true,
+      ) ~/
+      100;
 
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
@@ -66,17 +66,16 @@ final class MidtransGateway implements PaymentGateway {
       json: {
         'transaction_details': {
           'order_id': request.orderId,
-          'gross_amount': _rupiah(request.amount),
+          'gross_amount': _rupiah(request.amount, 'amount'),
         },
         if (request.items.isNotEmpty)
           'item_details': [
             for (final (i, item) in request.items.indexed)
               {
                 'id': item.id ?? '${i + 1}',
-                'name': item.name.length > 50
-                    ? item.name.substring(0, 50)
-                    : item.name,
-                'price': _rupiah(item.price),
+                // Of characters: half of one is no text that JSON can hold.
+                'name': String.fromCharCodes(item.name.runes.take(50)),
+                'price': _rupiah(item.price, priceOf(item)),
                 'quantity': item.quantity,
               },
           ],
@@ -216,7 +215,7 @@ final class MidtransGateway implements PaymentGateway {
         body: response.body,
       );
     }
-    final event = _event(body, prefix: eventPrefix);
+    final event = _event(response, body, prefix: eventPrefix);
     final amount = event.amount;
     if (event.status == PaymentStatus.paid &&
         (amount == null || !amount.isFinite)) {
@@ -426,14 +425,21 @@ final class MidtransGateway implements PaymentGateway {
   );
 
   /// Builds an event from a status API answer. Incorrect field types
-  /// become a [PaymentGatewayException].
-  PaymentEvent _event(Map<String, Object?> body, {String prefix = ''}) {
+  /// become a [PaymentGatewayException] with the status of [response]: without
+  /// one it would say that Midtrans does not know the payment.
+  PaymentEvent _event(
+    ClientResponse response,
+    Map<String, Object?> body, {
+    String prefix = '',
+  }) {
     String? text(String key) {
       try {
         return notificationText(body, key);
       } on BadRequestHttpException {
         throw PaymentGatewayException(
           'Midtrans status answered a $key that is not text.',
+          status: response.status,
+          body: response.body,
         );
       }
     }

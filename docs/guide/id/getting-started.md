@@ -72,7 +72,7 @@ commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
 clean` menghapus pub cache.
 
 ## Struktur proyek
-<!-- sha256:e8f18d2cc211 -->
+<!-- sha256:bc3d2480be0a -->
 
 Tata letaknya mengikuti Laravel 12:
 
@@ -90,7 +90,8 @@ Tata letaknya mengikuti Laravel 12:
 Daravel tidak memakai reflection maupun code generation saat build. Apa yang
 ditemukan Laravel secara otomatis dicantumkan secara eksplisit di
 `bootstrap/`; generator `dartisan make:*` menambahkan entrinya untuk Anda,
-dan `dartisan lint` melaporkan file yang belum masuk ke registry.
+dan `dartisan lint` melaporkan migrasi, seeder, job, command, dan model yang
+belum masuk ke registry-nya. Policy dan listener tidak diperiksa.
 
 ## Generator
 <!-- sha256:e50b1a585a76 -->

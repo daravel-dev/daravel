@@ -32,7 +32,12 @@ typedef S3PresignedPost = PresignedPost;
 /// write with [DiskWriteOptions] gives one (a [WriteOptionsDisk]): the
 /// media library gives the type it read from the file's content.
 final class S3Disk
-    implements TemporaryUrlDisk, TemporaryUploadDisk, WriteOptionsDisk {
+    implements
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        Utf8Disk,
+        TemporaryUrlDisk,
+        TemporaryUploadDisk,
+        WriteOptionsDisk {
   /// The `s3` disk over a client.
   S3Disk(
     this.name,

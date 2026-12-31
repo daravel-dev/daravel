@@ -51,6 +51,19 @@ final class Page extends Model {
   ModelDefinition<Page> get modelDefinition => Page.definition;
 }
 
+final class Note extends Model {
+  static final ModelDefinition<Note> definition = ModelDefinition<Note>(
+    table: 'notes',
+    factory: Note.new,
+    relations: {'noted': MorphTo.new},
+  );
+
+  @override
+  ModelDefinition<Note> get modelDefinition => Note.definition;
+
+  static const rels = (noted: RelationToken<Note, Model>('noted'));
+}
+
 /// Typed relations (W9.3): a `RelationToken` is the relation's name at run
 /// time, so eager loading, counts and existence filters see the string
 /// they always saw; `nested` and `only` build Laravel's dotted and column
@@ -149,6 +162,69 @@ void main() {
     final ana = (await Author.definition.query(db: db).orderBy('id').first())!;
     await ana.load([Author.rels.books]);
     expect(ana.books, hasLength(2));
+  });
+
+  test('loadMissing on a model takes tokens', () async {
+    final ana = (await Author.definition.query(db: db).orderBy('id').first())!;
+    await ana.loadMissing([Author.rels.books]);
+    expect(ana.books, hasLength(2));
+  });
+
+  test('withWhereHas takes tokens, and columns as in Laravel', () async {
+    for (final relation in <Object>[
+      Author.rels.books,
+      Author.rels.books.only([Book.cols.id, Book.cols.title]),
+      'books:id,title',
+    ]) {
+      final authors = await Author.definition
+          .query(db: db)
+          .withWhereHas(relation, (q) => q.where('title', 'Two'))
+          .get();
+      expect(authors.single['name'], 'Ana', reason: '$relation');
+      final book = authors.single.books.single;
+      expect(book['title'], 'Two', reason: '$relation');
+      expect(
+        book.attributes.containsKey('author_id'),
+        isTrue, // Selected too: the relation matches on it.
+        reason: '$relation',
+      );
+    }
+  });
+
+  test('the whereHasMorph family takes tokens', () async {
+    await db.statement(
+      'CREATE TABLE notes ("id" INTEGER PRIMARY KEY AUTOINCREMENT, '
+      '"noted_type" TEXT, "noted_id" INTEGER)',
+    );
+    await db.table('notes').insert([
+      {'noted_type': Relation.morphClassOf(Book.definition), 'noted_id': 1},
+      {'noted_type': Relation.morphClassOf(Book.definition), 'noted_id': 99},
+    ]);
+    ModelQuery<Note> notes() => Note.definition.query(db: db);
+    final types = [Book.definition];
+    expect(await notes().whereHasMorph(Note.rels.noted, types).pluck('id'), [
+      1,
+    ]);
+    expect(
+      await notes().whereDoesntHaveMorph(Note.rels.noted, types).pluck('id'),
+      [2],
+    );
+    expect(
+      await notes()
+          .where('id', 2)
+          .orWhereHasMorph(Note.rels.noted, types)
+          .orderBy('id')
+          .pluck('id'),
+      [1, 2],
+    );
+    expect(
+      await notes()
+          .where('id', 1)
+          .orWhereDoesntHaveMorph(Note.rels.noted, types)
+          .orderBy('id')
+          .pluck('id'),
+      [1, 2],
+    );
   });
 
   test(

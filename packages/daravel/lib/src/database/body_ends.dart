@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'query/sql_effect.dart';
 import 'query_executor.dart' show SqlDialect;
 
@@ -50,6 +52,15 @@ final class BodyEnds {
   /// What ended it and, where that is not plain, why it counts as lost: for an
   /// error.
   String? get reason => _state.reason;
+
+  /// How the work done since this was last asked has ended, whatever came after
+  /// it: the first end since. [BodyEnd.none] when there was none.
+  @internal
+  BodyEnd takeFirst() {
+    final first = _state.first;
+    _state.first = BodyEnd.none;
+    return first;
+  }
 
   /// Whether a transaction is open, as far as is known.
   bool get isOpen => _state.isOpen;
@@ -344,6 +355,9 @@ final class BodyEnds {
 final class _State {
   BodyEnd last = BodyEnd.none;
 
+  /// See [BodyEnds.takeFirst].
+  BodyEnd first = BodyEnd.none;
+
   /// The words of what ended it.
   String? name;
 
@@ -370,6 +384,7 @@ final class _State {
 
   _State copy() => _State()
     ..last = last
+    ..first = first
     ..name = name
     ..ends = ends
     .._isRefused = _isRefused
@@ -399,6 +414,9 @@ final class _State {
     bool isPart = false,
   }) {
     last = how;
+    if (first == BodyEnd.none) {
+      first = how;
+    }
     this.name = name;
     ends++;
     _isRefused = isRefused;

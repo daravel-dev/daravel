@@ -39,6 +39,7 @@ final class Blocks extends Job {
     this.failsOnTimeout = false,
     this.maxTries = 3,
     this.note = '',
+    this.seconds,
   });
 
   factory Blocks.fromJson(Map<String, Object?> json) => Blocks(
@@ -46,6 +47,7 @@ final class Blocks extends Job {
     failsOnTimeout: json['fot'] == true,
     maxTries: (json['tries']! as num).toInt(),
     note: json['note'] as String? ?? '',
+    seconds: (json['seconds'] as num?)?.toInt(),
   );
 
   final String label;
@@ -55,8 +57,15 @@ final class Blocks extends Job {
   /// Data of the job's own, which must never reach the master.
   final String note;
 
+  /// Its own timeout, for a plan without one.
+  final int? seconds;
+
   @override
   String get jobName => 'blocks';
+
+  @override
+  Duration get timeout =>
+      seconds == null ? super.timeout : Duration(seconds: seconds!);
 
   @override
   int get tries => maxTries;
@@ -70,11 +79,30 @@ final class Blocks extends Job {
     'fot': failsOnTimeout,
     'tries': maxTries,
     'note': note,
+    'seconds': seconds,
   };
 
   @override
   Future<void> handle(JobContext ctx) async {
     log('start:$label:${ctx.attempt}');
+    if (label == 'healthy') {
+      return Future<void>.delayed(const Duration(seconds: 2));
+    }
+    if (label == 'short') {
+      return Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (label == 'brief') {
+      return Future<void>.delayed(const Duration(milliseconds: 1500));
+    }
+    if (label == 'late') {
+      // Blocked past its timeout until the master has decided about it.
+      final watch = Stopwatch()..start();
+      while (!logged().contains('decided') &&
+          watch.elapsed < const Duration(seconds: 20)) {
+        sleep(const Duration(milliseconds: 10));
+      }
+      return;
+    }
     if (label == 'every' || ctx.attempt == 1) {
       final watch = Stopwatch()..start();
       while (watch.elapsed < const Duration(seconds: 20)) {}
@@ -89,14 +117,161 @@ final class Blocks extends Job {
 /// A value of the job's data the master must never see.
 const String secretNote = 'job-data-marker-4f1c';
 
-Application fotApp() =>
+/// [inner] as a queue that cannot extend a reservation.
+final class _HoldsNothing
+    implements ReservingQueueDriver, AttemptReclaimableQueueDriver {
+  _HoldsNothing(this.inner);
+
+  final QueueDriver inner;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => (inner as AttemptReclaimableQueueDriver).reclaimReservation(
+    queue,
+    jobId,
+    attempts: attempts,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// [inner] as a queue that knows a reservation by the id of its job only,
+/// and takes [slow] to say that it extended none.
+final class _HoldsLate implements ExtendingQueueDriver, ReclaimableQueueDriver {
+  _HoldsLate(this.inner, this.slow, this.reclaims);
+
+  final QueueDriver inner;
+  final Duration slow;
+  final List<Object> reclaims;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<DateTime?> extend(QueuedJob job) =>
+      Future<DateTime?>.delayed(slow, () => null);
+
+  @override
+  Future<bool> reclaim(String queue, Object jobId) async {
+    reclaims.add(jobId);
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The database queue [inner] where [first] happens just before the master's
+/// question to hold a job reaches it. The master asks once it has decided to
+/// kill the job's worker, and before it does.
+final class _Before
+    implements
+        ExtendingQueueDriver,
+        AttemptReclaimableQueueDriver,
+        ReservationQueueDriver {
+  _Before(this.inner, this.first);
+
+  final DatabaseQueue inner;
+  final FutureOr<void> Function(QueuedJob job) first;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Duration get retryAfter => inner.retryAfter;
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<DateTime?> extend(QueuedJob job) async {
+    await first(job);
+    return inner.extend(job);
+  }
+
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) =>
+      inner.reservationOf(job);
+
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => inner.reclaimReservation(queue, jobId, attempts: attempts);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A store of the signals that keeps what the master ever wrote.
+final class _Written implements CacheStore {
+  final MemoryStore inner = MemoryStore();
+  final List<String> puts = [];
+
+  @override
+  StateScope get scope => inner.scope;
+
+  @override
+  Future<Object?> get(String key) => inner.get(key);
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) {
+    puts.add(key);
+    return inner.put(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<void> forever(String key, Object? value) => inner.forever(key, value);
+
+  @override
+  Future<bool> forget(String key) => inner.forget(key);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Application fotApp() => _fotApp('90s');
+
+/// Workers whose queue gives a reserved job to another after 4 s.
+Application shortRetryApp() => _fotApp('4s');
+
+Application _fotApp(String retryAfter) =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'testing',
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': dbPath,
           'QUEUE_CONNECTION': 'database',
-          'QUEUE_RETRY_AFTER': '90s',
+          'QUEUE_RETRY_AFTER': retryAfter,
           'CACHE_STORE': 'file',
         })
         .withLogLevel(LogLevel.error)
@@ -210,15 +385,28 @@ void main() {
   // to decide whether a timed-out job fails.
   final asked = <DateTime>[];
   Future<void> Function()? beforeDeciding;
+
+  // Holds the master's isolate up, when it asks for its queue connection to
+  // judge a job (a busy process).
+  void Function()? stall;
   setUp(() {
     asked.clear();
     beforeDeciding = null;
+    stall = null;
   });
 
-  HorizonMaster master({int? tries}) {
-    final queues = app.container.make<QueueManager>();
+  HorizonMaster master({
+    int? tries,
+    Duration? timeout = const Duration(seconds: 2),
+    Duration killGrace = const Duration(seconds: 1),
+    Application? driverApp,
+    ApplicationFactory factory = fotApp,
+    QueueDriver Function(QueueDriver)? as,
+    CacheStore? signals,
+  }) {
+    final queues = (driverApp ?? app).container.make<QueueManager>();
     return HorizonMaster(
-      fotApp,
+      factory,
       HorizonConfig(
         plans: [
           SupervisorPlan(
@@ -226,17 +414,19 @@ void main() {
             queues: const [QueueName('a')],
             balance: BalanceStrategy.off,
             maxProcesses: 1,
-            timeout: const Duration(seconds: 2),
+            timeout: timeout,
             tries: tries,
             sleep: const Duration(milliseconds: 50),
           ),
         ],
         heartbeat: const Duration(milliseconds: 100),
-        killGrace: const Duration(seconds: 1),
+        killGrace: killGrace,
       ),
       driver: (connection) {
         asked.add(DateTime.now());
-        return queues.connection(connection);
+        stall?.call();
+        final driver = queues.connection(connection);
+        return as?.call(driver) ?? driver;
       },
       logger: Logger(
         minimumLevel: LogLevel.debug,
@@ -246,7 +436,7 @@ void main() {
       coordinator: coordinator.listen(),
       store: LocalCoordinatorChannel(coordinator),
       failedJobs: queues.processor.failedJobs,
-      signals: queues.signalStore,
+      signals: signals == null ? queues.signalStore : CacheRepository(signals),
       failsAfterTimeout: (payload, attempts, {tries}) async {
         await beforeDeciding?.call();
         return queues.processor.failsAfterTimeout(
@@ -327,6 +517,289 @@ void main() {
       'the mark removed',
     );
     await m.stop(timeout: const Duration(seconds: 20));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  /// Waits for [line] in the jobs' log without letting this isolate go on.
+  void holdUntil(String line) {
+    final watch = Stopwatch()..start();
+    while (!logged().contains(line) &&
+        watch.elapsed < const Duration(seconds: 20)) {
+      sleep(const Duration(milliseconds: 20));
+    }
+  }
+
+  test('a master that was held up reads what its workers said meanwhile '
+      'before it judges a job by its timeout: the job is over, and the next '
+      'one is not killed for it', () async {
+    await app.run(() async {
+      await Queue.push(const Blocks('short', seconds: 1), queue: 'a');
+      await Queue.push(
+        const Blocks('healthy', seconds: 60, failsOnTimeout: true),
+        queue: 'a',
+      );
+    });
+    final m = master(timeout: null, killGrace: Duration.zero);
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    // While it looks at the first job's report, that job ends, the next one
+    // starts, and the first one's time passes.
+    stall = () {
+      if (m.workers('s').any((w) => w.busy)) {
+        stall = null;
+        holdUntil('start:healthy:1');
+        sleep(const Duration(seconds: 1));
+      }
+    };
+    await m.start();
+    await until(() async => await jobRows() == 0, 'both jobs done');
+    expect(events.where((e) => e.$1 == 'WorkerKilled'), isEmpty);
+    expect(logged(), ['start:short:1', 'start:healthy:1']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a judgement is about the job it was asked for: a master held up '
+      'again before it comes to it does not kill the job after the next '
+      'one', () async {
+    await app.run(() async {
+      for (final job in const [
+        Blocks('short', seconds: 1),
+        Blocks('brief', seconds: 2),
+        Blocks('healthy', seconds: 60, failsOnTimeout: true),
+      ]) {
+        await Queue.push(job, queue: 'a');
+      }
+    });
+    final m = master(timeout: null, killGrace: Duration.zero);
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    // At the first job's report until the second runs, and at that one's
+    // until the third does; each time past the limit of the job.
+    final held = <int>{};
+    final next = [('start:brief:1', 1000), ('start:healthy:1', 2000)];
+    stall = () {
+      final at = m.workers('s').firstOrNull?.last?.jobReservedAtMs;
+      if (at != null && next.isNotEmpty && held.add(at)) {
+        final (line, limit) = next.removeAt(0);
+        holdUntil(line);
+        while (DateTime.now().millisecondsSinceEpoch - at < limit + 50) {
+          sleep(const Duration(milliseconds: 10));
+        }
+      }
+    };
+    await m.start();
+    await until(() async => await jobRows() == 0, 'every job done');
+    expect(events.where((e) => e.$1 == 'WorkerKilled'), isEmpty);
+    expect(logged(), ['start:short:1', 'start:brief:1', 'start:healthy:1']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a job that a worker began just before it was killed for the one '
+      'before it does not inherit that timeout: it is available again at '
+      'once, and runs', () async {
+    await app.run(() async {
+      await Queue.push(
+        const Blocks('late', seconds: 1, failsOnTimeout: true),
+        queue: 'a',
+      );
+      await Queue.push(
+        const Blocks('healthy', seconds: 60, failsOnTimeout: true),
+        queue: 'a',
+      );
+    });
+    // The first job is past its time and still runs, with every report read:
+    // the kill is decided. It ends, and the next one begins, before the kill
+    // takes effect.
+    final m = master(
+      timeout: null,
+      killGrace: Duration.zero,
+      as: (queue) => _Before(queue as DatabaseQueue, (_) {
+        log('decided');
+        holdUntil('start:healthy:1');
+      }),
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    final late = jsonDecode(
+      '${(await app.run(() => DB.table('jobs').orderBy('id').first()))!['payload']}',
+    ) as Map<String, Object?>;
+    await m.start();
+    await until(() async => await jobRows() == 0, 'both jobs done');
+    expect(logged(), [
+      'start:late:1',
+      'decided',
+      'start:healthy:1',
+      'start:healthy:2',
+    ]);
+    expect(timedOut(), isEmpty, reason: 'the one past its time had ended');
+    final marks = app.container.make<QueueManager>().signalStore!.store;
+    await until(
+      () async =>
+          await marks.get(HorizonSignals.timedOutKey('${late['uuid']}')) ==
+          null,
+      'its mark taken back',
+      seconds: 5,
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a failOnTimeout job whose worker is killed because its reservation '
+      'ends soon, before its timeout and the grace, never runs '
+      'again', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('cap', failsOnTimeout: true), queue: 'a'),
+    );
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() async => await jobRows() == 0, 'the job gone');
+    expect(logged(), ['start:cap:1', 'failed:cap:TimeoutExceededException']);
+    expect(await failedRows(), hasLength(1));
+    expect(timedOut().single['fate'], 'will fail on next reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test(
+    'the queue is asked to hold a timed-out job before its worker is '
+    'killed: the decision has the whole margin before the next reservation',
+    () async {
+      await app.run(
+        () => Queue.push(const Blocks('ask', failsOnTimeout: true), queue: 'a'),
+      );
+      final killed = <bool>[];
+      stall = () {
+        if (logged().contains('start:ask:1')) {
+          killed.add('$masterLog'.contains('killed ('));
+        }
+      };
+      final m = master();
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(() async => await jobRows() == 0, 'the job gone');
+      await until(() => logged().length > 1, 'its failed() hook');
+      expect(killed.first, isFalse);
+      expect(logged(), ['start:ask:1', 'failed:ask:TimeoutExceededException']);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('the reservation of a job killed for its timeout is held while the '
+      'master decides: it fails, however near its end the kill was', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('slow', failsOnTimeout: true), queue: 'a'),
+    );
+    // The kill comes a second before the reservation ends.
+    beforeDeciding = () =>
+        Future<void>.delayed(const Duration(milliseconds: 1500));
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => logged().length > 1, 'the job taken again');
+    expect(logged(), ['start:slow:1', 'failed:slow:TimeoutExceededException']);
+    expect(timedOut().single['fate'], 'will fail on next reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a decision that comes after the end of a reservation the queue '
+      'cannot hold marks nothing and promises nothing: the job may run '
+      'again', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('slow', failsOnTimeout: true), queue: 'a'),
+    );
+    // The kill comes a second before the reservation ends.
+    beforeDeciding = () => Future<void>.delayed(const Duration(seconds: 3));
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+      as: _HoldsNothing.new,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(timedOut().single['fate'], 'left to retry_after');
+    final mark = await app.run(
+      () => Queue.manager.signalStore!.store.get(
+        HorizonSignals.timedOutKey('${timedOut().single['job']}'),
+      ),
+    );
+    expect(mark, isNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a queue that says too late that it holds nothing: the job is left to '
+      'retry_after, as another worker may have it by then', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(() => Queue.push(const Blocks('slow'), queue: 'a'));
+    final reclaims = <Object>[];
+    // Killed after two seconds of four, and answered after five.
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      driverApp: short,
+      factory: shortRetryApp,
+      as: (queue) => _HoldsLate(queue, const Duration(seconds: 3), reclaims),
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(reclaims, isEmpty);
+    expect(timedOut().single['fate'], 'left to retry_after');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a job that its worker released just before the kill is never '
+      'marked: another worker may reserve it at once', () async {
+    await app.run(
+      () => Queue.push(const Blocks('left', failsOnTimeout: true), queue: 'a'),
+    );
+    var decided = 0;
+    beforeDeciding = () async => decided++;
+    final signals = _Written();
+    final m = master(
+      as: (queue) => _Before(
+        queue as DatabaseQueue,
+        (job) => queue.release(job, const Duration(minutes: 1)),
+      ),
+      signals: signals,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(signals.puts, isEmpty);
+    expect(decided, 0, reason: 'the decision counts an exception of the job');
+    expect(timedOut().single['fate'], 'was no longer its reservation');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a decision that never comes is given up with the reservation: the '
+      'timeout is told, and the job left to retry_after', () async {
+    final short = shortRetryApp();
+    await short.boot();
+    addTearDown(short.shutdown);
+    await app.run(
+      () => Queue.push(const Blocks('mute', failsOnTimeout: true), queue: 'a'),
+    );
+    beforeDeciding = () => Completer<void>().future;
+    final m = master(
+      timeout: const Duration(seconds: 1),
+      killGrace: const Duration(seconds: 10),
+      driverApp: short,
+      factory: shortRetryApp,
+    );
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => timedOut().isNotEmpty, 'the timeout told');
+    expect(timedOut().single['fate'], 'left to retry_after');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('stop() waits until a job killed for its timeout meanwhile is marked '

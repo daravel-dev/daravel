@@ -304,6 +304,7 @@ final class PgWirePool implements PgPool {
     final given = Completer<T>.sync();
     final listener = token.onCancel(() {
       asker.hasLeft = true;
+      asker.timer?.cancel();
       if (asker.waiter case final waiter?) {
         _leaveQueue(waiter);
       }
@@ -373,6 +374,7 @@ final class PgWirePool implements PgPool {
       connection = _free.removeLast();
     } else if (_taken < _room) {
       _taken++;
+      return _connect(deadline, asker);
     } else {
       final waiter = _Waiter(deadline);
       asker?.waiter = waiter;
@@ -416,10 +418,8 @@ final class PgWirePool implements PgPool {
         if (!connection.isDirty) {
           return connection;
         }
-        // Not less than is left: a timer counts whole milliseconds.
-        final left = Duration(microseconds: deadline - pgNow() + 999);
         try {
-          await connection.reset().timeout(left);
+          await connection.reset().timeout(_leftTo(deadline));
           if (connection.isOpen && !connection.isSpent && !_isClosing) {
             return connection;
           }
@@ -435,7 +435,40 @@ final class PgWirePool implements PgPool {
         throw TimeoutException(pgPoolTimeout, _settings.connectTimeout);
       }
     }
-    return _connect(deadline, asker);
+    return _inTime(_connect(deadline, asker), deadline, asker);
+  }
+
+  /// Not less than is left: a timer counts whole milliseconds.
+  static Duration _leftTo(int deadline) =>
+      Duration(microseconds: deadline - pgNow() + 999);
+
+  /// What [opening] gives, for one that has waited already: until [deadline].
+  /// A connection that comes later is for the next that waits.
+  Future<PgWireConnection> _inTime(
+    Future<PgWireConnection> opening,
+    int deadline,
+    _Asker? asker,
+  ) {
+    final given = Completer<PgWireConnection>.sync();
+    final timer = Timer(_leftTo(deadline), () {
+      given.completeError(_whyNone, StackTrace.empty);
+    });
+    asker?.timer = timer;
+    opening.then<void>(
+      (connection) {
+        timer.cancel();
+        given.isCompleted
+            ? giveBack(connection, pgNow(), null)?.ignore()
+            : given.complete(connection);
+      },
+      onError: (Object error, StackTrace stack) {
+        timer.cancel();
+        if (!given.isCompleted) {
+          given.completeError(error, stack);
+        }
+      },
+    );
+    return given.future;
   }
 
   /// Opens a connection in a place that is counted already. One whose first
@@ -825,6 +858,9 @@ final class PgLine {
 
 /// Work that asks for a connection and may be cancelled before it has one.
 final class _Asker {
+  /// Rings when its time is up while a connection opens for it.
+  Timer? timer;
+
   /// Where it waits, or did.
   _Waiter? waiter;
 

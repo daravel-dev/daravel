@@ -199,6 +199,15 @@ void main() {
         'GET /follow HTTP/1.1\r\nHost: localhost\r\n'
             'Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n',
       ),
+      // White space for Dart's trim(), and none in HTTP (RFC 9110 §5.6.3):
+      // it names no coding that somebody in front of the server has to know.
+      for (final (label, value) in const [
+        ('behind it a vertical tab', 'chunked\x0b'),
+        ('before it a form feed', '\x0cchunked'),
+        ('behind it a NEL', 'chunked\x85'),
+        ('before it a no-break space', 'gzip, \xa0chunked'),
+      ])
+        ('chunked, $label', '${post}Transfer-Encoding: $value\r\n\r\n'),
       (
         'lines ended by LF alone',
         'POST /echo HTTP/1.1\nHost: localhost\nTransfer-Encoding: chunked\n'
@@ -709,6 +718,36 @@ void main() {
       );
       final one = 'GET /a HTTP/1.1\r\nConnection: ${'upgrade,' * 40}\r\n\r\n';
       expect(handOn(one, const []), one);
+      // Not where a body would get lost: dart:io gives a request that asks for
+      // an upgrade none.
+      for (final (fields, body, end) in [
+        ('Content-Length: 5\r\n', 'hello', ''),
+        ('Transfer-Encoding: chunked\r\n', chunkedBody, '0\r\n\r\n'),
+      ]) {
+        final lines = 'GET /a HTTP/1.1\r\n$fields${line * (most + 1)}';
+        final sent = '$lines\r\n$body$follow';
+        expect(handOn(sent, const []), '$lines$marker\r\n$end');
+        // One to a WebSocket stays as it came.
+        final socket = '${lines}Upgrade: websocket\r\n\r\n$body';
+        expect(handOn(socket, const []), socket);
+        // And only that is one: dart:io asks for the whole word.
+        for (final other in ['websocket-v2', 'websocket/13']) {
+          final named = '${lines}Upgrade: $other\r\n';
+          expect(
+            handOn('$named\r\n$body$follow', const []),
+            '$named$marker\r\n$end',
+          );
+          // With less to take out, that is done.
+          expect(
+            handOn(
+              'GET /a HTTP/1.1\r\n$line${fields}Upgrade: $other\r\n\r\n'
+              '$body$follow',
+              const [],
+            ),
+            'GET /a HTTP/1.1\r\n${fields}Upgrade: $other\r\n\r\n$body$follow',
+          );
+        }
+      }
       // The next head of the connection starts anew.
       expect(
         handOn('${head(most)}${head(most)}', const []),

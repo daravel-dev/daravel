@@ -371,6 +371,30 @@ void main() {
       expect(temp.listSync(), isEmpty);
     });
 
+    test(
+      'a file name with the path of Windows is the last part of it',
+      () async {
+        for (final (sent, name) in [
+          (r'C:\fakepath\name.png', 'name.png'),
+          (r'C:\\fakepath\\name.png', 'name.png'),
+          (r'say \"hi\".png', 'say "hi".png'),
+        ]) {
+          final result = await parseMultipart(
+            Stream.value(
+              utf8.encode(
+                '--$boundary\r\ncontent-disposition: form-data; name="doc"; '
+                'filename="$sent"\r\n\r\nabc\r\n--$boundary--\r\n',
+              ),
+            ),
+            boundary,
+            tempDirectory: temp,
+          );
+          expect(result.files.single.clientName, name);
+          await deleteUploadedFiles(result.files);
+        }
+      },
+    );
+
     test('a complete body in any chunking still parses', () async {
       final content = List<int>.filled(3000, 7);
       final whole = <int>[

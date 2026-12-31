@@ -31,6 +31,48 @@ Future<void> _leave(int port) async {
   Isolate.exit();
 }
 
+/// Writes until neither the system nor the socket takes more, closes, and has
+/// nothing more to do. Tells how much was taken.
+Future<void> _writeAndClose((int, SendPort) at) async {
+  final (port, told) = at;
+  final socket = await CoreSocket.connect(
+    NativeCore.instance!,
+    '127.0.0.1',
+    port,
+  );
+  var taken = 0;
+  for (;;) {
+    final n = socket.write(Uint8List(1 << 18));
+    if (n == 0) break;
+    taken += n;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  await socket.close();
+  told.send(taken);
+}
+
+/// Ends both sides of a socket whose read events nobody wants.
+Future<void> _endBoth((int, List<SocketDirection>) of) async {
+  final (port, directions) = of;
+  final socket = await CoreSocket.connect(
+    NativeCore.instance!,
+    '127.0.0.1',
+    port,
+  );
+  socket.listen((_) {});
+  socket.readEventsEnabled = false;
+  directions.forEach(socket.shutdown);
+}
+
+/// Opens a core for which there is no memory, and has nothing more to do.
+void _openWithoutRoom(SendPort told) {
+  try {
+    NativeCore.open(1 << 62);
+  } on OutOfMemoryError {
+    told.send('no memory');
+  }
+}
+
 /// Serves, holds a connection, and ends without a word when told to.
 Future<void> _vanish((int, SendPort) at) async {
   final (port, told) = at;
@@ -155,6 +197,40 @@ void main() {
     expect(await utf8.decodeStream(connections.current).timeout(_soon), 'bye');
   });
 
+  test('what a socket took before it closed arrives, though its isolate has '
+      'nothing more to do, which ends then', () async {
+    final told = ReceivePort();
+    final ended = ReceivePort();
+    await Isolate.spawn(_writeAndClose, (
+      database.port,
+      told.sendPort,
+    ), onExit: ended.sendPort);
+    expect(await connections.moveNext(), isTrue);
+    final taken = await told.first as int;
+    // Time to end in, for an isolate that nothing holds.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final got = connections.current.fold<int>(0, (n, b) => n + b.length);
+    expect(await got.timeout(_soon * 5), taken);
+    await ended.first.timeout(_soon);
+  });
+
+  for (final (name, directions) in [
+    ('receive, then send', [SocketDirection.receive, SocketDirection.send]),
+    ('send, then receive', [SocketDirection.send, SocketDirection.receive]),
+  ]) {
+    test('a socket that ended both sides, $name, holds no isolate, whether or '
+        'not somebody reads', () async {
+      final ended = ReceivePort();
+      await Isolate.spawn(_endBoth, (
+        database.port,
+        directions,
+      ), onExit: ended.sendPort);
+      // The peer keeps its side open.
+      expect(await connections.moveNext(), isTrue);
+      await ended.first.timeout(_soon);
+    });
+  }
+
   test(
     'an isolate that just ends closes its connections and its server',
     () async {
@@ -176,6 +252,35 @@ void main() {
       );
     },
   );
+
+  test(
+    'a core that finds no memory leaves no thread behind',
+    () async {
+      // In a process of its own: other test files of this one have cores that
+      // come and go.
+      final result = await Process.run(Platform.resolvedExecutable, [
+        'test/fixtures/core_without_room.dart',
+      ]);
+      // With one core that works, and after five that do not.
+      expect(result.stdout, '1 1\n', reason: '${result.stderr}');
+    },
+    testOn: 'linux',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('a core that finds no memory holds no isolate', () async {
+    for (var i = 0; i < 5; i++) {
+      final told = ReceivePort();
+      final ended = ReceivePort();
+      await Isolate.spawn(
+        _openWithoutRoom,
+        told.sendPort,
+        onExit: ended.sendPort,
+      );
+      expect(await told.first.timeout(_soon), 'no memory');
+      await ended.first.timeout(_soon);
+    }
+  }, testOn: 'linux');
 
   test('a server of its own core, stopped by force: a connection that it '
       'upgraded goes on, and ends with the isolate', () async {
@@ -291,13 +396,17 @@ void main() {
 
   test('a client may take its time without a send timeout', () async {
     // The other one shows that the time is long enough.
-    for (final (timeout, isWhole) in [
-      (Duration.zero, true),
-      (const Duration(milliseconds: 100), false),
+    const short = Duration(milliseconds: 100);
+    // Its own goes before that of the server.
+    for (final (timeout, ofServer, isWhole) in [
+      (Duration.zero, short, true),
+      (short, Duration.zero, false),
+      (null, Duration.zero, true),
+      (null, short, false),
     ]) {
       final long = Uint8List(24 << 20);
       final server = await CoreTransport(sendTimeout: timeout).bind(
-        const ServeOptions(host: '127.0.0.1', port: 0),
+        ServeOptions(host: '127.0.0.1', port: 0, sendTimeout: ofServer),
         (exchange) => unawaited(_answer(exchange, long)),
       );
       addTearDown(server.forceClose);
@@ -314,7 +423,7 @@ void main() {
       reads.resume();
       await ended.future.timeout(_soon * 2);
       await reads.cancel();
-      expect(got > long.length, isWhole, reason: '$timeout: $got');
+      expect(got > long.length, isWhole, reason: '$timeout, $ofServer: $got');
       client.destroy();
     }
   });

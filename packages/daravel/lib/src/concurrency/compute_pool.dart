@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../foundation/cancellation.dart';
+import '../foundation/safe_directories.dart';
 import 'isolate_payload.dart';
 import 'kept_timer.dart';
 
@@ -34,7 +35,9 @@ final class ComputePool {
 
   static int? _unbounded() => null;
 
-  /// Read at each spawn, so it can change between runs.
+  /// Read for each task, so it can change between runs: with fewer allowed
+  /// than there are, an idle worker ends at the next task, a busy one with its
+  /// own, and one that is starting with the task it starts for.
   final int Function() maxWorkers;
 
   /// Read at each queued task: the most tasks waiting for a worker, or null
@@ -149,8 +152,12 @@ final class ComputePool {
     Duration? queueTimeout,
     CancellationToken? token,
   ) async {
-    if (_idle.isNotEmpty) {
-      return _idle.removeLast();
+    while (_idle.isNotEmpty) {
+      final worker = _idle.removeLast();
+      if (!_isSurplus) {
+        return worker;
+      }
+      _retire(worker);
     }
     final starts = _workers.length + _spawning < math.max(1, maxWorkers());
     // Without a wait, a worker this call starts is still waited for: timing
@@ -219,10 +226,25 @@ final class ComputePool {
     _idle.remove(worker);
   }
 
+  /// Whether there are more workers than [maxWorkers] allows by now. Those
+  /// that start do not count: until one is there, the others are needed.
+  bool get _isSurplus => _workers.length > math.max(1, maxWorkers());
+
+  /// Ends [worker], which has no task and is not idle. The tasks that wait
+  /// are for the workers that are left, as many as are allowed.
+  void _retire(_Worker worker) {
+    _workers.remove(worker);
+    unawaited(worker.stop());
+  }
+
   void _release(_Worker worker) {
     if (!worker.alive) {
       _forget(worker);
       _serveWaiters();
+      return;
+    }
+    if (_isSurplus) {
+      _retire(worker);
       return;
     }
     if (_waiters.isNotEmpty) {
@@ -246,6 +268,7 @@ final class ComputePool {
 
   /// Starts a worker for [waiter], unless one comes free sooner.
   Future<void> _spawnFor(_Waiter waiter) async {
+    final epoch = _epoch;
     _starting.add(waiter);
     _spawning++;
     _Worker? worker;
@@ -254,7 +277,9 @@ final class ComputePool {
     } catch (error, stackTrace) {
       waiter.completeError(error, stackTrace);
     } finally {
-      _spawning--;
+      if (epoch == _epoch) {
+        _spawning--;
+      }
       _starting.remove(waiter);
     }
     if (worker == null) {
@@ -263,21 +288,24 @@ final class ComputePool {
       // It gave up or was served meanwhile: the worker serves the next one.
       _release(worker);
     } else {
+      // Also when fewer are allowed by now: it ends with this task, which had
+      // no place in the queue and perhaps no time for one.
       waiter.complete(worker);
     }
   }
 
-  /// Stops every worker. Tasks still running fail; the next run spawns anew.
+  /// Stops every worker. Tasks still running or waiting fail; the next run
+  /// spawns anew, also while a worker of before is still starting (which ends
+  /// as soon as it has started: [_spawn] sees the new epoch).
   Future<void> shutdown() async {
     _epoch++;
     final workers = _workers.toList();
     _workers.clear();
     _idle.clear();
-    final waiters = _waiters.toList();
+    final waiters = [..._waiters, ..._starting];
     _waiters.clear();
-    // Each fails when its start ends ([_spawn] sees the new epoch), or by
-    // its own limits; a worker started after this must not run it.
     _starting.clear();
+    _spawning = 0;
     for (final waiter in waiters) {
       waiter.completeError(StateError('The compute pool was shut down.'));
     }
@@ -461,6 +489,7 @@ FutureOr<Object> Function() _sendsBytes(FutureOr<Uint8List> Function() task) =>
 Object? _fromWire(Object? wire) => IsolatePayload.fromWire(wire!);
 
 void _workerMain(SendPort ready) {
+  SafeDirectories.install();
   // Never let go: the inbox keeps this isolate until the pool kills it.
   keepTimer();
   final inbox = RawReceivePort();

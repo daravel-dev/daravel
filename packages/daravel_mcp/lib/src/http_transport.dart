@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 
+import 'answers.dart';
 import 'config.dart';
 import 'modern.dart';
 import 'protocol.dart';
@@ -368,7 +369,7 @@ final class McpHttpEndpoint {
 
     // Notifications collected before the response type is decided, then
     // the live stream.
-    final early = <Map<String, Object?>>[];
+    final early = <SseEvent>[];
     final firstNotification = Completer<void>();
     StreamController<Object?>? live;
     final wantsStream = streaming && acceptsStream && hasRequests;
@@ -380,14 +381,17 @@ final class McpHttpEndpoint {
     final inTransaction = wantsStream && _inTransaction;
     bool drains() => drain?.isDraining ?? false;
     void notify(Map<String, Object?> message) {
+      // Written here, where one without JSON is the handler's error: in the
+      // stream it would end that, and the answer with it.
+      final event = SseEvent(Response.encodeJson(message), event: 'message');
       final stream = live;
       if (stream != null) {
         if (!stream.isClosed) {
-          stream.add(SseEvent(message, event: 'message'));
+          stream.add(event);
         }
         return;
       }
-      early.add(message);
+      early.add(event);
       if (!firstNotification.isCompleted && !inTransaction && !drains()) {
         firstNotification.complete();
       }
@@ -403,9 +407,17 @@ final class McpHttpEndpoint {
       onRemoteCancel: store == null || sessionId == null
           ? null
           : (id, reason) => background.add(
-              store!
-                  .flagCancel(sessionId, id, reason)
-                  .catchError((Object _) {}),
+              store!.flagCancel(sessionId, id, reason).catchError((
+                Object error,
+                StackTrace stackTrace,
+              ) {
+                Log.error(
+                  'MCP request of ${server.name} could not be cancelled '
+                  'in another isolate',
+                  error: error,
+                  stackTrace: stackTrace,
+                );
+              }),
             ),
       onRequest: store == null || sessionId == null || isInitialize
           ? null
@@ -492,19 +504,42 @@ final class McpHttpEndpoint {
             }
           },
         );
-        for (final message in early) {
-          controller.add(SseEvent(message, event: 'message'));
-        }
+        early.forEach(controller.add);
         live = controller;
         unawaited(
           work
               .then((responses) async {
-                for (final response in responses) {
-                  if (!controller.isClosed) {
-                    controller.add(SseEvent(response, event: 'message'));
+                // Saved before the client is told, and asks again. What could
+                // not be saved has failed; the calls beside it have not.
+                final unsaved = <Object?>{};
+                try {
+                  await finish();
+                } on Object catch (error, stackTrace) {
+                  logFailure(server, error, stackTrace);
+                  for (final message
+                      in payload is List<Object?> ? payload : [payload]) {
+                    if (message case {
+                      'method': 'logging/setLevel',
+                      'id': final id,
+                    }) {
+                      unsaved.add(id);
+                    }
                   }
                 }
-                await finish();
+                for (final response in responses) {
+                  if (!controller.isClosed) {
+                    final id = response['id'];
+                    controller.add(
+                      SseEvent(
+                        encodeAnswer(
+                          server,
+                          unsaved.contains(id) ? failureOf(id) : response,
+                        ),
+                        event: 'message',
+                      ),
+                    );
+                  }
+                }
               })
               .catchError((Object error, StackTrace stackTrace) {
                 Log.error(
@@ -586,10 +621,21 @@ final class McpHttpEndpoint {
       return refusal;
     }
     final id = found.session!.id!;
-    final owner = McpSessionStore.newId();
+    // Claimed first and counted then: a message that comes in between is one
+    // of the older stream, which waits to hear where this one begins.
+    var owner = McpSessionStore.newId();
     await store.claimStream(id, owner);
-    final lastEventId = int.tryParse(request.header('last-event-id') ?? '');
-    final start = lastEventId ?? await store.lastEvent(id);
+    final last = await store.lastEvent(id);
+    final seen = int.tryParse(request.header('last-event-id') ?? '') ?? last;
+    // A number that was not given yet: the store has lost the count, and all
+    // that it has counted since is new to the client.
+    final start = max(seen > last ? 0 : seen, max(0, last - store.replay));
+    final claim = owner;
+    owner = '$claim $start';
+    // Unless a newer one still has claimed it by now.
+    if (await store.streamOwner(id) == claim) {
+      await store.claimStream(id, owner);
+    }
     return Response.sse(
       _outbox(store, id, owner, start, config.streamPollInterval),
       endStreamWith: null,
@@ -599,7 +645,8 @@ final class McpHttpEndpoint {
 
   /// The messages queued for session [id] after event [start], polled every
   /// [interval] until the client goes, the session ends or a newer stream
-  /// of the session takes over.
+  /// of the session takes over: what came before the newer one began is
+  /// still sent here, and nothing after it.
   Stream<Object?> _outbox(
     McpSessionStore store,
     String id,
@@ -615,6 +662,9 @@ final class McpHttpEndpoint {
     int? gap;
     var gapPolls = 0;
     var ticks = 0;
+    // The last message of this stream, once a newer one has begun.
+    int? end;
+    var unsaid = 0;
 
     void stop() {
       if (stopped) {
@@ -631,24 +681,50 @@ final class McpHttpEndpoint {
       }
       busy = true;
       try {
-        if (ticks++ % 5 == 0) {
-          if (await store.streamOwner(id) != owner ||
-              await store.find(id) == null) {
-            stop();
-            return;
-          }
+        final looks = ticks++ % 5 == 0;
+        if (looks && await store.find(id) == null) {
+          stop();
+          return;
         }
+        final known = end != null;
         final batch = await store.eventsAfter(
           id,
           cursor,
           skipGaps: gapPolls >= 3,
         );
+        // Asked once they are read: a newer stream that has begun by now
+        // sends them itself.
+        if (!known && (looks || unsaid > 0 || batch.events.isNotEmpty)) {
+          final current = await store.streamOwner(id);
+          if (current != owner) {
+            final parts = (current ?? '').split(' ');
+            end = parts.length < 2 ? null : int.tryParse(parts[1]);
+            if (end == null) {
+              // It has not said yet where it begins; it may never.
+              if (current != null && ++unsaid < 3) {
+                return;
+              }
+              end = cursor;
+            }
+          }
+        }
+        final last = end;
         for (final (number, text) in batch.events) {
           if (stopped) {
             return;
           }
+          if (last != null && number > last) {
+            break;
+          }
           controller.add(SseEvent(text, event: 'message', id: '$number'));
           cursor = number;
+        }
+        // Not before the end is reached: it may lie behind what had been read
+        // when the newer stream was seen. What a look after that has not found
+        // is not there.
+        if (last != null && (cursor >= last || (known && batch.gap == null))) {
+          stop();
+          return;
         }
         if (batch.gap == null) {
           gap = null;

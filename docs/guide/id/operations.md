@@ -278,7 +278,7 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   Redis untuk keduanya.
 
 ### Embedded worker dan coordinator service
-<!-- sha256:40e14e007ab5 -->
+<!-- sha256:8eada3c3e669 -->
 
 Paket (dan aplikasi) bisa menambahkan isolate sendiri di samping server
 HTTP, seperti `serve --embed-queue` menambahkan queue worker, serta sebuah
@@ -303,8 +303,8 @@ Application createApp() =>
 `SERVER_EMBED_WORKERS=indexer`) menjalankannya; nama yang tidak terdaftar
 membuat server berhenti saat start dengan error konfigurasi. Isolate-nya
 bernama `daravel-<name>` dan mendapat respawn, crash backoff, dan stop yang
-sama dengan queue worker. `EmbeddedWorkers.send(name, message)` sampai ke
-`control.messages`-nya. Coordinator service didaftarkan di coordinator
+sama dengan queue worker; satu-satunya pesan yang dikirim `serve` kepadanya
+adalah `stop`. Coordinator service didaftarkan di coordinator
 mana pun yang dimiliki proses (coordinator aplikasi sendiri dengan satu
 isolate dan di test, coordinator supervisor dengan beberapa isolate),
 sehingga worker memanggilnya dengan
@@ -560,7 +560,7 @@ logout lagi. Panggil logout di luar `DB.transaction`: di dalamnya, pembatalan
 itu me-rollback logout atau menghentikannya di tengah jalan.
 
 ## Mendekati batas memori
-<!-- sha256:77aca514188e -->
+<!-- sha256:0c5b519f0482 -->
 
 Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,
 `MemoryMax=` systemd) kernel mematikan proses: semua isolate beserta semua
@@ -613,7 +613,7 @@ sendiri sudah menjawab `503`, dan `SHUTDOWN_DRAIN_DELAY` memberi load
 balancer waktu untuk melihatnya. Instance yang bertahan di atas batas
 peringatan sekitar satu menit dengan readiness gagal akan restart, juga di
 bawah batas restart, karena tanpa request memorinya belum tentu bergerak
-lagi. Ia kembali menjawab `200` saat memorinya turun.
+lagi. Ia kembali menjawab `200` saat memorinya lima poin di bawah peringatan.
 
 Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
 Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan
@@ -756,11 +756,13 @@ Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
 yang membutuhkannya.
 
 ## Yang dipantau
-<!-- sha256:d286139123df -->
+<!-- sha256:28c8b7e6604d -->
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
-setiap worker digabungkan.
+setiap worker digabungkan, termasuk angka embedded worker (queue worker,
+scheduler, `withEmbeddedWorker`); sejak 1.37.0 juga saat server hanya punya
+satu isolate.
 
 | Metrik | Perhatikan |
 | :-- | :-- |
@@ -769,7 +771,7 @@ setiap worker digabungkan.
 | `http_responses_uncompressed_total{reason}` | laju yang terus-menerus: `CompressResponseMiddleware` membiarkan body 1 MiB atau lebih tanpa kompresi, sehingga server mengirim lebih banyak byte dari biasanya, karena tidak ada isolate worker yang bebas pada waktunya (`wait`, `HTTP_COMPRESS_OFFLOAD_WAIT`) atau `Concurrency.maxQueue` tercapai (`queue_full`); lihat [Kompresi](responses.md#caching-dan-kompresi) |
 | `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | laju yang terus-menerus: request yang dijawab `503` saat timeout sementara pekerjaannya terus berjalan, menurut apa yang ditunggunya, dan berapa lama pekerjaan itu masih berjalan; lihat [Request yang melewati timeout](#request-yang-melewati-timeout) |
 | `http_client_breaker_state{service,state}`, `http_client_breaker_refused_total{service,reason}` | dengan `Http.breaker`: laju penolakan yang terus-menerus, karena sebuah layanan eksternal terus gagal (`open`) atau `maxConcurrent` panggilan sedang berjalan (`full`). Statusnya adalah jumlah worker isolate yang tidak memanggil layanan itu; sebuah worker baru keluar dari `open` saat panggilan berikutnya mencoba layanan itu, jadi dengan sedikit traffic status itu bertahan setelah layanan pulih; lihat [Saat sebuah layanan mati](http-client.md#saat-sebuah-layanan-mati) |
-| `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
+| `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal, pada `dart:io` klien yang diputus setelah `HTTP_SEND_TIMEOUT`), masing-masing dicatat sebagai `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani. Termasuk error dari timer atau subscription stream yang dimulai provider saat server mem-boot aplikasi; error selagi boot masih berjalan justru menggagalkan start, dan `OutOfMemoryError` atau `StackOverflowError` mengakhiri worker |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
 | `http_requests_waiting{worker}` | nilai yang terus di atas nol: request menunggu giliran handler (`HTTP_MAX_CONCURRENCY`). Wajar saat beban tinggi dengan batas; waktu tunggunya masuk ke waktu di access log, bukan ke `http_request_duration_seconds`, dan request itu tidak terhitung di `http_requests_in_flight` |
@@ -803,9 +805,18 @@ series, bukan satu per nilai di setiap worker dan di coordinator. Label
 `method` pada metrik HTTP bernilai `GET`, `HEAD`, `POST`, `PUT`, `PATCH`,
 `DELETE`, `OPTIONS` atau `other`, karena client dapat mengirim token apa
 pun sebagai method. Di bawah supervisor, setiap worker mengirim angkanya
-saat angka itu berubah (dan setiap 15 detik apa pun yang terjadi), dan
-series dari setiap worker dijumlahkan: beri gauge yang bukan total sebuah
-label `worker`.
+saat angka itu berubah (dan setiap 15 detik apa pun yang terjadi), begitu
+pula embedded worker di samping server mana pun, dan series dari semuanya
+dijumlahkan: beri gauge milik Anda yang bukan total sebuah label `worker`.
+Tanpa label itu, gauge yang diisi 100 oleh setiap isolate menampilkan 300
+dengan satu isolate dan dua embedded worker, sama seperti dengan tiga
+worker. Histogram perlu bucket yang sama di setiap isolate: jika berbeda,
+yang ditampilkan adalah bucket milik salah satunya, dan bucket yang tidak ada di
+sebuah isolate bisa menghitung terlalu sedikit. Worker yang dijalankan ulang,
+embedded maupun di bawah supervisor, mulai menghitung dari awal, dan yang sudah
+dihitung worker sebelumnya hilang dari jumlahnya. Prometheus menganggap jumlah
+yang turun sebagai reset, sehingga `rate()` dan `increase()` bisa menampilkan
+lonjakan semu pada saat itu, atau melewatkan hitungan di sekitarnya.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` membaca
 angka-angka ini dari server yang sedang berjalan dan memberi saran:

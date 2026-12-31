@@ -34,6 +34,47 @@ void main() {
       await lock.close();
     });
   }
+
+  group('one that wanted it alone', () {
+    late Directory temp;
+    late FileMutex one;
+    late FileMutex two;
+
+    setUp(() async {
+      temp = Directory.systemTemp.createTempSync('daravel_mutex');
+      final file = File('${temp.path}/lock');
+      one = await FileMutex.open(file);
+      two = await FileMutex.open(file);
+    });
+    tearDown(() async {
+      await one.close();
+      await two.close();
+      temp.deleteSync(recursive: true);
+    });
+
+    test('and gave up keeps nobody out', () async {
+      expect(await one.lockShared(soon), isTrue);
+      expect(await two.lockAlone(soon), isFalse);
+      await one.unlock();
+      expect(await one.lockShared(soon), isTrue);
+    });
+
+    test('and gave it back keeps nobody out', () async {
+      expect(await two.lockAlone(soon), isTrue);
+      expect(await one.lockShared(soon), isFalse);
+      await two.unlock();
+      expect(await one.lockShared(soon), isTrue);
+    });
+  });
+
+  test('a second close closes nothing', () async {
+    // On Linux and macOS a file is a number, which another one has by then.
+    final handle = _Handle(0);
+    final mutex = HandleMutex(handle);
+    await mutex.close();
+    await mutex.close();
+    expect(handle.closed, 1);
+  });
 }
 
 /// A file whose locks are all refused with [code].
@@ -41,6 +82,9 @@ final class _Handle implements RandomAccessFile {
   _Handle(this.code);
 
   final int code;
+
+  /// How often it was closed.
+  int closed = 0;
 
   @override
   Future<RandomAccessFile> lock([
@@ -54,7 +98,7 @@ final class _Handle implements RandomAccessFile {
       throw const FileSystemException('unlock failed', 'f', OSError('', 158));
 
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closed++;
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -105,6 +105,10 @@ outside a request.
   constraints hold takes all that the path has more, and each of the others
   one segment. `{any*}` takes the rest of the path without a constraint and
   without its empty segments.
+- The value is decoded, and a `%2F` or `%5C` of the URL is a `/` or a `\` in
+  it, while Laravel does not match such a path. So a value that becomes a part
+  of the path of a file needs a constraint (`where('name', r'[\w-]+')`), or a
+  disk of `Storage`, which refuses a path that leaves its root.
 - `url` keeps the slashes of such a value where the route answers that path
   with the same values. It escapes them where another route answers it, where
   another parameter would take a part of the value, and where the value has an
@@ -121,9 +125,17 @@ outside a request.
   registered before it, where Laravel takes the first that matches. A
   parameter that takes several segments comes after every other route, also a
   `{path*}` nearer to the root, and after the files of `withStatic` that are
-  there. Of two routes with the same method and path the first one registered
-  answers here, the last one in Laravel, so a route that is to replace another
-  (of a package, say) must be registered before it.
+  there. Of several such routes whose parameter is in the same place the one
+  with more segments behind it goes first, then the one with fixed text there:
+  `/{page}/edit` answers `/docs/start/edit` also when `/{any}` was registered
+  before it. Of two in different places the later one goes first, as fixed text
+  or a plain parameter stands where the other one's begins.
+- What the parameters are called makes no difference to that: `/items/{id}`
+  and `/items/{slug}` are one path. Of the routes with the same method and
+  path the first one registered whose constraints hold answers. In Laravel a
+  route written exactly as an earlier one, the names too, replaces it; here a
+  route that is to replace another (of a package, say) must be registered
+  before it.
 - A segment is fixed text or one parameter. `/files/{name}.{ext}` and
   `/@{user}`, which Laravel divides, are an `ArgumentError` here when the
   route is registered: take `/files/{file}` with
@@ -212,7 +224,9 @@ off; `API_DOCS_PATH` moves it. The page loads Scalar from jsDelivr, so the
 browser needs internet access; the JSON does not.
 
 `rulesToJsonSchema(rules)` is the conversion used for the request schema:
-dotted keys nest, `*` becomes array items, `nullable` adds `null`, and
+dotted keys nest, `*` becomes array items (the `additionalProperties` of an
+object under the rule `map`), `nullable` adds `null`, to the values of `in` too,
+`confirmed` adds the field that has to repeat this one, and
 `min`/`max`/`between`/`size` map to the bound that fits the type. When
 `address.city` is required, `address` is too: without it, the server answers
 422. Below `*` only the elements that were sent are checked, so
@@ -266,7 +280,23 @@ Global middleware is configured in `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), groups with `m.group('api', [...])`,
 and routes with `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (the aliases `'auth'` and `'can:update,post'`). The order is global →
-group → route, sorted by the middleware priority list.
+group → route as written, but for the middleware that Laravel's
+`$middlewarePriority` names. On a route these run in its order, however the
+route and its groups write them: the cookies, the session, `auth`,
+`throttle`, `auth.session`, the route bindings, `can`. So
+`['can:view,match', 'throttle:rooms']` is the same as the other way round:
+the throttle counts first, also what is refused then, and the policy gets
+the model. What the list does not name stays where it was written, as in
+Laravel: a middleware of the list that has to run earlier goes right before
+the one that it has to precede.
+
+A middleware of your own runs before the bindings when it implements
+`RunsBeforeBindings`, has the place of `auth` (or of another of the list)
+with `PrioritizedMiddleware`, and runs after the bindings with
+`RunsAfterBindings`. `m.priority([...])` puts the types it names first, in
+its order; the others follow as above. A route on which it puts `can`
+before the model is bound is refused at boot. `dartisan route:list` shows
+the order that runs.
 
 `withRouting(web:)` routes run the `web` middleware group, as Laravel's
 `routes/web.php` does, when the application registers one by the time the
@@ -392,28 +422,26 @@ limiter.define(
 
 Responses carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`; a limited
 request gets `429 {"message": "Too Many Attempts."}` with `Retry-After` and
-`X-RateLimit-Reset`. `throttle:60,1` (no named limiter) counts per client as
-Laravel does: the matched route's domain and the client address, never the
-`Host` header the client sends, so every route under that limit on one
-domain shares the client's bucket; a named limiter keys by its own
-`Limit.by(...)`. A limiter that returns several limits gives each a key of its
-own, with a word before it: `by('minute|$ip')` and `by('day|$ip')`. Limits of
-one list that have the same key, or none, count by themselves too, but under
-names of their own (see below), which one that is returned alone does not have.
-Limits are shared by every isolate of the process
-through the coordinator. Like Laravel, a window starts with the first hit
-and resets `decay` later. With several isolates, keys with generous limits
-(32 or more attempts) are served from small local leases that grow on hot
-keys and give unused hits back: the limit is never exceeded (a hit leased by
-one worker may briefly be unavailable to another, for at most 200 ms, even
-when that worker goes quiet), and the coordinator is no longer on every
-request: concurrent requests for one key on one worker share a single lease
-request.
-A lease ends with its window at the latest, and a change of the system's clock
-neither ends a window nor makes it longer. `limiter.clear` starts the count of
-a key again at once; for at most 200 ms the other workers may still spend what
-they had leased of it before (never more than one limit between them) or answer
-`429` from memory.
+`X-RateLimit-Reset`. `throttle:60,1` (no named limiter) counts per user as
+Laravel does, and a guest by the matched route's domain and the client address,
+never the `Host` header the client sends, so every route under that limit
+shares the user's bucket; a named limiter keys by its own `Limit.by(...)`. A
+limiter that returns several limits gives each a key of its own, with a word
+before it: `by('minute|$ip')` and `by('day|$ip')`. Limits of one list that have
+the same key, or none, count by themselves too, but under names of their own
+(see below), which one that is returned alone does not have. Limits are shared by
+every isolate of the process through the coordinator. Like Laravel, a window
+starts with the first hit and resets `decay` later. With several isolates, keys
+with generous limits (32 or more attempts) are served from small local leases
+that grow on hot keys and give unused hits back: the limit is never exceeded (a
+hit leased by one worker may briefly be unavailable to another, for at most 200
+ms, even when that worker goes quiet), and the coordinator is no longer on
+every request: concurrent requests for one key on one worker share a single
+lease request. A lease ends with its window at the latest, and a change of the
+system's clock neither ends a window nor makes it longer. `limiter.clear`
+starts the count of a key again at once; for at most 200 ms the other workers
+may still spend what they had leased of it before (never more than one limit
+between them) or answer `429` from memory.
 
 The coordinator keeps the counts of about 100,000 keys. Every 6,250 keys past
 that, it drops the windows that are over. Only if more than 100,000 are left does
@@ -809,7 +837,8 @@ router.get('/health', health).domain('api.example.com');
 A parameter is one label and lands in `request.routeParams` before the path's,
 so a bound `{tenant}` scopes the models after it. Routes with a domain are tried
 first, and the host is matched without its port or case. An IPv6 address matches
-no domain. Behind a proxy, `TrustProxies` decides which host counts.
+no domain. Behind a proxy, `TRUSTED_PROXIES` and `TRUSTED_HEADERS` decide which
+host counts.
 
 `router.url()` answers an absolute URL on that host, with the scheme of the base
 URL. A host parameter has to be one the route answers: 1 to 63 letters, digits,
@@ -955,7 +984,7 @@ messages go to stderr. Output written by the application's own detached
 tasks (`runDetached`) during boot is not redirected and can reach stdout.
 When a tool reads the report, give `--output=<path>`: the file holds the
 report alone, as JSON with `--json` or as text without it. The command is also available through `run_command`
-in `mcp:serve`.
+in `mcp:serve --allow-write`.
 
 The CLI boots the application fully, as for `route:list`. Service providers
 may query the database. The command calls

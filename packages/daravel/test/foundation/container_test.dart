@@ -70,6 +70,27 @@ void main() {
       expect(() => c.make<Counter>(), throwsA(isA<ScopeRequiredException>()));
     });
 
+    test('tryMake tells of a dependency that is missing, not of T', () {
+      final missing = throwsA(
+        isA<BindingResolutionException>().having(
+          (e) => e.key,
+          'key',
+          const BindingKey(Counter),
+        ),
+      );
+      final c = Container()
+        ..bind<B>((c) {
+          c.make<Counter>();
+          return B(A(c.make<B>()));
+        });
+      expect(c.tryMake<A>(), isNull);
+      expect(() => c.tryMake<B>(), missing);
+      // The same type, asked of another container by the factory of this one.
+      final other = Container();
+      c.bind<Counter>((_) => other.make<Counter>());
+      expect(() => c.tryMake<Counter>(), missing);
+    });
+
     test('circular dependencies are detected', () {
       final c = Container()
         ..singleton<A>((c) => A(c.make<B>()))
@@ -86,6 +107,27 @@ void main() {
   });
 
   group('scopes', () {
+    test('only one that the application names takes the time', () async {
+      final c = Container();
+      for (final name in ['request', 'command', 'job', 'schedule']) {
+        await c.runScoped(name, (scope) {
+          // ignore: invalid_use_of_internal_member
+          expect(scope.openedAt, isNull, reason: name);
+        });
+      }
+      await c.runScoped('import', (scope) {
+        // ignore: invalid_use_of_internal_member
+        expect(scope.openedAt, isNotNull);
+      });
+    });
+
+    test('a loop that throws before its first await is a failed '
+        'future', () async {
+      // ignore: invalid_use_of_internal_member
+      final loop = Scope.loop<void>(() => throw StateError('no queue'));
+      await expectLater(loop, throwsStateError);
+    });
+
     test('scoped instances are shared inside a scope and isolated across '
         '200 concurrent scopes', () async {
       final c = Container()..scoped<Counter>((_) => Counter());
@@ -309,6 +351,62 @@ void extraTests() {
       expect(c.make<Greeter>().greet(), 'hello');
       c.make<EnglishGreeter>();
       expect(registrations, 1);
+    });
+
+    test('a binding or an instance takes the place of an alias', () {
+      Container aliased() => Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      final loud = LoudGreeter(EnglishGreeter());
+      for (final (name, replace) in <(String, void Function(Container))>[
+        ('instance', (c) => c.instance<Greeter>(loud)),
+        ('singleton', (c) => c.singleton<Greeter>((_) => loud)),
+        ('bind', (c) => c.bind<Greeter>((_) => loud)),
+        ('scoped', (c) => c.scoped<Greeter>((_) => loud)),
+      ]) {
+        final c = aliased();
+        replace(c);
+        c.runScoped('test', (_) {
+          expect(c.make<Greeter>(), same(loud), reason: name);
+          expect(c.make<EnglishGreeter>().greet(), 'hello', reason: name);
+        });
+      }
+    });
+
+    test('resolved finds what was made by an alias', () {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      expect(c.resolved<Greeter>(), isNull);
+      final made = c.make<Greeter>();
+      expect(c.resolved<Greeter>(), same(made));
+    });
+
+    test('what a scope was given under an alias is made in it', () async {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..alias<Greeter, EnglishGreeter>();
+      final own = LoudGreeter(EnglishGreeter());
+      await c.runScoped('request', (scope) {
+        scope.put<Greeter>(own);
+        expect(c.make<Greeter>(), same(own));
+        expect(c.make<EnglishGreeter>().greet(), 'hello');
+      });
+      expect(c.make<Greeter>().greet(), 'hello');
+    });
+
+    test('what a scoped binding made does not outlast its alias', () async {
+      final c = Container()
+        ..singleton<EnglishGreeter>((_) => EnglishGreeter())
+        ..scoped<Greeter>((c) => LoudGreeter(EnglishGreeter()));
+      await c.runScoped('request', (scope) {
+        expect(c.make<Greeter>(), isA<LoudGreeter>());
+        c.alias<Greeter, EnglishGreeter>();
+        expect(c.make<Greeter>(), isA<EnglishGreeter>());
+        final own = LoudGreeter(EnglishGreeter());
+        scope.put<Greeter>(own);
+        expect(c.make<Greeter>(), same(own));
+      });
     });
   });
 }

@@ -232,6 +232,64 @@ void main() {
     },
   );
 
+  test('a request that was answered is not sent again because its answer '
+      'could not be stored', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var charges = 0;
+    server.listen((request) async {
+      charges++;
+      await request.drain<void>();
+      request.response.write('receipt');
+      await request.response.close();
+    });
+    final real = HttpClientFactory(sleep: (_) async {});
+    addTearDown(real.close);
+    final disk = _DownDisk();
+    await expectLater(
+      real
+          .request()
+          .retry(3, when: Http.retryOnConnectionOnly)
+          .sink(disk, 'receipt')
+          .post('http://127.0.0.1:${server.port}/charges'),
+      throwsA(same(_DownDisk.error)),
+    );
+    expect(charges, 1);
+  });
+
+  test('a POST whose answer has begun is sent again only when `when` says '
+      'so, a GET as before', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var seen = 0;
+    server.listen((request) async {
+      seen++;
+      await request.drain<void>();
+      request.response.headers.set('content-encoding', 'gzip');
+      request.response.write('a receipt that is not compressed');
+      await request.response.close();
+    });
+    final real = HttpClientFactory(sleep: (_) async {});
+    addTearDown(real.close);
+    Future<int> sent(
+      String method, {
+      bool Function(ClientResponse?, Object?)? when,
+    }) async {
+      seen = 0;
+      final request = real.request().retry(3, when: when);
+      final url = 'http://127.0.0.1:${server.port}/charges';
+      await expectLater(
+        method == 'GET' ? request.get(url) : request.post(url),
+        throwsA(isA<ConnectionException>()),
+      );
+      return seen;
+    }
+
+    expect(await sent('POST'), 1);
+    expect(await sent('GET'), 3);
+    expect(await sent('POST', when: (_, error) => error != null), 3);
+  });
+
   test('Retry-After is honored on 429/503 when asked, at most '
       'maxRetryAfter', () async {
     script = [
@@ -273,4 +331,20 @@ void main() {
     await factory().request().retry(2, delay: Duration.zero).get(url());
     expect(waits, isEmpty, reason: 'no wait at all for a zero delay');
   });
+}
+
+/// A disk whose own service is down: it fails as an S3 client does.
+final class _DownDisk implements Disk {
+  static const ConnectionException error = ConnectionException(
+    'The bucket cannot be reached.',
+  );
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> contents) async {
+    await contents.drain<void>();
+    throw error;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

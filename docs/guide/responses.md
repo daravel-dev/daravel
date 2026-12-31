@@ -27,8 +27,9 @@ return Response.json({'theme': theme})
 Laravel's defaults (`path=/`, `httponly`, `samesite=lax`); without
 `maxAge` the cookie lasts for the browser session (`30.days` is Daravel's
 duration shorthand, see [Helpers](helpers.md#time)). Values are sent as
-given: Laravel's `EncryptCookies` middleware has no counterpart yet, so a
-cookie Laravel encrypted reads as its encrypted payload.
+given, and a cookie Laravel encrypted reads as its encrypted payload, except
+on routes with the `encrypt_cookies` middleware of
+[`daravel_session`](sessions.md#cookies), which its `web` group has.
 
 ## API resources
 
@@ -463,7 +464,8 @@ written against either backend works with both. On top of that:
   client gets the rest of the event it was taking, then `retry: 1000`. Where
   no event may be missed, give each an `id` and resume from `last-event-id`.
   A client that then takes nothing for 30 seconds loses its connection (with
-  the `core` of the native engine, for `HTTP_NATIVE_SEND_TIMEOUT`). One event
+  the `core` of the native engine, for `HTTP_NATIVE_SEND_TIMEOUT`, or without
+  that for `HTTP_SEND_TIMEOUT`, 300 seconds). One event
   larger than the limit still reaches a client that reads, and so do several
   sent at once; the stream goes on when each write ends within that quarter of
   a second, so send large data in several events. Past four times
@@ -471,6 +473,14 @@ written against either backend works with both. On top of that:
   memory for a client that is behind. Pass `maxBufferedBytes: null` to pause
   the source while the client is behind instead, for a generator that
   honours pause.
+- With `dart:io` on Linux, a client that confirms nothing of what was sent for
+  [`HTTP_SEND_TIMEOUT`](configuration.md) (300 seconds) loses its connection,
+  and the source is cancelled. The time starts with the first thing sent that
+  is not confirmed. For a phone out of reach that is the next event or
+  `: keep-alive` comment, up to 15 seconds after it was lost; `EventSource`
+  reconnects. With `heartbeat: null` and a quiet source nothing is sent, and
+  nobody is disconnected. A client whose system still confirms what arrives, a
+  tab in the background, stays.
 
 `router.ws` upgrades a connection to a WebSocket after the route's
 middleware has passed. `auth`, `throttle` and route parameters work as on
@@ -652,9 +662,10 @@ void sessionRoutes(Router router) {
 - A subscriber gets the last frame of each event name first, in the order
   the names first came, then only the events whose frame changed.
 - `publish` takes the whole state as often as it is computed. An event that
-  is the same as the last one sent under its name goes nowhere. Pass
-  `changeKey:` to compare something else, such as the data without a
-  volatile field: `changeKey: (event) => (event.event, phaseOf(event))`.
+  is the same as the last one sent under its name goes nowhere. Give the
+  channel a `changeKey:` to compare something else, such as the data without a
+  volatile field:
+  `SseStateChannel(changeKey: (event) => (event.event, phaseOf(event)))`.
   The key is compared with `==`, so return a string or a record, not a map.
   A name given twice in one `publish` keeps the last. The whole list is
   checked and encoded before anything changes, so a `publish` that throws
@@ -745,8 +756,13 @@ an error. A missing file is a 404.
 
 Pass `request` for `Range`: 206 for one range, 416 past the end, as PDF viewers
 and iOS players need, and 304 for `If-None-Match`. A request for several ranges
-gets the whole file. `deleteFileAfterSend` removes the file once it was sent and
-offers no ranges, because a viewer's first small range would delete it.
+gets the whole file, and so does an `If-Range` that is not the `ETag`: a date
+cannot tell two versions of one second apart. An `etag` of your own in
+`headers:` takes the place of ours in all of this. `deleteFileAfterSend`
+removes the file once it was sent and offers no ranges, because a viewer's
+first small range would delete it. A file that has replaced it meanwhile is
+neither sent nor deleted as far as its size and time tell, which is best effort:
+give each request a file name of its own.
 
 A disk reads from the start to reach a range, which on S3 means downloading what
 comes before it. Do not build the path of `Response.file` from user input; a
@@ -878,7 +894,9 @@ text and place; numbers in the text count only as a status or a code) comes more
 than five times a second, the rest is counted: one line a second then says how
 many were left out (`suppressed`) and has the stack trace once a minute, so that
 a page that fails for everybody does not fill the disk. A reporter (`e.report`)
-hears of each.
+hears of each. It never decides on the answer: one that throws is logged, and the
+answer waits for all reporters together for three seconds at most
+(`e.reportTimeout`); a report that takes longer goes on after it.
 
 ### An error page of your own
 
@@ -1006,8 +1024,9 @@ Nor with `APP_ENV=testing`: a test gets the body that production sends.
 
 Solutions are fixes shown on the page: an exception can name its own
 (`implements ProvidesSolution`), a provider registered for a type adds
-more, and two are built in, for a missing container binding (where to bind
-it) and a missing table (`dartisan migrate`):
+more, and those for a missing container binding (where to bind it), a missing
+table (`dartisan migrate`) and an `APP_KEY` that is missing
+(`dartisan key:generate`) or cannot be used are built in:
 
 ```dart
 .withExceptions((e) => e.solution<PaymentDeclined>(
@@ -1025,6 +1044,22 @@ it) and a missing table (`dartisan migrate`):
 the packages of the running program). Without `APP_DEBUG` none of this is
 built: the body is `{"message": "Server Error"}`, no source is read and
 no query is kept.
+
+The terminal helps too with `APP_DEBUG=true`: above the stack trace of an
+exception that a request left unhandled, the `console` and `stderr` channels
+print the first frame of the application with its line of source, and the
+command of a built-in solution:
+
+```text
+2026-12-29T12:52:16.944Z [ERROR] Unhandled exception while handling GET /notes {"request_id":"..."}
+  error: ConfigException: APP_KEY is not set; Crypt needs it. Run `dartisan key:generate`.
+  at lib/app/http/controllers/note_controller.dart:18
+      return Crypt.encryptString(note.body);
+  run: dartisan key:generate
+#0      ...
+```
+
+The `json` and file channels write what they always wrote.
 
 ## Laravel equivalents
 

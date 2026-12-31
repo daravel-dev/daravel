@@ -591,8 +591,9 @@ final class MySqlDriver
   bool _warnedOfAutocommit = false;
 
   /// The server's `VERSION()`, read once by the first connection that
-  /// needs it (strict sql_mode, the session timeout, MariaDB detection).
-  String? _version;
+  /// needs it (strict sql_mode, the session timeout, MariaDB detection), and
+  /// what that one was greeted with.
+  ({String? greeting, String? version})? _versionOf;
 
   /// Whether statements are bounded by the server right now.
   bool get serverSideTimeouts =>
@@ -834,31 +835,37 @@ final class MySqlDriver
     final serverTimeout = serverSideTimeouts && timeout != null;
     // One VERSION() read for every need: the strict sql_mode, the server
     // side statement timeout, and whether a `mysql` connection is MariaDB
-    // (its idle_transaction_timeout).
-    if (_version == null &&
+    // (its idle_transaction_timeout). Again when another one answers: a pool
+    // outlives the upgrade of its server, and MySQL 8 refuses the sql_mode of
+    // 5.7. Two may open at once, to servers of two versions: each goes by its
+    // own.
+    final greeting = connection.serverVersion;
+    var version = switch (_versionOf) {
+      final known? when known.greeting == greeting => known.version,
+      _ => null,
+    };
+    if (version == null &&
         ((strict == true && modes == null) ||
             serverTimeout ||
             (idleTransactionTimeout != null &&
                 dialect != SqlDialect.mariadb))) {
       final result = await connection.execute('SELECT VERSION() AS v');
-      _version = result.rows.first.colByName('v') as String?;
+      version = result.rows.first.colByName('v') as String?;
+      _versionOf = (greeting: greeting, version: version);
     }
-    connection.isMariaDb = isMariaDb(
-      _version ?? connection.serverVersion,
-      dialect,
-    );
+    connection.isMariaDb = isMariaDb(version ?? greeting, dialect);
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
       await _setLockWait(connection, timeout, serverTimeouts: serverTimeout);
     }
-    for (final statement in sessionStatements(_version)) {
+    for (final statement in sessionStatements(version)) {
       await connection.execute(statement);
     }
     if (serverTimeout) {
       try {
         await connection.execute(
-          sessionTimeoutStatement(timeout, version: _version, dialect: dialect),
+          sessionTimeoutStatement(timeout, version: version, dialect: dialect),
         );
         if (connection.isMariaDb) {
           connection.serverLimit = timeout;
@@ -1207,7 +1214,7 @@ final class MySqlDriver
     // prepare between the last check and the KILL.
     final kill = 'KILL CONNECTION $connectionId';
     return _withConnection(
-      (connection) async {
+      (connection, _) async {
         if (proceed != null && !proceed()) {
           return false;
         }
@@ -1560,22 +1567,32 @@ final class MySqlDriver
       }
     }
 
+    // What the server answers at once; past this it is gone, and the migration
+    // would wait for it for ever. The connection is closed then.
+    Future<T> inTime<T>(Future<T> Function() work) =>
+        work().timeout(connectTimeout + probeGrace);
+
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
       // As the pool's connections: a `USE` moves the migrations to another
       // database, and DATABASE() of the lock's name with them.
       for (final command in initCommands) {
-        await connection.execute(command);
+        await inTime(() => connection.execute(command));
       }
-      // Silent between two checks: longer than a short setting of the server,
-      // and shorter than its default of 8 hours, for a host that vanished.
-      await connection.execute(
-        'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+      // Silent between two checks: longer than a short setting of the
+      // server, and shorter than its default of 8 hours, for a host that
+      // vanished.
+      await inTime(
+        () => connection.execute(
+          'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+        ),
       );
-      final current = await connection.execute('SELECT DATABASE() AS name');
+      final current = await inTime(
+        () => connection.execute('SELECT DATABASE() AS name'),
+      );
       lockName = _lockName(name, current.rows.first.colByName('name'));
       final taken = await AdvisoryLock.poll(
-        () => isOne("GET_LOCK('$lockName', 0)"),
+        () => inTime(() => isOne("GET_LOCK('$lockName', 0)")),
         wait: wait,
         onWait: onWait,
       );
@@ -1590,14 +1607,40 @@ final class MySqlDriver
     return AdvisoryLock(
       check: () => isOne("IS_USED_LOCK('$lockName') = CONNECTION_ID()"),
       join: (tx) async {
+        final session = my.MySQLConnection.ofTransaction;
+        if (session == null) {
+          throw StateError('AdvisoryLock.join belongs into a transaction.');
+        }
+        // As [inTime]: without a limit for queries nothing else ends it.
+        Future<Object?> ask(String sql) async {
+          final limit = connectTimeout + probeGrace;
+          final rows = await tx
+              .select(sql)
+              .timeout(
+                limit,
+                onTimeout: () {
+                  session.getSocket().destroy();
+                  throw TimeoutException('No answer to $sql', limit);
+                },
+              );
+          return rows.single.values.single;
+        }
+
         // Asked now: the migration may move its session to another database.
-        final current = await tx.select('SELECT DATABASE() AS name');
-        final work = _lockName('$name+', current.single['name']);
-        final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
-        if ('${rows.single['taken']}' != '1') {
+        final current = await ask('SELECT DATABASE() AS name');
+        final work = _lockName('$name+', current);
+        // The server counts how often a session takes one.
+        if (_joined[session]?.contains(work) ?? false) {
+          return true;
+        }
+        if ('${await ask("SELECT GET_LOCK('$work', 0) AS taken")}' != '1') {
           return false;
         }
-        _joined = work;
+        if (!(_joined[session] ??= {}).add(work)) {
+          // Another join of this transaction was as fast, and it is given back
+          // once.
+          await ask("SELECT RELEASE_LOCK('$work') AS answer");
+        }
         return true;
       },
       release: end,
@@ -1615,25 +1658,24 @@ final class MySqlDriver
     return 'daravel:$name:$hash';
   }
 
-  /// The lock [AdvisoryLock.join] took on the session of a transaction that
-  /// is under way: unlike a row lock it outlives the implicit commits of DDL,
-  /// and the transaction's end too, so [transaction] gives it back.
-  String? _joined;
+  /// The locks [AdvisoryLock.join] took on the session of each transaction that
+  /// is under way: unlike a row lock they outlive the implicit commits of DDL,
+  /// and the transaction's end too, so [transaction] gives them back.
+  /// Of all drivers: the one of the transaction need not be the lock's.
+  static final Map<my.MySQLConnection, Set<String>> _joined = {};
 
-  /// Gives [_joined] back when it is [connection]'s.
+  /// Gives those of [_joined] back that are [connection]'s.
   Future<void> _leave(my.MySQLConnection connection) async {
-    final lock = _joined;
-    if (lock == null) {
-      return;
-    }
+    final locks = _joined.remove(connection) ?? const {};
     try {
-      final result = await connection.execute(
-        "SELECT RELEASE_LOCK('$lock') AS answer",
-      );
-      // 0 when another session has it: this was another transaction, and the
-      // one that took it is still under way. Null when nobody has.
-      if ('${result.rows.first.colByName('answer')}' != '0') {
-        _joined = null;
+      for (final lock in locks) {
+        // The transaction has ended, and its caller waits for this.
+        await connection.executeClosingAfter(
+          "SELECT RELEASE_LOCK('$lock') AS answer",
+          null,
+          probeGrace,
+          () => TimeoutException('No answer to RELEASE_LOCK', probeGrace),
+        );
       }
     } on Object {
       // Broken or busy: its session ends, and the lock with it if it had it.
@@ -1727,6 +1769,21 @@ final class MySqlDriver
   @override
   void Function(Duration waited)? queryWaited;
 
+  /// Tells [queryWaited] of a query that is done, and may be saved: what goes
+  /// wrong there is no error of the query.
+  void _tellWaited(Duration waited) {
+    try {
+      queryWaited?.call(waited);
+    } catch (error) {
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      try {
+        warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
+      } catch (_) {
+        // Nobody is left to tell.
+      }
+    }
+  }
+
   /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
   late final LabelledHistogram? _poolWait = switch (metrics) {
     final registry? => AppMetrics.poolWait(registry, name),
@@ -1775,8 +1832,12 @@ final class MySqlDriver
 
   /// Runs [body] on a pooled connection: at once when one is ready
   /// ([_onReady]), else on the next that is ([_onNext]).
+  ///
+  /// The list of [bindings] is the caller's, who may change it while the
+  /// statement waits: [body] is given what they were at the call.
   Future<T> _withConnection<T>(
-    Future<T> Function(my.MySQLConnection connection) body, {
+    Future<T> Function(my.MySQLConnection connection, List<Object?> bindings)
+    body, {
     String sql = '',
     List<Object?> bindings = const [],
     bool ownTransaction = false,
@@ -1794,10 +1855,12 @@ final class MySqlDriver
     if (_pool case final pool?
         when CancellationToken.current?.isCancelled != true) {
       if (pool.takeReady() case final lent?) {
+        Future<T> run(my.MySQLConnection connection) =>
+            body(connection, bindings);
         return _onReady(
           pool,
           lent,
-          read == null ? body : (c) => _timed(c, read.history, body),
+          read == null ? run : (c) => _timed(c, read.history, run),
           sql,
           bindings,
           ownTransaction: ownTransaction,
@@ -1805,8 +1868,14 @@ final class MySqlDriver
         );
       }
     }
+    final List<Object?> values;
+    try {
+      values = mysqlBindings(bindings) ?? const [];
+    } on Object catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
     return _onNext(
-      body,
+      (connection) => body(connection, values),
       sql,
       bindings,
       ownTransaction: ownTransaction,
@@ -1848,7 +1917,7 @@ final class MySqlDriver
     } catch (error, stack) {
       return failed(error, stack);
     }
-    return running.then((value) {
+    FutureOr<T> done(T value) {
       final bool leftOpen;
       if (!ownTransaction && _mayShare) {
         _ended(my.ReadBatch.now - begun - _roundTrip.time);
@@ -1866,10 +1935,17 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (isQuery && !ownTransaction) {
-        queryWaited?.call(Duration.zero);
+        _tellWaited(Duration.zero);
       }
       return value;
-    }, onError: failed);
+    }
+
+    return running.then(
+      (value) => !ownTransaction && _isUnsaved(connection)
+          ? _save(connection).then((_) => done(value), onError: failed)
+          : done(value),
+      onError: failed,
+    );
   }
 
   /// [value], once [closing] has closed the connection it came on.
@@ -1885,7 +1961,7 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (tells) {
-        queryWaited?.call(Duration.zero);
+        _tellWaited(Duration.zero);
       }
       return value;
     } finally {
@@ -1956,7 +2032,7 @@ final class MySqlDriver
             result,
             binary: true,
           );
-          queryWaited?.call(waited);
+          _tellWaited(waited);
           return rows as T;
         }
         // Stopped for the others, and so undone. It keeps the connection it
@@ -2000,6 +2076,9 @@ final class MySqlDriver
           if (read == null && !ownTransaction) {
             _ended(my.ReadBatch.now - begun - _roundTrip.time);
           }
+          if (!ownTransaction && _isUnsaved(connection)) {
+            await _save(connection);
+          }
         } finally {
           leftOpen = _used(connection, ownTransaction: ownTransaction);
         }
@@ -2014,7 +2093,7 @@ final class MySqlDriver
         throw _leftOpen;
       }
       if (isQuery && !ownTransaction) {
-        queryWaited?.call(waited);
+        _tellWaited(waited);
       }
       return value;
     } on Exception catch (error, stack) {
@@ -2192,7 +2271,10 @@ final class MySqlDriver
   ) {
     final connection = lent.connection;
     _dropReaders();
-    if (_readers.isEmpty || !_mayShare || !connection.isFree) {
+    if (_readers.isEmpty ||
+        !_mayShare ||
+        !connection.isFree ||
+        !connection.openedInAutocommit) {
       return false;
     }
     final batch = connection.readTogether();
@@ -2447,6 +2529,29 @@ final class MySqlDriver
     return false;
   }
 
+  /// Ends what a call that succeeded outside `DB.transaction` left open on
+  /// [connection], one opened with autocommit off: the next call that gets it
+  /// is another request's, whose `ROLLBACK` would undo it, and whose reads
+  /// would see the tables as they were. What a call left that failed goes with
+  /// its connection, which the pool closes.
+  Future<void> _save(my.MySQLConnection connection) async {
+    try {
+      await connection.executeClosingAfter(
+        'COMMIT',
+        null,
+        _endingLimit,
+        () => TimeoutException('No answer to COMMIT', _endingLimit),
+      );
+    } on MySQLServerException {
+      rethrow;
+    } catch (error, stackTrace) {
+      Error.throwWithStackTrace(unknownCommit(error), stackTrace);
+    }
+  }
+
+  static bool _isUnsaved(my.MySQLConnection connection) =>
+      !connection.openedInAutocommit && connection.transactionOpen;
+
   /// The next connection of [pool] that is free, waiting at most
   /// [connectTimeout] for it: the pool queues callers without a bound, so one
   /// held by long transactions would make every request wait for ever. A
@@ -2532,7 +2637,10 @@ final class MySqlDriver
       _readers.add(shared);
     }
     pool
-        .lend(isOver: () => wait.isOver)
+        .lend(
+          isOver: () => wait.isOver,
+          waits: (leave) => wait.isOver ? leave() : wait.leave = leave,
+        )
         .then<void>(
           (lent) {
             if (wait.isOver) {
@@ -2625,6 +2733,23 @@ final class MySqlDriver
     );
   }
 
+  bool _warnedOfTimeZone = false;
+
+  /// Says once that a query set the time zone of its session.
+  void _warnOfTimeZone() {
+    if (_warnedOfTimeZone) {
+      return;
+    }
+    _warnedOfTimeZone = true;
+    final void Function(String) warn = onWarning ?? stderr.writeln;
+    warn(
+      'MySQL connection [$name]: a query set the time_zone of its session. Its '
+      'connection is closed after it, so the next query has the time zone of '
+      'the configuration again. Set it with DB_TIMEZONE for every connection, '
+      'or inside the DB.transaction that needs it.',
+    );
+  }
+
   /// What each connection's counts were when last added to [metrics].
   final Expando<_StatementCounts> _counted = Expando<_StatementCounts>();
 
@@ -2676,7 +2801,7 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c) => _executor(c).select(sql, bindings),
+    (c, values) => _executor(c).select(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2688,7 +2813,7 @@ final class MySqlDriver
     String sql,
     List<Object?> bindings,
   ) => _withConnection(
-    (c) => _executor(c).selectColumns(sql, bindings),
+    (c, values) => _executor(c).selectColumns(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2698,7 +2823,7 @@ final class MySqlDriver
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _withConnection(
-        (c) => _executor(c).execute(sql, bindings),
+        (c, values) => _executor(c).execute(sql, values),
         sql: sql,
         bindings: bindings,
       );
@@ -2708,7 +2833,7 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c) => _executor(c).insertGetId(sql, bindings),
+    (c, values) => _executor(c).insertGetId(sql, values),
     sql: sql,
     bindings: bindings,
   );
@@ -2720,7 +2845,7 @@ final class MySqlDriver
   /// after a `SET`. The server rolls a transaction back that is open when the
   /// connection ends; a script it still runs then may go on to its `COMMIT`.
   @override
-  Future<void> unprepared(String sql) => _withConnection((c) async {
+  Future<void> unprepared(String sql) => _withConnection((c, _) async {
     try {
       await _executor(c).unprepared(sql);
     } catch (_) {
@@ -2735,7 +2860,7 @@ final class MySqlDriver
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _withConnection((connection) async {
+      _withConnection((connection, _) async {
         try {
           return await connection.transactional<T>(
             (tx) async {
@@ -2750,7 +2875,7 @@ final class MySqlDriver
             limit: _silenceLimit,
           );
         } finally {
-          if (_joined != null) {
+          if (_joined.isNotEmpty) {
             await _leave(connection);
           }
         }
@@ -2772,6 +2897,7 @@ final class MySqlDriver
     dialect,
     _columns,
     mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
+    onZoneSet: _warnOfTimeZone,
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
@@ -2847,8 +2973,14 @@ final class _PoolWait {
   /// Ends it when its work is cancelled.
   CancellationListener? cancelled;
 
+  /// Takes it out of the queue of the pool, once it stands in it: a long
+  /// transaction may have the last connection, and the queue would keep each
+  /// that has given up, with all of its request.
+  void Function()? leave;
+
   void end() {
     isOver = true;
+    leave?.call();
     cancelled?.remove();
   }
 }
@@ -3097,6 +3229,7 @@ final class _MySqlExecutor
     this.dialect,
     this._columns, {
     required this.mayKill,
+    required this.onZoneSet,
     this.serverSide = false,
     this.inTransaction = false,
   }) : _told = _connection.transactionOpen;
@@ -3108,6 +3241,10 @@ final class _MySqlExecutor
 
   /// Whether another connection reaches this one's session.
   final my.MayKill mayKill;
+
+  /// Told of a single statement outside a transaction that sets the time zone
+  /// of the session, which ends with the call.
+  final void Function() onZoneSet;
   final Duration? _queryTimeout;
 
   /// The server bounds statements (`max_execution_time`).
@@ -3228,9 +3365,10 @@ final class _MySqlExecutor
     }
   }
 
-  /// The session settings that say what the server checks of a write.
+  /// The session settings that say what the server checks of a write, also right
+  /// behind the version of a comment that is run (`/*!50000sql_mode`).
   static final RegExp _checks = RegExp(
-    r'\b(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
+    r'(?<![a-z_$])(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
     caseSensitive: false,
   );
 
@@ -3242,6 +3380,39 @@ final class _MySqlExecutor
   /// more. MariaDB's `SET STATEMENT ... FOR` ends with its statement.
   static bool _setsChecks(String sql, {required bool script}) =>
       _checks.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  /// The same for the time zone of the session, by which the server reads and
+  /// writes each `TIMESTAMP`: those of the next user would be shifted, and
+  /// nothing would say so. Outside a transaction too.
+  static bool _setsTimeZone(String sql, {required bool script}) =>
+      _timeZone.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  static final RegExp _timeZone = RegExp(
+    r'(?<![a-z_$])time_zone\b',
+    caseSensitive: false,
+  );
+
+  /// Whether [sql] is a `USE`, or a [script] that may hold one. In a
+  /// transaction its connection is then not lent again: a `ROLLBACK` does not
+  /// take it back, and the tables of the next user would be those of the same
+  /// name in the other database. Outside one it holds for what follows, as an
+  /// application with one connection has it.
+  static bool _usesDatabase(String sql, {required bool script}) {
+    if (!script) {
+      final start = _skipIgnored(sql, 0);
+      if (!_hasConditional(sql, 0, start)) {
+        return _word(sql, start).word == 'use';
+      }
+    }
+    return _use.hasMatch(sql);
+  }
+
+  /// `USE` as a word that is not part of an index hint, also right behind the
+  /// version of a comment that is run (`/*!50000USE`).
+  static final RegExp _use = RegExp(
+    r'(?<![a-z_$])use\b(?!\s+(?:index|key)(?![\w$\u0080-\uffff]))',
+    caseSensitive: false,
+  );
 
   static final RegExp _setStatement = RegExp(
     r'^\s*SET\s+STATEMENT\s',
@@ -3556,9 +3727,20 @@ final class _MySqlExecutor
     }
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
-    if (inTransaction && changes && _setsChecks(sql, script: !checked)) {
-      // Before it is sent: a cancel may come before its answer.
+    // Before it is sent: a cancel may come before its answer.
+    if (inTransaction && _usesDatabase(sql, script: !checked)) {
       _connection.closeOnRelease = true;
+    }
+    if (changes) {
+      if (inTransaction && _setsChecks(sql, script: !checked)) {
+        _connection.closeOnRelease = true;
+      }
+      if (_setsTimeZone(sql, script: !checked)) {
+        _connection.closeOnRelease = true;
+        if (!inTransaction && checked) {
+          onZoneSet();
+        }
+      }
     }
     // Before a turn is asked for: a value's own code (`toJson`) may start a
     // statement, which would come into it.
@@ -3740,10 +3922,16 @@ final class _MySqlExecutor
   /// what it wrote is undone. Of another statement nobody knows, a `CALL` or
   /// an `ALTER TABLE`, nor of one with a hint, which may give it a time of its
   /// own.
-  static bool _isEndedByServer(String sql) => _read.hasMatch(sql);
+  static bool _isEndedByServer(String sql) {
+    var start = _skipIgnored(sql, 0);
+    while (start < sql.length && sql.codeUnitAt(start) == 0x28) {
+      start = _skipIgnored(sql, start + 1);
+    }
+    return _read.matchAsPrefix(sql, start) != null;
+  }
 
   static final RegExp _read = RegExp(
-    r'^[\s(]*select\b(?!\s*/\*\+)',
+    r'select\b(?!\s*/\*\+)',
     caseSensitive: false,
   );
 
@@ -4017,7 +4205,11 @@ final class _MySqlExecutor
   ]) async {
     _ensureOpen();
     final id = await _run(sql, bindings, (result) => result.lastInsertID);
-    return id == BigInt.zero ? null : id.toInt();
+    if (id == BigInt.zero) {
+      return null;
+    }
+    // Above 2^63 - 1, in a BIGINT UNSIGNED, as a read of the column gives it.
+    return id.isValidInt ? id.toInt() : id;
   }
 }
 

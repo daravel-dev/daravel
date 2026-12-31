@@ -20,7 +20,7 @@ The protocol, as the Laravel application implements it:
    IETF, base64) with the `X-Session-Id` header is decrypted and its JSON
    object merged into the request input.
 3. **Responses.** The `data` of the JSON answer is encoded, zstd-compressed,
-   sealed with the session's `tx` key and replaced by `data_enc` and
+   base64-encoded (not with `LIBSODIUM_PAYLOAD_V2_ENABLED=true`), sealed with the session's `tx` key and replaced by `data_enc` and
    `nonce`.
 
 ```bash
@@ -464,8 +464,10 @@ route. `withTeobiefyProfiles()` adds them and the `teobiefy.profile`
 middleware:
 
 ```dart
+// bootstrap/app.dart, which runs before `.env` is read: a key with an id
+// comes from the environment of the process (`dart:io`).
 .withTeobiefyProfiles(
-  keys: {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')},
+  keys: {'v1': Platform.environment['TEOBIEFY_ENCRYPTION_KEY_V1'] ?? ''},
   responseProfiles: {'api/v1/exams/*': 'encrypted'},
   requestProfiles: {'api/v1/exams/*': 'encrypted'},
 )
@@ -476,12 +478,18 @@ written with, here `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; the others still read
 what they wrote. Without it an encrypted response is a 500, and the config
 check warns. `signingKeys:` and `TEOBIEFY_SIGNING_ACTIVE_KID` are the same for
 the signed profiles. One key without an id is `TEOBIEFY_ENCRYPTION_KEY`
-(`TEOBIEFY_SIGNING_KEY`), with no `keys:`.
+(`TEOBIEFY_SIGNING_KEY`), with no `keys:`. A key is base64 of its bytes, with
+or without `base64:` before it, or the text itself: 32 bytes for encryption,
+at least 32 for signing. Hex is not decoded. Text that is also valid base64
+of 32 bytes or more is read as base64: 64 hex digits as a signing key are the
+48 bytes they decode to, not the 64 characters. If the other side signs with
+the characters, write `base64:` and the base64 of them. The config check names
+a key of another length.
 
-Patterns match a route name or path, as `route_profiles` in
+Put `'teobiefy.profile'` on the routes or their group: the patterns hold only
+where it runs. They match a route name or path, as `route_profiles` in
 `config/teobiefy.php`, and the path as the router reads it, decoded and without
-a slash at its end.
-`'teobiefy.profile:encrypted,plain'` on a route sets
+a slash at its end. `'teobiefy.profile:encrypted,plain'` on a route sets
 the response and request profiles, as the `ResponseProfile` and
 `RequestProfile` attributes. The profiles are `plain`, `compressed`,
 `encrypted`, `compressed_encrypted`, `signed` and `compressed_signed`.

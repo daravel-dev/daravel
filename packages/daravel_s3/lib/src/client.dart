@@ -77,8 +77,9 @@ final class S3Client {
   final Duration timeout;
 
   /// How many more times a call is sent when the connection failed or S3
-  /// answered 500, 502, 503 (`SlowDown`) or 504, as the AWS SDKs do: the
-  /// wait is [retryDelay] doubled each time with jitter, capped at 20 s.
+  /// answered 500, 502, 503 (`SlowDown`) or 504, as the AWS SDKs do, or 408
+  /// or 429, as Google Cloud Storage and Cloudflare R2 say it: the wait is
+  /// [retryDelay] doubled each time with jitter, capped at 20 s.
   /// Every call carries its whole body in memory, so a resend is exact,
   /// and every S3 call here is idempotent.
   final int retries;
@@ -105,7 +106,7 @@ final class S3Client {
   }
 
   static bool _retryable(int status) =>
-      status == 500 || status == 502 || status == 503 || status == 504;
+      const {408, 429, 500, 502, 503, 504}.contains(status);
 
   /// The URL of [key] (empty for the bucket), with [query] in canonical
   /// order.
@@ -158,12 +159,17 @@ final class S3Client {
     // Whether any attempt got a request from openUrl: from then on the
     // call may have reached S3, whatever a later attempt does.
     var opened = false;
+    // Whether S3 may have carried out an attempt before the last one.
+    var answerLost = false;
     for (var attempt = 0; ; attempt++) {
       HttpClientRequest? request;
       final opening = client.openUrl(method, target);
       try {
         request = await opening.timeout(timeout);
         opened = true;
+        // A signature is for one address, so what a redirect leads to is not
+        // the object: a page to log in at was the content of the file.
+        request.followRedirects = false;
         for (final MapEntry(:key, :value) in signed.entries) {
           if (key != 'host') {
             request.headers.set(key, value, preserveHeaderCase: true);
@@ -193,6 +199,7 @@ final class S3Client {
         );
       } on SocketException catch (error) {
         if (attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -205,6 +212,7 @@ final class S3Client {
         // As `dart:io` tells of a connection that is reset the moment it is
         // made: no SocketException.
         if (attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -221,6 +229,7 @@ final class S3Client {
         final message = error.message.toLowerCase();
         final dropped = message.contains('closed') || message.contains('reset');
         if (dropped && attempt < retries) {
+          answerLost |= request != null;
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
@@ -229,12 +238,25 @@ final class S3Client {
           method: method,
           mayHaveBeenSent: opened,
         );
+      } on IOException catch (error) {
+        // TLS: HandshakeException, CertificateException.
+        throw ConnectionException(
+          'Could not reach ${_shown(target)}: $error',
+          method: method,
+          mayHaveBeenSent: opened,
+        );
       }
       if (attempt < retries &&
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
-        await _drain(response, target, method);
+        // 502 and 504 are a gateway's: what S3 answered is lost.
+        answerLost |= const {502, 504}.contains(response.statusCode);
+        try {
+          await _drain(response, target, method);
+        } on ConnectionException {
+          // Read for the sake of the connection only: the next has its own.
+        }
         await Future<void>.delayed(backoff(attempt));
         continue;
       }
@@ -255,8 +277,13 @@ final class S3Client {
             response.headers.value('x-amz-request-id'),
       );
     }
+    _answerLost[response] = answerLost;
     return response;
   }
+
+  /// Of a response: whether the call was sent before, and the answer to that
+  /// was lost.
+  static final Expando<bool> _answerLost = Expando();
 
   /// [open], with the whole body read.
   Future<({HttpClientResponse response, Uint8List body})> send(
@@ -343,17 +370,46 @@ final class S3Client {
     return _text(builder.takeBytes(), allowMalformed: true);
   }
 
-  /// The XML of an answer. `dart:io` offers gzip with every request, and some
+  /// The XML of an answer, its names without their prefixes. `dart:io` offers
+  /// gzip with every request, and some
   /// servers (MinIO) then compress what they say themselves; XML never starts
   /// with these two bytes. Only here, and not by asking for no compression:
   /// an object that is gzip itself has to come back as it is stored.
   static String _text(List<int> body, {bool allowMalformed = false}) =>
-      utf8.decode(
-        body.length > 2 && body[0] == 0x1f && body[1] == 0x8b
-            ? gzip.decode(body)
-            : body,
-        allowMalformed: allowMalformed,
+      xmlWithoutPrefixes(
+        utf8.decode(
+          body.length > 2 && body[0] == 0x1f && body[1] == 0x8b
+              ? gzip.decode(body)
+              : body,
+          allowMalformed: allowMalformed,
+        ),
       );
+
+  /// Fails unless [xml], the body of a 200, is a [root] to its end: S3 can
+  /// fail after it has sent the 200, and then says `<Error>` in the body; and
+  /// what a cut off answer lacks, or the page of a proxy, would pass for
+  /// success.
+  static void _ensureWhole(String xml, String root, String what) {
+    final found = xmlRoot(xml);
+    if (found?.name == 'Error') {
+      throw _failed(what, xml);
+    }
+    if (found?.name != root || !found!.isWhole) {
+      throw S3Exception('S3 $what: the answer is no whole $root.', status: 200);
+    }
+  }
+
+  static S3Exception _failed(
+    String what,
+    String error, {
+    int status = 200,
+    String? requestId,
+  }) => S3Exception(
+    'S3 $what: ${xmlValue(error, 'Message') ?? xmlValue(error, 'Code') ?? 'HTTP $status'}',
+    status: status,
+    code: xmlValue(error, 'Code'),
+    requestId: xmlValue(error, 'RequestId') ?? requestId,
+  );
 
   /// Uploads an object.
   Future<void> putObject(
@@ -414,18 +470,54 @@ final class S3Client {
         'x-amz-copy-source': '/$bucket/${awsUriEncode(from, keepSlash: true)}',
       },
     );
-    // A copy can fail after the 200 has been sent: S3 then answers with an
-    // <Error> body.
-    final text = _text(result.body, allowMalformed: true);
-    if (text.contains('<Error>')) {
-      throw S3Exception(
-        'S3 copy $from → $to: ${xmlValue(text, 'Message') ?? 'failed'}',
-        status: 200,
-        code: xmlValue(text, 'Code'),
-        requestId: xmlValue(text, 'RequestId'),
-      );
+    // A move deletes the source next, so the answer has to name the copy.
+    final what = 'copy $from → $to';
+    final xml = _text(result.body, allowMalformed: true);
+    _ensureWhole(xml, 'CopyObjectResult', what);
+    if (xml.contains(RegExp(r'<Error[\s/>]'))) {
+      throw _failed(what, xml);
+    }
+    if (!_namesCopy(xml)) {
+      throw S3Exception('S3 $what: the answer has no ETag.', status: 200);
     }
   }
+
+  /// Whether [xml] is one `<CopyObjectResult>`, each element closed in its
+  /// turn, with an `<ETag>` as its own child that says something.
+  static bool _namesCopy(String xml) {
+    final open = <String>[];
+    var isNamed = false;
+    var from = 0;
+    for (final tag in _tag.allMatches(xml)) {
+      final name = tag.group(2);
+      if (name == null) {
+        // A comment or CDATA, whatever is written in it.
+        continue;
+      }
+      if (tag.group(1) == '/') {
+        if (open.isEmpty || open.removeLast() != name) {
+          return false;
+        }
+        if (name == 'ETag' && open.length == 1) {
+          final text = xml.substring(from, tag.start);
+          isNamed |=
+              !text.contains('<') &&
+              xmlUnescape(text).replaceAll('"', '').trim().isNotEmpty;
+        }
+      } else if (!tag.group(0)!.endsWith('/>')) {
+        open.add(name);
+        from = tag.end;
+      }
+    }
+    return isNamed && open.isEmpty;
+  }
+
+  /// A comment, CDATA (one without an end goes on to that of the answer), or
+  /// a tag.
+  static final RegExp _tag = RegExp(
+    r'<!--.*?(?:-->|$)|<!\[CDATA\[.*?(?:\]\]>|$)|<(/?)([\w.-]+)(?:[\s/][^<>]*)?>',
+    dotAll: true,
+  );
 
   /// Deletes one object (S3 answers 204 whether it existed or not).
   Future<void> deleteObject(String key) =>
@@ -457,22 +549,33 @@ final class S3Client {
         },
         body: body,
       );
-      for (final error in xmlBlocks(_text(result.body), 'Error')) {
-        if (xmlValue(error, 'Key') case final String key) {
-          failed.add(key);
+      final xml = _text(result.body);
+      // Quiet: some servers say nothing at all when every key is gone.
+      if (xml.trim().isNotEmpty) {
+        _ensureWhole(xml, 'DeleteResult', 'delete');
+      }
+      for (final error in xmlBlocks(xml, 'Error')) {
+        final key = xmlValue(error, 'Key');
+        if (key == null) {
+          // Not of one object: of the whole call.
+          throw _failed('delete', error);
         }
+        failed.add(key);
       }
     }
     return failed;
   }
 
   /// Every key under [prefix] (and, with a [delimiter], the common
-  /// prefixes directly below it), following continuation tokens.
+  /// prefixes directly below it), following continuation tokens. An answer
+  /// that is no listing, or that goes on without saying where, is an
+  /// [S3Exception]: never a listing that lacks something.
   Future<S3Listing> listObjects(String prefix, {String? delimiter}) async {
     final keys = <String>[];
     final prefixes = <String>[];
     String? token;
-    do {
+    final seen = <String>{};
+    while (true) {
       final result = await send(
         'GET',
         '',
@@ -484,6 +587,7 @@ final class S3Client {
         },
       );
       final xml = _text(result.body);
+      _ensureWhole(xml, 'ListBucketResult', 'listing of $bucket');
       for (final block in xmlBlocks(xml, 'Contents')) {
         if (xmlValue(block, 'Key') case final String key) {
           keys.add(key);
@@ -494,10 +598,20 @@ final class S3Client {
           prefixes.add(common);
         }
       }
-      token = xmlValue(xml, 'IsTruncated') == 'true'
-          ? xmlValue(xml, 'NextContinuationToken')
-          : null;
-    } while (token != null);
+      if (xmlValue(xml, 'IsTruncated') != 'true') {
+        break;
+      }
+      final next = xmlValue(xml, 'NextContinuationToken');
+      if (next == null || !seen.add(next)) {
+        // What is there would pass for all there is.
+        throw S3Exception(
+          'S3 listing of $bucket: it goes on, without a new '
+          'NextContinuationToken (is the server one of ListObjectsV2?).',
+          status: result.response.statusCode,
+        );
+      }
+      token = next;
+    }
     return (keys: keys, prefixes: prefixes);
   }
 
@@ -556,21 +670,58 @@ final class S3Client {
       '${[for (var i = 0; i < etags.length; i++) '<Part><PartNumber>${i + 1}</PartNumber><ETag>${xmlEscape(etags[i])}</ETag></Part>'].join()}'
       '</CompleteMultipartUpload>',
     );
-    final result = await send(
+    final (:response, body: answer) = await send(
       'POST',
       key,
       query: {'uploadId': uploadId},
       headers: const {'content-type': 'application/xml'},
       body: body,
+      accept: const {200, 404},
     );
-    // Like a copy, completion reports late failures in a 200 body.
-    final text = _text(result.body, allowMalformed: true);
-    if (text.contains('<Error>')) {
-      throw S3Exception(
-        'S3 multipart upload of $key: ${xmlValue(text, 'Message') ?? 'failed'}',
-        status: 200,
-        code: xmlValue(text, 'Code'),
+    final xml = _text(answer, allowMalformed: true);
+    // Also what a server says of an upload that is complete: the answer to
+    // the first of two of these calls was lost, and the object is there. To
+    // the first call it means what it says, whatever object is there.
+    if ((_answerLost[response] ?? false) &&
+        xmlRoot(xml) == (name: 'Error', isWhole: true) &&
+        xmlValue(xml, 'Code') == 'NoSuchUpload' &&
+        await _isMadeOf(key, etags)) {
+      return;
+    }
+    if (response.statusCode != 200) {
+      throw _failed(
+        'multipart upload of $key',
+        xml,
+        status: response.statusCode,
+        requestId: response.headers.value('x-amz-request-id'),
       );
+    }
+    _ensureWhole(
+      xml,
+      'CompleteMultipartUploadResult',
+      'multipart upload of $key',
+    );
+  }
+
+  /// Whether the object [key] is the one of the parts [etags]: S3 gives it the
+  /// MD5 of their MD5s and their number. No when a part has no MD5 for an ETag
+  /// (KMS), or when nobody can say.
+  Future<bool> _isMadeOf(String key, List<String> etags) async {
+    final parts = [for (final etag in etags) etag.replaceAll('"', '')];
+    if (!parts.every(RegExp(r'^[0-9a-fA-F]{32}$').hasMatch)) {
+      return false;
+    }
+    final whole = md5.convert([
+      for (final part in parts)
+        for (var i = 0; i < 32; i += 2)
+          int.parse(part.substring(i, i + 2), radix: 16),
+    ]);
+    try {
+      final etag = (await headObject(key))?.etag;
+      return etag?.replaceAll('"', '').toLowerCase() ==
+          '$whole-${parts.length}';
+    } on Exception {
+      return false;
     }
   }
 

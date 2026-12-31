@@ -85,6 +85,7 @@ final class EventAttendee {
   /// A guest [email], optionally with a display name.
   const EventAttendee(
     this.email, {
+    this.id,
     this.displayName,
     this.optional = false,
     this.responseStatus,
@@ -92,14 +93,19 @@ final class EventAttendee {
 
   /// An attendee from the API's JSON.
   factory EventAttendee.fromJson(Map<String, Object?> json) => EventAttendee(
-    json['email']! as String,
+    json['email'] as String? ?? '',
+    id: json['id'] as String?,
     displayName: json['displayName'] as String?,
     optional: json['optional'] == true,
     responseStatus: json['responseStatus'] as String?,
   );
 
-  /// The guest's email.
+  /// The guest's email; empty for one read from Google that has none there.
   final String email;
+
+  /// Google's profile id of the guest, for one read from Google that has it.
+  /// Sent back, it says who a guest without an [email] is.
+  final String? id;
 
   /// The guest's name.
   final String? displayName;
@@ -112,9 +118,12 @@ final class EventAttendee {
 
   /// The attendee as the API's JSON.
   Map<String, Object?> toJson() => {
-    'email': email,
+    'id': ?id,
+    if (email.isNotEmpty) 'email': email,
     'displayName': ?displayName,
     if (optional) 'optional': true,
+    // Without it Google asks a guest who has answered again.
+    'responseStatus': ?responseStatus,
   };
 }
 
@@ -394,9 +403,19 @@ final class GoogleCalendar {
       'PATCH',
       _events(id),
       query: {'conferenceDataVersion': '1', 'sendUpdates': sendUpdates.name},
-      json: changes.toJson(timeZone),
+      json: {
+        ...changes.toJson(timeZone),
+        'start': ?_patched(changes.start),
+        'end': ?_patched(changes.end),
+      },
     )).jsonMap(),
   );
+
+  /// [time] for a patch, which Google merges with the time the event has: the
+  /// `date` of a whole day, or the `dateTime` of a time, has to go.
+  Map<String, Object?>? _patched(EventTime? time) => time == null
+      ? null
+      : {time.allDay ? 'dateTime' : 'date': null, ...time.toJson(timeZone)};
 
   /// Replaces event [id] with [event] (PUT), as google/apiclient's
   /// `events->update` does: fields left out are cleared, guests and the

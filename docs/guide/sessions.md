@@ -119,9 +119,10 @@ With several isolates or servers use `database` or `redis` (or the `file`
 driver on one machine): the `array` driver is one isolate's memory.
 `CreateSessionsTable` creates Laravel's table and does nothing when it exists
 already. With the `database` driver it does so on `SESSION_CONNECTION`; the
-`migrations` table stays on the default connection. When that is another
-connection, a rollback drops the table only when it is empty. With rows it
-stays, and the log names it, the connection and the statement that drops it.
+`migrations` table stays on the default connection. A rollback drops the table
+only when it is empty, on either connection. With rows it stays, since they may
+be Laravel's, and the output, or the log for a connection of its own, has the
+statement that drops it.
 An application that ran the migration before it chose the connection has the
 table on the default one and the migration recorded as run, so `migrate` has
 nothing to do: a request then fails, and the log says that the table is
@@ -130,8 +131,12 @@ missing. Run `delete from migrations where migration =
 `dartisan migrate`. The old table stays until you drop it.
 
 As in Laravel, 2 requests in 100 sweep expired sessions. The `database`
-driver's sweep is one `DELETE` in that request, inside its transaction (so
-`refreshDatabase` rolls it back with the test). The `file` driver's sweep
+driver's sweep is one `DELETE` in that request (so `refreshDatabase` rolls it
+back with the test). A request whose session is inside a `DB.transaction`,
+such as one that a middleware opens around every route, does not sweep and
+leaves it to another: a sweep that failed would take the transaction with
+it. Where all of them are, delete the rows with a `last_activity` older than
+the lifetime in a scheduled task. The `file` driver's sweep
 runs in the background instead, one at a time per isolate, in rounds of at
 most 2,000 files or 250 ms, each resuming where the last one stopped, so a
 directory of many sessions never holds the requests of the isolate; the
@@ -236,6 +241,7 @@ final session = request.session;      // or Session.current
 
 session.put('cart.items', ['a']);     // dot keys nest, as in Laravel
 session.push('cart.items', 'b');
+session.put('cart.items.0', 'c');    // a number is a place in the list
 session.get<String>('name', 'guest');
 session.pull<int>('hits');
 session.increment('views');
@@ -257,8 +263,15 @@ The attributes are written back after the response as `serialize()` text,
 with Laravel's keys for the framework's own entries (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), so a Laravel application reading the same
 file or row sees what it would have written. A PHP object Laravel stored
-(a `ViewErrorBag`, for example) arrives as a `PhpObject` and is written
-back unchanged.
+(a `ViewErrorBag`, for example) arrives as a `PhpObject`, a case of an enum as
+a `PhpEnum`, and both are written back. A case that is in the session more
+than once is written out each time, where PHP refers to the first one:
+Laravel reads the same from it, but the payload is longer.
+
+`forget('cart.0')` leaves the other items of a list their numbers, as PHP's
+`unset` does. One thing is not as in PHP: after `forget` of the last item, a
+`push` in the same request gives its number again, where PHP takes the next
+one.
 
 Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
 (1024) levels are neither read nor written. A stored session that deep
@@ -380,7 +393,17 @@ with `{"message": "CSRF token mismatch."}`, as Laravel does. Webhooks and
 other endpoints called without a session skip the check with
 `withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
 `.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
-or `then:`, outside the web routes.
+or `then:`, outside the web routes. A `*` in a pattern stands for
+any text (`'shops/*/webhook'`), and a pattern that begins with a scheme
+(`https://`, also `http*://` and `*://`) is one of the whole URL
+(`'https://shop.test/webhooks/*'`).
+
+A whole URL has its query in it, as in Laravel, and anybody can write that:
+`'https://shop.test/*/webhook'` also lets a `POST` to
+`/account?next=/webhook` through without a token. Let the `*` of such a
+pattern stand at its end, behind the path. Any other pattern is matched
+with the path only; Laravel looks for it in the whole URL too, so there
+`'*webhook'` has the same effect.
 
 ```html
 <form method="post" action="/profile">
@@ -596,8 +619,8 @@ is valid until it expires.
 
 ## Not covered
 
-The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
-and session blocking (`Route::block`; a polling route can use a
+The `cookie` session driver, `back()->withErrors()` (call
+`session.flashErrors(...)` before the redirect instead), and session blocking (`Route::block`; a polling route can use a
 [read-only session](#read-only-sessions-for-polling-routes) instead). Laravel's `sessions` table and cookie formats are the contract; the
 rest is Daravel's own API.
 

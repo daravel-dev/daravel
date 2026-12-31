@@ -117,6 +117,9 @@ final class RedisQueue
   /// worker would hold the same reservation. A hash whose id is nowhere (the
   /// list was evicted) is written anew, without the reservation it had.
   ///
+  /// A delayed job that is due before the others wakes a worker too: it waits
+  /// until the first of them is due, and has to look again.
+  ///
   /// 0 when it waits for its first attempt: a retry pushed it and died before
   /// it deleted the record. -1 when it was attempted: whoever recorded its
   /// failure may be about to remove it, so it does not count as queued.
@@ -143,6 +146,10 @@ end
 redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', '0', 'available_at', ARGV[4])
 if tonumber(ARGV[4]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
+  if redis.call('ZRANGE', KEYS[2], '0', '0')[1] == ARGV[1] then
+    redis.call('RPUSH', KEYS[3], '1')
+    redis.call('LTRIM', KEYS[3], '-100', '-1')
+  end
 else
   if ARGV[5] then
     redis.call('HSET', KEYS[4], 'entry', redis.call('XADD', KEYS[1], '*', 'id', ARGV[1]))
@@ -185,15 +192,53 @@ return 1''');
     return id;
   }
 
-  /// Moves due delayed jobs and expired reservations to the list, then
-  /// reserves the first job.
-  static final RedisScript _pop = RedisScript('''
-for _, set in ipairs({KEYS[2], KEYS[3]}) do
-  local due = redis.call('ZRANGEBYSCORE', set, '-inf', ARGV[1], 'LIMIT', '0', '100')
-  for _, id in ipairs(due) do
-    redis.call('ZREM', set, id)
-    redis.call('RPUSH', KEYS[1], id)
+  /// Takes the delayed jobs that are due, up to 100, off their set: `due`.
+  /// Whoever waited for the first of them may be the only worker that knew of
+  /// it, and is at work once it has a job: `words` is how many others have to
+  /// look, one for each job that is due and one for the next deadline. Two are
+  /// read at first, which says in one command whether there is a next one.
+  static const String _due = '''
+local due = {}
+local first = redis.call('ZRANGE', KEYS[2], '0', '1', 'WITHSCORES')
+local words = #first > 0 and 1 or 0
+if words == 1 and tonumber(first[2]) <= tonumber(ARGV[1]) then
+  if #first == 2 then
+    due, words = {first[1]}, 0
+  elseif tonumber(first[4]) > tonumber(ARGV[1]) then
+    due = {first[1]}
+  else
+    due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', '0', '100')
   end
+  redis.call('ZREM', KEYS[2], unpack(due))
+  words = words + #due
+end''';
+
+  /// Tells `words` waiting workers to look, at the list [notify]. The tokens
+  /// that nobody waits for stay under 200.
+  static String _tell(String notify) =>
+      '''
+if words > 0 then
+  local tokens = {}
+  for i = 1, math.min(words, 100) do
+    tokens[i] = '1'
+  end
+  if redis.call('RPUSH', $notify, unpack(tokens)) >= 200 then
+    redis.call('LTRIM', $notify, '-100', '-1')
+  end
+end''';
+
+  /// Moves due delayed jobs and expired reservations to the list, then
+  /// reserves the first job, and has others look for the rest ([_due]).
+  static final RedisScript _pop = RedisScript('''
+$_due
+if due[1] then
+  redis.call('RPUSH', KEYS[1], unpack(due))
+end
+local expired = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', ARGV[1], 'LIMIT', '0', '100')
+if expired[1] then
+  redis.call('ZREM', KEYS[3], unpack(expired))
+  redis.call('RPUSH', KEYS[1], unpack(expired))
+  words = words + #expired
 end
 local id = redis.call('LPOP', KEYS[1])
 while id do
@@ -203,6 +248,10 @@ while id do
     local attempts = tonumber(stored[2] or 0) + 1
     redis.call('HSET', job, 'attempts', attempts, 'reservation', ARGV[4])
     redis.call('ZADD', KEYS[3], ARGV[1] + ARGV[2], id)
+    if id == due[1] or id == expired[1] then
+      words = words - 1
+    end
+    ${_tell('KEYS[4]')}
     return {id, stored[1], attempts}
   end
   id = redis.call('LPOP', KEYS[1])
@@ -210,23 +259,47 @@ end
 return false''');
 
   /// Moves due delayed jobs to the stream, then claims a job whose
-  /// reservation expired or reads a new one, and records its entry.
+  /// reservation expired or reads a new one, and records its entry. Others look
+  /// for the rest ([_due]), and for the next expired one.
+  ///
+  /// `XPENDING` with `IDLE` looks at every job that runs until it finds one. It
+  /// does while no more than 500 run; `XAUTOCLAIM` looks at ten in a call, and
+  /// of more jobs a pop looks at 40, beginning where the last pop stopped
+  /// (KEYS 4). So one that expired is found behind any number that run, and a
+  /// pop costs no more however many those are.
   static final RedisScript _streamPop = RedisScript('''
 redis.pcall('XGROUP', 'CREATE', KEYS[1], '$_group', '0', 'MKSTREAM')
-local due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', '0', '100')
+$_due
 for _, id in ipairs(due) do
-  redis.call('ZREM', KEYS[2], id)
   local added = redis.call('XADD', KEYS[1], '*', 'id', id)
   if redis.call('EXISTS', ARGV[3] .. id) == 1 then
     redis.call('HSET', ARGV[3] .. id, 'entry', added)
   end
 end
+local function claim()
+  local running = redis.call('XPENDING', KEYS[1], '$_group')[1]
+  if running == 0 then
+    return false
+  elseif running <= 500 then
+    local first = redis.call('XPENDING', KEYS[1], '$_group', 'IDLE', ARGV[2], '-', '+', '1')[1]
+    return first and redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], first[1], 'COUNT', '1')[2][1]
+  end
+  local from, entry = redis.call('GET', KEYS[4]) or '0-0', nil
+  for _ = 1, 4 do
+    local claimed = redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], from, 'COUNT', '1')
+    from, entry = claimed[1], claimed[2][1]
+    if entry or from == '0-0' then
+      break
+    end
+  end
+  redis.call('SET', KEYS[4], from, 'EX', '3600')
+  return entry
+end
+local expired = true
 for _ = 1, 100 do
-  local entry
-  local claimed = redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], '0-0', 'COUNT', '1')
-  if claimed[2][1] then
-    entry = claimed[2][1]
-  else
+  expired = expired and claim()
+  local entry = expired
+  if not entry then
     local read = redis.call('XREADGROUP', 'GROUP', '$_group', '$_group', 'COUNT', '1', 'STREAMS', KEYS[1], '>')
     if read then
       entry = read[1][2][1]
@@ -240,6 +313,12 @@ for _ = 1, 100 do
   if stored and (stored[1] or redis.call('EXISTS', job) == 1) then
     local attempts = tonumber(stored[2] or 0) + 1
     redis.call('HSET', job, 'attempts', attempts, 'reservation', ARGV[4], 'entry', entry[1])
+    if expired then
+      words = words + 1
+    elseif entry[2][2] == due[1] then
+      words = words - 1
+    end
+    ${_tell('KEYS[3]')}
     return {entry[2][2], stored[1], attempts}
   end
   redis.call('XACK', KEYS[1], '$_group', entry[1])
@@ -263,7 +342,12 @@ return false''');
     final reply = _stream
         ? await client.eval(
             _streamPop,
-            keys: [_list(queue), _delayed(queue)],
+            keys: [
+              _list(queue),
+              _delayed(queue),
+              _notify(queue),
+              '${_list(queue)}:claim',
+            ],
             args: [
               now,
               retryAfter.inMilliseconds,
@@ -273,7 +357,12 @@ return false''');
           )
         : await client.eval(
             _pop,
-            keys: [_list(queue), _delayed(queue), _reserved(queue)],
+            keys: [
+              _list(queue),
+              _delayed(queue),
+              _reserved(queue),
+              _notify(queue),
+            ],
             args: [
               now,
               retryAfter.inMilliseconds,
@@ -360,6 +449,10 @@ end
 redis.call('HSET', KEYS[5], 'available_at', ARGV[2])
 if tonumber(ARGV[2]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+  if redis.call('ZRANGE', KEYS[2], 0, 0)[1] == ARGV[1] then
+    redis.call('RPUSH', KEYS[4], 1)
+    redis.call('LTRIM', KEYS[4], -100, -1)
+  end
 else
   if ARGV[4] == 'stream' then
     redis.call('HSET', KEYS[5], 'entry', redis.call('XADD', KEYS[1], '*', 'id', ARGV[1]))
@@ -926,8 +1019,8 @@ return 1''');
   final Map<int?, RedisConnection> _blocking = {};
   final Map<int?, Future<void>> _waiting = {};
 
-  /// A `BLPOP` took a token while nobody was waiting for it.
-  bool _woken = false;
+  /// How many calls of [waitForWork] wait for a token, by slot.
+  final Map<int?, int> _waiters = {};
 
   /// `BLPOP` on the queues' notify lists, on connections of their own, for
   /// [maxWait] at most and no longer than until the next delayed job is
@@ -935,10 +1028,6 @@ return 1''');
   /// on different slots wait in one `BLPOP` per slot, together.
   @override
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
-    if (_woken) {
-      _woken = false;
-      return;
-    }
     var wait = maxWait;
     final now = _now;
     for (final queue in queues) {
@@ -964,19 +1053,20 @@ return 1''');
       final key = _notify(queue);
       groups.putIfAbsent(client.slot(key), () => []).add(key);
     }
-    // A pending BLPOP may have taken a token while the delayed jobs were
-    // read; from here to Future.any nothing awaits, so a later token ends
-    // a wait this call is part of.
-    if (_woken) {
-      _woken = false;
-      return;
+    for (final slot in groups.keys) {
+      _waiters[slot] = (_waiters[slot] ?? 0) + 1;
     }
-    await Future.any([
-      for (final MapEntry(key: slot, value: keys) in groups.entries)
-        _waiting.putIfAbsent(slot, () => _block(slot, keys, wait)),
-      Future<void>.delayed(wait),
-    ]);
-    _woken = false;
+    try {
+      await Future.any([
+        for (final MapEntry(key: slot, value: keys) in groups.entries)
+          _waiting.putIfAbsent(slot, () => _block(slot, keys, wait)),
+        Future<void>.delayed(wait),
+      ]);
+    } finally {
+      for (final slot in groups.keys) {
+        _waiters[slot] = _waiters[slot]! - 1;
+      }
+    }
   }
 
   Future<void> _block(int? slot, List<String> keys, Duration wait) async {
@@ -990,8 +1080,12 @@ return 1''');
         // Seconds, with decimals (Redis 6+); never 0, which blocks forever.
         max(0.01, wait.inMilliseconds / 1000).toStringAsFixed(3),
       ], timeout: wait + const Duration(seconds: 5));
-      if (token != null) {
-        _woken = true;
+      if (token case [final String key, _] when _waiters[slot] == 0) {
+        // It outlasted the worker's own wait. That one has a job, or looks at
+        // the queue: the word goes back, for whoever waits next.
+        unawaited(
+          client.command(['RPUSH', key, '1']).catchError((Object _) => null),
+        );
       }
     } on RedisConnectionException {
       // Stopped, or the connection dropped: open another next time.

@@ -16,5 +16,9 @@ trap 'rm -rf -- "$work"' EXIT
 cp -- "${2:-Schedule.tla}" "$work/Schedule.tla"
 cp -- "${1:-Control}.cfg" "$work/Check.cfg"
 cd -- "$work"
-timeout 175s java -XX:+UseParallelGC -Xmx4g -cp "$jar" tlc2.TLC \
-  -workers "${TLC_WORKERS:-4}" -seed 21 -lncheck final -config Check.cfg Schedule.tla
+# The Java that comes with an IDE of JetBrains (25.0.4) loses some of what it
+# writes to two files at once, unless told so; to others that says nothing. TLC
+# ended with "Division by zero" then.
+timeout 175s java -Djbr.java.io.use.nio=false \
+  -XX:+UseParallelGC -Xmx4g -cp "$jar" tlc2.TLC \
+  -workers "${TLC_WORKERS:-4}" -seed 21 -fp "${TLC_FP:-27}" -lncheck final -config Check.cfg Schedule.tla

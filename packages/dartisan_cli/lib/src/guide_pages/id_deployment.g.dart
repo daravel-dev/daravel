@@ -169,8 +169,10 @@ dart run bin/dartisan.dart build --no-sqlite   # tanpa library SQLite di bundle/
 
 `--no-sqlite` men-set opsi build `source: system` milik `package:sqlite3`
 hanya selama build (di pubspec root workspace untuk anggota workspace) lalu
-mengembalikan file itu sesudahnya, sehingga `dart run` dan `dart test` tetap
-memakai SQLite bawaan yang biasanya diandalkan test. Opsi ini menolak bila
+mengembalikan file itu sesudahnya, juga setelah Ctrl+C atau `SIGTERM`,
+sehingga `dart run` dan `dart test` tetap memakai SQLite bawaan yang biasanya
+diandalkan test. Setelah `SIGKILL`, build berikutnya yang mengeluarkan bagian
+itu. Opsi ini menolak bila
 `DB_CONNECTION` bernilai `sqlite` (`--force` tetap mem-build, untuk server
 yang punya `libsqlite3`); server yang kemudian membuka SQLite tanpa library
 itu mendapat error yang menjelaskannya.
@@ -227,8 +229,8 @@ server (Debian/Ubuntu: `libsqlite3-dev`, atau link `libsqlite3.so` ke
 `libsqlite3.so.0`).
 
 Bila build berhenti dengan "Hash of downloaded file libsqlite3...", unduhan
-SQLite dari GitHub gagal: `package:sqlite3` 3.8.0 tidak memeriksa status
-HTTP, sehingga response error terlihat sebagai hash yang salah. `dartisan
+SQLite dari GitHub gagal: `package:sqlite3` sebelum 3.9.1 tidak memeriksa
+status HTTP, sehingga response error terlihat sebagai hash yang salah. `dartisan
 build` menjelaskan hal ini; jalankan ulang, atau build dengan `--no-sqlite
 --force` bila aplikasi memakai PostgreSQL atau MySQL.
 
@@ -343,7 +345,7 @@ Yang bisa sibuk bersamaan dalam satu proses server:
 | HTTP | `APP_ISOLATES`; bila lebih dari satu, ditambah isolate utama di sampingnya |
 | Hashing | sampai `HASH_CONCURRENCY` untuk **setiap** isolate HTTP: setiap isolate punya pool sendiri. Bila tidak diatur, sisa dari batas itu (di bawah) |
 | `Concurrency.run` | sampai `Concurrency.maxWorkers` (yang lebih kecil di antara jumlah prosesor dan 4) untuk setiap isolate yang memanggilnya |
-| Yang di-embed | satu untuk `--embed-queue`, satu untuk `--embed-scheduler`, satu untuk setiap `--embed-worker` |
+| Yang di-embed | satu untuk `--embed-queue` (atau sebanyak yang disebut `SERVER_EMBED_QUEUE_WORKERS`), satu untuk `--embed-scheduler`, satu untuk setiap `--embed-worker` |
 | Isolate aplikasi sendiri | setiap isolate yang di-spawn aplikasi |
 
 Dengan `APP_ISOLATES=8` di delapan core tanpa pengaturan lain, jumlahnya
@@ -450,7 +452,13 @@ menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
 menjalankannya dari awal. Selama program lain memakai port milik proses yang
 berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
-percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu.
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Start
+server juga memeriksa port-port itu, sebelum proses pertama dijalankan: sebuah
+peringatan menyebut port yang dipakai program lain, dan start gagal bila port itu
+masih dipakai setelah 10 detik, atau setelah `SERVER_READY_TIMEOUT` bila itu lebih
+singkat. Pemeriksaan ini tidak diulang: program yang mengambil sebuah port di
+antara pemeriksaan ini dan saat prosesnya listen dikira proses itu, sampai proses
+itu berhenti karena port-nya terpakai.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
 tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
 aplikasi yang menunggu database di boot-nya sendiri (service provider yang
@@ -520,9 +528,12 @@ sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
 Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
 terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
-menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
+menolak swap sebelum apa pun dijalankan, begitu juga proses di sana yang
+diminta oleh swap atau restart sebelumnya dan belum dijalankan oleh sistem.
+Proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
-port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
+port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan,
+atau sebelum setiap proses dari server yang baru dijalankan mendengarkan,
 ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
 `SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
 server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
@@ -631,9 +642,10 @@ berikut dari beberapa proses:
   sedang berjalan, jadi selama itu keduanya tumpang tindih, dan task di menit
   yang sama bisa berjalan di keduanya. Dengan `QUEUE_UNIQUE_LOCK_STORE` di
   `database` atau Redis, yang dibagi kedua rilis, `onOneServer()` membatasinya
-  menjadi satu kali dan `withoutOverlapping()` mencegah dua yang bersamaan;
-  store `process` tidak bisa keduanya, karena setiap rilis punya miliknya
-  sendiri.
+  menjadi satu kali dan `withoutOverlapping()` mencegah dua yang bersamaan.
+  Dengan store `process`, yang dimiliki setiap rilis sendiri-sendiri,
+  `withoutOverlapping()` tidak mencegahnya, dan task dengan `onOneServer()`
+  tidak pernah berjalan.
 - Supervisor adalah satu proses tambahan. Ia tidak memegang koneksi database dan
   tidak menjawab request; untuk aplikasi starter yang sudah dikompilasi ia
   memakai memori 25 MB (20 MB miliknya sendiri) di samping 33 MB milik server
@@ -653,8 +665,8 @@ cukup membaca exit code-nya:
 | Kode | |
 |---|---|
 | 0 | rilis baru yang melayani |
-| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink; barisnya menyebut alasannya |
-| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih, atau waktunya habis |
+| 1 | rilis sebelumnya tetap melayani: swap di-rollback atau ditolak, atau menjalankan rilis itu lagi karena server tidak dijalankan lewat symlink. Atau rilis baru lain yang melayani, yang kini dituju symlink itu, bukan rilis yang meminta. Barisnya menyebut alasannya |
+| 2 | tidak ada server yang bisa swap di sini, server itu sedang dihentikan atau berhenti di tengah jalan, sebuah proses rilis baru mati setelah mengambil alih atau tidak dapat diberi tahu tentang itu dan sedang diganti, sebuah proses yang seharusnya tidak melayani lagi (dari rilis sebelumnya, atau dari rilis yang di-rollback) masih berjalan walau sudah di-kill, swap lain menyusul setelah swap ini dan perintahnya tidak tahu rilisnya sendiri (dijalankan dari source), atau waktunya habis |
 | 64 | opsi yang tidak dikenal, atau ada beberapa server di sini dan `--port` tidak menyebut salah satunya |
 
 Perintah ini menunggu selama waktu yang diberikan server untuk sebuah swap
@@ -1560,7 +1572,7 @@ itu, server tetap mati. Sampai server hidup lagi, setiap koneksi ditolak:
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Hanya untuk `relic`. Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. `core` hanya membaca lebih dulu apa yang tiba bersama head-nya, dan mengalirkan sisa body-nya. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus: dengan `relic` untuk seluruh proses, dengan `core` untuk tiap isolate dari `APP_ISOLATES`. `0` berarti tanpa batas. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | tidak diisi | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. Bila tidak diisi, yang berlaku `HTTP_SEND_TIMEOUT` (300 detik), seperti pada `dart:io`. |
 
 Tidak dilayani dengan `relic`:
 
@@ -1844,9 +1856,15 @@ menghitung sendiri. Yang sengaja berbeda:
   akal, handler punya waktu selama itu sekali lagi untuk menjawab sebelum
   koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
-  `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
-  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori, kecuali untuk
-  client `Response.sse` yang [diputus karena lambat](responses.md).
+  `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT` (300
+  detik), diputus. Sistem klien bisa mengonfirmasi beberapa megabyte
+  sekaligus, jadi dengan 300 detik klien yang mengambil [kurang dari sekitar
+  7 KB per detik](configuration.md) juga bisa diputus. `dart:io` berlaku sama
+  setelah `HTTP_SEND_TIMEOUT` di Linux, menurut byte yang sudah sampai, dan
+  tetap menunggu klien seperti itu di sistem lain, yang tidak memberi tahu
+  berapa.
+  Koneksi client `Response.sse` yang [diputus karena lambat](responses.md)
+  ditutupnya setelah 30 detik.
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
@@ -2039,10 +2057,11 @@ mengubah query, di-encode seperti
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
 berhenti membaca menahan buffer proxy, bukan salah satu slot in-flight
-aplikasi. Daravel sendiri belum membatasi klien yang berhenti membaca
-respons seperti itu;
-[server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
-punya batasnya sendiri.
+aplikasi. Tanpa proxy seperti itu, klien yang berhenti membaca menahan
+respons dan slotnya sampai [`HTTP_SEND_TIMEOUT`](configuration.md)
+memutusnya (300 detik; dengan `dart:io` hanya di Linux).
+[Server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
+juga punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
 
@@ -2099,11 +2118,12 @@ masing-masing dicatat sebagai error, setelah lebih dari lima crash dalam
 semenit, sehingga tidak pernah ditinggalkan selama server berjalan. Error
 asinkron yang tidak tertangkap di salah satu isolate (future fire-and-forget
 di listener atau task background) dicatat ke log alih-alih mengakhirinya.
-Saat `SIGTERM`, job atau tick yang sedang berjalan diselesaikan sebelum proses
-keluar. Console command yang terjadwal berjalan bila server dijalankan dengan
-`dartisan serve`; bila dijalankan sebagai `bin/server`, scheduler tertanam
-menjalankan job, closure, dan task `exec`. Mode tertanam butuh database file
-atau PostgreSQL (database SQLite in-memory ditolak) dan queue selain
+Saat `SIGTERM`, job atau tick yang sedang berjalan diberi waktu
+`SHUTDOWN_TIMEOUT` untuk selesai. Console command yang terjadwal berjalan bila
+server dijalankan dengan `dartisan serve`; bila dijalankan sebagai
+`bin/server`, scheduler tertanam menjalankan job, closure, dan task `exec`.
+Mode tertanam butuh database yang tidak di memori (`:memory:` ditolak) dan
+queue selain
 `memory`, yang job-nya tetap berada di isolate yang men-dispatch-nya (`serve`
 menolaknya, seperti dengan `APP_ISOLATES` di atas 1). Untuk beberapa instance,
 pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
@@ -2603,9 +2623,9 @@ memeriksanya, tidak mengiriminya satu pun. Swap di belakang nginx tidak diukur.
 
 #### Dua proses di satu port
 
-Dengan `HTTP_NATIVE_BACKEND=core` di Linux, proses baru milik user yang sama bisa
-listen di port itu selagi yang lama masih melayani: jalankan yang baru, tunggu
-sampai ia listen, lalu kirim `SIGTERM` ke yang lama. Dalam 12 serah terima
+Dengan `DARAVEL_ENGINE=native` dan `core`-nya di Linux, proses baru milik user
+yang sama bisa listen di port itu selagi yang lama masih melayani: jalankan
+yang baru, tunggu sampai ia listen, lalu kirim `SIGTERM` ke yang lama. Dalam 12 serah terima
 seperti itu pada 1.900 request per detik, tidak satu pun dari sekitar 205.000
 request hilang. Proses Anda sendiri yang tidak sengaja listen di sana juga
 diterima dengan cara yang sama, dan log memberi peringatan tentang itu. Ini baru
@@ -2690,7 +2710,8 @@ di proses command itu sendiri, dan boot di luar `APP_ENV=testing`
 mencatat peringatan untuk keduanya. Nama store yang tidak dikenal
 menggagalkan boot.
 
-Bila store tidak bisa dibaca, server mempertahankan state yang terakhir
+Bila store tidak bisa dibaca, atau tidak menjawab dalam lima detik, server
+mempertahankan state yang terakhir
 dibacanya: situs yang sedang down tetap down dan situs yang sedang up
 tetap up. Server mencatat satu error sampai pembacaan berhasil lagi (lalu
 sebuah notice). Server yang belum pernah membaca store, yang dijalankan

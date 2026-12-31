@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/foundation/file_mutex.dart';
@@ -38,15 +39,25 @@ Future<List<String>> _forgetAll(String path, DateTime start) async {
   ];
 }
 
-/// How often this process has a file called [name] open. On Linux.
-int _open(String name) =>
-    Directory('/proc/self/fd').listSync(followLinks: false).where((entry) {
-      try {
-        return Link(entry.path).targetSync().endsWith(name);
-      } on FileSystemException {
-        return false; // Closed meanwhile.
-      }
-    }).length;
+/// The lock files below [directory] that this process has open, one as often as
+/// it is. On Linux.
+List<String> _openLocks(Directory directory) {
+  final below = '${directory.resolveSymbolicLinksSync()}/';
+  return [
+    for (final entry in Directory('/proc/self/fd').listSync(followLinks: false))
+      if (_target(entry.path) case final path?
+          when path.startsWith(below) && path.endsWith('.lock'))
+        path,
+  ];
+}
+
+String? _target(String link) {
+  try {
+    return Link(link).targetSync();
+  } on FileSystemException {
+    return null; // Closed meanwhile.
+  }
+}
 
 /// One forget alone answers true, on a system that would tell several so.
 void main() {
@@ -168,7 +179,7 @@ void main() {
     expect(turns, isEmpty);
     // They wait in the queue, not at the lock file.
     if (Platform.isLinux) {
-      expect(_open('turns.lock'), 1);
+      expect(_openLocks(dir), hasLength(1));
     }
     end.complete();
     await Future.wait([first, third, fourth]);
@@ -274,7 +285,7 @@ void main() {
     });
   });
 
-  test('a forget in a read-only directory answers all the same', () async {
+  test('a forget in a read-only directory says that it could not', () async {
     await store.put('k', 1);
     Process.runSync('chmod', ['-R', 'a-w', dir.path]);
     addTearDown(() => Process.runSync('chmod', ['-R', 'u+w', dir.path]));
@@ -286,18 +297,31 @@ void main() {
       // As it should.
     }
     FileStore.debugDeleteFile = delete;
-    expect(await store.forget('k'), isFalse);
+    // Of the entry, not of the lock file, without which it goes on.
+    await expectLater(
+      store.forget('k'),
+      throwsA(
+        isA<PathAccessException>().having(
+          (error) => error.path,
+          'path',
+          endsWith('.json'),
+        ),
+      ),
+    );
     expect(await store.get('k'), 1);
   }, testOn: '!windows');
 
-  test('many forgets at once have the lock file open a few times', () async {
+  test('many forgets at once have few lock files open', () async {
     for (var i = 0; i < 300; i++) {
       await store.put('m$i', i);
     }
     var most = 0;
+    var mutexes = 0;
     final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
-      final now = _open('forget.lock');
-      most = now > most ? now : most;
+      final open = _openLocks(dir);
+      final turns = open.where((path) => path.endsWith('forget.lock')).length;
+      most = max(most, turns);
+      mutexes = max(mutexes, open.length - turns);
     });
     addTearDown(watch.cancel);
     final done = await Future.wait([
@@ -305,5 +329,6 @@ void main() {
     ]);
     expect(done, everyElement(isTrue));
     expect(most, inInclusiveRange(1, 64));
+    expect(mutexes, inInclusiveRange(1, 32));
   }, testOn: 'linux');
 }

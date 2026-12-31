@@ -117,6 +117,43 @@ Application worker1FailsHookedApp() =>
         })
         .create();
 
+/// Whether the stop function of the late hook ran, and what ends that hook.
+bool lateHookStopped = false;
+Completer<void> lateHook = Completer<void>();
+
+/// Its supervisor hook stops the server and goes on; the one after it is
+/// counted.
+Application hookThatWaitsApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': partlyFailingDb})
+        .withLogLevel(LogLevel.critical)
+        .withSupervisorHook((app, supervisor) async {
+          unawaited(supervisor.stop());
+          await lateHook.future;
+          return () => lateHookStopped = true;
+        })
+        .withSupervisorHook((app, supervisor) {
+          probeHookCalls++;
+          return null;
+        })
+        .create();
+
+/// Its supervisor hook ends with the server; the one after it is counted.
+Application hookThatFollowsApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': partlyFailingDb})
+        .withLogLevel(LogLevel.critical)
+        .withSupervisorHook((app, supervisor) async {
+          unawaited(supervisor.stop());
+          await supervisor.done;
+          return () => lateHookStopped = true;
+        })
+        .withSupervisorHook((app, supervisor) {
+          probeHookCalls++;
+          return null;
+        })
+        .create();
+
 /// Where [worker1FailsBadShutdownApp] logs (a daily file).
 final String badShutdownLogs =
     '${Directory.systemTemp.path}${Platform.pathSeparator}'
@@ -285,6 +322,35 @@ void main() {
           ),
           logger: Logger(minimumLevel: .critical),
         );
+
+    test('a hook that still waits when the server stops does not hold '
+        'it', () async {
+      probeHookCalls = 0;
+      await Application.serveWith(
+        hookThatWaitsApp,
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 2,
+      ).timeout(const Duration(seconds: 20));
+      expect(probeHookCalls, 0);
+      // What it starts later is stopped at once.
+      lateHook.complete();
+      await pumpEventQueue();
+      expect(lateHookStopped, isTrue);
+    });
+
+    test('no hook runs after one that ends with the server', () async {
+      probeHookCalls = 0;
+      lateHookStopped = false;
+      await Application.serveWith(
+        hookThatFollowsApp,
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 2,
+      ).timeout(const Duration(seconds: 20));
+      await pumpEventQueue();
+      expect((probeHookCalls, lateHookStopped), (0, true));
+    });
 
     test('a worker that fails to boot', () async {
       final port = await freePort();

@@ -43,6 +43,9 @@ typedef _Queries = List<(DatabaseManager, String?)>;
 /// its body goes on and still holds the only connection. A callback that
 /// needs that connection waits for the end of the body, and must not make the
 /// body wait for it.
+///
+/// Where it does, the callback fails once its query has waited five seconds for
+/// the connection: it is missing from what the tests expect to have run.
 void main() {
   late Application app;
   late Directory dir;
@@ -103,9 +106,6 @@ void main() {
       if (record.level == LogLevel.error) '${record.message} ${record.error}',
   ];
 
-  // Shorter than the five seconds a query waits for the connection.
-  const limit = Timeout(Duration(seconds: 4));
-
   /// Fills the database up to its last page.
   Future<void> full() async {
     final pages =
@@ -145,7 +145,7 @@ void main() {
         expect(errors(), isEmpty);
         expect(await notes(), isEmpty);
       });
-    }, timeout: limit);
+    });
   }
 
   test('a body that catches the error goes on, and the callback runs when it '
@@ -169,7 +169,7 @@ void main() {
       );
       expect(seen, ['body', 'callback']);
     });
-  }, timeout: limit);
+  });
 
   test('a savepoint that never ends leaves its callback to the transaction '
       'around it', () async {
@@ -198,7 +198,7 @@ void main() {
       );
       expect(seen, ['body', 'callback']);
     });
-  }, timeout: limit);
+  });
 
   test('the unique lock on the database is given back, at once', () async {
     await app.run(() async {
@@ -214,7 +214,7 @@ void main() {
       await Queue.dispatch(const Only('a'));
       expect(await queued(), 1);
     });
-  }, timeout: limit);
+  });
 
   test('what a transaction on another connection leaves for after its commit '
       'runs when the broken one around it has ended', () async {
@@ -244,7 +244,7 @@ void main() {
       expect(await queued(), 1, reason: 'the one on legacy committed');
       expect(errors(), isEmpty);
     });
-  }, timeout: limit);
+  });
 
   test('one that fails then is logged as what it is, and the others '
       'run', () async {
@@ -274,7 +274,7 @@ void main() {
         allOf(contains('An after-commit callback failed'), contains('mine')),
       ]);
     });
-  }, timeout: limit);
+  });
 
   test('work that says where its queries go waits only for a broken '
       'transaction there', () async {
@@ -316,7 +316,7 @@ void main() {
         'also here',
       ]);
     });
-  }, timeout: limit);
+  });
 
   test('it waits for a broken one around a broken one on another '
       'connection', () async {
@@ -353,5 +353,5 @@ void main() {
       expect(await notes(), ['after']);
       expect(errors(), isEmpty);
     });
-  }, timeout: limit);
+  });
 }

@@ -82,6 +82,7 @@ final class HorizonWorkerStart {
 /// with the job it is running, and obeys [Assign], [Pause], [Resume] and
 /// [Stop]. Ends with [Exited] (an isolate killed or crashed sends nothing).
 Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
+  SafeDirectories.install();
   final inbox = ReceivePort();
   // By name: workers may answer in any order.
   start.master.send(<Object>[start.name, inbox.sendPort]);
@@ -97,7 +98,16 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
       app.coordinator = RemoteCoordinatorChannel(port, worker: start.name);
     }
     final booted = app;
+    // What a boot that hangs has opened by then: no heartbeat, so it is not
+    // taken for a worker that runs.
+    beat = Timer.periodic(start.heartbeat, (_) {
+      if (booted.container.resolved<DatabaseManager>() case final database?) {
+        final open = encodeSessions(database.openSessions());
+        start.master.send(<Object>['booting', start.name, open]);
+      }
+    });
     await booted.boot();
+    beat.cancel();
     final database = booted.container.make<DatabaseManager>();
     String sessions() => encodeSessions(database.openSessions());
     final queues = booted.container.make<QueueManager>();
@@ -350,13 +360,18 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
     // The last word before Exited: what it processed in all.
     report();
   } catch (error, stackTrace) {
-    code = 70; // EX_SOFTWARE: it could not run.
+    code = Exited.failed;
     try {
-      app?.logger.error(
-        'Horizon worker ${start.name} failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      if (app == null) {
+        // No application, so no logger: the master logs it.
+        start.master.send(<Object?>['$error', '$stackTrace']);
+      } else {
+        app.logger.error(
+          'Horizon worker ${start.name} failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
     } catch (_) {
       stderr.writeln('Horizon worker ${start.name} failed: $error');
     }

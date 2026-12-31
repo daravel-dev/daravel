@@ -7,6 +7,7 @@ import 'conversion.dart';
 import 'conversion_gate.dart';
 import 'interacts_with_media.dart';
 import 'jobs.dart';
+import 'loaded_media.dart';
 import 'media.dart';
 import 'presigned_upload.dart';
 
@@ -92,22 +93,49 @@ abstract final class MediaLibrary {
     return owner is InteractsWithMedia ? owner : null;
   }
 
-  /// The file name of [conversion] of [media]: the conversion's own rules
-  /// when the owner defines it, else Spatie's default (a JPEG).
+  /// The file name of [conversion] of [media]: by the conversion's own rules
+  /// when its model defines it, else Spatie's default (a JPEG). The model is
+  /// the one [media] was read from, else a new one without attributes, as
+  /// Spatie's `ConversionCollection` makes it; when the definitions need an
+  /// attribute it lacks, those of the last model of its type are taken.
   static String conversionFileName(Media media, String conversion) {
-    final known = _conversionCache[media.modelType]?[conversion];
-    return (known ?? Conversion(conversion)).fileName(media.fileName);
+    return conversionOf(media, conversion).fileName(media.fileName);
   }
+
+  static Conversion? _definitionFor(Media media, String conversion) {
+    try {
+      final model =
+          rememberedOwner(media) ?? definitionFor(media.modelType)?.factory();
+      return model is InteractsWithMedia
+          ? _byName(model.mediaConversions(media), media)[conversion]
+          : null;
+    } on Object {
+      return null; // An attribute that a new model does not have.
+    }
+  }
+
+  /// [conversions] by name; of several with one name the last that applies
+  /// to the collection of [media], else the last.
+  static Map<String, Conversion> _byName(
+    List<Conversion> conversions,
+    Media media,
+  ) => {
+    for (final applies in const [false, true])
+      for (final conversion in conversions)
+        if (conversion.shouldBePerformedOn(media.collectionName) == applies)
+          conversion.name: conversion,
+  };
 
   static final Map<String, Map<String, Conversion>> _conversionCache = {};
 
-  /// Remembers [owner]'s conversions so [Media.url] names their files
-  /// without loading the owner.
+  /// The conversions that [owner] defines for [media], remembered so that
+  /// [Media.url] names their files.
   static List<Conversion> conversionsOf(InteractsWithMedia owner, Media media) {
+    rememberOwner(media, owner);
     final conversions = owner.mediaConversions(media);
     _conversionCache[media.modelType] = {
       ...?_conversionCache[media.modelType],
-      for (final conversion in conversions) conversion.name: conversion,
+      ..._byName(conversions, media),
     };
     return conversions;
   }
@@ -236,6 +264,8 @@ abstract final class MediaLibrary {
       return;
     }
     final target = Storage.disk(media.conversionsDisk);
+    final made = <String>[];
+    (Object, StackTrace)? problem;
     final toMake = <Conversion>[];
     for (final conversion in conversions) {
       if (onlyMissing &&
@@ -270,32 +300,104 @@ abstract final class MediaLibrary {
         timeout: config.conversionTimeout,
         urgent: urgent,
       );
+      problem = failure;
       for (final (index, bytes) in converted.indexed) {
         final name = toMake[index].name;
-        // With the type of what was written, as Spatie's `ContentType` of
-        // a conversion.
-        await target.putWithOptions(
-          media.path(name),
-          bytes,
-          DiskWriteOptions(
-            contentType: detectMimeType(
-              bytes.length > UploadedFile.headerLength
-                  ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
-                  : bytes,
+        try {
+          // With the type of what was written, as Spatie's `ContentType` of
+          // a conversion.
+          await target.putWithOptions(
+            media.path(name),
+            bytes,
+            DiskWriteOptions(
+              contentType: detectMimeType(
+                bytes.length > UploadedFile.headerLength
+                    ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+                    : bytes,
+              ),
             ),
-          ),
-        );
-        media.markAsConversionGenerated(name);
-      }
-      if (failure != null) {
-        Error.throwWithStackTrace(failure.$1, failure.$2);
+          );
+        } on Object catch (error, stackTrace) {
+          problem = (error, stackTrace);
+          break;
+        }
+        made.add(name);
       }
     }
-    if (media.isDirty()) {
+    try {
+      // Their files are there, also when the work was cancelled meanwhile.
+      await (made.isEmpty
+          ? _record(media, made)
+          : CancellationToken.uncancellable(() => _record(media, made)));
+    } on Object {
+      // What stopped the conversions is the error to tell.
+      if (problem == null) {
+        rethrow;
+      }
+    }
+    if (problem != null) {
+      Error.throwWithStackTrace(problem.$1, problem.$2);
+    }
+  }
+
+  /// Saves [media] with the conversions [made] recorded beside those that
+  /// another worker recorded since the row was read. When the row is gone, the
+  /// files of [made] go too; when it got another file name, they get it.
+  static Future<void> _record(Media media, List<String> made) async {
+    if (made.isEmpty) {
+      if (media.isDirty()) {
+        await media.save();
+      }
+      return;
+    }
+    String? newName;
+    final gone = await DB.transaction(() async {
+      final row = await Media.query()
+          .whereKey(savedMediaId(media))
+          .lockForUpdate()
+          .first();
+      if (row == null) {
+        return true;
+      }
+      if (row.fileName != media.fileName && !media.isDirty('file_name')) {
+        newName = row.fileName;
+      }
+      media.setAttr('generated_conversions', {
+        ...row.generatedConversions,
+        ...changedConversions(media),
+        for (final name in made) name: true,
+      });
       await media.save();
+      return false;
+    }, connection: Media.definition.connection);
+    final disk = Storage.disk(media.conversionsDisk);
+    if (newName case final fileName?) {
+      for (final name in made) {
+        final from = media.path(name);
+        if (await disk.exists(from)) {
+          await disk.move(
+            from,
+            '${media.directory}/conversions/'
+            '${conversionOf(media, name).fileName(fileName)}',
+          );
+        }
+      }
+    }
+    if (gone) {
+      await disk.delete([for (final name in made) media.path(name)]);
+      if ((await disk.files(media.directory, true)).isEmpty) {
+        await disk.deleteDirectory(media.directory);
+      }
     }
   }
 }
+
+/// The definition of the conversion [name] of [media], as
+/// [MediaLibrary.conversionFileName] finds it.
+Conversion conversionOf(Media media, String name) =>
+    MediaLibrary._definitionFor(media, name) ??
+    MediaLibrary._conversionCache[media.modelType]?[name] ??
+    Conversion(name);
 
 /// Whether a `PerformConversionsJob` runs as it is dispatched: when the
 /// default queue connection is `sync`. A `Queue.route` of the job to

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show stderr;
 import 'dart:isolate';
 
 import 'package:meta/meta.dart';
@@ -303,6 +304,8 @@ final class CoordinatorOverloaded extends CoordinatorException
   /// A refused call to [service].
   const CoordinatorOverloaded(String service)
     : super('Coordinator overloaded: [$service] calls are shed.');
+
+  const CoordinatorOverloaded._full(super.message);
 }
 
 /// A service hosted by the [Coordinator] (rate limiter, locks, cache...).
@@ -368,7 +371,8 @@ final class Coordinator {
   /// long one.
   final Duration probeEvery;
 
-  /// Pending requests above this count are rejected (backpressure); also
+  /// More calls of one service than this that wait for its answer are
+  /// rejected (backpressure), critical ones only above ten times as many; also
   /// the most calls put off at once.
   final int maxQueue;
 
@@ -459,6 +463,9 @@ final class Coordinator {
       <String, CoordinatorService>{};
   RawReceivePort? _port;
   int _inFlight = 0;
+
+  /// [_inFlight] by service.
+  final Map<String, int> _inFlightOf = <String, int>{};
   int _peakInFlight = 0;
   int _handled = 0;
   int _rejected = 0;
@@ -528,10 +535,24 @@ final class Coordinator {
   Future<Object?> handleTyped(String service, Object message) =>
       _handleHere(service, '', message);
 
-  Future<Object?> _handleHere(String service, String op, Object args) {
+  Future<Object?> _handleHere(
+    String service,
+    String op,
+    Object args, [
+    Duration? timeout,
+  ]) {
     try {
       final result = _invoke(service, op, args);
-      return result is Future<Object?> ? result : Future<Object?>.value(result);
+      if (result is! Future<Object?>) {
+        return Future<Object?>.value(result);
+      }
+      return timeout == null
+          ? result
+          : result.timeout(
+              timeout,
+              onTimeout: () =>
+                  throw CoordinatorTimeoutException(service, timeout),
+            );
     } on Object catch (error, stackTrace) {
       return Future<Object?>.error(error, stackTrace);
     }
@@ -759,7 +780,7 @@ final class Coordinator {
           message,
           CoordinatorReply(
             message.id,
-            error: 'Coordinator queue is full.',
+            error: CoordinatorOverloaded(message.service).message,
             errorKind: CoordinatorErrorKind.queueFull,
           ),
         );
@@ -855,13 +876,14 @@ final class Coordinator {
       _unclassified = 0;
       _byPriority[_priorityOfCall(message).index] += classifyEvery;
     }
-    if (_inFlight >= maxQueue) {
+    if ((_inFlight >= maxQueue ? _fullOf(message, priority) : null)
+        case final why?) {
       _rejected++;
       _reply(
         message,
         CoordinatorReply(
           message.id,
-          error: 'Coordinator queue is full.',
+          error: why,
           errorKind: CoordinatorErrorKind.queueFull,
         ),
       );
@@ -893,8 +915,31 @@ final class Coordinator {
     if (++_inFlight > _peakInFlight) {
       _peakInFlight = _inFlight;
     }
+    _inFlightOf[message.service] = (_inFlightOf[message.service] ?? 0) + 1;
     unawaited(_dispatch(message, result));
   }
+
+  /// Why [message] is refused when [maxQueue] calls of its service are waited
+  /// for already, or [_criticalFactor] times as many if it is critical; null
+  /// otherwise. Those of others do not count: one that hangs would take every
+  /// service down with it.
+  String? _fullOf(CoordinatorRequest message, CoordinatorPriority? priority) {
+    final service = message.service;
+    final waiting = _inFlightOf[service] ?? 0;
+    if (waiting < maxQueue) {
+      return null;
+    }
+    if ((priority ?? _priorityOfCall(message)) !=
+        CoordinatorPriority.critical) {
+      return CoordinatorOverloaded(service).message;
+    }
+    return waiting < maxQueue * _criticalFactor
+        ? null
+        : 'Coordinator overloaded: with $waiting calls of [$service] waiting '
+              'for its answer, critical ones are refused too.';
+  }
+
+  static const int _criticalFactor = 10;
 
   /// Sends [reply] to the worker. A result that cannot cross an isolate
   /// (a closure, a socket) makes `send` throw; this listener runs on the
@@ -934,6 +979,7 @@ final class Coordinator {
       );
     } finally {
       _inFlight--;
+      _inFlightOf[request.service] = _inFlightOf[request.service]! - 1;
     }
   }
 
@@ -1250,14 +1296,14 @@ final class LocalCoordinatorChannel implements TypedCoordinatorChannel {
     String op,
     Map<String, Object?> args, {
     Duration timeout = const Duration(seconds: 1),
-  }) => coordinator.handle(service, op, args);
+  }) => coordinator._handleHere(service, op, args, timeout);
 
   @override
   Future<Object?> callTyped(
     String service,
     Object message, {
     Duration timeout = const Duration(seconds: 1),
-  }) => coordinator.handleTyped(service, message);
+  }) => coordinator._handleHere(service, '', message, timeout);
 }
 
 /// Request/response over [SendPort] with correlation ids and timeouts.
@@ -1461,7 +1507,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        onCallTimeout?.call(waiting.service);
+        _tellTimeout(waiting.service);
         continue;
       }
       // Refused now rather than sent to be refused (ACK 238, Addendum 1).
@@ -1663,7 +1709,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       call.completer.completeError(
         CoordinatorTimeoutException(call.service, call.timeout),
       );
-      onCallTimeout?.call(call.service);
+      _tellTimeout(call.service);
       if (call.bulk) {
         _bulkTimedOut++;
       }
@@ -1680,7 +1726,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        onCallTimeout?.call(waiting.service);
+        _tellTimeout(waiting.service);
         return true;
       });
     }
@@ -1690,6 +1736,36 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (_pending.isEmpty && _bulkWaiting.isEmpty) {
       _sweeper?.cancel();
       _sweeper = null;
+    }
+  }
+
+  /// Calls [onCallTimeout]. An error of it is reported, and keeps no other
+  /// call from its end.
+  void _tellTimeout(String service) {
+    try {
+      onCallTimeout?.call(service);
+    } catch (error, stackTrace) {
+      _reportHook(error, stackTrace);
+    }
+  }
+
+  /// The zone this was made in, which hears the errors of the hooks: the
+  /// sweeper runs in the root zone.
+  final Zone _zone = Zone.current;
+
+  /// Reports the [error] of a hook, on stderr when nobody hears it in [_zone]:
+  /// in the root zone it would end the isolate.
+  void _reportHook(Object error, StackTrace stackTrace) {
+    if (identical(_zone.errorZone, Zone.root)) {
+      try {
+        stderr.writeln('A hook of the coordinator channel failed: $error');
+        stderr.writeln('$stackTrace');
+      } on Object {
+        // It is closed, or a flush is under way: nobody is left to tell, and
+        // the caller waits for its answer.
+      }
+    } else {
+      _zone.handleUncaughtError(error, stackTrace);
     }
   }
 
@@ -1727,15 +1803,20 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (call == null) {
       return false;
     }
-    onCallDuration?.call(
-      call.service,
-      Duration(microseconds: ProcessClock.now - call.started),
-    );
+    try {
+      onCallDuration?.call(
+        call.service,
+        Duration(microseconds: ProcessClock.now - call.started),
+      );
+    } catch (error, stackTrace) {
+      // The caller has its answer all the same.
+      _reportHook(error, stackTrace);
+    }
     final error = reply.error;
     if (error != null) {
       call.completer.completeError(switch (reply.errorKind) {
-        CoordinatorErrorKind.overloaded ||
-        CoordinatorErrorKind.queueFull => CoordinatorOverloaded(call.service),
+        CoordinatorErrorKind.overloaded => CoordinatorOverloaded(call.service),
+        CoordinatorErrorKind.queueFull => CoordinatorOverloaded._full(error),
         _ => CoordinatorException(error),
       });
     } else {

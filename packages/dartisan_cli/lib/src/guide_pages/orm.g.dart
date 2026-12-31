@@ -48,7 +48,14 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `connection`, `guarded`, `visible`, `appends`, `timestamps` and the
 `createdAt` / `updatedAt` / `deletedAt` column names, `perPage`, `touches`,
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
-name stored in polymorphic columns, `App\Models\User` by default). With
+name stored in polymorphic columns, `App\Models\User` by default). Two
+models whose `withRelations` name each other load until the same rows come
+back, where Laravel goes on without end; those last copies have the relation
+not loaded. Name one way of such a pair there and load the other with `with_`:
+where several relations lead back to where they came from (`children` and
+`parent` of one model, or users, posts and comments that all name each
+other), each is followed again inside the others, and one `find()` can take
+thousands of queries. With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
@@ -214,7 +221,8 @@ hidden: ['national_id', 'medical'],
   `false` comes back as an empty one. `Cast.encryptedJson` keeps the type.
 - A JSON path is set in the value the model holds, which is encrypted again
   whole, as in Laravel: `user['medical->blood'] = 'O'`, and the same in
-  `fill`, `update` and `increment`'s `extra`. Where the column holds a text or
+  `fill` and `update`, when `fillable` lists the path itself, and in
+  `increment`'s `extra`. Where the column holds a text or
   a number that is an `ArgumentError`, and on a model that was read without
   the column a `MissingAttributeException`.
 - `increment` and `decrement` of the column are an `ArgumentError`, on a model
@@ -447,11 +455,28 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+What the query of a `hasMany`, `hasOne`, `morphMany` or `morphOne` relation
+makes belongs to the parent, as in Laravel:
+`user.relatedQuery<Post>('posts').create({'title': 'Hello'})` sets `user_id`,
+and so do `make`, `firstOrNew`, `firstOrCreate`, `createOrFirst` and
+`updateOrCreate`. A model made by the query of a `belongsToMany` is not
+attached: `attach` it.
+
 `attach`, `detach`, `sync`, `toggle` and `updateExistingPivot` take keys or
 models. Of a model they use the column the pivot points at: the relation's
 `relatedKey`, `id` unless you name another.
 
+When two requests `sync` the same relation at once, the later one also
+detaches what the other attached, if both had a row to detach in common. Two
+that only attach do not see each other, as in Laravel, and neither does a
+`sync` in a transaction that goes on seeing what it read first (`REPEATABLE
+READ`, MySQL's default). Where only one of the two lists may remain, begin the
+transaction around each `sync` by reading the parent with `lockForUpdate()`,
+before anything else. On PostgreSQL that holds in `READ COMMITTED`, its default.
+
 `load` and `loadMissing` load relations onto models you already have.
+`loadMissing(['posts.comments'])` loads the comments of the posts that lack
+them, also when the posts are there.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
 catches N+1 queries in tests.
 
@@ -781,7 +806,8 @@ schema.create('comments', (table) {
   `create(parent, db, attributes)`, which fills both morph columns.
 - `MorphTo` loads each row's owner, one query per stored type when eager
   loading, and nested relations (`with_(['commentable.author'])`) load per
-  type. `associate(child, owner)` and `dissociate(child)` set the columns;
+  type. `associate(child, owner)` and `dissociate(child)` set the columns and
+  the loaded relation, as those of a `BelongsTo` do;
   `touches: ['commentable']` updates the owner's timestamp.
 - `MorphToMany` / `MorphedByMany` work like `BelongsToMany` (`attach`,
   `detach`, `sync`, `withPivot`) with the type column on the pivot table
@@ -866,9 +892,11 @@ listed types, where Laravel reads the distinct types from the table.
   do: `save()`, `delete()` (a soft delete too), `forceDelete()`,
   `refresh()` and `fresh()` (a model that holds no such key goes by its
   current one). A key changed on the model and not saved is written to
-  that row by `save()`, not used to find the row. As in Laravel, a save
-  marks the model saved without counting the rows it changed: when another
-  query removed the row first, the model takes the new key all the same.
+  that row by `save()`, not used to find the row. When another query
+  removed the row first, a save that changes the key throws a
+  `ModelNotFoundException` and the model keeps the key it had (Laravel takes
+  the new one, which can be another row's); a save that leaves the key alone
+  writes nothing and returns `true`, as in Laravel.
   A soft delete writes
   `deleted_at` (and `updated_at` with timestamps) and marks only those
   saved, as Laravel does: the model's other unsaved changes stay dirty,
@@ -952,8 +980,8 @@ listed types, where Laravel reads the distinct types from the table.
 
   `write.kind` is `delete` for a soft delete (its values are the
   timestamps) and for a hard one (no values). `write.query` is the query
-  as it was called: `forceDelete` also reaches soft deleted rows and
-  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  as it was called: `forceDelete` also reaches soft deleted rows, unless it
+  has `withoutTrashed()`, and `restore` only those. `write.writes(column)`
   reads a key as the database does: trimmed, with or without its table,
   without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
   column, so the guard refuses rather than misses it), and a JSON path

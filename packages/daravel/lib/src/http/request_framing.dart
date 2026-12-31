@@ -46,7 +46,9 @@ import 'stop_census.dart';
 /// ignore an upgrade (RFC 9110 §7.8), and only one to a WebSocket is served
 /// here: for any other, such as the `h2c` that Java's `HttpClient` asks for
 /// with its first request, `upgrade` is taken out of `Connection`. Until the
-/// head ends or names `websocket`, it is held back from that line on.
+/// head ends or names `websocket`, it is held back from that line on. Where
+/// more than a few bytes would have to go with it, it stays, and a request
+/// with a body, which would lose that, is refused.
 ///
 /// `dart:io` puts each header it reads into a map, and a client can choose
 /// tens of thousands of names that want one place there. So of a head with
@@ -166,6 +168,13 @@ final class RequestFraming {
   /// Whether `upgrade` stays in this head: it is to a WebSocket, or more than
   /// [_takenOutLimit] would have to go.
   bool _keepsUpgrade = false;
+
+  /// Whether a `Transfer-Encoding` holds white space that is none in HTTP.
+  bool _isOddCoding = false;
+  static final RegExp _oddSpace = RegExp(r"[\x0b\x0c\x1c-\x1f\x85\xa0]");
+
+  /// Whether it is to a WebSocket.
+  bool _isToWebSocket = false;
 
   /// How many bytes of this head go with `upgrade`. The limits on a head
   /// (`HTTP_MAX_HEADER_BYTES`) count what `dart:io` read of it, and so
@@ -915,6 +924,10 @@ final class RequestFraming {
             .split(',')
             .where((element) => element.trim().toLowerCase() == 'chunked')
             .length;
+        // dart:io trims what Dart calls white space, a list only spaces and
+        // tabs (RFC 9110 §5.6.3): with any other this names no coding that
+        // somebody in front of the server has to know.
+        _isOddCoding |= value.contains(_oddSpace);
       case _Header.contentLength:
         if (_lengths++ == 0) {
           _length = _contentLengthOf(bytes, length);
@@ -941,11 +954,12 @@ final class RequestFraming {
           _plain = false;
         }
       case _Header.upgrade:
+        // The whole word, as WebSocketTransformer.isUpgradeRequest asks for it.
         if (latin1
-            .decode(Uint8List.sublistView(bytes, 0, length))
-            .toLowerCase()
-            .contains('websocket')) {
-          _keepsUpgrade = true;
+                .decode(Uint8List.sublistView(bytes, 0, length))
+                .toLowerCase() ==
+            'websocket') {
+          _isToWebSocket = _keepsUpgrade = true;
           _upgradeLines = const [];
         }
       case _Header.other:
@@ -973,7 +987,9 @@ final class RequestFraming {
       return;
     }
     _ignoresUpgrade = _upgrade && !_keepsUpgrade;
-    if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
+    if (_transfer &&
+        _chunked &&
+        (_lengths > 0 || _chunkedCount > 1 || _isOddCoding)) {
       _mode = _Mode.refused;
       return;
     }
@@ -986,7 +1002,11 @@ final class RequestFraming {
       return;
     }
     if (_upgrade && !_ignoresUpgrade) {
-      _mode = _Mode.pass; // the connection is no longer HTTP
+      // dart:io gives it no body: one that is to nothing served here would
+      // lose its own.
+      _mode = !_isToWebSocket && (_transfer || _length > 0)
+          ? _Mode.refused
+          : _Mode.pass; // the connection is no longer HTTP
       return;
     }
 
@@ -1032,6 +1052,8 @@ final class RequestFraming {
     _length = 0;
     _upgrade = false;
     _keepsUpgrade = false;
+    _isToWebSocket = false;
+    _isOddCoding = false;
     _takenOut = 0;
     _hosts = 0;
     _inQuery = false;
@@ -1257,6 +1279,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   RequestFramingSocket(
     this._inner, {
     this.stallCheck = defaultStallCheck,
+    Duration? sendTimeout,
     this._refusal,
     this._refuses,
     this._closes,
@@ -1267,6 +1290,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     int? maxHeaders,
   }) : _framing = RequestFraming(maxHeaders: maxHeaders),
        _peer = _peerOf(_inner),
+       _sendTimeout = Platform.isLinux ? sendTimeout : null,
        _unseenUs = idleTimeout == null
            ? null
            : idleTimeout.inMicroseconds ~/ 2 {
@@ -1344,15 +1368,23 @@ final class RequestFramingSocket extends Stream<Uint8List>
     return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
   }
 
-  /// How many bytes have reached the client (`tcpi_bytes_acked`), and whether
-  /// that is all once the server has closed its side. Only Linux tells, whose
-  /// own buffer takes megabytes that a slow client gets for seconds.
-  ({int bytes, bool isAll})? get reached => switch (_info) {
-    final info? => (
+  /// How many bytes have reached the client (`tcpi_bytes_acked`), whether the
+  /// system holds more that have not (`tcpi_unacked`, `tcpi_notsent_bytes`), and
+  /// whether that is all once the server has closed its side. Only Linux tells,
+  /// whose own buffer takes megabytes that a slow client gets for seconds; and
+  /// not one that says that nothing came either (`tcpi_bytes_received`), where
+  /// a request did: it does not count. A system that does not tell of bytes not
+  /// sent (before Linux 4.6) leaves them at zero: a client that has no room for
+  /// them is not seen to be behind, and is waited for.
+  ({int bytes, bool isBehind, bool isAll})? get reached => switch (_info) {
+    final info? when info.getUint64(128, Endian.host) > 0 => (
       bytes: info.getUint64(120, Endian.host),
+      isBehind:
+          info.getUint32(24, Endian.host) + info.getUint32(144, Endian.host) >
+          0,
       isAll: info.getUint8(0) != _finWait1,
     ),
-    null => null,
+    _ => null,
   };
 
   ByteData? get _info {
@@ -1361,7 +1393,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     }
     try {
       return ByteData.sublistView(
-        _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(136))),
+        _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(148))),
       );
     } on Object {
       return null; // No TCP, an older system, or the socket is gone.
@@ -1394,6 +1426,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// blame, so an answer it calls written is looked at here.
   void endedAs(ConnectionEnd end, {bool isLast = false}) {
     _isOwed = false;
+    if (end == .upgraded) {
+      _isUpgraded = true;
+    }
     final connections = _connections;
     if (_isFinal || connections == null) {
       return;
@@ -1634,7 +1669,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// it lapses. A write that ends before it fires asks nothing. A
   /// connection that is always writing (a WebSocket, a server-sent event
   /// stream) is asked once per [stallCheck]: one system call a second per
-  /// such connection.
+  /// such connection, and one more with a [_sendTimeout] ([_standsStill]).
   Future<void> _settled(Future<void> write) {
     final settled = Completer<void>();
     _pending.add(settled);
@@ -1659,14 +1694,77 @@ final class RequestFramingSocket extends Stream<Uint8List>
   void _onCheck() {
     _check = null;
     if (_pending.isEmpty) {
+      _taken = null;
       return;
     }
-    if (_closedUnderWrite) {
+    if (_closedUnderWrite || _standsStill()) {
       _inner.destroy();
       _failPending();
       return;
     }
     _check = Timer(stallCheck, _onCheck);
+  }
+
+  /// How long the client may take nothing while something waits for it, or
+  /// `null` for no limit (`ServeOptions.sendTimeout`): so where the system
+  /// does not tell what arrived ([reached]). There a client that reads
+  /// steadily is seen to go on only once a good part of what the system holds
+  /// for it is gone, megabytes that may take it longer than any limit.
+  final Duration? _sendTimeout;
+
+  /// Whether it was ended because the client took nothing for [_sendTimeout].
+  /// `dart:io` keeps the failure of that write to itself.
+  bool get isGivenUp => _isGivenUp;
+  bool _isGivenUp = false;
+
+  /// How many were, of all connections of this isolate: an answer has to ask its
+  /// connection only when one was while it was written.
+  static int get givenUp => _givenUp;
+  static int _givenUp = 0;
+
+  /// Whether the connection is a WebSocket now ([endedAs]), which has limits of
+  /// its own: [_sendTimeout] does not count for it.
+  bool _isUpgraded = false;
+
+  /// How far the client was at the last check: the write under way, which is
+  /// one for all of a stream, and the bytes that had arrived. `null` when
+  /// nothing waited for the client, or the system did not tell.
+  (Completer<void>, int)? _taken;
+
+  /// How many checks since then have found it no further.
+  int _stillChecks = 0;
+
+  /// Whether the client has taken nothing for [_sendTimeout], and something
+  /// waited for it all that time: in the system, which holds what was given to
+  /// it until the client confirms it, and is full while `dart:io` holds more. A
+  /// stream of which all has arrived waits for its source and not for the
+  /// client. Each answer has the whole time, also behind one that the system
+  /// still holds.
+  ///
+  /// Counted in checks and not by the clock: after a turn of the event loop
+  /// that took long, or a machine that slept, what the client took meanwhile
+  /// may not be known yet.
+  bool _standsStill() {
+    final limit = _sendTimeout;
+    if (limit == null || _isUpgraded) {
+      return false;
+    }
+    final taken = switch (reached) {
+      (:final bytes, isBehind: true, isAll: _) => (_pending.last, bytes),
+      _ => null,
+    };
+    if (taken == null || taken != _taken) {
+      _taken = taken;
+      _stillChecks = 0;
+      return false;
+    }
+    _stillChecks++;
+    if (stallCheck * _stillChecks < limit) {
+      return false;
+    }
+    _isGivenUp = true;
+    _givenUp++;
+    return true;
   }
 
   /// Whether the socket has closed while `dart:io` still holds it: it can

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
@@ -154,20 +156,31 @@ void main() {
       expect(limited.next, isNotNull, reason: 'stopped by the scan limit');
     });
 
-    test('the last entries of a large file in constant time', () async {
-      final file = File(p.join(dir.path, 'big.log'));
-      final sink = file.openWrite();
-      final line = '${jsonLine(1, context: {'pad': 'x' * 400})}\n';
-      for (var i = 0; i < 120000; i++) {
-        sink.write(line);
+    test('the last entries of a file: only its end is read, however large '
+        'it is', () async {
+      // All of one length, whichever number they have.
+      String line(int i) =>
+          '${jsonLine(100000 + i, context: {'pad': 'x' * 400})}\n';
+      Future<int> bytesRead(int lines) async {
+        final file = write(
+          'big.log',
+          [for (var i = 1; i <= lines; i++) line(i)].join(),
+        );
+        final counted = _CountedFile(file);
+        final page = await IOOverrides.runZoned(
+          () => ReverseLogReader(file.path).page(limit: 50),
+          createFile: (_) => counted,
+        );
+        expect(page.entries.map((entry) => entry.message), [
+          for (var i = lines; i > lines - 50; i--) 'message ${100000 + i}',
+        ]);
+        return counted.bytesRead;
       }
-      await sink.close();
-      expect(file.lengthSync(), greaterThan(50 * 1024 * 1024));
-      final watch = Stopwatch()..start();
-      final page = await ReverseLogReader(file.path).page(limit: 50);
-      watch.stop();
-      expect(page.entries, hasLength(50));
-      expect(watch.elapsedMilliseconds, lessThan(500));
+
+      const block = 64 * 1024;
+      final small = await bytesRead(500);
+      expect(small, inInclusiveRange(50 * line(1).length, 2 * block));
+      expect(await bytesRead(20000), small);
     });
 
     test('a file without entries is read in parts, up to the scan '
@@ -310,6 +323,13 @@ void main() {
       },
     );
 
+    test('the level "unknown" finds the lines that have none', () async {
+      final file = write('plain.log', 'Fatal boot failure\n${jsonLine(1)}\n');
+      final page = await ReverseLogReader(file.path)
+          .page(filter: const LogFilter(levels: {'unknown'}));
+      expect(page.entries.map((e) => e.message), ['Fatal boot failure']);
+    });
+
     test('tail: a line that is written in parts comes once, whole', () async {
       final file = write('parts.log', '');
       final entries = StreamIterator(
@@ -325,6 +345,123 @@ void main() {
       expect(entries.current.raw, line);
       expect(entries.current.length, line.length + 1);
       await entries.cancel();
+    });
+
+    test('tail: a stack trace whose line is written in parts stays with its '
+        'entry', () async {
+      const interval = Duration(milliseconds: 400);
+      // Read at 0, 400, 800 ms, …; written to half-way between.
+      final file = write(
+        'trace.log',
+        '[2026-10-28 08:00:00] local.ERROR: boom\n',
+      );
+      final got = <LogEntry>[];
+      final subscription = ReverseLogReader(file.path)
+          .tail(from: 0, interval: interval)
+          .listen(got.add);
+      await Future<void>.delayed(interval ~/ 2);
+      file.writeAsStringSync('#0 /app/a.php', mode: FileMode.append);
+      await Future<void>.delayed(interval);
+      file.writeAsStringSync('(10): main\n', mode: FileMode.append);
+      await Future<void>.delayed(interval * 3);
+      await subscription.cancel();
+      expect(got, hasLength(1));
+      expect(got.single.level, 'error');
+      expect(got.single.raw, endsWith('#0 /app/a.php(10): main'));
+    });
+
+    test('tail: a line that stays half written holds its entry back for a few '
+        'looks, not for ever', () async {
+      const interval = Duration(milliseconds: 200);
+      final file = write(
+        'half.log',
+        '[2026-10-28 08:00:00] local.ERROR: boom\n#0 /app/a.php',
+      );
+      final got = <LogEntry>[];
+      final subscription = ReverseLogReader(file.path)
+          .tail(from: 0, interval: interval)
+          .listen(got.add);
+      // Looks with nothing new, at 200 and 400 ms.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, isEmpty, reason: 'its trace is being written');
+      file.writeAsStringSync('(10): main\n#1 /app/b', mode: FileMode.append);
+      // Counted, not timed: the machine may stand still for seconds.
+      for (var looks = 0; got.isEmpty && looks < 40; looks++) {
+        await Future<void>.delayed(interval);
+      }
+      await subscription.cancel();
+      expect(got.single.raw, endsWith('boom\n#0 /app/a.php(10): main'));
+    });
+
+    test('tail: a file that is replaced between two looks at it is read from '
+        'its start', () async {
+      final file = write('rotated.log', '${jsonLine(1)}\nhalf a li');
+      final got = <String>[];
+      final rotating = _Rotating(
+        file,
+        '${jsonLine(2)}\n${jsonLine(3)}\n${jsonLine(4)}\n',
+      );
+      final subscription = IOOverrides.runZoned(
+        () =>
+            ReverseLogReader(file.path)
+                .tail(from: 0, interval: const Duration(milliseconds: 10))
+                .listen((entry) => got.add(entry.message)),
+        createFile: (_) => rotating,
+      );
+      Future<void> until(int entries) async {
+        for (var looks = 0; got.length < entries && looks < 1000; looks++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+
+      await until(1);
+      rotating.armed = true;
+      file.writeAsStringSync('ne\n', mode: FileMode.append);
+      await until(4);
+      await subscription.cancel();
+      expect(rotating.armed, isFalse);
+      expect(got, ['message 1', 'message 2', 'message 3', 'message 4']);
+    });
+
+    test('tail: a file that another one took the place of, longer already, is '
+        'read from its start', () async {
+      for (final (what, between) in [
+        ('before the look at its length', false),
+        ('between that and the opening', true),
+      ]) {
+        final file = write('replaced.log', '${jsonLine(1)}\nhalf a li');
+        final next =
+            '${jsonLine(2)}\n${jsonLine(3)}\n${jsonLine(4)}\n'
+            '${jsonLine(5)}\n';
+        final got = <String>[];
+        final rotating = _Rotating(file, next, opens: true);
+        final subscription = IOOverrides.runZoned(
+          () =>
+              ReverseLogReader(file.path)
+                  .tail(from: 0, interval: const Duration(milliseconds: 10))
+                  .listen((entry) => got.add(entry.message)),
+          createFile: (_) => rotating,
+        );
+        Future<void> until(int entries) async {
+          for (var looks = 0; got.length < entries && looks < 1000; looks++) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        }
+
+        await until(1);
+        if (between) {
+          rotating.armed = true;
+          file.writeAsStringSync('ne\n', mode: FileMode.append);
+        } else {
+          file.writeAsStringSync(next);
+        }
+        await until(5);
+        // Nor does it begin anew with what is written to it later.
+        file.writeAsStringSync('${jsonLine(6)}\n', mode: FileMode.append);
+        await until(6);
+        await subscription.cancel();
+        expect(got, [for (var i = 1; i < 7; i++) 'message $i'], reason: what);
+      }
     });
 
     test('tail: a line longer than one read is cut, and the next one '
@@ -373,6 +510,25 @@ void main() {
         lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
       );
       expect(entries.last.offset, entries.first.offset + entries.first.length);
+    });
+
+    test('tail: a file that is gone, empty before, is waited for', () async {
+      final file = write('gone.log', '')..deleteSync();
+      final looking = _Rotating(file, '');
+      final entries = StreamIterator(
+        ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10)),
+      );
+      final next = IOOverrides.runZoned(
+        entries.moveNext,
+        createFile: (_) => looking,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(looking.opened, inInclusiveRange(1, 20), reason: 'with a pause');
+      file.writeAsStringSync('${jsonLine(1)}\n');
+      expect(await next, isTrue);
+      expect(entries.current.message, 'message 1');
+      await entries.cancel();
     });
 
     test('tail: appended entries, then a cleared file', () async {
@@ -876,6 +1032,221 @@ void main() {
       expect(data, contains('message 2'));
     });
 
+    test('a download of a file that is written to is what it was when it '
+        'began', () async {
+      app = await boot();
+      final before = '${jsonLine(1)}\n';
+      final file = File(p.join(logs, 'a.log'))..writeAsStringSync(before);
+      final response = await app.handle(
+        Request.fake(path: '/log-viewer/api/download?file=a.log'),
+      );
+      file.writeAsStringSync('${jsonLine(2)}\n', mode: FileMode.append);
+      expect(await response.bodyText(), before);
+      expect((response.body as StreamBody).contentLength, before.length);
+    });
+
+    test('a download is the file that was there, also when another takes its '
+        'place before it is sent', () async {
+      app = await boot();
+      final before = '${jsonLine(1)}\n';
+      final file = File(p.join(logs, 'a.log'))..writeAsStringSync(before);
+      final response = await app.handle(
+        Request.fake(path: '/log-viewer/api/download?file=a.log'),
+      );
+      try {
+        file
+          ..renameSync(p.join(logs, 'a.log.1'))
+          ..writeAsStringSync('${jsonLine(2)}\n${jsonLine(3)}\n');
+      } on FileSystemException {
+        // Windows does not move a file that is open.
+      }
+      expect(await response.bodyText(), before);
+      // Its file is closed again, and after a HEAD, too.
+      final head = await app.handle(
+        Request.fake(
+          method: 'HEAD',
+          path: '/log-viewer/api/download?file=a.log',
+        ),
+      );
+      expect(head.status, 200);
+      expect(head.contentLengthOverride, file.lengthSync());
+      file.renameSync(p.join(logs, 'a.log.2'));
+    });
+
+    test('a download that nobody reads leaves no file open', () async {
+      app = await boot(middleware: [_Instead()]);
+      final file = File(p.join(logs, 'a.log'))
+        ..writeAsStringSync('${jsonLine(1)}\n');
+      final started = Completer<ServerEngine>();
+      final serving = app.serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+        ),
+        onStarted: started.complete,
+      );
+      final engine = await started.future;
+      final client = HttpClient();
+      final answer = await (await client.get(
+        '127.0.0.1',
+        engine.port!,
+        '/log-viewer/api/download?file=a.log',
+      )).close();
+      expect(await utf8.decodeStream(answer), 'instead');
+      client.close(force: true);
+
+      // Windows does not move a file that is open; Linux lists it.
+      bool open() {
+        if (Platform.isLinux) {
+          return Directory('/proc/self/fd')
+              .listSync(followLinks: false)
+              .any((link) {
+                try {
+                  return Link(link.path).targetSync() ==
+                      file.resolveSymbolicLinksSync();
+                } on FileSystemException {
+                  return false;
+                }
+              });
+        }
+        try {
+          file.renameSync('${file.path}.1');
+          return false;
+        } on FileSystemException {
+          return true;
+        }
+      }
+
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      var left = open();
+      while (left && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        left = open();
+      }
+      expect(left, isFalse);
+      await app.shutdown();
+      await serving;
+    });
+
+    test('the live tail goes on after the last event the browser '
+        'had', () async {
+      app = await boot();
+      final first = '${jsonLine(1)}\n';
+      File(p.join(logs, 'a.log'))
+          .writeAsStringSync('$first${jsonLine(2)}\n${jsonLine(3)}\n');
+      Future<String> firstEvent(Map<String, String> headers) async {
+        final response = await app.handle(
+          Request.fake(
+            path: '/log-viewer/api/tail?file=a.log&from=0',
+            headers: headers,
+          ),
+        );
+        return (response.body as StreamBody).stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .firstWhere((line) => line.startsWith('data: '))
+            .timeout(const Duration(seconds: 5));
+      }
+
+      expect(await firstEvent({}), contains('message 1'));
+      // An EventSource opens the same URL again, with this header.
+      expect(
+        await firstEvent({'Last-Event-ID': '${first.length}'}),
+        contains('message 2'),
+      );
+    });
+
+    test(
+      'files that vanish while they are listed or read are no error',
+      () async {
+        app = await boot(env: {'LOG_LEVEL': 'critical'});
+        File(p.join(logs, 'stays.log')).writeAsStringSync('${jsonLine(1)}\n');
+        final ended = ReceivePort();
+        await Isolate.spawn(
+          _churn,
+          p.join(logs, 'churn.log'),
+          onExit: ended.sendPort,
+        );
+        addTearDown(() async {
+          File(p.join(logs, 'churn.log.stop')).createSync();
+          await ended.first;
+        });
+        final answers = <int>{};
+        final watch = Stopwatch()..start();
+        while (watch.elapsed < const Duration(seconds: 2)) {
+          final (listed, _, body) = await get('/log-viewer/api/files');
+          expect(listed, 200, reason: body);
+          expect(body, contains('stays.log'));
+          for (final route in ['entries', 'tail', 'download']) {
+            final response = await app.handle(
+              Request.fake(path: '/log-viewer/api/$route?file=churn.log'),
+            );
+            answers.add(response.status);
+            if (route == 'download') {
+              await response.bodyText();
+            }
+          }
+        }
+        expect(answers.difference({200, 404}), isEmpty);
+      },
+      // Windows refuses a file while another opens or deletes it (32, 5): that
+      // is a 500, and not what is meant here.
+      testOn: '!windows',
+    );
+
+    test('the page: Live goes on where its first page ended', () async {
+      app = await boot();
+      final (_, _, page) = await get('/log-viewer');
+      // Older pages leave it, and each event moves it on.
+      expect(page, contains('if (before == null) state.size = data.size;'));
+      expect(page, contains('from: state.size, levels:'));
+      // Read only, not run: an answer for an earlier choice (file, filter)
+      // is thrown away, an error too, and the tail of that choice is closed
+      // before the next page is asked for.
+      String body(String name) {
+        final start = page.indexOf('async function $name() {');
+        return page.substring(start, page.indexOf('\n}\n', start));
+      }
+
+      expect(
+        body('page'),
+        stringContainsInOrder([
+          'const asked = ++state.asked;',
+          "await api('/api/entries?'",
+          'if (asked !== state.asked) return false;',
+          "byId('list')",
+          'catch (e) {',
+          'if (asked !== state.asked) return false;',
+          'status(e.message);',
+        ]),
+      );
+      expect(
+        body('reload'),
+        stringContainsInOrder([
+          'state.source?.close(); state.source = null;',
+          'state.loading = true;',
+          'if (!await page()) return;',
+          'state.loading = false;',
+          'setLive(true)',
+        ]),
+      );
+      // Turned on while the first page is on its way, it waits for that: its
+      // end is where the tail begins.
+      expect(
+        page.substring(page.indexOf('function setLive(on) {')),
+        stringContainsInOrder([
+          "setAttribute('aria-pressed', String(on));",
+          'if (!on || !state.file || state.loading) return;',
+          'new EventSource(',
+        ]),
+      );
+      expect(
+        page,
+        contains('state.size = Number(e.lastEventId) || state.size;'),
+      );
+    });
+
     test('downloads, deletes, the live tail', () async {
       app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
       final file = File(p.join(logs, 'daravel-2026-10-28.log'))
@@ -924,6 +1295,30 @@ void main() {
       );
       expect(file.existsSync(), isFalse);
     });
+
+    test('a delete without a file name deletes nothing', () async {
+      app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
+      final file = File(p.join(logs, 'daravel-2026-10-28.log'))
+        ..writeAsStringSync('${jsonLine(1)}\n');
+      for (final query in ['', '?file=', '?name=old.log']) {
+        final (status, _, _) = await get(
+          '/log-viewer/api/files$query',
+          method: 'DELETE',
+        );
+        expect(status, 404, reason: query);
+        expect(file.existsSync(), isTrue, reason: query);
+      }
+    });
+
+    test(
+      'the page sends the CSRF token of the session with a delete',
+      () async {
+        app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
+        final (_, _, page) = await get('/log-viewer');
+        expect(page, contains("{method: 'DELETE', headers: xsrf()}"));
+        expect(page, contains("{'X-XSRF-TOKEN': decodeURIComponent(m[1])}"));
+      },
+    );
 
     test('closed outside local, every route, middleware or not; the '
         'options still apply once allowed', () async {
@@ -990,4 +1385,108 @@ void main() {
 final class _Allow implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) => next(request);
+}
+
+/// [file], which is gone as it is opened while [armed], with [next] in its
+/// place right after, or already then, so that it [opens].
+final class _Rotating implements File {
+  _Rotating(this.file, this.next, {this.opens = false});
+
+  final bool opens;
+
+  final File file;
+  final String next;
+  bool armed = false;
+  int opened = 0;
+
+  @override
+  Future<int> length() => file.length();
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    opened++;
+    if (!armed) {
+      return file.open(mode: mode);
+    }
+    armed = false;
+    file.writeAsStringSync(next);
+    if (opens) {
+      return file.open(mode: mode);
+    }
+    throw PathNotFoundException(file.path, const OSError('No such file', 2));
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Answers something else than the route did.
+final class _Instead implements Middleware {
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    await next(request);
+    return Response.text('instead');
+  }
+}
+
+/// Writes the log file at [path] and deletes it, over and over, until there
+/// is a file beside it that ends in `.stop`: killed, it could leave the log
+/// open.
+void _churn(String path) {
+  final file = File(path);
+  final stop = File('$path.stop');
+  while (!stop.existsSync()) {
+    try {
+      file
+        ..writeAsStringSync('${jsonLine(2)}\n')
+        ..deleteSync();
+    } on FileSystemException {
+      // Open in the other isolate (Windows).
+    }
+  }
+}
+
+/// A file that counts the bytes read from it. It is only opened and read:
+/// what else is asked of it fails.
+final class _CountedFile implements File {
+  _CountedFile(this._file);
+
+  final File _file;
+  int bytesRead = 0;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _CountedAccess(await _file.open(mode: mode), this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _CountedAccess implements RandomAccessFile {
+  _CountedAccess(this._access, this._counted);
+
+  final RandomAccessFile _access;
+  final _CountedFile _counted;
+
+  @override
+  Future<int> length() => _access.length();
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) async {
+    await _access.setPosition(position);
+    return this;
+  }
+
+  @override
+  Future<Uint8List> read(int count) async {
+    final bytes = await _access.read(count);
+    _counted.bytesRead += bytes.length;
+    return bytes;
+  }
+
+  @override
+  Future<void> close() => _access.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

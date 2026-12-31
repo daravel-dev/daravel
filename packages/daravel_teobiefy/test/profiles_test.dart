@@ -114,6 +114,26 @@ void main() {
       expect(envelope['compression'], 'none');
     });
 
+    test('a key of 32 letters and digits is raw text, although it could be '
+        'base64 of 24 bytes', () async {
+      final text = 'k3y' * 10 + 'ab';
+      for (final (given, expected) in [
+        (text, utf8.encode(text)),
+        (_php.key, base64.decode(_php.key)),
+        ('base64:${_php.key}', base64.decode(_php.key)),
+        // Long enough either way: base64, as before.
+        ('ab' * 32, base64.decode('ab' * 32)),
+        // Said to be base64.
+        ('base64:$text', base64.decode(text)),
+      ]) {
+        expect(
+          TeobiefyKeyRing(legacyKey: given).active().$2,
+          expected,
+          reason: given,
+        );
+      }
+    });
+
     test('kid only with a named key', () async {
       final named = await _profiles(
         keys: {'v2': _php.key},
@@ -230,6 +250,53 @@ void main() {
           _profiles().decodeRequest(broken, TeobiefyProfile.encrypted),
           throwsA(isA<TeobiefyInvalidPayload>()),
           reason: '$broken',
+        );
+      }
+    });
+
+    test('the limit after decompression counts the payload, not the replay '
+        'envelope around it: what a server writes, the same settings '
+        'read', () async {
+      for (final profile in [
+        TeobiefyProfile.compressedEncrypted,
+        TeobiefyProfile.compressedSigned,
+      ]) {
+        final profiles = _profiles(
+          replay: true,
+          store: CacheRepository(MemoryStore()),
+          maxBytes: 10000,
+        );
+        // {"s":"…"} of [bytes] in all; base64 makes a third more of it.
+        Future<Map<String, Object?>> roundTrip(int bytes) async =>
+            profiles.decodeRequest(
+              await profiles.transformResponse({
+                'data': {'s': 'a' * (bytes - 8)},
+              }, profile),
+              profile,
+            );
+        expect((await roundTrip(10000))['s'], hasLength(9992));
+        await expectLater(
+          roundTrip(10001),
+          throwsA(isA<TeobiefyPayloadTooLarge>()),
+        );
+      }
+    });
+
+    test('a payload over the limit is that again when it comes again: it '
+        'is refused before its nonce is taken', () async {
+      final profiles = _profiles(
+        replay: true,
+        store: CacheRepository(MemoryStore()),
+        maxBytes: 10000,
+      );
+      const profile = TeobiefyProfile.compressedEncrypted;
+      final body = await profiles.transformResponse({
+        'data': {'s': 'a' * 10000},
+      }, profile);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          profiles.decodeRequest(body, profile),
+          throwsA(isA<TeobiefyPayloadTooLarge>()),
         );
       }
     });
@@ -385,6 +452,30 @@ void main() {
           contains('v1, v2'),
         ),
       );
+    });
+
+    test('a key of a length no cipher or signature takes is named, by its '
+        'id and never by its value', () async {
+      final hex = 'ab' * 32;
+      final found = await issues(
+        (b) => b.withTeobiefyProfiles(
+          keys: {...keys, 'v3': hex},
+          signingKeys: {'s1': 'too short', 's2': hex},
+        ),
+        {
+          'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          'TEOBIEFY_SIGNING_ACTIVE_KID': 's2',
+          'TEOBIEFY_ENCRYPTION_KEY': 'short as well',
+        },
+      );
+      expect(found.map((i) => i.message), [
+        allOf(contains('TEOBIEFY_ENCRYPTION_KEY, keys v3'), contains('32')),
+        contains('signingKeys s1'),
+      ]);
+      expect({for (final i in found) i.level}, {ConfigIssueLevel.warning});
+      for (final secret in [hex, 'too short', 'short as well']) {
+        expect('$found', isNot(contains(secret)));
+      }
     });
 
     test('nothing to say: an id of a key, the single key, no keys', () async {

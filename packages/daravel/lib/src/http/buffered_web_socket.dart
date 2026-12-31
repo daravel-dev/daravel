@@ -262,7 +262,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
       _abandonedCode = _inner.closeCode;
       _abandonedReason = _inner.closeReason;
     }
-    _closing = true;
+    _takeNoMore();
     _queue.clear();
     _bufferedBytes = 0;
     if (!_gaveUp.isCompleted) {
@@ -313,19 +313,93 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     );
   }
 
+  /// Ends each [addStream] under way.
+  final Set<void Function()> _adding = {};
+
+  /// Whether the end of the socket itself is watched for [_adding], and
+  /// whether it came. Without a frame that was sent nothing else reports it.
+  bool _watched = false;
+  bool _over = false;
+
+  void _watch() {
+    if (_watched) {
+      return; // one listener, however many streams are added
+    }
+    _watched = true;
+    void over(Object? _) {
+      _over = true;
+      _endAdding();
+    }
+
+    unawaited(_inner.done.then<void>(over, onError: over));
+  }
+
+  void _endAdding() {
+    for (final end in [..._adding]) {
+      end();
+    }
+  }
+
+  /// Nothing the application adds goes out from now on.
+  void _takeNoMore() {
+    _closing = true;
+    _endAdding();
+  }
+
+  /// Adds what [stream] gives, until it ends or this socket is closed, from
+  /// whichever side: also when [stream] is silent then.
   @override
-  Future<dynamic> addStream(Stream<dynamic> stream) async {
-    await for (final data in stream) {
-      if (_closing) {
-        break;
+  Future<dynamic> addStream(Stream<dynamic> stream) {
+    final added = Completer<void>();
+    StreamSubscription<dynamic>? source;
+    late final void Function() end;
+    void finish([Object? error, StackTrace? stackTrace]) {
+      if (!_adding.remove(end)) {
+        return; // ended already
       }
-      add(data);
-      // Pull no faster than the socket sends.
-      final feed = _feed;
-      if (feed != null && _queue.isNotEmpty) {
-        await feed.drained();
+      // Not waited for: a generator lets go at its next yield only.
+      source?.cancel().ignore();
+      if (error == null) {
+        added.complete();
+      } else {
+        added.completeError(error, stackTrace);
       }
     }
+
+    end = finish;
+    _adding.add(end);
+    _watch();
+    try {
+      source = stream.listen(
+        (data) {
+          if (_closing) {
+            return;
+          }
+          try {
+            add(data);
+          } on Object catch (error, stackTrace) {
+            finish(error, stackTrace);
+            return;
+          }
+          // Pull no faster than the socket sends.
+          final feed = _feed;
+          if (!_closing && feed != null && _queue.isNotEmpty) {
+            source?.pause(feed.drained());
+          }
+        },
+        onError: finish,
+        onDone: finish,
+      );
+    } on Object catch (error, stackTrace) {
+      finish(error, stackTrace); // listened to before
+    }
+    if (_closing || _over) {
+      finish();
+    }
+    if (added.isCompleted) {
+      source?.cancel().ignore(); // it ended as it was listened to
+    }
+    return added.future;
   }
 
   /// Closes the session from this side with [code] and [reason], once what
@@ -369,7 +443,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     required bool drop,
     Duration grace = closeGrace,
   }) async {
-    _closing = true;
+    _takeNoMore();
     // `dart:io` leaves its ping timer running after a close when the reader
     // stopped as well (a `break` out of `await for`): it held the process
     // for up to two intervals after the server had stopped. The close has
@@ -521,7 +595,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     if (_closing) {
       return; // close() is on its way already
     }
-    _closing = true;
+    _takeNoMore();
     // Unbound, dart:io closes the sink when its target is done; bound, it
     // waits for a close() that nobody would make, and `done` never
     // completes. Make it, once the sink lets go of the feed.
@@ -531,10 +605,12 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     );
   }
 
+  /// An empty frame counts for one: it takes a place in the queue too, which
+  /// would grow without a limit.
   static int _sizeOf(Object frame) => switch (frame) {
-    final String text => text.length,
-    final List<int> bytes => bytes.length,
-    _ => 0,
+    final String text when text.isNotEmpty => text.length,
+    final List<int> bytes when bytes.isNotEmpty => bytes.length,
+    _ => 1,
   };
 }
 

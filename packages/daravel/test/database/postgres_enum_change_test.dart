@@ -393,6 +393,43 @@ void main() {
     });
   }
 
+  test('the list is found after a rename in a migration before', () async {
+    await posts();
+    await schema.table('enum_posts', (t) => t.renameColumn('status', 'state'));
+    expect((await checks()).keys, ['enum_posts_state_check']);
+    await expectLater(insert('archived', column: 'state'), refused);
+    await schema.table(
+      'enum_posts',
+      (t) => t.enumeration('state', ['draft', 'archived']).change(),
+    );
+    await insert('archived', column: 'state');
+    expect((await checks()).keys, ['enum_posts_state_check']);
+  });
+
+  test('the list is found after its table was renamed', () async {
+    await posts();
+    await db.statement(
+      'ALTER TABLE enum_posts ADD CONSTRAINT enum_articles_status_check '
+      'CHECK (id > 0)',
+    );
+    await schema.dropIfExists('enum_articles');
+    addTearDown(
+      () async =>
+          SchemaBuilder(await db.executor()).dropIfExists('enum_articles'),
+    );
+    await schema.rename('enum_posts', 'enum_articles');
+    await schema.table(
+      'enum_articles',
+      (t) => t.enumeration('status', ['draft', 'archived']).change(),
+    );
+    await insert('archived', table: 'enum_articles');
+    await expectLater(insert('published', table: 'enum_articles'), refused);
+    expect((await checks('enum_articles')).keys, [
+      'enum_articles_status_check',
+      'enum_articles_status_check1',
+    ]);
+  });
+
   test('a column renamed there and back keeps the name of its list', () async {
     await posts();
     await schema.table('enum_posts', (t) {

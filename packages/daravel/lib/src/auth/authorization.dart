@@ -312,28 +312,30 @@ final class AuthorizationGate {
   Future<bool> denies(String ability, [List<Object?> args = const []]) async =>
       !(await allows(ability, args));
 
-  /// Every ability allowed.
+  /// Every ability allowed, to one user: who that is, is asked once.
   Future<bool> check(
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
     final captured = _capture();
+    late final user = _resolveUser();
     for (final ability in abilities) {
-      if (!(await _inspect(ability, args, captured)).allowed) {
+      if (!(await _inspect(ability, args, captured, () => user)).allowed) {
         return false;
       }
     }
     return true;
   }
 
-  /// At least one ability allowed.
+  /// At least one ability allowed, to one user as in [check].
   Future<bool> any(
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
     final captured = _capture();
+    late final user = _resolveUser();
     for (final ability in abilities) {
-      if ((await _inspect(ability, args, captured)).allowed) {
+      if ((await _inspect(ability, args, captured, () => user)).allowed) {
         return true;
       }
     }
@@ -362,15 +364,16 @@ final class AuthorizationGate {
   Future<AuthResponse> inspect(
     String ability, [
     List<Object?> args = const [],
-  ]) => _inspect(ability, args, _capture());
+  ]) => _inspect(ability, args, _capture(), _resolveUser);
 
   Future<AuthResponse> _inspect(
     String ability,
     List<Object?> args,
     List<Object?> captured,
+    Future<Authenticatable?> Function() resolveUser,
   ) async {
     try {
-      final user = await _resolveUser();
+      final user = await resolveUser();
       var result = await _raw(user, ability, args, captured);
       for (final hook in _after) {
         final after = await hook(
@@ -461,7 +464,7 @@ final class AuthorizationGate {
 
 /// Middleware `can:ability,param1,param2` — route parameters are passed as
 /// their bound models (see `Router.bind`) or raw strings.
-final class AuthorizeMiddleware implements Middleware {
+final class AuthorizeMiddleware implements RunsAfterBindings {
   /// The `can` middleware: 403 (or the status that the policy gave) unless
   /// [ability] is allowed, with route parameters [params] as arguments.
   const AuthorizeMiddleware(this.ability, [this.params = const <String>[]]);
@@ -481,6 +484,9 @@ final class AuthorizeMiddleware implements Middleware {
 
   /// The route parameters passed to the check.
   final List<String> params;
+
+  @override
+  List<String> get boundParameters => params;
 
   @override
   Future<Response> handle(Request request, Next next) async {

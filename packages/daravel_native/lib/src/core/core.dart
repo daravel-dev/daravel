@@ -38,6 +38,9 @@ final class CoreSocketEvents {
 
   bool _isOpen = false;
 
+  /// A connection that left HTTP: what it is sent asks for no reply.
+  bool _isUpgraded = false;
+
   /// Something was written that nothing has come back for yet.
   bool _waits = false;
 }
@@ -69,7 +72,7 @@ final class CoreFields {
 
   /// Those of [headers], which are written as they are, without a list in
   /// between, but for the length and the framing, which the core writes, and
-  /// `connection` when the answer is to [close]. Only for headers that are
+  /// with [close] for `connection`, which it writes too. Only for headers that are
   /// `isChecked`: the lists in them are the framework's then, so nothing of
   /// an application runs while they are read.
   CoreFields.of(Headers headers, {required this._close})
@@ -80,11 +83,14 @@ final class CoreFields {
   final bool _close;
 
   /// Names and values, in turn.
-  final List<String> _all = <String>[];
+  List<String> _all = const <String>[];
 
-  void add(String name, String value) => _all
-    ..add(name)
-    ..add(value);
+  void add(String name, String value) {
+    if (_all.isEmpty) _all = <String>[];
+    _all
+      ..add(name)
+      ..add(value);
+  }
 
   void _forEach(void Function(String name, String value) each) {
     _headers?.forEachList((name, values) {
@@ -108,7 +114,7 @@ final class CoreFields {
 /// say (answers, bytes) collects in one buffer and goes over with the next
 /// turn; what is ready comes back in one batch.
 final class NativeCore implements Finalizable {
-  NativeCore._(this._handle, this._port) {
+  NativeCore._(this._handle, this._port, int inSize) : _in = DnBuffer(inSize) {
     _useOut(DnBuffer(_outSize));
   }
 
@@ -162,15 +168,30 @@ final class NativeCore implements Finalizable {
 
   bool get isShared => identical(this, _instance);
 
-  static NativeCore? _open() {
+  /// With [inSize] bytes for what comes; another number is for the tests.
+  @visibleForTesting
+  static NativeCore? open([int inSize = _inSize]) => _open(inSize);
+
+  static NativeCore? _open([int inSize = _inSize]) {
     late final NativeCore core;
-    final port = RawReceivePort((Object? _) => core._turn(), 'daravel_native');
+    final port = RawReceivePort((Object? message) {
+      // The helper thread posts a 1, [_schedule] a 0.
+      if (message == 0) core._scheduled = false;
+      core._turn();
+    }, 'daravel_native');
     final handle = dnOpen(port.sendPort.nativePort);
     if (handle == 0) {
       port.close();
       return null;
     }
-    core = NativeCore._(handle, port);
+    try {
+      core = NativeCore._(handle, port, inSize);
+    } catch (_) {
+      // No memory for its buffers.
+      dnClose(Pointer.fromAddress(handle));
+      port.close();
+      rethrow;
+    }
     _closer.attach(core, core._pointer, detach: core);
     port.keepIsolateAlive = false;
     return core;
@@ -178,6 +199,7 @@ final class NativeCore implements Finalizable {
 
   final int _handle;
   final RawReceivePort _port;
+  late final SendPort _toItself = _port.sendPort;
 
   /// The core for a call into the library, which frees it with [close]:
   /// every call takes it from here.
@@ -223,7 +245,7 @@ final class NativeCore implements Finalizable {
     _outData = buffer.data;
   }
 
-  DnBuffer _in = DnBuffer(_inSize);
+  DnBuffer _in;
 
   void _ensure(int more) {
     final need = _length + more;
@@ -272,7 +294,8 @@ final class NativeCore implements Finalizable {
     var at = _length;
     for (var i = 0; i < text.length; i++) {
       final unit = text.codeUnitAt(i);
-      if ((unit < 0x20 && unit != 0x09) || unit == 0x7f || unit > 0xff) {
+      if ((unit < 0x20 || unit > 0x7e) &&
+          (unit < 0x20 && unit != 0x09 || unit == 0x7f || unit > 0xff)) {
         throw FormatException('Invalid HTTP header field value of $name');
       }
       out[at++] = unit;
@@ -441,16 +464,17 @@ final class NativeCore implements Finalizable {
   /// Accepts no new connection from now on, and closes the idle ones.
   void stop() {
     _end(_begin(4, 8));
-    _now();
+    _say();
   }
 
   /// Ends the server: every connection closes, answered or not. The sockets
   /// of clients stay.
   void end() {
+    _heldFor = null; // Its requests end with their connections.
     _end(_begin(12, 8));
     _listening = false;
     _keepAlive();
-    _now();
+    _say();
   }
 
   // ---- plain sockets ----
@@ -458,8 +482,19 @@ final class NativeCore implements Finalizable {
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
 
-  /// Sockets with something written and no answer yet.
+  /// Sockets of clients, such as database drivers, with something written and
+  /// no answer yet. Not those that left HTTP: a WebSocket is sent what nobody
+  /// answers, and would count until its client says something of its own.
   int _waiting = 0;
+
+  /// How much of what is to go over is for pushes to sockets that left HTTP.
+  int _pushed = 0;
+
+  /// Refuses a [port] that is none, in the words of `dart:io`. A record has
+  /// room for the lower 16 bits, which are another port.
+  static void checkPort(int port) {
+    if (port < 0 || port > 0xFFFF) throw ArgumentError('Invalid port $port');
+  }
 
   int connectSocket(
     InternetAddress address,
@@ -468,6 +503,7 @@ final class NativeCore implements Finalizable {
     CoreSocketEvents events,
   ) {
     _core; // Of a closed one nobody would hear.
+    checkPort(port);
     final id = _nextSocket++;
     final isLocal = address.type == InternetAddressType.unix;
     final raw = own(
@@ -501,7 +537,9 @@ final class NativeCore implements Finalizable {
       ..setUint32(at + 24, length, Endian.little)
       ..setUint32(at + 28, 0, Endian.little);
     _end(at);
-    _sockets[id] = events.._isOpen = true;
+    _sockets[id] = events
+      .._isOpen = true
+      .._isUpgraded = true;
     _keepAlive();
     return id;
   }
@@ -515,7 +553,9 @@ final class NativeCore implements Finalizable {
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, count, Endian.little)
       ..setUint32(at + 20, 0, Endian.little);
-    if (!events._waits) {
+    if (events._isUpgraded) {
+      _pushed += _length - at;
+    } else if (!events._waits) {
       events._waits = true;
       _waiting++;
     }
@@ -526,18 +566,23 @@ final class NativeCore implements Finalizable {
     final events = _sockets.remove(id);
     if (events == null) return;
     _answered(events);
-    _keepAlive();
     _id(7, id);
     // Not with the next turn: the isolate may end before (`Isolate.exit`),
     // and the goodbye of a driver and the close must be out by then.
     _say();
+    _keepAlive();
   }
 
   /// Ends what this side sends.
   void shutdownSocket(int id) => _id(9, id);
 
   /// Asks for [CoreSocketEvents.written].
-  void tellSocket(int id) => _id(10, id);
+  void tellSocket(int id) {
+    final at = _length;
+    _id(10, id);
+    // Part of a push: the core says it once all is sent, to the port.
+    if (_sockets[id]?._isUpgraded ?? false) _pushed += _length - at;
+  }
 
   void pauseSocket(int id, {required bool paused}) =>
       _number(8, id, paused ? 1 : 0);
@@ -547,11 +592,22 @@ final class NativeCore implements Finalizable {
   void deafenSocket(int id) => _number(8, id, 2);
 
   /// As with `dart:io`, an open socket or a server keeps the isolate alive.
+  /// So does one that was closed while the core still has something of it to
+  /// send, which `write` has said is taken: `dart:io` leaves that with the
+  /// system. The core gives up on it by itself.
   void _keepAlive() {
-    _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+    final isUsed = _listening || _sockets.isNotEmpty;
+    _isLeaving = !isUsed && _closing > 0;
+    _port.keepIsolateAlive = _isAlive = isUsed || _isLeaving;
     // Not from within a turn, whose batch is being read.
     if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
   }
+
+  /// Whether only closed sockets keep the isolate alive. They end in a turn.
+  bool _isLeaving = false;
+
+  /// Whether [_port] keeps the isolate alive.
+  bool _isAlive = false;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -683,6 +739,23 @@ final class NativeCore implements Finalizable {
   /// Where a failure of the core is told.
   void Function(String message) log = stderr.writeln;
 
+  /// Gives [message] to [log], and to stderr when that throws. That throws too
+  /// once the application has closed it, and while it is flushed: nobody is
+  /// left to tell then, and whoever has something to say goes on all the same.
+  static void tell(void Function(String message) log, String message) {
+    try {
+      log(message);
+    } on Object catch (error) {
+      try {
+        stderr
+          ..writeln(message)
+          ..writeln('(It is said here, for the log failed: $error)');
+      } on Object {
+        // Nobody is left.
+      }
+    }
+  }
+
   /// When it failed last, newest at the end.
   final List<Duration> _failures = [];
   static final Stopwatch _clock = Stopwatch()..start();
@@ -697,18 +770,23 @@ final class NativeCore implements Finalizable {
     _failures
       ..removeWhere((then) => now - then > const Duration(minutes: 1))
       ..add(now);
-    log(
+    tell(
+      log,
       'The native core failed (the reason is on stderr) and was started '
       'anew: this isolate lost $openRequests requests and '
       '${_sockets.length} connections of its clients. Please report it. '
       'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
     );
     if (_failures.length > 3) {
-      log('The native core failed 4 times in a minute: the process ends.');
+      tell(
+        log,
+        'The native core failed 4 times in a minute: the process ends.',
+      );
       exit(70);
     }
-    _waiting = 0;
+    _waiting = _pushed = 0;
     _length = 0;
+    _held = 0;
     _generation++;
     _cutSockets();
     _keepAlive();
@@ -729,7 +807,14 @@ final class NativeCore implements Finalizable {
         ? 54
         : 104;
     for (final events in sockets) {
-      events._isOpen ? events.ended(reset) : events.opened(reset, Uint8List(0));
+      try {
+        events._isOpen
+            ? events.ended(reset)
+            : events.opened(reset, Uint8List(0));
+      } on Object catch (error, stackTrace) {
+        // One listener's error is not another's.
+        Zone.current.handleUncaughtError(error, stackTrace);
+      }
     }
   }
 
@@ -758,35 +843,45 @@ final class NativeCore implements Finalizable {
   bool _scheduled = false;
   bool _closed = false;
   bool get isClosed => _closed;
-  late final void Function() _turnCallback = _scheduledTurn;
 
   void _schedule() {
-    if (_scheduled || _closed) return;
+    // What a batch wants said has its turn as that ends.
+    if (_scheduled || _dispatching || _closed) return;
     _scheduled = true;
     // Through the event loop: the work of the last batch ends first, its
-    // answers go over together, and timers and other ports get a turn. In
-    // the root zone, since it is nobody's work in particular.
-    Zone.root.run(() => Timer.run(_turnCallback));
+    // answers go over together, and timers and other ports get a turn.
+    if (_isAlive) {
+      // A small number: the VM hands it over as it is.
+      _toItself.send(0);
+    } else {
+      _scheduleLast();
+    }
   }
 
-  void _scheduledTurn() {
-    _scheduled = false;
-    _turn();
-  }
+  /// Without a socket or a server the isolate may end before it hears its own
+  /// port: it waits for a timer. In the root zone, since it is nobody's work
+  /// in particular.
+  void _scheduleLast() => Zone.root.run(
+    () => Timer.run(() {
+      _scheduled = false;
+      _turn();
+    }),
+  );
 
-  /// What was said takes effect before this returns. In answer to a batch,
-  /// whose buffer a turn would write over, nothing is fetched.
-  void _now() => _dispatching ? _say() : _turn();
-
-  /// Hands over what was said and fetches nothing, so no listener hears of
-  /// anything meanwhile: what is ready waits for the turn that is scheduled.
+  /// Hands over what was said, which takes effect before this returns, and
+  /// fetches nothing, so no listener hears of anything meanwhile: what is
+  /// ready, and a batch that is held, wait for the turn that is scheduled.
   void _say() {
     if (_closed || _length == 0) return;
     if (_cross(0, 0) == _broken) _failed();
   }
 
+  /// What was said takes effect now, and is heard of in the next turn.
+  void handOver() => _say();
+
   int _cross(int capacity, int budget) {
     final said = _length;
+    _pushed = 0;
     _length = 0;
     final n = dnTurn(_core, _outPointer, said, _in.pointer, capacity, budget);
     if (_out.length > _outKept) _useOut(DnBuffer(_outSize));
@@ -804,17 +899,54 @@ final class NativeCore implements Finalizable {
   int _rest = 0;
   int _resting = 0;
 
+  /// Turns that waited.
+  @visibleForTesting
+  int waits = 0;
+
+  /// The records of a batch that was fetched and is not handed out yet, and
+  /// the server they are for.
+  int _held = 0;
+  CoreHttpEvents? _heldFor;
+
+  /// Whether a batch was fetched and waits to be handed out.
+  @visibleForTesting
+  bool get holdsBatch => _held != 0;
+
+  /// The turn after a batch whose requests are all answered: now, for nobody
+  /// else has anything to say. What it brings is handed out through the event
+  /// loop: the work of the last batch ends first, and timers and other ports
+  /// get a turn. Mostly it brings nothing, and that saves a message.
+  void _turnAtOnce() {
+    final n = _cross(_in.bytes.length, 0);
+    if (_isLeaving) _keepAlive();
+    if (n == 0) return; // The helper posts to the port.
+    // Also [_broken]: listeners hear of that in a turn of its own too.
+    _held = n;
+    _heldFor = http;
+    _schedule();
+  }
+
   void _turn() {
     if (_closed) return;
+    if (_held != 0) {
+      _say();
+      final held = _held; // None, if the core failed at that.
+      final server = _heldFor;
+      _held = 0;
+      _heldFor = null;
+      return _dispatch(held, server);
+    }
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
-    // most as long.
+    // most as long, so a turn that only pushes to sockets that left HTTP does
+    // not wait: there may be thousands a second, and nothing comes of them.
     var budget = 0;
     if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
       if (_resting > 0) {
         _resting--;
-      } else {
+      } else if (_length > _pushed) {
         budget = _budgetUs;
+        waits++;
       }
     }
     final n = _cross(_in.bytes.length, budget);
@@ -826,23 +958,22 @@ final class NativeCore implements Finalizable {
         _rest = 0;
       }
     }
-    _dispatch(n);
+    if (_isLeaving) _keepAlive();
+    _dispatch(n, http);
   }
 
-  void _dispatch(int n) {
+  /// Hands out a batch of [n] bytes, fetched for [server].
+  void _dispatch(int n, CoreHttpEvents? server) {
     if (n == 0) return; // The helper posts to the port.
     if (n == _broken) return _failed();
     if (n < 0) {
       _in = DnBuffer(-n);
-      return _dispatch(dnMore(_core, _in.pointer, -n));
+      return _dispatch(dnMore(_core, _in.pointer, -n), server);
     }
-    // Before the callbacks, so that one that throws loses no turn.
-    _schedule();
     final b = _in.bytes;
     final d = _in.data;
     var at = 0;
     final generation = _generation;
-    final server = http;
     _dispatching = true;
     try {
       while (at < n && generation == _generation) {
@@ -858,6 +989,15 @@ final class NativeCore implements Finalizable {
       }
     } finally {
       _dispatching = false;
+      if (_length > 0 &&
+          openRequests == 0 &&
+          _waiting == 0 &&
+          !_scheduled &&
+          !_closed) {
+        _turnAtOnce();
+      } else {
+        _schedule();
+      }
     }
   }
 

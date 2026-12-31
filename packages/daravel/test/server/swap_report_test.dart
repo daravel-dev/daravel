@@ -176,10 +176,98 @@ void main() {
       });
     }
 
-    test('gets 0 when the path of the server leads to another new one, which '
-        'the line names', () async {
-      expect((await outcome(program: three, before: one, now: two)).code, 0);
+    test('gets 1 when another new one serves, to which the path of the server '
+        'leads by now', () async {
+      final answer = await outcome(program: three, before: one, now: two);
+      expect(answer.code, 1);
+      expect(answer.message, allOf(contains(two), contains(three)));
     });
+  });
+
+  group('a release that asks, with another swap over before it looks,', () {
+    const one = '/srv/app/releases/1/bin/server';
+    const two = '/srv/app/releases/2/bin/server';
+    const three = '/srv/app/releases/3/bin/server';
+
+    /// Release 2 asks; its swap ends as [first], the one after as [second].
+    Future<SwapAnswer> outcome(
+      ({bool swapped, String runs}) first,
+      ({bool swapped, String runs}) second, {
+      String? program = two,
+      List<int> left = const [],
+    }) async {
+      final report = await launcher(program: one);
+      return ask(
+        program: program,
+        launcher: () {
+          for (final (:swapped, :runs) in [first, second]) {
+            report
+              ..swapping()
+              ..ended(
+                swapped: swapped,
+                message: 'Over.',
+                program: runs,
+                left: left,
+              );
+          }
+        },
+      );
+    }
+
+    test('gets 1 when that one put a third release there', () async {
+      final answer = await outcome(
+        (swapped: false, runs: one),
+        (swapped: true, runs: three),
+      );
+      expect(answer.code, 1);
+      expect(answer.message, allOf(contains(two), contains(three)));
+    });
+
+    test('gets 0 when that one was rolled back to it', () async {
+      final answer = await outcome(
+        (swapped: true, runs: two),
+        (swapped: false, runs: two),
+      );
+      expect(answer.code, 0);
+      expect(answer.message, contains(two));
+    });
+
+    for (final runs in [two, three]) {
+      test('gets 2 when a process still runs that should not, whether it '
+          'serves (${runs == two}) or not', () async {
+        final last = (swapped: runs == three, runs: runs);
+        final answer = await outcome(
+          (swapped: true, runs: two),
+          last,
+          left: [1000],
+        );
+        expect(answer.code, 2);
+      });
+    }
+
+    test('gets 2 when it does not say which it is: nothing tells whether it '
+        'serves', () async {
+      final answer = await outcome(
+        (swapped: false, runs: one),
+        (swapped: true, runs: three),
+        program: null,
+      );
+      expect(answer.code, 2);
+      expect(answer.message, contains(three));
+    });
+  });
+
+  test('2 when a process of the release that was rolled back still '
+      'runs', () async {
+    final report = await launcher();
+    expect(
+      await ask(
+        launcher: () => report
+          ..swapping()
+          ..ended(swapped: false, message: 'One is left.', left: [1000]),
+      ),
+      (code: 2, message: 'One is left.'),
+    );
   });
 
   test('2 when the new release has taken over and does not listen any '

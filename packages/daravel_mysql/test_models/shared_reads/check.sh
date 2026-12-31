@@ -44,7 +44,7 @@ trap 'rm -rf -- "$work"' EXIT
 name=$1
 property=${2:-}
 module=Shared
-[[ $name = Kept ]] && module=Kept
+[[ $name = Kept || $name = Limit ]] && module=$name
 [[ -f $name.cfg ]] || { echo "Unknown configuration $name" >&2; exit 2; }
 cp -- "$name.cfg" "$work/One.cfg"
 # mutants.sh gives a changed module.
@@ -63,7 +63,11 @@ cd -- "$work"
 # One worker, when somebody asks for one property: a trace is a shortest one.
 workers=${TLC_WORKERS:-2}
 [[ -n $property || -n ${MODULE:-} ]] && workers=1
-timeout -k 3s "${TLC_TIMEOUT:-900s}" java -Djava.io.tmpdir="$work" \
+# The Java that comes with an IDE of JetBrains (25.0.4) loses some of what it
+# writes to two files at once, unless told so; to others that says nothing. TLC
+# ended with "Division by zero" then.
+timeout -k 3s "${TLC_TIMEOUT:-900s}" java -Djbr.java.io.use.nio=false \
+  -Djava.io.tmpdir="$work" \
   -XX:+UseSerialGC -Xmx"${TLC_HEAP:-2g}" -cp "$jar" tlc2.TLC \
-  -workers "$workers" -lncheck final \
+  -workers "$workers" -fp "${TLC_FP:-27}" -lncheck final \
   -metadir "$work/states" -config One.cfg "$module.tla"

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -12,8 +13,8 @@ abstract interface class EchoAuth {
   /// POSTs `socket_id` and `channel_name` (a form, as Laravel Echo does) to
   /// [endpoint] with `Authorization: Bearer <token>` when [token] gives one.
   ///
-  /// An authorization that takes longer than [timeout] fails (status 0,
-  /// `timeout`). Without a [client], one is made when first needed, used
+  /// An authorization that takes longer than [timeout], the wait for [token]
+  /// included, fails (status 0, `timeout`). Without a [client], one is made when first needed, used
   /// for every authorization and closed by `Echo.disconnect` and when the
   /// connection is lost; a request that fails before any answer began (a
   /// keep-alive socket the server closed) is then sent once more, within
@@ -36,7 +37,8 @@ abstract interface class EchoAuth {
     Duration timeout,
   }) = _HttpAuth.plain;
 
-  /// Asks [authorize], which answers the auth response's JSON map.
+  /// Asks [authorize], which answers the auth response's JSON map; it
+  /// has no time limit but its own.
   factory EchoAuth.custom(
     FutureOr<Map<String, Object?>> Function(String socketId, String channel)
     authorize,
@@ -92,13 +94,11 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
   /// authorizations, closed by [close].
   http.Client? _own;
 
-  /// The socket ids of connections that are gone, oldest first: an
-  /// authorization for one of them sends nothing more. Only the last
-  /// [_goneKept] are kept, which is enough: an authorization lasts
-  /// [timeout] at most. Other connections sharing this authorizer are not
-  /// in it, and go on.
-  final Set<String> _gone = {};
-  static const int _goneKept = 16;
+  /// The connections an authorization is on its way for, by socket id. One
+  /// that is gone ([close]) leaves it, and its authorizations send nothing
+  /// more; those that begin afterwards are for another connection with the
+  /// same id. Other connections sharing this authorizer go on.
+  final Map<String, _Connection> _connections = {};
 
   /// The clients made for a second request, each with the socket id it
   /// authorizes for, while that request is on its way.
@@ -107,12 +107,7 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
   @override
   void close(String? socketId) {
     if (socketId != null) {
-      _gone
-        ..remove(socketId)
-        ..add(socketId);
-      if (_gone.length > _goneKept) {
-        _gone.remove(_gone.first);
-      }
+      _connections.remove(socketId)?.gone = true;
       _second.removeWhere((client, id) {
         if (id != socketId) {
           return false;
@@ -125,34 +120,107 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
     _own = null;
   }
 
-  /// [sending] within [limit], or a [TimeoutException]. A response that
-  /// arrives after that has no reader, and would keep its socket and what
-  /// the server still writes to it: it is read to its end and dropped,
-  /// without waiting for it, and so is the error it may end with. (A
-  /// `Response.fromStream` that runs out of time needs no such care: it
-  /// goes on reading its body to the end, and `timeout` drops its result.)
+  /// [request] sent by [client] within [limit], or a [TimeoutException].
+  /// Then it is aborted, or each one that gets no answer would keep a
+  /// connection. A client of the application may not know that: a response
+  /// that arrives after all has no reader, and would keep its socket and
+  /// what the server still writes to it, so it is cancelled.
   static Future<http.StreamedResponse> _within(
-    Future<http.StreamedResponse> sending,
+    http.Client client,
+    http.Request Function(Future<void> aborted) request,
     Duration limit,
-  ) => sending.timeout(
-    limit,
-    onTimeout: () {
-      sending
-          .then((late) => late.stream.drain<void>())
-          .catchError((Object _) {})
-          .ignore();
-      throw TimeoutException(null);
-    },
-  );
+  ) {
+    final aborted = Completer<void>();
+    final sending = client.send(request(aborted.future));
+    return sending.timeout(
+      limit,
+      onTimeout: () {
+        aborted.complete();
+        sending
+            .then((late) => late.stream.listen(null).cancel())
+            .catchError((Object _) {})
+            .ignore();
+        throw TimeoutException(null);
+      },
+    );
+  }
+
+  /// The most bytes of an answer: far above any `channel_data`.
+  static const int _longest = 1 << 20;
+
+  /// [answered] with its whole body, or a [TimeoutException] when nothing
+  /// is [left]. A body that takes longer, or is too long, is not read on.
+  static Future<http.Response> _read(
+    http.StreamedResponse answered,
+    Duration Function() left,
+    String channel,
+  ) async {
+    final chunks = StreamIterator(answered.stream);
+    final body = BytesBuilder(copy: false);
+    try {
+      while (await chunks.moveNext().timeout(left())) {
+        body.add(chunks.current);
+        if (body.length > _longest) {
+          throw EchoAuthException(
+            channel,
+            answered.statusCode,
+            'longer than 1 MiB',
+          );
+        }
+      }
+    } finally {
+      chunks.cancel().ignore();
+    }
+    return http.Response.bytes(
+      body.takeBytes(),
+      answered.statusCode,
+      headers: answered.headers,
+    );
+  }
 
   @override
   Future<Map<String, Object?>> authorize(
     String socketId,
     String channel,
   ) async {
-    final token = await _token?.call();
-    if (_gone.contains(socketId)) {
+    final connection = _connections.putIfAbsent(socketId, _Connection.new);
+    connection.asking++;
+    try {
+      return await _authorize(connection, socketId, channel);
+    } finally {
+      if (--connection.asking == 0 && !connection.gone) {
+        _connections.remove(socketId);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _authorize(
+    _Connection connection,
+    String socketId,
+    String channel,
+  ) async {
+    // One deadline for the whole authorization, the token and a second
+    // request included.
+    final elapsed = Stopwatch()..start();
+    Duration left() {
+      final left = timeout - elapsed.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
+    final token = switch (_token?.call()) {
+      // A token that comes later than that has no reader, nor has its error.
+      final Future<String?> asked => await asked.timeout(
+        left(),
+        onTimeout: () => throw EchoAuthException(channel, 0, 'timeout'),
+      ),
+      final String? token => token,
+    };
+    if (connection.gone) {
       throw EchoAuthException(channel, 0, 'closed');
+    }
+    // A callback that was busy, not waiting, has met no timeout.
+    if (left() == Duration.zero) {
+      throw EchoAuthException(channel, 0, 'timeout');
     }
     final requestHeaders = {
       'accept': 'application/json',
@@ -160,23 +228,18 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
       if (token != null && token.isNotEmpty) 'authorization': 'Bearer $token',
     };
     final uri = Uri.parse(endpoint);
-    http.Request request() => http.Request('POST', uri)
-      ..headers.addAll(requestHeaders)
-      ..bodyFields = {'socket_id': socketId, 'channel_name': channel};
-    // One deadline for the whole authorization, a second request included.
-    final elapsed = Stopwatch()..start();
-    Duration left() {
-      final left = timeout - elapsed.elapsed;
-      return left > Duration.zero ? left : Duration.zero;
-    }
-
+    http.Request request(Future<void> aborted) =>
+        http.AbortableRequest('POST', uri, abortTrigger: aborted)
+          ..headers.addAll(requestHeaders)
+          ..bodyFields = {'socket_id': socketId, 'channel_name': channel};
     final http.Response response;
     http.Client? second;
     try {
       http.StreamedResponse answered;
       try {
         answered = await _within(
-          (client ?? (_own ??= http.Client())).send(request()),
+          client ?? (_own ??= http.Client()),
+          request,
           left(),
         );
       } on http.ClientException {
@@ -188,7 +251,7 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
         // the requests still using it. A client the application gave is
         // not asked twice, and nothing is sent for a connection that is
         // gone.
-        if (client != null || _gone.contains(socketId)) {
+        if (client != null || connection.gone) {
           rethrow;
         }
         if (left() == Duration.zero) {
@@ -196,13 +259,15 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
         }
         second = http.Client();
         _second[second] = socketId;
-        answered = await _within(second.send(request()), left());
+        answered = await _within(second, request, left());
       }
       // The endpoint answered: a body that fails from here on is an error,
       // not a reason to ask again.
-      response = await http.Response.fromStream(answered).timeout(left());
+      response = await _read(answered, left, channel);
     } on TimeoutException {
       throw EchoAuthException(channel, 0, 'timeout');
+    } on EchoAuthException {
+      rethrow;
     } on Object catch (error) {
       throw EchoAuthException(channel, 0, '$error');
     } finally {
@@ -224,6 +289,15 @@ final class _HttpAuth implements EchoAuth, ClosableEchoAuth {
     }
     return checkedAuthorization(channel, decoded, status);
   }
+}
+
+/// A connection that authorizations are on their way for.
+final class _Connection {
+  /// How many.
+  int asking = 0;
+
+  /// Whether it is closed.
+  bool gone = false;
 }
 
 final class _CustomAuth implements EchoAuth {

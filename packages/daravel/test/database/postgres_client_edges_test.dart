@@ -842,7 +842,9 @@ void main() {
   });
 
   group('A session that is made good again', () {
-    const limit = Duration(seconds: 1);
+    // Room for a slow machine to connect: what is tested is one of these, not
+    // two.
+    const limit = Duration(seconds: 3);
 
     test('and does not answer costs its user the connect timeout, not two of '
         'them', () async {

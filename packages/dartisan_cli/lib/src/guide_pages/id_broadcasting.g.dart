@@ -463,8 +463,8 @@ await Broadcast.send(
 Echo.encryptedPrivate('orders.7').listen('.secret', (e) => { /* sudah didekripsi */ });
 ```
 
-Kunci yang sama berlaku untuk `BROADCAST_CONNECTION=reverb` atau `pusher`:
-Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
+Kunci yang sama berlaku untuk `BROADCAST_CONNECTION=reverb`, dan untuk
+`pusher` sebagai `PUSHER_ENCRYPTION_MASTER_KEY_BASE64`: Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
@@ -642,8 +642,8 @@ ada di isolate itu diumumkan ke subscriber lain dengan
 keluar. Stream server-sent event mendapat `retry:` acak 1 sampai 5 detik
 sebelum berakhir saat shutdown, dengan alasan yang sama seperti drain
 spread. `/metrics` menghitung penolakan di `reverb_rejected_total{reason}`
-(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`) dan
-`reverb_rate_limited_total{app}`; client yang lambat ada di
+(`connection_quota`, `rate_limit`, `client_event_rate`, `channel_limit`,
+`presence_limit`, `presence_user`) dan `reverb_rate_limited_total{app}`; client yang lambat ada di
 `realtime_slow_clients_total`. `Channels.private('orders.7')`,
 `Channels.presence(...)` dan `Channels.encrypted(...)` menuliskan prefix-nya.
 
@@ -653,11 +653,15 @@ mendapat `pusher:error` dan koneksinya ditutup dengan `4100` (over
 capacity), sehingga Echo tersambung ulang setelah backoff; channel yang
 tertinggal karena `leave` gagal dicoba sekali lagi dan dicatat di log, dan
 tidak pernah membuat channel lain dari koneksi itu tetap ter-subscribe.
+Bila percobaan kedua pun gagal, driver `database` menghapus member itu pada
+heartbeat berikutnya yang sampai ke database.
 Hal yang sama terjadi bila penyimpanan itu tidak menjawab (menunggu kunci,
 atau macet): setelah 30 detik, atau begitu event channel itu yang menunggu
-subscription melebihi `REVERB_MAX_BUFFERED_BYTES`. Client yang pergi
-sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis mati)
-dijalankan lagi oleh client berikutnya.
+subscription melebihi `REVERB_MAX_BUFFERED_BYTES`; untuk unsubscribe atau
+client event, 30 detik setelah client mengirim pesan lain. Client yang pergi
+sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis atau
+database mati) dijalankan lagi oleh client berikutnya; selama proses mulainya
+macet, client ditolak dengan `4100` begitu proses itu sudah berjalan 30 detik.
 
 ## Beberapa aplikasi
 
@@ -699,7 +703,8 @@ entri `config/reverb.php` Reverb dalam JSON (`app_id`, `key`, `secret`,
 `allowed_origins`, `max_connections`, `max_message_size`,
 `activity_timeout`, `rate_limiting`), dilayani di samping aplikasi
 `REVERB_APP_*`; dengan `REVERB_APPS_PROVIDER=database`, aplikasi dibaca dari
-tabel `reverb_apps` (`CreateReverbAppsTable`), dan setiap baris disimpan 60
+tabel `reverb_apps` (tambahkan `const CreateReverbAppsTable()` ke
+`bootstrap/migrations.dart`, lalu migrate), dan setiap baris disimpan 60
 detik di isolate yang membacanya (`REVERB_APPS_CACHE_TTL`). Pemeriksaan
 konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
 memperingatkan secret di bawah 32 byte.
@@ -805,8 +810,8 @@ origin, kuota, dan batas setiap aplikasi, tanpa secret-nya), dan **Workers**
 (koneksi per worker isolate). Tombol **Restart servers** mengirim
 `reverb:restart`. Angkanya berasal dari `/metrics`: dari aplikasi itu
 sendiri bila Echo tersambung ke port HTTP-nya, atau, bila `reverb:start`
-berjalan terpisah, dari server WebSocket di `REVERB_METRICS_URL`
-(`http://127.0.0.1:8080/metrics`, dengan `METRICS_TOKEN` bila di-set; hanya
+berjalan terpisah, dari server WebSocket bila `REVERB_METRICS_URL` diisi
+alamatnya (misalnya `http://127.0.0.1:8080/metrics`, dengan `METRICS_TOKEN` bila di-set; hanya
 http atau https, dibaca dalam 2 detik, dan ditampilkan sebagai "Metrics
 unreachable" bila tidak menjawab, tanpa URL atau token).
 Halaman ini diperbarui lewat server-sent events (`GET /reverb/api/stream`,

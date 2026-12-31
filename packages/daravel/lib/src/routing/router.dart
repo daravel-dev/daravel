@@ -776,6 +776,11 @@ final class Router {
       if (!route.takeEarlyResolution()) {
         route.resolveMiddleware(registry);
       }
+      if (hasBindings) {
+        route.ensureBindingsPrecedeReaders(
+          (param) => _binders.containsKey(param) || _models.containsKey(param),
+        );
+      }
       final name = route.routeName;
       if (name != null && !names.add(name)) {
         throw StateError('Duplicate route name [$name].');

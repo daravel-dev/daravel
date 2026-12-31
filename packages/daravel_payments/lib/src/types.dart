@@ -252,12 +252,13 @@ final class InvalidPaymentSignatureException extends HttpException {
   ]) : super(401, message);
 }
 
-/// A gateway refused a request or could not be reached.
+/// A gateway refused a request, or its answer cannot be used.
 final class PaymentGatewayException extends DaravelException {
   /// The gateway refused a call: [status] and [body].
   const PaymentGatewayException(super.message, {this.status, this.body});
 
-  /// The HTTP status.
+  /// The HTTP status of the answer. Null from [PaymentGateway.status] says that
+  /// the gateway knows no such payment.
   final int? status;
 
   /// The response body.
@@ -274,7 +275,15 @@ abstract interface class PaymentGateway {
 
   /// Asks the gateway where the payment is now (reconciliation).
   /// [reference] is the [PaymentCheckout.reference] when the gateway needs
-  /// it rather than the order id.
+  /// it rather than the order id. One that cannot do without says so with
+  /// `ArgumentError.notNull('reference')`: a payment that has none is then
+  /// left as it is.
+  ///
+  /// A [PaymentGatewayException] without a [PaymentGatewayException.status],
+  /// or with 404, says that the gateway knows no such payment: one that is
+  /// still `PaymentRecord.starting` is `failed` after a day and an hour of
+  /// that. Any other error reaches who asked, so give an answer that cannot be
+  /// read its status, and let the error of a connection through.
   Future<PaymentEvent> status(String orderId, {String? reference});
 
   /// Verifies a webhook ([InvalidPaymentSignatureException] when it is
@@ -331,10 +340,17 @@ const Set<String> _threeDecimalCurrencies = {'BHD', 'JOD', 'KWD', 'OMR', 'TND'};
 /// two.
 int toMinorUnits(num amount, String currency) {
   final code = currency.toUpperCase();
-  if (zeroDecimalCurrencies.contains(code)) {
-    return amount.round();
+  final whole = zeroDecimalCurrencies.contains(code);
+  if (whole && amount is int) {
+    return amount;
   }
   final hundredths = _hundredths(amount);
+  if (whole) {
+    // The column's two decimals first, then none: what is sent and what is
+    // read back from the order are the same.
+    final units = (hundredths.abs() + 50) ~/ 100;
+    return hundredths.isNegative ? -units : units;
+  }
   return _threeDecimalCurrencies.contains(code) ? hundredths * 10 : hundredths;
 }
 

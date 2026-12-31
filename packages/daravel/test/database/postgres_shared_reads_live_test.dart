@@ -871,8 +871,10 @@ void main() {
           ),
           sslMode: pg.SslMode.disable,
           securityContext: null,
-          connectTimeout: const Duration(seconds: 5),
-          queryTimeout: const Duration(seconds: 10),
+          // Longer than the test has: a close that waits for a word of the
+          // server until then is found, and a busy server is not.
+          connectTimeout: const Duration(minutes: 5),
+          queryTimeout: const Duration(minutes: 5),
           applicationName: 'last word',
           maxConnections: 1,
           onOpen: (_) async {},
@@ -902,17 +904,25 @@ void main() {
           })
           .then<Object?>((_) => null, onError: (Object e) => e);
       final backend = await pid.future;
+      // Before anything that may wait for ever: a session that goes on is ended
+      // for the others then. One that is gone is not found.
+      addTearDown(
+        () => admin.select(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
+          "WHERE pid = \$1::int AND application_name = 'last word'",
+          [backend],
+        ),
+      );
       await Future<void>.delayed(Duration(milliseconds: round));
       await connection.close(force: true);
       expect(await work, isNotNull);
-      final watch = Stopwatch()..start();
+      // Until the session is gone, however busy the server is: one that goes
+      // on keeps the test from its end.
       while ((await admin.select(
         'SELECT 1 FROM pg_stat_activity WHERE pid = \$1::int',
         [backend],
       )).isNotEmpty) {
-        if (watch.elapsed > const Duration(seconds: 5)) {
-          fail('The session goes on.');
-        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       expect(await admin.select(read, [id]), isEmpty);
     }

@@ -259,6 +259,60 @@ void main() {
     },
   );
 
+  test(
+    'check, any and none ask for the user once, for all abilities',
+    () async {
+      for (final (name, ask, answer) in [
+        (
+          'check',
+          (AuthorizationGate gate) => gate.check(['read', 'publish']),
+          false,
+        ),
+        (
+          'any',
+          (AuthorizationGate gate) => gate.any(['nothing', 'publish']),
+          false,
+        ),
+        (
+          'none',
+          (AuthorizationGate gate) => gate.none(['nothing', 'publish']),
+          true,
+        ),
+      ]) {
+        Authenticatable current = owner;
+        var asked = 0;
+        final gate = AuthorizationGate(
+          userResolver: () async {
+            asked++;
+            return current;
+          },
+        );
+        // While the first ability is checked, the request gets another user.
+        Future<bool> meanwhile(bool answer) async {
+          current = admin;
+          await null;
+          return answer;
+        }
+
+        gate
+          ..define('read', (user, _) => meanwhile(identical(user, owner)))
+          ..define('nothing', (user, _) => meanwhile(false))
+          ..define('publish', (user, _) => identical(user, admin));
+        expect(await ask(gate), answer, reason: name);
+        expect(asked, 1, reason: name);
+      }
+      var asked = 0;
+      final none = AuthorizationGate(
+        userResolver: () async {
+          asked++;
+          return owner;
+        },
+      );
+      expect(await none.check([]), isTrue);
+      expect(asked, 0, reason: 'nobody is asked for without an ability');
+    },
+  );
+
   group('beforeWith reads its value when the check is asked for', () {
     late AuthorizationGate gate;
     var current = 'one';

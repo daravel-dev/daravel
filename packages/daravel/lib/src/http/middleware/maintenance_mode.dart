@@ -37,7 +37,8 @@ import '../serve_clock.dart';
 /// A [driver] other than the `down` file (a cache store) is read in the
 /// background once its state is known: requests are answered from the
 /// state read last and never wait for the store. Only the first read is
-/// waited for. When the store cannot be read, the state read last is
+/// waited for, up to [readTimeout]. When the store cannot be read, or does
+/// not answer in that time, the state read last is
 /// kept, so an outage neither brings a site that is down back up nor takes
 /// a site that is up down. Before any read has succeeded, the application
 /// answers as down (503, with only the health routes and [except] open:
@@ -46,7 +47,8 @@ import '../serve_clock.dart';
 /// error, and the read that succeeds after it as a notice. Laravel's
 /// middleware reads the store on every request and lets the error fail
 /// that request. The `down` file is read in place, as before: it is always
-/// known, and an error reading it fails the request.
+/// known, and an error reading it fails the request, unless it is one for a
+/// health route or an [except] path.
 final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// Answers 503 while the `down` file [mode] exists.
   PreventRequestsDuringMaintenance(
@@ -64,6 +66,7 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
     this.driver, {
     this._except = const <String>{},
     this.checkInterval = const Duration(seconds: 1),
+    this.readTimeout = const Duration(seconds: 5),
   }) : _file = switch (driver) {
          FileBasedMaintenanceMode(:final file) => file,
          _ => null,
@@ -87,6 +90,11 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
 
   /// How often the maintenance state is read.
   final Duration checkInterval;
+
+  /// How long one read of a [driver] that is no file may take. A longer one
+  /// is a read that failed: a store that never answers would otherwise keep
+  /// every request waiting for the first read, and the state for ever after.
+  final Duration readTimeout;
 
   /// The bypass cookie's name.
   static const String cookieName = 'daravel_maintenance';
@@ -114,7 +122,7 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// ignored.
   Future<void> _read() async {
     try {
-      final state = await driver.read();
+      final state = await driver.read().timeout(readTimeout);
       _state = state;
       _known = true;
       if (_failing) {
@@ -175,7 +183,14 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
     final file = _file;
     if (file != null) {
       if (_due) {
-        _state = file.read();
+        try {
+          _state = file.read();
+        } on FileSystemException {
+          if (_except.contains(request.path)) {
+            return null;
+          }
+          rethrow;
+        }
         _checked();
       }
       return _answer(_state, request);

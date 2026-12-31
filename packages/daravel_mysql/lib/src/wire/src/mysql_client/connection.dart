@@ -160,6 +160,11 @@ class MySQLConnection {
   /// (work the callback left running does not join a later transaction).
   final Object _transactionZoneKey = Object();
 
+  /// Daravel: the connection of the [transactional] whose callback runs here.
+  static MySQLConnection? get ofTransaction =>
+      Zone.current[_ofTransaction] as MySQLConnection?;
+  static final Object _ofTransaction = Object();
+
   /// Daravel: the [inOneTurn] that has the turn now, and the zone key under
   /// which its commands know that they belong to it.
   Object? _sharedTurn;
@@ -365,7 +370,7 @@ class MySQLConnection {
     // during a TLS handshake the server never answers (see RawSocketAdapter).
     // Daravel: a plain connection may be the native engine's. Who overrides
     // the sockets of a zone wants those.
-    final Socket socket = !secure && IOOverrides.current != null
+    final Socket socket = !secure && ClientSockets.overridden
         ? await Socket.connect(host, port, timeout: socketTimeout)
         : RawSocketAdapter(
             await ClientSockets.connect(
@@ -629,6 +634,10 @@ class MySQLConnection {
   /// does not say so (1205, by `innodb_rollback_on_timeout`): what is sent
   /// next would then be saved at once.
   bool _mayBeRolledBack = false;
+
+  /// Daravel: such an error of the running transaction, until the server has
+  /// said what it did ([_askWhetherEnded]).
+  MySQLServerException? _lockTimeout;
 
   /// How the callback has ended the transaction, as [_Seen] tells it.
   final BodyEnds ends = BodyEnds(SqlDialect.mysql);
@@ -1294,9 +1303,11 @@ class MySQLConnection {
     }
     Future<IResultSet> run() => _execute(query, params, false, null,
         numbers: numbers, rows: rows, isScript: isScript);
-    return _inOwnTransaction
-        ? _serialized(() => closingAfter(run(), limit, late))
-        : closingAfter(_serialized(run), limit, late);
+    if (_inOwnTransaction) {
+      return _serialized(() => closingAfter(run(), limit, late));
+    }
+    final waits = _commandTail != null || _transactionGate != null;
+    return closingAfter(_serialized(run), limit, late, waits: waits);
   }
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
@@ -1365,7 +1376,10 @@ class MySQLConnection {
       return null;
     }
     final inTransaction = _transactionGate != null;
-    if (inTransaction && (!_inOwnTransaction || _transactionEndedBy != null)) {
+    if (inTransaction &&
+        (!_inOwnTransaction ||
+            _transactionEndedBy != null ||
+            _lockTimeout != null)) {
       return null;
     }
     if (inTransaction &&
@@ -1694,6 +1708,10 @@ class MySQLConnection {
     var discardResults = false;
     var streamClosed = false;
 
+    // Daravel: the first result when it has no rows and others follow, one of
+    // which may be an error: told once all are there.
+    EmptyResultSet? first;
+
     void closeStream() {
       if (sink != null && !streamClosed) {
         streamClosed = true;
@@ -1725,6 +1743,7 @@ class MySQLConnection {
       }
       state = 4;
       _markConnectionEstablished();
+      if (first case final result?) completer.complete(result);
       closeStream();
     }
 
@@ -1796,9 +1815,7 @@ class MySQLConnection {
             if (type == MySQLGenericPacketType.ok) {
               final ok = MySQLPacket.decodeGenericPacket(data).payload
                   as MySQLPacketOK;
-              if (!discardResults) {
-                completer.complete(EmptyResultSet(okPacket: ok));
-              }
+              if (!discardResults) first = EmptyResultSet(okPacket: ok);
               endResult(ok.statusFlags);
               return;
             }
@@ -1896,7 +1913,7 @@ class MySQLConnection {
     try {
       _boundaryLimit = limit;
       return await runZoned(() => _runTransaction(callback, rollbackLimit),
-          zoneValues: {_transactionZoneKey: gate});
+          zoneValues: {_transactionZoneKey: gate, _ofTransaction: this});
     } finally {
       _transactionGate = null;
       gate.complete();
@@ -1984,12 +2001,45 @@ class MySQLConnection {
   Future<T> _inTransactionOf<T>(
       Future<T> Function() command, bool always) async {
     if (!_inOwnTransaction) return command();
+    if (_lockTimeout case final error? when !always) {
+      await _askWhetherEnded(error);
+    }
     if (_transactionEndedBy case final error? when !always) throw _ended(error);
     try {
       return await command();
     } on MySQLServerException catch (error) {
       _noteErrorInTransaction(error);
       rethrow;
+    }
+  }
+
+  /// Asks, before anything more of the callback or the `COMMIT` is sent,
+  /// whether the server has rolled the transaction back at [error], a 1205: it
+  /// does with `innodb_rollback_on_timeout`, and says so only in its next
+  /// answer. A write that got that answer would be saved, whatever becomes of
+  /// the rest. Only a transaction that has met a 1205 pays for this.
+  ///
+  /// When the question fails, its error is that of the statement that waits
+  /// for it, and the next one asks again.
+  Future<void> _askWhetherEnded(MySQLServerException error) async {
+    final wasEnding = _isEnding;
+    _isEnding = true; // No statement of the callback.
+    try {
+      final asked = _execute("DO 0", null, false, null);
+      await switch (_boundaryLimit) {
+        null => asked,
+        final limit => closingAfter(
+            asked, limit, () => TimeoutException('No answer to DO 0', limit)),
+      };
+    } finally {
+      _isEnding = wasEnding;
+    }
+    _lockTimeout = null;
+    if (transactionOpen) {
+      _mayBeRolledBack = false;
+      ends.answered(isOpen: true);
+    } else {
+      _transactionEndedBy ??= error;
     }
   }
 
@@ -2017,7 +2067,11 @@ class MySQLConnection {
 
   void _noteErrorInTransaction(MySQLServerException error) {
     if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
-    if (error.errorCode == _lockWaitTimeout) _mayBeRolledBack = true;
+    if (error.errorCode == _lockWaitTimeout) {
+      _mayBeRolledBack = true;
+      // Not open before it, it has not ended here.
+      if (_tellsOpen && transactionOpen) _lockTimeout = error;
+    }
     if (transactionOpen && !identical(error, _endedNothing)) {
       _failedWhileOpen = true;
     }
@@ -2107,7 +2161,7 @@ class MySQLConnection {
       Duration? rollbackLimit) async {
     _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
-    _transactionEndedBy = _endedNothing = null;
+    _transactionEndedBy = _endedNothing = _lockTimeout = null;
     _callbackEnded = false;
     _transactionFailedAt = null;
     _isEnding = true; // Not of the callback yet.
@@ -2541,17 +2595,21 @@ class MySQLConnection {
   /// Daravel: [running], what a command of this connection gives. Once
   /// [limit] has passed since this call, the socket is closed instead, and
   /// the future fails with what [late] gives.
+  ///
+  /// With [waits] it is behind other commands, whose limits come and go on
+  /// [_timeLimit] before it is sent.
   Future<T> closingAfter<T>(
     Future<T> running,
     Duration limit,
-    Object Function() late,
-  ) {
+    Object Function() late, {
+    bool waits = false,
+  }) {
     Future<Never> stop() async {
       _socket.destroy();
       throw late();
     }
 
-    return _timeLimit.isRunning
+    return waits || _timeLimit.isRunning
         // Behind another command, whose time counts first.
         ? running.timeout(limit, onTimeout: stop)
         : _limited(running, limit, stop);
@@ -2596,7 +2654,9 @@ class MySQLConnection {
     // connection is ready for the next command when the error is thrown.
     try {
       if (mayKill == null) {
-        await _killRunningQuery();
+        if (await _killRunningQuery() == _Kill.unknown) {
+          throw MySQLClientException("Nobody knows whether it was stopped");
+        }
       } else if (await _killRunningQuery(mayKill).timeout(_stopGrace) !=
           _Kill.done) {
         throw MySQLClientException("Query not stopped");
@@ -2682,13 +2742,17 @@ class MySQLConnection {
   /// MySQL protocol has no in-band cancel). Errors are ignored.
   ///
   /// Daravel: with [_Kill.unknown], and after a timeout of this future, it may
-  /// still stop something, so the connection must be closed then.
+  /// still stop something, so the connection must be closed then. The second
+  /// connection is closed [_stopGrace] after it was opened, whatever the server
+  /// has not answered by then: else each statement past its time would leave
+  /// one behind.
   ///
   /// [onSend] is called when it goes out.
   Future<_Kill> _killRunningQuery(
       [MayKill? mayKill, void Function()? onSend]) async {
     if (_serverConnectionId == 0) return _Kill.none;
     MySQLConnection? killer;
+    Timer? limit;
     var isSent = false;
     try {
       // The host as given, not the resolved address: the certificate names
@@ -2707,6 +2771,8 @@ class MySQLConnection {
         serverPublicKey: _serverPublicKey,
         socketTimeout: _socketTimeout,
       );
+      final socket = killer.getSocket;
+      limit = Timer(_stopGrace, () => socket().destroy());
       await killer.connect();
       if (mayKill != null && !await mayKill(killer, _serverConnectionId)) {
         return _Kill.none;
@@ -2724,6 +2790,7 @@ class MySQLConnection {
       try {
         await killer?.close();
       } catch (_) {}
+      limit?.cancel();
     }
   }
 

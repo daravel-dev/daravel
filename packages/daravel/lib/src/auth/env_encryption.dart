@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../foundation/env.dart';
 import 'encryption.dart';
 
 /// Laravel-compatible encrypted environment files (`.env.encrypted`), as
@@ -107,18 +108,20 @@ final class EnvironmentEncrypter {
         utf8.decode(bytes.sublist(length)) != '";') {
       throw const DecryptException('The encrypted environment is invalid.');
     }
-    return utf8.decode(bytes.sublist(0, length));
+    return Encrypter.decodeText(bytes.sublist(0, length));
   }
 
   /// Non-empty, non-comment entries of a dotenv file, with quoted values
-  /// that span several lines joined (phpdotenv's `Lines::process`).
+  /// that span several lines joined (phpdotenv's `Lines::process`). A value
+  /// ends where [Env.parse] ends it, at the first quote that is not escaped:
+  /// one behind it, in a comment, opens nothing.
   static List<String> _entries(String contents) {
     final entries = <String>[];
     String? open;
     for (final line in contents.split(RegExp(r'\r\n|\r|\n'))) {
       if (open != null) {
         open = '$open\n$line';
-        if (_quoteCount(line).isOdd) {
+        if (Env.closesQuote(line, 0)) {
           entries.add(open);
           open = null;
         }
@@ -129,10 +132,10 @@ final class EnvironmentEncrypter {
         continue;
       }
       final separator = line.indexOf('=');
-      final value = separator == -1 ? '' : line.substring(separator + 1);
-      final opensQuote =
-          value.trimLeft().startsWith('"') && _quoteCount(value).isOdd;
-      if (opensQuote) {
+      final value = separator == -1
+          ? ''
+          : line.substring(separator + 1).trimLeft();
+      if (value.startsWith('"') && !Env.closesQuote(value, 1)) {
         open = line;
       } else {
         entries.add(line);
@@ -143,7 +146,4 @@ final class EnvironmentEncrypter {
     }
     return entries;
   }
-
-  static int _quoteCount(String value) =>
-      RegExp(r'(?<!\\)"').allMatches(value).length;
 }

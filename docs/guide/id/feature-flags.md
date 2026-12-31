@@ -10,10 +10,10 @@ dengan cara itulah sebuah fitur bisa berpindah dari satu framework ke yang
 lain.
 
 ## Mendefinisikan dan mengecek
-<!-- sha256:5bf81cd45b51 -->
+<!-- sha256:a0ac726b2e83 -->
 
-Definisikan fitur saat boot, misalnya di service provider atau
-`bootstrap/app.dart`:
+Definisikan fitur saat boot: di `boot` sebuah service provider, atau di
+`withBindings((_) { ... })` di `bootstrap/app.dart`:
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-define -->
 ```dart

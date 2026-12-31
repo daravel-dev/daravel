@@ -157,7 +157,11 @@ void limitedWriteTests(DatabaseOpener open) {
 
   Future<List<Object?>> viewed() => ids((q) => q.where('views', '>', 0));
 
-  Future<void> refused(Future<Object?> Function() write, String what) async {
+  Future<void> refused(
+    Future<Object?> Function() write,
+    String what, {
+    List<int> viewedBefore = const [],
+  }) async {
     await expectLater(
       write,
       throwsA(
@@ -169,7 +173,7 @@ void limitedWriteTests(DatabaseOpener open) {
       ),
     );
     expect(await ids(), [1, 2, 3, 4, 5, 6]);
-    expect(await viewed(), isEmpty);
+    expect(await viewed(), viewedBefore);
   }
 
   group('limit', () {
@@ -436,6 +440,40 @@ void limitedWriteTests(DatabaseOpener open) {
     });
   });
 
+  test('an order by an alias reads it however the alias is written', () async {
+    // The alias has the name of a column, which sorts the other way round.
+    await posts().update({'views': RawExpression('id')});
+    final last = <String, QueryBuilder Function()>{
+      for (final alias in [
+        'views /* shown */',
+        'views -- shown\n',
+        '/* it\'s */ views',
+        if (mysql) ...['views # shown\n', "/* */ views # it's\n"],
+      ])
+        alias: () => posts().selectRaw('id, 10 - id AS $alias'),
+    };
+    var left = 6;
+    for (final MapEntry(key: alias, value: selected) in last.entries) {
+      final query = selected().orderBy('views').limit(1);
+      expect((await query.get()).single['id'], left, reason: alias);
+      if (mysql) {
+        await refused(query.delete, 'alias', viewedBefore: [1, 2, 3, 4, 5, 6]);
+        continue;
+      }
+      expect(await query.delete(), 1);
+      expect(await ids(), hasLength(--left), reason: alias);
+      expect(await posts().max('id'), left, reason: alias);
+    }
+    if (!mysql) {
+      await posts()
+          .selectRaw('id, 10 - id AS views')
+          .orderByRaw('/* it\'s */ views')
+          .limit(1)
+          .delete();
+      expect(await ids(), [1, 2]);
+    }
+  });
+
   test('offset() skips rows, or is refused on MySQL', () async {
     if (mysql) {
       await refused(
@@ -700,6 +738,21 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(await ids(), [1, 2, 4, 5, 6]);
     });
 
+    test("SQLite's max() of several values may order the rows", () async {
+      if (db.dialectOf() != SqlDialect.sqlite) {
+        return;
+      }
+      for (final call in ['max(id, (select 0))', 'MIN(id, (select 9), 8)']) {
+        final last = await posts().max('id');
+        final query = posts()
+            .selectRaw('$call as ranked')
+            .orderBy('ranked', 'desc')
+            .limit(1);
+        expect(await query.delete(), 1, reason: call);
+        expect(await posts().where('id', last).count(), 0, reason: call);
+      }
+    });
+
     test('a selected aggregate that no order reads is left out', () async {
       final query = posts().selectRaw('count(*) as total').orderBy('id');
       expect(await query.limit(2).delete(), 2);
@@ -912,6 +965,51 @@ void main() {
           'WHERE ${q}status$q = $second',
         );
         expect(update.bindings, [2, 'x']);
+      }
+    });
+
+    test("an alias beside MySQL's own comment is seen there", () {
+      for (final list in [
+        '10 - id AS n # shown\n, id',
+        "id, 10 - id n # it's",
+      ]) {
+        final query = jobs().selectRaw(list).orderBy('n').limit(1).ast;
+        for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+          expect(
+            () => QueryGrammar.forDialect(dialect).compileDelete(query),
+            throwsUnsupportedError,
+            reason: list,
+          );
+        }
+      }
+    });
+
+    test("nor is an order in MariaDB's own comment lost", () {
+      final query = jobs()
+          .selectRaw('id, 10 - id AS n')
+          .orderByRaw('/*M! n */')
+          .limit(1);
+      expect(
+        () => QueryGrammar.forDialect(.mariadb).compileDelete(query.ast),
+        throwsUnsupportedError,
+      );
+    });
+
+    test("a position beside MySQL's own comment is seen there", () {
+      for (final order in ['1 # the first\n', '# the first\n 1 desc', '1 #']) {
+        final queries = [
+          jobs().orderByRaw(order).limit(1),
+          jobs().orderBy(RawExpression(order)).limit(1),
+        ];
+        for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+          for (final query in queries) {
+            expect(
+              () => QueryGrammar.forDialect(dialect).compileDelete(query.ast),
+              throwsUnsupportedError,
+              reason: order,
+            );
+          }
+        }
       }
     });
 

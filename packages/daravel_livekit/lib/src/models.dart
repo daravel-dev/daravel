@@ -147,7 +147,11 @@ final class LivekitParticipant {
 }
 
 /// What a participant may do, changed with
-/// `RoomServiceClient.updateParticipant`.
+/// `RoomServiceClient.updateParticipant`. LiveKit takes it as a whole, in
+/// place of what the participant could do before: a field left null is false
+/// there, unlike one of a `VideoGrant`. To stop somebody from publishing who
+/// may go on watching:
+/// `ParticipantPermission(canPublish: false, canSubscribe: true)`.
 final class ParticipantPermission {
   /// What a participant may do.
   const ParticipantPermission({

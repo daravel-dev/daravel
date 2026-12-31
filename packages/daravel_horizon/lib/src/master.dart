@@ -31,8 +31,14 @@ final class HorizonWorker {
   /// Whether it said [Exited] before it went (a clean exit).
   bool _saidExited = false;
 
+  /// Whether it said that it could not run ([Exited.failed]).
+  bool _failed = false;
+
   /// The queues it was last assigned, comma separated.
   String queues = '';
+
+  /// The queues it was started with.
+  String _startedOn = '';
 
   /// The last heartbeat (wall clock), or the spawn time before one.
   DateTime lastSeen = DateTime.now();
@@ -63,9 +69,25 @@ final class HorizonWorker {
   /// its job back, and its exit is not a crash.
   bool _killedAtStop = false;
 
-  /// Whether the master killed it for running past its job's timeout: the
-  /// job's attempt failed, which is not a crash.
-  bool _timedOut = false;
+  /// The reservation ([_reservation]) the master killed it for, when its
+  /// job ran past its timeout: that attempt failed, which is not a crash.
+  String? _timedOut;
+
+  /// Whether the job of [_timedOut] is marked to fail
+  /// ([HorizonMaster._markIfFails]), begun just before the kill.
+  Future<bool>? _marking;
+
+  /// Until when the reservation of that job is held for the decision
+  /// ([HorizonMaster._hold]), if it could be.
+  DateTime? _heldUntil;
+
+  /// Its uuid, once marked, and whether the mark was there before its
+  /// reservation ended, so before another worker could take it.
+  String? _marked;
+  bool _markedInTime = false;
+
+  /// The reservation it runs now, as last reported.
+  String get _reservation => '${last?.jobId}@${last?.jobReservedAtMs}';
 
   /// Fires when its job reaches its limit ([HorizonMaster._armLimit]), for
   /// the job named by [_limitFor] (its id and reservation).
@@ -195,6 +217,20 @@ final class HorizonMaster {
   @internal
   Duration shutdownTimeout = const Duration(seconds: 30);
 
+  /// How long a worker may take from its start until it is ready, its
+  /// application built and booted, before it is killed (reason `boot`) and
+  /// replaced. Nothing shows sooner that it hangs: it sends no heartbeat
+  /// while it boots.
+  @internal
+  Duration bootTimeout = const Duration(minutes: 1);
+
+  /// How long the master waits for one answer of a queue or a store before
+  /// it asks again in its next round: a question that is never answered
+  /// must not be its last. Longer than the limits the drivers have of their
+  /// own.
+  @internal
+  Duration answerTimeout = const Duration(minutes: 1);
+
   /// Why a kill needs a fresh process, or null when it does not: `sqlite_lock`
   /// for a SQLite file queue ([HorizonConfig.onSqliteFile]), whose write
   /// lock a killed worker keeps, or `sessions_not_terminable` for a
@@ -300,6 +336,51 @@ final class HorizonMaster {
     }
   }
 
+  /// Ends every deadline of [_answer] still running, for [stop].
+  final Set<void Function()> _deadlines = {};
+
+  /// What [asked] answers, given up after [limit] ([answerTimeout] unless
+  /// given), or when [stop] is done: unlike that of `Future.timeout`, the
+  /// timer goes then, which would keep the process from ending.
+  Future<T> _answer<T>(Future<T> asked, {Duration? limit}) {
+    final after = limit ?? answerTimeout;
+    final answer = Completer<T>();
+    void giveUp() {
+      if (!answer.isCompleted) {
+        answer.completeError(
+          TimeoutException('No answer', after),
+          StackTrace.current,
+        );
+      }
+    }
+
+    final timer = Timer(after, giveUp);
+    void end() {
+      timer.cancel();
+      giveUp();
+    }
+
+    _deadlines.add(end);
+    asked.then(
+      (value) {
+        if (!answer.isCompleted) {
+          answer.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!answer.isCompleted) {
+          answer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return answer.future.whenComplete(() {
+      if (timer.isActive) {
+        timer.cancel();
+      }
+      _deadlines.remove(end);
+    });
+  }
+
   /// The workers of [plan] now.
   List<HorizonWorker> workers(String plan) =>
       List.unmodifiable(_pools[plan] ?? const <HorizonWorker>[]);
@@ -307,13 +388,31 @@ final class HorizonMaster {
   /// The last scaling state of [plan].
   ScalingState? state(String plan) => _states[plan];
 
-  /// Starts every plan at `minProcesses` and its timers.
+  /// Starts every plan at `minProcesses` and its timers. When that fails,
+  /// the workers started before are stopped first: a caller that tries
+  /// again would add a second set beside them.
   Future<void> start() async {
+    try {
+      await _start();
+    } on Object {
+      await stop(timeout: shutdownTimeout);
+      rethrow;
+    }
+  }
+
+  Future<void> _start() async {
     _reports.listen(_onReport);
+    _startedAt = DateTime.now().microsecondsSinceEpoch;
+    // Asked at once: the sooner it answers, the less a command of before the
+    // start can look like a later one ([_readBaseline]).
+    final baseline = signals == null ? null : _readBaseline();
     for (final plan in config.plans) {
       _pools[plan.name.value] = [];
       _states[plan.name.value] = const ScalingState();
       await _resize(plan, plan.minProcesses, _spreadAll(plan));
+      if (_stopping) {
+        return; // Stopped meanwhile: nobody would cancel a timer made now.
+      }
       if (plan.balance == BalanceStrategy.auto) {
         _timers.add(
           Timer.periodic(
@@ -323,11 +422,17 @@ final class HorizonMaster {
         );
       } else {
         await balance(plan);
+        if (_stopping) {
+          return;
+        }
       }
     }
     _timers.add(Timer.periodic(config.heartbeat, (_) => _checkLeases()));
-    if (signals != null) {
-      await _readBaseline();
+    if (baseline != null) {
+      await baseline;
+      if (_stopping) {
+        return;
+      }
       _timers.add(
         Timer.periodic(const Duration(seconds: 1), (_) {
           // A read slower than a second must not let a second poll read the
@@ -342,17 +447,11 @@ final class HorizonMaster {
       // Its state, for `horizon:status` and `horizon:list` in any process
       // that shares the store.
       await _publishStatus();
+      if (_stopping) {
+        return;
+      }
       _timers.add(
-        Timer.periodic(HorizonSignals.statusEvery, (_) {
-          // A slow store gets one status at a time, not a pile of them.
-          if (_publishing) {
-            return;
-          }
-          _publishing = true;
-          unawaited(
-            _settle(_publishStatus()).whenComplete(() => _publishing = false),
-          );
-        }),
+        Timer.periodic(HorizonSignals.statusEvery, (_) => _publish()),
       );
     }
     if (config.memoryLimit > 0) {
@@ -362,15 +461,18 @@ final class HorizonMaster {
 
   // -- Commands from other processes (HorizonSignals) --------------------
 
-  /// The moment of the last command seen; null until the store could be
-  /// read once.
+  /// The moment of the last command seen; null while the store could not be
+  /// read since the start ([_readBaseline]).
   int? _signalAt;
+
+  /// The moment of [start], as [HorizonSignals.send] writes one.
+  int _startedAt = 0;
 
   /// Whether a poll of the signal store is under way.
   bool _polling = false;
 
-  /// Whether a status publish is under way.
-  bool _publishing = false;
+  /// The status write under way ([_publish]).
+  Future<void>? _publishing;
 
   /// The plans whose periodic evaluation is under way.
   final Set<String> _balancing = {};
@@ -395,32 +497,46 @@ final class HorizonMaster {
   }
 
   /// Commands sent before this master started are not its own: the last of
-  /// them, a `horizon:terminate` often, still is in the store. While that
-  /// cannot be read, the next poll tries again.
+  /// them, a `horizon:terminate` often, still is in the store. The first
+  /// reading that succeeds, whenever that is, leaves out what is not later
+  /// than [start], and what is later than now: it comes from a machine whose
+  /// clock is ahead, and says nothing of the start. In doubt a command is an
+  /// old one, also one of the clock tick of the start: to send it again is
+  /// less than a master that stops itself.
   Future<void> _readBaseline() async {
     try {
-      _signalAt = (await HorizonSignals.read(signals, name))?.$2 ?? 0;
+      final last = await _answer(HorizonSignals.read(signals, name));
+      final at = last?.$2 ?? 0;
+      final now = DateTime.now().microsecondsSinceEpoch;
+      _signalAt = at > _startedAt && at <= now ? _startedAt : at;
     } on Object catch (e) {
-      logger.warning('Could not read the Horizon signal: $e');
+      if (!_stopped) {
+        logger.warning('Could not read the Horizon signal: $e');
+      }
     }
   }
 
   Future<void> _poll() async {
-    final after = _signalAt;
-    if (after == null) {
-      return _readBaseline();
+    if (_signalAt == null) {
+      await _readBaseline();
+    }
+    final since = _signalAt;
+    if (since == null) {
+      return;
     }
     final List<(String, int)> commands;
     try {
-      commands = await HorizonSignals.readSince(signals, name, after);
+      commands = await _answer(HorizonSignals.readSince(signals, name, since));
     } on Object catch (e) {
-      logger.warning('Could not read the Horizon signal: $e');
+      if (!_stopped) {
+        logger.warning('Could not read the Horizon signal: $e');
+      }
       return;
     }
     for (final (command, at) in commands) {
       // Another reading, begun while this one waited for the store, may
       // have taken it.
-      if (at > (_signalAt ?? after) && !_stopping) {
+      if (at > _signalAt! && !_stopping) {
         _signalAt = at;
         _obey(command);
       }
@@ -464,11 +580,12 @@ final class HorizonMaster {
     }
   }
 
-  /// The state [HorizonSignals.status] reads: running or paused, and the
-  /// workers of each supervisor.
+  /// The state [HorizonSignals.status] reads: running or paused, the
+  /// supervisors paused on their own, and the workers of each.
   Map<String, Object?> status() => <String, Object?>{
     'state': _stopping ? 'inactive' : (_paused ? 'paused' : 'running'),
     'at': DateTime.now().millisecondsSinceEpoch,
+    if (_pausedPlans.isNotEmpty) 'paused': [..._pausedPlans],
     'supervisors': {
       for (final MapEntry(key: plan, value: pool) in _pools.entries)
         plan: [
@@ -495,9 +612,34 @@ final class HorizonMaster {
   /// (newest last), for `horizon:status`.
   final List<Map<String, Object?>> _timeouts = [];
 
+  /// Writes the status, unless a write is under way: a slow store gets one
+  /// at a time, not a pile of them.
+  void _publish() {
+    _publishing ??= _publishStatus().whenComplete(() => _publishing = null);
+  }
+
+  /// Writes the status once more, after the one under way, for
+  /// [_leastSettling] each at most.
+  Future<void> _publishLast() async {
+    await _publishing?.timeout(_leastSettling, onTimeout: () {});
+    try {
+      await _publishStatus().timeout(_leastSettling);
+    } on TimeoutException {
+      logger.warning(
+        'Horizon stops without its last status: the store does not answer.',
+      );
+    }
+  }
+
+  /// Given up before the next one is due ([HorizonSignals.statusEvery]),
+  /// which is not written while this one is under way: the status before
+  /// this one would run out by the one after it.
   Future<void> _publishStatus() async {
     try {
-      await HorizonSignals.publishStatus(signals, name, status());
+      await _answer(
+        HorizonSignals.publishStatus(signals, name, status()),
+        limit: HorizonSignals.statusEvery * 0.8,
+      );
     } on Object catch (e) {
       logger.warning('Could not publish the Horizon status: $e');
     }
@@ -557,11 +699,14 @@ final class HorizonMaster {
 
   /// Tells [onEvent] `LongWaitDetected` for each queue of [connection]
   /// whose oldest job waits past its threshold, at most once per queue
-  /// every [longWaitEvery] (wall clock). Called by [balance].
+  /// every [longWaitEvery] (wall clock); never for a queue whose threshold
+  /// is 0, as in Laravel. Called by [balance].
   void detectLongWaits(String connection, List<QueueLoad> loads) {
     for (final load in loads) {
       final wait = load.oldestWait;
-      if (wait == null || wait <= load.targetWait) {
+      if (wait == null ||
+          wait <= load.targetWait ||
+          load.targetWait == Duration.zero) {
         continue;
       }
       final key = '$connection:${load.queue.value}';
@@ -594,9 +739,9 @@ final class HorizonMaster {
 
     for (final q in plan.queues) {
       running();
-      final size = await queue.size(q.value);
+      final size = await _answer(queue.size(q.value));
       running();
-      final wait = await queue.oldestWait(q.value);
+      final wait = await _answer(queue.oldestWait(q.value));
       running();
       final (arrival, service) = await _rates(q.value);
       loads.add(
@@ -619,15 +764,27 @@ final class HorizonMaster {
       service: _states[name]?.service ?? const {},
       calm: _states[name]?.calm ?? 0,
     );
-    final decision = decide(
-      ScalingInput(
-        plan: plan,
-        queues: loads,
-        alpha: config.ewmaAlpha,
-        jobsPerProcess: config.jobsPerProcess,
-      ),
-      previous,
-    );
+    // Paused, the queue grows because nobody works it, and more workers
+    // would not either: not scaled until it goes on, as in Laravel. A fixed
+    // pool has one evaluation only, which gives it its workers.
+    final paused = _scalingPaused(plan);
+    final decision = paused
+        ? ScalingDecision(
+            total: previous.workers,
+            perQueue: const {},
+            shared: previous.workers,
+            reason: 'paused',
+            state: previous,
+          )
+        : decide(
+            ScalingInput(
+              plan: plan,
+              queues: loads,
+              alpha: config.ewmaAlpha,
+              jobsPerProcess: config.jobsPerProcess,
+            ),
+            previous,
+          );
     _states[name] = decision.state;
     final assignments = <String>[
       for (final MapEntry(key: q, value: n) in decision.perQueue.entries)
@@ -635,7 +792,7 @@ final class HorizonMaster {
       for (var i = 0; i < decision.shared; i++)
         [for (final q in plan.queues) q.value].join(','),
     ];
-    if (!_stopping) {
+    if (!_stopping && !paused) {
       await _resize(plan, decision.total, assignments);
     }
     onEvent?.call('SupervisorLooped', {
@@ -656,7 +813,7 @@ final class HorizonMaster {
       return (null, null);
     }
     try {
-      final rates = await store.rates(queue);
+      final rates = await _answer(store.rates(queue));
       final avg = rates['avg_ms'] as num?;
       return (
         (rates['per_second'] as num?)?.toDouble(),
@@ -694,6 +851,7 @@ final class HorizonMaster {
     String queuesFor(int i) => assignments.isEmpty
         ? _spreadAll(plan).first
         : assignments[i < assignments.length ? i : assignments.length - 1];
+    _shared[plan.name.value] = [for (var i = 0; i < total; i++) queuesFor(i)];
     for (var i = 0; i < keep.length; i++) {
       final queues = queuesFor(i);
       if (keep[i].queues != queues) {
@@ -703,18 +861,44 @@ final class HorizonMaster {
     }
     // Counted again on each spawn: a worker joins the pool before its
     // spawn is awaited, and a resize the caller did not wait for may run
-    // beside this one.
-    int running() => pool.where((w) => !w.stopping).length;
-    while (running() < total && !_stopping) {
-      await _spawn(plan, queuesFor(running()));
+    // beside this one. A worker that went down waits for its delay
+    // ([_replaceLater]), and its place is taken: the resize would start the
+    // next at once, over and over. An evaluation of an `auto` pool fills
+    // the places that were vacant before it, and ends their delays.
+    final vacant = _vacancies(plan);
+    final before = {if (plan.balance == BalanceStrategy.auto) ...vacant};
+    int taken() =>
+        pool.where((w) => !w.stopping).length +
+        vacant.difference(before).length;
+    while (taken() < total && !_stopping && !_scalingPaused(plan)) {
+      if (vacant.intersection(before).firstOrNull case final delay?) {
+        delay.cancel();
+        vacant.remove(delay);
+        _timers.remove(delay);
+      }
+      await _spawn(plan, queuesFor(taken()));
     }
   }
+
+  /// Whether [plan] is not scaled now: an `auto` one that is paused.
+  bool _scalingPaused(SupervisorPlan plan) =>
+      plan.balance == BalanceStrategy.auto &&
+      (_paused || _pausedPlans.contains(plan.name.value));
+
+  /// The delays of the workers of [plan] that are gone and wait to be
+  /// replaced ([_replaceLater]).
+  Set<Timer> _vacancies(SupervisorPlan plan) => _vacant[plan.name.value] ??= {};
+  final Map<String, Set<Timer>> _vacant = {};
+
+  /// The queues of each worker of a pool, as [_resize] shared them out last.
+  final Map<String, List<String>> _shared = {};
 
   Future<HorizonWorker> _spawn(SupervisorPlan plan, String queues) async {
     final planName = plan.name.value;
     final n = _next[planName] = (_next[planName] ?? 0) + 1;
     final worker = HorizonWorker._('horizon-$planName-$n', plan)
-      ..queues = queues;
+      ..queues = queues
+      .._startedOn = queues;
     _pools[planName]!.add(worker);
     // Spawned paused, so its exit is reported on the report port, after
     // its Exited if it sent one (one port keeps the order): an exit
@@ -755,8 +939,14 @@ final class HorizonMaster {
         _reports.sendPort,
         response: <Object>['gone', worker.name],
       )
-      ..addErrorListener(_reports.sendPort)
-      ..resume(isolate.pauseCapability!);
+      ..addErrorListener(_reports.sendPort);
+    if (worker.stopping) {
+      // Stopped while it was being started: [stop] may be past its deadline,
+      // and nobody would supervise it. It has run nothing yet.
+      isolate.kill(priority: Isolate.immediate);
+      return worker;
+    }
+    isolate.resume(isolate.pauseCapability!);
     worker._isolate = isolate;
     logger.info('Horizon worker ${worker.name} started on [$queues].');
     return worker;
@@ -779,13 +969,30 @@ final class HorizonMaster {
         // A worker's first message: where it takes commands.
         final w = _worker(name);
         w?._port = port;
-        if (w != null && _isPaused(w)) {
-          port.send(const Pause());
+        if (w != null) {
+          // What it was told before it could hear it.
+          if (w.queues != w._startedOn) {
+            port.send(Assign(w.queues));
+          }
+          if (_isPaused(w)) {
+            port.send(const Pause());
+          }
+          if (w.stopping) {
+            port.send(const Stop());
+          }
         }
       case ['gone', final String name]:
         final w = _worker(name);
         if (w != null) {
           _onGone(w, crashed: !w._saidExited);
+        }
+      case ['booting', final String name, final String sessions]:
+        // Only that: how long it boots is counted from its start.
+        _worker(name)?.sessions = sessions;
+      case ['judge', final String name, final String reservation]:
+        // Sent by [_checkGrace]: its worker's earlier reports are read.
+        if (_worker(name) case final w?) {
+          _checkGrace(w, heard: reservation);
         }
       case [final String? error, final String? stack]:
         // An uncaught error of a worker (addErrorListener); fatal ones end
@@ -806,8 +1013,9 @@ final class HorizonMaster {
           _checkGrace(w);
         }
       case final Exited exited:
-        final w = _worker(exited.worker);
-        w?._saidExited = true;
+        _worker(exited.worker)
+          ?.._saidExited = true
+          .._failed = exited.code == Exited.failed;
     }
   }
 
@@ -913,8 +1121,12 @@ final class HorizonMaster {
   /// heartbeat, by the master's periodic timer and by the job's own timer
   /// ([_armLimit]), so a worker that has gone silent is judged on time.
   ///
+  /// It kills only once every report that had arrived is read, for the
+  /// reservation that was asked about then ([heard]): another one, begun
+  /// meanwhile, may be over in reports not read yet, and is asked about anew.
+  ///
   /// Returns whether [w] runs a job (then the lease does not apply).
-  bool _checkGrace(HorizonWorker w) {
+  bool _checkGrace(HorizonWorker w, {String? heard}) {
     final limit = _jobLimit(w);
     if (limit == null) {
       _disarmLimit(w);
@@ -924,7 +1136,17 @@ final class HorizonMaster {
       w.last!.jobReservedAtMs!,
     );
     if (w._isolate != null && DateTime.now().difference(started) > limit) {
-      w._timedOut = true;
+      if (heard != w._reservation) {
+        // Behind what the worker has sent already: a master that was held
+        // up may find there that this job is over, and another one runs.
+        _reports.sendPort.send(<Object>['judge', w.name, w._reservation]);
+        return true;
+      }
+      w._timedOut = w._reservation;
+      // Asked before the kill, and not waited for: a blocked job goes on
+      // until it is killed. The mark names the attempt, and hits only a later
+      // one, so it may come first.
+      w._marking = _settle(_markIfFails(w, limit));
       _kill(w, 'timeout', reclaim: false);
     } else {
       _armLimit(w, started.add(limit));
@@ -965,7 +1187,7 @@ final class HorizonMaster {
   }
 
   /// Idle workers silent longer than [idleLease] are killed (reason
-  /// `lease`). A job is reclaimed only when the worker reported it (a
+  /// `lease`), and those not ready after [bootTimeout] (reason `boot`). A job is reclaimed only when the worker reported it (a
   /// worker reports a job the moment it reserves it); one reserved but not
   /// reported yet comes back after `retry_after`. Workers running a job
   /// are left to [_checkGrace], every round.
@@ -999,7 +1221,14 @@ final class HorizonMaster {
     }
     for (final pool in _pools.values) {
       for (final w in [...pool]) {
-        if (w._isolate == null || !w.ready || w._exited.isCompleted) {
+        if (w._isolate == null || w._exited.isCompleted) {
+          continue;
+        }
+        if (!w.ready) {
+          // [HorizonWorker.lastSeen] is when it was started.
+          if (!defer && now.difference(w.lastSeen) > bootTimeout) {
+            _kill(w, 'boot', reclaim: false);
+          }
           continue;
         }
         if (_checkGrace(w)) {
@@ -1034,7 +1263,7 @@ final class HorizonMaster {
         'failed': result.$2,
       });
     });
-    w._sessionsEnded = ended;
+    w._sessionsEnded = _settle(ended);
     if (restartAfterKill case final why? when !_restartRequested) {
       _restartRequested = true;
       logger.error(
@@ -1104,7 +1333,8 @@ final class HorizonMaster {
   /// Within [_reclaimMargin] of the end of the job's reservation
   /// ([_reservationExpiry]) the driver may have given it to another worker
   /// already, whose reservation a reclaim by id would release (a third
-  /// worker could then run it beside the second). Then the job is left to
+  /// worker could then run it beside the second). Then, unless the
+  /// reservation was held for the decision ([_hold]), the job is left to
   /// `retry_after`, and [HorizonWorker._leftToRetryAfter] is set, whatever
   /// the driver.
   ///
@@ -1159,8 +1389,10 @@ final class HorizonMaster {
   /// Whether [w]'s job is within [_reclaimMargin] of the end of its
   /// reservation ([_reservationExpiry]) or past it: the driver may have
   /// given it to another worker, so the master no longer acts on it.
-  bool _pastReclaimWindow(HorizonWorker w) {
-    final expiry = _reservationExpiry(w);
+  bool _pastReclaimWindow(HorizonWorker w) =>
+      _pastWindow(_reservationExpiry(w));
+
+  bool _pastWindow(DateTime? expiry) {
     if (expiry == null) {
       return false;
     }
@@ -1237,26 +1469,29 @@ final class HorizonMaster {
         return;
       }
       final limit = _jobLimit(w);
-      // Judged once, for the mark and the reclaim alike: judged twice, the
-      // window could pass in between, and a job marked to fail would be
-      // left to retry_after unmarked. The reclaim margin (a heartbeat, at
-      // least a second) covers the moment the mark takes.
-      final past = _pastReclaimWindow(w);
-      final marked = !past && await _markIfFails(w, limit);
+      final marked = await w._marking!;
+      // Judged only now: the queue and the rule may have taken their time.
+      final past = _pastWindow(w._heldUntil ?? _reservationExpiry(w));
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
-      var willFail = marked;
+      // One that came too late may still be read in time, or not.
+      var willFail = marked && w._markedInTime;
       if (_stopped) {
         // Ended without it ([_settled]). A mark stays: the job comes back
         // after retry_after and fails then.
         return;
       }
-      if (marked && !reclaimed && !w._reclaimFailed && store != null) {
+      if (marked &&
+          !reclaimed &&
+          !w._reclaimFailed &&
+          !w._leftToRetryAfter &&
+          store != null) {
         // No longer reserved: the job ended just before the kill (its row
         // is gone), or was reserved again by another worker, so there is
-        // nothing of this attempt to fail. A reclaim that failed keeps the
-        // mark: the job comes back after retry_after and fails then.
-        await HorizonSignals.unmarkTimedOut(store, job.jobUuid!);
+        // nothing of this attempt to fail. A reclaim that failed, or came
+        // too late, keeps the mark: the job comes back after retry_after
+        // and fails then.
+        await _unmark(w);
         willFail = false;
       }
       final fate = willFail
@@ -1289,7 +1524,7 @@ final class HorizonMaster {
       if (_timeouts.length > 20) {
         _timeouts.removeAt(0);
       }
-      unawaited(_settle(_publishStatus()));
+      _publish();
       onEvent?.call('JobTimedOut', data);
     } on Object catch (error, stackTrace) {
       logger.error(
@@ -1300,12 +1535,25 @@ final class HorizonMaster {
     }
   }
 
+  /// Takes the mark of [w]'s timed-out job back: that job left the worker
+  /// just before the kill, so nothing of the attempt is there to fail.
+  Future<void> _unmark(HorizonWorker w) async {
+    if (!await w._marking! || _stopped) {
+      return;
+    }
+    try {
+      await HorizonSignals.unmarkTimedOut(signals!, w._marked!);
+    } on Object catch (e) {
+      logger.error('Could not take the mark of job ${w._marked} back: $e');
+    }
+  }
+
   /// Marks [w]'s job to fail on its next reservation when it fails after
   /// this timeout ([failsAfterTimeout] on the retry settings [w] reported); true
-  /// when marked. The caller does not ask once `retry_after` has passed (the
-  /// job may be another worker's). Nothing is marked without a store, a rule or the job's retry
-  /// settings, or when deciding or marking fails (the job is then made
-  /// available again, as before).
+  /// when marked. Nothing is marked without a store, a rule or the job's retry
+  /// settings, once the reservation has ended (the job may be another
+  /// worker's, which did not see the mark), when the queue says it is lost,
+  /// or when deciding or marking fails or takes longer than the reservation.
   Future<bool> _markIfFails(HorizonWorker w, Duration? limit) async {
     final job = w.last;
     final store = signals;
@@ -1319,6 +1567,13 @@ final class HorizonMaster {
       return false;
     }
     final attempt = job.attempt ?? 1;
+    // Now: [w] may report another job while this one is decided.
+    var expiry = _reservationExpiry(w);
+    bool ended() {
+      final end = expiry;
+      return end != null && !DateTime.now().isBefore(end);
+    }
+
     // The job's retry settings, as the worker reported them: the rule reads
     // nothing else of a payload, and the master never sees the job's data.
     final settings = JobPayload(
@@ -1334,29 +1589,95 @@ final class HorizonMaster {
       pushedAt: 0,
       retryUntil: job.jobRetryUntil,
     );
+    // Past its end the job is left to retry_after, whatever the answer.
+    Future<T> inTime<T>(Future<T> asked) =>
+        _answer(asked, limit: expiry?.difference(DateTime.now()));
     try {
-      if (!await decide(settings, attempt, tries: w.plan.tries) || _stopped) {
+      final (:until, :lost) = await _hold(w, job, settings);
+      if (until != null) {
+        w._heldUntil = expiry = until;
+      }
+      // Asked only for a job that is still [w]'s: the answer counts an
+      // exception of the job.
+      if (lost ||
+          _stopped ||
+          ended() ||
+          !await inTime(decide(settings, attempt, tries: w.plan.tries)) ||
+          _stopped ||
+          ended()) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
-      await HorizonSignals.markTimedOut(
-        store,
-        uuid,
-        attempt: attempt,
-        limit: limit,
-        // Past the next reservation even when the reclaim fails and the job
-        // waits for retry_after.
-        ttl: retryAfter * 2 > timedOutMarkTtl
-            ? retryAfter * 2
-            : timedOutMarkTtl,
+      await inTime(
+        HorizonSignals.markTimedOut(
+          store,
+          uuid,
+          attempt: attempt,
+          limit: limit,
+          // Past the next reservation even when the reclaim fails and the
+          // job waits for retry_after.
+          ttl: retryAfter * 2 > timedOutMarkTtl
+              ? retryAfter * 2
+              : timedOutMarkTtl,
+        ),
       );
+      w
+        .._marked = uuid
+        .._markedInTime = !ended();
       return true;
     } on Object catch (e) {
       logger.error(
         'Could not decide or mark the timed-out job $uuid of ${w.name}: $e; '
-        'it is made available again.',
+        'it is not failed for it.',
       );
       return false;
+    }
+  }
+
+  /// Asks the queue to keep [job], which [w] is killed for, as long again as
+  /// a pop does: the kill may come right before its reservation ends, and
+  /// the decision then has that long. Returns until when; null when the
+  /// queue cannot ([ExtendingQueueDriver]), does not answer, or extended
+  /// nothing: the end known before stands then. `lost` when the queue says
+  /// that the job is no longer this reservation ([ReservationQueueDriver]):
+  /// it ended, or was released, just before.
+  Future<({DateTime? until, bool lost})> _hold(
+    HorizonWorker w,
+    Heartbeat job,
+    JobPayload settings,
+  ) async {
+    const nothing = (until: null, lost: false);
+    final (id, queue, attempt) = (job.jobId, job.queue, job.attempt);
+    try {
+      final target = driver(w.plan.connection);
+      if (target is! ExtendingQueueDriver ||
+          id == null ||
+          queue == null ||
+          attempt == null) {
+        return nothing;
+      }
+      final reserved = QueuedJob(
+        id: _key(id),
+        queue: queue,
+        payload: settings,
+        attempts: attempt,
+        raw: '',
+        reservation: job.jobReservation,
+      );
+      final until = await _answer(target.extend(reserved));
+      if (until != null || target is! ReservationQueueDriver) {
+        return (until: until, lost: false);
+      }
+      // Also null for one that ends there already.
+      final state = await _answer(
+        (target as ReservationQueueDriver).reservationOf(reserved),
+      );
+      return (until: null, lost: state != ReservationState.held);
+    } on Object catch (e) {
+      if (!_stopped) {
+        logger.warning('Could not hold job $id of ${w.name}: $e');
+      }
+      return nothing;
     }
   }
 
@@ -1471,8 +1792,21 @@ final class HorizonMaster {
       // (Those of one killed at the stop deadline are ended by stop.)
       w._sessionsEnded ??= _settle(_endSessions(w));
     }
-    if (crashed && w.last?.jobId != null && !w._killedAtStop) {
-      unawaited(_settle(w._timedOut ? _afterTimeout(w) : _afterCrash(w)));
+    final running = crashed && w.last?.jobId != null && !w._killedAtStop;
+    final timedOut = running && w._timedOut == w._reservation;
+    if (running) {
+      unawaited(
+        _settle(switch (w._timedOut) {
+          null => _afterCrash(w),
+          _ when timedOut => _afterTimeout(w),
+          // The one past its time ended just before the kill, which hit the
+          // next: that one is neither timed out nor a crash.
+          _ => Future.value(w._sessionsEnded).then((_) => _reclaim(w)),
+        }),
+      );
+    }
+    if (w._marking != null && !timedOut) {
+      unawaited(_settle(_unmark(w)));
     }
     if (w.recycling && !_stopping) {
       _replace(w.plan, w.queues);
@@ -1482,39 +1816,72 @@ final class HorizonMaster {
       return;
     }
     final plan = w.plan;
-    if (!crashed) {
+    if (!crashed && !w._failed) {
       // It ended on its own (max jobs, max time, a restart): replace it.
       _replace(plan, w.queues);
       return;
     }
+    _replaceLater(
+      plan,
+      w.queues,
+      'Horizon worker ${w.name} ${w._failed ? 'could not run' : 'crashed'}',
+    );
+  }
+
+  /// [_replace] after the delay of a crash, counted for [plan]; [what] went
+  /// wrong is logged.
+  void _replaceLater(SupervisorPlan plan, String queues, String what) {
     final now = DateTime.now();
     final recent = (_crashes[plan.name.value] ??= [])
       ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1))
       ..add(now);
     final delay = _crashDelay(recent.length);
-    logger.error(
-      'Horizon worker ${w.name} crashed; starting another in '
-      '${delay.inMilliseconds} ms.',
-    );
-    _timers.add(
-      Timer(delay, () {
-        if (!_stopping) {
-          _replace(plan, w.queues);
-        }
-      }),
-    );
+    logger.error('$what; starting another in ${delay.inMilliseconds} ms.');
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _timers.remove(timer);
+      _vacancies(plan).remove(timer);
+      if (!_stopping) {
+        _replace(plan, queues);
+      }
+    });
+    _timers.add(timer);
+    _vacancies(plan).add(timer);
   }
 
   /// Starts a worker on [queues] in place of one that is gone, unless the
   /// pool of [plan] already has `maxProcesses` workers: an `auto` pool's
   /// evaluation may have filled it in the meantime (it counts neither a
   /// worker that is stopping nor one that is gone). Below that the worker
-  /// is replaced, and an evaluation shrinks the pool by its own rules.
+  /// is replaced, and an evaluation shrinks the pool by its own rules. One
+  /// that cannot be started is tried again after the delay of a crash.
+  ///
+  /// In a fixed pool it gets the queues nobody has: they are shared out
+  /// once, maybe while the one that is gone was not there to hear it.
   void _replace(SupervisorPlan plan, String queues) {
-    final running =
-        _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
-    if (running < plan.maxProcesses) {
-      unawaited(_spawn(plan, queues));
+    final live = [
+      for (final w in _pools[plan.name.value] ?? const <HorizonWorker>[])
+        if (!w.stopping) w.queues,
+    ];
+    if (live.length < plan.maxProcesses) {
+      final free = [
+        if (plan.balance != BalanceStrategy.auto) ...?_shared[plan.name.value],
+      ];
+      live.forEach(free.remove);
+      unawaited(
+        _spawn(plan, free.firstOrNull ?? queues).then<void>(
+          (_) {},
+          onError: (Object e) {
+            if (!_stopping) {
+              _replaceLater(
+                plan,
+                queues,
+                'Horizon could not start a worker of ${plan.name.value}: $e',
+              );
+            }
+          },
+        ),
+      );
     }
   }
 
@@ -1579,22 +1946,28 @@ final class HorizonMaster {
   /// of `retry_after`, reserved but not reported yet, or of a worker whose
   /// exit was not heard, is left to `retry_after`.
   ///
-  /// The job of a worker killed for its timeout, or crashed, just before or
-  /// meanwhile is marked and made available again first, for what is left
-  /// of [timeout], and two seconds at least.
+  /// What the queue, the database and the stores are asked for meanwhile
+  /// (a killed worker's job, its sessions) gets what is left of [timeout],
+  /// and two seconds at least; the last status two seconds more.
   Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
     final watch = Stopwatch()..start();
     _stopping = true;
     for (final t in _timers) {
       t.cancel();
     }
-    await _publishStatus();
     final all = [for (final pool in _pools.values) ...pool];
     for (final w in all) {
       w
         ..stopping = true
         .._send(const Stop());
     }
+    // Not waited for: a store that does not answer holds no stop up.
+    _publish();
+    // Kept fresh while the workers finish: a status that ages is one of a
+    // master that is gone, whose workers do not count ([HorizonSignals.status]).
+    final fresh = signals == null
+        ? null
+        : Timer.periodic(HorizonSignals.statusEvery, (_) => _publish());
     await Future.wait([for (final w in all) w.exited])
         .timeout(timeout, onTimeout: () => const <void>[]);
     final killed = [
@@ -1617,13 +1990,12 @@ final class HorizonMaster {
     // So is that of one killed for its timeout right before the deadline.
     await Future.wait([for (final w in all) w.exited])
         .timeout(const Duration(seconds: 1), onTimeout: () => const <void>[]);
-    await Future.wait([
-      for (final w in killed)
-        // Said Exited just before the kill: it ended by itself.
-        // [_settle]: a second [stop] meanwhile waits for it too.
-        if (!w._saidExited) _settle(_afterStopKill(w)),
-    ]);
-    await Future.wait([for (final w in all) ?w._sessionsEnded]);
+    for (final w in killed) {
+      // Said Exited just before the kill: it ended by itself.
+      if (!w._saidExited) {
+        unawaited(_settle(_afterStopKill(w)));
+      }
+    }
     if (!_stopped) {
       // Once: the command stops a master that `horizon:terminate` stopped.
       final left = timeout - watch.elapsed;
@@ -1642,7 +2014,11 @@ final class HorizonMaster {
     for (final pool in _pools.values) {
       pool.clear();
     }
-    await _publishStatus();
+    fresh?.cancel();
+    await _publishLast();
+    for (final end in [..._deadlines]) {
+      end();
+    }
   }
 
   /// The least time [stop] gives [_settled].

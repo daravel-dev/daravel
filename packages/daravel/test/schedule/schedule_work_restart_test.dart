@@ -122,6 +122,135 @@ void main() {
     expect(ran, ['a', 'b']);
   });
 
+  test('nor does the old one, in a later minute of its own, run what the new '
+      'one has begun', () async {
+    var slow = Future<void>.value();
+    minutely('a', () => slow);
+    minutely('b');
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await until(2);
+    // The next minute: the old one is held up on its first task.
+    final held = Completer<void>();
+    slow = held.future;
+    now = DateTime.utc(2027, 1, 4, 7, 31);
+    await until(3);
+    final next = scheduler();
+    final nextWorks = next.work(tick: const Duration(milliseconds: 5));
+    await until(4);
+    held.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    next.stop();
+    await [oldWorks, nextWorks].wait.timeout(const Duration(seconds: 5));
+    expect(ran, ['a', 'b', 'a', 'b']);
+  });
+
+  test('also when it comes to them hours later', () async {
+    cache = CacheRepository(_SharedStore());
+    Clock.fake(now = DateTime.utc(2027, 1, 4, 7, 31));
+    addTearDown(Clock.restore);
+    final held = Completer<void>();
+    minutely('a', () => held.future);
+    minutely('b');
+    for (final task in schedule.tasks) {
+      task.cronExpression('31 7 * * *');
+    }
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    final next = scheduler();
+    final nextWorks = next.work(tick: const Duration(milliseconds: 5));
+    await until(2);
+    const late = Duration(hours: 22);
+    now = now.add(late);
+    Clock.travel(late);
+    held.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    next.stop();
+    await [oldWorks, nextWorks].wait.timeout(const Duration(seconds: 5));
+    expect(ran, ['a', 'b']);
+  });
+
+  test('in the store of one process the notes do not push out what the '
+      'application keeps there', () async {
+    final lost = <String>[];
+    cache = CacheRepository(
+      MemoryStore(maxEntries: 30, clock: () => now, onLiveEviction: lost.add),
+    );
+    await cache.forever('app', 'kept');
+    minutely('a');
+    final worker = scheduler();
+    final working = worker.work(tick: const Duration(milliseconds: 2));
+    for (var minutes = 1; minutes <= 40; minutes++) {
+      await until(minutes);
+      now = now.add(const Duration(minutes: 1));
+    }
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(lost, isEmpty);
+    expect(await cache.get<String>('app'), 'kept');
+  });
+
+  test('a task whose overlap lock ended while the notes were read does not '
+      'run: another server may have the lock by now', () async {
+    final skipped = <String>[];
+    final events = EventDispatcher()
+      ..listen<ScheduledTaskSkipped>((event) => skipped.add(event.reason));
+    schedule
+        .call(() async => ran.add('a'))
+        .everyMinute()
+        .named('a')
+        .withoutOverlapping(expiresAfter: const Duration(seconds: 1));
+    schedule
+        .call(() async => ran.add('b'))
+        .everyMinute()
+        .named('b')
+        .withoutOverlapping(expiresAfter: Duration.zero);
+    final slow = _SlowStore(
+      () => now = now.add(const Duration(milliseconds: 1800)),
+    );
+    final worker = Scheduler(
+      schedule,
+      environment: 'testing',
+      lockStore: CacheRepository(MemoryStore()),
+      signalStore: CacheRepository(slow),
+      events: events,
+      clock: () => now,
+    );
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(ran, ['b'], reason: 'a lock without an end has not ended');
+    expect(skipped, ['overlap']);
+  });
+
+  test('a store that cannot be read is said once, not each minute', () async {
+    minutely('a');
+    final log = MemoryHandler();
+    final worker = Scheduler(
+      schedule,
+      environment: 'testing',
+      signalStore: CacheRepository(_DownStore()),
+      logger: Logger(handlers: [log]),
+      clock: () => now,
+    );
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    for (var minutes = 1; minutes <= 3; minutes++) {
+      await until(minutes);
+      now = now.add(const Duration(minutes: 1));
+    }
+    await until(4);
+    worker.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(
+      log.matching(LogLevel.warning, 'Could not read which'),
+      hasLength(1),
+    );
+  });
+
   test('a drain that runs out, and a scheduler that is killed, lose no task '
       'they had not begun', () async {
     final hangs = Completer<void>();
@@ -248,6 +377,30 @@ void main() {
     expect(ran, ['a', 'a', 'b']);
   });
 
+  test('a task whose filter took long does not run after the new scheduler '
+      'ran it', () async {
+    final filter = Completer<void>();
+    var asked = 0;
+    minutely('charge');
+    schedule.tasks.last.when(() async {
+      if (asked++ == 0) {
+        await filter.future;
+      }
+      return true;
+    });
+    minutely('last');
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await process(() => ran.length == 2);
+    expect(ran, ['charge', 'last']);
+    filter.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    old.stop();
+    await oldWorks.timeout(const Duration(seconds: 5));
+    expect(asked, 2);
+    expect(ran, ['charge', 'last']);
+  });
+
   test('sub-minute tasks go on after a restart within the minute', () async {
     schedule.call(() => ran.add('tick')).everyTenSeconds().named('t');
     await process(() => ran.isNotEmpty);
@@ -260,6 +413,8 @@ void main() {
 /// A store that is down.
 final class _DownStore implements CacheStore {
   @override
+  StateScope get scope => StateScope.cluster;
+  @override
   Object? noSuchMethod(Invocation invocation) =>
       Future<Never>.error(StateError('the store is down'));
 }
@@ -267,7 +422,45 @@ final class _DownStore implements CacheStore {
 /// A store that never answers.
 final class _SilentStore implements CacheStore {
   @override
+  StateScope get scope => StateScope.cluster;
+  @override
   Object? noSuchMethod(Invocation invocation) => invocation.memberName == #get
       ? Completer<Object?>().future
       : Completer<void>().future;
+}
+
+/// A store that outlives the process, as `file`, `database` and `redis` do.
+final class _SharedStore implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+
+  @override
+  StateScope get scope => StateScope.cluster;
+  @override
+  Future<Object?> get(String key) => _inner.get(key);
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _inner.put(key, value, ttl: ttl);
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A store whose readings take time: [_onRead] moves the clock.
+final class _SlowStore implements CacheStore {
+  _SlowStore(this._onRead);
+  final void Function() _onRead;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+  @override
+  Future<Object?> get(String key) async {
+    _onRead();
+    return null;
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {}
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }

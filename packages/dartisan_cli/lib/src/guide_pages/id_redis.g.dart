@@ -81,6 +81,18 @@ Dengan `CACHE_PREFIX` kosong, setiap key di bawah `REDIS_PREFIX` pada kedua
 koneksi itu dianggap milik cache, sehingga `cache:clear --locks` juga menghapus
 teks lain di sana: pakailah prefix bila Anda menyimpan key sendiri di situ.
 
+Bila cache dan queue memakai satu database, `cache:clear` juga menghapus job
+yang mengantre jika nama key queue (`daravel:queue:…`, setelah
+`REDIS_PREFIX`) berawalan prefix key cache: prefix kosong, atau `daravel`.
+Prefix itu adalah `CACHE_PREFIX` apa adanya, dan dengan
+`COMPAT_LARAVEL_VERSION=10` atau lebih rendah `CACHE_PREFIX` ditambah `:` di
+belakangnya, sehingga `dar` tidak mengenai job di sana. Boot
+memperingatkannya bila `CACHE_STORE` dan `QUEUE_CONNECTION` sama-sama
+`redis`; yang dibandingkan adalah nama key sampai sebelum nama queue, jadi
+tidak ada peringatan untuk prefix yang berlanjut ke nama queue
+(`daravel:queue:{default}`), padahal prefix itu mengenai job queue tersebut.
+Prefix default (`<app>_cache_`) tidak mengenai job.
+
 `php artisan cache:clear` milik Laravel tidak sehati-hati itu: store Redis-nya
 mengosongkan seluruh database cache (`RedisStore::flush()` adalah
 `$this->connection()->flushdb();` di Laravel 13). Bila keduanya memakai Redis
@@ -307,7 +319,8 @@ await Redis.funnel('imports').limit(3).block(5.seconds).then(runImport);
 `throttle` dan `funnel` memakai skrip dan key dari Laravel (dengan
 `REDIS_PREFIX`), sehingga kedua framework menghitung terhadap satu batas
 yang sama. Seperti di Laravel, jendela `throttle` berjalan dari satu detik
-bulat sampai detik itu ditambah periodenya. `funnel` di cluster membutuhkan
+bulat sampai detik itu ditambah periodenya. Keduanya menghitung dalam detik
+bulat: pecahan detik pada `every` atau `releaseAfter` dihitung satu detik. `funnel` di cluster membutuhkan
 hash tag di namanya (`{imports}`), karena slot-slotnya adalah key
 tersendiri.
 
@@ -318,7 +331,7 @@ subscribe ulang setelah koneksinya terputus, dan sekitar satu menit setelah
 servernya hilang tanpa kabar
 ([Saat server database mati](database.md#saat-server-database-mati)). Perintah
 blocking yang dikirim lewat `command` (`BLPOP`, `BRPOP`, `BLMOVE`, `BZPOPMIN`,
-`XREAD`/`XREADGROUP` dengan `BLOCK`, `WAIT`) menunggu selama perintah itu
+`XREAD`/`XREADGROUP` dengan `BLOCK`) menunggu selama perintah itu
 memblok ditambah `REDIS_COMMAND_TIMEOUT`, dan tanpa batas bila perintahnya
 memblok tanpa batas (`0`):
 
@@ -338,6 +351,22 @@ final entries = await Redis.command([
   '>',
 ]);
 ```
+
+`WAIT` dan `WAITAOF` menanyakan apakah replika (atau disk) sudah memegang
+tulisan dari koneksi tempat keduanya dikirim. Bila dikirim sendirian,
+keduanya melempar `UnsupportedError`; di belakang tulisannya dalam satu
+pipeline, jawabannya berlaku untuk tulisan itu. Tulisan yang dikirim sebelum
+pipeline itu lewat koneksi lain, dan jawabannya tidak mencakup tulisan
+tersebut, jadi masukkan tulisannya ke dalam pipeline:
+
+```dart
+final [_, replicas] = await Redis.connection().pipeline([
+  ['SET', 'order:7', 'paid'],
+  ['WAIT', 1, 1000],
+]);
+```
+
+Di cluster, kirim keduanya lewat koneksi dari `dedicated(key: 'order:7')`.
 
 Pipeline yang berisi perintah blocking berjalan utuh di koneksinya sendiri,
 sesuai urutannya. Begitu juga transaksi, yang dikirim sebagai satu pipeline:
@@ -484,5 +513,5 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `CACHE_STORE=redis` | `CACHE_STORE=redis with .withRedis()` | `RedisStore` | Angka disimpan apa adanya; cache:clear menghapus key cache, bukan seluruh database (tanpa FLUSHDB). |
 | `Cache::lock('report')->get(...) on Redis` | `Cache.lock('report') on CACHE_STORE=redis` | `RedisStore.acquireLock` | RedisLock dari Laravel: key dan skrip release yang sama. |
 | `QUEUE_CONNECTION=redis` | `QUEUE_CONNECTION=redis` | `RedisQueue` | BLPOP membangunkan worker yang menganggur; key di bawah `daravel:`, terpisah dari `queues:` milik Laravel. |
-| `REVERB_SCALING_ENABLED=true (Redis)` | `REVERB_SCALING_DRIVER=redis` | `RedisBroadcastRelay` | Pub/Sub antar-server; anggota presence dibagi di antara semuanya. |
+| `REVERB_SCALING_ENABLED=true (Redis)` | `REVERB_SCALING_DRIVER=redis (with REVERB_SCALING_ENABLED=true)` | `RedisBroadcastRelay` | Pub/Sub antar-server; anggota presence dibagi di antara semuanya. |
 ''';

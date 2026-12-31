@@ -66,14 +66,17 @@ row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
 the model's Laravel class (`App\Models\User`). A token created by Laravel
 authenticates in Daravel and the other way round. `SANCTUM_TOKEN_PREFIX`
 adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
-global lifetime. A token whose `expires_at` is `NULL` (or PostgreSQL's
-`infinity`) never expires; one whose `expires_at` is no date counts as
-expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
+global lifetime. Without it, a token whose `expires_at` is `NULL` (or
+PostgreSQL's `infinity`) never expires; one whose `expires_at` is no date
+counts as expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `pruneExpired` are available on `Auth.tokenGuard()`. There is no
 `sanctum:prune-expired` command: call
 `Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` from the
 schedule, where `olderThan` is the command's `--hours`. Without it, every expired
-token is deleted.
+token is deleted. As with the command, a token past the global lifetime of the
+guard is expired, whatever its `expires_at` says; only those of the guard's own
+users are looked at for that. Where several guards share the users and the table,
+prune with the one that has the longest lifetime.
 
 `tokenable_id` is a column of whole numbers, as in Sanctum's migration. Where
 the keys of your users are texts (UUIDs, ULIDs, `0007`), make it a text in a
@@ -154,7 +157,8 @@ texts count as one.
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
-or EdDSA or ES256 with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
+or [EdDSA](#eddsa) or [ES256](#es256) with `JWT_PUBLIC_KEY` /
+`JWT_PRIVATE_KEY`. Verification rejects
 `alg: none`, algorithms without a configured key, bad signatures and expired
 tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 (comma-separated, `exp` by default, as tymon/jwt-auth's `required_claims`;
@@ -187,7 +191,7 @@ the token lifetime times the logouts per second, or use `CACHE_STORE=database`
 or `redis`, which have no such bound. The id of a token without `exp`, which passes only where
 `JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good, so such ids add up. The
 `database` store keeps an id until 18 January 2038 at the latest, near the end
-of its `expiration` column. It takes ids of any length and any characters, also
+of a 32-bit `expiration` column. It takes ids of any length and any characters, also
 of tokens another issuer signed: a revocation is two rows in the `cache` table,
 one under a hash of the id, and one under the id itself for servers of an
 earlier release during a deployment. PostgreSQL, MySQL and MariaDB cannot hold
@@ -313,9 +317,9 @@ void apiRoutes(Router router) {
 
 `Mw.throttle('login')` is the limiter `login` of `withRateLimits`, 5 attempts a
 minute for an e-mail address and a client in a project from `dartisan new`.
-Keep one on every route that checks a password or a code. It holds while the
-store of the limits is down too, then on [each server by
-itself](routing.md#rate-limiting).
+Keep one on every route that checks a password or a code. While the store of
+the limits is down, that limiter refuses every login (`failsClosed()`); without
+it, [each server counts by itself](routing.md#rate-limiting).
 
 In a project from `dartisan new` the controller and the routes are there
 already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
@@ -353,8 +357,8 @@ publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
 JWKS lists them) make the key for a `JwtCodec`.
 
 The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
-`libcrypto` signs and verifies, some thirty times as fast as the Dart
-implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
+`libcrypto` signs and verifies, many times as fast as the Dart
+implementation: about 0.15 ms instead of some milliseconds to verify a
 token, and the same with a key read from PEM, whose public key OpenSSL
 derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false` in the environment, the Dart
 implementation does. Verification gives the same answers either way: for
@@ -364,6 +368,19 @@ answers. ECDSA
 signatures are not deterministic: `libcrypto` takes a random nonce, the
 Dart implementation the nonce of RFC 6979, so signing the same claims twice
 gives two tokens, both valid. Compare claims, never tokens.
+
+### EdDSA
+
+`JWT_ALGO=EdDSA` signs with Ed25519. It takes no PEM but the base64 of the 32
+bytes of each key:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
+
+### Sharing tokens with tymon/jwt-auth
 
 A Laravel application on tymon/jwt-auth (its `jwt` guard with
 `lock_subject`) shares its tokens with Daravel when both use the same
@@ -509,8 +526,8 @@ the key set, and `JwksVerifier` does not read it. Nor does it ask the
 provider about a token, so a user disabled after sign-in passes until `exp`.
 
 **The keys** are fetched on first use and kept for the rest of their
-`Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
-a day at most, or for a minute (`refetchInterval`) with `no-store` or
+`Cache-Control: max-age` or, without one, until their `Expires` (less their age:
+`Age`, or the time since their `Date` when that is more), a day at most, or for a minute (`refetchInterval`) with `no-store` or
 `no-cache`. A token whose `kid` is
 unknown fetches them again, since providers rotate keys, but not sooner than
 10 seconds after the last fetch (a sixth of `refetchInterval`), whoever sent
@@ -610,7 +627,7 @@ and should refuse an empty key; under `APP_ENV=production` the server does
 not start without one. `Crypt.encrypt` carries values
 as PHP `serialize()` text, as Laravel's `Crypt::encrypt` does: a map or
 list encrypted here is an array in Laravel and the other way round (a PHP
-object arrives as `PhpObject`). Payloads made by Daravel 1.17 or earlier,
+object arrives as `PhpObject`, a case of an enum as `PhpEnum`). Payloads made by Daravel 1.17 or earlier,
 which held JSON, still decrypt.
 
 On Linux, the system's `libcrypto` (OpenSSL 3, `libcrypto.so.3`) does the

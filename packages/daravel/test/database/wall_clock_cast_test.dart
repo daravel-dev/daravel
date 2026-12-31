@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/orm/casts.dart' show setWithDateFormat;
 import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
@@ -496,6 +497,40 @@ void main() {
         (makassar as ZonedDateTimeCast).serialize(DateTime.utc(2026)),
         isNull,
       );
+    });
+  });
+
+  group('with a dateFormat that names the zone,', () {
+    final instant = DateTime.utc(2026, 1, 15);
+    for (final (format, stored) in [
+      (r'Y-m-d\TH:i:sP', '2026-01-15T08:00:00+08:00'),
+      ('Y-m-d H:i:s O', '2026-01-15 08:00:00 +0800'),
+      ('Y-m-d H:i:s T', '2026-01-15 08:00:00 WITA'),
+      ('Y-m-d H:i:s.v', '2026-01-15 08:00:00.000'),
+      ('U', '1768435200'),
+    ]) {
+      test('$format is written as Laravel writes it', () {
+        expect(setWithDateFormat(makassar, instant, format), stored);
+        expect(
+          setWithDateFormat(makassar, '2026-01-15T00:00:00Z', format),
+          stored,
+        );
+      });
+    }
+
+    test('what it wrote reads back as the same instant, also in the hour '
+        'the clocks repeat', () {
+      final newYork = Cast.dateTimeIn('America/New_York');
+      for (final at in [
+        DateTime.utc(2026, 7, 1, 12),
+        DateTime.utc(2026, 11, 1, 5, 30),
+        DateTime.utc(2026, 11, 1, 6, 30),
+      ]) {
+        expect(
+          newYork.get(setWithDateFormat(newYork, at, r'Y-m-d\TH:i:sP')),
+          at,
+        );
+      }
     });
   });
 

@@ -61,6 +61,7 @@ final class StopCensus {
 
     return _Sum(
       lost: parts.fold(0, (all, part) => all + part.lost),
+      wasForced: parts.any((part) => part.wasForced),
       engine: {for (final part in parts) part.engine}.join(', '),
       elapsed: parts.fold(
         Duration.zero,
@@ -240,6 +241,7 @@ final class StopCensus {
 final class _Sum extends StopCensus {
   const _Sum({
     required this.lost,
+    required this.wasForced,
     required super.engine,
     required super.elapsed,
     required super.isTimedOut,
@@ -260,6 +262,11 @@ final class _Sum extends StopCensus {
 
   @override
   final int lost;
+
+  /// Of a worker whose own time was over, and not when it was over in one and
+  /// another lost something.
+  @override
+  final bool wasForced;
 }
 
 /// How a connection ended: see the fields of [StopCensus].

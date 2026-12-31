@@ -112,12 +112,15 @@ final class DaravelUri {
     return _rebuild(rawQuery: encoded.isEmpty ? null : encoded);
   }
 
-  /// Only the [values] whose keys the query does not have.
+  /// Only the [values] whose keys the query does not have; dots reach into it,
+  /// as in [withQuery].
   DaravelUri withQueryIfMissing(Map<String, Object?> values) {
     final current = query;
     return withQuery({
       for (final MapEntry(:key, :value) in values.entries)
-        if (!current.containsKey(key)) key: value,
+        if (!current.containsKey(key) &&
+            identical(readDataPath(current, key.split('.'), _keep), _keep))
+          key: value,
     });
   }
 

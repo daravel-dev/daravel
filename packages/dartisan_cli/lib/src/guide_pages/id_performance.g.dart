@@ -47,6 +47,116 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 [bench/README.md](https://github.com/daravel-dev/daravel/blob/main/bench/README.md)
 untuk metodologinya.
 
+## Ke mana waktu satu route habis
+
+"Halaman ini butuh 180 ms, habisnya di mana?" Di meja kerja Anda, `dartisan
+profile` menjawabnya untuk satu route:
+
+```bash
+dartisan profile GET /api/v1/chirps
+```
+
+```text
+GET /api/v1/chirps takes 7.9 ms: 2.8 ms of it is the same query 25 times.
+
+  median of 200, slowest 22.5 ms; answered 200, 253 bytes
+  CPU 7.9 ms, waiting 0.0 ms
+
+What stands out
+  - The same query 25 times (2.8 ms): eager load `author` (lib/app/http/controllers/chirp_controller.dart:12).
+
+Queries: 26 in one request, 3.1 ms
+    2.8 ms    25 x  SELECT * FROM "authors" WHERE "id" = ? LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:12
+   0.30 ms     1 x  SELECT * FROM "chirps" LIMIT ?
+                    lib/app/http/controllers/chirp_controller.dart:11
+
+CPU by function of your code, with what it calls (estimated from samples)
+    3.9 ms   50%  ChirpController.index  lib/app/http/controllers/chirp_controller.dart:9
+
+CPU by owner (estimated from samples)
+    3.9 ms   50%  Daravel
+    2.5 ms   32%  database client
+   0.88 ms   11%  Dart (sockets, timers, event loop)
+   0.51 ms    6%  other packages
+   0.04 ms    0%  your code
+   0.03 ms    0%  JSON
+```
+
+Perintah ini menjalankan aplikasi Anda di prosesnya sendiri, di port kosong mesin
+ini, memanaskan route itu, memintanya 200 kali satu per satu (`--times`), lalu
+membaca dari Dart VM apa yang dikerjakan CPU. Baris pertama adalah jawabannya: yang
+paling mahal dari semua yang menonjol, atau pembagian CPU dan menunggu (*waiting*)
+bila tidak ada yang menonjol. Bila bagian yang lebih besar adalah waktu yang tidak
+bisa dijelaskan, yaitu menunggu sesuatu yang bukan database atau waktu di luar
+aplikasi, itu disebut dulu dan query paling lambat menyusul. Baris itu berbicara tentang jawaban median dan diukur pada separuh
+jawaban yang di tengah, jadi satu jawaban yang luar biasa lambat tidak menjelaskan
+apa-apa di sini. *Waiting* adalah waktu ketika tidak ada kode request yang
+berjalan: query ke server database, panggilan HTTP, timer. *CPU* adalah yang
+dipakai proses itu pada waktu selebihnya, dan untuk password yang di-hash di
+isolate lain. Sisanya, *outside the application*, adalah perjalanan ke aplikasi
+dan kembali, atau mesin yang sedang sibuk dengan hal lain: tutup program lain yang
+berjalan, lalu ulangi.
+
+Dua angka adalah perkiraan, dan layar menyebutkannya: bagian tiap fungsi dan
+pemilik, yang berasal dari sampel, dan berapa dari waktu menunggu yang sebenarnya
+hash sebuah password. Pekerjaan yang diserahkan kode Anda ke isolate-nya sendiri
+(`Isolate.run`) dihitung sebagai menunggu, karena tidak ada yang menunjukkan
+milik siapa pekerjaan itu: satu baris menyebutkan berapa CPU yang dipakai proses
+itu sementara itu yang tidak bisa dikaitkan.
+
+| Opsi | Fungsinya |
+|---|---|
+| `--times=200` | Berapa kali route diminta |
+| `--header="Name: value"` | Satu header request (bisa diulang) |
+| `--as=<user id>` | Meminta sebagai user ini, login di guard milik route |
+| `--json-body='{"title": "Hi"}'` | Body request |
+| `--json` | Laporan sebagai JSON, dengan semua query dan fungsi |
+| `--force` | Meminta route yang menulis di luar `APP_ENV=local` dan `testing` |
+
+Route yang menulis (`POST`, `PUT`, `PATCH`, `DELETE`) dijalankan sesering route
+lain, dan perintah ini menyebutkan berapa kali sebelum request pertama. Setiap
+request berjalan di dalam transaksi koneksi default yang di-rollback. Yang
+dilakukannya di tempat lain tetap terjadi setiap kali: mail, job di luar database
+itu, file, koneksi lain, panggilan ke layanan lain. Aplikasi tanpa database, yaitu
+tanpa koneksi yang diatur di environment maupun di kode, hanya mendapat satu
+request, kecuali `--times` meminta lebih, dan laporannya menyebutkan bahwa tidak
+ada yang di-rollback. Database yang dikonfigurasi tetapi tidak menjawab
+menghentikan perintah ini.
+
+- Jawaban pertama yang berupa error (`401`, `404`, `419`, `422`, `500`) tidak
+  diprofil; perintah ini menyebutkan apa yang mungkin kurang. Jawaban berikutnya
+  yang jenisnya lain dari yang pertama (`500` setelah `200`) dihitung di bagian
+  atas layar, tidak masuk ke angkanya, dan membuat exit code menjadi 1. Route di belakang pengecekan CSRF
+  membutuhkan cookie sebuah session dan `X-XSRF-TOKEN` sebagai header.
+- Proses itu hanya menjawab request dari perintah ini, dan hanya untuk path ini:
+  yang lain, yang meminta ke port-nya, mendapat `403` dan tanpa user.
+- Yang ditambahkan perintah ini pada sebuah request, yaitu pencarian user dari
+  `--as` dan transaksi yang di-rollback, tidak masuk ke angkanya. Itu ditampilkan
+  bila lebih dari sepersepuluh keseluruhannya.
+- Satu jawaban diberi waktu satu menit: setelah itu perintah ini menghentikan
+  aplikasi dan gagal.
+- Jawaban yang body-nya berupa stream (server-sent events, unduhan, hasil proxy)
+  tidak diukur: sebagian besar dibuat setelah route menjawab. Perintah ini
+  menyebutkannya dan gagal, begitu juga bila user dari `--as` hilang di tengah
+  jalan.
+- Route yang mengakhiri transaksi di sekelilingnya dengan SQL sendiri (`COMMIT`; di
+  MySQL dan MariaDB juga `CREATE`, `ALTER`, `DROP`, atau `TRUNCATE`) tidak bisa
+  di-rollback: perintah ini berhenti pada request pertama yang begitu, dan menyebutkan
+  bahwa yang ditulisnya tetap ada.
+- Rate limit tidak berlaku: proses itu menyimpan hitungannya sendiri dan
+  melupakannya sebelum setiap request.
+- Laporan tidak menampilkan nilai header, binding query, maupun teks dan angka yang
+  ditulis di dalam sebuah statement. Bila sebuah pengaturan server yang menentukan
+  di mana sebuah teks berakhir (backslash sebelum tanda kutip, di MySQL dan
+  PostgreSQL), sisa statement itu juga tidak ditampilkan. Yang dikatakan aplikasi
+  ketika tidak bisa mulai diteruskan apa adanya.
+- Angkanya adalah angka Dart VM, seperti pada `serve --watch`, dengan database di
+  `.env` Anda; angka server hasil kompilasi lain lagi. Untuk throughput dan
+  latensi di bawah beban, ukur server hasil kompilasi itu, seperti di bawah ini.
+- Git Bash di Windows mengubah `/api/chirps` menjadi path Windows: tulis
+  `api/chirps` di sana.
+
 ## Aplikasi Anda di bawah beban
 
 `bench/` mengukur framework. `dartisan test:stress` mengukur aplikasi Anda,

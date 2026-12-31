@@ -62,17 +62,20 @@ void main() {
       if (out.length < handed.bytes.length) {
         escapedTargets++;
       }
+      final sent = Uint8List.fromList(streamCase.bytes);
+      // An upgrade nobody serves is taken out. dart:io alone is given the
+      // stream with another word in its place, of the same length, and both
+      // line by line: see _serve.
+      final namesUpgrade = _namesUpgrade(sent);
+      final other = namesUpgrade ? await _withoutUpgrades(sent) : sent;
       // A line of chunks that dart:io takes and the framing does not: what
       // dart:io fails on stands in place of the byte that makes it so.
-      final asks = _asksForUpgrade(streamCase.bytes);
-      final hasOddLine = _endsInOddLine(asks ? _otherWord(chunks) : chunks);
+      final hasOddLine = _endsInOddLine(namesUpgrade ? [other] : chunks);
       if (hasOddLine) {
         oddLines++;
         out = out.sublist(0, out.length - 2);
       }
-      // An upgrade nobody serves was taken out. dart:io alone is given the
-      // stream with another word in its place, of the same length.
-      final takenOut = !_startsWith(streamCase.bytes, out) && asks;
+      final takenOut = !_startsWith(streamCase.bytes, out) && namesUpgrade;
       if (takenOut) {
         ignoredUpgrades++;
       }
@@ -84,13 +87,21 @@ void main() {
               _startsWith(streamCase.bytes, out.sublist(0, out.length - 1)))) {
         failures.add('handed on what was not sent: ${streamCase.text}');
       }
+      // The framing hands on the same, however the stream is cut.
+      if (namesUpgrade && !_isSame(_handOn(_lines(sent)).bytes, handed.bytes)) {
+        failures.add('cut otherwise, handed on otherwise: ${streamCase.text}');
+      }
       final [unescaped, framed] = await Future.wait([
         _serve(
-          takenOut ? _otherWord(chunks) : chunks,
+          namesUpgrade ? _lines(other) : chunks,
           framed: false,
-          endsLate: takenOut,
+          isPatient: namesUpgrade,
         ),
-        _serve(chunks, framed: true, endsLate: takenOut),
+        _serve(
+          namesUpgrade ? _lines(sent) : chunks,
+          framed: true,
+          isPatient: namesUpgrade,
+        ),
       ]);
       final plain = _Served(
         [for (final it in unescaped.records) _escapedOnce(it)],
@@ -101,12 +112,7 @@ void main() {
         refusals++;
       }
       failures.addAll(
-        _differences(
-          streamCase,
-          takenOut ? _withoutOtherWord(plain) : plain,
-          takenOut ? _withoutOtherWord(framed) : framed,
-          hasOddLine: hasOddLine,
-        ).map(
+        _differences(streamCase, plain, framed, hasOddLine: hasOddLine).map(
           (failure) =>
               '$failure\n  stream: ${streamCase.text}\n'
               '  dart:io: ${plain.records}\n  framed: ${framed.records}',
@@ -123,6 +129,28 @@ void main() {
     expect(escapedTargets, greaterThan(10));
     expect(oddLines, greaterThan(100));
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('an upgrade that is not taken out, and names like those that this file '
+      'puts in, are read alike as well', () async {
+    for (final sent in [
+      // More than the framing takes out of a head.
+      'GET /a HTTP/1.1\r\nHost: x\r\nConnection: ${'upgrade,' * 40}\r\n\r\n',
+      'GET /upgrade HTTP/1.1\r\nHost: x\r\nConnection: x000000, upgrade\r\n\r\n',
+      'POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 7\r\n\r\nupgrade'
+          'GET /b HTTP/1.1\r\nHost: x\r\nConnection: x000000, x000001, upgrade\r\n'
+          '\r\n',
+    ]) {
+      final bytes = latin1.encode(sent);
+      final plain = await _serve(
+        _lines(await _withoutUpgrades(bytes)),
+        framed: false,
+        isPatient: true,
+      );
+      final framed = await _serve(_lines(bytes), framed: true, isPatient: true);
+      expect(framed.records, isNotEmpty);
+      expect(framed.records, plain.records, reason: sent);
+    }
+  });
 
   test('a request that may be answered without dart:io is one that dart:io '
       'serves, and it reads the next one of the connection', () async {
@@ -367,70 +395,90 @@ Iterable<String> _heads(Random random) sync* {
   );
 }
 
-/// [chunks], cut as they are, with `xpgrade` for each `upgrade` that a
-/// `Connection` names in a head without a WebSocket.
-List<Uint8List> _otherWord(List<Uint8List> chunks) {
-  final text = latin1.decode([for (final chunk in chunks) ...chunk]);
-  final changed = text
-      .split(RegExp(r'(?=(?<![A-Z])[A-Z]+ /[^ \r\n]* HTTP/1\.)'))
-      .map((request) {
-        final end = RegExp('\n\r?\n').firstMatch(request)?.end;
-        final head = request.substring(0, end);
-        if (RegExp(
-          '\nupgrade:[^\n]*websocket',
-          caseSensitive: false,
-        ).hasMatch(head)) {
-          return request;
-        }
-        return head.replaceAllMapped(
-              RegExp(
-                '\nconnection:[^\n]*(\n[ \t][^\n]*)*',
-                caseSensitive: false,
-              ),
-              (line) => line[0]!.replaceAll(
-                RegExp(
-                  '(?<=(^\nconnection:|,)\\s*)upgrade(?=\\s*(,|\$))',
-                  caseSensitive: false,
-                ),
-                'xpgrade',
-              ),
-            ) +
-            (end == null ? '' : request.substring(end));
-      })
-      .join();
-  final bytes = latin1.encode(changed);
-  var at = 0;
-  return [
-    for (final chunk in chunks)
-      Uint8List.sublistView(bytes, at, at += chunk.length),
-  ];
+/// Whether [bytes] name `upgrade` in any place, a header or not.
+bool _namesUpgrade(List<int> bytes) =>
+    _upgradeWord.hasMatch(latin1.decode(bytes));
+
+final RegExp _upgradeWord = RegExp('upgrade', caseSensitive: false);
+
+/// Stands for an `upgrade` that nobody serves in what `dart:io` alone gets.
+const _otherWord = 'xpgrade';
+
+/// [bytes] with [_otherWord] for each `upgrade` that makes `dart:io` take a
+/// request for an upgrade which is to no WebSocket, or [bytes] themselves.
+///
+/// `dart:io` says itself which request that is, the last it reads, and which
+/// words: those it names as an option of `Connection` when each has a name of
+/// its own. So nothing here has to read a head as it does.
+///
+/// The framing leaves an upgrade in where more than 256 bytes would go with it
+/// and no body gets lost: there it stays here as well.
+Future<Uint8List> _withoutUpgrades(Uint8List bytes) async {
+  final probe = _unusedLetter(bytes);
+  var now = bytes;
+  while (true) {
+    final heads = (await _serve(
+      _lines(now),
+      framed: false,
+      isPatient: true,
+    )).heads;
+    if (heads.isEmpty || !heads.last.isUpgrade || heads.last.isToWebSocket) {
+      return now;
+    }
+    final end = heads.last.end;
+    final start = heads.length > 1 ? heads[heads.length - 2].end : 0;
+    if (end - start > 256 && !heads.last.hasBody) {
+      final framed = await _serve(_lines(bytes), framed: true, isPatient: true);
+      if (framed.heads.length == heads.length && framed.heads.last.isUpgrade) {
+        return now;
+      }
+    }
+    final text = latin1.decode(now);
+    final places = [
+      for (final it in _upgradeWord.allMatches(text.substring(start, end)))
+        start + it.start,
+    ];
+    String name(int i) => '$probe${'$i'.padLeft(_otherWord.length - 1, '0')}';
+    Uint8List renamed(Map<int, String> names) {
+      final out = Uint8List.fromList(now);
+      names.forEach((at, name) => out.setAll(at, latin1.encode(name)));
+      return out;
+    }
+
+    final named = (await _serve(
+      _lines(renamed({for (final (i, at) in places.indexed) at: name(i)})),
+      framed: false,
+      isPatient: true,
+    )).heads.singleWhere((head) => head.end == end);
+    now = renamed({
+      for (final (i, at) in places.indexed)
+        if (named.options.contains(name(i))) at: _otherWord,
+    });
+  }
 }
 
-/// [served] without the word that [_otherWord] put in.
-_Served _withoutOtherWord(_Served served) => _Served(
-  [
-    for (final record in served.records)
-      record
-          .replaceAll('|xpgrade', '')
-          .replaceFirst('connection=xpgrade|', 'connection=')
-          .replaceFirst(RegExp('connection=xpgrade;?'), '')
-          // A body may hold that word too, with the text of a request.
-          .replaceFirstMapped(
-            RegExp(r'body=(\d+):\d+'),
-            (it) => 'body=${it[1]}',
-          )
-          .replaceAll('; body=', ' body='),
-  ],
-  served.output,
-  timedOut: served.timedOut,
-);
+/// A letter that stands before no six digits in [bytes].
+String _unusedLetter(Uint8List bytes) {
+  final text = latin1.decode(bytes).toLowerCase();
+  return 'abcdefghijklmnopqrstuvwxyz'
+      .split('')
+      .firstWhere((letter) => !text.contains(RegExp('$letter[0-9]{6}')));
+}
 
-/// Whether a `Connection` in [bytes] may name `upgrade` (a fold inside of the
-/// word makes it another).
-bool _asksForUpgrade(List<int> bytes) => RegExp(
-  'connection:[^\r\n]*(\r?\n[ \t][^\r\n]*)*upgrade',
-  caseSensitive: false,
-).hasMatch(latin1.decode(bytes));
+/// [bytes], cut behind each LF: where a head ends, a piece does.
+List<Uint8List> _lines(Uint8List bytes) {
+  final lines = <Uint8List>[];
+  var start = 0;
+  for (var i = 0; i < bytes.length; i++) {
+    if (bytes[i] == 10 || i == bytes.length - 1) {
+      lines.add(Uint8List.sublistView(bytes, start, start = i + 1));
+    }
+  }
+  return lines;
+}
+
+bool _isSame(List<int> one, List<int> other) =>
+    one.length == other.length && _startsWith(one, other);
 
 bool _startsWith(List<int> whole, List<int> prefix) {
   if (prefix.length > whole.length) {
@@ -534,37 +582,94 @@ List<String> _differences(
 // ------------------------------------------------------------ the server
 
 final class _Served {
-  _Served(this.records, this.output, {required this.timedOut});
+  _Served(
+    this.records,
+    this.output, {
+    required this.timedOut,
+    this.heads = const [],
+  });
 
   final List<String> records;
+
+  /// The requests `dart:io` read, served or not.
+  final List<_Head> heads;
   final String output;
   final bool timedOut;
+}
+
+/// A request as `dart:io` read it.
+final class _Head {
+  _Head(HttpRequest request, this.end)
+    : options = request.headers['connection'] ?? const [],
+      isToWebSocket =
+          request.headers['upgrade']?.any(
+            (it) => it.toLowerCase() == 'websocket',
+          ) ??
+          false,
+      hasBody =
+          request.headers.contentLength > 0 ||
+          request.headers['transfer-encoding'] != null;
+
+  /// How much of the stream had come.
+  final int end;
+
+  /// What its `Connection` names.
+  final List<String> options;
+  final bool isToWebSocket;
+
+  /// Whether it announces one, which `dart:io` gives no upgrade.
+  final bool hasBody;
+
+  /// Whether `dart:io` takes it for the last, without a body.
+  bool get isUpgrade => options.any((it) => it.toLowerCase() == 'upgrade');
 }
 
 /// [chunks] sent on one connection to a `dart:io` server, [framed] through
 /// [RequestFramingSocket]: what it served, and what it answered.
 ///
-/// With [endsLate] the client leaves only once the server had many turns to
-/// read: a head that was held back comes in fewer pieces, and `dart:io` drops
-/// what it has not read when the end is there.
+/// With [isPatient] each of the [chunks], and the end, comes only once the
+/// server has done with the one before. `dart:io` reads on while a request is
+/// served, and when it has read an upgrade by the time an answer is written,
+/// it closes the connection behind that: which requests are lost then depends
+/// on how they came, and a head that was held back comes in fewer pieces. So
+/// does what it has not read when the end is there, which it drops. The
+/// options of `Connection` are compared as a list then (RFC 9110 §5.6.1): the
+/// framing writes such a line anew.
 Future<_Served> _serve(
   List<Uint8List> chunks, {
   required bool framed,
-  bool endsLate = false,
+  bool isPatient = false,
 }) async {
+  final records = <String>[];
+  final heads = <_Head>[];
   // Destroyed by the server, which is closed below.
   // ignore: close_sinks
-  final socket = _FakeSocket(chunks, endsLate: endsLate);
+  late final _FakeSocket socket;
+  socket = _FakeSocket(
+    chunks,
+    progress: isPatient
+        ? () => heads.length + records.length + socket.written.length
+        : null,
+  );
   final server = HttpServer.listenOn(
     _FakeServerSocket(framed ? RequestFramingSocket(socket) : socket),
   )..defaultResponseHeaders.clear();
-  final records = <String>[];
-  server.listen((request) => _handle(request, records, framed: framed));
-  var timedOut = false;
-  await socket.destroyed.future.timeout(
-    const Duration(seconds: 3),
-    onTimeout: () => timedOut = true,
-  );
+  server.listen((request) {
+    heads.add(_Head(request, socket.sent));
+    unawaited(_handle(request, records, framed: framed, asList: isPatient));
+  });
+  // Three seconds, counted in looks that this isolate had: a machine that stood
+  // still for as long is no connection that stays open.
+  final givenUp = Completer<void>();
+  var looks = 0;
+  final looking = Timer.periodic(const Duration(milliseconds: 100), (_) {
+    if (++looks == 30) {
+      givenUp.complete();
+    }
+  });
+  await Future.any([socket.destroyed.future, givenUp.future]);
+  looking.cancel();
+  final timedOut = !socket.destroyed.isCompleted;
   await Future<void>.delayed(Duration.zero);
   unawaited(server.close(force: true).catchError((Object _) {}));
   final output = latin1
@@ -572,13 +677,14 @@ Future<_Served> _serve(
       .split('\r\n')
       .where((line) => !line.toLowerCase().startsWith('date:'))
       .join('\r\n');
-  return _Served(records, output, timedOut: timedOut);
+  return _Served(records, output, timedOut: timedOut, heads: heads);
 }
 
 Future<void> _handle(
   HttpRequest request,
   List<String> records, {
   required bool framed,
+  required bool asList,
 }) async {
   if (framed && RequestFraming.isRefused(request)) {
     records.add('REFUSED ${request.method} ${request.uri}');
@@ -596,6 +702,15 @@ Future<void> _handle(
   }
   final headers = <String>[];
   request.headers.forEach((name, values) {
+    if (asList && name == 'connection') {
+      final options = values
+          .map((it) => it.trimLeft())
+          .where((it) => it.isNotEmpty && it != _otherWord);
+      if (options.isNotEmpty) {
+        headers.add('$name=${options.join('|')}');
+      }
+      return;
+    }
     headers.add('$name=${values.join('|')}');
   });
   headers.sort();
@@ -630,10 +745,16 @@ int _hash(List<int> bytes) {
 }
 
 final class _FakeSocket extends Stream<Uint8List> implements Socket {
-  _FakeSocket(this.chunks, {this.endsLate = false});
+  _FakeSocket(this.chunks, {this.progress});
 
   final List<Uint8List> chunks;
-  final bool endsLate;
+
+  /// Grows with what the server does: the next chunk waits until it stays as
+  /// it is. `null` for all of them at once.
+  final int Function()? progress;
+
+  /// How many bytes have been given to the server.
+  int sent = 0;
   final BytesBuilder written = BytesBuilder();
   final Completer<void> destroyed = Completer<void>();
   final Completer<void> _done = Completer<void>();
@@ -647,17 +768,27 @@ final class _FakeSocket extends Stream<Uint8List> implements Socket {
     bool? cancelOnError,
   }) {
     final controller = StreamController<Uint8List>();
-    chunks.forEach(controller.add);
-    var turns = endsLate ? 200 : 0;
-    void end() {
-      if (turns-- > 0) {
-        Timer.run(end);
-      } else {
-        unawaited(controller.close());
-      }
+    if (progress case final progress?) {
+      unawaited(() async {
+        for (final chunk in chunks) {
+          if (_destroyed) {
+            break;
+          }
+          sent += chunk.length;
+          controller.add(chunk);
+          for (var (quiet, before) = (0, -1); quiet < 3;) {
+            await Future<void>.delayed(Duration.zero);
+            final now = progress();
+            quiet = now == before ? quiet + 1 : 0;
+            before = now;
+          }
+        }
+        await controller.close();
+      }());
+    } else {
+      chunks.forEach(controller.add);
+      unawaited(controller.close());
     }
-
-    end();
     return controller.stream
         .where((_) => !_destroyed)
         .listen(

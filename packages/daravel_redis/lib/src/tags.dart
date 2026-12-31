@@ -52,8 +52,14 @@ final class RedisTaggedCacheStore
   Future<String> itemKey(String key) async => _value(key);
 
   /// Lists [key] under every tag, expiring after [ttl] (never when null);
-  /// [onlyNew] keeps an expiry already set (`ZADD NX`).
-  Future<void> _addEntry(String key, {Duration? ttl, bool onlyNew = false}) {
+  /// [onlyNew] keeps an expiry already set (`ZADD NX`), [onlyListed] lists
+  /// nothing new (`ZADD XX`).
+  Future<void> _addEntry(
+    String key, {
+    Duration? ttl,
+    bool onlyNew = false,
+    bool onlyListed = false,
+  }) {
     final score = ttl == null ? -1 : _expiry(ttl);
     return Future.wait([
       for (final name in names)
@@ -61,9 +67,58 @@ final class RedisTaggedCacheStore
           'ZADD',
           _tag(name),
           if (onlyNew) 'NX',
+          if (onlyListed) 'XX',
           score,
           _entry(key),
         ]),
+    ]);
+  }
+
+  /// Lists [key] before the value is there, so that a flush finds it whatever
+  /// happens in between, and once more behind it: a flush that ran in between
+  /// has taken it off the lists, and none would find the value.
+  Future<void> _write(
+    String key,
+    Future<void> Function() value, {
+    Duration? ttl,
+  }) async {
+    await _addEntry(key, ttl: ttl);
+    await _behind(key, value(), () => _relist(key, ttl: ttl));
+  }
+
+  /// The results of [change], which is sent, and of what [after] asks the
+  /// tags' lists behind it. On one connection that is sent at once. In a
+  /// cluster the lists may be on other masters than the value, which answer
+  /// in any order: there it waits for the answer. Only one slot is sure to
+  /// stay on one master.
+  Future<List<Object?>> _behind(
+    String key,
+    Future<Object?> change,
+    Future<Object?> Function() after,
+  ) async {
+    final slot = store.client.slot(store.keyOf(_value(key)));
+    if (names.any((name) => store.client.slot(_tag(name)) != slot)) {
+      return [await change, await after()];
+    }
+    return Future.wait([change, after()]);
+  }
+
+  /// Lists [key] again once its value is there. Another request can have
+  /// written the key for longer in between: that stays, or a flush would miss
+  /// its value once the entry is pruned. An entry left too long goes at the
+  /// next flush.
+  Future<void> _relist(String key, {Duration? ttl}) async {
+    if (ttl == null) {
+      return _addEntry(key);
+    }
+    final expiry = _expiry(ttl);
+    await Future.wait([
+      for (final name in names)
+        store.client.eval(
+          _extend,
+          keys: [_tag(name)],
+          args: [expiry, _entry(key)],
+        ),
     ]);
   }
 
@@ -109,8 +164,7 @@ end''');
       await forget(key);
       return;
     }
-    await _addEntry(key, ttl: ttl);
-    await store.put(_value(key), value, ttl: ttl);
+    await _write(key, () => store.put(_value(key), value, ttl: ttl), ttl: ttl);
   }
 
   @override
@@ -124,10 +178,8 @@ end''');
   /// happens in between. The expiry on the lists is that of the value: one
   /// that was there already keeps its own.
   ///
-  /// The lists are written again after the value, for a key that was still
-  /// listed since one that expired. Another request can have written the key
-  /// for longer in between: that stays, or a flush would miss its value once
-  /// the entry is pruned. An entry left too long goes at the next flush.
+  /// The lists are written again after the value ([_relist]), for a key that
+  /// was still listed since one that expired.
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (ttl != null && ttl <= Duration.zero) {
@@ -137,49 +189,62 @@ end''');
     if (!await store.add(_value(key), value, ttl: ttl)) {
       return false;
     }
-    if (ttl == null) {
-      await _addEntry(key);
-    } else {
-      final expiry = _expiry(ttl);
-      await Future.wait([
-        for (final name in names)
-          store.client.eval(
-            _extend,
-            keys: [_tag(name)],
-            args: [expiry, _entry(key)],
-          ),
-      ]);
-    }
+    await _relist(key, ttl: ttl);
     return true;
   }
 
-  /// A key that is there is on the tags' lists already; its expiry there
-  /// follows. One that is not leaves nothing.
+  /// A key that is there is on the tags' lists already, and gets its new
+  /// expiry there before the value does, as with a `put`. One that is not
+  /// leaves nothing.
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    await _addEntry(key, ttl: ttl, onlyListed: true);
     if (!await store.replace(_value(key), value, ttl: ttl)) {
       return false;
     }
-    await _addEntry(key, ttl: ttl);
+    await _relist(key, ttl: ttl);
     return true;
   }
 
-  @override
-  Future<int> increment(String key, [int by = 1]) async {
+  /// Counts with [change]. A counter that is there keeps its time, and its
+  /// entry with it; one that had expired begins anew without any, though the
+  /// lists still hold the expiry of the one before. Asked right behind the
+  /// change, as a flush in between has taken it off them ([_write]).
+  Future<int> _count(String key, Future<int> Function() change) async {
     await _addEntry(key, onlyNew: true);
-    return store.increment(_value(key), by);
+    final [counted, scores] = await _behind(
+      key,
+      Future.wait<Object?>([
+        change(),
+        store.client.command(['PTTL', store.keyOf(_value(key))]),
+      ]),
+      () => Future.wait([
+        for (final name in names)
+          store.client.command(['ZSCORE', _tag(name), _entry(key)]),
+      ]),
+    );
+    final [number, left] = counted! as List<Object?>;
+    final listed = scores! as List<Object?>;
+    final ttl = left! as int;
+    if (ttl == -1 && listed.any((score) => score != '-1')) {
+      await _addEntry(key);
+    } else if (ttl > 0 && listed.contains(null)) {
+      await _addEntry(key, ttl: Duration(milliseconds: ttl), onlyNew: true);
+    }
+    return number! as int;
   }
 
   @override
-  Future<int> decrement(String key, [int by = 1]) async {
-    await _addEntry(key, onlyNew: true);
-    return store.decrement(_value(key), by);
-  }
+  Future<int> increment(String key, [int by = 1]) =>
+      _count(key, () => store.increment(_value(key), by));
+
+  @override
+  Future<int> decrement(String key, [int by = 1]) =>
+      _count(key, () => store.decrement(_value(key), by));
 
   @override
   Future<void> forever(String key, Object? value) async {
-    await _addEntry(key);
-    await store.forever(_value(key), value);
+    await _write(key, () => store.forever(_value(key), value));
   }
 
   @override
@@ -215,13 +280,14 @@ end''');
         start,
         start + 1000 > all.length ? all.length : start + 1000,
       );
-      await store.client.del([
-        for (final entry in chunk) store.keyOf('$prefix$entry'),
-      ]);
+      final values = [for (final entry in chunk) store.keyOf('$prefix$entry')];
+      await store.client.del(values);
       await Future.wait([
         for (final name in names)
           store.client.command(['ZREM', _tag(name), ...chunk]),
       ]);
+      // What was written since is on no list any more.
+      await store.client.del(values);
     }
   }
 

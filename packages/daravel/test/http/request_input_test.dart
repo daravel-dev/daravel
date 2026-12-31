@@ -165,6 +165,31 @@ void main() {
       );
     });
 
+    group('[] appends as PHP does', () {
+      test('only behind a whole number as PHP writes it', () {
+        expect(parseQueryString('a[%2B5]=x&a[]=y'), {
+          'a': {'+5': 'x', '0': 'y'},
+        });
+        // A space that is not ASCII, which int.parse takes as well.
+        expect(parseQueryString('a[5%C2%A0]=x&a[]=y'), {
+          'a': {'5\u00A0': 'x', '0': 'y'},
+        });
+        expect(parseQueryString('a[05]=x&a[]=y&a[-0]=z&a[]=w'), {
+          'a': {'05': 'x', '0': 'y', '-0': 'z', '1': 'w'},
+        });
+        expect(parseQueryString('a[0x10]=x&a[%205]=z&a[5%20]=w&a[]=y'), {
+          'a': {'0x10': 'x', ' 5': 'z', '5 ': 'w', '0': 'y'},
+        });
+      });
+
+      test('and nowhere behind the largest number', () {
+        expect(parseQueryString('a[9223372036854775807]=x&a[]=y&a[]=z&b=1'), {
+          'a': {'9223372036854775807': 'x'},
+          'b': '1',
+        });
+      });
+    });
+
     test(
       'many [] appends parse in linear time (issue #166)',
       () {
@@ -253,6 +278,35 @@ void main() {
       expect(await request.input<int>('age'), 17);
       final validated = await request.validate({'name': 'required|string'});
       expect(validated.string('name'), 'Ana');
+    });
+
+    test('inputSync() sees what was merged', () async {
+      final request = Request.fake(
+        method: 'POST',
+        query: {'status': 'old', 'page': '2'},
+        json: {'status': 'new'},
+      );
+      await request.all();
+      expect(request.inputSync<String>('status'), 'new');
+      await request.merge({'another': 1});
+      expect(request.inputSync<String>('status'), 'new');
+      expect(request.inputSync<int>('another'), 1);
+      expect(request.inputSync<int>('page'), 2);
+      request.replace({'status': 'newest'});
+      expect(request.inputSync<String>('status'), 'newest');
+      expect(await request.input<String>('status'), 'newest');
+    });
+
+    test('a list has no key 01, as has() says', () async {
+      final request = Request.fake(
+        method: 'POST',
+        json: {
+          'items': ['first', 'second'],
+        },
+      );
+      expect(await request.has('items.01'), isFalse);
+      expect(await request.input<String>('items.01'), isNull);
+      expect(await request.input<String>('items.1'), 'second');
     });
 
     test('merged input is kept as given, but for a transformer added '

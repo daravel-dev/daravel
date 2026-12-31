@@ -121,13 +121,19 @@ final class TeobiefyKeyRing {
   /// The id of the key used for new bodies.
   final String? activeKid;
 
-  /// Decodes base64 or hex key material.
+  /// Decodes key material: base64 (after `base64:`, or when it reads as
+  /// such), else the text itself. Text of at least 32 bytes that would be
+  /// a shorter key as base64, too short for every use, is the key itself.
   static Uint8List decodeMaterial(String material) {
-    final text = material.startsWith('base64:')
-        ? material.substring('base64:'.length)
-        : material;
-    return TeobiefyCrypto.strictBase64(text) ??
-        Uint8List.fromList(utf8.encode(text));
+    final marked = material.startsWith('base64:');
+    final text = marked ? material.substring('base64:'.length) : material;
+    final raw = Uint8List.fromList(utf8.encode(text));
+    final decoded = TeobiefyCrypto.strictBase64(text);
+    if (decoded == null ||
+        (!marked && decoded.length < 32 && raw.length >= 32)) {
+      return raw;
+    }
+    return decoded;
   }
 
   /// The key for new payloads and its id, `null` in single-key mode.
@@ -386,10 +392,18 @@ final class TeobiefyProfiles {
       decoded = await _decrypt(decoded, body);
     }
     if (profile.compresses && _compression(body) == 'zstd') {
-      decoded = _decompress(decoded);
+      decoded = _decompress(
+        decoded,
+        _replayProtected(profile)
+            ? _maxEnvelopeBytes
+            : config.maxDecompressedBytes,
+      );
     }
     if (_replayProtected(profile)) {
-      decoded = await _unwrapReplay(decoded);
+      decoded = await _unwrapReplay(
+        decoded,
+        maxBytes: profile.compresses ? config.maxDecompressedBytes : null,
+      );
     }
     final Object? json;
     try {
@@ -407,8 +421,10 @@ final class TeobiefyProfiles {
   /// can give: a replay envelope holds it as base64, plus the cipher's and
   /// the frame's overhead, all as base64. Longer ones are refused before
   /// the buffers of decoding and decrypting are allocated.
-  int get _maxEncodedChars =>
-      ((config.maxDecompressedBytes * 4 ~/ 3 + 4096) * 4) ~/ 3;
+  int get _maxEncodedChars => (_maxEnvelopeBytes * 4) ~/ 3;
+
+  /// The longest replay envelope of such a payload.
+  int get _maxEnvelopeBytes => config.maxDecompressedBytes * 4 ~/ 3 + 4096;
 
   String _required(Map<String, Object?> body, String key) =>
       switch (body[key]) {
@@ -560,7 +576,7 @@ final class TeobiefyProfiles {
     );
   }
 
-  Future<Uint8List> _unwrapReplay(Uint8List wrapped) async {
+  Future<Uint8List> _unwrapReplay(Uint8List wrapped, {int? maxBytes}) async {
     final Object? data;
     try {
       data = decodeUntrustedJson(wrapped);
@@ -575,6 +591,10 @@ final class TeobiefyProfiles {
       final inner = TeobiefyCrypto.strictBase64(payload);
       if (inner == null) {
         throw const TeobiefyInvalidPayload('Replay payload is not base64.');
+      }
+      // Before the nonce is taken: the same request again is too large again.
+      if (maxBytes != null && inner.length > maxBytes) {
+        throw const TeobiefyPayloadTooLarge();
       }
       await _assertFresh(ts, rnonce);
       return inner;
@@ -608,10 +628,10 @@ final class TeobiefyProfiles {
 
   // -- Zstandard -------------------------------------------------------------
 
-  /// Reads any frame `ext-zstd` writes, up to [maxDecompressedBytes].
-  Uint8List _decompress(Uint8List frame) {
+  /// Reads any frame `ext-zstd` writes, up to [limit] bytes.
+  Uint8List _decompress(Uint8List frame, int limit) {
     try {
-      return zstdDecompress(frame, maxOutput: config.maxDecompressedBytes);
+      return zstdDecompress(frame, maxOutput: limit);
     } on ZstdTooLargeException {
       throw const TeobiefyPayloadTooLarge();
     } on ZstdFormatException {

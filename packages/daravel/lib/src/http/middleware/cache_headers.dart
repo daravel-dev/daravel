@@ -144,13 +144,20 @@ final class CacheHeadersMiddleware implements Middleware {
 
   String _cacheControl(Headers headers) {
     final directives = <String, String?>{};
-    for (final part in (headers.first('cache-control') ?? '').split(',')) {
+    // Every line of the field, which one takes the place of below.
+    for (final part in headers.all('cache-control').expand(_divided)) {
       final directive = part.trim();
       if (directive.isNotEmpty) {
         final eq = directive.indexOf('=');
-        directives[eq < 0 ? directive : directive.substring(0, eq)] = eq < 0
-            ? null
-            : directive.substring(eq + 1);
+        final name = eq < 0 ? directive : directive.substring(0, eq);
+        final value = eq < 0 ? null : directive.substring(eq + 1);
+        // These two may name the fields they are of. Two that differ are of
+        // the whole answer: no cache may keep more than either allows.
+        final isStricter =
+            const {'private', 'no-cache'}.contains(name.toLowerCase()) &&
+            directives.containsKey(name) &&
+            directives[name] != value;
+        directives[name] = isStricter ? null : value;
       }
     }
     for (final MapEntry(:key, :value) in options.entries) {
@@ -180,6 +187,38 @@ final class CacheHeadersMiddleware implements Middleware {
             directives.containsKey('s-maxage')
         ? value
         : '$value, private';
+  }
+
+  /// The directives of one [line] of the field. A comma inside a quoted text
+  /// (`private="X-A, X-B"`) divides nothing. A quote that is not closed takes
+  /// the rest of its line, and is closed here: what is written after it must
+  /// not become part of it.
+  static List<String> _divided(String line) {
+    final parts = <String>[];
+    var start = 0;
+    var isQuoted = false;
+    var isEscaped = false;
+    for (var i = 0; i < line.length; i++) {
+      final unit = line.codeUnitAt(i);
+      if (isEscaped) {
+        isEscaped = false;
+      } else if (isQuoted && unit == 0x5C) {
+        isEscaped = true;
+      } else if (unit == 0x22) {
+        isQuoted = !isQuoted;
+      } else if (unit == 0x2C && !isQuoted) {
+        parts.add(line.substring(start, i));
+        start = i + 1;
+      }
+    }
+    final last = line.substring(start);
+    return parts..add(
+      isEscaped
+          ? '$last\\"'
+          : isQuoted
+          ? '$last"'
+          : last,
+    );
   }
 
   /// Whether the client's copy is current (RFC 7232: `If-Modified-Since` only
@@ -222,7 +261,7 @@ final class CacheHeadersMiddleware implements Middleware {
 /// Compresses responses with gzip for clients that accept it
 /// (`Accept-Encoding: gzip`): bodies of at least [minLength] bytes with a
 /// compressible type (JSON, text, XML, SVG, JavaScript). Streams (server-sent
-/// events, downloads) are left alone. A strong `ETag` becomes weak, as the
+/// events, downloads) and a `206`, a part of a file, are left alone. A strong `ETag` becomes weak, as the
 /// bytes change with the encoding.
 ///
 /// A `304` of `cache.headers` ([CacheHeadersMiddleware]) gets the `ETag` and
@@ -302,6 +341,8 @@ final class CompressResponseMiddleware implements Middleware {
     if (bytes == null ||
         bytes.length < minLength ||
         response.status == 204 ||
+        // A part of the bytes that `Content-Range` counts.
+        response.status == 206 ||
         response.headers.has('content-encoding') ||
         !compressible(response.headers.first('content-type'))) {
       return response;
@@ -433,6 +474,7 @@ final class CompressResponseMiddleware implements Middleware {
     if (header == null) {
       return false;
     }
+    var others = false;
     for (final part in header.split(',')) {
       final pieces = part.split(';');
       final coding = pieces.first.trim().toLowerCase();
@@ -441,12 +483,17 @@ final class CompressResponseMiddleware implements Middleware {
       }
       final q = pieces
           .skip(1)
-          .map((p) => p.trim())
+          .map((p) => p.trim().toLowerCase())
           .where((p) => p.startsWith('q='))
           .map((p) => double.tryParse(p.substring(2)) ?? 1)
           .firstOrNull;
-      return (q ?? 1) > 0;
+      final accepted = (q ?? 1) > 0;
+      if (coding == 'gzip') {
+        return accepted;
+      }
+      // `*` is every coding the header does not name: gzip may still come.
+      others = accepted;
     }
-    return false;
+    return others;
   }
 }

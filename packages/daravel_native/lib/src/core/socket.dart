@@ -53,6 +53,8 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         otherwise =
         RawSocket.connect,
   }) async {
+    // Before the lookup, as with `dart:io`.
+    NativeCore.checkPort(port);
     if (host is InternetAddress && host.type == InternetAddressType.unix) {
       return offersUnixSockets && !_isForDartIo(host.address)
           ? _connectUnix(core, host, port, timeout)
@@ -73,14 +75,13 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         throw SocketException("Failed host lookup: '$host'");
       }
     }
+    final rest = (timeout ?? _noTimeout) - watch.elapsed;
+    if (rest <= Duration.zero) throw timedOut();
     // Such an address is one of an interface (`fe80::1%eth0`), which only
     // `dart:io` can name to the system.
     if (addresses.any((address) => address.isLinkLocal)) {
-      final rest = timeout == null ? null : timeout - watch.elapsed;
-      return otherwise(host, port, timeout: rest);
+      return otherwise(host, port, timeout: timeout == null ? null : rest);
     }
-    final rest = (timeout ?? _noTimeout) - watch.elapsed;
-    if (rest <= Duration.zero) throw timedOut();
     try {
       return await connectAny(core, addresses, port, rest);
     } on SocketException {
@@ -130,14 +131,19 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     final limit = timeout ?? _noTimeout;
     var wait = _firstWait;
     while (true) {
+      // Before the first attempt as well, and when the isolate was busy for
+      // longer than the pause.
+      final rest = limit - watch.elapsed;
+      if (rest <= Duration.zero) throw _timedOut(address.address, port);
       try {
-        return await connectAny(core, [address], port, limit);
+        return await connectAny(core, [address], port, rest);
       } on SocketException catch (error) {
         if (error.osError?.errorCode != _queueFull) rethrow;
       }
-      final rest = limit - watch.elapsed;
-      if (rest <= Duration.zero) throw _timedOut(address.address, port);
-      await Future<void>.delayed(wait < rest ? wait : rest);
+      final left = limit - watch.elapsed;
+      if (left > Duration.zero) {
+        await Future<void>.delayed(wait < left ? wait : left);
+      }
       wait = wait * 2 < _longestWait ? wait * 2 : _longestWait;
     }
   }
@@ -147,7 +153,8 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
   static const Duration _headStart = Duration(milliseconds: 250);
 
   /// The first of [addresses] that answers, or the error of the first that
-  /// failed.
+  /// failed. After [timeout] none is tried any more; one that has answered by
+  /// the time the isolate looks is taken, however late that is.
   @visibleForTesting
   static Future<CoreSocket> connectAny(
     NativeCore core,
@@ -175,6 +182,14 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     SocketException? first;
     Timer? headStart;
     var next = 0;
+    // The caller has its answer.
+    var isOver = false;
+    // The core may have closed, which is what ended the last attempt.
+    bool mayTry() =>
+        !isOver &&
+        next < addresses.length &&
+        watch.elapsed < timeout &&
+        !core.isClosed;
     void tryNext() {
       headStart?.cancel();
       late final int id;
@@ -183,21 +198,34 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         error,
       ) {
         trying.remove(id);
+        // The core failed as the others were closed, and ends them all.
+        if (isOver) return;
         if (socket != null) {
+          isOver = true;
           headStart?.cancel();
-          trying.forEach(core.closeSocket);
+          trying.toList().forEach(core.closeSocket);
           done.complete(socket);
           return;
         }
         first ??= error;
-        if (next < addresses.length) {
+        if (mayTry()) {
           tryNext();
         } else if (trying.isEmpty) {
+          isOver = true;
+          headStart?.cancel();
           done.completeError(first!, StackTrace.current);
         }
       });
       trying.add(id);
-      if (next < addresses.length) headStart = Timer(_headStart, tryNext);
+      if (next < addresses.length) {
+        headStart = Timer(_headStart, () {
+          if (mayTry()) tryNext();
+        });
+      }
+      // Its time runs from here, also when the isolate is busy for a while. The
+      // core may fail in there, and this attempt with it: the next one begins
+      // before this returns, and has a timer of its own.
+      core.handOver();
     }
 
     tryNext();
@@ -434,7 +462,9 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       }
     }
     _available -= want;
-    if (_available == 0 && _failure != null) _more();
+    // Who reads later than at the event has not heard of the end, nor that
+    // something is left.
+    if (_available > 0 || _isReadClosed || _failure != null) _more();
     if (_isPaused && _available < _mostUnread ~/ 2) {
       _isPaused = false;
       _core.pauseSocket(_id, paused: false);
@@ -555,6 +585,11 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     } else if (direction == SocketDirection.send) {
       if (_toldReadClosed) {
         unawaited(close());
+      } else if (_isDeaf && !_isGone) {
+        // Nothing comes or goes any more: the core lets go of it. The
+        // listener hears of the end when it reads, as with `dart:io`.
+        _isGone = true;
+        _core.closeSocket(_id);
       } else if (!_isWriteClosed) {
         _core.shutdownSocket(_id);
       }

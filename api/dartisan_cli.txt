@@ -210,8 +210,10 @@ ctor ModelSource.new(fillable:) optional List<String> = const <String>[]
 ctor ModelSource.new(generated:) optional List<String>?
 ctor ModelSource.new(generatedFromStatic:) optional bool = false
 ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
+ctor ModelSource.new(managedColumns:) optional Set<String> = const {'created_at', 'updated_at', 'deleted_at'}
 ctor ModelSource.new(primaryKey:) required String
 ctor ModelSource.new(relations:) optional List<({String kind, String name, String? related})> = const <ModelRelation>[]
+ctor ModelSource.new(staticMethods:) optional Set<String> = const <String>{}
 ctor ModelSource.new(table:) required String
 ctor ModelSource.new(timestampColumns:) optional Set<String> = const <String>{}
 ctor ModelSyncCommand.new generative
@@ -249,6 +251,8 @@ ctor ProbeResponse.new const generative
 ctor ProbeResponse.new(0) required int
 ctor ProbeResponse.new(1) required Map<String, List<String>>
 ctor ProbeResponse.new(2) required String
+ctor ProfileCommand.new generative
+ctor ProfileCommand.new(0) required Application Function()
 ctor ProjectPaths.locate factory
 ctor ProjectPaths.locate(0) optional String?
 ctor ProjectPaths.new generative
@@ -498,6 +502,7 @@ lib dartisan_cli.dart PathSource
 lib dartisan_cli.dart ProbeResponse
 lib dartisan_cli.dart ProbeTransport
 lib dartisan_cli.dart ProcessStarter
+lib dartisan_cli.dart ProfileCommand
 lib dartisan_cli.dart ProjectPaths
 lib dartisan_cli.dart Prompter
 lib dartisan_cli.dart PubAddCommand
@@ -1215,10 +1220,12 @@ member ModelSource.generatedFromStatic field final bool
 member ModelSource.guarded field final List<String>
 member ModelSource.isFillable method -> bool
 member ModelSource.isFillable(0) required String
+member ModelSource.managedColumns field final Set<String>
 member ModelSource.parse static method -> ModelSource?
 member ModelSource.parse(0) required String
 member ModelSource.primaryKey field final String
 member ModelSource.relations field final List<({String kind, String name, String? related})>
+member ModelSource.staticMethods field final Set<String>
 member ModelSource.table field final String
 member ModelSource.timestampColumns field final Set<String>
 member ModelSyncCommand.description getter -> String
@@ -1296,6 +1303,11 @@ member ProbeResponse.header method -> String?
 member ProbeResponse.header(0) required String
 member ProbeResponse.headers field final Map<String, List<String>>
 member ProbeResponse.status field final int
+member ProfileCommand.defaultTimes field static const int
+member ProfileCommand.description getter -> String
+member ProfileCommand.invocation getter -> String
+member ProfileCommand.name getter -> String
+member ProfileCommand.run method -> Future<int>
 member ProjectPaths.commands getter -> String
 member ProjectPaths.commandsRegistry getter -> String
 member ProjectPaths.controllers getter -> String
@@ -1484,6 +1496,7 @@ member SchemaDiffCommand.exitProcess field final void Function(int)
 member SchemaDiffCommand.name getter -> String
 member SchemaDiffCommand.removeSnapshot field final void Function(Directory)
 member SchemaDiffCommand.run method -> Future<int>
+member SchemaDiffCommand.usageFooter getter -> String
 member SchemaDiffCommand.watchSignals field final Future<void> Function() Function(void Function(ProcessSignal))
 member SchemaDifference.== operator -> bool
 member SchemaDifference.==(0) required Object
@@ -1497,10 +1510,12 @@ member SchemaDifference.toString method -> String
 member SchemaDifferenceKind.autoIncrement value
 member SchemaDifferenceKind.defaultValue value
 member SchemaDifferenceKind.extraColumn value
+member SchemaDifferenceKind.extraKey value
 member SchemaDifferenceKind.extraTable value
 member SchemaDifferenceKind.generation value
 member SchemaDifferenceKind.label field final String
 member SchemaDifferenceKind.missingColumn value
+member SchemaDifferenceKind.missingKey value
 member SchemaDifferenceKind.missingTable value
 member SchemaDifferenceKind.nullable value
 member SchemaDifferenceKind.onUpdate value
@@ -1765,6 +1780,7 @@ top colsLines(foreignIds:) optional Map<String, String> = const {}
 top colsLines(idType:) optional String?
 top columnNames function -> List<({ColumnInfo column, String field, String? getter})>
 top columnNames(0) required List<ColumnInfo>
+top columnNames(reserved:) optional Set<String> = const {}
 top columnType function -> String
 top columnType(0) required ModelSource
 top columnType(1) required ColumnInfo
@@ -1813,6 +1829,7 @@ top discoverScenarios function -> Future<(List<StressScenario>, List<String>)>
 top discoverScenarios(0) required Uri
 top discoverScenarios(now:) optional DateTime?
 top discoverScenarios(paths:) optional List<String> = const []
+top discoverScenarios(timeout:) optional Duration = const Duration(seconds: 30)
 top dockerfileTemplate function -> String
 top dockerfileTemplate(distroless:) optional bool = false
 top dockerfileTemplate(sqlite:) optional bool = true
@@ -2081,6 +2098,7 @@ top runStressRound(1) required StressScenario
 top runStressRound(concurrency:) required int
 top runStressRound(isolates:) optional int = 1
 top runStressRound(requests:) required int
+top runStressRound(timeout:) optional Duration = const Duration(seconds: 30)
 top sameDatabase function -> bool
 top sameDatabase(0) required ConnectionConfig
 top sameDatabase(1) required ConnectionConfig
@@ -2272,6 +2290,7 @@ type PathSource final class extends FrameworkSource
 type ProbeResponse final class
 type ProbeTransport typedef Future<ProbeResponse> Function(String, String, {List<int>? body, Map<String, String> headers})
 type ProcessStarter typedef Future<Process> Function(String, List<String>)
+type ProfileCommand final class extends DaravelCommand
 type ProjectPaths final class
 type Prompter abstract interface class
 type PubAddCommand final class extends Command<int>

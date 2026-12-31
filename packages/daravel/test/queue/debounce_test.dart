@@ -50,6 +50,20 @@ final class Sync extends Job {
   }
 }
 
+/// Names no [Job.debounceId].
+final class _Rebuild extends Job {
+  const _Rebuild(this.number);
+  final int number;
+  @override
+  String get jobName => 'rebuild';
+  @override
+  Duration? get debounceFor => const Duration(seconds: 10);
+  @override
+  Map<String, Object?> toJson() => {'number': number};
+  @override
+  Future<void> handle(JobContext ctx) async => ran.add(number);
+}
+
 /// While [keeps] it forgets nothing; while [down] nothing answers; while [mute] reads are misses and writes
 /// fail, as on Redis without a connection.
 final class _Failing implements CacheStore {
@@ -161,6 +175,10 @@ void main() {
             })
             .withJobs([
               JobDefinition('sync', (json) => Sync(json['number']! as int)),
+              JobDefinition(
+                'rebuild',
+                (json) => _Rebuild(json['number']! as int),
+              ),
             ])
             .create();
         await app.boot();
@@ -195,6 +213,15 @@ void main() {
         await work(const Duration(minutes: 1));
         expect(ran, [3]);
         expect(await size(), 0);
+      });
+
+      test('without a debounceId all of a class are one group, whatever they '
+          'hold (`DebounceLock::getKey`)', () async {
+        await app.run(() => Queue.push(const _Rebuild(1)));
+        await app.run(() => Queue.push(const _Rebuild(2)));
+        await push(3);
+        await work(const Duration(minutes: 1));
+        expect(ran, [2, 3]);
       });
 
       test('a burst past debounceMaxWait', () async {

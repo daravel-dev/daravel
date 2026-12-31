@@ -102,8 +102,8 @@ void main() {
     test('an empty negated group adds no condition, as in Laravel', () {
       // Laravel's whereNot(closure) is where(closure, null, null,
       // 'and not'), which calls whereNested, so an empty group adds nothing
-      // there too; so do whereNone([]), whereAny([]) and whereAll([]),
-      // which build a group.
+      // there too; so do whereNone([]) and whereAll([]), which build a group
+      // that holds for every row. whereAny([]) holds for none, unlike there.
       for (final boolean in ['AND', 'OR']) {
         final negated = db
             .table('posts')
@@ -118,12 +118,15 @@ void main() {
       }
       for (final query in [
         db.table('posts').whereNone([], '=', 1),
-        db.table('posts').whereAny([], '=', 1),
         db.table('posts').whereAll([], '=', 1),
       ]) {
         expect(query.toSql(), 'SELECT * FROM "posts"');
         expect(query.getBindings(), isEmpty);
       }
+      expect(
+        db.table('posts').whereAny([], '=', 1).toSql(),
+        'SELECT * FROM "posts" WHERE 0 = 1',
+      );
       expect(
         () => db.table('posts').whereNot((QueryBuilder q) {}, 'xor'),
         throwsArgumentError,

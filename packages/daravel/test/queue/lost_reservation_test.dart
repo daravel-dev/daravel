@@ -131,11 +131,13 @@ void main() {
 
   test('a JobProcessing listener slower than retry_after: no other worker '
       'takes the job', () async {
-    await boot(retryAfter: '3');
+    // Renewed every three seconds, and gone after five at the earliest: a
+    // machine that stalls for a second or so does not decide this.
+    await boot(retryAfter: '6');
     await app.run(() async {
       onProcessing(() async {
         final watch = Stopwatch()..start();
-        while (watch.elapsed < const Duration(milliseconds: 4200)) {
+        while (watch.elapsed < const Duration(milliseconds: 6500)) {
           await Future<void>.delayed(const Duration(milliseconds: 100));
           if (await Queue.connection().pop('default') != null) {
             _log.add('taken');
@@ -169,8 +171,9 @@ void main() {
   });
 
   test('a listener that never returns does not keep the job for ever: not '
-      'longer than the job may run', () async {
+      'longer than it is waited for', () async {
     await boot();
+    Queue.manager.processor.listenerPatience = const Duration(seconds: 1);
     await app.run(() async {
       final hangs = Completer<void>();
       onProcessing(() => hangs.future);
@@ -183,6 +186,60 @@ void main() {
       expect(counting.touches, touches);
       hangs.complete();
       await work;
+    });
+  });
+
+  test('a worker that slept between the reservation and the start does not '
+      'run a job that another one has by now', () async {
+    await boot();
+    await app.run(() async {
+      late QueuedJob other;
+      onProcessing(() async {
+        other = (await Queue.connection().pop('default'))!;
+      });
+      await Queue.push(const _Only());
+      await workOne(
+        null,
+        WorkerOptions(onReserved: (_) => Clock.travel(91.seconds)),
+      );
+      expect(other.attempts, 2);
+      expect(_log, isEmpty);
+    });
+  });
+
+  test('nor when only the clock of the queue tells', () async {
+    await boot();
+    await app.run(() async {
+      var now = DateTime.now().toUtc();
+      final queue = DatabaseQueue(DB.manager, clock: () => now);
+      late QueuedJob other;
+      await Queue.push(const _Only());
+      await QueueWorker(Queue.manager).runNextJob(
+        queue,
+        WorkerOptions(
+          onReserved: (_) {
+            now = now.add(91.seconds);
+            onProcessing(() async => other = (await queue.pop('default'))!);
+          },
+        ),
+      );
+      expect(other.attempts, 2);
+      expect(_log, isEmpty);
+    });
+  });
+
+  test('it runs one that nobody took, and has it for another '
+      'retry_after', () async {
+    await boot();
+    await app.run(() async {
+      await Queue.push(const _Only());
+      _during = (_) async =>
+          _log.add('${await Queue.connection().pop('default')}');
+      await workOne(
+        null,
+        WorkerOptions(onReserved: (_) => Clock.travel(91.seconds)),
+      );
+      expect(_log, ['ran 1', 'null', 'processed 1']);
     });
   });
 

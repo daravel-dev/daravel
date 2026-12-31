@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'mail_config.dart';
 import 'message.dart';
@@ -33,7 +34,8 @@ final class SmtpException implements Exception {
 /// EHLO, STARTTLS when offered (or TLS from the start with smtps), AUTH
 /// PLAIN or LOGIN when credentials are set and the server offers AUTH, then
 /// the message with its lines dot-stuffed. Every step is bounded by
-/// [MailConfig.timeout], from the command to the last line of its reply.
+/// [MailConfig.timeout], from the command to the last line of its reply; the
+/// reply to the message itself may take two seconds more.
 final class SmtpTransport implements MailTransport {
   /// Sends over SMTP with [config]; the certificate callback can accept a
   /// self-signed server in development.
@@ -123,6 +125,15 @@ final class _SmtpSession {
   Object? _error;
   bool _done = false;
 
+  /// Whether a reply did not come in time: it may still come.
+  bool _unanswered = false;
+
+  /// How long the goodbye may take, and how much longer than the other
+  /// replies the one to the message itself: given up on, it is sent again by
+  /// the queue, although the server may have it (RFC 5321 §4.5.3.2.6 asks for
+  /// ten minutes there).
+  static const Duration _patience = Duration(seconds: 2);
+
   MailConfig get _config => _transport.config;
 
   void _listen() {
@@ -185,11 +196,16 @@ final class _SmtpSession {
     waiting?.complete();
   }
 
+  static final RegExp _replyLine = RegExp(r'^\d{3}(?:[ -]|$)');
+
   /// The next complete reply: its code and its lines' text. All of it has
   /// to arrive within the timeout, not each part of it.
-  Future<({int code, List<String> lines})> _reply() async {
+  Future<({int code, List<String> lines})> _reply({
+    bool ofMessage = false,
+  }) async {
+    final limit = _config.timeout + (ofMessage ? _patience : Duration.zero);
     final started = Stopwatch()..start();
-    final text = <String>[];
+    final lines = <String>[];
     while (true) {
       while (_lines.isEmpty) {
         if (_error case final error?) {
@@ -203,23 +219,48 @@ final class _SmtpSession {
         }
         final waiting = _waiting = Completer<void>();
         await waiting.future.timeout(
-          _config.timeout - started.elapsed,
-          onTimeout: () => throw SmtpException(
-            'No complete reply from ${_config.host}:${_config.port} within '
-            '${_config.timeout.inSeconds}s.',
-          ),
+          limit - started.elapsed,
+          onTimeout: () {
+            _unanswered = true;
+            final milliseconds = limit.inMilliseconds;
+            final seconds = milliseconds % 1000 == 0
+                ? limit.inSeconds
+                : milliseconds / 1000;
+            throw SmtpException(
+              'No complete reply from ${_config.host}:${_config.port} within '
+              '${seconds}s.'
+              '${ofMessage ? ' The server may have accepted the message or '
+                        'not.' : ''}',
+            );
+          },
         );
       }
       final line = _lines.removeAt(0);
-      final code = int.tryParse(line.length >= 3 ? line.substring(0, 3) : '');
-      if (code == null) {
+      if (!_replyLine.hasMatch(line)) {
         throw SmtpException('Malformed reply: $line');
       }
-      text.add(line.length > 4 ? line.substring(4) : '');
+      lines.add(line);
       // "250-..." continues, "250 ..." ends the reply.
       if (line.length < 4 || line[3] != '-') {
         _received = 0;
-        return (code: code, lines: text);
+        final codes = [
+          for (final line in lines) int.parse(line.substring(0, 3)),
+        ];
+        if (codes.any((code) => code ~/ 100 != codes.last ~/ 100)) {
+          // "550-..." and then "250 ...": no answer to go by. A refusal in it
+          // still gives the error its code.
+          final highest = codes.reduce(max);
+          throw SmtpException(
+            'Malformed reply: ${lines.join(' ')}',
+            highest < 400 ? null : highest,
+          );
+        }
+        return (
+          code: codes.last,
+          lines: [
+            for (final line in lines) line.length > 4 ? line.substring(4) : '',
+          ],
+        );
       }
     }
   }
@@ -228,11 +269,12 @@ final class _SmtpSession {
     Set<int> codes, [
     String? command,
     String? label,
+    bool ofMessage = false,
   ]) async {
     if (command != null) {
       _socket.write('$command\r\n');
     }
-    final reply = await _reply();
+    final reply = await _reply(ofMessage: ofMessage);
     if (!codes.contains(reply.code)) {
       // The label names the step, never the line sent: the lines of AUTH
       // LOGIN are the base64 user and password, and this message reaches
@@ -305,7 +347,7 @@ final class _SmtpSession {
     if (!body.endsWith('\r\n')) {
       _socket.write('\r\n');
     }
-    await _expect({250}, '.');
+    await _expect({250}, '.', null, true);
   }
 
   static final RegExp _authSeparator = RegExp('[ =]');
@@ -345,9 +387,10 @@ final class _SmtpSession {
 
   Future<void> close() async {
     try {
-      if (!_done && _error == null) {
+      // The next reply would be the one that did not come, not QUIT's.
+      if (!_done && _error == null && !_unanswered) {
         _socket.write('QUIT\r\n');
-        await _reply().timeout(const Duration(seconds: 2));
+        await _reply().timeout(_patience);
       }
     } on Object {
       // The message is already accepted; a missing QUIT reply is harmless.

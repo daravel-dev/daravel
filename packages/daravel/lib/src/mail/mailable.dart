@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'message.dart';
 import 'theme.dart';
 
@@ -115,16 +117,33 @@ abstract class Mailable {
   final List<MailAddress> _cc = [];
   final List<MailAddress> _bcc = [];
 
-  /// Recipients added by `Mail.to(...)` (and [Envelope.to]).
-  List<MailAddress> get to => List.unmodifiable([...envelope().to, ..._to]);
+  /// The recipients of `Mail.to(...)` or of a notification, while [forDelivery]
+  /// runs and at no other time.
+  ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
+  _delivery = const (to: [], cc: [], bcc: []);
 
-  /// Every carbon copy recipient, the envelope's and those added.
-  List<MailAddress> get cc => List.unmodifiable([...envelope().cc, ..._cc]);
+  /// The message that an assertion of `Mail.fake()` looks at, while
+  /// [asRecorded] runs.
+  MailMessage? _recorded;
 
-  /// Every blind carbon copy recipient, the envelope's and those added.
-  List<MailAddress> get bcc => List.unmodifiable([...envelope().bcc, ..._bcc]);
+  /// The recipients: [Envelope.to] and those added; with those of
+  /// `Mail.to(...)` while a message is made for them, and in an assertion of
+  /// `Mail.fake()`.
+  List<MailAddress> get to =>
+      _recorded?.to ??
+      List.unmodifiable([...envelope().to, ..._to, ..._delivery.to]);
 
-  /// Adds recipients; used by `Mail.to(...).cc(...).bcc(...)`.
+  /// Every carbon copy recipient, as [to].
+  List<MailAddress> get cc =>
+      _recorded?.cc ??
+      List.unmodifiable([...envelope().cc, ..._cc, ..._delivery.cc]);
+
+  /// Every blind carbon copy recipient, as [to].
+  List<MailAddress> get bcc =>
+      _recorded?.bcc ??
+      List.unmodifiable([...envelope().bcc, ..._bcc, ..._delivery.bcc]);
+
+  /// Adds recipients, who get it each time it is sent.
   void addRecipients({
     List<MailAddress> to = const [],
     List<MailAddress> cc = const [],
@@ -133,6 +152,36 @@ abstract class Mailable {
     _to.addAll(to);
     _cc.addAll(cc);
     _bcc.addAll(bcc);
+  }
+
+  /// Runs [read] with the recipients of one delivery. It does not wait for
+  /// anything, so two deliveries never see those of each other.
+  @internal
+  T forDelivery<T>(
+    ({List<MailAddress> to, List<MailAddress> cc, List<MailAddress> bcc})
+    delivery,
+    T Function() read,
+  ) {
+    final outer = _delivery;
+    _delivery = delivery;
+    try {
+      return read();
+    } finally {
+      _delivery = outer;
+    }
+  }
+
+  /// Runs [read] with the recipients of [message], and no others: what the
+  /// mailable was given since is not in it.
+  @internal
+  T asRecorded<T>(MailMessage message, T Function() read) {
+    final outer = _recorded;
+    _recorded = message;
+    try {
+      return read();
+    } finally {
+      _recorded = outer;
+    }
   }
 
   /// Whether [email] is among the recipients.

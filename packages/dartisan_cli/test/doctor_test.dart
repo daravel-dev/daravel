@@ -51,6 +51,26 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  test(
+    'an encrypted file of the environment without its key is told',
+    () async {
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=local\n');
+      File(p.join(root.path, '.env.local.encrypted')).writeAsStringSync('x');
+      // The file of another environment is not read at boot.
+      File(p.join(root.path, '.env.staging.encrypted')).writeAsStringSync('x');
+      final found = [
+        for (final c in await diagnose({'APP_ENV': 'local'}))
+          if (c.title.contains('encrypted')) (c.status, c.title),
+      ];
+      expect(found, [
+        (
+          CheckStatus.warning,
+          '.env.local.encrypted is present but no key is set',
+        ),
+      ]);
+    },
+  );
+
   group('singletons', () {
     Future<List<DoctorCheck>> checksWith(
       void Function(Container c) bindings, {
@@ -2182,6 +2202,7 @@ Future<void> main() async {
       'HTTP_MAX_HEADERS': '0',
       'HTTP_MULTIPART_MAX_PARTS': '0',
       'HTTP_MULTIPART_MAX_PART_HEADER_BYTES': '0',
+      'HTTP_SEND_TIMEOUT': '0',
     });
     expect(
       titled(checks, CheckStatus.warning),
@@ -2189,6 +2210,7 @@ Future<void> main() async {
         'HTTP_MAX_HEADER_BYTES, HTTP_MAX_HEADERS=0 in production',
         'HTTP_MULTIPART_MAX_PARTS, HTTP_MULTIPART_MAX_PART_HEADER_BYTES=0 '
             'in production',
+        'HTTP_SEND_TIMEOUT=0 in production',
       ]),
     );
     // The defaults (unset) do not warn.
@@ -2200,6 +2222,42 @@ Future<void> main() async {
     expect(
       titled(defaults, CheckStatus.warning),
       isNot(contains(contains('HTTP_MULTIPART'))),
+    );
+  });
+
+  test('production: the send timeout of the engine that serves warns when it '
+      'is off', () async {
+    Future<List<String>> warned(Map<String, String> env) async => titled(
+      await diagnose({'APP_ENV': 'production', ...env}),
+      CheckStatus.warning,
+    ).where((title) => title.contains('SEND_TIMEOUT')).toList();
+    const native = {'DARAVEL_ENGINE': 'native'};
+    const off = ['HTTP_SEND_TIMEOUT=0 in production'];
+    const nativeOff = ['HTTP_NATIVE_SEND_TIMEOUT=0 in production'];
+    expect(await warned(const {}), isEmpty, reason: 'the default, 300 s');
+    expect(await warned(const {'HTTP_SEND_TIMEOUT': '0'}), off);
+    // The native engine takes its own first.
+    expect(await warned({...native, 'HTTP_SEND_TIMEOUT': '0'}), off);
+    expect(
+      await warned({
+        ...native,
+        'HTTP_SEND_TIMEOUT': '0',
+        'HTTP_NATIVE_SEND_TIMEOUT': '30',
+      }),
+      isEmpty,
+    );
+    expect(
+      await warned({...native, 'HTTP_NATIVE_SEND_TIMEOUT': '0'}),
+      nativeOff,
+    );
+    // Which dart:io does not read.
+    expect(await warned(const {'HTTP_NATIVE_SEND_TIMEOUT': '0'}), isEmpty);
+    expect(
+      await warned(const {
+        'HTTP_SEND_TIMEOUT': '0',
+        'HTTP_NATIVE_SEND_TIMEOUT': '30',
+      }),
+      off,
     );
   });
 

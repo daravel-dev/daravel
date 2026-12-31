@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'failed_jobs.dart';
 import 'recorder.dart';
 import 'storage.dart';
 import 'ui.dart';
@@ -168,6 +169,7 @@ abstract final class Pulse {
         recorder.recordException(error, stack);
       }
     });
+    final work = _WorkTallies(recorder, config);
     container.make<DatabaseManager>().listen((QueryExecuted query) {
       if (DatabasePulseStorage.writing) {
         // Pulse's own storage: not the application's queries.
@@ -179,7 +181,13 @@ abstract final class Pulse {
       if (query.poolWait >= config.poolWaitThreshold) {
         recorder.recordPoolWait(query.connectionName, query.poolWait);
       }
-      QueryTally.current?.add(query.sql, query.time);
+      final unit = work.current;
+      final tally = QueryTally.current;
+      unit?.add(query.sql, query.time);
+      // One that the application started counts whatever runs inside it.
+      if (tally != null && (unit == null || !tally._ofRequest)) {
+        tally.add(query.sql, query.time);
+      }
     });
     container.make<DatabaseManager>().listenTransactions((event) {
       if (DatabasePulseStorage.writing) {
@@ -199,6 +207,14 @@ abstract final class Pulse {
         }
       })
       ..listen<ShadowParityDrift>(recorder.recordParityDrift)
+      // Each attempt, whatever it threw: there is no client whom a 4xx tells.
+      // (Laravel's worker reports to the handler, which leaves those out.)
+      ..listen<JobExceptionOccurred>(
+        (JobExceptionOccurred job) => recorder.recordException(
+          job.error,
+          job.stackTrace ?? StackTrace.empty,
+        ),
+      )
       ..listen<JobFailed>(
         (JobFailed job) => recorder.recordJob(
           job.jobName,
@@ -476,10 +492,14 @@ abstract final class Pulse {
     }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
-    if (!channel.isRemote) {
-      return [own];
+    if (channel.isRemote) {
+      await _share(recorder, channel);
+    } else if (channel is! LocalCoordinatorChannel ||
+        channel.coordinator.service(WorkerReportService.serviceName) == null) {
+      return [own]; // Or one of the application, which keeps no reports.
     }
-    await _share(recorder, channel);
+    // With one isolate the coordinator is in it: the embedded workers, in
+    // isolates of their own, send it theirs.
     final all = await PulseWorkerShare(
       channel,
       topic,
@@ -570,53 +590,28 @@ abstract final class Pulse {
   ) => _guarded(
     container,
     () => container.make<QueueManager>().processor.failedJobs,
-    (store) async {
-      final from = now.subtract(window);
-      final failed = [
-        for (final job in await store.all())
-          if (job.failedAt.isAfter(from)) job,
-      ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
-      return {
-        'count': failed.length,
-        'recent': [
-          for (final job in failed.take(5))
-            {
-              'job': _jobName(job.payload),
-              'queue': job.queue,
-              'failed_at': job.failedAt.millisecondsSinceEpoch,
-              'exception': job.exception.split('\n').first,
-            },
-        ],
-      };
-    },
-    (_) => {'count': null, 'recent': const <Object?>[]},
+    (store) => FailedJobsCard.read(store, from: now.subtract(window)),
+    (_) => {'count': null, 'more': false, 'recent': const <Object?>[]},
   );
 
   /// The transactions this read could join. A connection name belongs to
   /// its manager, which can differ from the application's even when both
   /// connections have the same name.
-  static (DatabaseManager, List<String>)? _transactionsFor(
-    Container container,
-    Object source,
-  ) {
+  static List<(DatabaseManager, String)> _transactionsFor(Object source) {
     switch (source) {
       case DatabasePulseStorage(:final db, :final connection) ||
           DatabaseQueue(:final db, :final connection) ||
           DatabaseFailedJobProvider(:final db, :final connection):
-        return db.inTransactionOn(connection)
-            ? (db, [connection ?? db.config.defaultConnection])
-            : null;
-      case NonDatabaseQueueDriver() || MemoryFailedJobProvider():
-        return null;
-      default:
-        // An application wrapper could use any configured connection.
-        final db = container.tryMake<DatabaseManager>();
-        final open = [
-          if (db != null)
-            for (final name in db.config.connections.keys)
-              if (db.inTransactionOn(name)) name,
+        return [
+          if (db.inTransactionOn(connection))
+            (db, connection ?? db.config.defaultConnection),
         ];
-        return open.isEmpty ? null : (db!, open);
+      case NonDatabaseQueueDriver() || MemoryFailedJobProvider():
+        return const [];
+      default:
+        // An application wrapper could use any connection of any manager.
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        return DatabaseManager.openTransactions;
     }
   }
 
@@ -637,19 +632,18 @@ abstract final class Pulse {
     } on Object catch (error) {
       return fallback(error);
     }
-    final transactions = _transactionsFor(container, source);
-    if (transactions == null) {
+    final transactions = _transactionsFor(source);
+    if (transactions.isEmpty) {
       try {
         return await read(source).timeout(_dashboardRead);
       } on Object catch (error) {
         return fallback(error);
       }
     }
-    final (db, names) = transactions;
     try {
       // A savepoint on each.
       var guarded = () => read(source);
-      for (final name in names) {
+      for (final (db, name) in transactions) {
         final inner = guarded;
         guarded = () => db.transaction(inner, connection: name);
       }
@@ -659,7 +653,7 @@ abstract final class Pulse {
       // transaction and a lost savepoint after a MySQL deadlock. No probe
       // query reaches the application's listeners.
       final ended = [
-        for (final name in names)
+        for (final (db, name) in transactions)
           if (!db.transactionUsableOn(name)) name,
       ];
       if (ended.isNotEmpty) {
@@ -671,35 +665,69 @@ abstract final class Pulse {
       return fallback(error);
     }
   }
-
-  static String _jobName(String payload) {
-    try {
-      final decoded = jsonDecode(payload);
-      if (decoded is Map<String, Object?>) {
-        return '${decoded['displayName'] ?? decoded['job'] ?? '?'}';
-      }
-    } on FormatException {
-      // Not JSON: fall through.
-    }
-    return '?';
-  }
 }
 
 /// Times every request except the dashboard's own, and lists the slow
 /// ones under their route pattern (`/users/{id}`, never the raw path).
-/// The queries of one request, by statement. The bindings are already out
-/// of the SQL, so `WHERE id = $1` is the same statement for every id; a list
-/// of placeholders collapses, or each length of an `IN` would count apart.
+/// The queries of one request, or of another unit of work (a job, a scheduled
+/// task, a scope the application names), by statement. The bindings are already
+/// out of the SQL, so `WHERE id = $1` is the same statement for every id; a
+/// list of placeholders collapses, or each length of an `IN` would count apart.
 final class QueryTally {
   static final Object _key = Object();
   static final RegExp _placeholder = RegExp(r'\$\d+');
   static final RegExp _list = RegExp(r'\(\s*\?(\s*,\s*\?)+\s*\)');
   static final RegExp _space = RegExp(r'\s+');
 
-  /// The tally of the running request, if Pulse watches it.
+  /// The tally of the running request, if Pulse watches it, or the one that
+  /// the application started inside it or elsewhere ([run]).
   static QueryTally? get current => Zone.current[_key] as QueryTally?;
 
+  /// That of the running request, also inside one of the application.
+  static QueryTally? get _request {
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (zone[_key] case final QueryTally tally when tally._ofRequest) {
+        return tally;
+      }
+    }
+    return null;
+  }
+
+  /// Whether [PulseMiddleware] made it.
+  bool _ofRequest = false;
+
+  /// The most statements counted apart: past it, a new one only counts in
+  /// [total]. An application that writes values into its SQL makes a new text
+  /// each time.
+  static const int _maxStatements = 512;
+
   final Map<String, int> _counts = {};
+
+  /// Whether the unit ended: what its work still runs counts for nobody.
+  bool _closed = false;
+
+  /// When the unit has lasted too long to be one, if there is such a time.
+  DateTime? _until;
+
+  /// The unit around one with an [_until].
+  QueryTally? _around;
+
+  /// [_around], from [_until] to the end of this unit: all of its queries
+  /// count there.
+  QueryTally? _heir;
+
+  /// The tally in which the queries of this unit count now; null when they
+  /// count for nobody.
+  QueryTally? get _counting {
+    if (_until case final until? when !_closed && Clock.now().isAfter(until)) {
+      _closed = true;
+      _heir = _around?.._take(this);
+      _counts.clear();
+      total = 0;
+      time = Duration.zero;
+    }
+    return _closed ? _heir?._counting : this;
+  }
 
   /// The queries of the current request.
   int total = 0;
@@ -713,9 +741,71 @@ final class QueryTally {
 
   /// Counts a query.
   void add(String sql, Duration duration) {
-    total++;
-    time += duration;
-    _counts.update(fingerprint(sql), (n) => n + 1, ifAbsent: () => 1);
+    final tally = _counting;
+    if (tally == null) {
+      return;
+    }
+    tally
+      ..total += 1
+      ..time += duration
+      .._count(fingerprint(sql), 1);
+  }
+
+  void _count(String statement, int times) {
+    final before = _counts[statement];
+    if (before != null || _counts.length < _maxStatements) {
+      _counts[statement] = (before ?? 0) + times;
+    }
+  }
+
+  /// Ends the unit, named [route] and of the kind [method], and lists it when
+  /// it is past a threshold of [config], or has [threshold] queries when that
+  /// is given. Else its queries count for the unit [around] it. Its statements
+  /// are forgotten either way: a zone that its work left behind keeps it.
+  void _end(
+    PulseRecorder recorder,
+    PulseConfig config, {
+    required String method,
+    required String route,
+    int? threshold,
+    QueryTally? around,
+  }) {
+    final open = identical(_counting, this);
+    _closed = true;
+    _heir = null;
+    final worst = this.worst;
+    if (!open || worst == null) {
+      return;
+    }
+    if (threshold != null
+        ? total < threshold
+        : worst.$2 < config.nPlusOneThreshold &&
+              total < config.queryStormThreshold) {
+      around?._take(this);
+      _counts.clear();
+      return;
+    }
+    recorder.recordStorm(
+      method: method,
+      route: route,
+      statement: worst.$1,
+      count: worst.$2,
+      total: total,
+      duration: time,
+    );
+    _counts.clear();
+  }
+
+  /// Counts the queries of [inner], a unit that ran inside this one.
+  void _take(QueryTally inner) {
+    final tally = _counting;
+    if (tally == null) {
+      return;
+    }
+    tally
+      ..total += inner.total
+      ..time += inner.time;
+    inner._counts.forEach(tally._count);
   }
 
   /// The statement run most often, and how often.
@@ -758,6 +848,134 @@ final class QueryTally {
   static final Map<String, String> _fingerprints = <String, String>{};
 }
 
+/// The tallies of the work that is no request: of each job, each scheduled
+/// task and each scope that the application names (`app.run(…, scope: 'poll')`,
+/// `Container.runScoped`).
+///
+/// The scope itself is the unit. An event could name a job, but could not say
+/// to which of the jobs that run side by side a query belongs; the scope is in
+/// the zone of the query, and tells when it ends. A tally is made by the first
+/// query of its scope: a unit without queries costs nothing.
+///
+/// A query counts for the innermost unit. One that ends below the thresholds
+/// gives its queries to the unit around it, so that a request that runs a
+/// `sync` job with one lookup for each of its rows is listed, as it was before
+/// jobs were; one that is listed keeps them. So a query is listed once. A unit
+/// that ends after the one around it (a scope that a request started and did
+/// not wait for) gives it nothing: that one is listed, or not, by then.
+///
+/// The tallies are shared by the applications of the isolate, and a unit is
+/// listed by the one whose scope it is: a scheduled command boots an
+/// application of its own, which has ended when its task does.
+final class _WorkTallies {
+  _WorkTallies(this.recorder, this.config) {
+    _configs[recorder] = config;
+  }
+
+  /// The thresholds of each application of the isolate, by its recorder.
+  static final Expando<PulseConfig> _configs = Expando<PulseConfig>(
+    'pulse thresholds',
+  );
+
+  final PulseRecorder recorder;
+  final PulseConfig config;
+
+  /// A scope of the application that is open for longer is a loop rather than
+  /// one turn of it: not listed, and its queries count for the unit around it,
+  /// if there is one. (A job and a task end.)
+  static const Duration _longestScope = Duration(hours: 1);
+
+  /// Stands for no unit, so that each scope looks for its own only once.
+  static final QueryTally _nobody = QueryTally().._closed = true;
+
+  static final Expando<QueryTally> _tallies = Expando<QueryTally>('pulse work');
+
+  /// The tally of the work that the current zone belongs to; null in a
+  /// request itself, and outside of every scope.
+  QueryTally? get current {
+    final scope = Container.currentOrNull?.currentScope;
+    if (scope == null) {
+      return null;
+    }
+    // ignore: invalid_use_of_internal_member (the framework's own)
+    if (identical(scope, Scope.looping)) {
+      return _nobody;
+    }
+    if (scope.name == 'request') {
+      return null;
+    }
+    return _tallies[scope] ??=
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        _innermost(Scope.around.iterator) ?? _nobody;
+  }
+
+  /// The tally of the first unit among [scopes], from the innermost out.
+  QueryTally? _innermost(Iterator<Scope> scopes, {Scope? within}) {
+    while (scopes.moveNext()) {
+      final scope = scopes.current;
+      if (identical(scope, within)) {
+        continue;
+      }
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      if (identical(scope, Scope.looping)) {
+        return _nobody;
+      }
+      if (scope.name == 'request') {
+        return QueryTally._request;
+      }
+      if (_tallies[scope] case final tally? when !identical(tally, _nobody)) {
+        return tally;
+      }
+      // The framework's own scopes are no unit by their name: a command, or
+      // the scope of a worker around its jobs (`job`), can last as long as
+      // the process.
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      final work = scope.work;
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      if (work == null && Scope.frameworkNames.contains(scope.name)) {
+        continue;
+      }
+      if (scope.disposed) {
+        // Its first query comes after its end.
+        return _nobody;
+      }
+      return _tallies[scope] = _begin(
+        scope,
+        work,
+        _innermost(scopes, within: scope),
+      );
+    }
+    return null;
+  }
+
+  QueryTally _begin(Scope scope, String? work, QueryTally? around) {
+    final tally = QueryTally();
+    if (work == null) {
+      tally
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        .._until = scope.openedAt!.add(_longestScope)
+        .._around = around;
+    }
+    scope.onDispose(() {
+      final owner = scope.container.resolved<PulseRecorder>() ?? recorder;
+      final config = _configs[owner] ?? this.config;
+      tally._end(
+        owner,
+        config,
+        method: work == null
+            ? 'SCOPE'
+            : scope.name == 'schedule'
+            ? 'TASK'
+            : 'JOB',
+        route: work ?? scope.name,
+        threshold: config.workQueryThreshold,
+        around: around,
+      );
+    });
+    return tally;
+  }
+}
+
 /// Records requests for the dashboard.
 final class PulseMiddleware implements Middleware {
   /// Records into [recorder] with [config], skipping the paths in except.
@@ -783,26 +1001,19 @@ final class PulseMiddleware implements Middleware {
     final stopwatch = Stopwatch()..start();
     recorder.requestStarted();
     var status = 500;
-    final tally = QueryTally();
+    final tally = QueryTally().._ofRequest = true;
     try {
       final response = await tally.run(() => next(request));
       status = response.status;
       return response;
     } finally {
       final elapsed = stopwatch.elapsed;
-      final worst = tally.worst;
-      if (worst != null &&
-          (worst.$2 >= config.nPlusOneThreshold ||
-              tally.total >= config.queryStormThreshold)) {
-        recorder.recordStorm(
-          method: request.method,
-          route: request.route?.path ?? 'unmatched',
-          statement: worst.$1,
-          count: worst.$2,
-          total: tally.total,
-          duration: tally.time,
-        );
-      }
+      tally._end(
+        recorder,
+        config,
+        method: request.method,
+        route: request.route?.path ?? 'unmatched',
+      );
       recorder.recordRequest(
         method: request.method,
         route: request.route?.path ?? 'unmatched',

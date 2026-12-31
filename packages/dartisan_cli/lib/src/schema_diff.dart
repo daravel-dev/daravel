@@ -6,9 +6,10 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySQLServerException;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
-import 'package:sqlite3/sqlite3.dart' show OpenMode, sqlite3;
+import 'package:sqlite3/sqlite3.dart' show Database, OpenMode, sqlite3;
 
 import '../dartisan_cli.dart';
+import 'schema_keys.dart';
 
 /// What differs between the schema the migrations build and a database.
 enum SchemaDifferenceKind {
@@ -42,7 +43,14 @@ enum SchemaDifferenceKind {
   /// The server sets one when an update changes its row (`ON UPDATE
   /// CURRENT_TIMESTAMP`, MySQL and MariaDB) and the other not, or with
   /// another precision.
-  onUpdate('on update');
+  onUpdate('on update'),
+
+  /// A key, an index or a check that the migrations create is not in the
+  /// database, or is another one there.
+  missingKey('key missing'),
+
+  /// A key, an index or a check of the database that no migration creates.
+  extraKey('key not in migrations');
 
   const SchemaDifferenceKind(this.label);
 
@@ -66,7 +74,7 @@ final class SchemaDifference {
   /// The table.
   final String table;
 
-  /// The column, or null for a missing or extra table.
+  /// The column, or null for a table, a key, an index or a check.
   final String? column;
 
   /// What differs.
@@ -98,12 +106,14 @@ final class SchemaDifference {
 
 /// The columns of each table of [db], by table name: every table but the
 /// `migrations` ledger (and SQLite's own, which `Schema.getTables` leaves
-/// out), or only [tables].
+/// out), or only [tables]. A string default is in quotes, on MySQL too,
+/// which reports it without them.
 Future<Map<String, List<ColumnInfo>>> readSchema(
   DatabaseManager db, {
   Set<String>? tables,
 }) async {
-  final schema = SchemaBuilder(await db.executor());
+  final executor = await db.executor();
+  final schema = SchemaBuilder(executor);
   final names = [
     for (final table in await schema.getTables())
       if (table != Migrator.table && (tables == null || tables.contains(table)))
@@ -112,31 +122,68 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
   final columns = {
     for (final table in names) table: await schema.getColumns(table),
   };
+  ColumnInfo changed(ColumnInfo column, {String? type, String? defaultValue}) =>
+      ColumnInfo(
+        name: column.name,
+        type: type ?? column.type,
+        nullable: column.nullable,
+        defaultValue: defaultValue ?? column.defaultValue,
+        defaultIsExpression: column.defaultIsExpression,
+        autoIncrement: column.autoIncrement,
+        primary: column.primary,
+        generation: column.generation,
+        onUpdate: column.onUpdate,
+      );
+  if (await _server(schema.grammar.dialect, executor) == 'mysql') {
+    // `null`, `0` and `(x)` are strings there when the column has them.
+    for (final MapEntry(key: table, value: seen) in columns.entries) {
+      columns[table] = [
+        for (final column in seen)
+          if (column.defaultValue case final value?
+              when !column.defaultIsExpression &&
+                  _mySqlString.hasMatch(column.type))
+            changed(column, defaultValue: "'${value.replaceAll("'", "''")}'")
+          else
+            column,
+      ];
+    }
+  }
   if (schema.grammar.dialect == SqlDialect.postgres) {
     // information_schema.columns lists only the columns the role was
     // granted: a column it cannot see would never differ. pg_attribute
-    // lists them all to every role.
+    // lists them all to every role, and with the whole type, as Laravel's
+    // `PostgresGrammar::compileColumns` reads it: `data_type` has no length
+    // (`character varying`), and only `ARRAY` for any array.
     for (final MapEntry(key: table, value: seen) in columns.entries) {
       // By its name in the schema information_schema read, any name.
       final rows = await db.select(
-        'SELECT count(*) AS n FROM pg_attribute a '
+        'SELECT a.attname AS name, '
+        // Without the quotes that quote_all_identifiers gives a type.
+        "replace(format_type(a.atttypid, a.atttypmod), '\"', '') AS type "
+        'FROM pg_attribute a '
         'JOIN pg_class c ON c.oid = a.attrelid '
         'JOIN pg_namespace n ON n.oid = c.relnamespace '
         'WHERE n.nspname = current_schema() AND c.relname = ? '
         'AND a.attnum > 0 AND NOT a.attisdropped',
         [table],
       );
-      final all = int.parse('${rows.single['n']}');
-      if (all != seen.length) {
+      if (rows.length != seen.length) {
         throw StateError(
-          'the role sees ${seen.length} of the $all columns of $table: '
-          'grant it SELECT on the whole table to compare it',
+          'the role sees ${seen.length} of the ${rows.length} columns of '
+          '$table: grant it SELECT on the whole table to compare it',
         );
       }
+      final types = {for (final row in rows) row['name']: '${row['type']}'};
+      columns[table] = [
+        for (final column in seen) changed(column, type: types[column.name]),
+      ];
     }
   }
   return columns;
 }
+
+/// The types of MySQL whose literal default is written in quotes.
+final RegExp _mySqlString = RegExp(r'^(?:char|varchar|enum|set|date|time)');
 
 /// What differs between [expected] (the tables the migrations build) and
 /// [actual] (a database's), table by table and column by column.
@@ -147,9 +194,16 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 ///
 /// With [ignoreTypeCase] (SQLite, whose types are the text of the `CREATE
 /// TABLE`: `varchar` from Laravel, `VARCHAR` from Daravel) types that
-/// differ only in case are the same. With [exactLiteralDefaults] (MySQL
+/// differ only in case are the same, and so are those that differ in a
+/// length (`varchar` from Laravel, `VARCHAR(255)` from Daravel), which
+/// SQLite reads over; only `tinyint(1)`, a boolean to `model:sync`, is not
+/// `tinyint`. That a primary key of `INTEGER(8)` is not the rowid is told by
+/// the keys. A default, the text of the `CREATE TABLE` too, is compared as
+/// the value the column takes from it:
+/// `draft` is `'draft'`, `0x10` is 16, and in an integer column Laravel's
+/// `'0'` is 0. With [exactLiteralDefaults] (MySQL
 /// and MariaDB, which write a literal default back as the server stores
-/// it, MySQL without its quotes) a default that is no expression is
+/// it) a default that is no expression is
 /// compared as it is: `'true'` and `'TRUE'` are two strings there.
 List<SchemaDifference> diffSchemas(
   Map<String, List<ColumnInfo>> expected,
@@ -183,7 +237,9 @@ List<SchemaDifference> diffSchemas(
       for (final (kind, describe, compare) in _compared) {
         final (want, have) = (describe(column), describe(other));
         final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
-            ? want.toLowerCase() == have.toLowerCase()
+            ? _sqliteType(column) == _sqliteType(other)
+            : kind == SchemaDifferenceKind.defaultValue && ignoreTypeCase
+            ? _sqliteDefault(column) == _sqliteDefault(other)
             : kind == SchemaDifferenceKind.defaultValue &&
                   exactLiteralDefaults &&
                   !column.defaultIsExpression &&
@@ -246,17 +302,14 @@ _compared = [
     (c) => switch (c.defaultValue) {
       null => 'none',
       final value when c.defaultIsExpression => '$value (expression)',
-      final value => value,
+      final value when _plainLiteral.hasMatch(value) => value,
+      // A bare word of SQLite, which is a string there, is not taken for
+      // one of the above.
+      final value => "'${value.replaceAll("'", "''")}'",
     },
     // The value and its kind, not their text: no default is not the
     // literal `none`.
-    (c) => (
-      switch (c.defaultValue) {
-        null => null,
-        final value => _normalizeDefault(value),
-      },
-      c.defaultIsExpression,
-    ),
+    _postgresDefault,
   ),
   (
     SchemaDifferenceKind.generation,
@@ -274,25 +327,138 @@ _compared = [
   (SchemaDifferenceKind.onUpdate, (c) => c.onUpdate ?? 'none', null),
 ];
 
+/// A literal default that says itself what it is: in quotes, a number, a
+/// bit string, `NULL`, `TRUE` or `FALSE`, with PostgreSQL's cast or not.
+final RegExp _plainLiteral = RegExp(
+  r"""^(?:['"(]|[xXbB]'|[+-]?\.?\d|(?:null|true|false)(?:::|$))""",
+  caseSensitive: false,
+);
+
+/// The type of [column] as SQLite takes it: in any case, a length without a
+/// meaning but for `tinyint(1)`.
+String _sqliteType(ColumnInfo column) {
+  final lower = column.type.toLowerCase();
+  return RegExp(r'^tinyint\s*\(\s*1\s*\)$').hasMatch(lower)
+      ? 'tinyint(1)'
+      : bareSqliteType(lower);
+}
+
+/// [type] in lower case without its length.
+String bareSqliteType(String type) =>
+    type.toLowerCase().replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
+
+/// The value that [column], of SQLite, takes from its default, null for
+/// none as for `NULL`: the literal, however it is spelled, turned into what
+/// a column of its type stores (SQLite's type affinity). An expression, or
+/// a blob, is a record of its text, which no value equals.
+Object? _sqliteDefault(ColumnInfo column) {
+  final text = (column.defaultValue ?? 'NULL').trim();
+  if (column.defaultIsExpression) {
+    return (_normalizeDefault(text),);
+  }
+  final value = switch (text.toUpperCase()) {
+    'NULL' => null,
+    'TRUE' => 1,
+    'FALSE' => 0,
+    final blob when blob.startsWith("X'") => (blob,),
+    _ when text.startsWith("'") || text.startsWith('"') =>
+      text.substring(1, text.length - 1).replaceAll(text[0] * 2, text[0]),
+    // Not all that Dart reads as a number: NaN is a word.
+    _ when _decimal.hasMatch(text) || _hexadecimal.hasMatch(text) =>
+      num.tryParse(text) ?? text,
+    _ => text,
+  };
+  final type = column.type.toUpperCase();
+  if (!type.contains('INT')) {
+    if (type.contains('CHAR') ||
+        type.contains('CLOB') ||
+        type.contains('TEXT')) {
+      return value is num ? '$value' : value;
+    }
+    if (type.contains('BLOB') || type.isEmpty) {
+      // Kept as it is: 1 and 1.0 are two values there.
+      return value is num ? (value is int, value) : value;
+    }
+  }
+  return value is String && _decimal.hasMatch(value)
+      ? num.tryParse(value) ?? value
+      : value;
+}
+
+/// The value of the default of [column], of PostgreSQL, null for none as for
+/// `NULL`: a literal without a cast to the type of the column, since the
+/// server writes Laravel's `default '0'` of a `smallint` as `'0'::smallint`
+/// and `DEFAULT 0` as `0`; and a number without the cast to an integer or
+/// `numeric` that the server gives `DEFAULT -1` in any column of numbers.
+/// Another cast can change the value (`'0.1'::real` in a `double
+/// precision`), as one with a length can, and stays. An expression is a
+/// record of its text.
+Object? _postgresDefault(ColumnInfo column) {
+  final text = (column.defaultValue ?? 'NULL').trim();
+  if (column.defaultIsExpression) {
+    return (_normalizeDefault(text),);
+  }
+  final cast = _castLiteral.firstMatch(text);
+  final bare = cast?[1] ?? text;
+  if (bare.toUpperCase() == 'NULL') {
+    return null;
+  }
+  final to = cast?[2]?.replaceAll('"', '');
+  if (to != null &&
+      to != column.type.replaceFirst(RegExp(r'\([\d,]+\)'), '') &&
+      !(_exactType.hasMatch(to) && _numberType.hasMatch(column.type))) {
+    return (bare, to);
+  }
+  final value = bare.startsWith("'")
+      ? bare.substring(1, bare.length - 1).replaceAll("''", "'")
+      : _normalizeDefault(bare).replaceAll(RegExp(r'[()\s]'), '');
+  // Not as a `num`: a numeric has more digits than that keeps. One without a
+  // scale of its own keeps the zeros too: 1.00 is stored and shown so.
+  return column.type != 'numeric' &&
+          _numberType.hasMatch(column.type) &&
+          _fraction.hasMatch(value)
+      ? value.replaceFirst(RegExp(r'\.?0*$'), '')
+      : value;
+}
+
+final RegExp _castLiteral = RegExp(
+  r"^('(?:[^']|'')*'|null)::([^'()]+)$",
+  caseSensitive: false,
+);
+
+final RegExp _exactType = RegExp(r'^(?:smallint|integer|bigint|numeric)$');
+
+final RegExp _fraction = RegExp(r'^[+-]?\d*\.\d*$');
+
+final RegExp _numberType = RegExp(
+  r'^(?:smallint|integer|bigint|numeric|real|double)\b',
+);
+
+final RegExp _hexadecimal = RegExp(r'^[+-]?0[xX][0-9a-fA-F]+$');
+
+final RegExp _decimal = RegExp(
+  r'^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$',
+);
+
 /// [value], a default as a database reports it, with the SQL keywords
 /// that may come in any case (`current_timestamp`, `null`) in capitals,
-/// what is in single quotes left as it is: SQLite reports a default as it
+/// what is in quotes left as it is: SQLite reports a default as it
 /// was written.
 String _normalizeDefault(String value) {
   final out = StringBuffer();
   var at = 0;
   while (at < value.length) {
-    final quote = value.indexOf("'", at);
+    final quote = value.indexOf(_quote, at);
     final plain = value.substring(at, quote < 0 ? value.length : quote);
     out.write(plain.replaceAllMapped(_keyword, (m) => m[0]!.toUpperCase()));
     if (quote < 0) {
       break;
     }
-    // To the closing quote; '' inside is an escaped one.
+    // To the closing quote; two of them inside are an escaped one.
     var end = quote + 1;
     while (end < value.length) {
-      if (value[end] == "'") {
-        if (end + 1 < value.length && value[end + 1] == "'") {
+      if (value[end] == value[quote]) {
+        if (end + 1 < value.length && value[end + 1] == value[quote]) {
           end += 2;
           continue;
         }
@@ -305,6 +471,8 @@ String _normalizeDefault(String value) {
   }
   return '$out';
 }
+
+final RegExp _quote = RegExp('[\'"]');
 
 final RegExp _keyword = RegExp(
   r'\b(?:current_timestamp|current_date|current_time|localtimestamp|'
@@ -495,12 +663,17 @@ final class SchemaDiff {
                 return migrate();
               }));
       }
-      return diffSchemas(
-        await readSchema(scratch, tables: this.tables),
-        await readSchema(target, tables: this.tables),
-        ignoreTypeCase: dialect == SqlDialect.sqlite,
-        exactLiteralDefaults: dialect.isMySqlFamily,
-      );
+      final (expected, expectedKeys) = await _read(scratch, dialect);
+      final (actual, actualKeys) = await _read(target, dialect);
+      return [
+        ...diffSchemas(
+          expected,
+          actual,
+          ignoreTypeCase: dialect == SqlDialect.sqlite,
+          exactLiteralDefaults: dialect.isMySqlFamily,
+        ),
+        ...diffKeys(expectedKeys, actualKeys),
+      ];
     } finally {
       // What failed here is reported: the error of the migrations, or the
       // comparison, stays the one thrown.
@@ -513,6 +686,29 @@ final class SchemaDiff {
         );
       }
     }
+  }
+}
+
+extension on SchemaDiff {
+  Future<(Map<String, List<ColumnInfo>>, Map<String, List<String>>)> _read(
+    DatabaseManager db,
+    SqlDialect dialect,
+  ) async {
+    Future<(Map<String, List<ColumnInfo>>, Map<String, List<String>>)>
+    read() async {
+      final columns = await readSchema(db, tables: tables);
+      return (columns, await readKeys(db, columns.keys));
+    }
+
+    if (dialect != SqlDialect.postgres) {
+      return read();
+    }
+    // A database or a role can have the setting on, which puts each name in
+    // the server's text (a default, a key) in quotes on that side only.
+    return db.transaction(() async {
+      await db.statement('SET LOCAL quote_all_identifiers = off');
+      return read();
+    });
   }
 }
 
@@ -722,6 +918,23 @@ final class SchemaDiffCommand extends DaravelCommand {
       "Compare the migrations' schema with a database (exit 1 on a "
       'difference, 2 when it could not run).';
 
+  @override
+  String get usageFooter => '\n$_notCompared $_onSqlite';
+
+  /// What [run] does not look at, so that a match is not taken for more.
+  static const String _notCompared =
+      'Not compared: the names of keys and indexes, whether a unique key of '
+      'PostgreSQL is a constraint or an index alone, collations and character '
+      'sets, comments, views, triggers, functions, types and domains made '
+      'with CREATE, sequences, rights, and the storage of a table (engine, '
+      'partitions).';
+
+  static const String _onSqlite =
+      'On SQLite, checks, whether a foreign key is deferred and what a key '
+      'does ON CONFLICT are not compared either, and an index with a '
+      'condition or an expression is compared as it is written: WHERE and '
+      'where are two.';
+
   /// Exit 2 also when the application cannot be made or booted (a
   /// provider that throws): CI reads 1 as a difference.
   @override
@@ -873,7 +1086,11 @@ final class SchemaDiffCommand extends DaravelCommand {
           );
           read = ConnectionConfig(
             driver: to.driver,
-            database: await _snapshot(to.database, dir),
+            database: await _snapshot(
+              to.database,
+              dir,
+              () => signalled != null,
+            ),
             options: to.options,
           );
         } on Object catch (error) {
@@ -1021,6 +1238,9 @@ final class SchemaDiffCommand extends DaravelCommand {
           ..writeln('${differences.length} difference(s).');
         code = 1;
       }
+      stdout.writeln(
+        '$_notCompared${to.driver == 'sqlite' ? ' $_onSqlite' : ''}',
+      );
     } on StateError catch (error) {
       stderr.writeln('$name: ${error.message}');
     } on Object catch (error) {
@@ -1132,7 +1352,11 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// SQLite's own locks, which needs none of the collations or functions
   /// of the application (`VACUUM INTO` would rebuild the schema with
   /// them).
-  static Future<String> _snapshot(String path, Directory dir) async {
+  static Future<String> _snapshot(
+    String path,
+    Directory dir,
+    bool Function() stopped,
+  ) async {
     final copy = p.join(dir.path, 'target.sqlite');
     // By the file a link leads to: SQLite looks for the -wal next to the
     // path it opens, and on Windows it does not follow the link itself.
@@ -1148,7 +1372,7 @@ final class SchemaDiffCommand extends DaravelCommand {
       source.select('SELECT count(*) FROM sqlite_master');
       final target = sqlite3.open(copy);
       try {
-        await source.backup(target, nPage: -1).drain<void>();
+        await copySqlite(source, target, stopped: stopped);
       } finally {
         target.close();
       }
@@ -1193,6 +1417,55 @@ final class SchemaDiffCommand extends DaravelCommand {
     ConnectionConfig config,
   )
   createTemporary;
+}
+
+/// Copies [source] into [target], both open, with SQLite's online backup.
+///
+/// The backup tries a step that a lock refused again without end, and does
+/// one step in one go. So it takes [pages] at a time (100 MB of the default
+/// 4 KB ones), and between two steps ends when [stopped] says so (a
+/// [StateError]) or when nothing was copied for [standstill] (a
+/// [TimeoutException]). Either finishes the backup, so that both databases
+/// can be closed.
+@visibleForTesting
+Future<void> copySqlite(
+  Database source,
+  Database target, {
+  Duration standstill = const Duration(seconds: 5),
+  int pages = 25600,
+  bool Function()? stopped,
+}) async {
+  void check() {
+    if (stopped?.call() ?? false) {
+      throw StateError('stopped by a signal');
+    }
+  }
+
+  check();
+  final still = Stopwatch()..start();
+  double? before;
+  var moved = true;
+  await runZoned(
+    () async {
+      await for (final copied in source.backup(target, nPage: pages)) {
+        check();
+        moved = copied != before;
+        if (moved) {
+          before = copied;
+          still.reset();
+        } else if (still.elapsed >= standstill) {
+          throw TimeoutException('a lock let nothing be copied', standstill);
+        }
+      }
+    },
+    // The package waits 250 ms after every step, 4 minutes for 100 GB. That
+    // is for a lock: after a step that copied something a turn of the event
+    // loop, in which a signal arrives, is enough.
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) =>
+          parent.createTimer(zone, moved ? Duration.zero : duration, callback),
+    ),
+  );
 }
 
 Future<void> Function() _watchSignals(

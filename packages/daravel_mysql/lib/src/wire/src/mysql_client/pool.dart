@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'package:daravel/daravel.dart' show UnknownCommitException;
 import '../../exception.dart';
 import '../../mysql_dart.dart';
 
@@ -65,15 +66,23 @@ class _PooledConnection {
 }
 
 /// Daravel: a task that waits for a connection.
-class _Waiter {
-  _Waiter(this.isOver, this.order);
+final class _Waiter extends LinkedListEntry<_Waiter> {
+  _Waiter(this.isOver, this.order, this.waits);
 
   /// Its place in the order in which the tasks came.
   final int order;
 
   /// Whether it needs none any more; asked when its turn comes.
   final bool Function()? isOver;
+
+  /// Told how to let it go, each time it has to wait.
+  final void Function(void Function() leave)? waits;
   final Completer<_PooledConnection> turn = Completer<_PooledConnection>();
+
+  /// Takes it out, wherever it stands; nothing when it waits no more.
+  void leave() {
+    if (list != null) unlink();
+  }
 
   /// Where it waits.
   final Zone zone = Zone.current;
@@ -128,7 +137,7 @@ class MySQLConnectionPool {
 
   final List<_PooledConnection> _activeConnections = [];
   final List<_PooledConnection> _idleConnections = [];
-  final Queue<_Waiter> _waiters = Queue();
+  final LinkedList<_Waiter> _waiters = LinkedList();
   int _pendingConnections = 0;
 
   /// Daravel: why the last attempt to open a connection failed; null once one
@@ -223,6 +232,9 @@ class MySQLConnectionPool {
   /// Idle are connections which are currently not interacting with the database and ready to be used
   int get idleConnectionsQty => _idleConnections.length;
 
+  /// Daravel: the tasks that wait for a connection.
+  int get waitingQty => _waiters.length;
+
   /// Active + Idle connections
   int get allConnectionsQty => activeConnectionsQty + idleConnectionsQty;
 
@@ -271,6 +283,9 @@ class MySQLConnectionPool {
       try {
         await pooled.connection.close();
       } catch (_) {}
+      // Daravel: close() refuses one that waits for an answer, which may never
+      // come: this fails its statement.
+      pooled.connection.getSocket().destroy();
     }
     _idleConnections.clear();
     _activeConnections.clear();
@@ -278,8 +293,15 @@ class MySQLConnectionPool {
 
   /// Daravel: [close], and nothing is opened again: a task that waited longer
   /// than that would leave its connection behind in a pool that nobody closes.
+  /// Those that wait for a connection now are told.
   Future<void> closeForGood() {
     _isOver = true;
+    final waiting = _waiters.toList();
+    _waiters.clear();
+    for (final waiter in waiting) {
+      waiter.turn.completeError(
+          MySQLClientException('Connection closed'), StackTrace.current);
+    }
     return close();
   }
 
@@ -352,7 +374,7 @@ class MySQLConnectionPool {
   ///
   /// Daravel: whoever takes it gives it back with [giveBack].
   LentConnection? takeReady() {
-    if (_idleConnections.isEmpty) {
+    if (_isOver || _idleConnections.isEmpty) {
       return null;
     }
     final pooled = _idleConnections.first;
@@ -371,9 +393,12 @@ class MySQLConnectionPool {
   /// Daravel: the next connection that is free, or a new one while there is
   /// room, for whoever [takeReady] had none. When it has to wait and [isOver]
   /// says at its turn that it needs none any more, it is left out, and this
-  /// never ends.
-  Future<LentConnection> lend({bool Function()? isOver}) =>
-      _getFreeConnection(isOver);
+  /// never ends. Until then it is kept, unless it calls the `leave` that
+  /// [waits] was given.
+  Future<LentConnection> lend(
+          {bool Function()? isOver,
+          void Function(void Function() leave)? waits}) =>
+      _getFreeConnection(isOver, null, waits);
 
   /// Daravel: gives back what [takeReady] or [lend] lent; null when that is done, else a
   /// future for the checks after an error or for closing the connection.
@@ -381,9 +406,12 @@ class MySQLConnectionPool {
       _releaseConnection(lent, hadError: hadError);
 
   Future<_PooledConnection> _getFreeConnection(
-      [bool Function()? isOver, int? order]) async {
+      [bool Function()? isOver,
+      int? order,
+      void Function(void Function() leave)? waits]) async {
     order ??= _came++;
     while (true) {
+      if (_isOver) throw MySQLClientException('Connection closed');
       // if there is idle connection, return it
       if (_idleConnections.isNotEmpty) {
         final pooled = _idleConnections.removeAt(0);
@@ -412,8 +440,9 @@ class MySQLConnectionPool {
         }
       }
 
-      final waiter = _Waiter(isOver, order);
+      final waiter = _Waiter(isOver, order, waits);
       _queue(waiter);
+      waits?.call(waiter.leave);
       return waiter.turn.future;
     }
   }
@@ -421,13 +450,15 @@ class MySQLConnectionPool {
   /// Daravel: lets [waiter] wait where it would stand had it waited from the
   /// start.
   void _queue(_Waiter waiter) {
-    final later = <_Waiter>[];
-    while (_waiters.isNotEmpty && _waiters.last.order > waiter.order) {
-      later.add(_waiters.removeLast());
+    var before = _waiters.isEmpty ? null : _waiters.last;
+    while (before != null && before.order > waiter.order) {
+      before = before.previous;
     }
-    _waiters
-      ..addLast(waiter)
-      ..addAll(later.reversed);
+    if (before == null) {
+      _waiters.addFirst(waiter);
+    } else {
+      before.insertAfter(waiter);
+    }
   }
 
   Future<_PooledConnection> _createAndTrackConnection() async {
@@ -585,15 +616,17 @@ class MySQLConnectionPool {
   Future<void>? _returnConnection(_PooledConnection pooled) {
     // As the server's last answer said, which after an error is the one to
     // the SELECT 1 above: the server rolls back when the connection ends.
-    // With autocommit off, the next one's first write would open one.
-    if (pooled.connection.openedInAutocommit &&
-        (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
+    // With autocommit off, the next one's first write would open one, and
+    // with it on, nothing undoes what the next one leaves that fails: each
+    // goes on as it was opened, once its transaction has ended.
+    if (pooled.connection.transactionOpen ||
+        pooled.connection.autocommit != pooled.connection.openedInAutocommit) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     _activeConnections.remove(pooled);
 
-    if (_shouldRecycle(pooled, pooled.lastUsed)) {
+    if (_isOver || _shouldRecycle(pooled, pooled.lastUsed)) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
@@ -611,7 +644,7 @@ class MySQLConnectionPool {
   /// Daravel: takes out the first that still waits.
   _Waiter? _nextWaiter() {
     while (_waiters.isNotEmpty) {
-      final waiter = _waiters.removeFirst();
+      final waiter = _waiters.first..unlink();
       if (!(waiter.isOver?.call() ?? false)) {
         return waiter;
       }
@@ -620,7 +653,10 @@ class MySQLConnectionPool {
   }
 
   bool _shouldRetry(Object error, int attempt) {
-    if (retryOptions.maxAttempts <= attempt) {
+    // Daravel: nor when nobody knows whether the transaction is saved: again,
+    // it would be done twice.
+    if (retryOptions.maxAttempts <= attempt ||
+        error is UnknownCommitException) {
       return false;
     }
 
@@ -765,7 +801,8 @@ class MySQLConnectionPool {
           return;
         }
         try {
-          final pooled = await _getFreeConnection(waiter.isOver, waiter.order);
+          final pooled = await _getFreeConnection(
+              waiter.isOver, waiter.order, waiter.waits);
           if (!waiter.turn.isCompleted) {
             waiter.turn.complete(pooled);
           }

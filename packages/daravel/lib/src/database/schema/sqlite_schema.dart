@@ -144,6 +144,7 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   /// Whether [blueprint] needs the table-rebuild path on this SQLite version.
   bool requiresRebuild(Blueprint blueprint, SqliteVersion version) {
     if (blueprint.changedColumns.isNotEmpty ||
+        blueprint.primaryKey != null ||
         blueprint.foreignKeys.isNotEmpty ||
         blueprint.dropForeignKeys.isNotEmpty) {
       return true;
@@ -298,7 +299,13 @@ final class SqliteTableRebuilder {
       // the middle would leave them off for good.
       switchedOff = await CancellationToken.unbroken(() async {
         await _executor.execute('PRAGMA foreign_keys = OFF');
-        return !await _foreignKeysOn();
+        try {
+          return !await _foreignKeysOn();
+        } catch (_) {
+          // Nobody would turn them on again.
+          await _executor.execute('PRAGMA foreign_keys = ON');
+          rethrow;
+        }
       });
       if (!switchedOff) {
         await _refuseActions(table);
@@ -409,15 +416,18 @@ final class SqliteTableRebuilder {
         : const <String, int>{};
 
     // SQLite refuses an insert into a generated column: it computes them
-    // in the new table.
+    // in the new table. A dropped column has nothing to give to a new one of
+    // its name.
     final sources = {
       for (final row in existing)
-        (row['name'] as String).toLowerCase(): row['name'] as String,
+        if (row['name'] as String case final name
+            when !blueprint.dropColumns.any((c) => sqliteSameName(c, name)))
+          sqliteFold(name): name,
     };
     final copied = [
       for (final column in sql.columns)
         if (!column.isGenerated)
-          if (sources[column.name.toLowerCase()] case final source?)
+          if (sources[sqliteFold(column.name)] case final source?)
             (from: _quote(source), to: _quote(column.name)),
     ];
     // Two columns of one name would take each other's values.
@@ -435,10 +445,21 @@ final class SqliteTableRebuilder {
     );
     await _executor.execute('DROP TABLE $quoted');
     await _executor.execute('$sql');
+    final keyIsRowid = await _keyIsRowid(table);
+    await _checkKey(
+      table,
+      blueprint,
+      backup: backup,
+      sources: sources,
+      before: {
+        for (final column in existing)
+          if (column['pk'] != 0) column['name'],
+      },
+      isRowid: keyIsRowid,
+    );
     // An INTEGER PRIMARY KEY is the rowid itself, and is copied (or, when
     // it is new, numbers the rows) as a column.
-    final newRowid =
-        rowid == null || sql.isWithoutRowid || await _keyIsRowid(table)
+    final newRowid = rowid == null || sql.isWithoutRowid || keyIsRowid
         ? null
         : _rowidName(sql);
     if (copied.isNotEmpty || newRowid != null) {
@@ -449,6 +470,18 @@ final class SqliteTableRebuilder {
         '(${[?newRowid, for (final c in copied) c.to].join(', ')}) SELECT '
         '${[if (newRowid != null) savedRowid, for (final c in copied) c.from].join(', ')} '
         'FROM $backup',
+      );
+    } else if (sql.isWithoutRowid ? null : _rowidName(sql) case final name?) {
+      // No column stays, but the rows do: the new key numbers them.
+      await _executor.execute(
+        'INSERT OR ABORT INTO $quoted ($name) SELECT NULL FROM $backup',
+      );
+    } else if ((await _executor.select('SELECT 1 FROM $backup LIMIT 1'))
+        .isNotEmpty) {
+      throw StateError(
+        'Cannot rebuild [$table]: it has rows, and none of its columns stays '
+        'to carry them over. Add the new columns first, fill them, and drop '
+        'the old ones in a later change. Nothing was changed.',
       );
     }
     await _executor.execute('DROP TABLE $backup');
@@ -495,6 +528,51 @@ final class SqliteTableRebuilder {
           'Rebuilding [$table] would break the $object: $error. Drop what '
           'reads the old table before the change, and create it again after '
           'it. Nothing was changed.',
+        );
+      }
+    }
+  }
+
+  /// Refuses a primary key over a row that has no value for it. SQLite takes
+  /// a NULL there, and makes up a number for it where the key [isRowid]. A
+  /// NULL in a key that was there [before] stays, unless it would get a number
+  /// now; only `id()` asks for the numbers.
+  Future<void> _checkKey(
+    String table,
+    Blueprint blueprint, {
+    required String backup,
+    required Map<String, String> sources,
+    required Set<Object?> before,
+    required bool isRowid,
+  }) async {
+    for (final column in await sqliteTableColumns(_executor, _quote(table))) {
+      final name = column['name'] as String;
+      if (column['pk'] == 0 ||
+          blueprint.columns.any(
+            (c) => c.isAutoIncrement && sqliteSameName(c.name, name),
+          )) {
+        continue;
+      }
+      final source = sources[sqliteFold(name)];
+      final value = '${column['dflt_value'] ?? 'NULL'}'.toUpperCase();
+      if (!isRowid &&
+          (source == null ? value != 'NULL' : before.contains(source))) {
+        continue;
+      }
+      final empty = await _executor.select(
+        'SELECT 1 FROM $backup'
+        '${source == null ? '' : ' WHERE ${_quote(source)} IS NULL'} LIMIT 1',
+      );
+      if (empty.isNotEmpty) {
+        final why = source == null
+            ? 'it is new, and the rows that are there have no value of their '
+                  'own for it. Add it with nullable(), fill it, and make it the '
+                  "key in a later change, or use table.id('$name'), which "
+                  'numbers the rows.'
+            : 'it is NULL in a row. Give every row a value first.';
+        throw StateError(
+          'Column [$name] of [$table] cannot be in the primary key: $why '
+          'Nothing was changed.',
         );
       }
     }
@@ -699,7 +777,7 @@ final class SqliteTableRebuilder {
         final object =
             '${schema == 'temp' ? 'temporary ' : ''}${row['type']} [$name]';
         if (row['type'] == 'trigger') {
-          (triggers[target.toLowerCase()] ??= {}).add(quoted);
+          (triggers[sqliteFold(target)] ??= {}).add(quoted);
         }
         if (!sql.toLowerCase().contains(table.toLowerCase())) {
           continue;
@@ -742,7 +820,7 @@ final class SqliteTableRebuilder {
       }
       for (final trigger in named) {
         await _executor.execute('SAVEPOINT daravel_probe');
-        for (final other in triggers[target.toLowerCase()]!) {
+        for (final other in triggers[sqliteFold(target)]!) {
           if (other != trigger.quoted) {
             await _executor.execute('DROP TRIGGER $other');
           }
@@ -892,16 +970,19 @@ final class SqliteTableRebuilder {
         }
       }
       sql.columns[at] = _define(change, sql, old: old);
-      if (change.isUnique &&
-          !indexes.any(
-            (i) =>
-                i.unique &&
-                !i.partial &&
-                i.columns.length == 1 &&
-                i.columns.first != null &&
-                sqliteSameName(i.columns.first!, change.name),
-          )) {
+      bool has({required bool unique}) => indexes.any(
+        (i) =>
+            (i.unique || !unique) &&
+            !i.partial &&
+            i.columns.length == 1 &&
+            i.columns.first != null &&
+            sqliteSameName(i.columns.first!, change.name),
+      );
+      if (change.isUnique && !has(unique: true)) {
         addIndex('${table}_${change.name}_unique', [change.name], unique: true);
+      }
+      if (change.hasIndex && !has(unique: false)) {
+        addIndex('${table}_${change.name}_index', [change.name], unique: false);
       }
     }
     for (final added in blueprint.addedColumns) {
@@ -913,6 +994,15 @@ final class SqliteTableRebuilder {
         addIndex('${table}_${added.name}_index', [added.name], unique: false);
       }
     }
+    if (blueprint.primaryKey case final key?) {
+      sql.constraints.add(
+        SqliteClause(
+          SqliteClauseKind.primaryKey,
+          ' ${grammar.compilePrimaryKey(key)}',
+          columns: key.columns,
+        ),
+      );
+    }
     for (final index in blueprint.indexes) {
       addIndex(index.nameFor(table), index.columns, unique: index.unique);
     }
@@ -921,15 +1011,43 @@ final class SqliteTableRebuilder {
   void _changeForeignKeys(SqliteTableSql sql, Blueprint blueprint) {
     final table = blueprint.table;
     for (final name in blueprint.dropForeignKeys) {
-      bool named(SqliteClause key, List<String> columns) =>
-          key.kind == SqliteClauseKind.foreignKey &&
-          (key.name == name || '${table}_${columns.join('_')}_foreign' == name);
-      sql.constraints.removeWhere((c) => named(c, c.columns));
-      for (final column in sql.columns) {
-        for (final clause in [...column.clauses]) {
-          if (named(clause, [column.name])) {
-            column.removeForeignKey(clause);
-          }
+      bool on(List<String> columns) =>
+          '${table}_${columns.join('_')}_foreign' == name;
+      final keys = [
+        for (final key in sql.constraints)
+          if (key.kind == SqliteClauseKind.foreignKey)
+            (key: key, columns: key.columns, column: null),
+        for (final column in sql.columns)
+          for (final key in column.clauses)
+            if (key.kind == SqliteClauseKind.foreignKey)
+              (key: key, columns: [column.name], column: column),
+      ];
+      // The key of that name, else the one without a name on the columns the
+      // name says, else one there that another tool gave another name.
+      final plain = keys.where((k) => k.key.name == null);
+      final found = [
+        keys.where((k) => k.key.name == name),
+        keys.where(
+          (k) => k.key.name != null && sqliteSameName(k.key.name!, name),
+        ),
+        plain.where((k) => on(k.columns)),
+        keys.where((k) => on(k.columns)),
+      ].firstWhere((k) => k.isNotEmpty, orElse: () => const []).toList();
+      // One that is written twice is one key.
+      if ({for (final k in found) (k.key.name, k.key.text.trim())}.length > 1) {
+        throw StateError(
+          'dropForeign() finds ${found.length} foreign keys on [$table] that '
+          '[$name] may mean: '
+          '${found.map((k) => k.key.text.trim()).join('; ')}. Give the name '
+          'of the one to drop; one without a name goes with its column, or '
+          'when the table is made again. Nothing was changed.',
+        );
+      }
+      for (final (:key, columns: _, :column) in found) {
+        if (column == null) {
+          sql.constraints.remove(key);
+        } else {
+          column.removeForeignKey(key);
         }
       }
     }
@@ -1075,7 +1193,7 @@ final class SqliteTableRebuilder {
       }
       final from = [for (final k in key) k['from'] as String];
       final referenced = await _executor.select(
-        'SELECT 1 FROM ${_quote(child)} WHERE '
+        'SELECT 1 FROM main.${_quote(child)} WHERE '
         '${from.map((c) => '${_quote(c)} IS NOT NULL').join(' AND ')} '
         'LIMIT 1',
       );
@@ -1099,7 +1217,7 @@ final class SqliteTableRebuilder {
   /// its rows of `PRAGMA foreign_key_list` (one per column).
   Future<List<({String child, List<Map<String, Object?>> key})>>
   _referencingKeys(String table) async {
-    final name = table.toLowerCase();
+    final name = sqliteFold(table);
     final result = <({String child, List<Map<String, Object?>> key})>[];
     final tables = await _executor.select(
       // `_` escaped, as in [compileListTables]: `sqlitex` is a table too.
@@ -1108,19 +1226,19 @@ final class SqliteTableRebuilder {
     );
     for (final row in tables) {
       final child = row['name'] as String;
-      if (child.toLowerCase() == name) {
+      if (sqliteFold(child) == name) {
         // Its own rows are copied aside before the drop, and
         // `foreign_key_check` of the table itself covers a self-reference.
         continue;
       }
       final keys = <Object?, List<Map<String, Object?>>>{};
       for (final key in await _executor.select(
-        'PRAGMA foreign_key_list(${_quote(child)})',
+        'PRAGMA main.foreign_key_list(${_quote(child)})',
       )) {
         keys.putIfAbsent(key['id'], () => []).add(key);
       }
       for (final key in keys.values) {
-        if ('${key.first['table']}'.toLowerCase() == name) {
+        if (sqliteFold('${key.first['table']}') == name) {
           result.add((child: child, key: key));
         }
       }
@@ -1139,20 +1257,20 @@ final class SqliteTableRebuilder {
     Set<String> children,
   ) async {
     final counts = <String, int>{};
-    final name = table.toLowerCase();
+    final name = sqliteFold(table);
     for (final checked in [table, ...children]) {
       final columns = <Object?, List<Object?>>{};
       for (final key in await _executor.select(
-        'PRAGMA foreign_key_list(${_quote(checked)})',
+        'PRAGMA main.foreign_key_list(${_quote(checked)})',
       )) {
         (columns[key['id']] ??= []).add(key['from']);
       }
       for (final row in await _executor.select(
-        'PRAGMA foreign_key_check(${_quote(checked)})',
+        'PRAGMA main.foreign_key_check(${_quote(checked)})',
       )) {
         final child = '${row['table']}';
         final parent = '${row['parent']}';
-        if (child.toLowerCase() == name || parent.toLowerCase() == name) {
+        if (sqliteFold(child) == name || sqliteFold(parent) == name) {
           final key = '$child -> $parent (${columns[row['fkid']]?.join(', ')})';
           counts[key] = (counts[key] ?? 0) + 1;
         }

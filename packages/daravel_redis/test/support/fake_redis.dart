@@ -229,6 +229,8 @@ final class FakeRedis {
         return ':1\r\n';
       case 'EVALSHA':
         return '-NOSCRIPT No matching script.\r\n';
+      case 'EVAL' when args[1].contains('ZADD'):
+        return _bulk(null); // A tag's list, written again.
       case 'EVAL' when args[1].contains('DEL'):
         // The lock's release: only for its owner.
         if (_live(args[3]) != args[4]) {

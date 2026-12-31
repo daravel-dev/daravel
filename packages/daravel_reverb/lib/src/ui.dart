@@ -102,7 +102,7 @@ table(w,[{label:'Worker isolate',cell:x=>el('span','code',x[0])},{label:'Connect
 {label:'By app',cell:x=>{const d=el('div');for(const [id,a] of apps){const n=(a.workers||{})[x[0]];if(n)d.append(el('span','tag',id+' '+fmt(n)));}return d;}}],Object.entries(s.workers||{}).sort(),'No worker isolate holds a connection.');}
 async function poll1(){try{render(await api('/stats'),Date.now());status('Updated '+new Date().toLocaleTimeString());}catch(e){status('Could not load: '+e.message);}}
 function stream(){stopLive();if(!window.EventSource){poll=setInterval(poll1,5000);poll1();return;}
-source=new EventSource(base+'/api/stream');source.addEventListener('update',e=>{const d=JSON.parse(e.data);render(d.stats,d.at);status('Live '+new Date().toLocaleTimeString());});
+source=new EventSource(base+'/api/stream');source.addEventListener('update',e=>{const d=JSON.parse(e.data);render(d.stats,d.at);if(!d.stats.error)status('Live '+new Date().toLocaleTimeString());});
 source.onerror=()=>{if(source){source.close();source=null;}if(!poll){poll=setInterval(poll1,5000);poll1();}};}
 function stopLive(){if(source){source.close();source=null;}if(poll){clearInterval(poll);poll=null;}}
 async function showApps(){const box=document.getElementById('view-apps');box.replaceChildren();try{const d=await api('/apps');box.append(el('div','sub','Provider: '+d.provider+(d.note?'. '+d.note:'')));

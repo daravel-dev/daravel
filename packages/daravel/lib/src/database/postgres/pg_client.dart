@@ -23,6 +23,8 @@ import 'pg_errors.dart' show isPoolerInDoubt, lostByPooler, unknownCommit;
 /// the server, and it fails with a [TimeoutException]. A `timeout` that is the
 /// time a `work` had left comes with it: past it `PgWirePool` asks again, for
 /// what a request leaves behind when it has answered in time has no limit.
+/// One that still waits then for the statement before it is never sent, and
+/// fails with a [pg.PgException].
 abstract interface class PgSession {
   /// The rows of [sql], each value as the driver gives it.
   Future<List<Map<String, Object?>>> select(
@@ -172,6 +174,16 @@ final class PgSettings {
 /// and whose cancel the server did not answer either: it may still run.
 const String pgNotCancelled = 'Query timed out and could not be canceled.';
 
+/// How a client begins to say that the server was ready without a word of what
+/// became of the statement: it may be done.
+const String pgNoAnswer = 'The server did not say that the statement is done';
+
+/// The message of the [TimeoutException] of a read that shared its connection
+/// and whose time was over: the server goes on with it.
+const String pgNotAsked =
+    'Query timed out. It shared its connection, so the server was not asked to '
+    'cancel it.';
+
 /// The message of the [TimeoutException] when no connection became free
 /// within the connect timeout, in both clients.
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
@@ -222,6 +234,36 @@ List<Object?> pgParameters(List<Object?> bindings) => [
       _ => value,
     },
 ];
+
+/// [bindings] of a statement that waits for its connection: what it is given now
+/// stays, whatever its caller does with the list, or with bytes, a list or a
+/// map in it.
+List<Object?> pgOwned(List<Object?> bindings) =>
+    List<Object?>.generate(bindings.length, (i) => _owned(bindings[i]));
+
+Object? _owned(Object? value) => switch (value) {
+  null || String() || num() || bool() => value,
+  // Before a list: only this is sent as bytes.
+  Uint8List() => Uint8List.fromList(value),
+  Map<String, Object?>() => {
+    for (final MapEntry(:key, :value) in value.entries) key: _owned(value),
+  },
+  Map<Object?, Object?>() => {
+    for (final MapEntry(:key, :value) in value.entries) key: _owned(value),
+  },
+  pg.TypedValue(:final type, value: final inner?) => pg.TypedValue(
+    type,
+    _owned(inner)!,
+  ),
+  // Its type says which array it is.
+  List<int>() => value.toList(),
+  List<double>() => value.toList(),
+  List<bool>() => value.toList(),
+  List<String>() => value.toList(),
+  List<DateTime>() => value.toList(),
+  List<Object?>() => [for (final item in value) _owned(item)],
+  _ => value,
+};
 
 /// A list of dates as an array of what each would be alone, in UTC; null
 /// when [list] is another one, or goes out like that by itself.
@@ -569,11 +611,14 @@ final class _PackageSession implements PgSession {
   }
 
   List<Map<String, Object?>> _maps(pg.Result result) {
-    final text = <String, int>{
-      for (final column in result.schema.columns)
-        if (_textTypes.contains(column.typeOid))
-          column.columnName ?? '': column.typeOid,
-    };
+    final text = <String, int>{};
+    for (final column in result.schema.columns) {
+      final name = column.columnName ?? '';
+      // Of two with one name the last gives the value, and so its type.
+      _textTypes.contains(column.typeOid)
+          ? text[name] = column.typeOid
+          : text.remove(name);
+    }
     // `ResultRow.toColumnMap` for the first row; a later one starts as a
     // copy of it, in one block, and every value is written over, so no
     // hash table grows (#750).

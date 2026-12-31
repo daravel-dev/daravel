@@ -48,7 +48,13 @@ Opsi lain: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string, atau `ma
 nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
-default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+default). Dua model yang `withRelations`-nya saling menyebut dimuat sampai
+baris-baris yang sama muncul lagi, sedangkan Laravel terus memuat tanpa
+akhir; pada salinan terakhir itu relasinya tidak dimuat. Sebutkan satu arah saja
+dari pasangan seperti itu di sana dan muat arah lainnya dengan `with_`: bila
+beberapa relasi kembali ke asalnya (`children` dan `parent` pada satu model,
+atau user, post, dan komentar yang saling menyebut), setiap relasi diikuti lagi
+di dalam relasi lainnya, dan satu `find()` bisa memakan ribuan query. Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
@@ -222,7 +228,8 @@ hidden: ['national_id', 'medical'],
   `false` kembali sebagai teks kosong. `Cast.encryptedJson` menjaga tipenya.
 - Path JSON diisi di dalam nilai yang dipegang model, lalu seluruhnya
   dienkripsi lagi, seperti di Laravel: `user['medical->blood'] = 'O'`, dan
-  begitu pula di `fill`, `update`, serta `extra` dari `increment`. Bila
+  begitu pula di `fill` dan `update`, bila `fillable` memuat path itu sendiri,
+  serta di `extra` dari `increment`. Bila
   kolomnya berisi teks atau angka, itu `ArgumentError`, dan pada model yang
   dibaca tanpa kolomnya, `MissingAttributeException`.
 - `increment` dan `decrement` atas kolomnya adalah `ArgumentError`, pada model
@@ -466,11 +473,30 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+Model yang dibuat oleh query relasi `hasMany`, `hasOne`, `morphMany`, atau
+`morphOne` menjadi milik induknya, seperti di Laravel:
+`user.relatedQuery<Post>('posts').create({'title': 'Hello'})` mengisi
+`user_id`, begitu juga `make`, `firstOrNew`, `firstOrCreate`, `createOrFirst`,
+dan `updateOrCreate`. Model yang dibuat oleh query `belongsToMany` tidak
+dipasang: pakai `attach`.
+
 `attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
 model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
 relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 
+Bila dua request menjalankan `sync` pada relasi yang sama bersamaan, yang
+belakangan juga melepas apa yang dipasang oleh yang lain, asalkan ada baris
+yang sama-sama harus dilepas keduanya. Dua `sync` yang hanya memasang tidak
+saling melihat, seperti di Laravel, begitu pula `sync` dalam transaksi yang
+terus melihat apa yang pertama kali dibacanya (`REPEATABLE READ`, default
+MySQL). Bila hanya satu dari kedua daftar itu yang boleh tersisa, awali
+transaksi yang membungkus setiap `sync` dengan membaca induknya memakai
+`lockForUpdate()`, sebelum membaca apa pun yang lain. Di PostgreSQL itu berlaku
+pada `READ COMMITTED`, default-nya.
+
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
+`loadMissing(['posts.comments'])` memuat komentar dari post yang belum
+memilikinya, juga bila post-nya sudah dimuat.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
 sehingga query N+1 tertangkap di test.
 
@@ -814,7 +840,8 @@ schema.create('comments', (table) {
 - `MorphTo` memuat pemilik setiap baris, satu query per tipe yang tersimpan
   saat eager loading, dan relasi bersarang
   (`with_(['commentable.author'])`) dimuat per tipe. `associate(child,
-  owner)` dan `dissociate(child)` mengisi kolomnya;
+  owner)` dan `dissociate(child)` mengisi kolomnya dan relasi yang dimuat,
+  seperti pada `BelongsTo`;
   `touches: ['commentable']` memperbarui timestamp pemiliknya.
 - `MorphToMany` / `MorphedByMany` bekerja seperti `BelongsToMany` (`attach`,
   `detach`, `sync`, `withPivot`) dengan kolom tipe di tabel pivot
@@ -908,9 +935,12 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   delete), `forceDelete()`, `refresh()`, dan `fresh()` (model yang tidak
   menyimpan key tersebut memakai key yang sekarang). Key yang diubah pada
   model dan belum disimpan ditulis ke baris itu oleh `save()`, tidak
-  dipakai untuk mencari barisnya. Seperti di Laravel, save menandai model
-  tersimpan tanpa menghitung baris yang diubah: bila query lain sudah
-  menghapus baris itu lebih dulu, model tetap mengambil key yang baru.
+  dipakai untuk mencari barisnya. Bila query lain sudah
+  menghapus baris itu lebih dulu, save yang mengubah key melempar
+  `ModelNotFoundException` dan model tetap memegang key lamanya (Laravel
+  mengambil key yang baru, yang bisa jadi milik baris lain); save yang tidak
+  mengubah key tidak menulis apa pun dan mengembalikan `true`, seperti di
+  Laravel.
   Soft delete menulis
   `deleted_at` (dan `updated_at` bila timestamps aktif) dan hanya
   menandai kolom itu tersimpan, seperti di Laravel: perubahan lain yang
@@ -1001,7 +1031,8 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `write.kind` bernilai `delete` untuk soft delete (nilainya adalah
   timestamp) maupun hard delete (tanpa nilai). `write.query` adalah query
   sebagaimana dipanggil: `forceDelete` juga mencapai baris yang di-soft
-  delete dan `restore` hanya baris itu, apa pun filter trash-nya.
+  delete, kecuali query-nya memakai `withoutTrashed()`, dan `restore` hanya
+  baris itu.
   `write.writes(column)` membaca key seperti database membacanya:
   dipangkas spasinya, dengan atau tanpa nama tabel, tanpa membedakan huruf
   besar-kecil (di PostgreSQL juga, tempat `Tenant_ID` yang dikutip adalah

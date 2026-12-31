@@ -30,9 +30,11 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
   kedua sisi. Cookie session dan CSRF dibagi lewat [daravel_session](sessions.md)
   (`APP_KEY` dan penyimpanan yang sama); mode SPA stateful dari Sanctum
   belum, jadi route yang bergantung padanya tetap di Laravel.
-- Format **Laravel 10 sampai 13** langsung tersedia; [suite konformansi](laravel-coexistence.md)
-  mengunci Laravel 13 dan Sanctum 4. Aplikasi Laravel 8 dan 9 men-set
-  `COMPAT_LARAVEL_VERSION` (lihat akhir halaman ini).
+- Format **Laravel 12** langsung tersedia; [suite konformansi](laravel-coexistence.md)
+  mengunci Laravel 13 dan Sanctum 4. Untuk versi lain dari 8 sampai 13, set
+  `COMPAT_LARAVEL_VERSION`, seperti yang dilakukan `dartisan adopt`: paginator
+  berbeda sebelum 12, session sejak 13, dan lebih banyak lagi di 8 dan 9
+  (lihat akhir halaman ini).
 
 ## 1. Bagikan secret dan database
 
@@ -216,7 +218,9 @@ berikutnya, tanpa konfigurasi proxy yang perlu diubah. `GET /api/orders` di
 Daravel tidak membuat `POST /api/orders` menjadi 405: request itu tetap
 diteruskan ke Laravel. Body di-stream ke dua arah (upload dan download tidak
 ditahan di memori), redirect, cookie (setiap `Set-Cookie`), dan body yang
-terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Satu jenis
+terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Byte di luar
+ASCII dalam header request tiba sebagai `%XX`, yang didekode PHP dalam cookie.
+Satu jenis
 body ditahan di memori: `POST` form atau multipart ke path yang punya route
 `PUT`, `PATCH`, atau `DELETE` di Daravel dibaca seluruhnya untuk
 mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`

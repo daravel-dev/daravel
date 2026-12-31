@@ -2,7 +2,7 @@
 //! waits to send.
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
-use std::io::{ErrorKind, IoSlice, Write};
+use std::io::{Error, ErrorKind, IoSlice, Write};
 use std::time::Instant;
 
 use mio::Registry;
@@ -220,6 +220,21 @@ const JOINED: usize = 2048;
 pub struct Out {
     b: Vec<u8>,
     sent: usize,
+    /// Why the socket takes nothing any more, whenever it is asked.
+    pub failed: Option<Error>,
+}
+
+/// `ENOBUFS`: the system has no room at the moment.
+#[cfg(windows)]
+const NO_ROOM: i32 = 10055;
+#[cfg(target_os = "macos")]
+const NO_ROOM: i32 = 55;
+#[cfg(not(any(windows, target_os = "macos")))]
+const NO_ROOM: i32 = 105;
+
+/// Whether a write that failed so may go well later.
+fn is_passing(e: &Error) -> bool {
+    e.raw_os_error() == Some(NO_ROOM) || matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::OutOfMemory)
 }
 
 impl Out {
@@ -233,16 +248,28 @@ impl Out {
         self.b.extend_from_slice(b);
     }
 
+    /// Keeps the first error after which no write goes well.
+    fn note(&mut self, is: std::io::Result<usize>) {
+        if let Err(e) = is
+            && self.failed.is_none()
+            && !is_passing(&e)
+        {
+            self.failed = Some(e);
+        }
+    }
+
     /// Writes what waits and then `parts` (at most 6); keeps what the socket
-    /// does not take. Whether it took any. A socket that fails is found by its
-    /// next read, and by no `SIGPIPE`: Dart ignores that for the whole process.
+    /// does not take. Whether it took any. One that never takes more has
+    /// [failed](Out::failed). There is no `SIGPIPE`: Dart ignores that for the
+    /// whole process.
     pub fn send(&mut self, sock: &mut impl Write, parts: &[&[u8]]) -> bool {
         let mut moves = false;
         while self.sent < self.b.len() {
             match sock.write(&self.b[self.sent..]) {
                 Ok(n) if n > 0 => (self.sent, moves) = (self.sent + n, true),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                _ => {
+                is => {
+                    self.note(is);
                     // Room for what comes, once half of it is sent.
                     if self.sent > self.b.len() / 2 {
                         self.b.drain(..self.sent);
@@ -290,7 +317,10 @@ impl Out {
             match taken {
                 Ok(w) if w > 0 => done += w,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                _ => break,
+                is => {
+                    self.note(is);
+                    break;
+                }
             }
         }
         moves |= done > 0;
@@ -385,6 +415,37 @@ mod tests {
         let mut sock = Takes { rooms: vec![JOINED], ..Default::default() };
         assert!(Out::default().send(&mut sock, &[b"head", b"", b"body"]));
         assert_eq!((sock.single, sock.many, &sock.got[..]), (1, 0, &b"headbody"[..]));
+    }
+
+    /// A write that may go well later says nothing; any other is the end.
+    #[test]
+    fn a_write_that_never_goes_well_is_told_from_one_that_waits() {
+        struct Fails(fn() -> Error);
+        impl Write for Fails {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(self.0())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let all: [(fn() -> Error, bool); 6] = [
+            (|| ErrorKind::WouldBlock.into(), false),
+            (|| ErrorKind::OutOfMemory.into(), false),
+            (|| Error::from_raw_os_error(NO_ROOM), false),
+            (|| ErrorKind::BrokenPipe.into(), true),
+            (|| ErrorKind::ConnectionReset.into(), true),
+            (|| ErrorKind::TimedOut.into(), true),
+        ];
+        for (error, is_end) in all {
+            // With nothing before it, and behind something that waits.
+            for waits in [&b""[..], b"abc"] {
+                let mut out = Out::default();
+                out.keep(waits);
+                assert!(!out.send(&mut Fails(error), &[b"de"]));
+                assert_eq!((out.failed.is_some(), out.left()), (is_end, waits.len() + 2), "{:?}", error());
+            }
+        }
     }
 
     #[test]

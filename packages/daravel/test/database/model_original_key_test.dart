@@ -145,6 +145,38 @@ void main() {
     expect((await row('notes', first.key!))!['title'], 'first');
   });
 
+  test('save() that changes the key of a row somebody else deleted takes '
+      'the new key for nothing', () async {
+    final first = await notes().create({'title': 'first'});
+    final other = await notes().create({'title': 'other'});
+    final model = (await notes().find(first.key!))!;
+    await db.table('notes').where('id', first.key).delete();
+
+    // The other row goes too, and comes back once the save was refused.
+    final kept = (await row('notes', other.key!))!;
+    await db.table('notes').where('id', other.key).delete();
+    model.setAttr('id', other.key);
+    await expectLater(model.save(), throwsA(isA<ModelNotFoundException>()));
+    await db.table('notes').insert(kept);
+
+    expect(model.original['id'], first.key);
+    expect(model.isDirty('id'), isTrue);
+    await model.delete();
+    expect((await row('notes', other.key!))!['title'], 'other');
+  });
+
+  test('and with the other row there all the time', () async {
+    final first = await memos().create({'title': 'first'});
+    final other = await memos().create({'title': 'other'});
+    final model = (await memos().find(first.key!))!;
+    await db.table('memos').where('id', first.key).delete();
+
+    model.setAttr('id', other.key);
+    await expectLater(model.save(), throwsA(isA<ModelNotFoundException>()));
+    await model.forceDelete();
+    expect((await row('memos', other.key!))!['title'], 'other');
+  });
+
   test('touch() goes by the original key as save() does', () async {
     final first = await notes().create({'title': 'first'});
     final model = (await notes().find(first.key!))!;

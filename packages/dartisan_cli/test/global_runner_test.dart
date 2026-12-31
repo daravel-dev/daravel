@@ -87,6 +87,19 @@ void main() {
     expect(await inPackage(['make:observer', 'Order']), 64);
   });
 
+  test('make:e2e is one of them, and a flag before a command hides none', () {
+    bool delegates(List<String> args) =>
+        GlobalDartisanRunner.delegates(args, inProject: true);
+    expect(delegates(['make:e2e', 'AuthFlow']), isFalse);
+    expect(delegates(['--no-color', 'make:model', 'Post']), isFalse);
+    expect(delegates(['--ansi', 'new', 'blog']), isFalse);
+    expect(delegates(['--no-color', 'help', 'upgrade']), isFalse);
+    expect(delegates(['help', '--no-color', 'upgrade']), isFalse);
+    expect(delegates(['--no-color', 'migrate']), isTrue);
+    expect(delegates(['--no-color']), isTrue);
+    expect(delegates(['help', 'migrate']), isTrue);
+  });
+
   test('a migrate that ran and failed gets no such advice', () async {
     projectCli("import 'dart:io';\nvoid main() => exitCode = 1;\n");
     expect(await dartisan(['migrate']), (1, ''));

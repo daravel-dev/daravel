@@ -106,6 +106,72 @@ void main() {
       expect(open, 0, reason: 'the upstream connection was aborted');
     });
 
+    test('an interim answer is not taken for the answer', () async {
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      hints.listen(
+        (socket) => socket.listen((_) async {
+          socket.write(
+            'HTTP/1.1 103 Early Hints\r\nlink: </a.css>; rel=preload\r\n\r\n',
+          );
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.done.ignore(); // The proxy has closed it.
+          socket.write('HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok');
+        }, onError: (Object _) {}),
+      );
+      await start('http://127.0.0.1:${hints.port}', const {});
+      final reply = await raw(
+        engine.port!,
+        'GET /legacy/page HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
+      );
+      expect(reply, startsWith('HTTP/1.1 502'));
+    });
+
+    test('nor compared by the shadow', () async {
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      final closed = Completer<void>();
+      hints.listen(
+        (socket) => socket.listen(
+          (_) => socket.write('HTTP/1.1 103 Early Hints\r\n\r\n'),
+          onError: (Object _) {},
+          onDone: closed.complete,
+        ),
+      );
+      final proxy = UpstreamProxy(Uri.parse('http://127.0.0.1:${hints.port}'));
+      addTearDown(proxy.close);
+      expect(
+        await proxy.shadow(Request.fake(path: '/x'), maxBytes: 99),
+        isNull,
+      );
+      await closed.future.timeout(const Duration(seconds: 5));
+    });
+
+    test('a header with bytes past ASCII reaches the upstream, a cookie as '
+        'PHP reads it', () async {
+      final seen = <String, List<String>?>{};
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      upstream.listen((request) async {
+        for (final name in ['cookie', 'x-city']) {
+          seen[name] = request.headers[name];
+        }
+        request.response.write('ok');
+        await request.response.close();
+      });
+      await start('http://127.0.0.1:${upstream.port}', const {});
+      final reply = await raw(
+        engine.port!,
+        'GET /legacy/page HTTP/1.1\r\nHost: client.example\r\n'
+        'Cookie: nama=José; b=100%; c=%C3%A9\r\nX-City: São Paulo\r\n'
+        'Connection: close\r\n\r\n',
+      );
+      expect(reply, startsWith('HTTP/1.1 200'));
+      expect(seen['cookie'], ['nama=Jos%C3%A9; b=100%; c=%C3%A9']);
+      expect(seen['x-city'], ['S%C3%A3o Paulo']);
+    });
+
     test('Connection: host keeps preserveHost; an x-forwarded-for it names '
         'is not passed on', () async {
       final seen = <String, String?>{};

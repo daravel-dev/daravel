@@ -13,6 +13,9 @@ final class _FailingBroadcasts implements TypedCoordinatorChannel {
   final LocalCoordinatorChannel _inner;
   Object? failure;
 
+  /// Only the publish to this channel fails, when it is set.
+  String? only;
+
   @override
   StateScope get scope => _inner.scope;
 
@@ -27,7 +30,10 @@ final class _FailingBroadcasts implements TypedCoordinatorChannel {
     Duration timeout = const Duration(seconds: 1),
   }) async {
     final error = failure;
-    if (error != null && service == 'broadcast' && op == 'publish') {
+    if (error != null &&
+        service == 'broadcast' &&
+        op == 'publish' &&
+        (only == null || args['channel'] == only)) {
       throw error;
     }
     return _inner.call(service, op, args, timeout: timeout);
@@ -159,6 +165,27 @@ void main() {
       await metrics(),
       contains('broadcast_shed_total{reason="timeout"} 1'),
     );
+  });
+
+  test('of several channels only those that were dropped are told as '
+      'such', () async {
+    channel
+      ..failure = const CoordinatorOverloaded('broadcast')
+      ..only = 'orders.2';
+    await app.run(() async {
+      final got = <String>[];
+      final orders = await App.make<Broadcaster>().subscribe('orders.1');
+      orders.messages.listen(got.add);
+      await Broadcast.send(
+        'updated',
+        ['orders.1', 'orders.2', 'orders.3'],
+        {'n': 1},
+      );
+      await pumpEventQueue();
+      expect(got, hasLength(1));
+      await orders.cancel();
+    });
+    expect(shed.single.channels, ['orders.2']);
   });
 
   test('after commit: the data is committed and the request answers', () async {

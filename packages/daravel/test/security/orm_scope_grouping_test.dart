@@ -220,7 +220,7 @@ void main() {
       ]);
       expect(
         log.last,
-        'SELECT * FROM "notes" WHERE ("author_id" IN (?) AND "title" LIKE ? '
+        'SELECT * FROM "notes" WHERE "author_id" IN (?) AND ("title" LIKE ? '
         'OR "title" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
       );
     });

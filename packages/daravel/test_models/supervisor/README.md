@@ -3,6 +3,9 @@
 Run `bash check.sh`, `bash check.sh Live` and `bash mutants.sh` here.
 The scripts use Java and the checked jar in `TLA2TOOLS` or `TLA2TOOLS_JAR`,
 or fetch v1.7.4. Four workers, seed 21, 175 seconds per check.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
 After a change to a declaration in `stamps.txt`, compare the steps below
 with the code again and run the checks before renewing the stamps from the
 workspace with `dart run tool/models.dart --stamp=supervisor`.
@@ -10,7 +13,7 @@ The hashes track token changes. They cannot check that the model is faithful.
 
 One serving slot, one ordinary HTTP request admitted to a handler, one
 optional process swap, up to two signals, and `SHUTDOWN_REPORT_FORCED` on or
-off. Control and Live each visit 2852 states (depth 14). These are orders of
+off. Control and Live each visit 3,158 states (depth 14). These are orders of
 steps, with no wall-clock measurement.
 
 ## Reading the steps
@@ -22,8 +25,13 @@ steps, with no wall-clock measurement.
   child already launched is asked to drain.
 * Swap yields at executable resolution and port checks. Launch is the
   call to startProcess. Registered adds the handle to the incoming bank
-  before looking for a stop. Resolve rolls back or switches banks, then
-  Retire follows the other child's exit. The model tracks requests only
+  before looking for a stop. GiveUp ends a swap whose child takes longer to
+  start than the ready timeout; the child is retired when it comes. Resolve
+  rolls back or switches banks, then
+  Retire follows the other child's exit. At the switch the new child is told
+  that it takes over, for two seconds at most, before the old one is asked to
+  drain; a stop meanwhile asks the old one itself, so the model has it asked
+  in the step of the switch. The model tracks requests only
   on the original slot, but the proxy lists the ports of both: the other
   child may have had some, before the switch too. The old Launch always
   started the child, even

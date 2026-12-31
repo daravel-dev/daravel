@@ -165,6 +165,11 @@ final class DbRestoreCommand extends DaravelCommand {
         help: 'Do nothing when the database exists (container start).',
       )
       ..addFlag(
+        'if-replica-exists',
+        negatable: false,
+        help: 'Do nothing when nothing was replicated yet (first deploy).',
+      )
+      ..addFlag(
         'force',
         negatable: false,
         help: 'Replace an existing file (stop the application first).',
@@ -207,6 +212,11 @@ final class DbRestoreCommand extends DaravelCommand {
       return 0;
     }
     final (disk, path) = _replica(this, database);
+    if (r['if-replica-exists'] == true &&
+        (await listReplicaGenerations(disk, path)).isEmpty) {
+      stdout.writeln('No replica in $path yet; nothing restored.');
+      return 0;
+    }
     try {
       final result = await restoreReplica(
         disk,

@@ -162,6 +162,17 @@ final class PusherServer {
     }
   }
 
+  /// Completes when what the other servers had sent by now has arrived, with
+  /// the database, where that takes until its next read: the last event of a
+  /// cache channel is known before it, and older ones came after it, then it
+  /// once more. So they do still when it takes over a second, or when that
+  /// event was kept and is not sent yet: the two are not one step.
+  Future<void> _relayCaughtUp() async {
+    if (relay case final DatabaseBroadcastRelay relay) {
+      await relay.caughtUp();
+    }
+  }
+
   /// The relay start to wait on: the one in progress or done, a new one,
   /// or null while the pause after a failed start lasts.
   SharedResult<void>? _relayStart(BroadcastRelay relay) {
@@ -174,7 +185,7 @@ final class PusherServer {
         DateTime.now().difference(failedAt) < relayRetryPause) {
       return null;
     }
-    return _relaying = SharedResult(() async {
+    Future<void> start() async {
       try {
         // Detached: the relay's loop (reads, LISTEN, heartbeats) outlives
         // the connection whose request starts it (Review #149). It stops
@@ -187,13 +198,21 @@ final class PusherServer {
           }
         }, name: 'broadcast relay').value;
         _relayFailedAt = null;
+        // Also for those who come after the limit below.
+        _relaying = SharedResult(() async {});
       } on Object {
         // Not kept: a client after the pause starts it again.
         _relayFailedAt = DateTime.now();
         _relaying = null;
         rethrow;
       }
-    });
+    }
+
+    // As long as a subscription may take, for all who wait together: a start
+    // that hangs refuses the clients, those that come later at once, and one
+    // that ends after all serves the next. No second start beside it: two
+    // would hand out each frame twice.
+    return _relaying = SharedResult(() => start().timeout(subscriptionLimit));
   }
 
   /// How long a subscription may take before its client is given up on
@@ -277,6 +296,29 @@ final class PusherServer {
     String? exceptSocket,
     BroadcastApp? app,
   }) async {
+    final failed = await publishEach(
+      event,
+      channels,
+      data,
+      exceptSocket: exceptSocket,
+      app: app,
+    );
+    if (failed.firstOrNull case (channel: _, :final error, :final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  /// [publish], with the channels it failed on, and why, in place of an
+  /// error: the clients of the others have the event.
+  @internal
+  Future<List<({String channel, Object error, StackTrace stackTrace})>>
+  publishEach(
+    String event,
+    List<String> channels,
+    Object? data, {
+    String? exceptSocket,
+    BroadcastApp? app,
+  }) async {
     for (final channel in channels) {
       if (_scopedName(channel)) {
         throw ArgumentError.value(
@@ -287,16 +329,23 @@ final class PusherServer {
       }
     }
     final text = data is String ? data : jsonEncode(data);
-    // Channels at once: each is its own round trip, and only the order
-    // within a channel matters.
-    await Future.wait([
-      for (final channel in channels)
-        _send(topicOf(app, channel), {
+    final failed = <({String channel, Object error, StackTrace stackTrace})>[];
+    Future<void> send(String channel) async {
+      try {
+        await _send(topicOf(app, channel), {
           'event': event,
           'channel': channel,
           'data': text,
-        }, exceptSocket),
-    ]);
+        }, exceptSocket);
+      } on Object catch (error, stackTrace) {
+        failed.add((channel: channel, error: error, stackTrace: stackTrace));
+      }
+    }
+
+    // Channels at once: each is its own round trip, and only the order
+    // within a channel matters.
+    await Future.wait([for (final channel in channels) send(channel)]);
+    return failed;
   }
 
   /// One frame, encoded once, to every connection on [topic] ([topicOf])
@@ -648,10 +697,15 @@ final class PusherServer {
     final data = body?['data'];
     final channels = switch (body?['channels'] ?? body?['channel']) {
       final String channel => [channel],
-      final List<Object?> list => [for (final c in list) '$c'],
+      // Another value is no channel's name: `null` as a text is one.
+      final List<Object?> list when list.every((name) => name is String) =>
+        list.cast<String>(),
       _ => null,
     };
-    if (name is! String || data is! String || channels == null) {
+    if (name is! String ||
+        data is! String ||
+        channels == null ||
+        channels.isEmpty) {
       return _invalid('name, data and channels (or channel) are required.');
     }
     if (channels.any(_scopedName)) {
@@ -1324,8 +1378,8 @@ final class _Connection {
   ListQueue<Object?>? _waiting;
   int _waitingSize = 0;
 
-  /// Ends a wait that may have no end: for a message that holds up a full
-  /// [_waiting], or the end of the connection.
+  /// Ends a wait that may have no end: for a message that holds up others
+  /// ([_waiting]), or the end of the connection.
   Timer? _patience;
 
   /// The subscription on its way.
@@ -1366,11 +1420,13 @@ final class _Connection {
           final List<int> bytes => bytes.length,
           _ => 0,
         };
+    // A client event or an unsubscribe waits for the relay or the shared
+    // state as a subscription does, whose limit comes first.
+    _patience ??= Timer(_server.subscriptionLimit, _fail);
     // About one of the largest messages is read ahead; the rest waits in
     // the socket, as all of it would without the look for its end.
     if (_waitingSize > _app.maxMessageSize && !_reading.isPaused) {
       _reading.pause();
-      _patience ??= Timer(_server.subscriptionLimit, _fail);
     }
   }
 
@@ -1394,12 +1450,14 @@ final class _Connection {
   void _next() {
     final waiting = _waiting;
     if (waiting != null && waiting.isNotEmpty) {
-      if (_reading.isPaused) {
-        // It goes on: each message has that long, not all of them together.
-        _patience?.cancel();
-        _patience = Timer(_server.subscriptionLimit, _fail);
-      }
-      _handle(waiting.removeFirst());
+      final next = waiting.removeFirst();
+      // It goes on: each message has that long, not all of them together. The
+      // last one has no limit before another waits for it, or the end does.
+      _patience?.cancel();
+      _patience = waiting.isEmpty && !_over
+          ? null
+          : Timer(_server.subscriptionLimit, _fail);
+      _handle(next);
       if (waiting.isEmpty) {
         _waitingSize = 0;
         _resume();
@@ -1414,8 +1472,6 @@ final class _Connection {
 
   void _resume() {
     if (_reading.isPaused) {
-      _patience?.cancel();
-      _patience = null;
       _reading.resume();
     }
   }
@@ -1876,6 +1932,9 @@ final class _Connection {
       // older than the last one, unless it is one of them.
       final older = _early[channel]?.length ?? 0;
       final cached = await _server._call(CachedFrame(topic));
+      if (cached != null) {
+        await _server._relayCaughtUp();
+      }
       // What was published by then may still be on its way through the
       // isolate's port, which a coordinator of this isolate overtakes.
       await Future<void>.delayed(Duration.zero);
@@ -2099,16 +2158,34 @@ final class _Connection {
   }
 
   Future<void> _leaveAll() async {
+    var hangs = false;
     for (final channel in {..._leaving, ..._subscriptions.keys}) {
-      try {
-        if (_subscriptions.containsKey(channel)) {
-          await _unsubscribe(channel);
-        } else {
-          await _leave(channel);
-        }
-      } on Object {
-        await _leaveAgain(channel);
+      final left = _leaveThat(channel);
+      if (hangs) {
+        _server._outlives(left);
+        continue;
       }
+      // One after the other, until one does not answer: the others do not
+      // wait for that one, nor for each other.
+      await left.timeout(
+        _server.subscriptionLimit,
+        onTimeout: () {
+          hangs = true;
+          _server._outlives(left);
+        },
+      );
+    }
+  }
+
+  Future<void> _leaveThat(String channel) async {
+    try {
+      if (_subscriptions.containsKey(channel)) {
+        await _unsubscribe(channel);
+      } else {
+        await _leave(channel);
+      }
+    } on Object {
+      await _leaveAgain(channel);
     }
   }
 }

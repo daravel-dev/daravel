@@ -179,7 +179,13 @@ final class PoolUse {
     return nowUs - _idleUs >= 2 * Pace.window.inMicroseconds;
   }
 
-  void _read() {
+  /// The most of the [running] handlers that did not wait for this pool at
+  /// one reading of the window.
+  int _mostOthers = 0;
+
+  void _read(int running) {
+    final others = running - waiting;
+    _mostOthers = _readings == 0 ? others : math.max(_mostOthers, others);
     _leastWaiting = _readings == 0 ? waiting : math.min(_leastWaiting, waiting);
     _mostWaiting = math.max(_mostWaiting, waiting);
     _readings++;
@@ -342,7 +348,7 @@ final class ConcurrencyController {
       return _limit;
     }
     for (final pool in pools) {
-      pool._read();
+      pool._read(running);
     }
     final atWork = running - waiting;
     if (_samples == 0) {
@@ -369,6 +375,10 @@ final class ConcurrencyController {
     // a busy one all the time.
     var queued = 0;
     var alwaysWaited = false;
+    // Who waited for a quiet pool at one reading and worked at another is one
+    // handler, and in both numbers: at no reading were there more at work than
+    // did not wait for a busy pool.
+    int? mostOthers;
     int? shortestWaitUs;
     final elapsedUs = nowUs - (previousUs ?? startUs);
     for (final pool in pools) {
@@ -395,6 +405,9 @@ final class ConcurrencyController {
       }
       final waitUs = (_leastInLine + least) * elapsedUs ~/ given;
       shortestWaitUs = math.min(shortestWaitUs ?? waitUs, waitUs);
+      if (pool._readings == _samples) {
+        mostOthers = math.min(mostOthers ?? pool._mostOthers, pool._mostOthers);
+      }
       if (pool._mostWaiting > 0) {
         _queuedUs = nowUs;
       }
@@ -407,6 +420,7 @@ final class ConcurrencyController {
     }
     final queuedUs = _queuedUs;
     if (queued > 0) {
+      atWork = math.min(atWork, mostOthers ?? atWork);
       final next = math.min(
         max,
         math.max(min, math.max(atWork, queued) + reserve),

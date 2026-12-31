@@ -283,8 +283,7 @@ Application createApp() =>
 `SERVER_EMBED_WORKERS=indexer`) starts it; a name nothing registered
 stops the server at start with a configuration error. The isolate is
 named `daravel-<name>` and gets the respawn, crash backoff and stop of the
-queue worker. `EmbeddedWorkers.send(name, message)` reaches its
-`control.messages`. A coordinator service is registered on whichever
+queue worker; the only message `serve` sends it is `stop`. A coordinator service is registered on whichever
 coordinator the process has (the application's own with one isolate and in
 tests, the supervisor's with several), so workers call it with
 `App.make<CoordinatorChannel>().call(name, op, args)`; a
@@ -567,7 +566,8 @@ once. It is rarely needed: the drain itself answers `503`, and
 `SHUTDOWN_DRAIN_DELAY` gives the balancer the time to see it. An instance
 that stays above the warning for about a minute with readiness failing
 restarts, also below the restart threshold, since without requests its
-memory need not move again. It answers `200` again when the memory falls.
+memory need not move again. It answers `200` again when the memory is five
+points below the warning.
 
 With `APP_PROCESSES` the limit is that of all processes together. Their
 supervisor watches it, and instead of ending the server it drains the process
@@ -703,7 +703,9 @@ pass `request.traceContext` on by hand where it is needed.
 
 Enable `/metrics` (`METRICS_ENABLED=true`, with `METRICS_TOKEN` in
 production) and scrape it with Prometheus. Under a supervisor the numbers
-of every worker are merged.
+of every worker are merged, and those of embedded workers (the queue
+worker, the scheduler, `withEmbeddedWorker`) with them; since 1.37.0 also
+when the server has one isolate.
 
 | Metric | Watch for |
 | :-- | :-- |
@@ -712,7 +714,7 @@ of every worker are merged.
 | `http_responses_uncompressed_total{reason}` | a steady rate: `CompressResponseMiddleware` left bodies of 1 MiB or more uncompressed, so the server sends more bytes than usual, because no worker isolate came free in time (`wait`, `HTTP_COMPRESS_OFFLOAD_WAIT`) or `Concurrency.maxQueue` was reached (`queue_full`); see [Compression](responses.md#caching-and-compression) |
 | `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | any steady rate: requests answered `503` at their timeout while their work ran on, by what it waited on, and how long it ran on; see [Requests past their timeout](#requests-past-their-timeout) |
 | `http_client_breaker_state{service,state}`, `http_client_breaker_refused_total{service,reason}` | with `Http.breaker`: any steady rate of refused calls, because an external service keeps failing (`open`) or `maxConcurrent` were running (`full`). The state counts the worker isolates that do not call the service; a worker leaves `open` only when its next call tries the service, so on little traffic it stays there after the service is back; see [When a service is down](http-client.md#when-a-service-is-down) |
-| `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
+| `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails, on `dart:io` a client disconnected after `HTTP_SEND_TIMEOUT`), each logged as `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
 | `http_requests_waiting{worker}` | a number that stays above zero: requests wait for a handler turn (`HTTP_MAX_CONCURRENCY`). Expected under load with a limit; the time they wait is in the access log's time, not in `http_request_duration_seconds`, and they are not in `http_requests_in_flight` |
@@ -745,9 +747,17 @@ user id) costs one series instead of one per value on every worker and on
 the coordinator. The `method` label of the HTTP metrics is `GET`, `HEAD`,
 `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` or `other`, since a client can
 send any token as a method. Under a supervisor each worker publishes its
-numbers when they changed (and every 15 s regardless), and the series of
-every worker are summed: give a gauge that is not a total a `worker`
-label.
+numbers when they changed (and every 15 s regardless), as an embedded worker
+does beside any server, and the series of all of them are summed: give a
+gauge of your own that is not a total a `worker` label. Without one, a gauge
+that every isolate sets to 100 shows 300 with one isolate and two embedded
+workers, as it does with three workers. A histogram needs the same buckets
+in every isolate: where they differ, those of one of them are shown, and
+one that an isolate does not have may count too few. A worker that is
+started again, embedded or under a supervisor, begins to count anew, and what
+the last one had counted leaves the sum. Prometheus takes a sum that goes down
+for a reset, so `rate()` and `increase()` can show a peak that is none at that
+moment, or miss what was counted around it.
 
 `dartisan coordinator:stats --url=http://127.0.0.1:8000/metrics` reads
 these from a running server and says what to do: back the rate limiter

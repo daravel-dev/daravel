@@ -18,14 +18,15 @@ bool oldGlob(String pattern, String text) =>
     RegExp('^${pattern.split('*').map(RegExp.escape).join('.*')}\$')
         .hasMatch(text);
 
-/// What `_parseDisposition` did before.
+/// What `_parseDisposition` did before, but that a backslash escapes only a
+/// quote and a backslash, as in PHP.
 List<(String, String)> oldDisposition(String header) => [
   for (final match in RegExp(
     '([A-Za-z*]+)${b}s*=${b}s*(?:"((?:$b$b.|[^"$b$b])*)"|([^;]*))',
   ).allMatches(header))
     (
       match.group(1)!,
-      match.group(2)?.replaceAllMapped(RegExp('$b$b(.)'), (m) => m[1]!) ??
+      match.group(2)?.replaceAllMapped(RegExp('$b$b([$b$b"])'), (m) => m[1]!) ??
           match.group(3)!.trim(),
     ),
 ];
@@ -105,6 +106,11 @@ void main() {
         'name',
         'say "hi"',
       ));
+      // A path of Windows, whose separators nobody escaped.
+      expect(
+        dispositionParameters(r'form-data; filename="C:\tmp\\a.png"').single,
+        ('filename', r'C:\tmp\a.png'),
+      );
     });
 
     // It took 79 s on 64 000 letters.

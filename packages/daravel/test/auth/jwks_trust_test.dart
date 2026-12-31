@@ -224,6 +224,22 @@ void main() {
         ({'expires': at(hour * 2), 'date': at(Duration.zero)}, hour * 2),
         // From Date, whatever the clock here says; from now without one.
         ({'expires': at(hour * 9), 'date': at(hour * 6)}, hour * 3),
+        // Older than its Date says it was made, by the clock here: a cache on
+        // the way that sent no Age (RFC 9111 §4.2.3).
+        ({'expires': at(-hour), 'date': at(-hour * 2)}, minute),
+        ({'expires': at(hour), 'date': at(-hour)}, hour),
+        (
+          {'date': at(-minute * 20), 'cache-control': 'max-age=3600'},
+          minute * 40,
+        ),
+        (
+          {
+            'date': at(-minute * 20),
+            'cache-control': 'max-age=3600',
+            'age': '1800',
+          },
+          minute * 30,
+        ),
         ({'expires': at(hour * 2)}, hour * 2),
         ({'expires': at(hour * 2), 'date': 'nonsense'}, hour * 2),
         (

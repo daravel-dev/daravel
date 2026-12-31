@@ -936,6 +936,11 @@ void main() {
         for (final each in [socket, ...others]) {
           await each.close();
         }
+        // A process that another test starts at this moment holds what was open
+        // here, until it has become its program.
+        for (var n = 0; n < 200 && queue.length() != null; n++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
         expect(queue.length(), isNull, reason: '$address');
       }
     },

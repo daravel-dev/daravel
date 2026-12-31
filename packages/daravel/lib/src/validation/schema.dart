@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'input_path.dart';
 import 'object_rules.dart';
 import 'php_compare.dart';
@@ -18,14 +20,17 @@ import 'rules.dart';
 /// });
 /// ```
 ///
-/// Dotted keys become nested objects and `*` becomes array `items`.
+/// Dotted keys become nested objects and `*` becomes array `items`, or the
+/// `additionalProperties` of an object where the field has the rule `map` or
+/// a named key beside the `*`. Indexes (`point.0`) may be of either.
 /// `required`, `present`, `accepted` and `declined` (without `sometimes`)
 /// list the field as required, and so does a required field below it:
 /// without `address`, the server refuses the missing `address.city`.
-/// `nullable` adds `"null"` to its type, unless another rule refuses null
-/// anyway (`required|nullable`), `min`/`max`/`between`/`size` map to
-/// the length, value or item bounds of the field's type, and `confirmed`
-/// adds the `<field>_confirmation` property.
+/// `nullable` adds `"null"` to its type and to the values of `in`, unless
+/// another rule refuses null anyway (`required|nullable`),
+/// `min`/`max`/`between`/`size` map to the length, value or item bounds of the
+/// field's type, and `confirmed` adds the `<field>_confirmation` property, or
+/// the one it names (`confirmed:repeat`).
 ///
 /// A field that only some requests need (`required_if`, `exclude_if` before
 /// `required`, a rule in [Rules.when]) is optional here, and its
@@ -33,24 +38,25 @@ import 'rules.dart';
 /// is not seen.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   final root = _Node();
+  final confirming = <(_Node, String)>[];
   var order = 0;
   for (final MapEntry(key: path, value: parsed) in RuleParser.parseMap(
     rules,
   ).entries) {
-    var node = root;
-    for (final part in PathPattern.parse(path).parts) {
-      final parent = node;
-      final path = [
-        if (parent.path.isNotEmpty) parent.path,
-        part?.replaceAll('.', r'\.') ?? '*',
-      ].join('.');
-      node = part == null
-          ? (parent.items ??= _Node(parent, path))
-          : parent.children.putIfAbsent(part, () => _Node(parent, path));
-    }
-    node
+    final node = root.at(path)
       ..order = order++
       ..rules.addAll(parsed);
+    for (final rule in parsed.whereType<ConfirmedRule>()) {
+      if (rule.field case final field?) {
+        confirming.add((node, field));
+      } else if (!identical(node.parent?.items, node)) {
+        // Made at once, to stand behind its field in the document.
+        root.at('${path}_confirmation').confirms.add(node);
+      }
+    }
+  }
+  for (final (node, field) in confirming) {
+    root.at(field).confirms.add(node);
   }
   return root.toSchema(isRoot: true);
 }
@@ -68,6 +74,50 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
+  /// The fields that this one has to repeat (`confirmed`).
+  final Set<_Node> confirms = {};
+
+  /// Whether no rule names this field or one below it.
+  bool get _isBare => rules.isEmpty && children.isEmpty && items == null;
+
+  /// The field of a rule key, by its [key] from here; made when it is new.
+  _Node at(String key) {
+    var node = this;
+    for (final part in PathPattern.parse(key).parts) {
+      final parent = node;
+      final path = [
+        if (parent.path.isNotEmpty) parent.path,
+        part?.replaceAll('.', r'\.') ?? '*',
+      ].join('.');
+      node = part == null
+          ? (parent.items ??= _Node(parent, path))
+          : parent.children.putIfAbsent(part, () => _Node(parent, path));
+    }
+    return node;
+  }
+
+  /// The element of a list that holds this field, the innermost; the root
+  /// where none does.
+  _Node get _element {
+    var node = this;
+    while (node.parent != null && !identical(node.parent!.items, node)) {
+      node = node.parent!;
+    }
+    return node;
+  }
+
+  bool _isBelow(_Node above) =>
+      identical(this, above) || (parent?._isBelow(above) ?? false);
+
+  /// Whether each input has to repeat [of] here: it asks for that field, by a
+  /// rule that no exclude rule lifts, and wherever it does it holds this one.
+  bool _repeats(_Node of) =>
+      of.rules.any(_requires) &&
+      !of.rules.any(_canBe<SometimesRule>) &&
+      !of.rules.any(_canBe<ExcludeRule>) &&
+      of._excludedAbove(of.order).isEmpty &&
+      _isBelow(of._element);
+
   /// The place of the key among the rules: the validator goes through them
   /// in this order, and an exclude rule only stops what comes later.
   int order = 0;
@@ -83,6 +133,8 @@ final class _Node {
   /// or one above it, or with null there ([goneIsNull]).
   List<int> _demandsWithout(String gone, {bool goneIsNull = false}) => [
     if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
+    for (final of in confirms)
+      if (_repeats(of) && of._isNeverNull) of.order,
     ..._demandsBelowWithout(gone, goneIsNull: goneIsNull),
   ];
 
@@ -183,6 +235,45 @@ final class _Node {
             _excludedAbove(demand, gone: path, goneIsNull: true).isEmpty,
       );
 
+  bool get _takesNull => !_neverNull && rules.any(_canBe<NullableRule>);
+
+  /// Whether the rules of this field alone refuse null: one such as
+  /// `required`, or its type without `nullable`. A field that is null needs no
+  /// other to repeat it: a missing one is null as well.
+  bool get _isNeverNull =>
+      rules.any(_refusesNull) ||
+      !rules.any(_canBe<NullableRule>) &&
+          rules.any(
+            (rule) => rule is ArrayRule || rule.schemaHint.containsKey('type'),
+          );
+
+  /// Whether null is refused here for a field that is always sent.
+  bool get _repeatsNoNull =>
+      confirms.any((of) => _repeats(of) && of._isNeverNull);
+
+  /// The schema of a field without rules of its own, by those it repeats.
+  /// Its type is that of the fields that are always sent, where one is.
+  Map<String, Object?> _repeating() {
+    final always = confirms.where(_repeats);
+    final types = always.isEmpty
+        ? {for (final of in confirms) of.typeName}
+        : {for (final of in always) ?of.typeName};
+    final type = [
+      if (always.isNotEmpty || types.length == 1) ...types.nonNulls,
+    ];
+    final takesNull = !_repeatsNoNull && confirms.any((of) => of._takesNull);
+    return <String, Object?>{
+      if (type.length == 1 && !takesNull)
+        'type': type.single
+      else if (type.isNotEmpty)
+        'type': [...type, if (takesNull) 'null']
+      else if (takesNull)
+        'nullable': true,
+      'description':
+          'Must match ${_all([for (final of in confirms) of.path])}.',
+    };
+  }
+
   static bool _refusesNull(Rule rule) => switch (rule) {
     RequiredRule() || FilledRule() => true,
     AcceptanceRule(:final other) => other == null,
@@ -282,16 +373,19 @@ final class _Node {
   static String _or(Iterable<String> names) =>
       names.map((name) => '`$name`').join(' or ');
 
+  static String _all(List<String> names) =>
+      names.map((name) => '`$name`').join(' and ');
+
   static String _and(List<String> names) =>
-      '${names.map((name) => '`$name`').join(' and ')} '
-      '${names.length == 1 ? 'is' : 'are'}';
+      '${_all(names)} ${names.length == 1 ? 'is' : 'are'}';
 
   static String _is(String other, List<String> values) =>
       '`$other` is ${_or(values)}';
 
-  bool get confirmed => rules.any((r) => r is ConfirmedRule);
-
   Map<String, Object?> toSchema({bool isRoot = false}) {
+    if (confirms.isNotEmpty && _isBare) {
+      return _repeating();
+    }
     final schema = <String, Object?>{};
     final isArray = rules.any((r) => r is ArrayRule);
     List<Object?>? elements;
@@ -311,29 +405,23 @@ final class _Node {
         if (key == 'required' || (sized && _boundKeys.contains(key))) {
           continue; // Handled below, depending on the type.
         }
-        schema[key] = rule is InRule && key == 'enum'
-            ? _ofType(rule.values, typeName)
-            : value;
+        schema[key] = switch (key) {
+          'type' => typeName,
+          'enum' when rule is InRule => _ofType(rule.values, typeName),
+          _ => value,
+        };
       }
     }
     if (children.isNotEmpty || isRoot) {
-      schema['type'] = 'object';
+      schema['type'] = isRoot || _isObject
+          ? 'object'
+          : (schema['type'] == 'array' ? 'array' : ['array', 'object']);
       final properties = <String, Object?>{};
       final required = <String>[];
       for (final MapEntry(key: name, value: child) in children.entries) {
         properties[name] = child.toSchema();
         if (child.required) {
           required.add(name);
-        }
-        if (child.confirmed) {
-          final confirmation = '${name}_confirmation';
-          properties[confirmation] = <String, Object?>{
-            if (child.typeName != null) 'type': child.typeName,
-            'description': 'Must match `$name`.',
-          };
-          if (child.required) {
-            required.add(confirmation);
-          }
         }
       }
       schema['properties'] = properties;
@@ -342,7 +430,9 @@ final class _Node {
       }
     }
     final itemNode = items;
-    if (itemNode != null) {
+    if (itemNode != null && _isObject) {
+      schema['additionalProperties'] = itemNode.toSchema();
+    } else if (itemNode != null) {
       schema['type'] = 'array';
       schema['items'] = itemNode.toSchema();
     }
@@ -370,7 +460,7 @@ final class _Node {
       }
     }
     _applyBounds(schema);
-    if (!_neverNull && rules.any(_canBe<NullableRule>)) {
+    if (_takesNull && !_repeatsNoNull) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];
@@ -378,6 +468,11 @@ final class _Node {
         schema['type'] = [type, 'null'];
       } else if (type == null) {
         schema['nullable'] = true;
+      }
+      // `in` does not run on null, and a schema asks both.
+      if (schema['enum'] case final List<Object?> values
+          when !values.contains(null)) {
+        schema['enum'] = [...values, null];
       }
     }
     final description = [?schema['description'], ..._conditions].join(' ');
@@ -412,16 +507,31 @@ final class _Node {
     return typed.isEmpty ? values : typed.toList();
   }
 
-  /// The schema type implied by the rules alone (before bounds/nullable).
+  /// The schema type implied by the rules alone (before bounds/nullable). A
+  /// rule for texts beside `numeric` or `integer` wants the text of a number;
+  /// `date_format` takes a number too.
   String? get typeName {
+    String? type;
     for (final rule in rules) {
-      final type = rule.schemaHint['type'];
-      if (type is String) {
-        return type;
+      switch (rule.schemaHint['type']) {
+        case 'string' when rule is DateFormatRule:
+          type ??= 'string';
+        case 'string':
+          return 'string';
+        case final String other:
+          type = other;
       }
     }
-    return items != null ? 'array' : (children.isNotEmpty ? 'object' : null);
+    return type ?? (_isObject ? 'object' : (items != null ? 'array' : null));
   }
+
+  /// Whether what is named below is in an object. The indexes of a list are
+  /// names as well (`point.0`), of an object or a list.
+  bool get _isObject =>
+      children.keys.any((name) => !_index.hasMatch(name)) ||
+      rules.any((rule) => rule is MapRule);
+
+  static final _index = RegExp(r'^\d+$');
 
   void _applyBounds(Map<String, Object?> schema) {
     if (schema['format'] == 'binary') {
@@ -443,6 +553,12 @@ final class _Node {
     }
     final type = schema['type'];
     final (minKey, maxKey) = switch (type) {
+      // The bounds are of the number that the text is.
+      'string'
+          when rules.any(
+            (r) => r is NumericRule || r is IntegerRule || r is DecimalRule,
+          ) =>
+        (null, null),
       'string' => ('minLength', 'maxLength'),
       'array' => ('minItems', 'maxItems'),
       'integer' || 'number' => ('minimum', 'maximum'),
@@ -451,18 +567,22 @@ final class _Node {
     if (minKey == null || maxKey == null) {
       return; // Laravel's size rules depend on the type; unknown here.
     }
+    // A length is a whole number, not below zero; the server takes any bound.
+    final isLength = type == 'string' || type == 'array';
+    num low(num bound) => isLength ? max(bound.ceil(), 0) : bound;
+    num high(num bound) => isLength ? max(bound.floor(), 0) : bound;
     for (final rule in rules) {
       switch (rule) {
         case MinRule(:final min):
-          schema[minKey] = min;
+          schema[minKey] = low(min);
         case MaxRule(:final max):
-          schema[maxKey] = max;
+          schema[maxKey] = high(max);
         case BetweenRule(:final min, :final max):
-          schema[minKey] = min;
-          schema[maxKey] = max;
+          schema[minKey] = low(min);
+          schema[maxKey] = high(max);
         case SizeRule(:final size):
-          schema[minKey] = size;
-          schema[maxKey] = size;
+          schema[minKey] = low(size);
+          schema[maxKey] = high(size);
         default:
           break;
       }

@@ -197,6 +197,11 @@ void main() {
       expect(topics, lessThanOrEqualTo(147), reason: 'the ring and one');
     });
 
+    test('is asked for once when no isolate sent any', () async {
+      expect(await share.collect(PulseRecorder.retention), isEmpty);
+      expect(wire.asked, 1);
+    });
+
     test('of an hour is asked for by the ten minutes it touches', () async {
       final recorder = PulseRecorder(worker: 'w0');
       fill(recorder, tens: 30, groups: 1);

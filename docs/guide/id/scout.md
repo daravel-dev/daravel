@@ -12,7 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
-<!-- sha256:59be54a2e247 -->
+<!-- sha256:996e8a9ebcf1 -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -50,8 +50,9 @@ MySQL atau MariaDB, sesuai urutan database menemukannya, jadi tentukan sendiri d
 menambah query database.
 
 `searchUsingFullText` adalah `#[SearchUsingFullText]` di Scout: `tsvector` di
-PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `mode` dan, di
-PostgreSQL, `language` (`english`), baik untuk pencocokan maupun untuk urutannya. SQLite tidak punya full text search, jadi kolom full text melempar error
+PostgreSQL dan `MATCH` di MySQL atau MariaDB, yang membutuhkan index `FULLTEXT` atas
+tepat kolom-kolom itu. `fullTextOptions` mengatur `mode` (`phrase` atau `websearch` di
+PostgreSQL, `boolean` di MySQL dan MariaDB) dan, di PostgreSQL, `language` (`english`), baik untuk pencocokan maupun untuk urutannya. SQLite tidak punya full text search, jadi kolom full text melempar error
 di sana.
 
 Tidak ada `scout:import` dan `scout:flush`: baris dicari langsung di tabelnya, jadi
@@ -66,11 +67,11 @@ Laravel: index atas gabungan kolom hanya terpakai untuk bentuk kondisi ini. Jadi
 kolomnya `NOT NULL DEFAULT ''`, atau cari di satu kolom saja.
 
 ## Mencari berdasarkan makna
-<!-- sha256:21d1de1a05c8 -->
+<!-- sha256:9c94e883da5e -->
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
 teks menjadi vector. Scout memakai `laravel/ai` untuk itu; di sini Anda yang
-memasangnya.
+memasangnya, di `createApp()`, supaya setiap worker isolate dan command memilikinya.
 
 ```dart
 @override
@@ -79,6 +80,7 @@ String? get searchableEmbeddingColumn => 'embedding';
 @override
 Object? toSearchableEmbedding() => body; // atau List<num> yang sudah ada
 
+// Future<List<List<double>>> embed(List<String> texts)
 Scout.embedder = myEmbeddingService.embed;
 await Scout.makeSearchable(posts); // menulis vector-nya
 
@@ -103,7 +105,7 @@ fusion, seperti Scout; yang diperingkat adalah 1 000 pertama dari masing-masing,
 `get()` mengembalikan paling banyak 1 000 model, juga dengan `take` yang lebih besar.
 Keduanya tidak bisa digabung dengan `orderBy`. Kolomnya
 berasal dari `table.vector` ([Database](database.md#kolom-vector)); di SQLite
-keduanya melempar error.
+dan MySQL keduanya melempar error.
 
 `hybrid(rerank: true)` lalu mengurutkan 1 000 model hasil fusion pertama berdasarkan
 cosine similarity terhadap vector query, dihitung di Dart (`Float32x4`) pada vector

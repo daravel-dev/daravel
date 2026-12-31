@@ -169,22 +169,23 @@ meeting.meetUrl = event.meetUrl;
 Google mengirim email ke para tamu (`sendUpdates: SendUpdates.all`, default;
 ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah
 instan, begitu pula waktu di sebuah zona (`Clock.nowIn('Asia/Tokyo')`), yang
-zonanya dipakai event kecuali Anda menyebut `timeZone`; selain itu adalah jam
-dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
+zonanya dipakai event kecuali Anda menyebutnya sendiri
+(`EventTime(start, timeZone: 'Asia/Jakarta')`); selain itu adalah jam dinding
+di `timeZone` itu atau milik kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
 `from:` dan `to:` pada `list` dibaca dengan cara yang sama, jadi "mulai
 sekarang" ditulis `from: Clock.nowUtc()`: `DateTime.now()` adalah jam dinding
 servernya.
 
 | Pemanggilan | Fungsinya |
 | :-- | :-- |
-| `create(event)` | menambahkan event; `meet: true` membuat link Meet |
+| `create(event)` | menambahkan event; `meet: true` meminta link Meet: `meetUrl` bernilai null selama Google belum membuatnya |
 | `get(id)` | satu event |
 | `list(from:, to:, query:)` | event dalam suatu periode, setiap kemunculan event berulang, urut menurut waktu mulai, semua halaman; `max: 50` berhenti setelah 50 |
 | `patch(id, changes)` | hanya mengubah field yang di-set; tamu dan link Meet tetap kecuali di-set |
 | `replace(id, event)` | mengganti seluruh event (PUT): yang tidak diisi akan dikosongkan |
 | `delete(id)` | menghapusnya; event yang sudah terhapus tidak masalah |
 
-Error berupa `GoogleException` dengan `status` dan `reason` dari Google
+Error berupa `GoogleException` dengan `status` HTTP dan `reason` dari Google
 (`notFound`, `insufficientPermissions`, `rateLimitExceeded`, ...).
 
 ## Bersama Laravel

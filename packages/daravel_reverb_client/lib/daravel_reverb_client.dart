@@ -5,3 +5,4 @@ library;
 
 export 'src/auth.dart';
 export 'src/echo.dart';
+export 'src/version.dart';

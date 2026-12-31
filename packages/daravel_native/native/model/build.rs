@@ -71,6 +71,8 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "let left = e.is_write_closed();",
     ),
     ("local-left", "pipe", "let left = e.is_write_closed() && !(p.local && p.out.is_empty());", "let left = false;"),
+    // The write that fails says so as well: only without both is it lost.
+    ("local-left", "batch", "            self.failed = Some(e);\n", "            let _ = e;\n"),
     ("local-room", "pipe", "if self.local && waits != self.watched {", "if false && waits != self.watched {"),
     // Found by review: a write takes along what waited, the poll is not asked
     // for room any more, and Dart waits for ever for the word that all is sent.

@@ -401,9 +401,24 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   }
 
   /// Deletes tokens expired for longer than [olderThan]
-  /// (`sanctum:prune-expired --hours=`).
-  Future<int> pruneExpired({Duration olderThan = Duration.zero}) =>
-      _query().where('expires_at', '<', _clock().subtract(olderThan)).delete();
+  /// (`sanctum:prune-expired --hours=`): by their `expires_at` or, as in
+  /// Sanctum, by the global lifetime ([expiration]) since `created_at`. That
+  /// lifetime is the one of this guard, so it counts for the tokens of this
+  /// guard's users only. Where several guards share the users and the table,
+  /// prune with the one whose lifetime is the longest.
+  Future<int> pruneExpired({Duration olderThan = Duration.zero}) {
+    final since = _clock().subtract(olderThan);
+    final query = _query().where('expires_at', '<', since);
+    final lifetime = expiration;
+    if (lifetime != null) {
+      query.orWhere(
+        (QueryBuilder own) => own
+            .where('tokenable_type', users.morphClass)
+            .where('created_at', '<', since.subtract(lifetime)),
+      );
+    }
+    return query.delete();
+  }
 
   /// The tokens of [user]; null when the table can hold none of theirs.
   Future<QueryBuilder?> _ownedBy(Authenticatable user) async {

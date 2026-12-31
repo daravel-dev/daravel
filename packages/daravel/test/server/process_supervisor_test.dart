@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'support/free_port.dart';
 
 /// `ProcessSupervisor` (ADR-027): N copies of a program on consecutive
 /// ports, each told its index, restarted when they exit, stopped together.
@@ -33,33 +34,6 @@ void main() {
       // Windows may still hold a file of a child that has just ended.
     }
   });
-
-  /// A port whose next one is free too: the children take `port` and
-  /// `port + 1`. Checking only `port` let another test's server sit on
-  /// `port + 1` and pass the readiness probe for child 1 (CI, the oldest SDK).
-  ///
-  /// Picked below every ephemeral range (Linux 32768+, macOS and Windows
-  /// 49152+): a port the OS hands out for `bind(0)` is also handed out as
-  /// the source port of outgoing connections, and the parallel test files
-  /// make many, so `port + 1` could be taken before a child bound it
-  /// (CI, ubuntu, "Address already in use").
-  Future<int> freePort() async {
-    final random = Random();
-    while (true) {
-      final port = 20000 + random.nextInt(12000);
-      ServerSocket? first;
-      try {
-        first = await ServerSocket.bind('127.0.0.1', port);
-        final second = await ServerSocket.bind('127.0.0.1', port + 1);
-        await second.close();
-        return port;
-      } on SocketException {
-        // Taken: try another pair.
-      } finally {
-        await first?.close();
-      }
-    }
-  }
 
   /// The child's answer on [port]. Bounded, so a child that accepts and
   /// never answers fails the test with a reason instead of hanging it.
@@ -101,7 +75,7 @@ void main() {
     'runs two children on consecutive ports and stops them',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final manager = supervisor(port);
       // Also when start() throws: its children would otherwise outlive the
       // test. After the stop() below, this one only returns its future.
@@ -136,7 +110,7 @@ void main() {
         arguments: [script],
         options: ServeOptions(
           host: '127.0.0.1',
-          port: await freePort(),
+          port: await freePort(2),
           readyTimeout: const Duration(seconds: 180),
         ),
         processes: 1,
@@ -158,7 +132,7 @@ void main() {
     'a child that exits is started again',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final marker = File(
         p.join(Directory.systemTemp.path, 'daravel_crash_$pid.marker'),
       );
@@ -188,7 +162,7 @@ void main() {
     'children stop when the supervisor is killed outright',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final parent = await Process.start(Platform.resolvedExecutable, [
         p.join('test', 'server', 'fixtures', 'supervisor_main.dart'),
         '$port',

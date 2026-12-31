@@ -273,6 +273,12 @@ FileCannotBeAdded fileTooBig(int size, int max) => FileCannotBeAdded(
   'the maximum allowed ${humanReadableFileSize(max)}',
 );
 
+/// For a file of more bytes than [max], whose size nobody has told.
+FileCannotBeAdded _pastLimit(int max) => FileCannotBeAdded(
+  'File has a size greater than the maximum allowed '
+  '${humanReadableFileSize(max)}',
+);
+
 /// Adds a file to a model (Spatie's `FileAdder`); finish with
 /// [toMediaCollection].
 ///
@@ -351,6 +357,11 @@ final class FileAdder {
   /// Frees the source once [toMediaCollection] is done with it, stored or
   /// not (a download's connection).
   final Future<void> Function()? _release;
+
+  /// The UUIDs of the media in this isolate that have a row and wait for
+  /// their file. A list: claims of one presigned upload at once share one,
+  /// and each takes its own away.
+  static final List<String> _unfinished = [];
 
   /// The upload of a presigned form, when the file is one.
   final UploadClaim? _claim;
@@ -460,13 +471,14 @@ final class FileAdder {
             ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
             : bytes;
       } else if (copyOnDisk) {
-        header = await _header(_open!());
+        header = await readHeader(_open!());
       } else {
-        sniffed = await Sniffed.read(_open!());
+        sniffed = await Sniffed.read(_open!(), max: config.maxFileSize);
         header = sniffed.header;
       }
       mimeType ??= detectMimeType(header);
     }
+    final uuid = Str.uuid();
     final Media media;
     try {
       if (knownSize != null) {
@@ -481,11 +493,14 @@ final class FileAdder {
         mimeType: mimeType,
         diskName: diskName,
         size: knownSize ?? 0,
+        uuid: uuid,
       );
       // Before anything is stored: a full queue leaves nothing behind.
       checkUploadConversionRoom(_subject, media);
+      _unfinished.add(uuid);
       await media.save();
     } on Object {
+      _unfinished.remove(uuid);
       await sniffed?.cancel();
       rethrow;
     }
@@ -539,6 +554,8 @@ final class FileAdder {
         () => Media.query().whereKey(media.id).builder.delete(),
       );
       rethrow;
+    } finally {
+      _unfinished.remove(uuid);
     }
     return CancellationToken.uncancellable(
       () => _stored(media, mediaCollection),
@@ -592,12 +609,41 @@ final class FileAdder {
       () => _forgetFiles(media),
     );
     rememberLoadedMedia(_subject, media);
-    await _applyCollectionSizeLimit(collection, media);
-    await performUploadConversions(media, _subject);
+    try {
+      await _applyCollectionSizeLimit(collection, media);
+      await performUploadConversions(media, _subject);
+    } on Object {
+      try {
+        await _rowOf(media);
+      } on Object {
+        // The error that stopped the conversions is the one thrown.
+      }
+      rethrow;
+    }
     // A queued conversion on the sync queue updated another instance of
     // the row.
-    final stored = await Media.query().whereKey(media.id).first() ?? media;
+    final stored = await _rowOf(media);
+    if (stored == null) {
+      return media;
+    }
+    rememberOwner(stored, _subject);
     rememberLoadedMedia(_subject, stored);
+    return stored;
+  }
+
+  /// The row of [media] now. When it was deleted while its file was written,
+  /// as by a newer upload to a single-file collection, whoever did found no
+  /// file to delete: the files go here, and the answer is null.
+  Future<Media?> _rowOf(Media media) async {
+    final stored = await Media.query().whereKey(media.id).first();
+    if (stored == null) {
+      forgetLoadedMedia(_subject, {media.id});
+      // ignore: invalid_use_of_internal_member (asked for these files)
+      await DB.manager.afterCommitOn(
+        Media.definition.connection,
+        media.removeFiles,
+      );
+    }
     return stored;
   }
 
@@ -675,7 +721,7 @@ final class FileAdder {
     if (staged > limit) {
       throw fileTooBig(staged, limit);
     }
-    final stagedHeader = await _header(target.readStream(claim.path));
+    final stagedHeader = await readHeader(target.readStream(claim.path));
     final mimeType = detectMimeType(stagedHeader);
     _guardAccepted(mediaCollection, fileName, staged, mimeType);
     if (config.checkNameMatchesContent) {
@@ -690,13 +736,18 @@ final class FileAdder {
       uuid: claim.uuid,
     );
     checkUploadConversionRoom(_subject, media);
+    _unfinished.add(claim.uuid);
     try {
       // The row comes before the copy, and its UUID is unique: of claims
       // racing past the check above, only one gets a row, and only it
       // writes to its own media path.
       await media.save();
-    } on UniqueConstraintViolationException {
-      throw FileCannotBeAdded('The upload was already added.');
+    } on Object catch (error) {
+      _unfinished.remove(claim.uuid);
+      if (error is UniqueConstraintViolationException) {
+        throw FileCannotBeAdded('The upload was already added.');
+      }
+      rethrow;
     }
     try {
       // With the type that was checked: the staged object has the form's.
@@ -709,7 +760,7 @@ final class FileAdder {
       if (size > limit) {
         throw fileTooBig(size, limit);
       }
-      final copiedHeader = await _header(target.readStream(media.path()));
+      final copiedHeader = await readHeader(target.readStream(media.path()));
       final copiedType = detectMimeType(copiedHeader);
       _guardAccepted(mediaCollection, fileName, size, copiedType);
       if (config.checkNameMatchesContent) {
@@ -741,6 +792,8 @@ final class FileAdder {
         () => Media.query().whereKey(media.id).builder.delete(),
       );
       rethrow;
+    } finally {
+      _unfinished.remove(claim.uuid);
     }
     return CancellationToken.uncancellable(() async {
       // Not before the commit: a rollback takes the media away again.
@@ -785,35 +838,19 @@ final class FileAdder {
     await for (final chunk in source) {
       count += chunk.length;
       if (count > max) {
-        throw FileCannotBeAdded(
-          'File has a size greater than the maximum allowed '
-          '${humanReadableFileSize(max)}',
-        );
+        throw _pastLimit(max);
       }
       yield chunk;
     }
     done(count);
   }
 
-  /// The first [UploadedFile.headerLength] bytes of [source]; the rest is
-  /// not read.
-  static Future<Uint8List> _header(Stream<List<int>> source) async {
-    final header = BytesBuilder(copy: false);
-    await for (final chunk in source) {
-      header.add(chunk);
-      if (header.length >= UploadedFile.headerLength) {
-        break;
-      }
-    }
-    final bytes = header.takeBytes();
-    return bytes.length > UploadedFile.headerLength
-        ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
-        : bytes;
-  }
-
-  /// Keeps the newest `collectionSizeLimit` media of the collection, as far
-  /// as [added]: one added later may still wait for its file, and applies the
-  /// limit itself once it has it.
+  /// Keeps [added] and the newest other media of the collection, up to
+  /// `collectionSizeLimit` with it, as far as [added]: one added later may
+  /// still wait for its file, and applies the limit itself once it has it.
+  /// One added before that still waits for its file does not count, for it
+  /// may never get it; the collection then holds one more until the next is
+  /// added.
   Future<void> _applyCollectionSizeLimit(
     MediaCollection collection,
     Media added,
@@ -822,6 +859,8 @@ final class FileAdder {
     if (limit == null) {
       return;
     }
+    // Before the rows are read: one that ends meanwhile is unfinished there.
+    final unfinished = {..._unfinished};
     // From the database, as Spatie's `$this->subject->fresh()->getMedia()`:
     // a loaded relation misses what another instance of the model added.
     final items = await _subject
@@ -834,7 +873,18 @@ final class FileAdder {
     if (items.length <= limit) {
       return;
     }
-    final keep = items.reversed.take(limit).map((m) => m.id).toSet();
+    final keep = {added.id};
+    var finished = 1;
+    for (final item in items.reversed) {
+      if (finished >= limit) {
+        break;
+      }
+      if (keep.add(item.id) &&
+          !unfinished.contains(item.uuid) &&
+          await _hasItsFile(item)) {
+        finished++;
+      }
+    }
     final deleted = <int>{};
     try {
       for (final item in items) {
@@ -845,6 +895,20 @@ final class FileAdder {
       }
     } finally {
       forgetLoadedMedia(_subject, deleted);
+    }
+  }
+
+  /// Whether [media] is not the row of a stream that another isolate or
+  /// process still reads: that has the size 0 until its file is there. The
+  /// disk is asked only for those.
+  static Future<bool> _hasItsFile(Media media) async {
+    if (media.size != 0) {
+      return true;
+    }
+    try {
+      return await Storage.disk(media.disk).size(media.path()) == 0;
+    } on Object {
+      return false; // Not there, or the disk does not say.
     }
   }
 
@@ -883,6 +947,22 @@ String sanitizeFileName(String fileName, {List<String> disallowed = const []}) {
     }
   }
   return sanitized;
+}
+
+/// The first [UploadedFile.headerLength] bytes of [source]; the rest is not
+/// read. Not exported.
+Future<Uint8List> readHeader(Stream<List<int>> source) async {
+  final header = BytesBuilder(copy: false);
+  await for (final chunk in source) {
+    header.add(chunk);
+    if (header.length >= UploadedFile.headerLength) {
+      break;
+    }
+  }
+  final bytes = header.takeBytes();
+  return bytes.length > UploadedFile.headerLength
+      ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+      : bytes;
 }
 
 /// A [FileAdder] reading [open]'s stream once, when the media is stored.
@@ -926,8 +1006,13 @@ final class Sniffed {
   final StreamIterator<List<int>> _rest;
   bool _listened = false;
 
-  /// Reads the first bytes of [source]; the rest waits for [stream].
-  static Future<Sniffed> read(Stream<List<int>> source) async {
+  /// Reads the first bytes of [source]; the rest waits for [stream]. More
+  /// than [max] among them are refused with [FileCannotBeAdded], without
+  /// waiting for the next.
+  static Future<Sniffed> read(
+    Stream<List<int>> source, {
+    required int max,
+  }) async {
     final rest = StreamIterator(source);
     final chunks = <List<int>>[];
     var length = 0;
@@ -935,6 +1020,9 @@ final class Sniffed {
       while (length < UploadedFile.headerLength && await rest.moveNext()) {
         chunks.add(rest.current);
         length += rest.current.length;
+        if (length > max) {
+          throw _pastLimit(max);
+        }
       }
     } on Object {
       await rest.cancel();

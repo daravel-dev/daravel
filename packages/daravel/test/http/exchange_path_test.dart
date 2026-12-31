@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
 /// The way of a request through the engine on a transport, step by step and
@@ -26,6 +27,7 @@ void main() {
       drainGrace: Duration.zero,
     ),
     bool terminates = false,
+    List<Middleware> before = const [],
     FutureOr<void> Function(Request request)? prepare,
   }) async {
     transport = _Transport();
@@ -37,6 +39,9 @@ void main() {
         .withMiddleware((middleware) {
           if (terminates) {
             middleware.use([_Terminates(events)]);
+          }
+          if (before.isNotEmpty) {
+            middleware.use(before);
           }
         })
         .withRouting(
@@ -57,6 +62,10 @@ void main() {
                 '/limited/{name}',
                 handle,
               ).timeout(const Duration(milliseconds: 40))
+              ..get(
+                '/swept/{name}',
+                handle,
+              ).timeout(const Duration(minutes: 10))
               ..get('/{name}', handle)
               ..post('/{name}', handle);
           },
@@ -345,18 +354,15 @@ void main() {
     );
   });
 
-  test('what the engine itself cannot do ends the exchange', () async {
+  test('a connection that cannot be ended either is given up', () async {
     await serve();
     await alike(
       {'ready': (_) => 'a', 'later': (_) => later(() => 'a')},
-      ['handler', 'respond 200 a', 'abort failed', 'disposed', 'abort'],
+      ['handler', 'respond 200 a', 'abort failed', 'disposed'],
       prepare: (exchange) => exchange
         ..failure = _WriteFailure.later
         ..abortFailsOnce = true,
-      logs: [
-        startsWith('warning: Failed to write response for request '),
-        startsWith('error: Request scope failed for '),
-      ],
+      logs: [startsWith('warning: Failed to write response for request ')],
     );
   });
 
@@ -624,6 +630,74 @@ void main() {
       expect(events, ['handler', 'respond 200 a', 'disposed'], reason: name);
     }
   });
+
+  group('by a clock that only the test moves,', () {
+    const start = 1000000000;
+    void at(Duration time) => ServeClock.heldAt = start + time.inMicroseconds;
+    setUp(() => at(Duration.zero));
+    tearDown(() => ServeClock.heldAt = null);
+
+    test('the timeout of a route is counted from where it begins, not from '
+        'when the request came', () async {
+      await serve(before: [_Before(() => at(const Duration(minutes: 4)))]);
+      final work = Completer<String>();
+      handlers = {'work': (_) => work.future};
+      // It comes at 0, and its 10 minutes begin at 4.
+      send('/swept/work');
+      await pumpEventQueue();
+      at(const Duration(minutes: 14) - const Duration(microseconds: 1));
+      engine.kernel.expirePassed();
+      await pumpEventQueue();
+      expect(events, ['handler']);
+
+      at(const Duration(minutes: 14));
+      engine.kernel.expirePassed();
+      await pumpEventQueue();
+      expect(events, ['handler', startsWith('respond 503 '), 'disposed']);
+      work.complete('a');
+    });
+
+    test('whether maintenance mode is due for a look goes by the time it is '
+        'asked, not by when the request came', () async {
+      final folder = Directory.systemTemp.createTempSync('daravel_due');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final mode = MaintenanceMode('${folder.path}/down');
+      var asked = Duration.zero;
+      await serve(
+        before: [
+          _Before(() => at(asked)),
+          PreventRequestsDuringMaintenance(mode),
+        ],
+      );
+      handlers = {'ready': (_) => 'a'};
+      send('/ready');
+      await pumpEventQueue();
+      expect(events, contains('respond 200 a'));
+
+      mode.activate();
+      events.clear();
+      // It comes within the second after the last look, which is over once
+      // the middleware before lets it on.
+      at(const Duration(milliseconds: 999));
+      asked = const Duration(seconds: 1);
+      send('/ready');
+      await pumpEventQueue();
+      expect(events, contains(startsWith('respond 503 ')));
+    });
+  });
+}
+
+/// Runs [work] before the rest of the way, without a wait.
+final class _Before implements Middleware {
+  const _Before(this.work);
+
+  final void Function() work;
+
+  @override
+  Future<Response> handle(Request request, Next next) {
+    work();
+    return next(request);
+  }
 }
 
 final class _Terminates implements TerminableMiddleware {

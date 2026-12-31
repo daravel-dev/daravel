@@ -77,6 +77,18 @@ abstract interface class RenewingSessionHandler
 /// outside the test and, on MySQL, waits for the test's row locks.
 abstract interface class SweepsInRounds implements SessionHandler {}
 
+/// The text of a stored session. PHP keeps bytes, and one that cut a character
+/// in half stores them: the session is none that can be read then, and starts
+/// empty, rather than an error on every request of its visitor.
+String _text(List<int> bytes) {
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    // Not with another character in its place, which nobody has put there.
+    return '';
+  }
+}
+
 /// One file per session under `storage/framework/sessions`, named by the
 /// id and holding the `serialize()` payload: Laravel's `file` driver, so
 /// both frameworks on one machine can read each other's files.
@@ -135,7 +147,7 @@ final class FileSessionHandler
         final modified = await file.lastModified();
         return Clock.now().difference(modified) > lifetime
             ? null
-            : await file.readAsString();
+            : _text(await file.readAsBytes());
       });
     } on PathNotFoundException {
       return null;
@@ -199,7 +211,7 @@ final class FileSessionHandler
     var reachedEnd = true;
     // Breaking out of `await for` cancels the listing, which releases the
     // directory handle (Windows refuses to delete a directory being read).
-    await for (final entry in dir.list(followLinks: false)) {
+    await for (final entry in listDirectory(dir, followLinks: false)) {
       if (skipped < _gcPosition) {
         skipped++;
         continue;
@@ -280,7 +292,11 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     if (payload == null) {
       return null;
     }
-    return utf8.decode(base64.decode('$payload'));
+    try {
+      return _text(base64.decode('$payload'));
+    } on FormatException {
+      return '';
+    }
   }
 
   bool _said = false;
@@ -395,6 +411,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// or when the guard cannot read the user: the response is made by now, so
   /// that is no reason to fail it, and the row keeps the user it has.
   Future<Map<String, Object?>> _user() async {
+    final session = Session.current;
+    session?.isBeingStored = true;
     try {
       final auth = Container.current.tryMake<AuthManager>();
       return {
@@ -405,6 +423,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
       };
     } on Object {
       return const {};
+    } finally {
+      session?.isBeingStored = false;
     }
   }
 

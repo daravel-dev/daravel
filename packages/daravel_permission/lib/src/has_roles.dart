@@ -5,6 +5,7 @@ import 'model_ids.dart';
 import 'models.dart';
 import 'morph_types.dart';
 import 'registrar.dart';
+import 'sync.dart';
 
 /// Roles and permissions for a model (spatie/laravel-permission's
 /// `HasRoles`), stored in `model_has_roles` and `model_has_permissions`
@@ -91,6 +92,10 @@ base mixin HasRoles on Model {
         : query;
   }
 
+  /// The ids of the rows of [table] (`roles`, `permissions`) of this guard.
+  QueryBuilder _ofGuard(String table) =>
+      DB.table(table).where('guard_name', guardName).select(['id']);
+
   // ---------------------------------------------------------------------
   // Roles.
 
@@ -105,6 +110,18 @@ base mixin HasRoles on Model {
       },
   ];
 
+  /// [_roles] to give in [team]: a [Role] of another team is refused as its
+  /// id is. Taking such a role away stays possible.
+  Future<List<Role>> _rolesToGive(Object roles, Object? team) async {
+    final found = await _roles(roles, team);
+    for (final role in found) {
+      if (role.teamId case final own? when '$own' != '$team') {
+        throw RoleDoesNotExist.withId(role.id, guardName);
+      }
+    }
+    return found;
+  }
+
   /// Gives this model [roles]: a name, a [Role], an id, or a list of them.
   ///
   /// With `PERMISSION_TEAMS` on, they are given in the current team, which
@@ -112,7 +129,7 @@ base mixin HasRoles on Model {
   /// another team is not found.
   Future<void> assignRole(Object roles) async {
     final team = _changeTeam();
-    await _assign(await _roles(roles, team), team, _newType);
+    await _assign(await _rolesToGive(roles, team), team, _newType);
   }
 
   Future<void> _assign(List<Role> roles, Object? team, String type) async {
@@ -120,14 +137,15 @@ base mixin HasRoles on Model {
       await ensureHoldsModelId('model_has_roles', _id);
     }
     await CancellationToken.unbroken(() async {
-      for (final role in roles) {
-        await insertPivot('model_has_roles', {
-          'role_id': role.id,
-          'model_type': type,
-          'model_id': _id,
-          ..._teamColumn(team),
-        });
-      }
+      await insertPivots('model_has_roles', [
+        for (final role in roles)
+          {
+            'role_id': role.id,
+            'model_type': type,
+            'model_id': _id,
+            ..._teamColumn(team),
+          },
+      ]);
       await PermissionRegistrar.current.forgetCachedPermissions();
     });
   }
@@ -155,39 +173,29 @@ base mixin HasRoles on Model {
   }
 
   /// Replaces this model's roles (of its guard) with [roles]; with
-  /// `PERMISSION_TEAMS` on, in the current team, which must be set.
+  /// `PERMISSION_TEAMS` on, in the current team, which must be set; a role
+  /// of another team is not found.
   Future<void> syncRoles(Object roles) async {
     final team = _changeTeam();
-    final resolved = await _roles(roles, team);
+    final resolved = await _rolesToGive(roles, team);
     final type = _newType;
-    // The delete below keeps to the team's rows.
-    final current = [
-      if (await canHoldModelId('model_has_roles', _id))
-        for (final row
-            in await DB
-                .table('model_has_roles')
-                .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-                .whereIn('model_has_roles.model_type', _types)
-                .where('model_has_roles.model_id', _id)
-                .where('roles.guard_name', guardName)
-                .select(['roles.id'])
-                .get())
-          row['id'],
-    ];
-    await CancellationToken.unbroken(() async {
-      if (current.isNotEmpty) {
-        await _inTeam(
-          DB
-              .table('model_has_roles')
-              .whereIn('model_type', _types)
-              .where('model_id', _id)
-              .whereIn('role_id', current),
-          'model_has_roles',
-          team,
-        ).delete();
-      }
-      await _assign(resolved, team, type);
-    });
+    if (!await canHoldModelId('model_has_roles', _id)) {
+      return _assign(resolved, team, type); // Refuses, unless there is none.
+    }
+    await replaceHeld(
+      this,
+      // Of this guard only.
+      held: () => _inTeam(
+        DB
+            .table('model_has_roles')
+            .whereIn('model_type', _types)
+            .where('model_id', _id)
+            .whereIn('role_id', _ofGuard('roles')),
+        'model_has_roles',
+        team,
+      ),
+      give: () => _assign(resolved, team, type),
+    );
   }
 
   /// What a check looks for in [roles]: a [Role] or an id by its id, a name
@@ -286,14 +294,15 @@ base mixin HasRoles on Model {
       await ensureHoldsModelId('model_has_permissions', _id);
     }
     await CancellationToken.unbroken(() async {
-      for (final permission in permissions) {
-        await insertPivot('model_has_permissions', {
-          'permission_id': permission.id,
-          'model_type': type,
-          'model_id': _id,
-          ..._teamColumn(team),
-        });
-      }
+      await insertPivots('model_has_permissions', [
+        for (final permission in permissions)
+          {
+            'permission_id': permission.id,
+            'model_type': type,
+            'model_id': _id,
+            ..._teamColumn(team),
+          },
+      ]);
       await PermissionRegistrar.current.forgetCachedPermissions();
     });
   }
@@ -328,41 +337,23 @@ base mixin HasRoles on Model {
     final team = _changeTeam();
     final resolved = await Permission.resolve(permissions, guardName);
     final type = _newType;
-    // Of this guard only: a direct permission of another guard stays.
-    final current = [
-      if (await canHoldModelId('model_has_permissions', _id))
-        for (final row in await _inTeam(
-          DB
-              .table('model_has_permissions')
-              .join(
-                'permissions',
-                'permissions.id',
-                '=',
-                'model_has_permissions.permission_id',
-              )
-              .whereIn('model_has_permissions.model_type', _types)
-              .where('model_has_permissions.model_id', _id)
-              .where('permissions.guard_name', guardName)
-              .select(['permissions.id']),
-          'model_has_permissions',
-          team,
-        ).get())
-          row['id'],
-    ];
-    await CancellationToken.unbroken(() async {
-      if (current.isNotEmpty) {
-        await _inTeam(
-          DB
-              .table('model_has_permissions')
-              .whereIn('model_type', _types)
-              .where('model_id', _id)
-              .whereIn('permission_id', current),
-          'model_has_permissions',
-          team,
-        ).delete();
-      }
-      await _give(resolved, team, type);
-    });
+    if (!await canHoldModelId('model_has_permissions', _id)) {
+      return _give(resolved, team, type); // Refuses, unless there is none.
+    }
+    await replaceHeld(
+      this,
+      // Of this guard only: a direct permission of another guard stays.
+      held: () => _inTeam(
+        DB
+            .table('model_has_permissions')
+            .whereIn('model_type', _types)
+            .where('model_id', _id)
+            .whereIn('permission_id', _ofGuard('permissions')),
+        'model_has_permissions',
+        team,
+      ),
+      give: () => _give(resolved, team, type),
+    );
   }
 
   /// Whether this model has [permission], directly or through a role (with
@@ -465,17 +456,17 @@ base mixin HasRoles on Model {
   Future<List<String>> getPermissionNames({String? guard}) =>
       getAllPermissions(guard: guard);
 
-  /// Whether [withoutEvents] runs, as in [deleteQuietly].
-  bool _quiet = false;
+  /// How many [withoutEvents] run, as in [deleteQuietly]: two at once end in
+  /// any order.
+  int _quiet = 0;
 
   @override
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
-    final previous = _quiet;
-    _quiet = true;
+    _quiet++;
     try {
       return await super.withoutEvents(body);
     } finally {
-      _quiet = previous;
+      _quiet--;
     }
   }
 
@@ -494,35 +485,36 @@ base mixin HasRoles on Model {
       ? _deleteWithGrants(super.forceDelete)
       : super.forceDelete();
 
-  Future<bool> _deleteWithGrants(Future<bool> Function() delete) =>
-      CancellationToken.unbroken(() async {
-        // The row delete() removes, whatever key the model holds now.
-        final id = keyForSaveQuery;
-        final quiet = _quiet;
-        if (!await delete()) {
-          return false;
-        }
-        final registrar = Container.currentOrNull
-            ?.tryMake<PermissionRegistrar>();
-        if (quiet || registrar == null || !await _hasTables(registrar)) {
-          return true;
-        }
-        var taken = 0;
-        for (final table in ['model_has_roles', 'model_has_permissions']) {
-          if (!await canHoldModelId(table, id)) {
-            continue;
-          }
-          taken += await DB
-              .table(table)
-              .whereIn('model_type', _types)
-              .where('model_id', id)
-              .delete();
-        }
-        if (taken > 0) {
-          await registrar.forgetCachedPermissions();
-        }
+  Future<bool> _deleteWithGrants(Future<bool> Function() delete) => deleteWhole(
+    this,
+    () async {
+      // The row delete() removes, whatever key the model holds now.
+      final id = keyForSaveQuery;
+      final quiet = _quiet > 0;
+      if (!await delete()) {
+        return false;
+      }
+      final registrar = Container.currentOrNull?.tryMake<PermissionRegistrar>();
+      if (quiet || registrar == null || !await _hasTables(registrar)) {
         return true;
-      });
+      }
+      var taken = 0;
+      for (final table in ['model_has_roles', 'model_has_permissions']) {
+        if (!await canHoldModelId(table, id)) {
+          continue;
+        }
+        taken += await DB
+            .table(table)
+            .whereIn('model_type', _types)
+            .where('model_id', id)
+            .delete();
+      }
+      if (taken > 0) {
+        await registrar.forgetCachedPermissions();
+      }
+      return true;
+    },
+  );
 
   /// Whether the tables are there, asked until they are: an error for a
   /// missing one would end the caller's transaction on PostgreSQL.

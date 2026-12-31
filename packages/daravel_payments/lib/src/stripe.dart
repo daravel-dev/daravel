@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'amounts.dart';
 import 'secrets.dart';
 import 'types.dart';
 import 'webhook_checks.dart';
@@ -39,9 +40,21 @@ final class StripeGateway implements PaymentGateway {
 
   PendingRequest get _http => Http.withToken(secretKey).acceptJson().asForm();
 
+  /// [amount] as Stripe takes it. Shillings of Uganda and krónur are sent in
+  /// hundredths and have none: Stripe charges no fraction of them.
+  static int _units(num amount, String currency, String what) =>
+      exactMinorUnits(
+        amount,
+        currency,
+        gateway: 'Stripe',
+        what: what,
+        whole: const {'ugx', 'isk'}.contains(currency),
+      );
+
   @override
   Future<PaymentCheckout> create(PaymentRequest request) async {
     final currency = request.currency.toLowerCase();
+    final amount = _units(request.amount, currency, 'amount');
     final items = request.items.isNotEmpty
         ? request.items
         : [
@@ -50,6 +63,22 @@ final class StripeGateway implements PaymentGateway {
               price: request.amount,
             ),
           ];
+    final prices = [
+      for (final item in items) _units(item.price, currency, priceOf(item)),
+    ];
+    // Stripe charges the sum of the lines, whatever the order's amount is.
+    var sum = 0;
+    for (final (i, item) in items.indexed) {
+      sum += prices[i] * item.quantity;
+    }
+    if (sum != amount) {
+      throw ArgumentError.value(
+        request.amount,
+        'amount',
+        'Stripe charges the sum of the items, '
+            '${fromMinorUnits(sum, currency)}, not the amount',
+      );
+    }
     final form = <String, String>{
       'mode': 'payment',
       'client_reference_id': request.orderId,
@@ -61,8 +90,7 @@ final class StripeGateway implements PaymentGateway {
       for (final (i, item) in items.indexed) ...{
         'line_items[$i][quantity]': '${item.quantity}',
         'line_items[$i][price_data][currency]': currency,
-        'line_items[$i][price_data][unit_amount]':
-            '${toMinorUnits(item.price, currency)}',
+        'line_items[$i][price_data][unit_amount]': '${prices[i]}',
         'line_items[$i][price_data][product_data][name]': item.name,
       },
       for (final (i, method) in request.methods.indexed)
@@ -102,7 +130,7 @@ final class StripeGateway implements PaymentGateway {
   @override
   Future<PaymentEvent> status(String orderId, {String? reference}) async {
     if (reference == null) {
-      throw ArgumentError.notNull('reference (the Checkout Session id)');
+      throw ArgumentError.notNull('reference');
     }
     final response = await _http.get(
       '$baseUrl/v1/checkout/sessions/${Uri.encodeComponent(reference)}',
@@ -116,12 +144,28 @@ final class StripeGateway implements PaymentGateway {
     }
     final session = apiObject(response, 'Stripe status');
     final status = switch ((session['status'], session['payment_status'])) {
-      (_, 'paid' || 'no_payment_required') => PaymentStatus.paid,
+      _ when _isPaid(session) => PaymentStatus.paid,
       ('expired', _) => PaymentStatus.expired,
       _ => PaymentStatus.pending,
     };
     return _session(session, status, 'status:${session['id']}:${status.name}');
   }
+
+  /// Whether [session] is paid. One that asked for no payment is, when it
+  /// costs nothing: with an amount nobody has paid that.
+  static bool _isPaid(Map<String, Object?> session) =>
+      switch (session['payment_status']) {
+        'paid' => true,
+        'no_payment_required' => session['amount_total'] == 0,
+        _ => false,
+      };
+
+  static const Set<String> _followed = {
+    'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed',
+    'checkout.session.expired',
+  };
 
   @override
   Future<PaymentEvent> parseWebhook(Request request) async {
@@ -134,20 +178,40 @@ final class StripeGateway implements PaymentGateway {
       now: Clock.now(),
     );
     final event = jsonDecode(payload) as Map<String, Object?>;
+    final type = event['type'];
+    if (!_followed.contains(type)) {
+      // Whatever it holds is not about a payment of an order.
+      return PaymentEvent(
+        gateway: name,
+        eventId: '${event['id']}',
+        orderId: '',
+        status: null,
+        amount: null,
+        raw: {'type': type},
+      );
+    }
     final data = event['data'] as Map<String, Object?>?;
     final object =
         (data?['object'] ?? const <String, Object?>{}) as Map<String, Object?>;
-    final status = switch (event['type']) {
+    final status = switch (type) {
       'checkout.session.completed' =>
-        object['payment_status'] == 'paid'
-            ? PaymentStatus.paid
-            : PaymentStatus.pending,
+        _isPaid(object) ? PaymentStatus.paid : PaymentStatus.pending,
       'checkout.session.async_payment_succeeded' => PaymentStatus.paid,
       'checkout.session.async_payment_failed' => PaymentStatus.failed,
       'checkout.session.expired' => PaymentStatus.expired,
       _ => null,
     };
-    return requireAmountWhenPaid(_session(object, status, '${event['id']}'));
+    final created = event['created'];
+    return requireAmountWhenPaid(
+      _session(
+        object,
+        status,
+        '${event['id']}',
+        occurredAt: created is int
+            ? DateTime.fromMillisecondsSinceEpoch(created * 1000, isUtc: true)
+            : null,
+      ),
+    );
   }
 
   /// Throws [InvalidPaymentSignatureException] unless [header] holds a
@@ -188,8 +252,9 @@ final class StripeGateway implements PaymentGateway {
   PaymentEvent _session(
     Map<String, Object?> session,
     PaymentStatus? status,
-    String eventId,
-  ) {
+    String eventId, {
+    DateTime? occurredAt,
+  }) {
     final currency = (session['currency'] as String?)?.toUpperCase();
     final total = session['amount_total'] as int?;
     final metadata = session['metadata'] as Map<String, Object?>?;
@@ -204,11 +269,16 @@ final class StripeGateway implements PaymentGateway {
           ? null
           : fromMinorUnits(total, currency),
       currency: currency,
-      paymentType:
-          (session['payment_method_types'] as List<Object?>?)?.firstOrNull
-              as String?,
+      // What the session takes; how it was paid only when that is one thing,
+      // and when there was something to pay.
+      paymentType: switch (session['payment_method_types']) {
+        [final String only] when status == PaymentStatus.paid && total != 0 =>
+          only,
+        _ => null,
+      },
       reference: session['id'] as String?,
       checkoutReference: session['id'] as String?,
+      occurredAt: occurredAt,
       raw: session,
     );
   }

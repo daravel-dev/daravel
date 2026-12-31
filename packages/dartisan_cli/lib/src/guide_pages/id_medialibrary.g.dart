@@ -25,6 +25,13 @@ dartisan migrate
 dartisan storage:link   # menyajikan disk public di /storage
 ```
 
+`migrate:rollback` dan `migrate:reset` menghapus tabel `media` hanya bila
+kosong: tabel yang berisi baris mungkin milik Laravel. Tabel itu dibiarkan, dan
+keluarannya menyebut perintah untuk menghapusnya. Setelah `migrate:reset` lalu
+`migrate`, nomor model Anda mulai lagi dari 1, dan post baru mendapat media milik
+post lama yang bernomor sama. Untuk mulai dari awal pakailah `migrate:fresh`,
+yang menghapus semua tabel.
+
 ## Model
 
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
@@ -71,9 +78,9 @@ final class Post extends Model with InteractsWithMedia {
 `query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
 
 `registerMediaConversions` menerima media yang dikonversi. Saat file
-ditambahkan, method ini juga dipanggil dengan media yang belum disimpan
-(`id`-nya null), untuk memeriksa antrean konversi sebelum apa pun
-disimpan.
+ditambahkan, method ini juga dipanggil dengan media yang belum disimpan,
+untuk memeriksa antrean konversi sebelum apa pun disimpan. Media itu belum
+punya `id`, dan membacanya melempar error: periksa `media.exists` lebih dulu.
 
 Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.
@@ -262,7 +269,7 @@ sendiri (SSRF):
   ditolak, jadi tidak ada yang didekompresi.
 
 Host yang tidak ditemukan atau bukan publik, redirect yang ditolak, status
-selain 2xx, response terkompresi, koneksi atau handshake TLS yang gagal,
+selain 2xx, `206` yang hanya memuat sebagian berkas, response terkompresi, koneksi atau handshake TLS yang gagal,
 dan unduhan yang lebih lama dari `MEDIA_DOWNLOADER_TIMEOUT` (30 detik,
 dari pemanggilan sampai akhir body; tiap koneksi beserta handshake TLS-nya
 mendapat `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 detik) melempar
@@ -437,6 +444,13 @@ saat collection kosong. `Media.setNewOrder([3, 1, 2])` memberi nomor urut
 media sesuai urutan itu mulai dari 1 (atau dari argumen keduanya), seperti
 `setNewOrder` milik Spatie.
 
+`media.setAttr('file_name', 'nama-baru.jpg')` lalu `await media.save()`
+juga mengganti nama berkas di disk-nya beserta konversinya, seperti Spatie.
+Nama baru dibersihkan dan diperiksa seperti nama unggahan
+(`FileCannotBeAdded`). Di dalam transaksi, berkas dengan nama lama baru
+dihapus setelah commit. Query (`Media.query().where(...).update(...)`) dan
+`saveQuietly()` hanya mengubah barisnya.
+
 Setiap pembacaan di atas adalah satu query tersendiri, jadi satu halaman
 berisi 20 model menjalankan 20 query. Muat relasi `media` bersama
 halamannya, seperti Spatie membaca relasi `media` yang sudah dimuat:
@@ -475,6 +489,11 @@ menghapus media yang ada di relasi, seperti di Spatie. Collection
 single-file atau `onlyKeepLatest` menghitung media-nya di database,
 seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
 terjaga apa pun yang sudah dimuat.
+Berkas yang baru ditambahkan selalu tinggal, juga bila `setOrder`
+menempatkannya sebelum yang lain; dari yang lain, yang tinggal adalah yang
+urutannya terakhir. Media yang masih menunggu berkasnya tidak dihitung, sebab
+unggahannya bisa gagal: koleksi seperti itu lalu memuat satu berkas lebih
+sampai berkas berikutnya ditambahkan.
 
 ## Konversi
 
@@ -492,7 +511,7 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | `crop(w, h, CropPosition.top)` | Potongan di posisi tertentu |
 | `quality(85)` | Kualitas JPEG (default 75, seperti GD) |
 | `format(ImageFormat.png)` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
-| `keepOriginalImageFormat()` | PNG dari PNG dan GIF dari GIF; dari file lain, `format` milik konversinya |
+| `keepOriginalImageFormat()` | JPEG, PNG, dan GIF mempertahankan formatnya, WebP dan AVIF menjadi JPEG; dari file lain, `format` milik konversinya |
 | `greyscale()`, `blur(10)` | Filter |
 
 File JPEG, PNG, GIF, WebP, BMP, dan TIFF bisa dikonversi, setelah rotasi
@@ -753,7 +772,13 @@ satu media pada `MEDIA_MAX_IMAGE_PIXELS` default dalam pengukuran kami
 naikkan bersama batas piksel, atau pakai 0 untuk tanpa batas, seperti di
 1.29. Di kode, batasnya adalah `MediaLibraryConfig(conversionTimeout:)`,
 dengan null untuk tanpa batas. Panggilan `convertImage` tidak punya batas
-waktu. Karena menunggu giliran hanya dibatasi antrean, upload
+waktu. Job konversi yang diantrekan boleh berjalan satu menit lebih lama dari
+batas itu, untuk menunggu giliran dan menulis berkas, dan satu jam bila tanpa
+batas; `queue:work --timeout` didahulukan. Dengan default itu 180 detik, di atas
+`QUEUE_RETRY_AFTER` yang 90, jadi setiap worker mencatat satu peringatan (`may run
+for 180s`). Job itu tidak berjalan dua kali karenanya, sebab worker menjaga
+reservasinya; agar peringatannya hilang, setel `QUEUE_RETRY_AFTER` di atasnya,
+misalnya 200. Karena menunggu giliran hanya dibatasi antrean, upload
 `nonQueued()` di belakang file-file yang masing-masing berjalan sampai
 timeout menunggu semuanya, dua sekaligus: dengan default sampai 32 x 120
 detik, sekitar satu jam. `HTTP_REQUEST_TIMEOUT` (default 30 detik)
@@ -794,7 +819,25 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | Command | Fungsinya |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Membuat ulang konversi setelah definisinya berubah |
-| `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris |
+| `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris; di production hanya dengan `--force` |
+
+`media:clean` boleh dijalankan saat berkas sedang ditambahkan. Sebuah direktori
+hanya dihapus bila namanya adalah id yang tidak dimiliki baris `media` mana
+pun, apa pun disk yang disebut baris itu, dan bentuknya seperti direktori
+pustaka ini: tepat satu berkas, dan di sampingnya hanya `conversions` dan
+`responsive-images` milik Spatie. Direktori dengan berkas yang ditulis dalam
+satu jam terakhir juga dibiarkan, sebab baris dari unggahan di dalam transaksi
+belum terlihat sebelum commit; dijalankan berikutnya baru dihapus. Setiap
+direktori tanpa baris yang dibiarkan dicetak sebagai `Left`, beserta alasannya.
+Konversi pada disk tersendiri (`conversions_disk`) tidak punya berkas di
+sampingnya, jadi sisanya di sana dihapus dengan tangan.
+
+> **Direktori aplikasi lain yang bentuknya persis seperti direktori pustaka ini
+> ikut dihapus.** `2024/report.pdf`, sendirian di `2024/`, bagi perintah ini
+> adalah media yang barisnya sudah tidak ada. Pada disk yang juga berisi selain
+> media, beri pustaka ini direktori sendiri dengan `MEDIA_PREFIX` sejak awal
+> (berkas yang sudah ada tidak ikut pindah), atau disk sendiri, dan lihat dulu
+> hasil `--dry-run`.
 
 ## Pengaturan
 

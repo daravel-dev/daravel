@@ -47,6 +47,27 @@ void schemaTypeTests(DatabaseOpener open) {
     expect(days, everyElement(isIn([before, await today()])));
     expect(days, hasLength(2));
   });
+
+  test('the tables of the cache hold an end after 19 January 2038', () async {
+    const tables = ['cache', 'cache_locks'];
+    final schema = await freshSchema(db, tables);
+    await const CreateCacheTable().up(schema);
+    addTearDown(() => const CreateCacheTable().down(schema));
+    const later = 0x80000000;
+    await db.table('cache').insert({
+      'key': 'k',
+      'value': '1',
+      'expiration': later,
+    });
+    await db.table('cache_locks').insert({
+      'key': 'k',
+      'owner': 'o',
+      'expiration': later,
+    });
+    for (final table in tables) {
+      expect(await db.table(table).value<Object?>('expiration'), later);
+    }
+  });
 }
 
 /// A MariaDB server of [version] that only keeps the statements it gets.

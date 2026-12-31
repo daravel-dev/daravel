@@ -67,14 +67,19 @@ menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
 kelas Laravel milik model (`App\Models\User`). Token yang dibuat Laravel bisa
 dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
-menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
-`infinity` di PostgreSQL) tidak pernah kedaluwarsa; token yang
+menetapkan masa berlaku global. Tanpa variabel itu, token yang
+`expires_at`-nya `NULL` (atau `infinity` di PostgreSQL) tidak pernah
+kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
 `revokeCurrent`, `revokeAll`, dan `pruneExpired` tersedia di
 `Auth.tokenGuard()`. Perintah `sanctum:prune-expired` tidak ada: panggil
 `Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` dari
 jadwal, dengan `olderThan` sebagai pengganti `--hours`. Tanpa itu, semua token
-yang kedaluwarsa dihapus.
+yang kedaluwarsa dihapus. Seperti pada perintah itu, token yang melewati masa
+berlaku global milik guard dianggap kedaluwarsa, apa pun isi `expires_at`-nya;
+untuk itu hanya token user milik guard tersebut yang diperiksa. Bila beberapa
+guard berbagi user dan tabel yang sama, panggil dari guard dengan masa berlaku
+terpanjang.
 
 `tokenable_id` adalah kolom bilangan bulat, seperti di migrasi Sanctum. Bila key
 user Anda berupa teks (UUID, ULID, `0007`), ubah dulu kolom itu menjadi teks
@@ -161,7 +166,8 @@ apakah dua teks dihitung sebagai satu.
 ## JWT
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
-`APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
+`APP_KEY`), atau [EdDSA](#eddsa) atau [ES256](#es256) dengan `JWT_PUBLIC_KEY` /
+`JWT_PRIVATE_KEY`.
 Verifikasi menolak `alg: none`, algoritma tanpa kunci yang dikonfigurasi,
 tanda tangan yang salah, dan token kedaluwarsa. Token juga harus memuat
 klaim di `JWT_REQUIRED_CLAIMS` (dipisah koma, `exp` secara bawaan, seperti
@@ -197,7 +203,7 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `CACHE_STORE=database` atau `redis`, yang tidak punya batas seperti itu. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+18 Januari 2038, mendekati batas kolom `expiration` 32-bit. Id dengan panjang dan
 karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
 satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
 dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
@@ -328,9 +334,10 @@ void apiRoutes(Router router) {
 
 `Mw.throttle('login')` adalah limiter `login` dari `withRateLimits`: di proyek
 dari `dartisan new`, 5 percobaan per menit untuk satu alamat email dan satu
-klien. Pasang limiter di setiap route yang memeriksa password atau kode. Batas
-ini tetap berlaku saat store penyimpan batas tidak tersedia, dan dihitung oleh
-[setiap server sendiri](routing.md#rate-limiting).
+klien. Pasang limiter di setiap route yang memeriksa password atau kode. Saat
+store penyimpan batas tidak tersedia, limiter itu menolak semua login
+(`failsClosed()`); tanpa itu, [setiap server menghitung
+sendiri](routing.md#rate-limiting).
 
 Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
@@ -371,9 +378,9 @@ memverifikasi cukup mengisi `JWT_PUBLIC_KEY`. Di kode,
 dicantumkan JWKS) membuat kunci untuk `JwtCodec`.
 
 Tanda tangannya 64 byte `r || s` sesuai RFC 7518. Di Linux, `libcrypto`
-sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
-cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
-6 ms, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
+sistem yang menandatangani dan memverifikasi, berkali-kali lebih
+cepat daripada implementasi Dart: sekitar 0,15 ms, bukan
+beberapa milidetik, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
 PEM, yang kunci publiknya diturunkan OpenSSL. Di tempat lain, atau dengan
 `DARAVEL_NATIVE_CRYPT=false` di environment, implementasi Dart yang bekerja. Verifikasi
 memberi jawaban yang sama di kedua cara: untuk sedikit tanda tangan tidak
@@ -382,6 +389,19 @@ vektor Wycheproof), implementasi Dart yang menjawab. Tanda tangan ECDSA tidak
 deterministik: `libcrypto` memakai nonce acak, implementasi Dart nonce
 RFC 6979, sehingga menandatangani klaim yang sama dua kali menghasilkan dua
 token yang sama-sama sah. Bandingkan klaimnya, jangan tokennya.
+
+### EdDSA
+
+`JWT_ALGO=EdDSA` menandatangani dengan Ed25519. Kuncinya bukan PEM, melainkan
+base64 dari 32 byte setiap kunci:
+
+```bash
+openssl genpkey -algorithm ed25519 -out jwt.pem
+openssl pkey -in jwt.pem -outform DER | tail -c 32 | base64           # JWT_PRIVATE_KEY
+openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | base64   # JWT_PUBLIC_KEY
+```
+
+### Berbagi token dengan tymon/jwt-auth
 
 Aplikasi Laravel yang memakai tymon/jwt-auth (guard `jwt` dengan
 `lock_subject`) dapat berbagi token dengan Daravel bila keduanya memakai
@@ -536,7 +556,7 @@ dinonaktifkan setelah login tetap lolos sampai `exp`.
 
 **Kuncinya** diambil saat pertama dipakai dan disimpan selama sisa
 `Cache-Control: max-age`-nya atau, bila tidak ada, sampai `Expires`-nya
-(dikurangi `Age`), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
+(dikurangi umurnya: `Age`, atau waktu sejak `Date`-nya bila itu lebih besar), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
 Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
 provider merotasi kunci, tetapi paling cepat 10 detik setelah pengambilan
 terakhir (seperenam `refetchInterval`), siapa pun pengirimnya. Jadi nama
@@ -647,7 +667,7 @@ sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau
 membawa nilai
 sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
-PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
+PHP tiba sebagai `PhpObject`, sebuah case enum sebagai `PhpEnum`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
 Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang

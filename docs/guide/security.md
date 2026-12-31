@@ -13,12 +13,12 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | :-- | :-- | :-- | :-- |
 | 1 | **Production Debug Guard** | `APP_DEBUG=true` combined with `APP_ENV=production` halts boot immediately | `ConfigValidator` |
 | 2 | **Cryptographic Key Strength** | `APP_KEY` must be exactly 32 bytes (AES-256); a key of another length stops the boot. So does one byte repeated 32 times, which only `APP_ENV=testing` accepts, with a warning | `ConfigValidator`, `Encrypter` |
-| 3 | **CORS Lockdown** | Rejects all origins by default until explicitly whitelisted; wildcard `*` with credentials is refused | `CorsMiddleware` |
-| 4 | **HTTP Security Headers** | Injects `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (HTML only), HSTS on HTTPS, and a [Content-Security-Policy](#content-security-policy) with per-request nonces when configured | `SecurityHeadersMiddleware` |
+| 3 | **CORS Lockdown** | Browsers get no access from other origins until you mount `CorsMiddleware` and list them; wildcard `*` with credentials is refused | `CorsMiddleware` |
+| 4 | **HTTP Security Headers** | Starter template injects `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (HTML only), HSTS on HTTPS, and a [Content-Security-Policy](#content-security-policy) with per-request nonces when configured | `SecurityHeadersMiddleware` |
 | 5 | **Strict Header Isolation (v1.4.1)** | Clears `dart:io` default headers and replaces values per response to prevent cross-request header accumulation | `ServerEngine`, `Response` |
 | 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per lowercased e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
-| 7 | **Audit Log Sanitization** | Automatic redaction of secrets, passwords, tokens; request bodies are never logged to stdout | `Logger` |
-| 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP execution blocked, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
+| 7 | **Audit Log Sanitization** | Secrets, passwords and tokens are redacted by the name of their key in the log context, not inside the text of a message; the access log has no request bodies | `Logger` |
+| 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP files refused by the `mimes`, `mimetypes` and `extensions` rules, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
 | 9 | **Anti-Timing User Enumeration** | Generic auth errors; one password check per failed login, against the stored hash when the account has a usable one and otherwise against a dummy hash of the configured driver and cost | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Production Readiness Audit** | `dartisan doctor --production` fails with actionable warnings on unsafe configurations | `dartisan_cli` |
 
@@ -28,7 +28,7 @@ flowchart TD
     TLS --> ProxyGuard["TrustProxiesMiddleware\n(Ignores untrusted X-Forwarded-*)"]
     ProxyGuard --> SecHeaders["SecurityHeadersMiddleware\n(nosniff, frame guard, CSP)"]
     SecHeaders --> BodyGuard["BodyLimitsMiddleware\n(JSON and forms 1 MiB, other 50 MiB, JSON depth 64)"]
-    BodyGuard --> RateLimit["RateLimiter Middleware\n(Leased O(1) sliding window)"]
+    BodyGuard --> RateLimit["RateLimiter Middleware\n(Leased O(1) counters)"]
     RateLimit --> Pipeline["App Controllers & FormRequest"]
     Pipeline --> DB["Database (Bound parameters & quoted identifiers)"]
 ```
@@ -67,7 +67,7 @@ The same check decides whether a proxy's request id is taken: with `REQUEST_ID_T
 
 ## Request Framing
 
-Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response. Since 1.35 so it does on a chunked body whose lines have not the form of RFC 9112 (§7.1): one that a LF alone ends, one without a size, a control character in an extension, a second CR at the end, or a line over 1 KB.
+Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. Since 1.37 also one whose `Transfer-Encoding` holds a control character or a no-break space beside `chunked`, which HTTP does not count as white space (RFC 9110 §5.6.3). On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response. Since 1.35 so it does on a chunked body whose lines have not the form of RFC 9112 (§7.1): one that a LF alone ends, one without a size, a control character in an extension, a second CR at the end, or a line over 1 KB.
 
 ---
 
@@ -77,7 +77,7 @@ In standard `dart:io`, `HttpServer` initializes responses with shared default he
 
 In Daravel `1.4.1`:
 1. **Server Default Headers Cleared**: `server.defaultResponseHeaders.clear()` is called on startup.
-2. **Replace Semantics**: `Response.writeTo()` performs `out.headers.removeAll(key)` before adding new headers.
+2. **Replace Semantics**: `Response.writeTo()` replaces the values of a header and never adds to them.
 3. **Semantics-Aware Frame Headers**: `X-Frame-Options` is only added to HTML responses; JSON API endpoints omit it cleanly.
 4. **Obsolete Headers Retired**: Deprecated headers like `X-XSS-Protection: 1; mode=block` are no longer emitted.
 
@@ -155,13 +155,13 @@ A failed login through `ModelUserProvider` costs one password check. The check r
 
 ## Automated Security Suite
 
-The Daravel security regression suite runs against every commit and has achieved **100% compliance across 38 enterprise test vectors (OWASP API Security Top 10 & CWE Top 25)**:
+The security regression suite runs in CI. Among other things it tests:
 
-* **SQL Injection**: OWASP SQLi vectors rejected safely by `FormRequest` and bound query builders.
-* **HTTP Parameter Pollution**: Duplicate query parameters and null bytes (`%00`) handled cleanly without crash.
-* **Verb Tampering**: Dangerous HTTP methods (`TRACE`, `TRACK`, `CONNECT`, `DEBUG`, `PURGE`) rejected with `405 Method Not Allowed`.
-* **JSON Bomb & ReDoS**: JSON nesting limited to 64 levels with `BodyLimitsMiddleware`, JSON and form bodies capped at 1 MiB and other bodies at 50 MiB, regex patterns evaluated in linear $O(n)$ time.
-* **Concurrency & Isolation**: Multi-threaded parallel bursts maintain strict isolation across Dart `Zone` boundaries with zero state bleeding.
+* **SQL Injection**: OWASP SQLi payloads stay data: values are bound, and one used as a column name is quoted.
+* **Forged Headers**: `X-Forwarded-*` from an untrusted peer is ignored; CR and LF in a header value are refused.
+* **Tokens**: Tampered, expired and `alg: none` JWTs and expired personal access tokens are refused.
+* **JSON Bomb & ReDoS**: JSON nesting limited to 64 levels with `BodyLimitsMiddleware`, JSON and form bodies capped at 1 MiB and other bodies at 50 MiB, the built-in pattern rules run in linear $O(n)$ time.
+* **Path Traversal**: Storage paths cannot leave the root of their disk.
 
 Run the security regression suite locally:
 ```bash

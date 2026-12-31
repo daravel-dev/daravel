@@ -110,7 +110,7 @@ final class StaticFiles {
     if (!root.existsSync()) {
       throw FileSystemException('Static directory not found', directory);
     }
-    final previous = _files;
+    final previous = useManifest ? _files : const <String, StaticFile>{};
     final recorded = useManifest && !rescan
         ? _readManifest()
         : const <String, StaticFile>{};

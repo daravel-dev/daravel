@@ -87,10 +87,21 @@ void main() {
   ];
 
   group('it reads nothing', () {
-    test('without a limit', () {
-      memory.percent = null;
+    test('before a server has had time for its first answers', () {
       watch();
-      expect(tick, isNull);
+      expect(memory.reads, 0);
+      read(95, count: 5);
+      expect(memory.reads, 5);
+    });
+
+    test('more than once without a limit', () {
+      watch();
+      read(null, count: 3);
+      expect(memory.reads, 1);
+      // Not begun again by a limit that comes later.
+      read(95, count: 20);
+      expect(memory.reads, 1);
+      expect(restarts, 0);
     });
 
     test('with both thresholds off', () {

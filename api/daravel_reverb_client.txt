@@ -2,6 +2,7 @@ ctor Echo.reverb generative
 ctor Echo.reverb(activityTimeout:) optional Duration?
 ctor Echo.reverb(auth:) optional EchoAuth?
 ctor Echo.reverb(autoConnect:) optional bool = true
+ctor Echo.reverb(connectTimeout:) optional Duration = const Duration(seconds: 15)
 ctor Echo.reverb(connector:) optional WebSocketChannel Function(Uri)?
 ctor Echo.reverb(host:) required String
 ctor Echo.reverb(key:) required String
@@ -45,6 +46,7 @@ member Echo.channel method -> EchoChannel
 member Echo.channel(0) required String
 member Echo.channels getter -> Map<String, EchoChannel>
 member Echo.connect method -> void
+member Echo.connectTimeout field final Duration
 member Echo.connectionState getter -> EchoConnectionState
 member Echo.disconnect method -> Future<void>
 member Echo.encryptedPrivate method -> EchoEncryptedChannel

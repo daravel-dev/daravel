@@ -6,8 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
+import 'package:daravel_reverb_client/src/auth_support.dart';
 import 'package:daravel_reverb_client/src/secretbox.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
 import 'package:test/test.dart';
 
 import 'fake_pusher.dart';
@@ -119,6 +121,251 @@ void main() {
         auth.authorize('1.2', 'private-orders'),
         throwsA(refused(0, 'timeout')),
       );
+    });
+
+    test('a token that does not come: the timeout counts, and a late one '
+        'sends nothing', () async {
+      final given = _CountingClient();
+      final token = Completer<String?>();
+      final auth = EchoAuth.bearer(
+        () => token.future,
+        endpoint: url(),
+        client: given,
+        timeout: const Duration(milliseconds: 100),
+      );
+      await expectLater(
+        auth
+            .authorize('1.2', 'private-orders')
+            .timeout(const Duration(seconds: 3)),
+        throwsA(refused(0, 'timeout')),
+      );
+      token.complete('late');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(given.sent, 0);
+    });
+
+    test('a token callback that is busy for longer: nothing is sent', () async {
+      var asked = 0;
+      final asking = http_testing.MockClient((_) async {
+        asked++;
+        return http.Response('{"auth":"key:sig"}', 200);
+      });
+      final auth = EchoAuth.bearer(
+        () {
+          sleep(const Duration(milliseconds: 60));
+          return 'token';
+        },
+        endpoint: url(),
+        client: asking,
+        timeout: const Duration(milliseconds: 30),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+      expect(asked, 0);
+    });
+
+    test('the token and the request share one timeout', () async {
+      answer = (200, '{"auth":"k:s"}', const Duration(milliseconds: 1500));
+      final auth = EchoAuth.bearer(
+        () => Future.delayed(const Duration(milliseconds: 1000), () => 't'),
+        endpoint: url(),
+        timeout: const Duration(seconds: 2),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+    });
+
+    test('a token that fails is that failure, also a late one', () async {
+      final given = _CountingClient();
+      final auth = EchoAuth.bearer(
+        () async => throw TimeoutException('the refresh'),
+        endpoint: url(),
+        client: given,
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            'the refresh',
+          ),
+        ),
+      );
+      final token = Completer<String?>();
+      final late = EchoAuth.bearer(
+        () => token.future,
+        endpoint: url(),
+        client: given,
+        timeout: const Duration(milliseconds: 50),
+      );
+      await expectLater(
+        late
+            .authorize('1.2', 'private-orders')
+            .timeout(const Duration(seconds: 3)),
+        throwsA(refused(0, 'timeout')),
+      );
+      // Nobody waits for it any more: no unhandled error either.
+      token.completeError(StateError('no session'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(given.sent, 0);
+    });
+
+    test('a request without any answer is ended at the timeout', () async {
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(silent.close);
+      var open = 0;
+      silent.listen((socket) {
+        open++;
+        socket.listen(
+          (_) {},
+          onError: (Object _) {},
+          onDone: () {
+            open--;
+            socket.destroy();
+          },
+        );
+      });
+      final auth = EchoAuth.endpoint(
+        'http://127.0.0.1:${silent.port}/broadcasting/auth',
+        timeout: const Duration(milliseconds: 200),
+      );
+      await expectLater(
+        auth.authorize('1.2', 'private-orders'),
+        throwsA(refused(0, 'timeout')),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (open > 0 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(open, 0);
+    });
+
+    test('shared by many connections: however many of them close, one that '
+        'is there goes on, and one that is gone does not', () async {
+      final tokens = <Completer<String>>[];
+      var sent = 0;
+      final auth = EchoAuth.bearer(
+        () {
+          tokens.add(Completer());
+          return tokens.last.future;
+        },
+        endpoint: url(),
+        client: http_testing.MockClient((_) async {
+          sent++;
+          return http.Response('{"auth":"key:sig"}', 200);
+        }),
+      );
+      final shared = auth as ClosableEchoAuth;
+      final gone = auth.authorize('1.1', 'private-orders');
+      final ended = expectLater(gone, throwsA(refused(0, 'closed')));
+      shared.close('1.1');
+      // Another connection with the same id.
+      final there = auth.authorize('1.1', 'private-orders');
+      for (var i = 0; i < 40; i++) {
+        shared.close('2.$i');
+      }
+      tokens[0].complete('old');
+      await ended;
+      expect(sent, 0);
+      tokens[1].complete('new');
+      expect(await there, {'auth': 'key:sig'});
+      expect(sent, 1);
+    });
+
+    group('an answer without an end', () {
+      late ServerSocket endless;
+      late Completer<int> stopped;
+      // Before the headers, and between two pieces of the body.
+      var before = Duration.zero;
+      var pause = Duration.zero;
+
+      setUp(() async {
+        before = Duration.zero;
+        pause = const Duration(milliseconds: 20);
+        // Its own: a socket of the test before may end only now.
+        final ended = stopped = Completer<int>();
+        endless = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        endless.listen((socket) {
+          var sent = 0;
+          void stop() {
+            if (!ended.isCompleted) {
+              ended.complete(sent);
+            }
+          }
+
+          unawaited(
+            socket.done.then((_) => stop(), onError: (Object _) => stop()),
+          );
+          var asked = false;
+          socket.listen(
+            (_) async {
+              if (asked) {
+                return;
+              }
+              asked = true;
+              await Future<void>.delayed(before);
+              socket.write(
+                'HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n',
+              );
+              final piece = 'x' * 4096;
+              while (!ended.isCompleted) {
+                socket.write('1000\r\n$piece\r\n');
+                sent += piece.length;
+                await Future<void>.delayed(pause);
+              }
+            },
+            onDone: stop,
+            onError: (Object _) => stop(),
+          );
+        });
+      });
+
+      tearDown(() async {
+        if (!stopped.isCompleted) {
+          stopped.complete(-1);
+        }
+        await endless.close();
+      });
+
+      EchoAuth auth(Duration timeout) => EchoAuth.endpoint(
+        'http://127.0.0.1:${endless.port}/broadcasting/auth',
+        timeout: timeout,
+      );
+
+      test('is not read any more after the timeout', () async {
+        await expectLater(
+          auth(const Duration(milliseconds: 500))
+              .authorize('1.2', 'private-orders'),
+          throwsA(refused(0, 'timeout')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
+
+      test('nor when it began only after the timeout', () async {
+        before = const Duration(milliseconds: 500);
+        await expectLater(
+          auth(const Duration(milliseconds: 200))
+              .authorize('1.2', 'private-orders'),
+          throwsA(refused(0, 'timeout')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
+
+      test('is refused past 1 MiB, long before the timeout', () async {
+        pause = Duration.zero;
+        await expectLater(
+          auth(const Duration(seconds: 20))
+              .authorize('1.2', 'private-orders')
+              .timeout(const Duration(seconds: 9)),
+          throwsA(refused(200, 'longer than 1 MiB')),
+        );
+        await stopped.future.timeout(const Duration(seconds: 5));
+      });
     });
 
     test("a client the application gives is used and not closed; the "

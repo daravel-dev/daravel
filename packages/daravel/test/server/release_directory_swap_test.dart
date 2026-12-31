@@ -4,13 +4,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// The deploy of the deployment guide with real processes: releases beside
 /// each other, `current` a link to one of them, the server started as
@@ -105,9 +105,7 @@ void main() {
     make('release-1');
     make('release-2');
     point('release-1');
-    // Below the ephemeral ranges: a client that dials a free port of those
-    // can be connected to itself.
-    port = 20000 + Random().nextInt(12000);
+    port = await freePort(4);
     server = await Process.start(Platform.resolvedExecutable, [
       '--packages=${p.absolute('..', '..', '.dart_tool', 'package_config.json')}',
       supervisor,

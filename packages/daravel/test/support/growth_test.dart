@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:test/test.dart';
 
 import 'growth.dart';
@@ -64,18 +66,26 @@ void main() {
   group('a machine that is slower for each item of the large size', () {
     late int now;
     Growth? growth;
-    Work linear(int n) =>
+    var halt = Duration.zero;
+    setUp(() => halt = Duration.zero);
+
+    Work slower(int n) =>
         () => now += n > 1000 ? n * 5 ~/ 2 : n;
 
-    Future<double> measure(Work Function(int n) prepare) async {
+    Future<double> measure(
+      Work Function(int n) prepare, {
+      Work Function(int n)? linear,
+    }) async {
       now = 0;
       growth = await measureGrowth(
         16000,
         prepare,
         limit: 2 * growthFactor,
         patience: const Duration(milliseconds: 200),
-        linear: linear,
+        linear: linear ?? slower,
         timer: () {
+          sleep(halt);
+          halt = Duration.zero;
           final began = now;
           return () => now - began;
         },
@@ -84,14 +94,19 @@ void main() {
     }
 
     test('does not make linear work quadratic', () async {
-      expect(await measure(linear), growthFactor, reason: growth!.spans);
+      expect(await measure(slower), growthFactor, reason: growth!.spans);
       expect(growth!.large, 40000, reason: 'what it took, not less');
       expect(growth!.spans, contains('known to be linear'));
     });
 
+    test('also when the machine halts for longer than the patience', () async {
+      halt = const Duration(milliseconds: 250);
+      expect(await measure(slower), growthFactor, reason: growth!.spans);
+    });
+
     test('nor quadratic work linear', () async {
       final ratio = await measure((n) {
-        final work = linear(n);
+        final work = slower(n);
         return () {
           for (var i = 0; i < n; i += 1000) {
             work();
@@ -101,6 +116,24 @@ void main() {
       });
       expect(ratio, growthFactor * growthFactor, reason: growth!.spans);
     });
+
+    test(
+      'nor quadratic work linear when the linear one has a slow moment',
+      () async {
+        var turn = 0;
+        expect(
+          await measure(
+            (n) =>
+                () => now += n * n ~/ 1000,
+            // Two to warm up, then its first turn: ten times as slow.
+            linear: (n) =>
+                () => now += n > 1000 && ++turn == 2 ? n * 10 : n,
+          ),
+          growthFactor * growthFactor,
+          reason: growth!.spans,
+        );
+      },
+    );
   });
 
   test('beside work known to be linear nothing else changes: it is not even '

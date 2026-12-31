@@ -6,10 +6,17 @@ import '../../foundation/clock.dart';
 /// Deterministic when constructed with a [seed] (`Faker(seed: 42)`).
 final class Faker {
   /// A generator, repeatable when given a [seed].
-  Faker({int? seed}) : _random = seed == null ? Random() : Random(seed);
+  Faker({int? seed})
+    : _random = seed == null ? Random() : Random(seed),
+      _isSeeded = seed != null;
 
   final Random _random;
+  final bool _isSeeded;
   int _uniqueCounter = 0;
+
+  /// Of every generator without a seed: a factory makes a new one each time
+  /// it is called.
+  static int _sharedCounter = 0;
 
   static const List<String> _firstNames = [
     'Ana',
@@ -146,8 +153,9 @@ final class Faker {
     return copy.take(count).toList();
   }
 
-  /// Monotonic counter for unique values.
-  int unique() => ++_uniqueCounter;
+  /// Monotonic counter for unique values: one for all generators of this
+  /// isolate, and with a seed one of its own, from 1.
+  int unique() => _isSeeded ? ++_uniqueCounter : ++_sharedCounter;
 
   // --- people -----------------------------------------------------------------
 

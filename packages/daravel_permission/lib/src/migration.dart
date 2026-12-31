@@ -2,6 +2,7 @@ import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
 
 import 'config.dart';
+import 'model_ids.dart';
 
 /// The permission settings of the running application, or the defaults
 /// (teams off) without one.
@@ -166,7 +167,7 @@ Future<bool> _isGlobalRoleUnique(
   _Index index,
 ) async {
   const names = ['name', 'guard_name'];
-  if (!index.unique || !index.usable) {
+  if (!index.unique || !index.usable || index.prefixed) {
     return false;
   }
   final dialect = schema.grammar.dialect;
@@ -308,8 +309,13 @@ Future<void> _refuseOtherGlobalRoleColumn(String team) async {
 ///
 /// It creates nothing when `permissions` exists already: a Laravel
 /// application that ran Spatie's own migration (under its own timestamped
-/// name) owns the tables. Tables made without teams get them from
+/// name) owns the tables. When some of the others are missing it throws,
+/// instead of being recorded as run. Tables made without teams get them from
 /// [AddPermissionTeamFields].
+///
+/// A rollback leaves the tables, and logs a warning, when the `migrations`
+/// table also has Spatie's migration (`<timestamp>_create_permission_tables`):
+/// they are that application's, with the roles in use there.
 final class CreatePermissionTables extends Migration {
   /// The migration creating the permission tables, as Spatie's.
   const CreatePermissionTables();
@@ -320,6 +326,25 @@ final class CreatePermissionTables extends Migration {
   @override
   Future<void> up(SchemaBuilder schema) async {
     if (await schema.hasTable('permissions')) {
+      final missing = [
+        for (final table in [
+          'roles',
+          'model_has_permissions',
+          'model_has_roles',
+          'role_has_permissions',
+        ])
+          if (!await schema.hasTable(table)) table,
+      ];
+      if (missing.isNotEmpty) {
+        throw StateError(
+          'There is a table permissions without ${missing.join(', ')}: a run '
+          'that stopped before its end (MySQL and MariaDB keep each table it '
+          'made), or a table of the application by that name. Drop what the '
+          'stopped run made, when it holds nothing you need, and run it '
+          'again. Nothing was changed.',
+        );
+      }
+      await _refuseWithoutForeignKeys(schema);
       return;
     }
     final config = _config();
@@ -371,6 +396,41 @@ final class CreatePermissionTables extends Migration {
         'role_id',
       ], name: 'role_has_permissions_permission_id_role_id_primary');
     });
+  }
+
+  /// Throws on MySQL and MariaDB when a pivot lacks a foreign key. Laravel
+  /// adds those with an `ALTER TABLE` after each `CREATE TABLE`, so its
+  /// migration can stop there between with every table made. Without them
+  /// a role deleted by a query leaves its rows behind.
+  static Future<void> _refuseWithoutForeignKeys(SchemaBuilder schema) async {
+    if (!schema.grammar.dialect.isMySqlFamily) {
+      return;
+    }
+    final missing = <String>[];
+    for (final (table, columns) in [
+      ('model_has_permissions', ['permission_id']),
+      ('model_has_roles', ['role_id']),
+      ('role_has_permissions', ['permission_id', 'role_id']),
+    ]) {
+      final keyed = {
+        for (final key in await schema.getForeignKeys(table))
+          key.columns.join(',').toLowerCase(),
+      };
+      missing.addAll([
+        for (final column in columns)
+          if (!keyed.contains(column)) '$table.$column',
+      ]);
+    }
+    if (missing.isNotEmpty) {
+      throw StateError(
+        'The permission tables are there without a foreign key on '
+        "${missing.join(', ')}: a run of Laravel's migration that stopped "
+        'before its end, or tables kept without foreign keys. Add them (ON '
+        'DELETE CASCADE) and run it again, or, when the tables are meant to '
+        'be without, leave CreatePermissionTables out of the migrations. '
+        'Nothing was changed.',
+      );
+    }
   }
 
   /// `model_has_permissions` as Spatie makes it, in the teams shape with
@@ -431,6 +491,13 @@ final class CreatePermissionTables extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {
+    if (await _madeBy(schema) case final other?) {
+      Log.warning(
+        'CreatePermissionTables: the rollback leaves the tables of roles and '
+        'permissions, because the migration $other has made them.',
+      );
+      return;
+    }
     for (final table in [
       'role_has_permissions',
       'model_has_roles',
@@ -440,6 +507,28 @@ final class CreatePermissionTables extends Migration {
     ]) {
       await schema.dropIfExists(table);
     }
+  }
+
+  static final _spatie = RegExp(r'^[0-9_]+_create_permission_tables$');
+
+  /// The migration of a Laravel application that is recorded as having made
+  /// the tables, or null.
+  Future<String?> _madeBy(SchemaBuilder schema) async {
+    if (!await schema.hasTable(Migrator.table)) {
+      return null;
+    }
+    final rows = await DB
+        .table(Migrator.table)
+        .select(['migration'])
+        .where('migration', 'like', '%create_permission_tables')
+        .get();
+    for (final row in rows) {
+      final other = '${row['migration']}';
+      if (other != name && _spatie.hasMatch(other)) {
+        return other;
+      }
+    }
+    return null;
   }
 }
 
@@ -473,8 +562,10 @@ final class CreatePermissionTables extends Migration {
 /// assignments made since, is never dropped.
 ///
 /// A rollback leaves the tables as they are, as that of Spatie's migration
-/// does: without the team column an assignment of one team would hold in
-/// every other. The next `migrate` finds each step done.
+/// does: it cannot know whether it made the team columns, and without them
+/// an assignment of one team would hold in every other. That is so with
+/// `PERMISSION_TEAMS` off too, so it warns when roles and permissions are
+/// given in more than one team. The next `migrate` finds each step done.
 final class AddPermissionTeamFields extends Migration {
   /// The migration adding the team column, as Spatie's.
   const AddPermissionTeamFields();
@@ -701,6 +792,8 @@ final class AddPermissionTeamFields extends Migration {
           'x.indexprs IS NOT NULL AS has_expressions, '
           'x.indnkeyatts AS key_count, x.indnatts AS attribute_count, '
           'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
+          // From 0, and null for an INCLUDE column.
+          'x.indcollation[k.pos - 1] <> a.attcollation AS is_collated, '
           'a.attname AS column_name '
           'FROM pg_index x '
           'JOIN pg_class i ON i.oid = x.indexrelid '
@@ -716,6 +809,7 @@ final class AddPermissionTeamFields extends Migration {
         rows = await DB.select(
           'SELECT INDEX_NAME AS name, NON_UNIQUE = 0 AS is_unique, '
           "INDEX_NAME = 'PRIMARY' AS is_constraint, "
+          'SUB_PART IS NOT NULL AS is_prefix, '
           'COLUMN_NAME AS column_name FROM information_schema.STATISTICS '
           'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
           'ORDER BY INDEX_NAME, SEQ_IN_INDEX',
@@ -741,6 +835,8 @@ final class AddPermissionTeamFields extends Migration {
         columns: [],
       );
       index.columns.add(row['column_name'] as String?);
+      index.prefixed |= _true(row['is_prefix']);
+      index.collated |= _true(row['is_collated']);
     }
     return [...byName.values];
   }
@@ -938,16 +1034,21 @@ final class AddPermissionTeamFields extends Migration {
     }
     // Checked again here, for what was written since the check in [up].
     await _refuseUnsure(schema, pivot, team, underWay: true);
-    if (!await schema.hasTable(pivot)) {
-      await schema.create(
-        pivot,
-        (table) => shape(table, team: team, teamDefault: 1),
-      );
-    }
-    await _ensureIndexes(schema, pivot, team);
     final g = schema.grammar;
+    if (!await schema.hasTable(pivot)) {
+      await schema.create(pivot, (table) {
+        shape(table, team: team, teamDefault: 1);
+        if (g.dialect != .sqlite) {
+          // Made by _ensureIndexes, once its column has the type of the
+          // one it references again.
+          table.foreignKeys.clear();
+        }
+      });
+    }
     final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
     final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    await _keepColumns(schema, pivot, before, [key, 'model_type', 'model_id']);
+    await _ensureIndexes(schema, pivot, team);
     // The rows are copied and the old table emptied in one transaction: a
     // stop between them leaves both as they were. A row whose role or
     // permission was deleted since (the foreign key was dropped with the
@@ -975,6 +1076,114 @@ final class AddPermissionTeamFields extends Migration {
       await DB.table(before).delete();
     });
     await schema.drop(before);
+  }
+
+  /// Gives [columns] of the new [pivot] the type and the
+  /// collation they have in [before]: Spatie's migration changes the table
+  /// in place and leaves them so. On the columns of a new table the primary
+  /// key takes two model types for one that the old key kept apart, and a
+  /// longer type, or a model key that is no number, does not fit. On SQLite
+  /// only a `model_id` that is a text stays one ([_keepText]): its columns
+  /// take any value, but one of numbers makes `007` a 7.
+  ///
+  /// A [pivot] with rows, which an earlier release copied into columns of
+  /// the default kind before it stopped, is not changed but refused, while
+  /// [before] still says what its columns were.
+  static Future<void> _keepColumns(
+    SchemaBuilder schema,
+    String pivot,
+    String before,
+    List<String> columns,
+  ) async {
+    final g = schema.grammar;
+    if (g.dialect == .sqlite) {
+      return _keepText(schema, pivot, before);
+    }
+    final filled = await DB.table(pivot).exists();
+    Future<Map<String, String>> kinds(String table) async => {
+      for (final row
+          in g.dialect == .postgres
+              ? await DB.select(
+                  'SELECT a.attname AS name, '
+                  'format_type(a.atttypid, a.atttypmod) AS type, '
+                  'CASE WHEN a.attcollation <> t.typcollation THEN '
+                  "quote_ident(n.nspname) || '.' || quote_ident(c.collname) "
+                  'END AS collation '
+                  'FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid '
+                  'LEFT JOIN pg_collation c ON c.oid = a.attcollation '
+                  'LEFT JOIN pg_namespace n ON n.oid = c.collnamespace '
+                  'WHERE a.attrelid = ?::regclass AND a.attnum > 0 '
+                  'AND NOT a.attisdropped',
+                  [g.wrap(table)],
+                )
+              : await DB.select(
+                  'SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, '
+                  'COLLATION_NAME AS collation FROM information_schema.COLUMNS '
+                  'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+                  [table],
+                ))
+        // A collation names its character set too (MySQL and MariaDB).
+        '${row['name']}'.toLowerCase(): [
+          row['type'],
+          if (row['collation'] case final collation?) 'COLLATE $collation',
+        ].join(' '),
+    };
+    final had = await kinds(before);
+    final has = await kinds(pivot);
+    // In one statement: a long model_type may fit the primary key only
+    // beside the shorter keys it was made with.
+    final changes = [
+      for (final column in columns)
+        if (had[column] case final kind? when kind != has[column])
+          g.dialect == .postgres
+              ? 'ALTER COLUMN ${g.wrap(column)} TYPE $kind'
+                    '${filled ? '' : ' USING NULL'}'
+              : 'MODIFY ${g.wrap(column)} $kind NOT NULL',
+    ];
+    if (changes.isEmpty) {
+      return;
+    }
+    final change = 'ALTER TABLE ${g.wrap(pivot)} ${changes.join(', ')}';
+    if (filled) {
+      throw StateError(
+        '$pivot holds the assignments already, in columns of another type or '
+        'collation than those of $before: an earlier release copied them and '
+        'stopped before its end. Change them with "$change" and run it '
+        'again; $before stays until then. That does not bring back a value '
+        'that did not fit the default column: the copy may have changed it '
+        "(a model_id '007' to 7, a long model_type cut), so compare $pivot "
+        'with a backup from before the first run.',
+      );
+    }
+    await DB.statement(change);
+  }
+
+  /// Makes `model_id` of the new [pivot] a text where it is one in [before].
+  static Future<void> _keepText(
+    SchemaBuilder schema,
+    String pivot,
+    String before,
+  ) async {
+    Future<bool> isText(String table) async =>
+        (await schema.getColumns(table))
+            .any((c) => c.name.toLowerCase() == 'model_id' && !holdsNumbers(c));
+    if (!await isText(before) || await isText(pivot)) {
+      return;
+    }
+    const change = "table.string('model_id', length: 36).change()";
+    if (await DB.table(pivot).exists()) {
+      throw StateError(
+        '$pivot holds the assignments already, with a model_id of whole '
+        'numbers where $before has a text: an earlier release copied them '
+        "and stopped before its end, and made a model_id '007' a 7. Compare "
+        '$pivot with a backup from before the first run, make the column a '
+        'text ($change) and run it again; $before stays until then.',
+      );
+    }
+    await schema.table(
+      pivot,
+      (table) => table.string('model_id', length: 36).change(),
+    );
   }
 
   /// Gives [pivot] the indexes and the foreign key of its teams shape
@@ -1069,9 +1278,52 @@ final class AddPermissionTeamFields extends Migration {
     }
   }
 
-  /// Changes nothing (see the class).
+  /// Changes nothing (see the class), and says what turning teams off
+  /// would join.
   @override
-  Future<void> down(SchemaBuilder schema) async {}
+  Future<void> down(SchemaBuilder schema) async {
+    final team = _config().teamForeignKey;
+    final g = schema.grammar;
+    final column = g.wrap(team);
+    final given = <String, int>{};
+    final teams = <String>{};
+    var joined = 0;
+    for (final (pivot, key) in [
+      ('model_has_roles', 'role_id'),
+      ('model_has_permissions', 'permission_id'),
+    ]) {
+      if (!await schema.hasTable(pivot) ||
+          !await schema.hasColumn(pivot, team)) {
+        return;
+      }
+      given[pivot] = await DB.table(pivot).count();
+      final table = g.wrap(pivot);
+      for (final row in await DB.select(
+        'SELECT DISTINCT $column AS team FROM $table',
+      )) {
+        teams.add('${row['team']}');
+      }
+      final keys = [key, 'model_type', 'model_id'].map(g.wrap).join(', ');
+      for (final row in await DB.select(
+        'SELECT COUNT(*) AS n FROM (SELECT 1 AS one FROM $table '
+        'GROUP BY $keys HAVING COUNT(*) > 1) twice',
+      )) {
+        joined += int.parse('${row['n']}');
+      }
+    }
+    if (teams.length < 2) {
+      return;
+    }
+    Log.warning(
+      'AddPermissionTeamFields: the rollback changes no table. Roles and '
+      'permissions are given in ${teams.length} teams (${[for (final MapEntry(:key, :value) in given.entries) '$value in $key'].join(', ')}): '
+      'with PERMISSION_TEAMS off each of them holds everywhere, and $joined '
+      'of them, given in more than one team to a model under one stored '
+      'model_type, are one (a model stored under two, its morph alias and '
+      'its class, is not counted as one). '
+      'Take away what should not hold before you turn teams off.',
+    );
+  }
 }
 
 /// An index of a table, as [AddPermissionTeamFields] reads it.
@@ -1098,10 +1350,14 @@ final class _Index {
   /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
   final bool partial;
 
-  /// Names a collation for a key part (read on SQLite only). Without one a
-  /// part compares as its column does, so an index that names one may take
-  /// two names for different that the queries take for one.
-  final bool collated;
+  /// Has a collation of its own for a key part (SQLite, PostgreSQL). Without
+  /// one a part compares as its column does, so an index that has one may
+  /// take two names for different that the queries take for one.
+  bool collated;
+
+  /// Has the beginning of a column only for a part (`name(100)`, MySQL and
+  /// MariaDB): a unique one refuses two names that begin alike.
+  bool prefixed = false;
 
   /// The `WHERE` of a partial index, as the database writes it back.
   final String? predicate;

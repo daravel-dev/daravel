@@ -187,6 +187,46 @@ void main() {
     },
   );
 
+  test('a comma inside a quoted text divides no directive', () async {
+    for (final (lines, value) in const [
+      (['private="X-A, Set-Cookie"'], 'private="X-A, Set-Cookie"'),
+      (
+        ['no-cache="Set-Cookie, X-A", max-age=60'],
+        'max-age=60, no-cache="Set-Cookie, X-A", private',
+      ),
+      (
+        ['example="a,no-store,b"', 'no-store'],
+        'example="a,no-store,b", no-store, private',
+      ),
+      // An escaped quote does not end it.
+      (
+        [r'x="a\",no-store,b", max-age=1'],
+        r'max-age=1, x="a\",no-store,b", private',
+      ),
+      // Of one that comes twice the stricter holds: without names it is of
+      // the whole answer.
+      (['private', 'private="X-User"'], 'private'),
+      (['no-cache="X-A"', 'no-cache'], 'no-cache, private'),
+      (['private="X-A"', 'private="X-B"'], 'private'),
+      (['private="X-A"', 'private="X-A"'], 'private="X-A"'),
+      // One that is not closed takes the rest of its line, and nothing of
+      // the others, here or for who reads the answer.
+      (['a="b, max-age=5', 'no-store'], 'a="b, max-age=5", no-store, private'),
+      ([r'a="b\', 'no-store'], r'a="b\\", no-store, private'),
+    ]) {
+      final headers = Headers();
+      for (final line in lines) {
+        headers.add('cache-control', line);
+      }
+      final response = await const CacheHeadersMiddleware({}).handle(
+        Request.fake(path: '/x'),
+        (_) async =>
+            Response(status: 200, headers: headers, body: BytesBody([1])),
+      );
+      expect(response.headers.all('cache-control'), [value], reason: '$lines');
+    }
+  });
+
   test('only successful GET responses with a body are touched', () async {
     (await client.post(
       '/api/a',

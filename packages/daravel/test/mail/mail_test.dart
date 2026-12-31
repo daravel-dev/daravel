@@ -34,6 +34,37 @@ final class ReportMail extends Mailable {
   ];
 }
 
+/// Queued, on a queue that is not known yet the first time.
+final class StatementMail extends ReportMail with ShouldQueue {
+  bool ready = false;
+
+  @override
+  String? get queue => ready ? null : throw StateError('not ready');
+}
+
+/// Queued by whom it is for.
+final class RoutedMail extends ReportMail with ShouldQueue {
+  final List<String> asked = [];
+
+  @override
+  String? get queue {
+    asked.add('queue ${to.single.email}');
+    return null;
+  }
+
+  @override
+  String? get connection {
+    asked.add('connection ${to.single.email}');
+    return null;
+  }
+
+  @override
+  Duration? get delay {
+    asked.add('delay ${to.single.email}');
+    return hasTo('ana@staff.test') ? null : const Duration(hours: 1);
+  }
+}
+
 /// With an image in the text, and a file beside it.
 final class LogoMail extends Mailable {
   LogoMail({this.markdown = false, this.attach = true});
@@ -286,6 +317,114 @@ void main() {
         ),
       );
     });
+  });
+
+  test(
+    'a mailable sent to one and then to another goes to each alone',
+    () async {
+      final transport = ArrayTransport();
+      final from = MailAddress('noreply@daravel.dev');
+      final mailer = Mailer(MailConfig(mailer: 'array', from: from), transport);
+      final mail = ReportMail()..addRecipients(to: [MailAddress('all@a.test')]);
+      await mailer
+          .to('ana@a.test')
+          .cc('cc@a.test')
+          .bcc('bcc@a.test')
+          .send(mail);
+      // Two at once too: each is addressed and rendered before it waits.
+      await [
+        mailer.to('budi@a.test').send(mail),
+        mailer.to('citra@a.test').send(mail),
+      ].wait;
+      // Without one of its own it does not go to the last one again.
+      await mailer.send(mail);
+      expect(
+        [
+          for (final sent in transport.messages)
+            sent.message.recipients.map((a) => a.email).join(' '),
+        ],
+        [
+          // What the mailable itself was given stays.
+          'all@a.test ana@a.test cc@a.test bcc@a.test',
+          'all@a.test budi@a.test', 'all@a.test citra@a.test',
+          'all@a.test',
+        ],
+      );
+      // Nor when it has nobody else.
+      final nobody = ReportMail();
+      await mailer.to('ana@a.test').send(nobody);
+      await expectLater(mailer.send(nobody), throwsArgumentError);
+      expect(transport.messages.last.message.to.single.email, 'ana@a.test');
+    },
+  );
+
+  test('the recipients of a delivery are in that delivery only', () async {
+    final from = MailAddress('noreply@daravel.dev');
+    final mailer = Mailer(
+      MailConfig(mailer: 'array', from: from),
+      ArrayTransport(),
+    );
+    final mail = StatementMail()
+      ..addRecipients(to: [MailAddress('all@a.test')]);
+    final fake = mailer.fake();
+    String recipients(MailMessage message) =>
+        message.recipients.map((a) => a.email).join(' ');
+
+    // One that fails before it is queued.
+    await expectLater(mailer.to('ana@a.test').send(mail), throwsStateError);
+    mail.ready = true;
+    await mailer.queue(mail);
+    expect(recipients(fake.queued.single.message), 'all@a.test');
+    await mailer.to('budi@a.test').cc('cc@a.test').send(mail);
+    // A look at it, by the application.
+    expect(recipients(mail.build(defaultFrom: from)), 'all@a.test');
+    expect(mail.hasTo('budi@a.test'), isFalse);
+    await mailer.to('citra@a.test').later(const Duration(hours: 1), mail);
+
+    expect(
+      [for (final queued in fake.queued) recipients(queued.message)],
+      [
+        'all@a.test',
+        'all@a.test budi@a.test cc@a.test',
+        'all@a.test citra@a.test',
+      ],
+    );
+    // An assertion sees each delivery with its own.
+    for (final email in ['budi@a.test', 'citra@a.test']) {
+      expect(
+        fake.queuedMailables<StatementMail>((m) => m.hasTo(email)),
+        hasLength(1),
+      );
+    }
+    fake.assertQueued<StatementMail>(
+      (m) => m.hasTo('budi@a.test') && m.hasCc('cc@a.test'),
+    );
+    fake.assertNotQueued<StatementMail>((m) => m.hasTo('ana@a.test'));
+    // As it was recorded, whatever the mailable was given since.
+    mail.addRecipients(to: [MailAddress('dewi@a.test')]);
+    fake.assertNotQueued<StatementMail>((m) => m.hasTo('dewi@a.test'));
+    fake.assertQueued<StatementMail>((m) => m.hasTo('all@a.test'));
+    expect(fake.queuedMailables<StatementMail>((m) => m.to.length == 1), [
+      mail,
+    ]);
+  });
+
+  test('a queued mailable knows its recipients when it is asked for the '
+      'queue', () async {
+    final mailer = Mailer(
+      MailConfig(mailer: 'array', from: MailAddress('noreply@daravel.dev')),
+      ArrayTransport(),
+    );
+    final fake = mailer.fake();
+    final mail = RoutedMail();
+    await mailer.to('ana@staff.test').send(mail);
+    await mailer.to('budi@a.test').send(mail);
+    expect(mail.asked, [
+      for (final to in ['ana@staff.test', 'budi@a.test'])
+        for (final what in ['queue', 'connection', 'delay']) '$what $to',
+    ]);
+    expect(fake.queued.first.delay, isNull);
+    expect(fake.queued.last.delay, const Duration(hours: 1));
   });
 
   group('quoted-printable', () {

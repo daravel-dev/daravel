@@ -12,8 +12,10 @@ import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
+import '../foundation/diagnosis_line.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/shared_result.dart';
 import 'advisory_lock.dart';
 import 'body_ends.dart';
 import 'column_rows.dart';
@@ -799,6 +801,7 @@ final class PostgresDriver
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
     'The connection was closed: a read that shared it was not answered in time',
+    pgNoAnswer,
     pgNotSentAgain,
   ];
 
@@ -832,6 +835,7 @@ final class PostgresDriver
     pg.ServerException() || UnknownCommitException() => false,
     TimeoutException(:final message) =>
       message == pgNotCancelled ||
+          message == pgNotAsked ||
           // Of `Future.timeout`, by which `package:postgres` gives up.
           (message?.startsWith('Future not completed') ?? false),
     pg.PgException(:final message) => message.startsWith(
@@ -1018,11 +1022,25 @@ final class PostgresDriver
     return outcome.ended;
   }
 
+  /// The [connect] under way, for all that ask for it meanwhile.
+  SharedResult<void>? _connecting;
+
   @override
   Future<void> connect() async {
     if (_pool != null) {
       return;
     }
+    final connecting = _connecting ??= SharedResult(_connect);
+    try {
+      await connecting.value;
+    } finally {
+      if (identical(_connecting, connecting)) {
+        _connecting = null;
+      }
+    }
+  }
+
+  Future<void> _connect() async {
     final settings = PgSettings(
       endpoint: _endpoint,
       sslMode: _pgSslMode,
@@ -1079,6 +1097,7 @@ final class PostgresDriver
     // A connect() under way runs on (up to connectTimeout), then closes its
     // pool and fails with "Connection closed".
     _opening = null;
+    _connecting = null;
     final pool = _pool;
     _pool = null;
     if (pool == null) {
@@ -1463,6 +1482,16 @@ final class PostgresDriver
     );
   }
 
+  /// Tells [queryWaited] of a query that is done, and may be saved: what goes
+  /// wrong there is no error of the query.
+  void _tellWaited(int waited) {
+    try {
+      queryWaited?.call(Duration(microseconds: waited));
+    } catch (error) {
+      _warn('A listener of the pool waits failed: ${diagnosisLine(error)}');
+    }
+  }
+
   /// [run], one statement, on a connection of the pool. It asks for the
   /// connection itself, for a listener or the handler limit may want the
   /// wait, and a [CancellationToken] may end the work during it.
@@ -1569,7 +1598,7 @@ final class PostgresDriver
           return _resultAfter(retiring, result);
         }
         _inFlight--;
-        queryWaited?.call(Duration.zero);
+        _tellWaited(0);
         return result;
       },
       onError: (Object error, StackTrace stack) => _failedOn<T>(
@@ -1592,7 +1621,7 @@ final class PostgresDriver
     } finally {
       _inFlight--;
     }
-    queryWaited?.call(Duration.zero);
+    _tellWaited(0);
     return result;
   }
 
@@ -1668,8 +1697,8 @@ final class PostgresDriver
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
-        // It asks for the connection first, and reads the values after that.
-        final values = List<Object?>.of(bindings, growable: false);
+        // It asks for the connection first, and sends the values after that.
+        final values = pgOwned(bindings);
         int? wait;
         final result = await _acquiring(
           () => pool.withConnection((connection) async {
@@ -1758,7 +1787,7 @@ final class PostgresDriver
       _inFlight--;
       ended?.call(connected: false);
       if (waited != null) {
-        queryWaited?.call(Duration(microseconds: waited));
+        _tellWaited(waited);
       }
     }
   }

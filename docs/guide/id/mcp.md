@@ -387,7 +387,7 @@ Revisi yang tidak dikenal server menjadi 400 dengan `-32022` dan daftar
 revisi yang dikenalnya.
 
 ### Pesan ke session
-<!-- sha256:141fd39b4f11 -->
+<!-- sha256:13d414abc91f -->
 
 `Mcp.notify(server, sessionId, method, params: ...)` mengantrekan notifikasi
 untuk stream `GET` session itu dari mana saja (job di queue, listener),
@@ -395,12 +395,17 @@ isolate mana pun yang memegang stream-nya. Pesan diberi nomor: client yang
 tersambung ulang dengan `Last-Event-ID` mendapat pesan yang terlewat
 (`MCP_STREAM_REPLAY` terakhir). Stream baru dari session yang sama
 menggantikan stream lama, sehingga tidak ada pesan yang terkirim dua kali,
-dan stream berakhir saat server melakukan drain.
+dan stream berakhir saat server melakukan drain. Untuk endpoint dengan
+`sessionStore` atau `sessionTtl` sendiri, berikan nilai yang sama sebagai
+`store:` dan `sessionTtl:`. Sebuah pesan disimpan selama waktu itu sejak
+diterbitkan, juga bila session-nya terus berjalan, dan dari pesan yang tidak
+dibaca siapa pun, 1000 terakhir yang disimpan.
 
 ### stdio
-<!-- sha256:65ef6230f6fb -->
+<!-- sha256:6b3307661aa7 -->
 
-Dengan `mcpAppCommands` di `bootstrap/commands.dart`,
+Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
+`bootstrap/commands.dart`,
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
 `withMcp` lewat stdin dan stdout, untuk client desktop, termasuk di bundle
 AOT. stdout hanya berisi pesan protokol; log dan `print` dikirim ke

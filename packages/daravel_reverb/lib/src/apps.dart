@@ -128,8 +128,16 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
   FutureOr<BroadcastApp?> byId(String id) =>
       settings?.id == id ? settings : _lookup('app_id', id);
 
-  /// Drops what was kept, so the next lookup reads the table.
-  void forget() => _cache.clear();
+  /// Drops what was kept, so the next lookup reads the table. What a lookup
+  /// already on its way finds is not kept either: it may have read the row
+  /// before it changed.
+  void forget() {
+    _cache.clear();
+    _forgotten++;
+  }
+
+  /// How often [forget] was called.
+  int _forgotten = 0;
 
   /// How many lookups are kept now.
   int get cached => _cache.length;
@@ -148,19 +156,29 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
       }
       return kept.app;
     }
+    final forgotten = _forgotten;
     return _read(column, value).then(
       (app) {
-        _keep(cacheKey, (app: app, refused: null, until: now.add(ttl)), now);
+        if (forgotten == _forgotten) {
+          _keep(cacheKey, (app: app, refused: null, until: now.add(ttl)), now);
+        }
         return app;
       },
       onError: (Object error, StackTrace stack) {
         if (error is! BroadcastAppRefused) {
           Error.throwWithStackTrace(error, stack);
         }
-        _keep(cacheKey, (app: null, refused: error, until: now.add(ttl)), now);
+        final keeps = forgotten == _forgotten;
+        if (keeps) {
+          _keep(cacheKey, (
+            app: null,
+            refused: error,
+            until: now.add(ttl),
+          ), now);
+        }
         onRefused?.call(
-          'Reverb application refused for ${ttl.inSeconds} s: '
-          '${error.message}',
+          'Reverb application refused${keeps ? ' for ${ttl.inSeconds} s' : ''}'
+          ': ${error.message}',
         );
         throw error;
       },

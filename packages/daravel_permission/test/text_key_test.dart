@@ -41,12 +41,18 @@ final class CreateDocs extends Migration {
   String get name => '2026_01_01_000000_create_docs';
 
   @override
-  Future<void> up(SchemaBuilder schema) => schema.create('docs', (table) {
-    table.string('id', length: 36).primary();
-  });
+  Future<void> up(SchemaBuilder schema) async {
+    await schema.create('docs', (table) {
+      table.string('id', length: 36).primary();
+    });
+    await schema.create('people', (table) => table.id());
+  }
 
   @override
-  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('docs');
+  Future<void> down(SchemaBuilder schema) async {
+    await schema.dropIfExists('people');
+    await schema.dropIfExists('docs');
+  }
 }
 
 /// Makes `model_id` a text, as an application with such keys does.
@@ -144,6 +150,7 @@ void textKeyTests({String? databaseUrl}) {
           'roles',
           'permissions',
           'docs',
+          'people',
         ]) {
           await schema.dropIfExists(table);
         }

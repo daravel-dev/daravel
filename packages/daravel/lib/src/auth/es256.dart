@@ -1,16 +1,11 @@
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show Hmac, sha256;
 import 'package:meta/meta.dart';
-import 'package:pointycastle/api.dart'
-    show PrivateKeyParameter, PublicKeyParameter;
-import 'package:pointycastle/digests/sha256.dart';
-import 'package:pointycastle/ecc/api.dart';
-import 'package:pointycastle/ecc/curves/secp256r1.dart';
-import 'package:pointycastle/macs/hmac.dart';
-import 'package:pointycastle/signers/ecdsa_signer.dart';
 
 import 'native_ecdsa_p256.dart';
 import 'p256_encoding.dart';
+import 'p256_point.dart';
 
 /// Whether [es256Sign], [es256Verify] and [es256PublicKeyOf] may use
 /// [NativeEcdsaP256]. Tests of the Dart implementation turn it off.
@@ -23,9 +18,6 @@ bool es256UseNative = true;
 /// the library did not answer itself.
 @visibleForTesting
 void Function(String operation)? es256OnFallback;
-
-/// P-256's parameters, made once.
-final ECDomainParameters _curve = ECCurve_secp256r1();
 
 /// The ES256 signature (`r || s`, 64 bytes) of [message] by [privateKey],
 /// a scalar [p256IsPrivateKey] accepts.
@@ -42,19 +34,41 @@ Uint8List es256Sign(List<int> privateKey, List<int> message) {
     }
     es256OnFallback?.call('sign');
   }
-  final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
-    ..init(
-      true,
-      PrivateKeyParameter<ECPrivateKey>(
-        ECPrivateKey(p256Integer(privateKey), _curve),
-      ),
-    );
-  final signature =
-      signer.generateSignature(Uint8List.fromList(message)) as ECSignature;
-  return Uint8List.fromList([
-    ...p256Bytes(signature.r),
-    ...p256Bytes(signature.s),
-  ]);
+  final d = p256Integer(privateKey);
+  final e = _digest(message);
+  for (final k in _nonces(d, e)) {
+    final r = (P256Point.generator * k).affine.$1 % p256Order;
+    final s = k.modInverse(p256Order) * (e + d * r) % p256Order;
+    if (r != BigInt.zero && s != BigInt.zero) {
+      return Uint8List.fromList([...p256Bytes(r), ...p256Bytes(s)]);
+    }
+  }
+  throw StateError('No nonce gave a signature.');
+}
+
+/// The number that ECDSA signs for [message]: its SHA-256.
+BigInt _digest(List<int> message) => p256Integer(sha256.convert(message).bytes);
+
+/// The nonces of RFC 6979, section 3.2, for the private key [d] and the
+/// digest [e]: the first is the one, unless it gives a signature with a 0.
+Iterable<BigInt> _nonces(BigInt d, BigInt e) sync* {
+  final seed = [...p256Bytes(d), ...p256Bytes(e % p256Order)];
+  var key = List<int>.filled(32, 0);
+  var value = List<int>.filled(32, 1);
+  List<int> mac(List<int> data) => Hmac(sha256, key).convert(data).bytes;
+  for (final step in const [0, 1]) {
+    key = mac([...value, step, ...seed]);
+    value = mac(value);
+  }
+  while (true) {
+    value = mac(value);
+    final k = p256Integer(value);
+    if (k > BigInt.zero && k < p256Order) {
+      yield k;
+    }
+    key = mac([...value, 0]);
+    value = mac(value);
+  }
 }
 
 /// Whether [signature] (`r || s`) is the ES256 signature of [message] by
@@ -80,19 +94,15 @@ bool es256Verify(List<int> publicKey, List<int> message, List<int> signature) {
     }
     es256OnFallback?.call('verify');
   }
-  final point = _curve.curve.createPoint(
-    p256Integer(publicKey.sublist(1, 33)),
-    p256Integer(publicKey.sublist(33, 65)),
+  final r = p256Integer(signature.sublist(0, 32));
+  final inverse = p256Integer(signature.sublist(32)).modInverse(p256Order);
+  final point = P256Point.sum(
+    _digest(message) * inverse % p256Order,
+    P256Point.generator,
+    r * inverse % p256Order,
+    P256Point.of(publicKey),
   );
-  final verifier = ECDSASigner(SHA256Digest())
-    ..init(false, PublicKeyParameter<ECPublicKey>(ECPublicKey(point, _curve)));
-  return verifier.verifySignature(
-    Uint8List.fromList(message),
-    ECSignature(
-      p256Integer(signature.sublist(0, 32)),
-      p256Integer(signature.sublist(32)),
-    ),
-  );
+  return !point.isInfinity && point.affine.$1 % p256Order == r;
 }
 
 /// The uncompressed public point of [privateKey]: by [NativeEcdsaP256]
@@ -106,10 +116,6 @@ Uint8List es256PublicKeyOf(List<int> privateKey) {
     }
     es256OnFallback?.call('publicKeyOf');
   }
-  final point = (_curve.G * p256Integer(privateKey))!;
-  return Uint8List.fromList([
-    0x04,
-    ...p256Bytes(point.x!.toBigInteger()!),
-    ...p256Bytes(point.y!.toBigInteger()!),
-  ]);
+  final (x, y) = (P256Point.generator * p256Integer(privateKey)).affine;
+  return Uint8List.fromList([0x04, ...p256Bytes(x), ...p256Bytes(y)]);
 }

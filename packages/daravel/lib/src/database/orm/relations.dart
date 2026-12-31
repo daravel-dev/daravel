@@ -1,5 +1,7 @@
 import 'dart:collection';
 
+import 'package:collection/collection.dart';
+
 import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/query_ast.dart';
@@ -364,11 +366,11 @@ class HasMany<R extends Model> extends Relation<R> {
   final String localKey;
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => Relation._ofKey(
-    related.query(db: db),
-    foreignKey,
-    parent.attributes[localKey],
-  );
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
+    final key = parent.attributes[localKey];
+    return Relation._ofKey(related.query(db: db), foreignKey, key)
+      ..giveNew({foreignKey: key});
+  }
 
   /// How many parents one eager load query reads the rows of.
   int get _batchSize => 500;
@@ -708,12 +710,22 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     );
   }
 
-  /// Sets the foreign key on [parent] to point at [owner] (no save).
+  /// Sets the foreign key on [parent] to point at [owner] (no save), which
+  /// is its loaded relation from then on.
   void associate(Model parent, R owner) =>
-      parent.setAttr(foreignKey, owner.attributes[ownerKey]);
+      _point(parent, owner.attributes[ownerKey], owner);
 
-  /// Clears the foreign key on [parent] (no save).
-  void dissociate(Model parent) => parent.setAttr(foreignKey, null);
+  /// Clears the foreign key on [parent] (no save); the relation is loaded
+  /// and `null` from then on.
+  void dissociate(Model parent) => _point(parent, null, null);
+
+  void _point(Model parent, Object? key, R? owner) {
+    parent.setAttr(foreignKey, key);
+    // One made outside of `relations` has no name to be loaded under.
+    if (name.isNotEmpty) {
+      parent.setRelation(name, owner);
+    }
+  }
 }
 
 /// `belongsToMany` through a pivot table.
@@ -1030,37 +1042,82 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
 
   /// Writes [changes] (detaches, then attaches, then updates the rows kept
   /// that have [values]) in one transaction, so a failing insert leaves the
-  /// pivot as it was. Returns the keys of the rows it updated.
-  Future<List<Object?>> _apply(
+  /// pivot as it was. Returns the changes made, and the keys of the rows it
+  /// updated.
+  ///
+  /// When fewer rows go than were read, another process changed them since.
+  /// [again] then says what to change of the rows there are now, for as long
+  /// as they are others than before.
+  Future<(PivotChanges, List<Object?>)> _apply(
     Model parent,
     DatabaseManager db,
     PivotChanges changes,
-    Map<Object?, Map<String, Object?>> values,
-  ) async {
-    final updates = [
+    Map<Object?, Map<String, Object?>> values, {
+    PivotChanges Function(List<Object?> current)? again,
+  }) async {
+    List<(Object?, Map<String, Object?>)> updatesOf(PivotChanges changes) => [
       for (final id in changes.kept)
         if (values[id] case final columns? when columns.isNotEmpty)
           (id, columns),
     ];
-    if (changes.attach.isEmpty && changes.detach.isEmpty && updates.isEmpty) {
-      return const [];
+    if (changes.attach.isEmpty &&
+        changes.detach.isEmpty &&
+        updatesOf(changes).isEmpty) {
+      return (changes, const <Object?>[]);
     }
     return _atomically(db, () async {
-      if (changes.detach.isNotEmpty) {
-        await _delete(parent, db, Relation.chunk(changes.detach, _detachBatch));
+      var made = changes;
+      if (made.detach.isNotEmpty) {
+        final detached = <Object?>[];
+        for (var tries = 1; ; tries++) {
+          final deleted = await _delete(
+            parent,
+            db,
+            Relation.chunk(made.detach, _detachBatch),
+          );
+          // Of some of them nobody can tell which.
+          if (deleted > 0) {
+            detached.addAll(made.detach);
+          }
+          if (deleted >= made.detach.length || again == null) {
+            break;
+          }
+          final next = again(await _currentKeys(parent, db));
+          final isSame = const ListEquality<Object?>().equals(
+            next.detach,
+            made.detach,
+          );
+          made = next;
+          if (isSame || made.detach.isEmpty) {
+            break;
+          }
+          if (tries == _syncTries) {
+            throw StateError(
+              'The rows of $pivotTable that a sync() was to detach were '
+              'others each of the $tries times it looked.',
+            );
+          }
+        }
+        made = (attach: made.attach, detach: detached, kept: made.kept);
       }
-      if (changes.attach.isNotEmpty) {
+      if (made.attach.isNotEmpty) {
         await _insert(
           db,
-          _attachBatches(_pivotRows(parent, changes.attach, values)),
+          _attachBatches(_pivotRows(parent, made.attach, values)),
         );
       }
-      return [
-        for (final (id, columns) in updates)
-          if (await updateExistingPivot(parent, db, id!, columns) > 0) id,
-      ];
+      return (
+        made,
+        [
+          for (final (id, columns) in updatesOf(made))
+            if (await updateExistingPivot(parent, db, id!, columns) > 0) id,
+        ],
+      );
     });
   }
+
+  /// How often [_apply] looks for the rows to detach.
+  static const int _syncTries = 5;
 
   Future<List<Object?>> _currentKeys(Model parent, DatabaseManager db) async =>
       (await _parentPivot(parent, db).pluck(relatedPivotKey)) as List<Object?>;
@@ -1073,6 +1130,20 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   /// given), `detached` (in the order the pivot returned them) and `updated`
   /// (whose row was). `'1'` is the key `1`, as in Laravel, so [ids] may come
   /// from a form, or be the keys of a map in JSON.
+  ///
+  /// When a row it is to detach is gone by then, another sync of [parent]
+  /// came first: the keys are read again and what that one attached is
+  /// detached too, so the later of the two holds. `detached` can then name a
+  /// key whose row the other one deleted: the database tells how many went,
+  /// not which. A [StateError] when the rows are others each time it looks.
+  ///
+  /// Not seen are a sync that detaches nothing in common with the other, as
+  /// in Laravel, and one in a transaction that goes on reading what it read
+  /// first (`REPEATABLE READ`, which MySQL has by default): what is left is
+  /// neither list then. Lock the parent's row first, before anything else is
+  /// read, in a transaction around each sync, where that matters; on
+  /// PostgreSQL one that is `READ COMMITTED`, its default.
+
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,
@@ -1081,12 +1152,15 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   }) async {
     final wanted = _ids(ids);
     final values = _valuesOf(ids);
-    final changes = pivotSyncChanges(
-      wanted,
-      await _currentKeys(parent, db),
-      detaching: detaching,
+    PivotChanges changesOf(List<Object?> current) =>
+        pivotSyncChanges(wanted, current, detaching: detaching);
+    final (changes, updated) = await _apply(
+      parent,
+      db,
+      changesOf(await _currentKeys(parent, db)),
+      values,
+      again: changesOf,
     );
-    final updated = await _apply(parent, db, changes, values);
     return {
       'attached': _cast(changes.attach),
       'detached': changes.detach,
@@ -1339,9 +1413,11 @@ class MorphMany<R extends Model> extends HasMany<R> {
   final String morphType;
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => super
-      .queryFor(parent, db)
-      .where(morphType, Relation.morphClassOf(parent.modelDefinition));
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
+    final type = Relation.morphClassOf(parent.modelDefinition);
+    return super.queryFor(parent, db).where(morphType, type)
+      ..giveNew({morphType: type});
+  }
 
   @override
   Future<void> eagerLoad(

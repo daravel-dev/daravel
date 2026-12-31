@@ -401,12 +401,26 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       );
 
       setPermissionsTeamId(1);
-      // A role of another team given as an object is not held here, as
-      // Spatie's relation leaves it out.
+      // Nor is a role of another team given as an object. Spatie writes the
+      // row, which its relation then leaves out.
       final auditor = await Role.create('auditor', team: 2);
-      await ana.assignRole(auditor);
+      for (final given in <Object>[
+        auditor,
+        [admin, auditor],
+      ]) {
+        final refused = throwsA(isA<RoleDoesNotExist>());
+        await expectLater(ana.assignRole(given), refused);
+        await expectLater(ana.syncRoles(given), refused);
+      }
+      // A row that is there all the same can be taken away.
+      await DB.table('model_has_roles').insert({
+        'role_id': auditor.id,
+        'model_type': r'App\Models\User',
+        'model_id': ana.key,
+        'team_id': 1,
+      });
       expect(await ana.hasRole('auditor'), isFalse);
-      await DB.table('model_has_roles').where('role_id', auditor.id).delete();
+      await ana.removeRole(auditor);
       expect(await ana.hasRole('admin'), isFalse, reason: 'given in team 2');
       expect(await ana.hasRole('agent'), isTrue);
       expect(await ana.hasExactRoles(['agent']), isTrue);
@@ -1162,6 +1176,71 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       );
     }
     expect(await run(['permission:create-role', 'agent', '--team=7']), 0);
+  });
+
+  test('permission:create-role --team goes on with the role that another '
+      'command made meanwhile', () async {
+    final app = await migrated();
+    addTearDown(() => Role.debugBeforeInsert = null);
+    Role.debugBeforeInsert = () async {
+      Role.debugBeforeInsert = null;
+      await insertRole('agent', team: 7);
+    };
+    final runner = DartisanRunner(
+      () => builder(
+        {'PERMISSION_TEAMS': 'true', 'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    );
+    expect(
+      await runner.run([
+        'permission:create-role',
+        'agent',
+        '--team=7',
+        '--permissions=calls.take',
+      ]),
+      0,
+    );
+    await app.run(() async {
+      setPermissionsTeamId(7);
+      final agent = await Role.findByName('agent');
+      expect(await agent.permissionNames(), ['calls.take']);
+      expect(await Role.query().count(), 1);
+    });
+  });
+
+  test('a model or a role is named by a decimal key only', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await member('Ana');
+      await Role.create('agent');
+    });
+    Future<int?> run(List<String> args) => DartisanRunner(
+      () => builder(
+        {'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    ).run(args);
+    for (final command in ['permission:assign', 'permission:revoke']) {
+      for (final id in ['0x1', '+1', '-1', ' 1']) {
+        await expectLater(
+          run([command, '--', id, 'agent']),
+          throwsA(isA<UsageException>()),
+          reason: '$command "$id"',
+        );
+        await expectLater(
+          run([command, '--id', '--', '1', id]),
+          throwsA(isA<UsageException>()),
+          reason: '$command --id "$id"',
+        );
+      }
+    }
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 0);
+    });
+    expect(await run(['permission:assign', '--id', '1', '1']), 0);
   });
 
   test('the commands take --team', () async {
@@ -2093,6 +2172,306 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
   }
 
+  test('two requests that need one permission at once get the same', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final [one, two] = await Future.wait([
+        Permission.findOrCreate('posts.edit'),
+        Permission.findOrCreate('posts.edit'),
+      ]);
+      expect(two.id, one.id);
+      await expectLater(
+        Permission.create('posts.edit'),
+        throwsA(isA<PermissionAlreadyExists>()),
+      );
+      expect(await DB.table('permissions').count(), 1);
+    });
+  });
+
+  /// Whether [their] ended before a request waited for a lock, as the
+  /// server says. MySQL and MariaDB show that to a user with the PROCESS
+  /// privilege only (`DARAVEL_TEST_MYSQL_ROOT`): without one, a second is
+  /// taken for a wait.
+  Future<bool> endedBeforeWaiting(Future<void> their) async {
+    var ended = false;
+    their.whenComplete(() => ended = true).ignore();
+    final root = Platform.environment['DARAVEL_TEST_MYSQL_ROOT'] ?? '';
+    final watch = await Zone.root.run(
+      () => boot(env: {if (!postgres && root.isNotEmpty) 'DB_URL': root}),
+    );
+    final time = Stopwatch()..start();
+    while (!ended) {
+      final waits = await Zone.root.run(
+        () => watch.run(() async {
+          try {
+            return (await DB.select(
+              postgres
+                  ? 'SELECT 1 FROM pg_stat_activity WHERE '
+                        "wait_event_type = 'Lock' "
+                        'AND datname = current_database()'
+                  : 'SELECT 1 FROM information_schema.INNODB_TRX '
+                        "WHERE trx_state = 'LOCK WAIT'",
+            )).isNotEmpty;
+          } on QueryException {
+            return time.elapsed > const Duration(seconds: 1);
+          }
+        }),
+      );
+      if (waits) {
+        return false;
+      }
+      if (time.elapsed > const Duration(seconds: 20)) {
+        fail('The other request neither ended nor waited for a lock.');
+      }
+      // InnoDB makes the table anew only when nobody read it for 0.1 s.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return true;
+  }
+
+  Future<void> on(Application other, Future<void> Function() body) async {
+    // As a value: no error leaves the zone it was thrown in.
+    final thrown = await Zone.root.run(
+      () => other.run<(Object, StackTrace)?>(() async {
+        try {
+          await body();
+          return null;
+        } on Object catch (error, stack) {
+          return (error, stack);
+        }
+      }),
+    );
+    if (thrown case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  test('a permission that another request is making is the one findOrCreate '
+      'returns, and create says it exists', () async {
+    final app = await migrated();
+    final other = await boot();
+    await app.run(() async {
+      /// [ours] waits at its insert for another request, which then commits
+      /// [name]; its id.
+      Future<int> race(String name, Future<void> Function() ours) async {
+        late int id;
+        final made = Completer<void>();
+        final commit = Completer<void>();
+        final theirs = on(
+          other,
+          () => DB.transaction(() async {
+            id = (await Permission.create(name)).id;
+            made.complete();
+            await commit.future;
+          }),
+        );
+        await made.future;
+        final waiting = ours();
+        final endedFirst = await endedBeforeWaiting(waiting);
+        commit.complete();
+        await theirs;
+        await waiting;
+        expect(endedFirst, isFalse);
+        return id;
+      }
+
+      final exists = throwsA(isA<PermissionAlreadyExists>());
+      late Permission found;
+      Future<void> find(String name) async =>
+          found = await Permission.findOrCreate(name);
+
+      final blind = await snapshotOnly();
+      await DB.transaction(() async {
+        await member('Ana');
+        if (blind) {
+          // No read of the transaction can see it.
+          await race('read', () => expectLater(find('read'), exists));
+        } else {
+          final id = await race('read', () => find('read'));
+          expect(found.id, id);
+        }
+        // The transaction is still usable.
+        expect(await DB.table('users').count(), 1);
+      });
+      await DB.transaction(
+        () => race(
+          'write',
+          () => expectLater(Permission.create('write'), exists),
+        ),
+      );
+      final id = await race('delete', () => find('delete'));
+      expect(found.id, id);
+      expect(await DB.table('users').count(), 1);
+      expect(await DB.table('permissions').count(), 3);
+    });
+  }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
+
+  group('two requests that sync, each on a connection of its own:', () {
+    /// The rows of [pivot], by [key].
+    Future<List<Object?>> given(String pivot, String key) async => [
+      for (final row in await DB.table(pivot).orderBy(key).get()) row[key],
+    ];
+
+    Future<Member> ana() async =>
+        (await Member.definition.query().where('name', 'Ana').first())!;
+
+    /// Ana, and three roles and permissions; the ids by name of the kind
+    /// that [key] holds.
+    Future<Map<String, Object?>> make(String key) async {
+      await member('Ana');
+      return {
+        for (final name in ['first', 'second', 'third'])
+          name: switch ((
+            await Role.create(name),
+            await Permission.create(name),
+          )) {
+            (final role, final permission) =>
+              key == 'role_id' ? role.id : permission.id,
+          },
+      };
+    }
+
+    for (final (what, pivot, key, sync) in [
+      (
+        'syncRoles',
+        'model_has_roles',
+        'role_id',
+        (String name) async => (await ana()).syncRoles(name),
+      ),
+      (
+        'syncPermissions',
+        'model_has_permissions',
+        'permission_id',
+        (String name) async => (await ana()).syncPermissions(name),
+      ),
+      (
+        'syncPermissions of a role',
+        'role_has_permissions',
+        'permission_id',
+        (String name) async =>
+            (await Role.findByName('first')).syncPermissions(name),
+      ),
+    ]) {
+      for (final holds in [false, true]) {
+        test('$what of ${holds ? 'one that holds some' : 'one without any'} '
+            'waits for the other, and holds', () async {
+          final app = await migrated(env: const {});
+          final other = await boot(env: const {});
+          await app.run(() async {
+            final ids = await make(key);
+            if (holds) {
+              await sync('first');
+            }
+            late Future<void> their;
+            late bool endedFirst;
+            await DB.transaction(() async {
+              await sync('second');
+              their = on(other, () => sync('third'));
+              endedFirst = await endedBeforeWaiting(their);
+            });
+            await their;
+            expect(await given(pivot, key), [ids['third']]);
+            expect(endedFirst, isFalse);
+          });
+        });
+      }
+
+      test('$what in a transaction that has read before the other one '
+          'committed takes away what that one gave', () async {
+        final app = await migrated(env: const {});
+        final other = await boot(env: const {});
+        await app.run(() async {
+          final ids = await make(key);
+          final blind = await snapshotOnly();
+          Future<void> change() => DB.transaction(() async {
+            // The snapshot of the transaction on MySQL and MariaDB.
+            expect(await given(pivot, key), isEmpty);
+            await on(other, () => sync('second'));
+            await sync('third');
+          });
+          if (blind) {
+            // The server refuses to touch a row it may not show.
+            await expectLater(
+              change(),
+              throwsA(
+                isA<QueryException>().having(
+                  (e) => '${e.previous}',
+                  'previous',
+                  contains('1020'),
+                ),
+              ),
+            );
+            expect(await given(pivot, key), [ids['second']]);
+            return;
+          }
+          await change();
+          expect(await given(pivot, key), [ids['third']]);
+        });
+      });
+
+      test('$what waiting for the other is given up when its time is up, and '
+          'changes nothing', () async {
+        final app = await migrated(env: const {});
+        final other = await boot(env: const {});
+        await app.run(() async {
+          final ids = await make(key);
+          await DB.transaction(() async {
+            await sync('second');
+            // As a request has: its time stops a statement that runs.
+            final token = CancellationToken()
+              // ignore: invalid_use_of_internal_member (as the kernel does)
+              ..expireIn(const Duration(seconds: 3), 'timeout');
+            await expectLater(
+              on(
+                other,
+                () => token.run(() => sync('third')),
+              ).timeout(const Duration(seconds: 20)),
+              throwsA(isA<OperationCancelledException>()),
+            );
+          });
+          expect(await given(pivot, key), [ids['second']]);
+          await on(other, () => sync('third'));
+          expect(await given(pivot, key), [ids['third']]);
+        });
+      });
+    }
+
+    test('a role that has none keeps no other role waiting', () async {
+      final app = await migrated(env: const {});
+      final one = await boot(env: const {});
+      final other = await boot(env: const {});
+      Future<void> give(Application app, String role, String permission) => on(
+        app,
+        () async => (await Role.findByName(role)).syncPermissions(permission),
+      );
+      await app.run(() async {
+        await Role.create('first');
+        await Role.create('second');
+        await Permission.create('posts.edit');
+        final locked = await Permission.create('posts.view');
+        late Future<void> ours;
+        await DB.transaction(() async {
+          // Keeps the sync of the first role open at its insert, whose
+          // foreign key waits for this row.
+          await Permission.query()
+              .where('id', locked.id)
+              .lockForUpdate()
+              .first();
+          ours = give(one, 'first', 'posts.view');
+          expect(await endedBeforeWaiting(ours), isFalse);
+          // A bound for a slow machine, far below what a lock waits.
+          await give(
+            other,
+            'second',
+            'posts.edit',
+          ).timeout(const Duration(seconds: 20));
+        });
+        await ours;
+        expect(await DB.table('role_has_permissions').count(), 2);
+      });
+    });
+  }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
+
   test('a row refused by another unique index is not reported as a role that '
       'exists', () async {
     final app = await migrated();
@@ -2806,6 +3185,512 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       expect(await DB.table('model_has_roles').orderBy('team_id').get(), held);
     });
   });
+
+  test('a rollback of the add-teams migration says what holds everywhere once '
+      'teams are turned off, and that the same role of two teams is one '
+      'then', () async {
+    final app = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await migrate(app);
+    await app.run(() async {
+      final admin = await Role.create('admin');
+      final edit = await Permission.create('posts.edit');
+      final ana = await member('Ana');
+      final ben = await member('Ben');
+      final down = const AddPermissionTeamFields().down;
+      Future<List<String>> said() async {
+        final spy = Log.spy();
+        await down(await Schema.builder());
+        return [for (final record in spy.records) record.message];
+      }
+
+      setPermissionsTeamId(1);
+      await ana.assignRole(admin);
+      await ben.givePermissionTo(edit);
+      expect(await said(), isEmpty, reason: 'one team: nothing is joined');
+
+      setPermissionsTeamId(2);
+      await ana.assignRole(admin);
+      await ben.assignRole(admin);
+      final held = await DB.table('model_has_roles').count();
+      expect(await said(), [
+        allOf(
+          contains('in 2 teams'),
+          contains('3 in model_has_roles, 1 in model_has_permissions'),
+          contains('and 1 of them'),
+          contains('PERMISSION_TEAMS'),
+        ),
+      ]);
+      expect(await DB.table('model_has_roles').count(), held);
+    });
+  });
+
+  test('a role is replicated without the generated column that MySQL before '
+      '8.0.13 shows among its attributes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      if (schema.grammar.dialect == SqlDialect.postgres) {
+        return; // It has the partial index in every version.
+      }
+      if (!await schema.hasColumn('roles', 'global_role')) {
+        await DB.statement(
+          'ALTER TABLE roles ADD COLUMN global_role TINYINT AS '
+          '(CASE WHEN team_id IS NULL THEN 1 END) VIRTUAL',
+        );
+      } else {
+        await DB.statement(
+          'ALTER TABLE roles MODIFY COLUMN global_role TINYINT AS '
+          '(CASE WHEN team_id IS NULL THEN 1 END) VIRTUAL',
+        );
+      }
+      final admin = await Role.create('admin');
+      final read = (await Role.query().find(admin.id))!;
+      expect(read.attributes, containsPair('global_role', 1));
+      final copy = read.replicate()..setAttr('name', 'editor');
+      await copy.save();
+      expect((await Role.findByName('editor')).id, isNot(admin.id));
+    });
+    // The column stays when teams are turned off.
+    final off = await boot(env: const {});
+    await off.run(() async {
+      if ((await Schema.builder()).grammar.dialect == SqlDialect.postgres) {
+        return;
+      }
+      final read = await Role.findByName('admin');
+      final copy = read.replicate()..setAttr('name', 'writer');
+      await copy.save();
+      expect((await Role.findByName('writer')).id, isNot(read.id));
+    });
+  });
+
+  group('a role given once teams are turned off names no team: on a pivot', () {
+    // The guide says what becomes of it.
+    Future<Object?> givenWithoutTeams() async {
+      final off = await boot(env: const {});
+      return off.run(() async {
+        final ana = await member('Ana');
+        try {
+          await ana.assignRole('admin');
+        } on QueryException catch (error) {
+          // not_null_violation, and MySQL's name for a missing default.
+          return '${error.previous}'.contains(RegExp('23502|1364'))
+              ? 'refused'
+              : error;
+        }
+        final row = await DB.table('model_has_roles').first();
+        return row == null ? 'left out' : row['team_id'];
+      });
+    }
+
+    test("made with teams on, as Laravel's: no default", () async {
+      final app = await migrated();
+      final dialect = await app.run(() async {
+        await Role.create('admin', global: true);
+        return (await Schema.builder()).grammar.dialect;
+      });
+      expect(await givenWithoutTeams(), switch (dialect) {
+        SqlDialect.sqlite => 'left out',
+        _ => 'refused',
+      });
+    });
+
+    test("upgraded: the default of Spatie's migration", () async {
+      final app = await upgradeAfter(
+        beforeEnv: const {},
+        () => insertGlobal('admin'),
+      );
+      await app.run(() => App.make<Migrator>().run());
+      expect(await givenWithoutTeams(), 1);
+    });
+  });
+
+  test("a role is replicated with an application's own column global_role "
+      'while teams are off', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await DB.statement('ALTER TABLE roles ADD COLUMN global_role INTEGER');
+      final admin = await Role.create('admin');
+      await DB.table('roles').where('id', admin.id).update({'global_role': 5});
+      final read = (await Role.query().find(admin.id))!;
+      final copy = read.replicate()..setAttr('name', 'editor');
+      await copy.save();
+      final row = await DB.table('roles').where('name', 'editor').first();
+      expect(row, containsPair('global_role', 5));
+    });
+  });
+
+  test("tables without the foreign keys that a stopped run of Laravel's "
+      'migration did not come to are not taken for made', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await const CreatePermissionTables().up(await Schema.builder());
+      for (final (table, column) in [
+        ('model_has_roles', 'role_id'),
+        ('role_has_permissions', 'permission_id'),
+      ]) {
+        await DB.statement(
+          'ALTER TABLE $table DROP FOREIGN KEY ${table}_${column}_foreign',
+        );
+      }
+      await expectLater(
+        const CreatePermissionTables().up(await Schema.builder()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains(
+              'model_has_roles.role_id, role_has_permissions.permission_id',
+            ),
+          ),
+        ),
+      );
+    });
+  }, skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null);
+
+  test('tables that a stopped run left half made are not taken for made: '
+      'MySQL commits each CREATE TABLE', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.drop('role_has_permissions');
+      await schema.drop('model_has_roles');
+      await expectLater(
+        const CreatePermissionTables().up(schema),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('without model_has_roles, role_has_permissions'),
+          ),
+        ),
+      );
+    });
+  });
+
+  test('an index of the global role names with another collation than a '
+      'column that takes Admin for admin is made again (PostgreSQL)', () async {
+    final after = await upgradeAfter(() async {
+      await DB.statement(
+        'CREATE COLLATION IF NOT EXISTS daravel_any_case '
+        "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+      );
+      await dropGlobalUnique();
+      await DB.statement(
+        'ALTER TABLE roles '
+        'ALTER COLUMN name TYPE VARCHAR(255) COLLATE daravel_any_case',
+      );
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(name COLLATE "C", guard_name) WHERE team_id IS NULL',
+      );
+    });
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin');
+      await expectLater(
+        insertRole('Admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+  }, skip: postgres ? null : 'PostgreSQL only');
+
+  test('--team with teams off changes nothing and says so: the role would '
+      'hold everywhere', () async {
+    final app = await migrated(env: const {});
+    await app.run(() async {
+      await member('Ana');
+      await Role.create('agent');
+    });
+    Future<int?> run(List<String> args) => DartisanRunner(
+      () => builder(
+        {'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    ).run(args);
+
+    expect(await run(['permission:assign', '1', 'agent', '--team=5']), 1);
+    expect(await run(['permission:create-role', 'boss', '--team=5']), 1);
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 0);
+      expect(await DB.table('roles').where('name', 'boss').count(), 0);
+    });
+    expect(await run(['permission:assign', '1', 'agent']), 0);
+    expect(await run(['permission:revoke', '1', 'agent', '--team=5']), 1);
+    await app.run(() async {
+      expect(await DB.table('model_has_roles').count(), 1);
+    });
+  });
+
+  group('the add-teams migration keeps the columns of a pivot as they are:', () {
+    // Its primary key compares model_type as the column does. One made on a
+    // column of the default kind instead is stricter than the rows it takes.
+    Future<void> alter(String mysql, String postgres) async => DB.statement(
+      'ALTER TABLE model_has_roles '
+      '${(await Schema.builder()).grammar.dialect == SqlDialect.postgres ? postgres : mysql}',
+    );
+
+    // What the server says of each column: its type and its collation.
+    Future<Map<Object?, List<Object?>>> kinds() async => {
+      for (final row in await DB.select(
+        postgres
+            ? 'SELECT a.attname AS name, a.attcollation::regcollation::text '
+                  'AS collation, format_type(a.atttypid, a.atttypmod) AS type '
+                  'FROM pg_attribute a WHERE a.attnum > 0 AND NOT a.attisdropped '
+                  "AND a.attrelid = 'model_has_roles'::regclass "
+                  "AND a.attname <> 'team_id'"
+            : 'SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, '
+                  'COLLATION_NAME AS collation FROM information_schema.COLUMNS '
+                  'WHERE TABLE_SCHEMA = DATABASE() '
+                  "AND TABLE_NAME = 'model_has_roles' "
+                  "AND COLUMN_NAME <> 'team_id'",
+      ))
+        row['name']: [row['type'], row['collation']],
+    };
+    late Map<Object?, List<Object?>> were;
+
+    Future<Application> givenTo(
+      List<(String, Object)> models,
+      String mysql,
+      String postgres,
+    ) => upgradeAfter(beforeEnv: const {}, () async {
+      await alter(mysql, postgres);
+      were = await kinds();
+      await insertGlobal('admin');
+      for (final (type, id) in models) {
+        await DB.table('model_has_roles').insert({
+          'role_id': 1,
+          'model_type': type,
+          'model_id': id,
+        });
+      }
+    });
+
+    Future<Set<(String, String)>> held() async => {
+      for (final row in await DB.table('model_has_roles').get())
+        ('${row['model_type']}', '${row['model_id']}'),
+    };
+
+    for (final (what, models, mysql, postgres) in [
+      (
+        'its collation',
+        [('Shop', 1), ('shop', 1)],
+        'MODIFY model_type VARCHAR(255) CHARACTER SET utf8mb4 '
+            'COLLATE utf8mb4_bin NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(255) COLLATE "C"',
+      ),
+      (
+        'its length',
+        [('A' * 300, 1), ('${'A' * 299}B', 1)],
+        'MODIFY model_type VARCHAR(400) NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(400)',
+      ),
+      (
+        'a length that fits the primary key only beside a short model key',
+        [('A' * 763, 1), ('${'A' * 762}B', 1)],
+        'MODIFY model_type VARCHAR(763) NOT NULL, '
+            'MODIFY model_id INT UNSIGNED NOT NULL',
+        'ALTER COLUMN model_type TYPE VARCHAR(763), '
+            'ALTER COLUMN model_id TYPE INTEGER',
+      ),
+      (
+        'the type of the model key',
+        [
+          ('User', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'),
+          ('User', '9c1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'),
+        ],
+        'MODIFY model_id CHAR(36) NOT NULL',
+        'ALTER COLUMN model_id TYPE uuid USING NULL',
+      ),
+    ]) {
+      test(
+        what,
+        () async {
+          final after = await givenTo(models, mysql, postgres);
+          await after.run(() async {
+            await App.make<Migrator>().run();
+            expect(await held(), {
+              for (final (type, id) in models) (type, '$id'),
+            });
+            expect(await kinds(), were);
+            expect(
+              await DB.table('model_has_roles').where('team_id', 1).count(),
+              2,
+            );
+            expect(
+              await indexNames('model_has_roles'),
+              containsAll([
+                'model_has_roles_model_id_model_type_index',
+                'model_has_roles_team_foreign_key_index',
+              ]),
+            );
+          });
+        },
+        skip: databaseUrl == null
+            ? 'SQLite keeps what a column is given'
+            : null,
+      );
+    }
+
+    test(
+      'an empty new pivot left with the default columns gets them',
+      () async {
+        // As 1.36.0 left it on MySQL: the copy refused, the old rows kept.
+        final after = await givenTo(
+          [('Shop', 1), ('shop', 1)],
+          'MODIFY model_type VARCHAR(255) CHARACTER SET utf8mb4 '
+              'COLLATE utf8mb4_bin NOT NULL',
+          'ALTER COLUMN model_type TYPE VARCHAR(255) COLLATE "C"',
+        );
+        await after.run(() async {
+          final schema = await Schema.builder();
+          await schema.table('model_has_roles', (table) {
+            table.dropForeign('model_has_roles_role_id_foreign');
+            table.dropIndex('model_has_roles_model_id_model_type_index');
+          });
+          await schema.rename(
+            'model_has_roles',
+            'model_has_roles_before_teams',
+          );
+          await schema.create(
+            'model_has_roles',
+            (table) => CreatePermissionTables.modelHasRoles(
+              table,
+              team: 'team_id',
+              teamDefault: 1,
+            ),
+          );
+          await App.make<Migrator>().run();
+          expect(await held(), {('Shop', '1'), ('shop', '1')});
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL commits each step' : null,
+    );
+
+    test(
+      'a new pivot filled already is refused while its columns differ, with '
+      'the statement that changes them',
+      () async {
+        // As 1.36.0 left it on MySQL when it stopped after the copy.
+        final after = await givenTo(
+          const [],
+          'MODIFY model_type VARCHAR(400) CHARACTER SET utf8mb4 '
+              'COLLATE utf8mb4_bin NOT NULL',
+          '',
+        );
+        await after.run(() async {
+          final schema = await Schema.builder();
+          await schema.table('model_has_roles', (table) {
+            table.dropForeign('model_has_roles_role_id_foreign');
+            table.dropIndex('model_has_roles_model_id_model_type_index');
+          });
+          await schema.rename(
+            'model_has_roles',
+            'model_has_roles_before_teams',
+          );
+          await schema.create(
+            'model_has_roles',
+            (table) => CreatePermissionTables.modelHasRoles(
+              table,
+              team: 'team_id',
+              teamDefault: 1,
+            ),
+          );
+          await DB.table('model_has_roles').insert({
+            'role_id': 1,
+            'model_type': 'Shop',
+            'model_id': 7,
+          });
+          late String change;
+          await expectLater(
+            App.make<Migrator>().run(),
+            throwsA(
+              isA<StateError>().having(
+                (e) =>
+                    change = RegExp(r'ALTER TABLE \S+ MODIFY .*? NOT NULL')
+                        .firstMatch(e.message)![0]!,
+                'the statement',
+                contains('varchar(400)'),
+              ),
+            ),
+          );
+          expect(await schema.hasTable('model_has_roles_before_teams'), isTrue);
+          await DB.statement(change);
+          await App.make<Migrator>().run();
+          expect(await kinds(), were);
+          expect(await held(), {('Shop', '7')});
+          expect(
+            await schema.hasTable('model_has_roles_before_teams'),
+            isFalse,
+          );
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL commits each step' : null,
+    );
+
+    test(
+      'the type of the role key, which its foreign key has to share',
+      () async {
+        // `increments('id')`, as Laravel and Spatie made it before `id()`.
+        final after = await upgradeAfter(beforeEnv: const {}, () async {
+          for (final table in ['role_has_permissions', 'model_has_roles']) {
+            await DB.statement(
+              'ALTER TABLE $table DROP FOREIGN KEY ${table}_role_id_foreign',
+            );
+            await DB.statement(
+              'ALTER TABLE $table MODIFY role_id INT UNSIGNED NOT NULL',
+            );
+          }
+          await DB.statement(
+            'ALTER TABLE roles MODIFY id INT UNSIGNED NOT NULL AUTO_INCREMENT',
+          );
+          for (final table in ['role_has_permissions', 'model_has_roles']) {
+            await DB.statement(
+              'ALTER TABLE $table ADD CONSTRAINT ${table}_role_id_foreign '
+              'FOREIGN KEY (role_id) REFERENCES roles (id) ON DELETE CASCADE',
+            );
+          }
+          await insertGlobal('admin');
+          await DB.table('model_has_roles').insert({
+            'role_id': 1,
+            'model_type': 'User',
+            'model_id': 7,
+          });
+        });
+        await after.run(() async {
+          await App.make<Migrator>().run();
+          expect(await held(), {('User', '7')});
+          await DB.table('roles').where('id', 1).delete();
+          expect(await held(), isEmpty, reason: 'the foreign key is there');
+        });
+      },
+      skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null,
+    );
+  });
+
+  test('a global role names index over the beginning of a name only is made '
+      'again: it refused two names that begin alike', () async {
+    final after = await upgradeAfter(() async {
+      final expression = expressionKeys(await serverVersion());
+      await DB.statement('DROP INDEX $globalIndex ON roles');
+      await DB.statement(
+        'CREATE UNIQUE INDEX $globalIndex ON roles '
+        '(${expression ? '(CASE WHEN team_id IS NULL THEN 1 END)' : 'global_role'}, '
+        'name(5), guard_name)',
+      );
+    });
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin-a');
+      await insertRole('admin-b');
+      await expectLater(
+        insertRole('admin-b'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+  }, skip: databaseUrl == null || postgres ? 'MySQL and MariaDB only' : null);
 
   test('an index of the global role names with another collation than the '
       'columns is made again (SQLite)', () async {

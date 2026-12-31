@@ -241,8 +241,9 @@ final class RouteEntry {
   /// The entries of the middleware that run on this route:
   /// [middlewareEntries] without what [withoutMiddleware] leaves out and
   /// without a middleware an earlier entry already runs (see
-  /// [middleware]), in the order they were registered. A middleware group
-  /// that loses an entry is written out as the entries it keeps. Before
+  /// [middleware]), in the order they run. A middleware group that loses
+  /// an entry, or whose entries do not run in a row, is written out as the
+  /// entries it keeps. Before
   /// `Router.compile` resolves them, [middlewareEntries] as registered.
   List<Object> get activeMiddlewareEntries => _active ?? middlewareEntries;
 
@@ -837,7 +838,7 @@ final class RouteEntry {
   void _resolveMiddleware(MiddlewareRegistry registry) {
     final running = <Middleware>[];
     final entries = <Object>[];
-    final leaves = <Object>[];
+    final leaves = <({Object entry, int from})>[];
     // What entryRunningGroup expanded is what runs: a factory is not
     // asked again, and may not answer otherwise. What withoutMiddleware
     // leaves out is decided here, on all the route names now.
@@ -863,23 +864,36 @@ final class RouteEntry {
         );
       }
       running.addAll(kept.map((member) => member.middleware));
-      leaves.addAll(kept.map((member) => member.entry));
-      // A group that loses an entry is written out as the ones it keeps.
-      if (kept.length == members.length) {
-        entries.add(declared);
-      } else {
-        entries.addAll(kept.map((member) => member.entry));
-      }
+      leaves.addAll(kept.map((member) => (entry: member.entry, from: i)));
     }
     final priority = _priorityAtTurn;
     _priorityAtTurn = null;
-    final ordered = priority == null
-        ? registry.applyPriority(running)
-        : registry.applyPriorityOrder(priority, running);
+    final ordered = registry.applyPriorityOrder(
+      priority ?? registry.priorityOrder,
+      MiddlewareRegistry.inLaravelOrder(running),
+    );
+    // Each middleware runs once, so the instance finds its entry.
+    final entryOf = Map<Middleware, ({Object entry, int from})>.identity()
+      ..addEntries([
+        for (final (i, layer) in running.indexed) MapEntry(layer, leaves[i]),
+      ]);
+    final inOrder = [for (final layer in ordered) entryOf[layer]!];
+    for (var at = 0; at < inOrder.length;) {
+      final (:declared, :members, :kept, statuses: _) =
+          resolved[inOrder[at].from];
+      final whole =
+          kept.length == members.length &&
+          at + kept.length <= inOrder.length &&
+          kept.indexed.every(
+            (member) =>
+                identical(ordered[at + member.$1], member.$2.middleware),
+          );
+      entries.add(whole ? declared : inOrder[at].entry);
+      at += whole ? kept.length : 1;
+    }
     final last = _idempotency;
     if (last != null) {
       entries.add(last);
-      leaves.add(last);
       sources.add(
         RouteMiddlewareSource(
           entry: last,
@@ -894,7 +908,10 @@ final class RouteEntry {
     // After the priority: authentication always comes before it.
     _resolved = List.unmodifiable([...ordered, ?last]);
     _active = List.unmodifiable(entries);
-    _running = List.unmodifiable(leaves);
+    _running = List.unmodifiable([
+      for (final leaf in inOrder) leaf.entry,
+      ?last,
+    ]);
     _sources = List.unmodifiable(sources);
     _withBindings = null;
   }
@@ -1071,6 +1088,33 @@ final class RouteEntry {
   static String _aliasName(String entry) {
     final colon = entry.indexOf(':');
     return colon == -1 ? entry : entry.substring(0, colon);
+  }
+
+  /// Throws a [StateError] when a middleware that reads a parameter
+  /// [isBound] says is bound runs before the bindings, which only an
+  /// application's own middleware priority brings about: it would get the
+  /// text of the path, and `can` refuse everybody without a word why.
+  @internal
+  void ensureBindingsPrecedeReaders(bool Function(String param) isBound) {
+    final at = _resolved.lastIndexWhere((m) => m is RunsBeforeBindings);
+    for (final layer in _resolved.take(at + 1)) {
+      if (layer is! RunsAfterBindings) {
+        continue;
+      }
+      for (final param in layer.boundParameters) {
+        if (parameterNames.contains(param) && isBound(param)) {
+          throw StateError(
+            'The route [${methods.join('|')} $path] runs '
+            '${layer.runtimeType} before its bindings: it would read the '
+            'text of {$param} instead of what is bound to it, as the '
+            'bindings run after ${_resolved[at].runtimeType}. The order '
+            'comes from middleware.priority() in withMiddleware(): list '
+            '${_resolved[at].runtimeType} before ${layer.runtimeType} there, '
+            'or leave ${layer.runtimeType} out of it.',
+          );
+        }
+      }
+    }
   }
 
   /// [resolvedMiddleware] with [bindings] in its place: after the last

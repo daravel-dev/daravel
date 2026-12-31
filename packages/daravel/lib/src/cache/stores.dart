@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/directory_listing.dart';
 import '../foundation/file_mutex.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
@@ -1131,8 +1132,8 @@ final class FileStore
 
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
   /// mutex of a key of the same name).
-  Future<T> _lockExclusive<T>(String name, Future<T> Function() body) async =>
-      (await _exclusiveHash('l${_hash(name)}', body)) as T;
+  Future<T> _lockExclusive<T>(String name, Future<T> Function() body) =>
+      _exclusiveHash('l${_hash(name)}', body);
 
   static int get _now => Clock.now().toUtc().millisecondsSinceEpoch;
 
@@ -1199,16 +1200,11 @@ final class FileStore
   static final RegExp _entryEnd = RegExp(r'^\{"e":(\d+),');
 
   /// Deletes the entry in [file] if it is still an expired one: since it was
-  /// read, an `add` or an `increment` may have put a new one there. A key in
-  /// use at this moment is left alone, so a read never waits for a writer.
+  /// read, a new one may have been put there. A key in use at this moment is
+  /// left alone, so a read never waits for a writer.
   Future<void> _dropExpired(File file) async {
-    final hash = p.basenameWithoutExtension(file.path);
     try {
-      if (!await File(_mutexPath(hash)).exists()) {
-        await _pruneEntry(file, unlessMutex: hash);
-      } else if (!_queued.containsKey(hash)) {
-        await _exclusiveHash(hash, () => _pruneEntry(file), wait: false);
-      }
+      await _pruneEntry(file, timeout: Duration.zero);
     } on FileSystemException {
       // Expired all the same; the next prune takes it.
     }
@@ -1237,10 +1233,7 @@ final class FileStore
     Duration? ttl, {
     bool durable = false,
   }) {
-    final payload = jsonEncode(<String, Object?>{
-      'e': ttl == null ? null : _now + ttl.inMilliseconds,
-      'v': value,
-    });
+    final payload = _payload(value, ttl);
     _maybePrune();
     final state = _writing[key];
     if (state == null) {
@@ -1255,6 +1248,12 @@ final class FileStore
       (write) => write.value,
     );
   }
+
+  static String _payload(Object? value, Duration? ttl) =>
+      jsonEncode(<String, Object?>{
+        'e': ttl == null ? null : _now + ttl.inMilliseconds,
+        'v': value,
+      });
 
   Future<void> _startWrite(
     String key,
@@ -1318,10 +1317,22 @@ final class FileStore
   /// The write running per key in this isolate (see [_write]).
   final Map<String, _KeyWrites> _writing = <String, _KeyWrites>{};
 
+  /// In the turn of its key ([_inTurn]): who deletes an expired entry has read
+  /// the file before, and must not take this one for it.
   Future<void> _writePayload(
     String key,
     String payload, {
     required bool durable,
+  }) => _inTurn(
+    _hash(key),
+    () => _writeFile(key, payload, durable: durable),
+    sharing: true,
+  );
+
+  Future<void> _writeFile(
+    String key,
+    String payload, {
+    bool durable = false,
   }) async {
     final file = File(_path(key));
     for (var attempt = 1; ; attempt++) {
@@ -1335,7 +1346,7 @@ final class FileStore
         }
         return;
       } on FileSystemException {
-        await _delete(temp);
+        await _discard(temp);
         await _removeDirectory(file.path);
         if (attempt >= _attempts) {
           rethrow;
@@ -1422,17 +1433,28 @@ final class FileStore
   /// `<directory>/mutex` keeps the other isolates of this process and other
   /// processes out, with or without a coordinator, and the system gives it up
   /// when its holder dies. The calls of this isolate queue before it, so one
-  /// of them at a time polls for the lock.
-  Future<T> _exclusive<T>(String key, Future<T> Function() body) async =>
-      (await _exclusiveHash(_hash(key), body)) as T;
+  /// of them at a time polls for the lock. A [body] must not take another
+  /// mutex.
+  Future<T> _exclusive<T>(String key, Future<T> Function() body) =>
+      _exclusiveHash(_hash(key), body);
 
   /// [_exclusive] by the mutex name: the sha1 of a key, or `l` and the sha1
-  /// of a lock name. Without [wait], null and [body] not run when somebody
-  /// else holds the OS lock.
-  Future<T?> _exclusiveHash<T>(
+  /// of a lock name.
+  ///
+  /// Where the system gives no mutex (see [oneAtATime]) this is an error, or
+  /// with [orWithout] runs [body] all the same.
+  ///
+  /// Every path takes what it needs in one order, so none waits in a circle: a
+  /// place among the [_mostOpen], the mutex, then the turn ([_inTurn]). Who
+  /// has a mutex asks for no other one, and who has a turn for neither a place
+  /// nor a mutex nor another turn, so a turn always comes to its end: [forget],
+  /// [add], [touch], [increment] and [hitWindow] take all three, the locks the
+  /// first two, and [put], [replace] and the deletes of expired entries the
+  /// turn alone. The prune that a write starts is waited for by nobody.
+  Future<T> _exclusiveHash<T>(
     String hash,
     Future<T> Function() body, {
-    bool wait = true,
+    bool orWithout = false,
   }) async {
     final previous = _queued[hash];
     final call = _MutexCall(previous?.turn ?? Stopwatch());
@@ -1441,7 +1463,22 @@ final class FileStore
       if (previous != null) {
         await previous.done.future;
       }
-      return await _locked(hash, body, wait: wait, turn: call.turn);
+      if (_open < _mostOpen) {
+        _open++;
+      } else {
+        final place = Completer<void>();
+        _placesWanted.add(place);
+        await place.future; // Of one that has closed its own.
+      }
+      try {
+        return await _locked(hash, body, call.turn, orWithout: orWithout);
+      } finally {
+        if (_placesWanted.isEmpty) {
+          _open--;
+        } else {
+          _placesWanted.removeFirst().complete();
+        }
+      }
     } finally {
       call.done.complete();
       if (identical(_queued[hash], call)) {
@@ -1450,43 +1487,66 @@ final class FileStore
     }
   }
 
+  /// How many mutexes an isolate has open at most, beside the lock files of
+  /// [_queues]: a process of macOS may have 256 files open unless told
+  /// otherwise.
+  static const int _mostOpen = 32;
+  static int _open = 0;
+
+  /// The calls that wait until one of those open is closed.
+  static final ListQueue<Completer<void>> _placesWanted = ListQueue();
+
   static const Duration _lockTimeout = Duration(seconds: 30);
 
   /// How long the calls queued in one isolate hold a mutex one after the
   /// other before they let those of other isolates and processes have it.
   static const Duration _turn = Duration(milliseconds: 5);
 
-  String _mutexPath(String hash) => p.join(directory, _mutexName, '$hash.lock');
+  /// How many files hold the mutexes: a fixed set, each made when it is first
+  /// needed and never deleted, since a process that has a deleted one open
+  /// would hold a mutex that nobody else sees. One file would do ([FileMutex]
+  /// gives each key bytes of its own in it), but where the system locks whole
+  /// files only, all keys would wait for one another.
+  static const int _mutexFiles = 1024;
 
-  Future<T?> _locked<T>(
+  File _mutexFile(int slot) {
+    final name = (slot % _mutexFiles).toRadixString(16).padLeft(3, '0');
+    return File(p.join(directory, _mutexName, '$name.lock'));
+  }
+
+  Future<T> _locked<T>(
     String hash,
-    Future<T> Function() body, {
-    required bool wait,
-    required Stopwatch turn,
+    Future<T> Function() body,
+    Stopwatch turn, {
+    required bool orWithout,
   }) async {
-    final file = File(_mutexPath(hash));
-    final mutex = await FileMutex.open(file);
+    final slot = FileMutex.slotOf(hash);
+    final file = _mutexFile(slot);
+    FileMutex? mutex;
     try {
-      if (!wait) {
-        if (!await mutex.tryLock()) {
-          return null;
+      var held = false;
+      try {
+        mutex = await FileMutex.open(file, slot: slot);
+        if (!turn.isRunning || turn.elapsed > _turn || !await mutex.tryLock()) {
+          held = !await mutex.lock(_lockTimeout);
+          turn
+            ..reset()
+            ..start();
         }
-      } else if (!turn.isRunning ||
-          turn.elapsed > _turn ||
-          !await mutex.tryLock()) {
-        if (!await mutex.lock(_lockTimeout)) {
-          throw FileSystemException(
-            'The lock file was held for ${_lockTimeout.inSeconds} seconds',
-            file.path,
-          );
+      } on FileSystemException {
+        if (!orWithout) {
+          rethrow;
         }
-        turn
-          ..reset()
-          ..start();
+      }
+      if (held) {
+        throw FileSystemException(
+          'The lock file was held for ${_lockTimeout.inSeconds} seconds',
+          file.path,
+        );
       }
       return await body();
     } finally {
-      await mutex.close();
+      await mutex?.close();
     }
   }
 
@@ -1512,7 +1572,9 @@ final class FileStore
   /// another handle has open (a reader in another isolate or process)
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
-  /// gone", it let `forget` answer true and leave the entry (#617).
+  /// gone", it let `forget` answer true and leave the entry (#617). So is any
+  /// other failure (a folder that has become read-only, a disk that fails),
+  /// at once: the file is still there, and with it a lock or a session.
   ///
   /// Whether this call deleted [file]. Of several at the same moment more
   /// than one can on Windows and macOS: [forget] makes them one at a time.
@@ -1522,16 +1584,25 @@ final class FileStore
       try {
         await debugDeleteFile(file);
         return true;
+      } on PathNotFoundException {
+        return false;
       } on FileSystemException catch (error) {
-        if (!_busy(error)) {
-          // Already gone, or an error that waiting does not change.
-          return false;
-        }
-        if (waited.elapsed > _replaceTimeout) {
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
           rethrow;
         }
       }
       await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  /// [_delete] of a temporary file whose write failed: one that cannot be
+  /// deleted either is left to [pruneExpired], and the caller sees why the
+  /// write did.
+  static Future<void> _discard(File temp) async {
+    try {
+      await _delete(temp);
+    } on FileSystemException {
+      // See above.
     }
   }
 
@@ -1574,6 +1645,7 @@ final class FileStore
     File lock,
     Future<T> Function() body, {
     String? key,
+    int? slot,
     bool shared = false,
     Duration timeout = _lockTimeout,
   }) async {
@@ -1582,7 +1654,7 @@ final class FileStore
       'The lock file was held for longer than $timeout',
       lock.path,
     );
-    final slot = key == null ? null : FileMutex.slotOf(key);
+    slot ??= key == null ? null : FileMutex.slotOf(key);
     final place = (lock.path, slot == null ? null : slot % _queues);
     final previous = _turns[place];
     final done = Completer<void>();
@@ -1673,24 +1745,27 @@ final class FileStore
     }
   }
 
-  /// Runs the [body] of a [forget] of [key] while no other [forget] and no
-  /// [replace] of it runs, in this isolate, another one or another process;
-  /// [replacing], that of a [replace] while no [forget] does.
+  /// Runs [body], which deletes the entry of the key that [hash] is the sha1
+  /// of, while nothing else deletes or replaces it, in this isolate, another
+  /// one or another process; [sharing], one that writes over the entry, while
+  /// nothing deletes it.
   ///
-  /// All keys share one lock file, in which each has bytes of its own: the
-  /// file that the mutex of a key ([_exclusive]) needs stays for ever, and a
-  /// session is a key. The two are apart: a [forget] does not wait for an
-  /// [increment]. The system gives a turn up when its process ends; what a
-  /// [replace] was writing then is a temporary file that [pruneExpired] takes.
+  /// All keys share one lock file, in which each has bytes of its own
+  /// ([FileMutex.slotOf]: the start of its sha1). Who needs the mutex of the
+  /// key ([_exclusive]) too takes that first. The system gives a turn up when
+  /// its process ends; what was being written then is a temporary file that
+  /// [pruneExpired] takes.
   Future<T> _inTurn<T>(
-    String key,
+    String hash,
     Future<T> Function() body, {
-    bool replacing = false,
+    bool sharing = false,
+    Duration timeout = _lockTimeout,
   }) => oneAtATime(
     File(p.join(directory, _mutexName, _turnsName)),
     body,
-    key: key,
-    shared: replacing,
+    slot: int.parse(hash.substring(0, 8), radix: 16),
+    shared: sharing,
+    timeout: timeout,
   );
 
   @override
@@ -1743,13 +1818,28 @@ final class FileStore
     }
   }
 
+  /// Runs [body], which looks at the entry of [key] and by that writes it anew
+  /// ([_rewrite]), while nobody else does ([_exclusive]) and nothing deletes
+  /// the entry between the two ([_inTurn]): one that ran out and was pruned
+  /// after the look would come back, though a [forget] has said since that it
+  /// is not there.
+  Future<T> _rewriting<T>(String key, Future<T> Function() body) =>
+      _exclusive(key, () => _inTurn(_hash(key), body, sharing: true));
+
+  /// Writes the entry of [key] for one that has its turn. Not by [_write],
+  /// which may wait for one that waits for this turn.
+  Future<void> _rewrite(String key, Object? value, Duration? ttl) {
+    _maybePrune();
+    return _writeFile(key, _payload(value, ttl));
+  }
+
   @override
-  Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {
+  Future<bool> touch(String key, Duration ttl) => _rewriting(key, () async {
     final entry = await _readUndamaged(key);
     if (entry == null) {
       return false;
     }
-    await _write(key, entry['v'], ttl);
+    await _rewrite(key, entry['v'], ttl);
     return true;
   });
 
@@ -1805,28 +1895,27 @@ final class FileStore
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
     // One that is not there needs no turn, and makes no lock file.
-    if (FileSystemEntity.typeSync(_path(key), followLinks: false) ==
-        FileSystemEntityType.notFound) {
+    if (await _typeOf(_path(key)) == FileSystemEntityType.notFound) {
       return false;
     }
-    return _inTurn(key, () async {
-      if (await _readStrict(key) == null) {
+    return _inTurn(_hash(key), () async {
+      if (await _readStrict(key, exclusive: true) == null) {
         return false;
       }
-      await _write(key, value, ttl);
+      await _rewrite(key, value, ttl);
       return true;
-    }, replacing: true);
+    }, sharing: true);
   }
 
   /// Atomic across processes and the isolates of each: no increment is
   /// lost to one made at the same time.
   @override
-  Future<int> increment(String key, [int by = 1]) => _exclusive(key, () async {
+  Future<int> increment(String key, [int by = 1]) => _rewriting(key, () async {
     final current = await _readUndamaged(key);
     final value = current?['v'];
     final next = (value is num ? value.toInt() : 0) + by;
     final exp = current?['e'] as int?;
-    await _write(
+    await _rewrite(
       key,
       next,
       exp == null ? null : Duration(milliseconds: exp - _now),
@@ -1854,7 +1943,7 @@ final class FileStore
         resetAt: _time(_now + window.inMilliseconds),
       );
     }
-    return _exclusive(key, () async {
+    return _rewriting(key, () async {
       final open = _window(await _readUndamaged(key));
       if (open != null && open.hits >= maxHits) {
         return (allowed: false, hits: maxHits, resetAt: open.resetAt);
@@ -1863,7 +1952,7 @@ final class FileStore
       final now = _now;
       final end =
           open?.resetAt.millisecondsSinceEpoch ?? now + window.inMilliseconds;
-      await _write(key, hits, Duration(milliseconds: end - now));
+      await _rewrite(key, hits, Duration(milliseconds: end - now));
       return (allowed: true, hits: hits, resetAt: _time(end));
     });
   }
@@ -1893,12 +1982,50 @@ final class FileStore
   @override
   Future<void> forever(String key, Object? value) => _write(key, value, null);
 
-  /// Of several at the same moment one alone answers true ([_inTurn]).
+  /// What is at [path], a link itself and not what it leads to. The system
+  /// calls everything not found that it cannot look at (a folder without
+  /// permission, a share that is gone): that is an error here, and nothing is
+  /// there only where there is no such file or folder. One that can be opened
+  /// all the same is looked at again, and so is one that Windows refuses for
+  /// the moment, as in [_delete].
+  static Future<FileSystemEntityType> _typeOf(String path) async {
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      final type = await FileSystemEntity.type(path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        return type;
+      }
+      try {
+        // Says why; [File.length] does not always, on Windows.
+        await (await File(path).open()).close();
+        // It has come since, or could not be looked at before.
+        if (waited.elapsed > _replaceTimeout) {
+          return FileSystemEntityType.file;
+        }
+      } on FileSystemException catch (error) {
+        final code = error.osError?.errorCode;
+        // No such file; no such path on Windows, not a directory elsewhere.
+        if (code == 2 || code == (Platform.isWindows ? 3 : 20)) {
+          return type;
+        }
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  /// Of several at the same moment one alone answers true ([_inTurn]). A
+  /// [touch], an [increment], an [add] or a [hitWindow] that has read the
+  /// value writes it before it is deleted, not after: they hold the mutex of
+  /// the key ([_exclusive]), and so does this, where there is one to be had: a
+  /// logout must not fail for want of it.
   @override
   Future<bool> forget(String key) async {
     final path = _path(key);
     // Whatever is there: a link that leads nowhere does not "exist".
-    switch (await FileSystemEntity.type(path, followLinks: false)) {
+    switch (await _typeOf(path)) {
       case FileSystemEntityType.notFound:
         return false;
       case FileSystemEntityType.directory:
@@ -1910,7 +2037,12 @@ final class FileStore
           return false;
         }
       default:
-        return _inTurn(key, () => _delete(File(path)));
+        final hash = _hash(key);
+        return _exclusiveHash(
+          hash,
+          () => _inTurn(hash, () => _delete(File(path))),
+          orWithout: true,
+        );
     }
     return true;
   }
@@ -1927,7 +2059,7 @@ final class FileStore
           return;
         }
         var deleted = false;
-        await for (final entity in dir.list(followLinks: false)) {
+        await for (final entity in listDirectory(dir, followLinks: false)) {
           final name = p.basename(entity.path);
           if (name == _locksName || name == _mutexName) {
             continue;
@@ -1957,7 +2089,7 @@ final class FileStore
     final first = isolateLocks;
     if (first != null && await dir.exists()) {
       try {
-        await for (final entry in dir.list()) {
+        await for (final entry in listDirectory(dir)) {
           if (entry is! File || !entry.path.endsWith('.lock')) {
             continue;
           }
@@ -1990,10 +2122,8 @@ final class FileStore
   /// Deletes the expired entries (a damaged one too when its file still
   /// tells that it ended), the expired (or abandoned) lock files and
   /// the temporary files of writes that died more than an hour ago; returns
-  /// how many files it deleted. An entry is deleted under its key's mutex
-  /// when that key has one, so an `increment` running at the same time is
-  /// not lost. The mutex files stay: deleting one that another process has
-  /// open would let two processes hold the same key.
+  /// how many files it deleted. The mutex files stay ([_mutexFiles]), and so
+  /// does a file whose name is none of this store's.
   @override
   Future<int> pruneExpired() async {
     final dir = Directory(directory);
@@ -2002,7 +2132,7 @@ final class FileStore
       if (!await dir.exists()) {
         return 0;
       }
-      top = await dir.list(followLinks: false).toList();
+      top = await listDirectory(dir, followLinks: false).toList();
     } on FileSystemException {
       return 0;
     }
@@ -2015,12 +2145,15 @@ final class FileStore
       final locks = name == _locksName;
       final List<FileSystemEntity> files;
       try {
-        files = await sub.list(followLinks: false).toList();
+        files = await listDirectory(sub, followLinks: false).toList();
       } on FileSystemException {
         continue;
       }
       for (final file in files.whereType<File>()) {
         final base = p.basename(file.path);
+        if (!_ours.hasMatch(base)) {
+          continue;
+        }
         try {
           if (base.endsWith('.tmp')) {
             if (await _olderThan(file, const Duration(hours: 1))) {
@@ -2029,15 +2162,12 @@ final class FileStore
             }
           } else if (locks && base.endsWith('.lock')) {
             final mutex = 'l${p.basenameWithoutExtension(base)}';
-            if (await _exclusiveHash(mutex, () => _pruneLock(file)) ?? false) {
+            if (await _exclusiveHash(mutex, () => _pruneLock(file))) {
               pruned++;
             }
           } else if (!locks && base.endsWith('.json')) {
-            final hash = p.basenameWithoutExtension(base);
-            final hasMutex = await File(_mutexPath(hash)).exists();
-            if (hasMutex
-                ? await _exclusiveHash(hash, () => _pruneEntry(file)) ?? false
-                : await _pruneEntry(file, unlessMutex: hash)) {
+            // Without the turn first: most entries have not expired.
+            if (_expired(await file.readAsBytes()) && await _pruneEntry(file)) {
               pruned++;
             }
           }
@@ -2049,20 +2179,25 @@ final class FileStore
     return pruned;
   }
 
-  /// Deletes the entry in [file] if it expired; whether it did. The caller
-  /// holds the mutex of its key, or the key has none: with [unlessMutex], the
-  /// name of that mutex, nothing is deleted once there is one, since an `add`
-  /// or an `increment` made it and writes the entry.
-  Future<bool> _pruneEntry(File file, {String? unlessMutex}) async {
-    final exp = _decode(await file.readAsBytes()).expiresAt;
-    if (exp == null || exp > _now) {
-      return false;
-    }
-    if (unlessMutex != null && File(_mutexPath(unlessMutex)).existsSync()) {
-      return false;
-    }
-    await _delete(file);
-    return true;
+  /// The names of the files that this store makes for its entries and locks,
+  /// and while it writes them ([_tempSuffix]): whoever made another knows what
+  /// it is for.
+  static final RegExp _ours = RegExp(
+    r'^[0-9a-f]{40}\.(json|lock)(\.\d+_[0-9a-f_]+\.tmp)?$',
+  );
+
+  /// Deletes the entry in [file] if it expired; whether it did. In the turn of
+  /// its key, in which nobody writes over it.
+  Future<bool> _pruneEntry(File file, {Duration timeout = _lockTimeout}) =>
+      _inTurn(
+        p.basenameWithoutExtension(file.path),
+        () async => _expired(await file.readAsBytes()) && await _delete(file),
+        timeout: timeout,
+      );
+
+  static bool _expired(Uint8List entry) {
+    final exp = _decode(entry).expiresAt;
+    return exp != null && exp <= _now;
   }
 
   Future<bool> _pruneLock(File file) async {
@@ -2139,21 +2274,24 @@ final class FileStore
             current.expiresAt > _now) {
           return false;
         }
-        await _writeLockFile(file, name, owner, ttl);
-        return true;
+        return _writeLockFile(file, name, owner, ttl);
       });
 
   /// Writes the lock file of [name] for [owner], ending [ttl] from now:
-  /// whole, by a rename. Under the lock's mutex.
-  Future<void> _writeLockFile(
+  /// whole, by a rename. Under the lock's mutex. False when the write took as
+  /// long as [ttl], so that the lock is over already, as in
+  /// [ProcessStore.acquireLock]; its file is one that anybody may replace.
+  Future<bool> _writeLockFile(
     File file,
     String name,
     String owner,
     Duration ttl,
   ) async {
+    final from = ProcessClock.now;
+    final end = _now + ttl.inMilliseconds;
     final payload = jsonEncode({
       'o': owner,
-      'e': _now + ttl.inMilliseconds,
+      'e': end,
       // The name, so flushLocks can free the coordinator layer too.
       'n': name,
     });
@@ -2163,9 +2301,11 @@ final class FileStore
         await file.parent.create(recursive: true);
         await temp.writeAsString(payload);
         await _replace(temp, file);
-        return;
+        // The clock may have been set meanwhile, and the next caller goes by it.
+        return ttl <= Duration.zero ||
+            !ProcessStore._ranOut(ttl, from) && end > _now;
       } on FileSystemException {
-        await _delete(temp);
+        await _discard(temp);
         if (attempt >= _attempts) {
           rethrow;
         }
@@ -2218,27 +2358,40 @@ final class FileStore
             current.expiresAt <= _now) {
           return false;
         }
-        await _writeLockFile(file, name, owner, ttl);
-        return true;
+        return _writeLockFile(file, name, owner, ttl);
       });
 
   /// The lock in [file], or null when there is none. A file that is empty
   /// or not a lock counts as held (by nobody) for [lockGrace] after its
   /// last change, since a process of an older version may be writing it,
   /// and as free afterwards.
+  ///
+  /// One that is there and cannot be read (no permission, no file descriptor
+  /// left, a share that is gone) is an error, never a free lock: its holder
+  /// may be at work. One that Windows refuses for the moment another process
+  /// replaces it is tried again, as [_delete] does.
   Future<({String owner, int expiresAt})?> _readLock(File file) async {
-    try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?> && decoded['o'] is String) {
-        return (
-          owner: decoded['o']! as String,
-          expiresAt: decoded['e'] as int? ?? 0,
-        );
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map<String, Object?> && decoded['o'] is String) {
+          return (
+            owner: decoded['o']! as String,
+            expiresAt: decoded['e'] as int? ?? 0,
+          );
+        }
+        break;
+      } on FormatException {
+        break; // Not a lock: below.
+      } on PathNotFoundException {
+        return null;
+      } on FileSystemException catch (error) {
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
       }
-    } on FormatException {
-      // An unreadable lock: below.
-    } on FileSystemException {
-      return null; // Missing.
+      await Future<void>.delayed(Duration(milliseconds: wait));
     }
     try {
       if (await _olderThan(file, lockGrace)) {
@@ -2408,13 +2561,13 @@ final class DatabaseStore
   final String? connection;
 
   /// Laravel's `DatabaseStore::forever` puts the value for ten years
-  /// (315 360 000 s): a relative time that fits the `integer` column of its
-  /// `cache` table on MySQL and MariaDB, where a far-future constant would
-  /// overflow (2038).
+  /// (315 360 000 s): a relative time that fits the `integer` column its
+  /// `cache` table had before 12.55 on MySQL and MariaDB, where a far-future
+  /// constant would overflow (2038).
   static const int foreverTtlSeconds = 315360000;
 
   /// The `expiration` written by [forever] right now: ten years from now,
-  /// or the last second the column holds (2038-01-19), which is nearer from
+  /// or the last second a 32-bit column holds (2038-01-19), which is nearer from
   /// 2028-01-22 on. Once that second has come it would be an entry expired
   /// already: ten years again then, which only a wider column holds, and
   /// a narrow one refuses.
@@ -2647,25 +2800,45 @@ final class DatabaseStore
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (await _insertNew(table, <String, Object?>{
-      'key': key,
-      'value': _encode(value),
-      'expiration': _expiration(ttl),
-    })) {
-      return true;
+    for (var attempt = 1; ; attempt++) {
+      if (await _insertNew(table, <String, Object?>{
+        'key': key,
+        'value': _encode(value),
+        'expiration': _expiration(ttl),
+      })) {
+        return true;
+      }
+      // Not the value, which may be large.
+      final row = await _afterWrite(
+        db
+            .table(table, connection: connection)
+            .select(['expiration'])
+            .where('key', key),
+      );
+      if (row != null) {
+        if (((row['expiration'] as num?)?.toInt() ?? 0) > _now) {
+          return false;
+        }
+        final updated = await _again(
+          () => db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('expiration', '<=', _now)
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }),
+        );
+        if (updated > 0) {
+          return true;
+        }
+      }
+      // Pruned or forgotten since the insert, so there is no value; or
+      // another took it over, which the insert finds.
+      if (attempt == 3) {
+        return false;
+      }
     }
-    // Exists: take over only when expired.
-    final updated = await _again(
-      () => db
-          .table(table, connection: connection)
-          .where('key', key)
-          .where('expiration', '<=', _now)
-          .update(<String, Object?>{
-            'value': _encode(value),
-            'expiration': _expiration(ttl),
-          }),
-    );
-    return updated > 0;
   }
 
   /// One UPDATE, whose count of rows is the answer. MySQL and MariaDB count
@@ -2692,7 +2865,7 @@ final class DatabaseStore
       return false;
     }
     Future<bool> replaceLocked() async {
-      if (await held().lockForUpdate().first() == null) {
+      if (await held().select(['expiration']).lockForUpdate().first() == null) {
         return false;
       }
       await held().update(written);
@@ -2767,17 +2940,25 @@ final class DatabaseStore
     }
   }
 
-  /// Changes only the expiration, so a concurrent `increment` is kept.
+  /// Changes only the expiration, so a concurrent `increment` is kept. An
+  /// entry that has this very end already is found too, as in [refreshLock].
   @override
-  Future<bool> touch(String key, Duration ttl) async =>
-      await _again(
-        () => db
-            .table(table, connection: connection)
-            .where('key', key)
-            .where('expiration', '>', _now)
-            .update(<String, Object?>{'expiration': _expiration(ttl)}),
-      ) >
-      0;
+  Future<bool> touch(String key, Duration ttl) async {
+    final now = _now;
+    final expiration = _expiration(ttl);
+    QueryBuilder held() => db
+        .table(table, connection: connection)
+        .where('key', key)
+        .where('expiration', '>', now);
+    return await _again(
+              () => held().update(<String, Object?>{'expiration': expiration}),
+            ) >
+            0 ||
+        await _afterWrite(
+              held().select(['expiration']).where('expiration', expiration),
+            ) !=
+            null;
+  }
 
   /// Atomic across connections, processes and machines: a compare-and-swap
   /// (`UPDATE ... WHERE value = <read value>`) retried when another writer
@@ -2957,10 +3138,11 @@ final class DatabaseStore
   static final RegExp _digits = RegExp(r'^\s*[+-]?\d+\s*$');
 
   /// One upsert per hit: the row holds the hits as plain digits and the end
-  /// of the window as its expiration. A blocked hit turns `max` into `-max`
-  /// (saturated), so the statement's result alone says whether this hit
+  /// of the window as its expiration. A blocked hit makes the hits negative,
+  /// so the statement's result alone says whether this hit
   /// counted; `RETURNING` reads it back in the same statement (MySQL, which
   /// has none, reads it in the same transaction, where the row stays locked).
+  /// The hits stay what they are, whatever [maxHits] the next call has.
   @override
   Future<({bool allowed, int hits, DateTime resetAt})> hitWindow(
     String key,
@@ -2985,7 +3167,7 @@ final class DatabaseStore
     final e = grammar.wrap('expiration');
     final oldValue = grammar.wrap('$table.value');
     final oldEnd = grammar.wrap('$table.expiration');
-    final hits = 'CAST($oldValue AS $number)';
+    final hits = 'ABS(CAST($oldValue AS $number))';
     // SQLite casts any text (to 0, or its leading digits), where the others
     // refuse the statement: what is no number starts over, as an ended row.
     final ended = dialect == .sqlite
@@ -2995,7 +3177,6 @@ final class DatabaseStore
     // before the expiration is assigned, as in the other dialects.
     final sets =
         "$v = CASE WHEN $ended THEN '1' "
-        'WHEN $hits < 0 THEN $oldValue '
         'WHEN $hits < ? THEN CAST($hits + 1 AS $text) '
         'ELSE CAST(-$hits AS $text) END, '
         '$e = CASE WHEN $ended THEN ? ELSE $oldEnd END';
@@ -3023,7 +3204,7 @@ final class DatabaseStore
     final count = int.parse('${rows.single['value']}');
     return (
       allowed: count > 0,
-      hits: count.abs(),
+      hits: min(count.abs(), maxHits),
       resetAt: _time((rows.single['expiration']! as num).toInt()),
     );
   }
@@ -3071,73 +3252,132 @@ final class DatabaseStore
     await _again(() => db.table(table, connection: connection).delete());
   }
 
+  /// The row that [query] finds, as a write that has just met it did. A
+  /// transaction of MySQL and MariaDB reads rows as they were at its first
+  /// read, but writes to them as they are now, and only a locking read shows
+  /// those. A shared one: other transactions whose insert met the row have a
+  /// shared lock on it too, and would each wait for the other.
+  Future<Map<String, Object?>?> _afterWrite(QueryBuilder query) =>
+      (switch (db.dialectOf(connection)) {
+        .mysql ||
+        .mariadb when db.inTransactionOn(connection) => query.sharedLock(),
+        _ => query,
+      }).first();
+
+  /// Adds to [query] that the row's owner is [owner], byte for byte: the
+  /// collation of the column (Laravel's own table on MySQL has one that knows
+  /// no case and no accents) would take another's lock for this one's.
+  QueryBuilder _ownedBy(QueryBuilder query, String owner) {
+    final column = db.grammarFor(connection).wrap('owner');
+    return query.whereRaw(
+      switch (db.dialectOf(connection)) {
+        .postgres => '$column COLLATE "C" = ?',
+        .sqlite => '$column COLLATE BINARY = ?',
+        // Not a `_bin` collation, which pads with spaces and is one of a
+        // character set, the column's.
+        .mysql || .mariadb =>
+          'CAST(CONVERT($column USING utf8mb4) AS BINARY) = '
+              'CAST(CONVERT(? USING utf8mb4) AS BINARY)',
+      },
+      [owner],
+    );
+  }
+
+  /// The end is computed before the statement, which may wait for another
+  /// connection or for one of the pool: a lock that ran out meanwhile is not
+  /// taken, as in [ProcessStore.acquireLock]. Its row is left for the next
+  /// caller to take over: by then it may be one that this owner took anew.
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
-    final expiration = _lockEnd(ttl);
+    var sent = ProcessClock.now;
+    var end = _lockEnd(ttl);
+    bool kept() => _holds(ttl, sent, end);
+
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
       'owner': owner,
-      'expiration': expiration,
+      'expiration': end,
     })) {
-      return true;
+      return kept();
     }
     // Held: take it over when this owner holds it or it expired.
-    final updated = await _again(
-      () => db
+    final updated = await _again(() {
+      sent = ProcessClock.now;
+      end = _lockEnd(ttl);
+      return db
           .table(lockTable, connection: connection)
           .where('key', name)
           .where((QueryBuilder q) {
-            q.where('owner', owner).orWhere('expiration', '<=', _now);
+            _ownedBy(q, owner).orWhere('expiration', '<=', _now);
           })
-          .update(<String, Object?>{'owner': owner, 'expiration': expiration}),
-    );
+          .update(<String, Object?>{'owner': owner, 'expiration': end});
+    });
     if (updated > 0) {
-      return true;
+      return kept();
     }
     // MySQL and MariaDB count the rows an UPDATE changed, not those it
     // found: the owner taking its lock again within the same second writes
     // the owner and the end the row already has, and changes none (#881).
     // The UPDATE matches any row of this owner, so one that is there now
-    // already held the values it wrote: the lock is this owner's.
-    return db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .where('owner', owner)
-        .exists();
+    // already held the values it wrote: the lock is this owner's, until then.
+    final row = await _afterWrite(
+      db.table(lockTable, connection: connection).where('key', name),
+    );
+    if (row != null) {
+      final until = (row['expiration'] as num?)?.toInt() ?? 0;
+      return row['owner'] == owner &&
+          (ttl <= Duration.zero || until > _now) &&
+          kept();
+    }
+    // Released or pruned since the insert: free.
+    sent = ProcessClock.now;
+    end = _lockEnd(ttl);
+    return await _insertNew(lockTable, <String, Object?>{
+          'key': name,
+          'owner': owner,
+          'expiration': end,
+        }) &&
+        kept();
   }
 
   /// One `UPDATE` of the row that [owner] holds and that has not
   /// expired. MySQL and MariaDB count the rows it changed, not those it
   /// found: a refresh to the end the row already has (within the same
   /// second) changes none, so a row of [owner] with exactly that end
-  /// counts as refreshed too.
+  /// counts as refreshed too. One whose statement took as long as [ttl] is
+  /// false: the new end may have passed.
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final sent = ProcessClock.now;
     final now = _now;
     final expiration = _lockEnd(ttl);
-    QueryBuilder held() => db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .where('owner', owner)
-        .where('expiration', '>', now);
-    if (await _again(
-          () => held().update(<String, Object?>{'expiration': expiration}),
-        ) >
-        0) {
-      return true;
-    }
-    return held().where('expiration', expiration).exists();
+    QueryBuilder held() => _ownedBy(
+      db.table(lockTable, connection: connection).where('key', name),
+      owner,
+    ).where('expiration', '>', now);
+    final refreshed =
+        await _again(
+              () => held().update(<String, Object?>{'expiration': expiration}),
+            ) >
+            0 ||
+        await _afterWrite(held().where('expiration', expiration)) != null;
+    return refreshed && _holds(ttl, sent, expiration);
   }
+
+  /// Whether a lock of [ttl] that was written with [end] by a statement that
+  /// went at [sent] is still one: by the time that has passed, and by the
+  /// clock that the next caller compares [end] with, which may have been set.
+  static bool _holds(Duration ttl, int sent, int end) =>
+      ttl <= Duration.zero || !ProcessStore._ranOut(ttl, sent) && end > _now;
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>
       await _again(
-        () => db
-            .table(lockTable, connection: connection)
-            .where('key', name)
-            .where('owner', owner)
-            .delete(),
+        () => _ownedBy(
+          db.table(lockTable, connection: connection).where('key', name),
+          owner,
+        ).delete(),
       ) >
       0;
 

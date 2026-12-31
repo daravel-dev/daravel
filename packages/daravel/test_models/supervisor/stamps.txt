@@ -1,18 +1,22 @@
 packages/daravel/lib/src/server/process_supervisor.dart
-  1fce0bd9aa93 ProcessSupervisor.swap: Stop.Swap
-  d74e6b1259db ProcessSupervisor._swap: Stop.Swap Stop.Launch Stop.Registered Stop.Resolve
+  68a92351336a ProcessSupervisor.swap: Stop.Swap
+  33974b7eff51 ProcessSupervisor._swap: Stop.Swap Stop.Launch Stop.Registered Stop.Resolve
+  e406f500d22b ProcessSupervisor._launched: Stop.Launch Stop.GiveUp
+  2bb22519e575 ProcessSupervisor._retireLate: Stop.Registered
+  e3559954ea35 ProcessSupervisor._tellTakenOver: Stop.Resolve
+  7c0570ccc4b4 ProcessSupervisor._askToHear: Stop.Resolve
   cee6f7ace1a2 ProcessSupervisor._accepts: Stop.Launch Stop.Respawn
-  0392fd0c39b0 ProcessSupervisor._launch: Stop.Launch Stop.Registered Stop.Respawn Stop.Started
-  0a3b77c7266f ProcessSupervisor._retire: Stop.Retire
+  ba5871182b77 ProcessSupervisor._launch: Stop.Launch Stop.Registered Stop.Respawn Stop.Started
+  025c8ca10650 ProcessSupervisor._retire: Stop.Retire
   433f7946168d ProcessSupervisor._onExit: Stop.Exit Stop.Retire Stop.Drained
   1e3ba885a9ad ProcessSupervisor._crashed: Stop.Exit
   e86f2ea8b1eb ProcessSupervisor._crashLoop: Stop.StopNow
   26bb0f7cd5ee ProcessSupervisor._respawn: Stop.Respawn
-  e5d2bb17b20e ProcessSupervisor._spawn: Stop.Started
+  a1d4c8e1d29a ProcessSupervisor._spawn: Stop.Started
   f987022eb9f3 ProcessSupervisor._onSignal: Stop.StopNow Stop.Second
-  1028fe6823d7 ProcessSupervisor.stop: Stop.StopNow Stop.Tick Stop.Second
+  28a63d280041 ProcessSupervisor.stop: Stop.StopNow Stop.Tick Stop.Second
   c09a2b985a4e ProcessSupervisor._drain: Stop.StopNow Stop.Started Stop.Retire
-  ab7861ba1f0a ProcessSupervisor._finishIfStopped: Stop.Finish
+  cb713f00a232 ProcessSupervisor._finishIfStopped: Stop.Finish
   09b3a3d857a2 ProcessSupervisor._endedHere: Stop.Exit Stop.Retire
 packages/daravel/lib/src/foundation/start_stop.dart
   8c4355fa5933 StartStop.watchParent: Stop.Exit Stop.Retire
@@ -24,10 +28,11 @@ packages/daravel/lib/src/server/supervisor.dart
   33d0eba74df0 Supervisor._onSignal: Stop.StopNow Stop.Second
   9fc974fde443 Supervisor.stop: Stop.StopNow Stop.Tick Stop.Second
   1a19ac4295e1 Supervisor._checkAllStopped: Stop.Finish
-  e7d7655b048e Supervisor._finish: Stop.Finish
-  ae0085a8c5e1 Supervisor._completeDone: Stop.Finish
-  b1b7ac64b2ff Supervisor._runWorker: Stop.Drained
+  0fa7bb974963 Supervisor._finish: Stop.Finish
+  5fbe815639e7 Supervisor._runWorker: Stop.Drained
+packages/daravel/lib/src/server/session_endings.dart
+  4b071ead3006 SessionEndings.finish: Stop.Finish
 packages/daravel/lib/src/http/server_engine.dart
-  df75968a584d ServerEngine._handle: Stop.Accept Stop.Answer
-  01c771193dbd ServerEngine.stop: Stop.Drained
-  328834e2ca05 ServerEngine._drain: Stop.Drained Stop.Tick
+  336124f98375 ServerEngine._handle: Stop.Accept Stop.Answer
+  99203f803484 ServerEngine.stop: Stop.Drained
+  320b19ebe8bb ServerEngine._drain: Stop.Drained Stop.Tick

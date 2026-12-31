@@ -118,7 +118,9 @@ final class Validator {
   /// The answer is held by this validator ([errors], [failed],
   /// [validated]), so a run begun while another is under way is a
   /// [StateError]: make a validator for each.
-  Future<Map<String, List<String>>> run() async {
+  Future<Map<String, List<String>>> run() => _runTo(null);
+
+  Future<Map<String, List<String>>> _runTo(void Function()? ended) async {
     if (_running) {
       throw StateError(
         'This validator is still running. Its errors and validated data are '
@@ -127,13 +129,13 @@ final class Validator {
     }
     _running = true;
     try {
-      return await _run();
+      return await _run(ended);
     } finally {
       _running = false;
     }
   }
 
-  Future<Map<String, List<String>>> _run() async {
+  Future<Map<String, List<String>>> _run(void Function()? ended) async {
     _errors = {};
     _failed.clear();
     _excluded.clear();
@@ -186,6 +188,7 @@ final class Validator {
     for (final hook in _after) {
       await hook(this);
     }
+    ended?.call();
     return errors;
   }
 
@@ -198,11 +201,18 @@ final class Validator {
   /// Runs validation and throws [ValidationException] on failure; returns
   /// only the validated attributes otherwise.
   Future<ValidatedData> validate() async {
-    final errors = await run();
+    // Not as it was: the data is read as the run ends, not when its caller
+    // goes on (1.37).
+    late ValidatedData read;
+    final errors = await _runTo(() {
+      if (_errors!.isEmpty) {
+        read = validated();
+      }
+    });
     if (errors.isNotEmpty) {
       throw ValidationException(errors);
     }
-    return validated();
+    return read;
   }
 
   static bool _excludesUnvalidated = true;

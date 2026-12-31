@@ -13,8 +13,8 @@ lain.
 
 ## Mendefinisikan dan mengecek
 
-Definisikan fitur saat boot, misalnya di service provider atau
-`bootstrap/app.dart`:
+Definisikan fitur saat boot: di `boot` sebuah service provider, atau di
+`withBindings((_) { ... })` di `bootstrap/app.dart`:
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-define -->
 ```dart

@@ -12,7 +12,7 @@ The keys are those of Laravel 12's `config/mail.php`:
 
 ```dotenv
 MAIL_MAILER=smtp              # smtp, log (the default), array, or your own transport
-MAIL_SCHEME=smtp              # smtp (STARTTLS when offered) or smtps (TLS, port 465)
+MAIL_SCHEME=smtp              # smtp (STARTTLS when offered) or smtps (TLS, with MAIL_PORT=465)
 MAIL_HOST=smtp.example.com
 MAIL_PORT=587
 MAIL_USERNAME=postmaster@example.com
@@ -105,7 +105,9 @@ await Mail.to('Ops <ops@example.com>')
 
 Recipients are addresses, `Name <address>` strings, models with an `email`
 (and `name`) attribute, or lists of them. The sender is the envelope's
-`from`, or `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
+`from`, or `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`. A mailable that is sent to one
+recipient and then to another, in a loop, goes to each of them alone; in Laravel
+it collects them, and has to be made anew for each.
 
 Messages are standard MIME: text and HTML as `multipart/alternative`, the
 HTML and what it embeds as `multipart/related`,
@@ -233,9 +235,18 @@ Add `CreateNotificationsTable()` to `bootstrap/migrations.dart`. It is
 Laravel's `make:notifications-table` table (`id` UUID, `type`,
 `notifiable_type`/`notifiable_id`, `data`, `read_at`, timestamps), and it
 is created only when missing, so a database Laravel already migrated works
-as it is. Rows are written as Laravel writes them:
+as it is. A rollback drops it only when it is empty: one with rows stays, since
+they may be Laravel's, and the output has the statement that drops it. PostgreSQL
+locks the table before it looks; on MySQL and MariaDB, and on a connection of
+PostgreSQL at `REPEATABLE READ` or above, stop the application first, for a row
+written between the look and the drop goes with the table. Rows are
+written as Laravel writes them:
 
 - `type` is `App\Notifications\InvoicePaid` (override `databaseType`);
+- `notifiable_id` is a column of whole numbers, as in Laravel's migration.
+  Where the keys of the model are texts (UUIDs, ULIDs, `0007`), make it a text
+  in a migration first, or `0007` reads what `7` was sent:
+  `table.string('notifiable_id', length: 36).change()`;
 - `notifiable_type` is the model's alias in `Relation.morphMap`, else its
   `morphClass` (`App\Models\User`);
 - `data` is JSON;
@@ -256,7 +267,7 @@ the notifiable's private channel, `private-App.Models.User.1` (its
 `morphClass` with dots, then its key), with
 
 ```json
-{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\Notifications\InvoicePaid"}
+{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\\Notifications\\InvoicePaid"}
 ```
 
 from `toBroadcast`, or `toArray` (as in Laravel, `toDatabase` is not used),
@@ -294,7 +305,7 @@ await Mail.to(user).send(OrderShipped(order)); // queued; returns null
 Notifications use the same mixin:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 
-- The `mail` channel queues the rendered mail.
+- The `mail` channel queues the rendered mail, `broadcast` its event.
 - The `database` channel queues the row it will insert. Its id and
   timestamps are those of the moment it was sent.
 - A custom channel can implement `QueueableNotificationChannel`:
@@ -304,8 +315,10 @@ Notifications use the same mixin:
 
 Queued work runs on the framework's own jobs (`daravel:mail`,
 `daravel:notification`), so nothing needs adding to `bootstrap/jobs.dart`.
-`dartisan queue:work` sends them. A mail job is tried 3 times, with 10
-seconds and then 1 minute between attempts.
+`dartisan queue:work` sends them, with `--queue=default,mail` for a `queue`
+of `mail` as above. With `QUEUE_CONNECTION=sync`, the default, the request
+itself sends them, at once. A mail job is tried 3 times, with 10 seconds and
+then 1 minute between attempts.
 
 Inside `DB.transaction` the job is pushed when the transaction commits and
 dropped if it rolls back (`QUEUE_AFTER_COMMIT`, on by default), so a rolled

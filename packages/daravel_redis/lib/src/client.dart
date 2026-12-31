@@ -90,10 +90,14 @@ abstract base class RedisClient {
   /// [RedisConnectionException].
   ///
   /// A blocking command ([blockingTimeout]: `BLPOP`, `XREADGROUP … BLOCK`,
-  /// `WAIT`, ...) runs on a connection of its own, so it does not hold up
+  /// ...) runs on a connection of its own, so it does not hold up
   /// the commands pipelined on the shared one, and its [timeout] defaults
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
+  ///
+  /// `WAIT` and `WAITAOF` ask about the writes of their own connection, so
+  /// alone they throw an [UnsupportedError]: send them behind the write in one
+  /// [pipeline], or on a [dedicated] connection (in a cluster, only there).
   ///
   /// A command that changes the connection for those after it (`MULTI`,
   /// `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, `SELECT`) is not sent: all callers
@@ -270,6 +274,35 @@ abstract base class RedisClient {
   static RedisArgs _byItsSource(RedisScript script, RedisArgs sent) => sent
     ..[0] = 'EVAL'
     ..[1] = script.source;
+
+  /// Whether [error] may be the answer of a script or function that ran: it
+  /// gives any text it likes, after its writes. Then [args] is not sent again;
+  /// the servers' own refusals, which come before the first write, are known
+  /// by their words, from the first to the last. A script that answers with
+  /// the very same ones after a write is taken for refused.
+  static bool _mayHaveRun(RedisArgs args, RedisCommandException error) {
+    final name = args.text(0).toUpperCase();
+    return (name.startsWith('EVAL') || name.startsWith('FCALL')) &&
+        !_refusals.hasMatch(error.message);
+  }
+
+  /// The sentences of Redis (7.4 and before) and Valkey (8). The first two may
+  /// be passed on by a script, whose place the server names behind them (Redis
+  /// 7) or before them: a replica takes no write of a script, so that none came
+  /// before. What else a script passes on may follow its writes.
+  static final RegExp _refusals = RegExp(
+    r'^(?:(?:ERR Error running script \(call to \S+\): @user_script: ?\d+: '
+    '@user_script: ?\\d+: -)?'
+    "(?:READONLY You can't write against a read only (?:replica|slave)|"
+    'MASTERDOWN Link with MASTER is down and '
+    "(?:replica|slave)-serve-stale-data is set to 'no')"
+    r'\.(?: script: \S+, on @user_(?:script|function):\d+\.)? ?|'
+    r'READONLY Can not run script with write flag on readonly replica\.?|'
+    "MASTERDOWN Link with MASTER is down, replica-serve-stale-data is set to "
+    r"'no' and 'allow-stale' flag is not set on the script\.|"
+    r'(?:MOVED|ASK) \d+ \S*:\d+|'
+    r'TRYAGAIN Multiple keys request during rehashing of slot)$',
+  );
 
   static Object? _asItIs(Object? reply) => reply;
   static String? _asText(Object? reply) => reply as String?;
@@ -660,6 +693,7 @@ final class RedisNodeClient extends RedisClient {
   }) {
     if (error is! RedisUnavailableException ||
         !error.fromReplica ||
+        RedisClient._mayHaveRun(command.args, error) ||
         !_leave(connection)) {
       return false;
     }
@@ -831,7 +865,8 @@ final class RedisNodeClient extends RedisClient {
     var apart = false;
     for (final args in commands) {
       final use = ConnectionUse.of(args);
-      if (use == ConnectionUse.takesOver) {
+      if (use == ConnectionUse.takesOver ||
+          use == ConnectionUse.asksBack && identical(args, commands.first)) {
         throw ConnectionUse.refusal(args, cluster: false);
       }
       apart = apart || use != null;
@@ -1060,6 +1095,12 @@ final class RedisClusterClient extends RedisClient {
             slots.fillRange(start, end + 1, '$master:$port');
           }
         }
+        if (slots.every((address) => address.isEmpty)) {
+          // It has not met its cluster, or has left it: another may know.
+          throw const RedisUnavailableException(
+            'CLUSTERDOWN No master serves slots',
+          );
+        }
         _slots = slots;
         _refreshes++;
         final serving = {...slots};
@@ -1076,6 +1117,9 @@ final class RedisClusterClient extends RedisClient {
         }
         lastError = error;
       }
+    }
+    if (lastError case RedisUnavailableException(code: 'CLUSTERDOWN')) {
+      throw lastError;
     }
     throw RedisConnectionException(
       'No node of ${config.redacted} answers CLUSTER SLOTS: $lastError',
@@ -1284,20 +1328,16 @@ final class RedisClusterClient extends RedisClient {
       unawaited(refresh().catchError((Object _) {}));
       rethrow;
     } on RedisCommandException catch (error) {
-      if (redirects >= _maxRedirects) {
+      if (redirects >= _maxRedirects || RedisClient._mayHaveRun(args, error)) {
         rethrow;
       }
       switch (error.code) {
         case 'MOVED' || 'ASK':
           // MOVED 3999 127.0.0.1:6381 (an empty host: the replying node's).
-          final parts = error.message.split(' ');
-          final target = parts.length > 2 ? parts[2] : '';
-          final colon = target.lastIndexOf(':');
-          final to = colon == 0
-              ? '${address.substring(0, address.lastIndexOf(':'))}$target'
-              : target;
+          final to = _redirectedTo(error, address);
           _redirects++;
           if (error.code == 'MOVED') {
+            final parts = error.message.split(' ');
             final moved = int.tryParse(parts.length > 1 ? parts[1] : '');
             if (moved != null && _slots != null) {
               _slots![moved] = to;
@@ -1336,6 +1376,25 @@ final class RedisClusterClient extends RedisClient {
       rethrow;
     }
   }
+
+  /// The `host:port` that [error] (`MOVED` or `ASK`) of the node at [address]
+  /// names.
+  static String _redirectedTo(RedisCommandException error, String address) {
+    final parts = error.message.split(' ');
+    final target = parts.length > 2 ? parts[2] : '';
+    return target.startsWith(':')
+        ? '${address.substring(0, address.lastIndexOf(':'))}$target'
+        : target;
+  }
+
+  /// A connection to the master that [ask], the answer to a command for [key],
+  /// names (`ASK`). It serves the key to whom sends `ASKING` right before each
+  /// command, while the slot is still another's.
+  @internal
+  Future<RedisConnection> dedicatedAt(
+    RedisCommandException ask, {
+    required String key,
+  }) async => _node(_redirectedTo(ask, await _address(slot(key)))).dedicated();
 
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
@@ -1649,8 +1708,10 @@ final class RedisSubscription {
       );
     }
     await _connection?.close();
-    await _messages.close();
-    await _resumed.close();
+    // Not awaited: they end once every listener has heard it, and one that is
+    // paused may never.
+    unawaited(_messages.close());
+    unawaited(_resumed.close());
   }
 }
 

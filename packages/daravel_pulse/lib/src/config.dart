@@ -13,6 +13,7 @@ final class PulseConfig implements ConfigSection {
     this.publishEvery = const Duration(seconds: 5),
     this.nPlusOneThreshold = 5,
     this.queryStormThreshold = 25,
+    this.workQueryThreshold,
     this.poolWaitThreshold = const Duration(milliseconds: 20),
     this.parityDriftThreshold = 5,
     this.storage = 'process',
@@ -44,6 +45,10 @@ final class PulseConfig implements ConfigSection {
     ),
     nPlusOneThreshold: env.integer('PULSE_N_PLUS_ONE_THRESHOLD', 5),
     queryStormThreshold: env.integer('PULSE_QUERY_STORM_THRESHOLD', 25),
+    workQueryThreshold: switch (env.maybeString('PULSE_WORK_QUERY_THRESHOLD')) {
+      null || '' => null,
+      _ => env.integer('PULSE_WORK_QUERY_THRESHOLD'),
+    },
     poolWaitThreshold: Duration(
       milliseconds: env.integer('PULSE_POOL_WAIT_THRESHOLD', 20),
     ),
@@ -105,13 +110,19 @@ final class PulseConfig implements ConfigSection {
   /// (`PULSE_QUEUES`, comma separated).
   final List<String> queues;
 
-  /// One statement this often in a request is listed as an N+1
+  /// One statement this often in a request, a job, a scheduled task or a
+  /// scope that the application names is listed as an N+1
   /// (`PULSE_N_PLUS_ONE_THRESHOLD`).
   final int nPlusOneThreshold;
 
-  /// This many queries in a request are listed as a storm, whatever they are
+  /// This many queries in one of these are listed as a storm, whatever they are
   /// (`PULSE_QUERY_STORM_THRESHOLD`).
   final int queryStormThreshold;
+
+  /// From this many queries on, a job, a scheduled task or a scope that the
+  /// application names is listed, in place of [nPlusOneThreshold] and
+  /// [queryStormThreshold] (`PULSE_WORK_QUERY_THRESHOLD`); null: those two.
+  final int? workQueryThreshold;
 
   /// Queries that waited this long for a connection are listed
   /// (`PULSE_POOL_WAIT_THRESHOLD`, in milliseconds).
@@ -140,6 +151,7 @@ final class PulseConfig implements ConfigSection {
     'publish_seconds': publishEvery.inSeconds,
     'n_plus_one_threshold': nPlusOneThreshold,
     'query_storm_threshold': queryStormThreshold,
+    'work_query_threshold': workQueryThreshold,
     'pool_wait_threshold_ms': poolWaitThreshold.inMilliseconds,
     'parity_drift_threshold': parityDriftThreshold,
     'storage': storage,

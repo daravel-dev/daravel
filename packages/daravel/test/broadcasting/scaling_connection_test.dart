@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 const _tables = [
@@ -96,22 +97,46 @@ void main() {
     });
   });
 
+  test('a rollback there lets nobody write between its look and the '
+      'drop', () async {
+    await within(second, (logs) async {
+      await App.make<Migrator>().run();
+      final other = sqlite3.open('${dir.path}/relay.sqlite');
+      addTearDown(other.close);
+      final refused = <int>[];
+      DB.listen((query) {
+        if (query.sql == 'SELECT 1 FROM "broadcast_cache" LIMIT 1') {
+          try {
+            other.execute(
+              'INSERT INTO broadcast_cache (channel, frame, expires_at) '
+              "VALUES ('late', 'x', 1)",
+            );
+          } on SqliteException catch (error) {
+            refused.add(error.resultCode);
+          }
+        }
+      });
+      await App.make<Migrator>().rollback();
+      expect(refused, [5], reason: 'SQLITE_BUSY, or the row would be lost');
+      expect(await tablesOn('relay'), isEmpty);
+    });
+  });
+
   test('tables an earlier release made on the default connection stay, and '
       'the log says what to run', () async {
     await within(const {}, (_) => App.make<Migrator>().run());
     await within(second, (logs) async {
       expect(await App.make<Migrator>().run(), isEmpty);
       final manager = App.make<DatabaseManager>();
-      final errors = <Object>[];
       final relay = DatabaseBroadcastRelay(
         manager,
         state: DatabaseChannelState(manager, server: 'a', connection: 'relay'),
         connection: 'relay',
-        onError: errors.add,
       );
-      await relay.start((_, _) {});
+      final said = await relay
+          .start((_, _) {})
+          .then((_) => 'it started', onError: (Object error) => '$error');
       await relay.close();
-      final said = '${errors.first}';
       expect(said, contains('connection [relay]'));
       final sql = RegExp('`(delete from migrations [^`]*)`').firstMatch(said);
       expect(sql, isNotNull, reason: said);

@@ -30,7 +30,11 @@ kind: it runs the code itself.)
 Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_HEAP` (1g) and `TLC_TIMEOUT` (100s)
-can be set. All of `mutants.sh` (29 mutants) takes half a minute on two cores.
+can be set.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
+All of `mutants.sh` (29 mutants) takes half a minute on two cores.
 `.github/workflows/models.yml` runs `check.sh` and `mutants.sh` every week, and
 for a pull request that changes a file here; no test suite does.
 
@@ -120,6 +124,9 @@ for a pull request that changes a file here; no test suite does.
 - Nothing about the services of an application, several keys, several
   spellings of one (their counts have tests), the local copies of the cache
   (`ProcessStore`'s near copies), other stores, or how long anything takes.
+- One attempt waits for each answer. In the code several can: each spends one of
+  the hits that it brings, as the first does, until the window ends and also
+  when the lease is over by then.
 - Nothing about more than one process: a limit or a lock of the `process` store
   is one per process.
 - The tests play the traces against the real coordinator and real isolates:

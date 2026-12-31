@@ -45,6 +45,7 @@ import 'src/schema_diff.dart';
 import 'src/stress.dart';
 import 'src/e2e.dart';
 import 'src/mcp_server.dart';
+import 'src/profile_command.dart';
 import 'src/pub_commands.dart';
 import 'src/redis_install.dart';
 import 'src/request_sync.dart';
@@ -58,8 +59,10 @@ export 'src/request_sync.dart';
 export 'src/new_project.dart';
 export 'src/openapi.dart';
 export 'src/package_registry.dart';
+export 'src/profile_command.dart' show ProfileCommand;
 export 'src/pub_commands.dart' hide checkoutNeeds;
-export 'src/project_commands.dart' hide sharedReadsCheck, unixSocketCheck;
+export 'src/project_commands.dart'
+    hide endBuild, sharedReadsCheck, unixSocketCheck;
 export 'src/stubs.dart';
 export 'src/generator.dart';
 export 'src/global_runner.dart';
@@ -79,12 +82,12 @@ export 'src/canonical.dart';
 export 'src/client_flutter.dart';
 export 'src/client_watcher.dart';
 export 'src/db_install.dart';
-export 'src/db_transfer.dart';
+export 'src/db_transfer.dart' hide isOneDatabase;
 export 'src/replication_commands.dart';
 export 'src/route_diff.dart';
 export 'src/route_explain.dart' show RouteExplainCommand;
-export 'src/schema_diff.dart';
-export 'src/stress.dart';
+export 'src/schema_diff.dart' hide bareSqliteType;
+export 'src/stress.dart' hide requestHeaders;
 export 'src/e2e.dart';
 export 'src/mcp_server.dart' hide writeAgentGuidelines;
 export 'src/guide_pages.g.dart' show guidePages;
@@ -136,6 +139,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(AboutCommand(createApp));
     addCommand(ServeCommand(createApp));
     addCommand(ServeSwapCommand(createApp));
+    addCommand(ProfileCommand(createApp));
     addCommand(RouteListCommand(createApp));
     addCommand(RouteExplainCommand(createApp));
     addCommand(RouteDiffCommand(createApp));
@@ -1036,14 +1040,14 @@ final class MigrateStatusCommand extends DaravelCommand {
   });
 }
 
-/// `dartisan migrate:rollback` — rolls back the last batch(es).
+/// `dartisan migrate:rollback` — rolls back the last batch, or the last
+/// `--step` migrations.
 final class MigrateRollbackCommand extends DaravelCommand {
   /// The `dartisan migrate:rollback` command.
   MigrateRollbackCommand(super.createApp) {
     argParser.addOption(
       'step',
-      defaultsTo: '1',
-      help: 'Number of batches to roll back.',
+      help: 'Number of migrations to roll back, in place of the last batch.',
     );
     addForceFlag(argParser);
   }
@@ -1056,9 +1060,9 @@ final class MigrateRollbackCommand extends DaravelCommand {
 
   @override
   Future<int> run() => withApp((app) async {
-    final stepValue = argResults!['step'] as String;
-    final steps = int.tryParse(stepValue);
-    if (steps == null || steps < 1) {
+    final stepValue = argResults!['step'] as String?;
+    final steps = stepValue == null ? null : int.tryParse(stepValue);
+    if (stepValue != null && (steps == null || steps < 1)) {
       usageException('--step must be a positive integer, got "$stepValue".');
     }
     if (refuseInProduction(app, argResults!, name)) {
@@ -1067,7 +1071,7 @@ final class MigrateRollbackCommand extends DaravelCommand {
     final migrator = App.make<Migrator>();
     final rolledBack = await migrateLocked(
       migrator,
-      () => migrator.rollback(steps: steps),
+      () => migrator.rollback(migrations: steps),
     );
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');

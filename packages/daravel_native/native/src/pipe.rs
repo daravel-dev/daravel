@@ -56,6 +56,22 @@ const PARTING: Duration = Duration::from_secs(2);
 /// And for so many bytes: what may have been on its way, not a flood.
 const PARTED: usize = 512 << 10;
 
+/// Has the system find out that the server of a client is gone, which nothing
+/// says when its host or the network between has vanished: after half a minute
+/// without a word it asks three times, ten seconds apart, and what was sent is
+/// sent again for as long in all. The same as `ClientSockets.keepAlive` of
+/// Daravel has it for the sockets of `dart:io`.
+fn keep_alive(sock: &TcpStream) {
+    const IDLE: Duration = Duration::from_secs(30);
+    const BETWEEN: Duration = Duration::from_secs(10);
+    const TIMES: u32 = 3;
+    let sock = socket2::SockRef::from(sock);
+    let times = socket2::TcpKeepalive::new().with_time(IDLE).with_interval(BETWEEN).with_retries(TIMES);
+    let _ = sock.set_tcp_keepalive(&times);
+    #[cfg(target_os = "linux")]
+    let _ = sock.set_tcp_user_timeout(Some(IDLE + BETWEEN * TIMES));
+}
+
 #[derive(PartialEq)]
 enum State {
     Connecting,
@@ -108,9 +124,13 @@ impl Pipe {
     }
 
     /// What is told of a peer that refused what came, when the system has no
-    /// error for it.
+    /// error for it any more: a write may have had it.
     fn refusal(&self) -> u32 {
-        if self.local { PIPE } else { RESET }
+        match &self.out.failed {
+            Some(e) => code(e),
+            None if self.local => PIPE,
+            None => RESET,
+        }
     }
 
     /// Asks the poll for room to write on a socket of this machine, while
@@ -218,8 +238,10 @@ impl Pipes {
         http.census[End::Upgraded as usize] += 1;
         let _ = socket2::SockRef::from(&sock).set_keepalive(true);
         out.send(&mut sock, &[first]);
-        // HTTP may have left something, or have seen the end.
+        // HTTP may have left something, or have seen the end. A write that
+        // failed is told of there too.
         cx.queue.push(Lane::Upgraded, Self::token(k).0);
+        let is_refused = out.failed.is_some();
         self.by_id.insert(id, k);
         self.adopted += 1;
         self.list[k] = Some(Pipe {
@@ -235,7 +257,7 @@ impl Pipes {
             ended: false,
             shut: false,
             told: false,
-            broken: false,
+            broken: is_refused,
             parts: false,
             late: 0,
             last: cx.now,
@@ -324,7 +346,9 @@ impl Pipes {
                 State::Connecting => p.out.keep(b),
                 _ => {
                     p.out.send(&mut p.sock, &[b]);
-                    if let Err(e) = p.watch(Self::token(k), cx) {
+                    if p.out.failed.is_some() {
+                        self.refused(k, cx);
+                    } else if let Err(e) = p.watch(Self::token(k), cx) {
                         self.lost(k, ENDED, code(&e), cx);
                     } else {
                         // It may have taken along what waited before, and the
@@ -335,6 +359,21 @@ impl Pipes {
             }
         }
         Some(())
+    }
+
+    /// The system takes nothing more for it, now or later. No event has to say
+    /// so: the peer may have ended only what it reads, and send on. Dart hears
+    /// of it behind what the peer has said so far, as of any that is broken,
+    /// and of no more than [PARTED].
+    fn refused(&mut self, k: usize, cx: &mut Cx) {
+        let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
+        p.broken = true;
+        if p.state == State::Closing || p.deaf || p.ended || p.paused && p.adopted {
+            let error = p.refusal();
+            return self.lost(k, ENDED, error, cx);
+        }
+        p.paused = false;
+        cx.queue.push(p.lane(), Self::token(k).0);
     }
 
     /// Says [WRITTEN] when nothing waits to be sent.
@@ -371,7 +410,7 @@ impl Pipes {
     pub fn close(&mut self, id: u64, cx: &mut Cx) {
         let closing = self.closing_time.unwrap_or(CLOSING);
         let Some((k, p)) = self.find(id) else { return };
-        if p.state != State::Open || p.out.is_empty() && !p.may_send_on() {
+        if p.state != State::Open || p.out.failed.is_some() || p.out.is_empty() && !p.may_send_on() {
             self.drop(k, cx);
             return;
         }
@@ -396,7 +435,7 @@ impl Pipes {
             self.drop(k, cx);
         } else if !std::mem::replace(&mut p.parts, true) {
             let _ = p.sock.shutdown(Shutdown::Write);
-            p.deadline = cx.now + PARTING;
+            p.deadline = p.last.min(cx.now + PARTING);
         }
     }
 
@@ -439,8 +478,7 @@ impl Pipes {
             };
             p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
-            // A peer that vanished is found some day, as the system sets it.
-            let _ = socket2::SockRef::from(&p.sock).set_keepalive(true);
+            keep_alive(&p.sock);
             let mut local = Vec::with_capacity(18);
             local.extend_from_slice(&local_addr.port().to_le_bytes());
             match local_addr.ip() {
@@ -459,6 +497,9 @@ impl Pipes {
         p.paused &= !p.has_last_words() || p.deaf;
         if e.is_writable() {
             p.go_on(cx.now);
+            if p.out.failed.is_some() {
+                return self.refused(k, cx);
+            }
             if let Err(e) = p.watch(Self::token(k), cx) {
                 return self.lost(k, ENDED, code(&e), cx);
             }
@@ -501,6 +542,11 @@ impl Pipes {
         }
         let mut total = 0;
         loop {
+            // A peer that reads no more may send on for as long as it likes.
+            if p.out.failed.is_some() && p.late >= PARTED {
+                let error = p.refusal();
+                return self.lost(k, ENDED, error, cx);
+            }
             if total >= SCRATCH || !cx.has_room() {
                 cx.queue.push(p.lane(), Self::token(k).0);
                 return;
@@ -546,6 +592,9 @@ impl Pipes {
                 Ok(n) => {
                     cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
                     total += n;
+                    if p.out.failed.is_some() {
+                        p.late += n;
+                    }
                     *cx.budget = cx.budget.saturating_sub(n);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
@@ -557,7 +606,13 @@ impl Pipes {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if p.out.failed.is_some() {
+                        let error = p.refusal();
+                        self.lost(k, ENDED, error, cx);
+                    }
+                    return;
+                }
                 Err(e) => return self.lost(k, ENDED, code(&e), cx),
             }
         }
@@ -604,6 +659,10 @@ impl Pipes {
             // buffer is free; a slow peer may have read a little.
             if p.state == State::Closing {
                 let moves = p.go_on(cx.now);
+                if p.out.failed.is_some() {
+                    self.refused(k, cx);
+                    continue;
+                }
                 if let Err(e) = p.watch(Self::token(k), cx) {
                     self.lost(k, ENDED, code(&e), cx);
                     continue;
@@ -635,6 +694,160 @@ fn code(e: &io::Error) -> u32 {
 mod tests {
     use super::*;
     use crate::batch::Queue;
+
+    /// A peer that reads no more, and sends on: no read ever says so. What it
+    /// has said comes first.
+    #[test]
+    fn a_peer_that_only_reads_no_more_ends_who_writes_to_it() {
+        use crate::core::Core;
+        use std::io::Write;
+        let record = |op: u32, rec: &[&[u8]]| {
+            let rec = rec.concat();
+            [&op.to_le_bytes()[..], &(rec.len() as u32 + 8).to_le_bytes(), &rec].concat()
+        };
+        let id = 9u64.to_le_bytes();
+        let write = |n: usize| record(6, &[&id, &(n as u32).to_le_bytes(), &[0; 4], &vec![1; n]]);
+        // Whether something waits as the peer ends, whether Dart pauses, and
+        // what the peer has said.
+        for (waits, pauses, said) in [
+            (false, false, 0),
+            (false, false, 3),
+            (true, false, 0),
+            (true, false, 3),
+            (false, true, 3),
+            (true, true, 3),
+        ] {
+            let place = std::env::temp_dir().join(format!("dn-{}-deaf", std::process::id()));
+            let l = std::os::unix::net::UnixListener::bind(&place).unwrap();
+            let path = place.as_os_str().as_encoded_bytes();
+            let mut core = Core::new().unwrap();
+            let mut heard = Vec::new();
+            let mut turn = |say: &[u8]| {
+                let mut to = vec![0; 1 << 20];
+                let n = core.turn(say, &mut to, Duration::from_millis(2));
+                let (mut at, u32_at) = (0, |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap()));
+                while at < n as usize {
+                    heard.push((u32_at(at), u32_at(at + 16), u32_at(at + 20)));
+                    at += u32_at(at + 4) as usize;
+                }
+                heard.clone()
+            };
+            turn(&record(5, &[&id, &[0; 4], &[0, 0, path.len() as u8, 1], path]));
+            let (mut peer, _) = l.accept().unwrap();
+            std::fs::remove_file(&place).unwrap();
+            if waits {
+                turn(&write(2_000_000));
+            }
+            if pauses {
+                turn(&record(8, &[&id, &1u32.to_le_bytes()]));
+            }
+            peer.write_all(&vec![7; said]).unwrap();
+            peer.shutdown(Shutdown::Read).unwrap();
+            // As a driver that waits until all is sent.
+            turn(&[write(1), record(10, &[&id])].concat());
+            let end = Instant::now() + Duration::from_secs(2);
+            while turn(&[]).iter().all(|(kind, ..)| *kind != ENDED) {
+                assert!(Instant::now() < end, "it never ends: {waits}, {pauses}, {said}");
+            }
+            let mut all = vec![(OPENED, 0, 0)];
+            if said > 0 {
+                all.push((DATA, 0, said as u32));
+            }
+            all.push((ENDED, PIPE, 0));
+            assert_eq!(turn(&[]), all, "{waits}, {pauses}, {said}");
+            assert_eq!(core.sockets(false), 0);
+        }
+    }
+
+    /// The same peer, and it never stops sending.
+    #[test]
+    fn a_peer_that_reads_no_more_and_sends_on_holds_nobody_up() {
+        use std::io::Write;
+        use std::os::unix::net::UnixListener;
+        let place = std::env::temp_dir().join(format!("dn-{}-flood", std::process::id()));
+        let l = UnixListener::bind(&place).unwrap();
+        let path = place.as_os_str().as_encoded_bytes();
+        let (mut poll, mut events) = (mio::Poll::new().unwrap(), mio::Events::with_capacity(8));
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let registry = poll.registry().try_clone().unwrap();
+        let id = 9u64.to_le_bytes();
+        let rec = [&id[..], &1000u32.to_le_bytes(), &[0, 0, path.len() as u8, 1], path].concat();
+        macro_rules! cx {
+            () => {
+                &mut Cx {
+                    registry: &registry,
+                    batch: &mut batch,
+                    scratch: &mut vec![0; SCRATCH],
+                    budget: &mut (4 * SCRATCH).clone(),
+                    queue: &mut queue,
+                    now: Instant::now(),
+                }
+            };
+        }
+        pipes.connect(&rec, cx!()).unwrap();
+        let (peer, _) = l.accept().unwrap();
+        std::fs::remove_file(&place).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        poll.poll(&mut events, Some(Duration::from_secs(1))).unwrap();
+        events.iter().for_each(|e| pipes.event(e.token().0, e, cx!()));
+        // As much as the system takes, and again whenever something was read.
+        let floods = || while (&peer).write(&[7; SCRATCH]).is_ok() {};
+        floods();
+        peer.shutdown(Shutdown::Read).unwrap();
+        pipes.write(&[&id[..], &1u32.to_le_bytes(), &[0; 4], &[1]].concat(), cx!()).unwrap();
+        let (mut to, mut heard, mut ends) = (vec![0; 1 << 20], 0, Vec::new());
+        for turn in 0.. {
+            let (mut at, n) = (0, batch.take(&mut to) as usize);
+            while at < n {
+                let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
+                match u32_at(at) {
+                    DATA => heard += u32_at(at + 20) as usize,
+                    ENDED => ends.push(u32_at(at + 16)),
+                    _ => {}
+                }
+                at += u32_at(at + 4) as usize;
+            }
+            if pipes.count(false) == 0 {
+                break;
+            }
+            assert!(turn < 100, "it goes on for ever, after {heard} bytes");
+            floods();
+            pipes.serve(Pipes::token(0).0, cx!());
+        }
+        assert_eq!(ends, [PIPE]);
+        assert!((PARTED..PARTED + SCRATCH).contains(&heard), "{heard}");
+    }
+
+    /// A server that vanished is noticed in a minute.
+    #[test]
+    fn a_connected_socket_asks_for_a_sign_of_life() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut poll, mut events) = (mio::Poll::new().unwrap(), mio::Events::with_capacity(8));
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let port = l.local_addr().unwrap().port().to_le_bytes();
+        let rec = [&9u64.to_le_bytes()[..], &1000u32.to_le_bytes(), &port, &[4, 0, 127, 0, 0, 1]].concat();
+        let registry = poll.registry().try_clone().unwrap();
+        let mut cx = Cx {
+            registry: &registry,
+            batch: &mut batch,
+            scratch: &mut vec![0; SCRATCH],
+            budget: &mut SCRATCH.clone(),
+            queue: &mut queue,
+            now: Instant::now(),
+        };
+        pipes.connect(&rec, &mut cx).unwrap();
+        poll.poll(&mut events, Some(Duration::from_secs(1))).unwrap();
+        events.iter().for_each(|e| pipes.event(e.token().0, e, &mut cx));
+        let p = pipes.list[0].as_ref().unwrap();
+        assert!(p.state == State::Open);
+        let sock = socket2::SockRef::from(&p.sock);
+        let secs = Duration::from_secs;
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.tcp_keepalive_time().unwrap(), secs(30));
+        assert_eq!(sock.tcp_keepalive_interval().unwrap(), secs(10));
+        assert_eq!(sock.tcp_keepalive_retries().unwrap(), 3);
+        assert_eq!(sock.tcp_user_timeout().unwrap(), Some(secs(60)));
+    }
 
     /// What waits would never be sent, and Dart would never hear of it.
     #[test]

@@ -109,6 +109,9 @@ void main() {
           'type': request.headers.contentType?.mimeType,
           'body': body,
         });
+        if (request.uri.path == '/damaged') {
+          request.response.headers.set('content-encoding', 'gzip');
+        }
         if (request.uri.path == '/slow') {
           await Future<void>.delayed(const Duration(seconds: 2));
         }
@@ -121,6 +124,61 @@ void main() {
       });
     });
     tearDown(() => server.close(force: true));
+
+    test('an answer that is not compressed as it says is a failed '
+        'connection', () async {
+      await app.run(() async {
+        final url = 'http://127.0.0.1:${server.port}/damaged';
+        final file = File(
+          '${Directory.systemTemp.createTempSync('daravel_gz').path}/a',
+        );
+        addTearDown(() => file.parent.deleteSync(recursive: true));
+        final failed = throwsA(
+          isA<ConnectionException>()
+              .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue)
+              .having((e) => e.isTimeout, 'isTimeout', isFalse),
+        );
+        await expectLater(Http.get(url), failed);
+        await expectLater(Http.sinkToFile(file).get(url), failed);
+        expect(file.parent.listSync(), isEmpty);
+        received.clear();
+        await expectLater(Http.retry(2, delay: Duration.zero).get(url), failed);
+        expect(received, hasLength(2));
+      });
+    });
+
+    test('an interim answer is not taken for the answer', () async {
+      final answered = <Socket>{};
+      final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(hints.close);
+      hints.listen(
+        (socket) => socket.listen((_) async {
+          // The request may come in two pieces: one answer all the same.
+          if (!answered.add(socket)) {
+            return;
+          }
+          socket.write(
+            'HTTP/1.1 103 Early Hints\r\nlink: </a.css>; rel=preload\r\n\r\n',
+          );
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          socket.done.ignore(); // The client has closed it.
+          socket.write(
+            'HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n',
+          );
+        }, onError: (Object _) {}),
+      );
+      await app.run(
+        () => expectLater(
+          Http.post('http://127.0.0.1:${hints.port}/', json: {'a': 1}),
+          throwsA(
+            isA<ConnectionException>()
+                .having((e) => e.message, 'message', contains('103'))
+                .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue),
+          ),
+        ),
+      );
+    });
 
     test('sends headers, query and bodies; reads the response', () async {
       await app.run(() async {
@@ -136,6 +194,29 @@ void main() {
             .asForm()
             .post('orders', json: {'qty': 3});
         expect(form.json('echo'), 'qty=3');
+
+        final nested = await Http.baseUrl(base).asForm().post(
+          'orders',
+          json: {
+            'line_items': [
+              {'price': 'p_1', 'quantity': 2},
+            ],
+            'tags': ['a', 'b c'],
+            'coupon': null,
+            'capture': false,
+          },
+        );
+        expect(Uri.splitQueryString(nested.json('echo')! as String), {
+          'line_items[0][price]': 'p_1',
+          'line_items[0][quantity]': '2',
+          'tags[0]': 'a',
+          'tags[1]': 'b c',
+          'capture': '0',
+        });
+        final typed = await Http.baseUrl(base)
+            .withHeaders({'Content-Type': 'application/vnd.api+json'})
+            .post('/orders', json: {'qty': 2});
+        expect(typed.json('echo'), '{"qty":2}');
 
         final query = await Http.get(
           '$base/search',
@@ -155,7 +236,9 @@ void main() {
         );
         expect(received[0]['type'], 'application/json');
         expect(received[1]['type'], 'application/x-www-form-urlencoded');
-        expect(received[2]['query'], {
+        expect(received[2]['type'], 'application/x-www-form-urlencoded');
+        expect(received[3]['type'], 'application/vnd.api+json');
+        expect(received[4]['query'], {
           'q': ['dart'],
           'tags': ['a', 'b'],
         });

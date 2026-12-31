@@ -25,6 +25,12 @@ dartisan migrate
 dartisan storage:link   # serves the public disk at /storage
 ```
 
+`migrate:rollback` and `migrate:reset` drop the `media` table only when it is
+empty: one with rows may be Laravel's. It stays then, and the output has the
+statement that drops it. After a `migrate:reset` and a `migrate` the numbers of
+your models begin at 1 again, and a new post gets the media of the old one with
+its number. To begin anew use `migrate:fresh`, which drops every table.
+
 ## Models
 
 A model with media mixes in `InteractsWithMedia` and lists a
@@ -71,8 +77,9 @@ final class Post extends Model with InteractsWithMedia {
 `query()` and `findOrFail` are two of the statics `make:model` writes.
 
 `registerMediaConversions` gets the media the conversions are for. While a
-file is added, it is also called with the media not saved yet (its `id`
-null), to check the conversion queue before anything is stored.
+file is added, it is also called with the media not saved yet, to check the
+conversion queue before anything is stored. That media has no `id`, and
+reading it throws: look at `media.exists` first.
 
 A model that soft deletes keeps its media until it is force deleted.
 `post.deletePreservingMedia()` deletes the model and keeps them.
@@ -258,7 +265,8 @@ a user gives cannot reach the application's own network (SSRF):
   nothing is decompressed.
 
 A host that is not found or not public, a refused redirect, a status
-other than 2xx, a compressed response, a failed connection or TLS
+other than 2xx, a `206` that holds only part of the file, a compressed
+response, a failed connection or TLS
 handshake, and a download that takes longer than `MEDIA_DOWNLOADER_TIMEOUT`
 (30 s, from the call to the end of the body; each connection and its TLS
 handshake get `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 s) throw
@@ -424,6 +432,13 @@ when the collection is empty. `Media.setNewOrder([3, 1, 2])` numbers the
 media in that order from 1 (or from its second argument), as Spatie's
 `setNewOrder`.
 
+`media.setAttr('file_name', 'new-name.jpg')` and `await media.save()` rename
+the file on its disk and its conversions too, as in Spatie. The new name is
+cleaned and checked as that of an upload (`FileCannotBeAdded`). In a
+transaction the files under the old name go when it commits. A query
+(`Media.query().where(...).update(...)`) and `saveQuietly()` change the row
+alone.
+
 Each of these reads is a query of its own, so a page of 20 models runs 20
 of them. Load the `media` relation with the page instead, as Spatie reads
 a loaded `media` relation: `getMedia`, `hasMedia`, `getFirstMedia`,
@@ -459,6 +474,10 @@ own, are seen after `load(['media'])`; until then
 media the relation holds, as Spatie's do. A single-file or
 `onlyKeepLatest` collection counts its media in the database, as Spatie
 does with a fresh model, so it keeps its limit whatever is loaded.
+The file that was just added always stays, also when `setOrder` puts it
+before the others; of those the last in order stay. One that still waits for
+its file does not count, for its upload may fail: such a collection then
+holds one more until the next file is added.
 
 ## Conversions
 
@@ -476,7 +495,7 @@ result of the one before, as in Spatie:
 | `crop(w, h, CropPosition.top)` | A cut-out at a position |
 | `quality(85)` | JPEG quality (75 by default, as GD) |
 | `format(ImageFormat.png)` | PNG, GIF, BMP or TIFF instead of JPEG |
-| `keepOriginalImageFormat()` | PNG from a PNG and GIF from a GIF; the conversion's `format` from any other file |
+| `keepOriginalImageFormat()` | JPEG, PNG and GIF keep their format, WebP and AVIF become JPEG; the conversion's `format` from any other file |
 | `greyscale()`, `blur(10)` | Filters |
 
 JPEG, PNG, GIF, WebP, BMP and TIFF files are converted, after their EXIF
@@ -714,8 +733,13 @@ minutes is some 30 times what the conversions of a media at the default
 three to five conversions of a 40 MP photo); raise it with the pixel
 limit, or set 0 for no limit, as in 1.29. In code the limit is
 `MediaLibraryConfig(conversionTimeout:)`, where null sets no limit. A
-`convertImage` call has no limit. With the wait bounded by the queue
-alone, a `nonQueued()` upload behind files that each run to the timeout
+`convertImage` call has no limit. The job of queued conversions may take a
+minute more than the limit, for the wait and the files, and an hour without
+one; `queue:work --timeout` goes before that. At the defaults that is 180 seconds,
+above the 90 of `QUEUE_RETRY_AFTER`, so each worker logs one warning (`may run for
+180s`). The job does not run twice for that, since the worker keeps it reserved; to
+be rid of the warning, set `QUEUE_RETRY_AFTER` above it, to 200, say. With the wait
+bounded by the queue alone, a `nonQueued()` upload behind files that each run to the timeout
 waits for all of them, two at a time: at the defaults up to 32 x 120
 seconds, about an hour. `HTTP_REQUEST_TIMEOUT` (30 seconds by default)
 answers the request by then, while its conversions go on waiting for
@@ -752,7 +776,24 @@ waits about a minute; each waiting media holds its original in memory.
 | Command | What it does |
 | :-- | :-- |
 | `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]` | Generates the conversions again, after their definitions changed |
-| `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row |
+| `media:clean [--disk] [--dry-run] [--force]` | Deletes conversions no model defines any more and media directories without a row; in production only with `--force` |
+
+`media:clean` may run while files are added. It deletes a directory only when
+it is named after an id that no row of `media` has, whatever disk that row
+names, and looks like one of the library: exactly one file, and beside it
+nothing but `conversions` and Spatie's `responsive-images`. One with a file
+written within the last hour stays too, since the row of an upload in a
+transaction is not to be seen before the commit; the next run takes it. Each
+directory without a row that stays is listed as `Left`, with the reason.
+Conversions on a disk of their own (`conversions_disk`) have no file beside
+them, so what is left of them there is deleted by hand.
+
+> **A directory of another application that looks exactly like one of the
+> library is deleted.** `2024/report.pdf`, alone in `2024/`, is a media whose
+> row is gone as far as the command can see. On a disk that holds more than
+> media, give the library a directory of its own with `MEDIA_PREFIX` from the
+> start (files that are there do not move with it), or a disk of its own, and
+> look at `--dry-run` first.
 
 ## Settings
 

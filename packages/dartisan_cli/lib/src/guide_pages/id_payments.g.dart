@@ -72,7 +72,13 @@ void checkoutRoutes(Router router) {
 
 `amount` ditulis dalam satuan utama mata uangnya; setiap gateway
 mengonversinya sesuai API-nya (unit terkecil untuk Stripe, rupiah bulat
-untuk Midtrans). Pembayaran dicatat sebagai
+untuk Midtrans). Tidak ada yang dibulatkan: `amount` atau harga item dengan
+desimal lebih banyak daripada yang diterima mata uang atau gateway-nya menjadi
+`ArgumentError` yang menyebut namanya (dua desimal, tanpa desimal untuk mata
+uang seperti JPY, dan rupiah bulat di Midtrans). Jumlah semua `items` harus sama dengannya, termasuk ongkos
+kirim: Stripe menagih jumlah `items`, sehingga `amount` yang lain menjadi
+`ArgumentError` sebelum Stripe ditanya (tanpa `items`, seluruh `amount` menjadi satu
+baris), dan Midtrans menolaknya. Pembayaran dicatat sebagai
 `pending` sebelum gateway ditanya, lalu dilengkapi dengan jawabannya. Tamu mendapat
 401, dan `order_id` yang tidak dikirim atau tidak menunjuk order apa pun
 mendapat 422 atau 404, sebelum gateway mana pun dipanggil.
@@ -119,7 +125,7 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   sudah dibayar; invoice yang uangnya dikembalikan tetap terlihat dibayar di
   Xendit), dan Midtrans mengganti token sebuah order selama metode
   pembayaran belum dipilih. Di route dengan
-  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), error yang sudah dijawab
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), 5xx yang sudah dijawab
   aplikasi Anda tetap menjadi jawaban untuk `Idempotency-Key` itu: client
   mengirim key baru untuk percobaan tersebut.
 - **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
@@ -195,18 +201,20 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    1 + 4 panggilan keluar per batch. `transaction_id` berbeda kelima saat
    batch yang menunggu penuh dijawab 429 dengan `Retry-After: 1`, yang
    diulang Midtrans. Tiap notifikasi untuk order lain membuat panggilannya
-   sendiri; `HTTP_MAX_IN_FLIGHT` membatasi jumlah yang berjalan serentak.
+   sendiri; `HTTP_MAX_IN_FLIGHT` (tanpa batas sebelum Anda men-set-nya)
+   membatasi jumlah yang berjalan serentak.
    Jawaban yang selesai tidak disimpan sebagai cache. Pengirim yang
    memegang satu notifikasi bertanda tangan sah untuk sebuah order bisa
    terus mengisi keempat tempat itu dengan transaction id palsu: terukur
    dengan delapan pengirim, pengiriman sah berjarak 150 ms semuanya dijawab
    429 selama banjir berlangsung dan diterapkan begitu banjir berhenti
    (Midtrans mengulang 429). Atur pembatasan laju masuk melalui
-   `Payment.webhookRoutes(middleware: ...)` dan perhitungkan panggilan
+   `withPayments(middleware: ...)` dan perhitungkan panggilan
    status keluar serta ketersediaan gateway; bila `throttle` dipasang di
    sana, jawaban 429 itu ikut memakan kuotanya seperti permintaan lain.
-   Izinkan HTTPS keluar ke `api.midtrans.com` pada produksi atau
-   `api.sandbox.midtrans.com` pada sandbox.
+   Izinkan HTTPS keluar ke `api.midtrans.com` dan, untuk checkout,
+   `app.midtrans.com` pada produksi, atau `api.sandbox.midtrans.com` dan
+   `app.sandbox.midtrans.com` pada sandbox.
 2. **Diterapkan sekali.** Id-nya masuk ke `payment_webhook_logs` (unik per
    gateway) dalam transaksi yang sama dengan perubahannya. Setelah sebuah
    notifikasi menggerakkan pembayaran, pengiriman ulangnya dijawab
@@ -223,9 +231,12 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    lain atau jumlah lain tidak mengubah apa pun, mengirim event
    `PaymentAmountMismatch`, dan meninggalkan error di log. Tanpa mata uang,
    hanya jumlahnya yang dibandingkan.
-4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
+4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`, `refunded`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
-   `refunded`. `pending` yang terlambat setelah `paid` diabaikan.
+   `refunded`. `pending` yang terlambat setelah `paid` diabaikan. Hanya Midtrans
+   yang memberitahukan refund, untuk seluruh jumlah: refund di Stripe atau Xendit,
+   atau refund sebagian, tidak mengubah apa pun di sini dan tidak mengirim
+   `PaymentRefunded`.
 5. **Dicocokkan dengan pembayaran di catatan.** Satu order bisa punya dua
    pembayaran di Stripe atau Xendit, misalnya karena jawaban checkout pertama
    hilang. Bila pembayaran yang lain dibayar lebih dulu, pembayaran itu
@@ -303,6 +314,19 @@ setelan yang belum ada: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
 
 Notifikasi bisa saja hilang. `dartisan payment:check ORDER-42` menanyakan
 status pembayaran ke gateway lalu menerapkannya dengan cara yang sama.
+
+Midtrans baru membuat transaksi setelah pelanggan memilih metode pembayaran di
+halaman Snap. Tentang pelanggan yang pergi sebelum itu Midtrans tidak tahu apa pun:
+tidak ada notifikasi, `payment:check` tidak menemukan perubahan, dan pembayarannya
+tetap `pending`. `PaymentExpired` tidak akan datang, jadi kembalikan stoknya
+sendiri, tetapi baru setelah tidak ada lagi yang bisa membayar: lama halaman itu
+bisa dibayar adalah pengaturan akun Midtrans Anda, dan metode yang dipilih pada
+menit terakhir masih punya batas waktunya sendiri setelah itu. Pembayaran bisa juga
+`pending` karena sebab lain, misalnya notifikasi yang hilang: jalankan dulu
+`payment:check` untuk order itu. Bila akhirnya tetap dibayar, `PaymentPaid` datang
+untuk order yang sudah Anda akhiri: periksa order itu di listener-nya, dan
+kembalikan uang untuk yang tidak bisa Anda kirim.
+
 Dengan Midtrans, order dicari lewat id-nya dan, bila Midtrans tidak
 mengenalnya, lewat referensi yang tersimpan: untuk order Snap yang belum
 pernah menerima notifikasi, referensi itu adalah token Snap, yang berarti

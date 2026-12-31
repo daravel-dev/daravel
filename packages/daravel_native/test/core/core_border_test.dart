@@ -13,10 +13,12 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/core.dart' show CoreSocketEvents;
 import 'package:daravel_native/src/core/stream_socket.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
+import '../support/without_stderr.dart';
 
 const _soon = Duration(seconds: 2);
 
@@ -218,6 +220,58 @@ void main() {
     );
   });
 
+  test('a core that closes while a name of two addresses connects ends that '
+      'once, and tells its other sockets', () async {
+    await serve((_) {}); // Has the isolate's core, so the next is another.
+    final own = NativeCore.forServer()!;
+    final peer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(peer.close);
+    peer.listen((socket) => socket.listen(null, onError: (Object _) {}));
+    final open = await CoreSocket.connect(own, '127.0.0.1', peer.port);
+    final heard = open.drain<void>().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    final here = InternetAddress.loopbackIPv4;
+    final pending = CoreSocket.connectAny(own, [here, here], peer.port, _soon);
+    final ended = expectLater(
+      pending.timeout(_soon),
+      throwsA(isA<SocketException>()),
+    );
+    expect(own.close, returnsNormally);
+    await ended;
+    expect(await heard.timeout(_soon), isA<SocketException>());
+  });
+
+  test('a listener that throws as its core closes keeps no other from hearing '
+      'of it', () async {
+    await serve((_) {});
+    final own = NativeCore.forServer()!;
+    final told = <int>[];
+    final errors = <Object>[];
+    runZonedGuarded(() {
+      for (var i = 0; i < 3; i++) {
+        own.connectSocket(
+          InternetAddress.loopbackIPv4,
+          1,
+          _soon,
+          CoreSocketEvents(
+            opened: (error, _) {
+              told.add(error);
+              throw StateError('$i');
+            },
+            data: (_) {},
+            ended: (_) {},
+            written: () {},
+          ),
+        );
+      }
+      own.close();
+    }, (error, _) => errors.add(error));
+    expect(told, [for (var i = 0; i < 3; i++) isNot(0)]);
+    expect(errors, hasLength(3));
+  });
+
   for (final how in ['close', 'close, then forceClose', 'forceClose']) {
     test('$how of the second server of an isolate: what an upgraded '
         'connection was sent last arrives', () async {
@@ -320,6 +374,70 @@ void main() {
       );
       expect(await say(server.port, post), 'mine');
     });
+  });
+
+  group('a body that was there before somebody listened, and is answered as '
+      'its end is told,', () {
+    final post =
+        'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 32\r\n\r\n${'x' * 32}';
+    final ways = <String, void Function(Stream<List<int>>, void Function())>{
+      'listen': (body, then) => body.listen((_) {}, onDone: then),
+      'onDone of the subscription': (body, then) =>
+          body.listen((_) {}).onDone(then),
+      'asFuture': (body, then) =>
+          body.listen((_) {}).asFuture<void>().then((_) => then()),
+      'a transformer': (body, then) => body
+          .transform<List<int>>(
+            StreamTransformer.fromHandlers(
+              handleDone: (sink) {
+                then();
+                sink.close();
+              },
+            ),
+          )
+          .listen((_) {}),
+      // It has all of the body, and does not wait for the end.
+      'cancel': (body, then) {
+        late final StreamSubscription<List<int>> reads;
+        reads = body.listen((bytes) {
+          expect(bytes, hasLength(32));
+          unawaited(reads.cancel());
+          then();
+        });
+      },
+    };
+    for (final MapEntry(key: name, value: listen) in ways.entries) {
+      Future<ServerTransportListener> serveLate(
+        void Function(ServerTransportExchange exchange) then,
+      ) async {
+        late final ServerTransportListener server;
+        return server = await serve((exchange) async {
+          final body = exchange.bodyStream;
+          if (body == null) return exchange.respond(_whole('second')).ignore();
+          // The request of another connection, which comes behind the body.
+          expect(await say(server.port, getAndClose), endsWith('second'));
+          listen(body, () => then(exchange));
+        });
+      }
+
+      test('keeps the connection ($name)', () async {
+        final server = await serveLate(
+          (exchange) => exchange.respond(_whole('first')).ignore(),
+        );
+        final got = await say(server.port, '$post$get', until: 'second');
+        expect(got, isNot(contains('connection: close')));
+        expect(got, endsWith('second'));
+      });
+
+      test('lets the request be upgraded ($name)', () async {
+        final server = await serveLate(
+          (exchange) => (exchange as ServerTransportUpgradable)
+              .detach(utf8.encode('mine'))
+              .destroy(),
+        );
+        expect(await say(server.port, post), 'mine');
+      });
+    }
   });
 
   group('an answer that cannot be sent', () {
@@ -783,6 +901,79 @@ void main() {
     expect(await heard.timeout(_soon), isA<SocketException>());
     expect(logged.single, contains('connections of its clients'));
     expect(await say(server.port, getAndClose), endsWith('here'));
+  });
+
+  test(
+    'a server that has to warn of another process on its port, and can '
+    'neither log nor say it on stderr, serves',
+    () async {
+      final other = await Process.start(Platform.resolvedExecutable, [
+        'test/fixtures/shared_port_server.dart',
+      ]);
+      addTearDown(() => other.kill(ProcessSignal.sigkill));
+      final port = int.parse(
+        await other.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first,
+      );
+      final container = Container()
+        ..singleton<Logger>((_) => throw StateError('no log'));
+      IOOverrides.global = WithoutStderr();
+      addTearDown(() => IOOverrides.global = null);
+      await container.runScoped('test', (_) async {
+        final server = await CoreTransport().bind(
+          ServeOptions(host: '127.0.0.1', port: port, shared: true),
+          (exchange) => exchange.respond(_whole('here')),
+        );
+        addTearDown(server.forceClose);
+        expect(core.isBeside, isTrue);
+        other.kill(ProcessSignal.sigkill);
+        await other.exitCode;
+        expect(await say(port, getAndClose), endsWith('here'));
+      });
+    },
+    testOn: 'linux',
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  group('an answer says one thing of the connection, also when the core '
+      'closes it for a stop, though the application says', () {
+    for (final isChecked in [true, false]) {
+      for (final (said, other) in [
+        ('keep-alive', null),
+        ('Keep-Alive, Upgrade', 'Upgrade'),
+        ('upgrade', 'upgrade'),
+        ('close', null),
+        ('close, X-Private', 'X-Private'),
+        ('X-Private, Keep-Alive', 'X-Private'),
+      ]) {
+        test('$said${isChecked ? '' : ', in a list it may change'}', () async {
+          final held = Completer<ServerTransportExchange>();
+          final server = await serve(held.complete);
+          final got = say(server.port, get);
+          final exchange = await held.future;
+          final closed = server.close();
+          final headers = Headers()..add('connection', said);
+          if (!isChecked) headers.entries;
+          await exchange.respond(
+            ServerTransportResponse(
+              status: 200,
+              headers: headers,
+              bytes: utf8.encode('here'),
+              close: said.startsWith('X-Private'),
+            ),
+          );
+          final fields = [
+            for (final line in (await got).split('\r\n'))
+              if (line.toLowerCase().startsWith('connection: '))
+                line.substring(12),
+          ];
+          expect(fields, ['close', ?other]);
+          await closed;
+        });
+      }
+    }
   });
 
   group('requests that came with the one that ends it all are not served', () {

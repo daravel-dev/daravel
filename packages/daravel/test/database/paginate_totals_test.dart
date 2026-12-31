@@ -88,6 +88,147 @@ void paginationTotalTests(DatabaseOpener open) {
     ]);
   });
 
+  test('a raw aggregate is the one row it gives, of no rows too', () async {
+    for (final (from, n) in [(0, 8), (99, 0)]) {
+      final page = await db
+          .table('total_items')
+          .where('id', '>', from)
+          .selectRaw('COUNT(*) AS n')
+          .paginate(page: 1, perPage: 3);
+      expect(page.items, [
+        {'n': n},
+      ]);
+      expect((page.total, page.lastPage, page.hasMorePages), (1, 1, false));
+    }
+  });
+
+  test(
+    'an aggregate beside a subquery is one row, one in it is none',
+    () async {
+      Future<(int, int)> total(String sql) async {
+        final page = await db
+            .table('total_items')
+            .selectRaw(sql)
+            .paginate(page: 1, perPage: 3);
+        return (page.total, page.items.length);
+      }
+
+      expect(await total('COUNT(*) AS n, (SELECT 1) AS marker'), (1, 1));
+      expect(await total("COUNT(*) AS n, 'OVER (' AS marker"), (1, 1));
+      expect(await total('(SELECT COUNT(*) FROM total_parts) AS n, id'), (
+        8,
+        3,
+      ));
+      expect(await total("id, 'count(x)' AS marker"), (8, 3));
+    },
+  );
+
+  test(
+    'a window function leaves the rows, which are counted as ever',
+    () async {
+      final read = <String>[];
+      db.listen((query) => read.add(query.sql));
+      final page = await db
+          .table('total_items')
+          .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
+          .selectRaw(
+            'total_items.id, total_parts.id, COUNT(*) OVER (ORDER BY '
+            'total_parts.id) AS n, SUM(n) OVER () AS m',
+          )
+          .paginate(page: 1, perPage: 3);
+      expect((page.total, page.items.length), (4, 3));
+      expect(read.first.toLowerCase(), isNot(contains('from (')));
+    },
+  );
+
+  test('the aggregates that PostgreSQL has beside the common ones', () {
+    for (final (sql, one) in [
+      ('BOOL_AND(active) AS a', true),
+      ('every(active)', true),
+      ('stddev_pop(n)', true),
+      ('percentile_cont(0.5) WITHIN GROUP (ORDER BY n)', true),
+      ('count(*) FILTER (WHERE n > 1) AS c', true),
+      ('count(*) FILTER (WHERE n > 1) OVER () AS c', false),
+      ('SUM(COUNT(*)) OVER ()', true),
+      ('account(n)', false),
+      ('n /* count(*) */', false),
+      ('pg_catalog.count(*) AS c', true),
+      ('count /* audit */ (*) AS c', true),
+      ('max(n, 0) AS c', true),
+      ('n, "pg_catalog" . sum(n) OVER () AS c', false),
+    ]) {
+      expect(QueryGrammar.givesOneRow(RawExpression(sql)), one, reason: sql);
+    }
+  });
+
+  test("SQLite's max() and min() of several values are none", () {
+    for (final (sql, one) in [
+      ('max(n, (SELECT 0)) AS c', false),
+      ("min(n, ')', 1)", false),
+      ('max(coalesce(n, 0))', true),
+      ('max(count(*), 1)', true),
+      ('max(n, 0), sum(n)', true),
+      ('total(n)', true),
+    ]) {
+      expect(
+        QueryGrammar.givesOneRow(RawExpression(sql), dialect: .sqlite),
+        one,
+        reason: sql,
+      );
+    }
+  });
+
+  test("one in MySQL's comment or string is none", () async {
+    const texts = [
+      'total_items.id, total_parts.id # count(*)\n',
+      r"total_items.id, total_parts.id, 'it\'s count(*)' AS label",
+    ];
+    for (final sql in texts) {
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        final column = RawExpression(sql);
+        expect(
+          QueryGrammar.givesOneRow(column, dialect: dialect),
+          isFalse,
+          reason: sql,
+        );
+      }
+      if (db.grammarFor().dialect.isMySqlFamily) {
+        final page = await db
+            .table('total_items')
+            .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
+            .selectRaw(sql)
+            .paginate(page: 1, perPage: 3);
+        expect((page.total, page.items.length), (4, 3), reason: sql);
+      }
+    }
+    // A string ends there on the others.
+    const ended = RawExpression(r"'\', count(*)");
+    expect(QueryGrammar.givesOneRow(ended, dialect: .postgres), isTrue);
+  });
+
+  test('an aggregate behind the name of its schema is one row', () async {
+    if (db.grammarFor().dialect != SqlDialect.postgres) {
+      return;
+    }
+    final page = await db
+        .table('total_items')
+        .selectRaw('pg_catalog.count(*) AS n')
+        .paginate(page: 1, perPage: 3);
+    expect((page.total, page.lastPage, page.hasMorePages), (1, 1, false));
+  });
+
+  test('a raw column that is none is counted as ever', () async {
+    final read = <String>[];
+    db.listen((query) => read.add(query.sql));
+    final page = await db
+        .table('total_items')
+        .selectRaw('n + 1 AS counted')
+        .orderBy('id')
+        .paginate(page: 1, perPage: 3);
+    expect((page.total, page.lastPage), (8, 3));
+    expect(read.first.toLowerCase(), isNot(contains('from (')));
+  });
+
   QueryBuilder items() =>
       db.table('total_items').where('total_items.id', '<', 7);
 

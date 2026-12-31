@@ -54,6 +54,9 @@ Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (2g, for
 each configuration) and `TLC_TIMEOUT` (465s) can be set.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
 `.github/workflows/models.yml` runs both scripts every week, and for a pull
 request that changes a file here; no test suite does.
 
@@ -177,6 +180,14 @@ and `cursor`. The others are what was mended with it: `unchanged`, `name`,
 - A search that dies between taking a server off the list and looking again
   leaves that server off the list until its next heartbeat; on a cluster the
   same between taking a channel off and looking again, until the next join.
+- A leave whose statement failed is made up for with the next heartbeat. In
+  `Lease` that is a leave which waits before its steps, as any may; that a
+  connection which subscribes again waits for it is for the tests.
+- Who deletes the last rows of a user in SQL looks once more after its commit,
+  and tells that the user is there when they joined elsewhere meanwhile
+  (`_tellBack`). No step stands for that: a leave of theirs between the look and
+  the message would be told first, as in `Rounds.Exact`, until the comparison.
+  What it could not send it sends with the next heartbeat.
 - Several members, channels or applications, and limits of members. That a
   server reads once for all its connections, spreads its channels over the
   period and asks for a hundred at most is for the tests; so is that it reads

@@ -144,6 +144,21 @@ bool _swapsAlone(Env env, int processes) {
   }
 }
 
+/// The setting that leaves the engine of [serve] without a send timeout, or
+/// null when it has one: the native engine takes a setting of its own first.
+String? _sendTimeoutOff(Env env, ServeOptions serve) {
+  const own = 'HTTP_NATIVE_SEND_TIMEOUT';
+  if (serve.engine?.trim() == 'native' &&
+      (env.maybeString(own)?.trim().isNotEmpty ?? false)) {
+    try {
+      return env.duration(own) <= Duration.zero ? own : null;
+    } on EnvException {
+      return null; // The checks of the engine say why it does not start.
+    }
+  }
+  return serve.sendTimeout <= Duration.zero ? 'HTTP_SEND_TIMEOUT' : null;
+}
+
 /// One check of `dartisan doctor`.
 final class DoctorCheck {
   /// A check with [status], [title] and an optional [detail].
@@ -968,26 +983,38 @@ final class DoctorCommand extends DaravelCommand {
     if (root != null) {
       final env = File(p.join(root, '.env'));
       final example = File(p.join(root, '.env.example'));
-      final encrypted = File(p.join(root, '.env.encrypted'));
+      final appEnv =
+          Platform.environment['APP_ENV'] ??
+          (env.existsSync()
+              ? parseEnvKeys(env.readAsStringSync())['APP_ENV']
+              : null) ??
+          '';
+      final encrypted = [
+        for (final name in [
+          '.env.encrypted',
+          if (appEnv.isNotEmpty) '.env.$appEnv.encrypted',
+        ])
+          if (File(p.join(root, name)).existsSync()) name,
+      ];
       final hasKey = EnvironmentEncrypter.keyVariables.any(
         (name) => (Platform.environment[name] ?? '').isNotEmpty,
       );
-      if (encrypted.existsSync()) {
+      for (final name in encrypted) {
         checks.add(
           hasKey
-              ? const DoctorCheck(
+              ? DoctorCheck(
                   CheckStatus.ok,
-                  '.env.encrypted is decrypted in memory at boot',
+                  '$name is decrypted in memory at boot',
                 )
-              : const DoctorCheck(
+              : DoctorCheck(
                   CheckStatus.warning,
-                  '.env.encrypted is present but no key is set',
+                  '$name is present but no key is set',
                   'Set DARAVEL_ENV_ENCRYPTION_KEY (or '
                       'LARAVEL_ENV_ENCRYPTION_KEY) to load it.',
                 ),
         );
       }
-      if (!env.existsSync() && encrypted.existsSync()) {
+      if (!env.existsSync() && encrypted.isNotEmpty) {
         // Configuration comes from the encrypted file.
       } else if (!env.existsSync()) {
         // A container built by `build --docker` has no .env (its
@@ -2285,6 +2312,18 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    if (serve == null ? null : _sendTimeoutOff(app.env, serve)
+        case final name?) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.warning,
+          '$name=0 in production',
+          'A client that takes nothing of its answer keeps it in memory, and '
+              'its request in flight, for as long as it likes. Leave it unset '
+              '(300s), unless a proxy in front ends such a client.',
+        ),
+      );
+    }
     final multipartOff = [
       for (final name in const [
         'HTTP_MULTIPART_MAX_PARTS',
@@ -2601,7 +2640,22 @@ final class BuildCommand extends Command<int> {
     }
     // Only for the build: `dart run` and `dart test` keep the bundled SQLite
     // (tests often use an in-memory database).
+    if (withSqlite) {
+      _withoutLeftHooks(hooksPubspec(paths.root));
+    }
     final restore = withSqlite ? null : useSystemSqlite(paths.root);
+    // A signal would end the process before the `finally` below.
+    final signals = [
+      if (restore != null)
+        for (final signal in [
+          ProcessSignal.sigint,
+          if (!Platform.isWindows) ProcessSignal.sigterm,
+        ])
+          signal.watch().listen((signal) async {
+            await endBuild(_compiler, restore);
+            exit(128 + signal.signalNumber);
+          }),
+    ];
     try {
       for (final target in targets) {
         final out = target == 'bin/server.dart'
@@ -2621,6 +2675,9 @@ final class BuildCommand extends Command<int> {
       }
     } finally {
       restore?.call();
+      for (final signal in signals) {
+        await signal.cancel();
+      }
     }
     // Before the SQLite removal, which then also covers what this copies.
     if (r['with-cli'] as bool) {
@@ -2676,10 +2733,13 @@ final class BuildCommand extends Command<int> {
     return 0;
   }
 
+  /// The `dart build` that runs.
+  Process? _compiler;
+
   /// Runs `dart` with [args], forwarding its output, and explains a failed
   /// SQLite download ([sqliteDownloadHint]).
   Future<int> _runBuild(List<String> args, String root) async {
-    final process = await Process.start(
+    final process = _compiler = await Process.start(
       dartExecutable(),
       args,
       workingDirectory: root,
@@ -2837,17 +2897,65 @@ File hooksPubspec(String root) {
   }
 }
 
+/// Ends an interrupted build: [restore] gives the pubspec back when
+/// [compiler], which reads it, has ended.
+@visibleForTesting
+Future<void> endBuild(Process? compiler, void Function() restore) async {
+  if (compiler != null) {
+    compiler.kill();
+    await compiler.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        compiler.kill(ProcessSignal.sigkill);
+        return compiler.exitCode;
+      },
+    );
+  }
+  restore();
+}
+
 /// Whether [hooksPubspec] already has `sqlite3: source: system`.
 bool systemSqliteConfigured(String root) =>
     RegExp(r'sqlite3:\s*\n\s+source:\s*system')
         .hasMatch(hooksPubspec(root).readAsStringSync());
 
+/// What a build without SQLite adds to the pubspec; the comment tells it from
+/// a section that the project wrote itself.
+const String _hooksOfBuild =
+    '\n\n# From dartisan build --no-sqlite, only while it runs.\n'
+    '$systemSqliteHooks';
+
+/// [_hooksOfBuild] as an editor may have saved it: with the line ends of
+/// Windows, or without the last one.
+final RegExp _savedHooksOfBuild = RegExp(
+  '${RegExp.escape(_hooksOfBuild.trimRight()).replaceAll('\n', r'\r?\n')}'
+  r'(?:\r?\n|$)',
+);
+
+/// The text of [pubspec], after taking out of the file what a build that was
+/// killed left there.
+String _withoutLeftHooks(File pubspec) {
+  final text = pubspec.readAsStringSync();
+  final left = _savedHooksOfBuild.firstMatch(text);
+  if (left == null) {
+    return text;
+  }
+  final own = text.replaceRange(
+    left.start,
+    left.end,
+    left[0]!.startsWith('\r') ? '\r\n' : '\n',
+  );
+  pubspec.writeAsStringSync(own);
+  return own;
+}
+
 /// Adds [systemSqliteHooks] to [hooksPubspec] and returns a function that
-/// restores the file exactly. When the pubspec already has `hooks:`, it must
+/// restores the file exactly, or only takes them out again when somebody
+/// changed the file meanwhile. When the pubspec already has `hooks:`, it must
 /// already say `source: system` (it is never merged); otherwise this throws.
 void Function() useSystemSqlite(String root) {
   final pubspec = hooksPubspec(root);
-  final original = pubspec.readAsStringSync();
+  final original = _withoutLeftHooks(pubspec);
   if (RegExp(r'^hooks:', multiLine: true).hasMatch(original)) {
     if (systemSqliteConfigured(root)) {
       return () {};
@@ -2857,8 +2965,15 @@ void Function() useSystemSqlite(String root) {
       '"sqlite3: source: system" under hooks.user_defines yourself.',
     );
   }
-  pubspec.writeAsStringSync('${original.trimRight()}\n\n$systemSqliteHooks');
-  return () => pubspec.writeAsStringSync(original);
+  final written = '${original.trimRight()}$_hooksOfBuild';
+  pubspec.writeAsStringSync(written);
+  return () {
+    if (pubspec.readAsStringSync() == written) {
+      pubspec.writeAsStringSync(original);
+    } else {
+      _withoutLeftHooks(pubspec);
+    }
+  };
 }
 
 /// Puts dartisan, built by `dart build cli` into [cliBundle], into the
@@ -3449,14 +3564,22 @@ regions.''';
     if (args['reset-regions'] as bool) {
       final paths = ProjectPaths.locate();
       final dryRun = args['dry-run'] as bool;
-      final emptied = resetModelRegions(
-        Directory(paths.models),
-        only: args.rest.isEmpty
-            ? null
-            : Naming.snake(Naming.baseName(args.rest.first)),
-        dryRun: dryRun,
-        files: paths.modelFiles(),
-      );
+      final files = paths.modelFiles();
+      final only = {
+        for (final name in args.rest) Naming.snake(Naming.baseName(name)),
+      };
+      final missing = only.difference({
+        for (final file in files) p.basenameWithoutExtension(file.path),
+      });
+      final emptied = [
+        for (final name in only.isEmpty ? const <String?>{null} : only)
+          ...resetModelRegions(
+            Directory(paths.models),
+            only: name,
+            dryRun: dryRun,
+            files: files,
+          ),
+      ];
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
       }
@@ -3465,7 +3588,10 @@ regions.''';
       } else if (!dryRun) {
         stdout.writeln('Run dartisan model:sync to write them again.');
       }
-      return 0;
+      for (final name in missing) {
+        stdout.writeln('Model [$name] not found.');
+      }
+      return missing.isEmpty ? 0 : 1;
     }
     final inEntry = args[inEntryFlag.substring(2)] as bool;
     if (!inEntry && !(args['boot'] as bool)) {

@@ -561,7 +561,8 @@ final class Blueprint {
   ColumnDefinition id([String name = 'id']) =>
       _add(ColumnDefinition(name, ColumnType.increments));
 
-  /// UUID primary key (client generated). `UUID` on PostgreSQL, and on
+  /// UUID column (client generated), a key only with `.primary()`:
+  /// `table.uuid('id').primary()`. `UUID` on PostgreSQL, and on
   /// MariaDB from 10.7 with the `mariadb` driver; `CHAR(36)` on MySQL and
   /// with the `mysql` driver, as in Laravel. A foreign key needs the type of
   /// the column it refers to: `char('user_id', length: 36)` for one that is
@@ -1410,8 +1411,8 @@ abstract class SchemaGrammar {
     ];
   }
 
-  /// The table constraint of a composite primary [key] in `CREATE TABLE`:
-  /// `CONSTRAINT <name> PRIMARY KEY (...)`.
+  /// The table constraint of a composite primary [key] in `CREATE TABLE`, or
+  /// after `ALTER TABLE ... ADD`: `CONSTRAINT <name> PRIMARY KEY (...)`.
   String compilePrimaryKey(IndexDefinition key) =>
       'CONSTRAINT ${wrap(key.name!)} PRIMARY KEY '
       '(${key.columns.map(wrap).join(', ')})';
@@ -1440,6 +1441,8 @@ abstract class SchemaGrammar {
         'ALTER TABLE $table ADD COLUMN ${compileColumn(column)}',
       for (final column in blueprint.changedColumns)
         ...compileChange(blueprint.table, column),
+      if (blueprint.primaryKey case final key?)
+        'ALTER TABLE $table ADD ${compilePrimaryKey(key)}',
       for (final key in blueprint.foreignKeys)
         'ALTER TABLE $table ADD ${compileForeignClause(blueprint.table, key)}',
       for (final index in [...columnIndexes(blueprint), ...blueprint.indexes])

@@ -54,6 +54,22 @@ Application _workerApp() =>
         )
         .create();
 
+/// An embedded worker that locks row 1 inside a transaction and never ends.
+Application _embeddedApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing'})
+        .withConfig<DatabaseConfig>((_) => _databases())
+        .withLogLevel(LogLevel.critical)
+        .withEmbeddedWorker('holder', (app, _) async {
+          final db = app.container.make<DatabaseManager>();
+          await db.transaction(() async {
+            await (await db.executor()).select(_lock);
+            await Completer<void>().future;
+          });
+          return 0;
+        })
+        .create();
+
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_PG is not set' : null;
 
@@ -75,14 +91,18 @@ void main() {
     }
   });
 
-  /// Whether row 1 is locked by another session: a `NOWAIT` lock fails.
+  /// Whether row 1 is locked by another session: a `NOWAIT` lock is refused
+  /// (55P03). Any other failure is one of the test.
   Future<bool> locked() async {
     try {
       await db.transaction(() async {
         await (await db.executor()).select('$_lock NOWAIT');
       });
       return false;
-    } on Object {
+    } on QueryException catch (error) {
+      if (!'$error'.contains('55P03')) {
+        rethrow;
+      }
       return true;
     }
   }
@@ -96,6 +116,32 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
+
+  test(
+    'an embedded worker killed at the stop while it holds a row lock in a '
+    'transaction leaves no session holding it',
+    () async {
+      final embedded = EmbeddedWorkers(
+        _embeddedApp,
+        roles: const [],
+        custom: const ['holder'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+        terminateSession: (connection, id, proceed) =>
+            db.terminateSession(connection, id, proceed: proceed),
+      );
+      await embedded.start();
+      await until(locked, 'the lock');
+      // Past a session report.
+      await Future<void>.delayed(
+        Supervisor.sessionReportInterval + const Duration(milliseconds: 700),
+      );
+      await embedded.stop(timeout: const Duration(milliseconds: 500));
+      expect(embedded.wasForced, isTrue);
+      await until(() async => !await locked(), 'the lock to be released');
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
 
   test(
     'a worker killed by a rolling restart while a request holds a row lock '

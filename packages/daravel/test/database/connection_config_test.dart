@@ -25,6 +25,35 @@ void main() {
       expect(ConnectionConfig.fromUrl('mariadb://h/app').driver, 'mariadb');
     });
 
+    test('the database name is decoded once, as by withUrl', () {
+      for (final (url, name) in [
+        ('pgsql://db/sales%2541', 'sales%41'),
+        ('pgsql://db/sales%25', 'sales%'),
+        ('pgsql://db/my%20shop', 'my shop'),
+        ('pgsql://db/a%2Fb', 'a/b'),
+      ]) {
+        expect(ConnectionConfig.fromUrl(url).database, name, reason: url);
+        expect(
+          const ConnectionConfig(
+            driver: 'pgsql',
+            database: 'other',
+          ).withUrl(url).database,
+          name,
+          reason: url,
+        );
+      }
+      expect(
+        () => ConnectionConfig.fromUrl('pgsql://u:secret@db/sales%FF'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => '$e',
+            'text',
+            isNot(contains('secret')),
+          ),
+        ),
+      );
+    });
+
     test('SQLite paths', () {
       expect(
         ConnectionConfig.fromUrl(

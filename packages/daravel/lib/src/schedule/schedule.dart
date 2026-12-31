@@ -89,8 +89,9 @@ final class ScheduledTask {
   CronExpression _cron = CronExpression.parse('* * * * *');
   Duration _offset = Duration.zero;
   tz.Location? _location;
-  final List<FutureOr<bool> Function()> _filters = [];
-  final List<FutureOr<bool> Function()> _rejects = [];
+  // Each is given the time the run is for.
+  final List<FutureOr<bool> Function(DateTime at)> _filters = [];
+  final List<FutureOr<bool> Function(DateTime at)> _rejects = [];
   final List<FutureOr<void> Function()> _before = [];
   final List<FutureOr<void> Function()> _after = [];
   final List<FutureOr<void> Function()> _onSuccess = [];
@@ -434,19 +435,20 @@ final class ScheduledTask {
 
   /// Runs only when [filter] returns true.
   ScheduledTask when(FutureOr<bool> Function() filter) =>
-      this.._filters.add(filter);
+      this.._filters.add((_) => filter());
 
   /// Skips the run when [filter] returns true.
   ScheduledTask skip(FutureOr<bool> Function() filter) =>
-      this.._rejects.add(filter);
+      this.._rejects.add((_) => filter());
 
-  /// Runs only between [start] and [end] (`HH:mm`, inclusive).
+  /// Runs only between [start] and [end] (`HH:mm`, inclusive), by the time
+  /// the run is for, also when a slow task before it held it up.
   ScheduledTask between(String start, String end) =>
-      when(() => _inWindow(start, end, _wall(Clock.now())));
+      this.._filters.add((at) => _inWindow(start, end, _wall(at)));
 
   /// Skips the run between [start] and [end] (`'22:00'`, `'06:00'`).
   ScheduledTask unlessBetween(String start, String end) =>
-      skip(() => _inWindow(start, end, _wall(Clock.now())));
+      this.._rejects.add((at) => _inWindow(start, end, _wall(at)));
 
   /// Runs only in the environments [names].
   ScheduledTask environments(List<String> names) => this.._environments = names;
@@ -570,19 +572,21 @@ final class ScheduledTask {
     return best;
   }
 
-  /// Whether the task's environment and filters let it run now.
-  Future<bool> passesFilters(String environment) async {
+  /// Whether the task's environment and filters let the run for [at] (now by
+  /// default) go ahead.
+  Future<bool> passesFilters(String environment, {DateTime? at}) async {
+    final time = at ?? Clock.now();
     final envs = _environments;
     if (envs != null && !envs.contains(environment)) {
       return false;
     }
     for (final filter in _filters) {
-      if (!await filter()) {
+      if (!await filter(time)) {
         return false;
       }
     }
     for (final reject in _rejects) {
-      if (await reject()) {
+      if (await reject(time)) {
         return false;
       }
     }
@@ -879,8 +883,9 @@ final class Scheduler {
   /// What [stop] gives running tasks to finish by default.
   static const Duration defaultDrain = Duration(seconds: 30);
 
-  /// How long a drain that gave up waits for the overlap locks of the
-  /// executions it abandoned to be released, all at once.
+  /// How long the release of a task's lock may take before the next task goes
+  /// on, and how long a drain that gave up waits for the overlap locks of the
+  /// executions it abandoned, all at once.
   static const Duration releaseTimeout = Duration(seconds: 5);
 
   /// The runs under way ([run], each minute's of [work]), as futures that
@@ -933,7 +938,8 @@ final class Scheduler {
   /// time (the run waits for it) unless its task travels the clock itself;
   /// a background tick runs beside the frozen clock and skips the ticks
   /// that come while it is still running.
-  Future<List<TaskRunResult>> run([DateTime? now]) => _track(_run(now));
+  Future<List<TaskRunResult>> run([DateTime? now]) =>
+      _track(_run(now, simulated: _isSimulated(now)));
 
   /// [results] of a run under way, which a drain waits for.
   Future<List<TaskRunResult>> _track(Future<List<TaskRunResult>> results) {
@@ -944,9 +950,14 @@ final class Scheduler {
   }
 
   /// [run]. With [notes], each minute task is noted there as it begins, and
-  /// one that is noted already is left out.
-  Future<List<TaskRunResult>> _run(DateTime? now, {_MinuteNotes? notes}) async {
+  /// one that is noted already is left out. [simulated]: [_isSimulated].
+  Future<List<TaskRunResult>> _run(
+    DateTime? now, {
+    _MinuteNotes? notes,
+    bool simulated = false,
+  }) async {
     final at = (now ?? _clock()).toUtc();
+    final serverUntil = _serverLockEnd(at, simulated: simulated);
     final repeating = [
       for (final task in schedule.tasks)
         if (task.isRepeatable && task.isDue(at)) task,
@@ -965,7 +976,13 @@ final class Scheduler {
       }
       TaskRunResult result;
       try {
-        result = await _runTask(task, at, starting: () => notes?.begin(task));
+        result = await _runTask(
+          task,
+          at,
+          serverUntil: serverUntil,
+          hasBegun: () async => await notes?.hasBegun(task) ?? false,
+          starting: () => notes?.begin(task),
+        );
       } on Object catch (error, stackTrace) {
         result = await _couldNotStart(task, error, stackTrace);
       }
@@ -1247,13 +1264,24 @@ final class Scheduler {
   /// written when none was there; null without a store or when it cannot
   /// be read. A store may answer a failure as a miss (the Redis store does
   /// while its connection is down): writing zero only where there is no
-  /// count tells the two apart, as that write fails too.
+  /// count tells the two apart, as that write fails too. All of it has the
+  /// time of one read.
   Future<int?> _baseline() async {
     final store = signalStore;
     if (store == null) {
       return null;
     }
-    final count = await _generation();
+    return _startCount(store).timeout(
+      _MinuteNotes._patience,
+      onTimeout: () {
+        logger?.error('No answer about the schedule interrupt signal');
+        return null;
+      },
+    );
+  }
+
+  Future<int?> _startCount(CacheRepository store) async {
+    final count = await _count(store.get<int>(interruptKey));
     if (count != null) {
       return count;
     }
@@ -1276,18 +1304,21 @@ final class Scheduler {
       );
       return null;
     }
-    return _generation();
+    return _count(store.get<int>(interruptKey));
   }
 
   /// How many interrupts [signalStore] counted; null without a store, for
   /// a miss, or when it fails, which is logged: delivery is best effort.
   Future<int?> _generation() async {
     final store = signalStore;
-    if (store == null) {
-      return null;
-    }
+    return store == null
+        ? null
+        : _count(store.get<int>(interruptKey).timeout(_MinuteNotes._patience));
+  }
+
+  Future<int?> _count(Future<int?> reading) async {
     try {
-      return await store.get<int>(interruptKey);
+      return await reading;
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not read the schedule interrupt signal',
@@ -1305,7 +1336,7 @@ final class Scheduler {
       return;
     }
     try {
-      await lock.release();
+      await lock.release().timeout(releaseTimeout);
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not release a lock of [${task.name}]',
@@ -1318,16 +1349,27 @@ final class Scheduler {
   /// Runs one task regardless of its schedule (`schedule:test`), as part of
   /// the run started at [at] (default: now), which names the minute of an
   /// `onOneServer` lock.
-  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) =>
-      _runTask(task, at ?? _clock());
+  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) => _runTask(
+    task,
+    at ?? _clock(),
+    serverUntil: _serverLockEnd(at ?? _clock(), simulated: _isSimulated(at)),
+  );
 
   /// [runTask]; [starting] is called right before the execution starts.
   Future<TaskRunResult> _runTask(
     ScheduledTask task,
     DateTime at, {
+    required DateTime serverUntil,
+    Future<bool> Function()? hasBegun,
     void Function()? starting,
   }) async {
-    final begun = await _begin(task, at, starting: starting);
+    final begun = await _begin(
+      task,
+      at,
+      serverUntil: serverUntil,
+      hasBegun: hasBegun,
+      starting: starting,
+    );
     final execution = begun.execution;
     if (execution == null) {
       return begun.skipped!;
@@ -1342,29 +1384,78 @@ final class Scheduler {
   /// ticks of one minute, whether this server took the `onOneServer` lock.
   /// A sub-minute tick passes its minute's end as [deadline]: one whose
   /// filters or locks answer after it does not start (`late`), as one whose
-  /// scheduler was stopped meanwhile does not (`stopping`). [starting] is
-  /// called right before the execution starts.
+  /// scheduler was stopped meanwhile does not (`stopping`). [serverUntil] is
+  /// when the `onOneServer` lock ends ([_serverLockEnd]). [hasBegun] tells, once
+  /// nothing else is awaited, whether another scheduler of this machine has run
+  /// it meanwhile, and [starting] is called right before the execution starts.
+  ///
+  /// A minute that it claimed for `onOneServer` is given back whenever nothing
+  /// starts, for another server, or the next tick here.
   Future<({TaskRunResult? skipped, Future<TaskRunResult>? execution})> _begin(
     ScheduledTask task,
     DateTime at, {
     Map<ScheduledTask, bool>? servers,
     DateTime? deadline,
+    DateTime? serverUntil,
+    Future<bool> Function()? hasBegun,
     void Function()? starting,
   }) async {
-    if (!await task.passesFilters(environment)) {
-      return (skipped: await _skipped(task, 'filter'), execution: null);
+    Lock? claimed;
+    final String skip;
+    var started = false;
+    try {
+      final begun = await _tryBegin(
+        task,
+        at,
+        servers: servers,
+        deadline: deadline,
+        serverUntil: serverUntil ?? _serverLockEnd(at),
+        hasBegun: hasBegun,
+        starting: starting,
+        onClaimed: (lock) => claimed = lock,
+      );
+      if (begun.execution case final execution?) {
+        started = true;
+        return (skipped: null, execution: execution);
+      }
+      skip = begun.skip!;
+    } finally {
+      if (!started && claimed != null) {
+        if (_stop) {
+          servers?[task] = false;
+        } else {
+          servers?.remove(task);
+        }
+        await _releaseLogged(task, claimed);
+      }
+    }
+    return (skipped: await _skipped(task, skip), execution: null);
+  }
+
+  Future<({String? skip, Future<TaskRunResult>? execution})> _tryBegin(
+    ScheduledTask task,
+    DateTime at, {
+    required Map<ScheduledTask, bool>? servers,
+    required DateTime? deadline,
+    required DateTime serverUntil,
+    required Future<bool> Function()? hasBegun,
+    required void Function()? starting,
+    required void Function(Lock server) onClaimed,
+  }) async {
+    if (!await task.passesFilters(environment, at: at)) {
+      return (skip: 'filter', execution: null);
     }
     // Before any lock: a stopped scheduler claims no minute that another
     // server would then leave to it, and a tick whose minute is over
     // contests nothing.
     if (_stop) {
-      return (skipped: await _skipped(task, 'stopping'), execution: null);
+      return (skip: 'stopping', execution: null);
     }
     if (_past(deadline)) {
-      return (skipped: await _skipped(task, 'late'), execution: null);
+      return (skip: 'late', execution: null);
     }
     Lock? lock;
-    Lock? claimed;
+    DateTime? lockUntil;
     if (task.overlapProtected || task.singleServer) {
       final store = lockStore;
       if (store == null) {
@@ -1396,56 +1487,96 @@ final class Scheduler {
       // schedules do not block each other) and is released when the run
       // ends.
       if (task.singleServer && servers?[task] != true) {
-        final server = store.lock(
-          serverLockName(task, at),
-          ttl: const Duration(hours: 1),
-        );
-        final owned = servers?[task] != false && await server.acquire();
+        final left = serverUntil.difference(_clock());
+        if (left < const Duration(seconds: 1)) {
+          return _tooLate(task);
+        }
+        final server = store.lock(serverLockName(task, at), ttl: left);
+        final owned = servers?[task] != false && await _acquire(task, server);
         servers?[task] = owned;
         if (!owned) {
-          return (
-            skipped: await _skipped(task, 'another server'),
-            execution: null,
-          );
+          return (skip: 'another server', execution: null);
         }
-        claimed = server;
+        onClaimed(server);
       }
       if (task.overlapProtected) {
-        lock = store.lock(
-          overlapLockName(task),
-          ttl: task._withoutOverlapping ?? const Duration(hours: 24),
-        );
-        if (!await lock.acquire()) {
-          if (!_stop || claimed == null) {
-            return (skipped: await _skipped(task, 'overlap'), execution: null);
-          }
-          // Return the minute below. The overlap lock is someone else's.
-          lock = null;
+        final ttl = task._withoutOverlapping ?? const Duration(hours: 24);
+        lock = store.lock(overlapLockName(task), ttl: ttl);
+        if (ttl > Duration.zero) {
+          lockUntil = _clock().add(ttl);
+        }
+        if (!await _acquire(task, lock)) {
+          return (skip: _stop ? 'stopping' : 'overlap', execution: null);
         }
       }
     }
-    if (_stop) {
-      // Stopped while its locks were awaited: start nothing new, and give
-      // back the minute it claimed meanwhile for another server to run,
-      // even when the overlap lock cannot be released.
-      if (claimed != null) {
-        servers?[task] = false;
-      }
+    if (await hasBegun?.call() ?? false) {
       await _releaseLogged(task, lock);
-      await _releaseLogged(task, claimed);
-      return (skipped: await _skipped(task, 'stopping'), execution: null);
+      return (skip: 'another scheduler', execution: null);
+    }
+    if (_stop) {
+      // Stopped while its locks were awaited: start nothing new.
+      await _releaseLogged(task, lock);
+      return (skip: 'stopping', execution: null);
     }
     if (_past(deadline)) {
       // Its minute ended while its locks were awaited: the next minute's
       // run takes over.
-      await lock?.release();
-      return (skipped: await _skipped(task, 'late'), execution: null);
+      await _releaseLogged(task, lock);
+      return (skip: 'late', execution: null);
+    }
+    if (task.singleServer && _past(serverUntil)) {
+      // So did the time of the lock that another server may have had.
+      await _releaseLogged(task, lock);
+      return _tooLate(task);
+    }
+    if (_past(lockUntil)) {
+      // Or that of a short overlap lock, which another run may have by now.
+      await _releaseLogged(task, lock);
+      return (skip: 'overlap', execution: null);
     }
     starting?.call();
     final execution = _execute(task, releaseLock: lock);
     _running[execution] = lock;
     unawaited(execution.whenComplete(() => _running.remove(execution)));
-    return (skipped: null, execution: execution);
+    return (skip: null, execution: execution);
+  }
+
+  /// The `onOneServer` lock that another server may have had is gone, and one
+  /// taken now would be in the way of the next day's run.
+  ({String? skip, Future<TaskRunResult>? execution}) _tooLate(
+    ScheduledTask task,
+  ) {
+    logger?.warning(
+      'Scheduled task [${task.name}] came more than '
+      '${_serverLockTime.inHours} hours after its minute, held up by the '
+      'tasks before it or its locks, and does not run: another server may '
+      'have run it.',
+    );
+    return (skip: 'late', execution: null);
+  }
+
+  /// How long the lock store has to answer whether a task has its lock. After
+  /// that the task is one that could not start.
+  static const Duration _lockTimeout = Duration(seconds: 30);
+
+  /// Acquires [lock], or fails after [_lockTimeout] instead of holding up the
+  /// tasks after this one, minute after minute. A lock that comes later is
+  /// given back.
+  Future<bool> _acquire(ScheduledTask task, Lock lock) {
+    final acquiring = lock.acquire();
+    return acquiring.timeout(
+      _lockTimeout,
+      onTimeout: () {
+        acquiring
+            .then((owned) => owned ? _releaseLogged(task, lock) : null)
+            .ignore();
+        throw TimeoutException(
+          'The lock store did not answer for [${lock.name}]',
+          _lockTimeout,
+        );
+      },
+    );
   }
 
   /// Whether [deadline] has passed on the scheduler's clock.
@@ -1476,6 +1607,49 @@ final class Scheduler {
     final t = at.toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     return 'schedule:$digest:${two(t.hour)}${two(t.minute)}';
+  }
+
+  /// How long after the minute of a run that lock ends, however late it is
+  /// taken: another server may come to the task hours later, held up by a slow
+  /// one before it (Laravel keeps it an hour, and runs the task again). Not in
+  /// the same minute of the next day, which has the same name; a run that is
+  /// later than this claims nothing.
+  static const Duration _serverLockTime = Duration(hours: 23);
+
+  /// Whether a run is asked for the time [now] of another minute than the
+  /// clock's.
+  bool _isSimulated(DateTime? now) =>
+      now != null &&
+      !_minuteStart(now.toUtc())
+          .isAtSameMomentAs(_minuteStart(_clock().toUtc()));
+
+  /// When the lock of the run for [at] ends: [_serverLockTime] after the start
+  /// of its minute, on every server alike. A [simulated] run has its time from
+  /// now on, but no longer than to the next minute of that name, which is not
+  /// its own. When it is, less than an hour ahead, the caller's clock is ahead
+  /// of this one: another server asks for the same run.
+  DateTime _serverLockEnd(DateTime at, {bool simulated = false}) {
+    final minute = _minuteStart(at.toUtc());
+    if (!simulated) {
+      return minute.add(_serverLockTime);
+    }
+    final now = _clock().toUtc();
+    var next = DateTime.utc(
+      now.year,
+      now.month,
+      now.day,
+      minute.hour,
+      minute.minute,
+    );
+    if (!next.isAfter(now)) {
+      next = next.add(const Duration(days: 1));
+    }
+    if (next.isAtSameMomentAs(minute) &&
+        next.difference(now) < const Duration(hours: 1)) {
+      return minute.add(_serverLockTime);
+    }
+    final end = now.add(_serverLockTime);
+    return next.isBefore(end) ? next : end;
   }
 
   /// Dispatches a scheduler event; a listener that throws is logged and
@@ -1511,7 +1685,10 @@ final class Scheduler {
         Object? disposeError;
         final taskError = await container.runScoped<Object?>(
           'schedule',
-          (_) => _executeInScope(task),
+          (scope) {
+            scope.work = task.name;
+            return _executeInScope(task);
+          },
           onUncaughtError: (uncaught, stackTrace) {
             if (uncaught is! ScopeDisposeException) {
               outer.handleUncaughtError(uncaught, stackTrace);
@@ -1537,7 +1714,7 @@ final class Scheduler {
       }
     } finally {
       try {
-        await releaseLock?.release();
+        await releaseLock?.release().timeout(releaseTimeout);
       } on Object catch (releaseError, stackTrace) {
         logger?.error(
           'Could not release the overlap lock of [${task.name}]',
@@ -1645,7 +1822,7 @@ final class Scheduler {
   /// [signalStore] as it begins; a scheduler started on the same machine
   /// within the minute, after this one or beside it, leaves out those that
   /// are noted and runs the others, without waiting for one that still runs
-  /// in the other scheduler. When in doubt it runs a task again
+  /// in the other scheduler; and so does this one with what that one began. When in doubt it runs a task again
   /// rather than losing it: without a store the new one can read (one in the
   /// process's memory, one that is down, a machine with another host name),
   /// and for tasks that cannot be told apart (closures without a name).
@@ -1656,7 +1833,9 @@ final class Scheduler {
   /// included, for the drain [stop] was given; tasks still running then
   /// have their overlap locks released (the process is about to end them)
   /// rather than holding them until they expire.
-  Future<void> work({Duration? tick}) async {
+  Future<void> work({Duration? tick}) => Scope.loop(() => _work(tick));
+
+  Future<void> _work(Duration? tick) async {
     _stop = false;
     // A frozen clock starts many schedulers in one minute: a test, not a
     // restart.
@@ -1669,6 +1848,17 @@ final class Scheduler {
         logger?.warning(
           'Could not note which scheduled tasks have begun; a scheduler '
           'started again within a minute runs them again: $error',
+        );
+      }
+    }
+
+    var saidUnread = false;
+    void unread(Object error) {
+      if (!saidUnread) {
+        saidUnread = true;
+        logger?.warning(
+          'Could not read which tasks of this minute have begun; they all '
+          'run: $error',
         );
       }
     }
@@ -1691,10 +1881,8 @@ final class Scheduler {
                 schedule.tasks,
                 now,
                 minute,
-                logger,
                 onUnnoted: unnoted,
-                // Only the first minute can have been begun by another.
-                read: lastMinute == null,
+                onUnread: unread,
               );
         lastMinute = minute;
         unawaited(
@@ -1858,7 +2046,8 @@ final class Scheduler {
 }
 
 /// Which tasks of one minute have begun on this machine, kept in a cache
-/// store for a scheduler that starts within the minute ([Scheduler.work]).
+/// store for another scheduler that works in the same minute ([Scheduler.work]):
+/// one that starts within it, and the one it replaces.
 ///
 /// Every doubt is answered with "not begun": a task that runs twice is
 /// better than one that does not run.
@@ -1867,11 +2056,10 @@ final class _MinuteNotes {
     this._store,
     Iterable<ScheduledTask> tasks,
     DateTime at,
-    this._minute,
-    this._logger, {
+    this._minute, {
     required this._onUnnoted,
-    required bool read,
-  }) : _reads = read {
+    required this._onUnread,
+  }) {
     final shared = <String>{};
     for (final task in tasks) {
       if (task.isRepeatable || !task.isDue(at)) {
@@ -1901,14 +2089,13 @@ final class _MinuteNotes {
 
   final CacheRepository _store;
   final String _minute;
-  final Logger? _logger;
   final void Function(Object error) _onUnnoted;
+  final void Function(Object error) _onUnread;
   final Map<ScheduledTask, String> _names = {};
   final List<Future<void>> _writes = [];
 
-  /// Whether another scheduler may have begun tasks of this minute; false
-  /// once the store failed.
-  bool _reads;
+  /// Whether the store is asked: until it fails once.
+  bool _reads = true;
 
   String _key(String name) =>
       'daravel:schedule:begun:${Platform.localHostname}:$name';
@@ -1922,10 +2109,7 @@ final class _MinuteNotes {
       return await _store.get<Object>(_key(name)).timeout(_patience) == _minute;
     } on Object catch (error) {
       _reads = false;
-      _logger?.warning(
-        'Could not read which tasks of this minute have begun; they all '
-        'run: $error',
-      );
+      _onUnread(error);
       return false;
     }
   }
@@ -1937,10 +2121,21 @@ final class _MinuteNotes {
     }
   }
 
+  /// For a day: a scheduler that is held up on one task comes to the others of
+  /// its minute much later. The next day has the same names, with another minute.
+  ///
+  /// In a store that ends with this process no other scheduler finds them: a
+  /// day of them there would only push out what the application keeps in it.
   Future<void> _write(String name) async {
     try {
       await _store
-          .put(_key(name), _minute, ttl: const Duration(minutes: 2))
+          .put(
+            _key(name),
+            _minute,
+            ttl: _store.isShared(instances: false)
+                ? const Duration(days: 1)
+                : const Duration(minutes: 2),
+          )
           .timeout(_patience);
     } on Object catch (error) {
       _onUnnoted(error);

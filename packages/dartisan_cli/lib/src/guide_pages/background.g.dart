@@ -34,8 +34,7 @@ turns, other keys do not wait, and one that dies leaves no lock behind. A
 turn costs less than a millisecond, handing it to another isolate or process
 one or two more, so a key that every request counts is faster on `process`
 or Redis. `replace` and `forget` of one key take turns of their own, so what
-was forgotten is not written back by a `replace`, as in every store. `put`,
-`replace` and `forget` do not wait for the turns of the first four: an
+was forgotten is not written back by a `replace`, as in every store. `put` and `replace` do not wait for the turns of the first four: an
 `increment` or a `touch` at the same moment can write the value it had read
 over theirs. `flush` of the `file` store waits for no turn either: a `replace`
 at the same moment can write its key back.
@@ -138,7 +137,10 @@ has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
 reaches the caller. A refresh that never ends keeps the next one from its key
-for 15 minutes.
+for 15 minutes. A refresh looks at the key again before it stores, and drops
+what it computed when the key was written or forgotten meanwhile. It still
+writes last when that change falls between this look and its write, and it brings
+back a key that was forgotten when the value ran out while it computed.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
@@ -221,6 +223,10 @@ with such a `ttl` is not refused, but takes a lock that is free at once
 gets it by implementing `LockRefreshingCacheStore`; without it, `refresh`
 throws an `UnsupportedError`.
 
+`acquire` and `refresh` also answer `false` when the store took as long as the
+lock lasts (a slow disk, a statement that waited): it is over by then, and
+another may hold it. Choose a `ttl` well above the time a write may take.
+
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and
@@ -234,7 +240,9 @@ an expired entry when it is read; keys written once and rarely read again
 (rate-limit windows, revoked token ids) are deleted by `dartisan
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
 database writes (as Laravel prunes `cache_locks`) and by a background pass
-of the file store at most once an hour.
+of the file store at most once an hour. The empty files in `mutex/` of the
+`file` store are its locks: at most 1,025, however many keys there are, and
+never deleted.
 
 The `file` store writes an entry to a temporary file and renames it, so a
 crash of the process or a full disk leaves the old entry, never half of a new
@@ -278,15 +286,18 @@ final class PublishPost extends Job {
 
 Jobs are registered by name in `bootstrap/jobs.dart`
 (`JobDefinition('publish-post', (json) => PublishPost(...))`), because
-Daravel does not use reflection. Drivers: `sync`, `database` (Laravel's
-`jobs` / `failed_jobs` tables) and `memory`. Retries, backoff, timeouts,
-unique jobs, job middleware, `queue:work`, `queue:failed`, `queue:retry` and
-`queue:restart` are supported. Dispatch inside a transaction is deferred
-until commit by default. The `sync` driver runs a job inside its dispatch,
-in the dispatching isolate: a loop that dispatches through it without real
-I/O (retrying jobs that fail again at once against an in-memory store) can
-keep the isolate busy with microtasks, so a timer around that loop (a
-`timeout`, a time budget) does not fire until the loop ends.
+Daravel does not use reflection. Drivers: `sync`, `database` (Laravel's `jobs`
+/ `failed_jobs` tables) and `memory`. Retries, backoff, timeouts, unique jobs,
+job middleware, `queue:work`, `queue:failed`, `queue:retry` and `queue:restart`
+are supported. Dispatch inside a transaction is deferred until commit by
+default. The `sync` driver runs a job inside its dispatch and never tries it
+again: as in Laravel it fails at its first exception, whatever its `tries` or
+`retryUntil`. Unlike in Laravel the dispatch does not throw that exception: the
+job is recorded as failed and `dispatch` returns. It runs in the dispatching
+isolate: a loop that dispatches through it without real I/O (retrying jobs that
+fail again at once against an in-memory store) can keep the isolate busy with
+microtasks, so a timer around that loop (a `timeout`, a time budget) does not
+fire until the loop ends.
 
 ### Attempts, timeouts and `retry_after`
 
@@ -374,7 +385,17 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   like a handler that does. The handler of an attempt given up in its
   middleware does not begin any more. Middleware around a handler past its
   timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
-  to clean up.
+  to clean up. The attempt stays one that ran out of time when a middleware
+  catches it, or throws something else: only `ctx.delete()` there drops the
+  job. A job that called `ctx.delete()` and then throws stays deleted too.
+- The listeners of `JobProcessing`, `JobProcessed`, `JobExceptionOccurred` and
+  `JobFailed`, and `failed()`, come on top of that: each event, and the hook,
+  is waited for as long as the job's `timeout` (that of `--timeout`, when the
+  worker has one), and a minute at least. Then the
+  worker logs an error and goes on without them, as it does when one throws.
+  Under Horizon that time ends earlier: it kills a worker whose job is not
+  over at its `timeout` plus `HORIZON_KILL_GRACE`, counted from the
+  reservation, listeners included.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -439,10 +460,14 @@ keep the isolate busy with microtasks, so a timer around that loop (a
     block the master's the same way. Unlike Laravel, the failure is
     therefore recorded at that next reservation, not at the moment of the
     timeout; in between the job looks available.
-  - A job killed that close to `QUEUE_RETRY_AFTER` is left to it instead, so
-    the master never releases a reservation another worker may hold
-    already. Nothing is marked then: a job with no tries left fails on its
-    next pop with `MaxAttemptsExceededException` ("may have previously
+  - With the kill the master asks the queue to hold the job's reservation
+    for another `QUEUE_RETRY_AFTER`: it has that long to decide and to mark
+    the job, however near its end the kill was. The database and Redis
+    queues can do that (`ExtendingQueueDriver`). With another driver, or
+    when the signal store does not answer in that time, the job is left to
+    `QUEUE_RETRY_AFTER`, so the master never releases a reservation another
+    worker may hold already. Nothing is marked then: a job with no tries
+    left fails on its next pop with `MaxAttemptsExceededException` ("may have previously
     timed out"), and a `failOnTimeout` job with tries left runs again. The
     same holds when the queue has no signal store (`QUEUE_SIGNAL_STORE`).
   - The killed attempt itself dispatches no `JobExceptionOccurred`.
@@ -451,11 +476,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
     "left to retry_after".
   - `dartisan horizon:list` shows such a worker as busy and "not reporting
     for N s", and lists the attempts killed past their timeout.
-  - Only an idle worker that stops answering is killed after three
+  - Only an idle worker that stops answering is killed after four
     heartbeats (its lease). A worker reports a job the moment the driver
     reserved it, before `fromJson`: one blocked in a job's `fromJson` is
-    known to run that job, judged by the job's timeout, and its job made
-    available again at once. What is left is only the driver's own I/O
+    known to run that job, judged by the job's timeout as a running one is. What is left is only the driver's own I/O
     before the pop returns, where no application code runs.
   - A `HORIZON_HEARTBEAT_MS` under a few hundred milliseconds gets healthy
     workers killed on a busy host (their lease is four heartbeats);
@@ -483,7 +507,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
   extends its reservation every half `retry_after`, so a long job, or one that
   waits for a slow `JobProcessing` listener, is not run twice at once. Before
-  the handler begins it does so for as long as the job's `timeout`, no longer.
+  the handler begins it does so for as long as a listener is waited for (the
+  job's `timeout`, a minute at least), no longer; and again while listeners of
+  `JobExceptionOccurred` run, before the failure
+  is recorded or the job released.
   The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the
   worker warns when a job's timeout (or `--timeout`) is not below it.
@@ -493,7 +520,11 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   worker has taken since: the call does nothing, and the worker logs one
   warning per job ("ran past retry_after"). It does not start such a job
   either, sends no `JobProcessed` for it, and leaves its unique lock to the
-  worker that has the job. When the other worker has finished by then, the job
+  worker that has the job. On Redis that goes for a job, too, that was only put
+  back into the queue meanwhile. The try is used up: a job with `tries: 1` then
+  fails with `MaxAttemptsExceededException` without having run. Each further try
+  makes up for one such loss; no number of them promises that a job runs. When
+  the other worker has finished by then, the job
   is not in the queue any more, as after a `queue:clear`, and both send
   `JobProcessed` (also when the other worker failed it). When the job of such a
   worker fails, it announces nothing (`failed()`, `JobFailed`): that is for the
@@ -579,6 +610,12 @@ does not stop:
   long as it takes jobs. A dispatch that is skipped
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
+- `queue:clear` on the `database` queue gives back the unique locks of the jobs
+  that waited; a job that a worker has reserved keeps its lock until it is done,
+  and one that is pushed meanwhile stays, with its lock. A reservation older than
+  `retry_after` counts as a job that waits: a worker that blocks its isolate for
+  that long may be running it still, and the same id can then be dispatched
+  beside it. On Redis the locks stay until `uniqueFor` ends, as in Laravel.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
@@ -597,12 +634,14 @@ on):
   database:emails`; `QueueWorker.pause()` / `resume()` do the same for one
   worker.
 - `Queue.manager.route<SendEmail>(queue: 'emails')` says where a job type goes,
-  in one place. `withoutDelay()` on a dispatch ignores the delay a job declares.
+  in one place. `withoutDelay()` on a dispatch takes back its `delay(...)`.
 - `bool get deleteWhenMissingModels => true` drops a job whose model is gone. A
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
-  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through:
+  `debounceId`, that long after it. Without one (the default) all dispatches of
+  the class are one burst, whatever they hold, as in Laravel: a job about one
+  customer names that customer there. `debounceMaxWait` lets a long burst through:
   the first dispatch after that time does not wait. It still has to be taken by
   a worker before the next dispatch replaces it, so with dispatches closer
   together than the time a job waits for a worker (a backlog, or the 3 seconds
@@ -695,6 +734,15 @@ tasks boot the application:
 - A closure sends all it captures, and closures in an async function capture its
   whole scope. A `Request` or a socket in scope fails with an `ArgumentError`, so
   build tasks in a small function, or use static ones.
+- An isolate that you start and end yourself (`Isolate.spawn`, `Isolate.kill`)
+  must not be in the middle of a `Directory.list()` then: on Linux and macOS, Dart
+  before 3.15 can crash the whole process. `listDirectory(directory)` gives the
+  same stream without that danger, and `listSync()` is safe too. In the isolates
+  that Daravel starts (the workers of the server, of the queues, of Horizon and
+  of this pool), `Directory.list()` is safe as it is, but for a `Directory` that
+  was made elsewhere and sent there (send the path, and make it in the task), for
+  one of `Directory.fromRawPath`, and where the application sets `IOOverrides` of
+  its own: `listDirectory` is safe there too.
 
 `Concurrency.defer` runs tasks on the workers after the response is sent, and logs
 failures. For deferred work that needs facades, use `Request.defer`.
@@ -741,8 +789,8 @@ Context.addHidden('api_token', token);    // carried, never logged
 final tenantId = Context.get<int>('tenant_id');
 ```
 
-`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, `all()` and
-the `…Hidden` counterparts complete it. Each request starts empty. Values
+`addMany`, `addIf`, `push(key, [values])`, `has`, `forget` and `all()`
+complete it, with `getHidden`, `hasHidden`, `forgetHidden` and `allHidden`. Each request starts empty. Values
 must be JSON-encodable, like job data, and hidden values are stored in the
 job payload (the `jobs` table), so keep real secrets out of it.
 
@@ -791,14 +839,18 @@ runner of its own receives the string as written.
 so a restart that takes long loses no minute (Laravel's `schedule:work`
 waits for the next full minute). Each task of the minute is noted as it
 begins, and a scheduler that starts on the same machine within that minute,
-after the old one or beside it, runs only the tasks that have not begun. A
+after the old one or beside it, runs only the tasks that have not begun; the
+old one, while it still works, leaves out what the new one has begun. A
 task that had begun is not run again, also when it was cut off, and the new
 scheduler does not wait for one that the old one still runs: a task that needs
 the result of an earlier one has to check for it. The notes are in the default
 cache store, which has to outlive the process (`file`, `database` or
-`redis`); machines that share it need host names of their own. Where a task cannot be recognised it runs again
-rather than not at all: a store that is down, a new container (it has
-another host name), a closure without a name (give it one with `named()`).
+`redis`); machines that share it need host names of their own. They are kept
+for a day, in a store of one process for two minutes. Where a task cannot be
+recognised it runs again rather than not at all: a store that is down, a new
+container (it has another host name), a closure without a name (give it one
+with `named()`), an old scheduler that a slow task held up for longer than a
+day.
 `onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
@@ -811,12 +863,18 @@ keeping the next runs away until the lock expires;
 `dartisan schedule:clear-cache` releases the overlap locks that a killed
 scheduler left behind. A task whose filter (`when`, `skip`) or lock throws
 is logged and skipped (`ScheduledTaskSkipped` with reason `error`), and the
-other tasks of the minute still run; an event listener that throws is
+other tasks of the minute still run; so is one whose lock store does not
+answer within 30 seconds, and one that runs several times a minute tries again
+at its next time. An event listener that throws is
 logged, and the task runs all the same. As in Laravel,
 `onOneServer` locks name the task's expression and name and the minute the
 run started, so a slow task before it cannot carry it into the next minute
-on one server; unnamed jobs of one class are told apart by their data, and
-an unnamed closure needs `named(...)`.
+on one server. The lock is kept for 23 hours from that minute (an hour in
+Laravel), so a server that comes to the task hours late does not run it again.
+One that comes more than 23 hours late leaves the task out, and the log says
+so: nothing tells it any more whether another server ran it. Unnamed jobs of
+one class are told apart by their data, and an unnamed closure needs
+`named(...)`.
 
 Cron expressions are read in `SCHEDULE_TIMEZONE` (Laravel's
 `app.schedule_timezone`), or in UTC when it is not set, unless a task names

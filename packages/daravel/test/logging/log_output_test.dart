@@ -161,6 +161,33 @@ void main() {
       expect(handler.dropped, 0);
     }, testOn: '!windows');
 
+    test('a line of an earlier day deletes no newer file', () async {
+      final day = DateTime.utc(2026, 12, 29, 12);
+      DateTime before(int days) => day.subtract(Duration(days: days));
+      for (final days in [1, 2]) {
+        final handler = DailyFileHandler('${dir.path}/$days', days: days);
+        File file(int before_) => File(handler.pathFor(before(before_)));
+        handler
+          ..handle(record(before(1), 'yesterday'))
+          ..handle(record(day, 'today'));
+        await handler.flush();
+        // The clock was set back, or another process is behind.
+        handler.handle(record(before(5), 'late'));
+        await handler.close();
+
+        expect(messagesIn(file(0)), ['today'], reason: '$days');
+        expect(file(1).existsSync(), days == 2, reason: '$days');
+        expect(messagesIn(file(5)), ['late'], reason: '$days');
+
+        // The next one to look finds it older than the days that are kept.
+        final next = DailyFileHandler(handler.directory, days: days)
+          ..handle(record(day, 'today too'));
+        await next.close();
+        expect(messagesIn(file(0)), ['today', 'today too'], reason: '$days');
+        expect(file(5).existsSync(), isFalse, reason: '$days');
+      }
+    });
+
     test('the file of the day before, moved away in the night, does not come '
         'back empty', () async {
       final day = DateTime.utc(2026, 11, 6, 12);

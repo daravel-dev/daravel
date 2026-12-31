@@ -1,3 +1,6 @@
+/// So much is heard of a peer that takes nothing more.
+pub const ALLOWED: usize = PARTED;
+
 impl Pipes {
     pub fn look(&self, now: Instant, to: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
@@ -7,7 +10,7 @@ impl Pipes {
                 0u8.hash(to);
                 continue;
             };
-            let flags = [p.paused, p.deaf, p.unread, p.ended, p.shut, p.told, p.broken, p.parts, p.tell, p.adopted, p.local, p.watched];
+            let flags = [p.paused, p.deaf, p.unread, p.ended, p.shut, p.told, p.broken, p.parts, p.tell, p.adopted, p.local, p.watched, p.out.failed.is_some()];
             let state = match p.state {
                 State::Connecting => 1u8,
                 State::Open => 2,

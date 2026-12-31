@@ -276,4 +276,21 @@ BARE
     // What it is about: the value is whole here.
     expect(Env.parse(contents)['CUT'], 'ab#cd');
   });
+
+  test('an empty key variable does not hide the key in the next one', () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_env_key');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    File(p.join(dir.path, '.env.encrypted')).writeAsStringSync('sealed');
+    final env = await Env.load(
+      basePath: dir.path,
+      includePlatform: false,
+      // What a deployment leaves of a secret that is not set.
+      overrides: const {
+        'DARAVEL_ENV_ENCRYPTION_KEY': '',
+        'LARAVEL_ENV_ENCRYPTION_KEY': 'base64:key',
+      },
+      decrypt: (contents, key) async => 'OPENED=$contents with $key',
+    );
+    expect(env.maybeString('OPENED'), 'sealed with base64:key');
+  });
 }

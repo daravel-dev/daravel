@@ -141,6 +141,28 @@ void main() {
     expect(waits[1], greaterThan(const Duration(milliseconds: 15)));
   });
 
+  test('a listener of the waits that throws fails no query', () async {
+    await open(make());
+    for (final (error, says) in [
+      (StateError('metrics'), 'metrics'),
+      (_Unspeakable(), '_Unspeakable'), // It cannot even be told.
+    ]) {
+      driver.queryWaited = (_) => throw error;
+      warnings.clear();
+      expect(await read(1), 1, reason: 'on a free connection');
+      expect(warnings, [contains(says)]);
+      warnings.clear();
+      final held = hold();
+      final answers = [for (var i = 0; i < 4; i++) read(i)];
+      final writes = driver.execute('UPDATE a SET b = 1');
+      held.complete();
+      expect(await Future.wait(answers), [0, 1, 2, 3], reason: 'one waited');
+      await writes;
+      expect(warnings, hasLength(5));
+      expect(warnings, everyElement(contains(says)));
+    }
+  });
+
   test('without the setting each goes alone', () async {
     await open(make(shared: 0));
     expect(server.texts, isNot(contains(contains('aurora'))));
@@ -502,6 +524,49 @@ void main() {
         expect(asked(), 1);
       });
     }
+  });
+
+  // The time of the batch is up while that question is open. It ends once all
+  // the same, and the connection comes back.
+  test('a batch that nobody waits for any more ends once, though the server is '
+      'asked about its limit just then and never answers', () async {
+    server.other = (_, text) => text == 'SELECT VERSION() AS v'
+        ? MySqlReply.texts({'v': '11.8.10-MariaDB'})
+        : null;
+    await open(
+      make(
+        timeout: const Duration(milliseconds: 600),
+        connectTimeout: const Duration(seconds: 20),
+        mode: StatementTimeoutMode.server,
+      ),
+    );
+    var asks = 0;
+    server.other = (_, text) => switch (text) {
+      MySqlReply.asksHits => ++asks == 1 ? const [] : MySqlReply.hits(0),
+      _ => null,
+    };
+    // The batch has the 100 ms of its readers and five seconds; the question,
+    // three seconds of its own. So it is open when those five are over, with a
+    // second and a half to spare on either side for a machine that halts.
+    server.before = (value) => value == 2 && asks == 0
+        ? Future<void>.delayed(const Duration(milliseconds: 3600))
+        : Future<void>.value();
+    final first = read(0);
+    final late = [
+      for (var i = 1; i <= 4; i++)
+        expectLater(
+          (CancellationToken()
+                // ignore: invalid_use_of_internal_member
+                ..expireIn(const Duration(milliseconds: 100), 'too late'))
+              .run(() => read(i)),
+          throwsA(isA<MySQLTimeoutException>()),
+        ),
+    ];
+    await first;
+    await Future.wait(late);
+    expect(await read(7), 7);
+    expect(asks, 1);
+    expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
   });
 
   group('a read that takes long, with others in its batch,', () {
@@ -1518,4 +1583,10 @@ final class _HeldUp {
     _timer.cancel();
     return _longest;
   }
+}
+
+/// An error that fails as somebody asks what it says.
+final class _Unspeakable implements Exception {
+  @override
+  String toString() => throw StateError('missing context');
 }

@@ -113,11 +113,13 @@ void main() {
     expect(await reader.get('nonce'), 2);
   });
 
-  test('waits for a process that locks as earlier versions did, for its key '
+  test('waits for a process that has the file of the key locked, for that key '
       'only, and goes on when it is killed', () async {
     final store = FileStore(cache);
     await store.increment('busy');
-    final mutex = Directory(p.join(cache, 'mutex')).listSync().single;
+    final mutex = Directory(p.join(cache, 'mutex'))
+        .listSync()
+        .singleWhere((file) => p.basename(file.path) != 'forget.lock');
     final holder = await Process.start(Platform.resolvedExecutable, [
       await compiled(),
       'hold',

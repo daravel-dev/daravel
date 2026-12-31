@@ -158,7 +158,13 @@ void main() {
             'DB_DATABASE': ':memory:',
           })
           .withTranslations({
-            'en': {'greeting': 'Hello, :name'},
+            'en': {
+              'greeting': 'Hello, :name',
+              'validation': {'accepted': 'Please tick :attribute.'},
+            },
+            'fr': {
+              'validation': {'required': ':attribute, s’il vous plaît.'},
+            },
             'id': {'greeting': 'Halo, :name'},
           })
           .withRouting(
@@ -173,6 +179,17 @@ void main() {
               );
               router.post('/check', (_) => null).rules(const {
                 'email': 'required',
+              });
+              // The language a user has chosen, known after the middleware.
+              router.post('/own', (request) async {
+                App.setLocale('id');
+                await request.validate(const {'email': 'required'});
+                return null;
+              });
+              router.post('/attribute', (request) async {
+                request.attributes['locale'] = 'id';
+                await request.validate(const {'email': 'required'});
+                return null;
               });
             },
           )
@@ -241,6 +258,91 @@ void main() {
         (jsonDecode(indonesian.body) as Map)['message'],
         isNot('The email field is required.'),
       );
+    });
+
+    test('a message takes the line of the fallback locale before the bundled '
+        'English', () async {
+      Future<String> message(String locale, Map<String, Object> rules) =>
+          app.run(() async {
+            final errors = await Validator(
+              const {'terms': 'no'},
+              rules,
+              locale: locale,
+            ).run();
+            return errors.values.single.single;
+          });
+      const accepted = {'terms': 'accepted'};
+      const required = {'email': 'required'};
+      expect(await message('fr', required), 'email, s’il vous plaît.');
+      expect(await message('fr', accepted), 'Please tick terms.');
+      expect(await message('en', accepted), 'Please tick terms.');
+      // One that Daravel has in the language itself.
+      expect(await message('id', accepted), isNot(contains('Please')));
+      // No line of the application at all.
+      expect(
+        await message('fr', const {'terms': 'integer'}),
+        'The terms field must be an integer.',
+      );
+    });
+
+    test(
+      'the fallback locale is that of the settings, for English too',
+      () async {
+        final french = Application.configure(basePath: base.path)
+            .withEnv(const {
+              'APP_ENV': 'testing',
+              'APP_FALLBACK_LOCALE': 'fr',
+              'DB_DATABASE': ':memory:',
+            })
+            .withTranslations(const {
+              'en': {
+                'validation': {'accepted': 'Please tick :attribute.'},
+              },
+              'fr': {
+                'validation': {
+                  'accepted': 'Cochez :attribute.',
+                  'invoice_open': 'La facture doit être ouverte.',
+                },
+              },
+            })
+            .create();
+        await french.boot();
+        addTearDown(french.shutdown);
+        await french.run(() async {
+          String message(String key, String locale) =>
+              ValidationMessages.resolve(
+                key,
+                locale: locale,
+                attribute: 'terms',
+              );
+          expect(message('accepted', 'de'), 'Cochez terms.');
+          expect(message('accepted', 'en'), 'Please tick terms.');
+          expect(
+            message('invoice_open', 'en'),
+            'La facture doit être ouverte.',
+          );
+          // Daravel has this one in English.
+          expect(
+            message('integer', 'en'),
+            'The terms field must be an integer.',
+          );
+        });
+      },
+    );
+
+    test('App.setLocale after the middleware is that of the validation '
+        'messages too', () async {
+      final client = TestClient(app);
+      final asked = await client.post('/api/check?lang=id', json: {});
+      final indonesian = (jsonDecode(asked.body) as Map)['message'];
+      for (final path in ['/api/own', '/api/attribute']) {
+        final chosen = await client.post('$path?lang=en', json: {});
+        expect(
+          (jsonDecode(chosen.body) as Map)['message'],
+          indonesian,
+          reason: path,
+        );
+      }
     });
   });
 

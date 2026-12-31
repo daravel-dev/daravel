@@ -438,9 +438,9 @@ final class WriteOutcomeApp {
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        // So long a client may take nothing of an answer that did not wait for
-        // the body of its request.
-        idleTimeout: Duration(seconds: 2),
+        // For the clients that stop reading an answer that did not wait for the
+        // body of its request.
+        sendTimeout: Duration(seconds: 2),
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [logs, const _FailingLog()]),

@@ -115,6 +115,71 @@ void main() {
     });
   });
 
+  test('more late messages than one read takes come in their order', () async {
+    await reading((delivered, commit, _) async {
+      await commit([for (var id = 1002; id <= 1502; id += 2) id]);
+      await until(() => delivered.length == 251);
+      delivered.clear();
+      await commit([...ids(1, 1001), 1501, 1503]);
+      await until(() => delivered.length == 1003);
+      expect(delivered, texts([...ids(1, 1001), 1501, 1503]));
+    });
+  });
+
+  test('a message committed late is delivered also behind hundreds of ids that '
+      'never come', () async {
+    await reading((delivered, commit, _) async {
+      // Every second id, as servers that write to a database each leave them.
+      final even = [for (var id = 2; id <= 3002; id += 2) id];
+      await commit(even);
+      await until(() => delivered.length == even.length);
+      await commit([1]);
+      await until(() => delivered.length > even.length);
+      expect(delivered.last, '1');
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(delivered, hasLength(even.length + 1), reason: 'none twice');
+    });
+  });
+
+  test('messages between hundreds of ids that never came are deleted a while '
+      'after they were read', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      final errors = <Object>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(milliseconds: 10),
+        onError: errors.add,
+      );
+      await relay.start((_, _) {});
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      await commit([for (var id = 2; id <= 3002; id += 2) id]);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // The first look remembers what there is, the second one deletes that.
+      relay.kept = const Duration(milliseconds: 300);
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (await db.table('broadcast_messages').count() > 0 &&
+          errors.isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await relay.close();
+      expect(errors, isEmpty);
+      expect(await db.table('broadcast_messages').count(), 0);
+    });
+  });
+
   test('a message under way as the reader starts is delivered, those sent '
       'before are not', () async {
     await reading(before: [...ids(1, 40), ...ids(42, 200)], (
@@ -126,6 +191,94 @@ void main() {
       await commit([201]);
       await until(() => delivered.length == 2);
       expect(delivered, unorderedEquals(texts([41, 201])));
+    });
+  });
+
+  test('a start whose first heartbeat fails is refused, and the next one hands '
+      'out nothing that was sent before it', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      await commit(ids(1, 50));
+      await db.statement(
+        'ALTER TABLE broadcast_servers RENAME TO broadcast_servers_away',
+      );
+      final delivered = <String>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(milliseconds: 10),
+      );
+      Future<void> start() =>
+          relay.start((channel, envelope) => delivered.add(envelope));
+      Object? refused;
+      try {
+        await start();
+      } on Object catch (error) {
+        refused = error;
+      }
+      await until(() => delivered.isNotEmpty || refused != null);
+      expect(delivered, isEmpty, reason: 'sent before this server started');
+      expect('$refused', contains('broadcast_servers'));
+
+      await db.statement(
+        'ALTER TABLE broadcast_servers_away RENAME TO broadcast_servers',
+      );
+      await commit([51]);
+      await start();
+      await commit([52]);
+      await until(() => delivered.isNotEmpty);
+      await relay.close();
+      expect(delivered, ['52']);
+    });
+  });
+
+  test('what is sent now does not wait for every part of what came '
+      'late', () async {
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      Future<void> commit(Iterable<int> ids) =>
+          db.table('broadcast_messages').insert([
+            for (final id in ids)
+              {
+                'id': id,
+                'origin': 'b',
+                'channel': 'news',
+                'frame': '$id',
+                'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
+          ]);
+      final delivered = <String>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a'),
+        poll: const Duration(seconds: 1),
+      );
+      await relay.start((channel, envelope) => delivered.add(envelope));
+      await commit([5001]);
+      await until(() => delivered.length == 1);
+      await db.transaction(() async {
+        for (var from = 1; from < 4500; from += 500) {
+          await commit(ids(from, from + 499));
+        }
+        await commit([5002]);
+      });
+      await until(() => delivered.length > 1);
+      final since = Stopwatch()..start();
+      await until(() => delivered.contains('5002'));
+      expect(since.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(delivered, hasLength(4502));
+      await relay.close();
     });
   });
 

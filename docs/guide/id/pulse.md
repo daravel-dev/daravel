@@ -71,7 +71,7 @@ tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
 utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
-<!-- sha256:8cb778f6632b -->
+<!-- sha256:25d3afac350a -->
 
 - **Request.** Jumlah, server error (5xx), request lambat, dan waktu
   rata-rata, dengan grafik sepanjang periode. Polling dashboard sendiri
@@ -83,21 +83,25 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 - **Shadow parity drift.** Route yang jawabannya berbeda dari Laravel, dengan
   `withUpstream(shadowSampleRate:)`: path dan jenis perbedaannya, tidak pernah
   nilainya.
-- **Exception.** Server error dikelompokkan per class dan per frame pertama
-  di kode Anda, dengan pesan dan stack trace terakhir. Response 4xx
-  (validasi, not found, forbidden) tidak dihitung sebagai exception di sini.
-- **N+1 dan query storm.** Request yang menjalankan satu statement sebanyak
-  `PULSE_N_PLUS_ONE_THRESHOLD` kali, atau total `PULSE_QUERY_STORM_THRESHOLD`
-  query, beserta statement dan route-nya. Query cepat pun bisa menumpuk, jadi
-  ambang query lambat tidak akan menangkapnya.
+- **Exception.** Server error, dan apa pun yang dilempar job (setiap percobaan),
+  dikelompokkan per class dan per frame pertama di kode Anda, dengan pesan dan
+  stack trace terakhir. Response 4xx sebuah request (validasi, not found,
+  forbidden) tidak dihitung sebagai exception di sini.
+- **N+1 dan query storm.** Request, job, task terjadwal, atau scope yang Anda
+  beri nama ([di bawah](#n1-di-job-task-dan-command)) yang menjalankan satu
+  statement sebanyak `PULSE_N_PLUS_ONE_THRESHOLD` kali, atau total
+  `PULSE_QUERY_STORM_THRESHOLD` query, beserta statement dan route atau
+  namanya. Query cepat pun bisa menumpuk, jadi ambang query lambat tidak akan
+  menangkapnya.
 - **Tunggu koneksi.** Query yang menunggu koneksi bebas selama
   `PULSE_POOL_WAIT_THRESHOLD`, per koneksi. Artinya pool terlalu kecil, bukan
   database yang lambat. Transaksi dihitung sekali, saat mengambil koneksinya,
   dan SQLite tidak punya pool.
 - **Queue dan job.** Job yang menunggu di setiap queue pada `PULSE_QUEUES`,
   baris `failed_jobs` dalam periode itu (dari semua proses worker, karena
-  diambil dari tabel), dan job lambat atau gagal yang dijalankan isolate
-  server ini.
+  diambil dari tabel), dan job lambat atau gagal yang dijalankan isolate server
+  ini. Di atas 500 job gagal kartunya menulis `500+`; store buatan sendiri yang
+  bukan `FailedJobPages` dihitung seluruhnya.
 - **Worker.** Setiap isolate, request yang sudah dijawabnya, request yang
   sedang berjalan, dan memori proses.
 - **Reverb.** Saat ada client Pusher yang tersambung ([Broadcasting](broadcasting.md#memantau-server)),
@@ -105,8 +109,57 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   tipe channel, pesan masuk dan keluar sejak laporan sebelumnya, dan p95
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
+### N+1 di job, task, dan command
+<!-- sha256:bef5428898e8 -->
+
+Kartu ini menampilkan request sebagai `GET /orders`, dan pekerjaan lain dengan
+jenis dan namanya:
+
+- `JOB`: sebuah job, di worker atau di driver `sync`, dengan nama yang sama
+  seperti di job lambat. Setiap percobaan dihitung, juga yang gagal.
+- `TASK`: sebuah task terjadwal, dengan namanya (`named`), termasuk command
+  yang dijadwalkan.
+- `SCOPE`: sebuah scope yang Anda buka dengan nama Anda sendiri.
+
+Command itu sendiri tidak ditampilkan, karena bisa berjalan berminggu-minggu.
+Beri nama setiap putaran loop-nya, maka putaran itulah yang ditampilkan:
+
+```dart
+while (true) {
+  await app.run(() => importNewOrders(), scope: 'poll');
+  await Future<void>.delayed(const Duration(seconds: 5));
+}
+```
+
+Command atau `queue:work` adalah proses tersendiri: dashboard server hanya
+menampilkan barisnya dengan `PULSE_STORAGE_DRIVER=database`
+([di bawah](#semua-server-lintas-restart)). Secara default baris itu tinggal di
+memori proses tersebut.
+
+Beri nama putarannya, bukan loop-nya: scope yang terbuka lebih dari satu jam
+tidak ditampilkan, dan query-nya dihitung untuk job, task, atau request di
+sekelilingnya, bila ada. Query yang dijalankan queue worker atau scheduler itu
+sendiri juga tidak ditampilkan. Tanpa scope bernama (`app.run` saja berarti `command`),
+tidak ada yang dihitung.
+
+Sebuah query dihitung untuk yang paling dalam. Job `sync` atau scope bernama di
+dalam request yang melewati ambang ditampilkan tersendiri, dan query-nya tidak
+dihitung untuk request itu; query dari yang di bawah ambang tetap dihitung,
+bila ia selesai sebelum request itu.
+Request dan pekerjaan lain masing-masing punya sepuluh tempat di kartu, jadi
+batch besar tidak menutupi sebuah halaman.
+
+Tidak setiap pengulangan adalah N+1. Job yang membaca tabel halaman demi
+halaman, menulis dalam batch, atau mengirim banyak job memang sering
+menjalankan satu statement, dan juga ditampilkan. Lihat statement-nya:
+pencarian satu baris (`WHERE id = ?`) adalah yang sebaiknya dimuat sekaligus
+untuk semua baris. Bila job memang dirancang begitu, isi
+`PULSE_WORK_QUERY_THRESHOLD`: mulai dari jumlah query ini sebuah job, task, atau
+scope ditampilkan, menggantikan kedua ambang tadi, yang tetap berlaku untuk
+request.
+
 ## Pengaturan
-<!-- sha256:36d97e5bca33 -->
+<!-- sha256:22f851e86508 -->
 
 | Key | Default | Arti |
 |---|---|---|
@@ -114,8 +167,9 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 | `PULSE_PATH` | `/pulse` | Path dashboard |
 | `PULSE_SLOW_REQUESTS_THRESHOLD` | `1000` | Milidetik mulai sebuah request dicatat |
 | `PULSE_SLOW_QUERIES_THRESHOLD` | `1000` | Milidetik mulai sebuah query dicatat |
-| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Jumlah pengulangan satu statement dalam satu request yang dicatat |
-| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Jumlah query dalam satu request yang dicatat, apa pun isinya |
+| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Jumlah pengulangan satu statement dalam satu request, job, task terjadwal, atau scope bernama yang dicatat |
+| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Jumlah query dalam salah satunya yang dicatat, apa pun isinya |
+| `PULSE_WORK_QUERY_THRESHOLD` | kedua ambang di atas | Jumlah query mulai dari mana sebuah job, task terjadwal, atau scope bernama dicatat, menggantikan kedua ambang di atas; khusus Daravel |
 | `PULSE_POOL_WAIT_THRESHOLD` | `20` | Milidetik menunggu koneksi yang dicatat |
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Jumlah drift satu route dalam periode, mulai dari mana kartu Shadow parity drift menandainya; khusus Daravel |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milidetik mulai sebuah job dicatat |
@@ -128,25 +182,28 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
 ## Cara kerjanya
-<!-- sha256:970425f4a1a9 -->
+<!-- sha256:df7acddddbe6 -->
 
 Setiap isolate menyimpan sebuah `PulseRecorder`: jumlah request per menit,
 serta request lambat, query lambat, exception, dan job dalam bucket sepuluh
 menit, dikelompokkan (paling banyak 50 kelompok per jenis per bucket),
 selama 24 jam. Pemakaian memori tetap terbatas, seberapa pun sibuknya
-server.
+server, begitu juga ukuran kiriman setiap worker. Lima puluh yang pertama
+menempati tempatnya, dan belum tentu itu yang paling lambat: kartu menyebutkan
+berapa banyak lagi yang ada.
 
 Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirimnya ke
 coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`): hanya sepuluh
 menit tempat ia mencatat, bukan seluruh hari. Isolate yang menjawab dashboard
 menggabungkan kiriman setiap worker, untuk periode yang ditampilkan, dengan
 laporannya sendiri. Worker yang crash membawa laporannya
-pergi. Secara default data hidup di dalam proses: restart dimulai dari nol,
+pergi. Worker tertanam ([deployment](deployment.md#satu-proses-queue-dan-scheduler-tertanam)) mengirim laporannya
+dengan cara yang sama, juga di samping server dengan satu isolate. Secara default data hidup di dalam proses: restart dimulai dari nol,
 dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
-<!-- sha256:f30e824ce0a7 -->
+<!-- sha256:a3825c4adbc8 -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap
@@ -197,10 +254,8 @@ transaksi itu (storage database, storage apa pun yang di-bind aplikasi,
 ukuran antrean database dan job yang gagal) menjadi savepoint transaksi
 itu, sehingga bacaan yang gagal (tabelnya belum dibuat) tidak
 mengakhirinya di PostgreSQL. Bacaan itu tidak diputus setelah lima detik:
-ia menunggu seperti query aplikasi sendiri, sehingga savepoint-nya sudah
-selesai sebelum dashboard menjawab. Di MySQL dan MariaDB, batas waktu
-klien driver juga mati di dalam transaksi, sehingga bacaan seperti itu
-tidak punya batas waktu selain lock wait timeout server. Bacaan yang
+ia menunggu seperti query aplikasi sendiri, tiap pernyataan sampai
+`DB_QUERY_TIMEOUT` (`0` berarti tanpa batas), sehingga savepoint-nya sudah selesai sebelum dashboard menjawab. Bacaan yang
 tidak memakai koneksi seperti itu (antrean Redis, memory, atau sync, job
 gagal yang disimpan di memory, storage database di koneksi lain) tetap
 mendapat lima detik. Driver antrean milik aplikasi (`QueueManager.extend`)
@@ -209,7 +264,11 @@ ia mengimplementasikan `NonDatabaseQueueDriver`. Pulse me-resolve driver
 sekali setiap kali membaca ukuran antrean. Jika factory melempar exception,
 ukuran antrean tidak diketahui. Untuk storage database, antrean database,
 dan job gagal yang tersimpan di database, Pulse memeriksa transaksi pada
-`DatabaseManager` dan koneksi milik masing-masing implementasi.
+`DatabaseManager` dan koneksi milik masing-masing implementasi. Storage,
+antrean, atau penyimpan job gagal milik aplikasi dianggap mungkin memakai
+transaksi mana pun yang terbuka, apa pun `DatabaseManager`-nya. Jadi bacaannya
+di dalam transaksi tidak punya batas waktu, dan bacaan yang menunggu commit
+transaksi itu menunggu selamanya.
 
 Jika bacaan mengakhiri transaksi (deadlock di MySQL atau lock wait timeout
 dengan `innodb_rollback_on_timeout`), Pulse melempar
@@ -238,7 +297,11 @@ pada 1.000 karakter) tanpa menggabungkan dua grup atau memecah satu grup.
 Dashboard menunggu tulisan isolate-nya paling lama dua detik, lalu membaca
 apa yang tersimpan (paling lama lima detik di luar transaksi di koneksi
 storage, seperti di atas, bila tidak ia menampilkan server-nya sendiri), paling banyak 5.000 entri per kartu, yaitu entri
-bucket terbaru: lebih dari itu, kartu meninggalkan yang paling lama. Baris
+bucket terbaru: lebih dari itu, kartu meninggalkan yang paling lama. Satu
+query membaca entri semua kartu, jadi memuat halaman biasanya berarti lima query
+untuk rentang mana pun. Ukuran queue dan job yang gagal menambahnya bila
+keduanya ada di database, begitu juga penulisan apa yang baru dicatat isolate
+ini dan, sekali semenit, penghapusan baris lama. Baris
 yang lebih tua dari sehari dihapus di luar tulisan, beberapa ratus
 sekaligus, oleh satu isolate di cluster dalam satu waktu, yang berhenti
 bila isolate lain mengambil alih lease-nya atau lease-nya habis. Setiap

@@ -173,15 +173,20 @@ final class MailMessage {
   MailMessage({
     required this.from,
     required this.subject,
-    this.to = const [],
-    this.cc = const [],
-    this.bcc = const [],
-    this.replyTo = const [],
+    List<MailAddress> to = const [],
+    List<MailAddress> cc = const [],
+    List<MailAddress> bcc = const [],
+    List<MailAddress> replyTo = const [],
     this.html,
     this.text,
-    this.attachments = const [],
+    List<MailAttachment> attachments = const [],
     Map<String, String> headers = const {},
-  }) : headers = Map.unmodifiable(headers) {
+  }) : to = List.unmodifiable(to),
+       cc = List.unmodifiable(cc),
+       bcc = List.unmodifiable(bcc),
+       replyTo = List.unmodifiable(replyTo),
+       attachments = List.unmodifiable(attachments),
+       headers = Map.unmodifiable(headers) {
     if (MailAddress._breaks.hasMatch(subject)) {
       throw ArgumentError.value(subject, 'subject', 'Contains a line break');
     }

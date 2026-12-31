@@ -276,10 +276,12 @@ final class DatabaseManager {
   /// runs for every query of the isolate until removed. The returned
   /// function removes this one.
   void Function() listen(void Function(QueryExecuted event) listener) {
-    _queryListeners = [..._queryListeners, listener];
+    // One of its own for each call: [listener] may be registered twice.
+    void entry(QueryExecuted event) => listener(event);
+    _queryListeners = [..._queryListeners, entry];
     return () => _queryListeners = [
       for (final other in _queryListeners)
-        if (!identical(other, listener)) other,
+        if (!identical(other, entry)) other,
     ];
   }
 
@@ -348,10 +350,11 @@ final class DatabaseManager {
   void Function() listenTransactions(
     void Function(TransactionEvent event) listener,
   ) {
-    _transactionListeners = [..._transactionListeners, listener];
+    void entry(TransactionEvent event) => listener(event);
+    _transactionListeners = [..._transactionListeners, entry];
     return () => _transactionListeners = [
       for (final other in _transactionListeners)
-        if (!identical(other, listener)) other,
+        if (!identical(other, entry)) other,
     ];
   }
 
@@ -485,15 +488,21 @@ final class DatabaseManager {
   }
 
   /// Reports [event] to listeners, captures and duration handlers. Runs in
-  /// the zone of the query.
+  /// the zone of the query. When some throw, the others hear of it too, and the
+  /// first error is thrown on.
   void _dispatch(QueryExecuted event) {
+    (Object, StackTrace)? failure;
+    void tell(void Function(QueryExecuted event) listener) {
+      try {
+        listener(event);
+      } on Object catch (error, stack) {
+        failure ??= (error, stack);
+      }
+    }
+
     final listeners = _queryListeners;
     if (listeners.isNotEmpty) {
-      _outsideHeldWork(() {
-        for (final listener in listeners) {
-          listener(event);
-        }
-      });
+      _outsideHeldWork(() => listeners.forEach(tell));
     }
     final captures = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     if (captures != null) {
@@ -506,9 +515,12 @@ final class DatabaseManager {
       final time = _queryTime()..total += event.time;
       for (final entry in handlers) {
         if (time.total > entry.threshold && time.fired.add(entry)) {
-          _outsideHeldWork(() => entry.handler(event));
+          _outsideHeldWork(() => tell(entry.handler));
         }
       }
+    }
+    if (failure case (final error, final stack)?) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
@@ -715,6 +727,12 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _reachableScope(connection)?.callbackScope.isClosed == false;
 
+  /// The innermost open level (a transaction, or a savepoint of one) of this
+  /// zone on [connection]; null outside a transaction.
+  @internal
+  Object? transactionOn([String? connection]) =>
+      inTransactionOn(connection) ? _reachableScope(connection) : null;
+
   /// Whether [afterCommit] has an open transaction body to wait for in this
   /// zone, on whatever connection.
   @internal
@@ -754,6 +772,23 @@ final class DatabaseManager {
   /// work left over from a nested transaction that rolled back.
   bool holdsTransactionOn([String? connection]) =>
       transactionLevel(connection: connection) > 0;
+
+  /// The transactions whose body is open in the current zone, the innermost
+  /// first: the manager and the connection of each, whatever the manager. For
+  /// code that must guard a transaction it was not told of; one that knows
+  /// its manager asks [inTransactionOn].
+  @internal
+  static List<(DatabaseManager, String)> get openTransactions {
+    final open = <(DatabaseManager, String)>{};
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (scope.owner.inTransactionOn(scope.connectionName)) {
+        open.add((scope.owner, scope.connectionName));
+      }
+      scope = scope.around;
+    }
+    return List.of(open);
+  }
 
   /// The innermost level of the current zone on the connection [name] (the
   /// default one when `null`) of this manager, also from inside a transaction
@@ -902,7 +937,7 @@ final class DatabaseManager {
 
   /// A raw SQL expression (never bound; use `?` for embedded bindings).
   RawExpression raw(String sql, [List<Object?> bindings = const []]) =>
-      RawExpression(sql, bindings);
+      RawExpression(sql, [...bindings]);
 
   /// Runs a raw query. [bindings] may be a `List` (`?` placeholders) or a
   /// `Map` (`:name` placeholders); see [SqlBindings].
@@ -985,6 +1020,7 @@ final class DatabaseManager {
       sql,
       bindings ?? const <Object?>[],
       grammar.parameter,
+      dialect: dialect,
     );
   }
 
@@ -1030,6 +1066,8 @@ final class DatabaseManager {
   /// any later query of that body throws it too instead of running. A query
   /// already waiting in the database (on a row lock, say) ends only when the
   /// database lets it go, so pair this with the database's own lock timeout.
+  /// On SQLite, which runs one transaction at a time, it also ends the wait for
+  /// those before this one; the body then has the whole [timeout] again.
   /// The cancel of the current [CancellationToken] gives the body up in the
   /// same way, with [OperationCancelledException].
   Future<T> transaction<T>(
@@ -1064,7 +1102,7 @@ final class DatabaseManager {
       final watched = _transactionListeners.isNotEmpty;
       var begun = false;
       var reached = false;
-      Future<T> begin() => driver.transaction<T>((tx) {
+      Future<T> work(QueryExecutor tx) {
         reached = true;
         if (watched) {
           begun = true;
@@ -1097,7 +1135,12 @@ final class DatabaseManager {
           timeout,
           scope,
         ).whenComplete(scope.close);
-      });
+      }
+
+      // SQLite has one connection, and no pool whose wait has a limit.
+      Future<T> begin() => driver is SqliteDriver
+          ? driver.transaction<T>(work, timeout: timeout)
+          : driver.transaction<T>(work);
       final run = _obstacles.isEmpty
           ? begin
           : () => _meetObstacles(connectionName).then((_) => begin());
@@ -1114,12 +1157,7 @@ final class DatabaseManager {
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
         final isOwn = !_isOfAnother(connectionName, error);
-        final hasEnded =
-            (attemptScope?.traffic.hasEnded ?? false) ||
-            switch (attemptScope?.connection) {
-              final OpenTransaction open => open.hasEnded,
-              _ => false,
-            };
+        final hasEnded = attemptScope?.hasEnded ?? false;
         final again =
             attempt < attempts &&
             isOwn &&
@@ -1351,7 +1389,9 @@ final class DatabaseManager {
       done.completeError(error, StackTrace.current);
     });
     scope.giveUp = giveUp;
+    final watch = Stopwatch();
     if (timeout != null) {
+      watch.start();
       // A Timer, not Clock: a frozen test clock must not stop the guard.
       timer = Timer(
         timeout,
@@ -1364,7 +1404,14 @@ final class DatabaseManager {
     // Last: the body may end the one that called it, and so itself, before it
     // gives a future (a `Completer.sync`).
     work().then(
-      (value) => settle(() => done.complete(value)),
+      (value) {
+        if (timeout != null && watch.elapsed > timeout) {
+          // A body that was busy all the time let no timer run.
+          giveUp(TransactionTimeoutException(timeout));
+        } else {
+          settle(() => done.complete(value));
+        }
+      },
       onError: (Object error, StackTrace stack) {
         final givenUp = done.isCompleted;
         settle(() => done.completeError(error, stack));
@@ -2225,6 +2272,10 @@ final class DatabaseManager {
   /// would without the wrapper. [inTransaction] and [transactionLevel]
   /// count this transaction; [inApplicationTransaction] and
   /// [applicationTransactionLevel] do not.
+  ///
+  /// A [body] that ends the transaction itself (a script with a `COMMIT`, on
+  /// MySQL and MariaDB also a `CREATE TABLE`) and returns gets a [StateError]:
+  /// what it wrote may be saved, and nothing here takes that back.
   Future<T> rollbackAfter<T>(
     Future<T> Function() body, {
     String? connection,
@@ -2245,6 +2296,22 @@ final class DatabaseManager {
         return runZoned<Future<void>>(
           () async {
             result = await body();
+            if (tx case final SeenEnds driver) {
+              await driver.settleEnds();
+              scope.traffic.see(driver.ends);
+            }
+            // After a ROLLBACK of its own nothing is left to take back.
+            final isUndone = scope.traffic._end == BodyEnd.rolledBack;
+            if (scope.hasEnded && (scope._hasSaved || !isUndone)) {
+              throw StateError(
+                'What ran in DB.rollbackAfter (a test of refreshDatabase) '
+                'ended its transaction itself, with '
+                '${isUndone ? 'a statement that saves, before its ROLLBACK' : scope.traffic._reason ?? 'a statement of its own'}, so '
+                'what it wrote may be saved and is not rolled back. Look what '
+                'is left in the database. Run such a test outside that '
+                'transaction, on a database of its own.',
+              );
+            }
             throw const _RollbackSignal();
           },
           zoneValues: <Object?, Object?>{
@@ -2896,7 +2963,15 @@ final class _TransactionScope implements GivenUpLevel {
   }
 
   /// The queries of the whole transaction.
-  late final _Traffic traffic = _parent?.traffic ?? _Traffic(around);
+  late final _Traffic traffic = _parent?.traffic ?? _Traffic(this);
+
+  /// Whether its body has ended the transaction with SQL of its own.
+  bool get hasEnded =>
+      traffic.hasEnded ||
+      switch (connection) {
+        final OpenTransaction open => open.hasEnded,
+        _ => false,
+      };
 
   /// Whether nothing of it is saved before its own `COMMIT`, as far as its
   /// driver knows, and nothing within it on another connection either.
@@ -3015,6 +3090,35 @@ final class _TransactionScope implements GivenUpLevel {
   _Outcome? outcome;
   Zone? endedIn;
 
+  /// How many of [commits] and of [rollbacks] belong to work that the body has
+  /// saved with a `COMMIT` as SQL: a `ROLLBACK` behind that does not take it
+  /// back.
+  int _savedCommits = 0;
+  int _savedRollbacks = 0;
+
+  /// The [rollbacks] of work that it has rolled back with a `ROLLBACK` as SQL,
+  /// also when what it did after that is saved.
+  final _undone = <FutureOr<void> Function()>[];
+
+  /// Whether the body has saved something with SQL of its own.
+  bool _hasSaved = false;
+
+  /// The body has ended the transaction with SQL, and with it the work whose
+  /// callbacks were registered since the end before.
+  void workEnded({required bool isSaved}) {
+    _hasSaved = _hasSaved || isSaved;
+    if (outcome != null) {
+      return;
+    }
+    if (!isSaved) {
+      commits.length = _savedCommits;
+      _undone.addAll(rollbacks.skip(_savedRollbacks));
+      rollbacks.length = _savedRollbacks;
+    }
+    _savedCommits = commits.length;
+    _savedRollbacks = rollbacks.length;
+  }
+
   /// Whether it counts as rolled back, but its COMMIT had no answer.
   bool isUnknown = false;
 
@@ -3076,6 +3180,9 @@ final class _TransactionScope implements GivenUpLevel {
       await run();
     }
     _handedOver.clear();
+    if (_undone.isNotEmpty) {
+      await owner._runRollbackCallbacks(_undone, isUnknown: false);
+    }
     if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
       await owner._runRollbackCallbacks(rollbacks, isUnknown: isUnknown);
     }
@@ -3547,10 +3654,13 @@ final class _TransactionScope implements GivenUpLevel {
 /// The queries of a transaction and its savepoints, and what counts as one
 /// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
-  _Traffic(this.around);
+  _Traffic(this._transaction);
+
+  /// The level of the transaction itself.
+  final _TransactionScope _transaction;
 
   /// The level on another connection the transaction runs in, if any.
-  final _TransactionScope? around;
+  _TransactionScope? get around => _transaction.around;
 
   /// What a rollback of the transaction does not take back.
   final SavedApart apart = SavedApart();
@@ -3624,6 +3734,10 @@ final class _Traffic {
     }
     _end = ends.last;
     _reason = ends.reason;
+    final first = ends.takeFirst();
+    if (first != BodyEnd.none) {
+      _transaction.workEnded(isSaved: first == BodyEnd.saved);
+    }
   }
 
   /// The savepoints that roll back, until their callbacks have run.

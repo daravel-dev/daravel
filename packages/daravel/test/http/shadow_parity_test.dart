@@ -493,6 +493,48 @@ void main() {
         expect(kinds(), ['body:']);
       });
 
+      test('beside the normalized values every byte counts', () {
+        final proxy = UpstreamProxy(Uri.parse('http://legacy.test'));
+        addTearDown(proxy.close);
+        final runner = ShadowParityRunner(
+          proxy,
+          sampleRate: 1,
+          compare: ShadowCompare.bytes,
+          normalizeKeys: (_) => const {'nonce'},
+        );
+        List<ShadowDrift> compare(String ours, String theirs) =>
+            runner.compareBytes(
+              Request.fake(path: '/x'),
+              Response(headers: Headers()),
+              utf8.encode(ours),
+              ShadowAnswer(200, null, utf8.encode(theirs)),
+            );
+        for (final (ours, theirs) in [
+          // Both are 9007199254740992 as a double.
+          (
+            '{"nonce":1,"amount":9007199254740992.0}',
+            '{"nonce":2,"amount":9007199254740993.0}',
+          ),
+          ('{"nonce":1,"a":"x/y"}', r'{"nonce":1,"a":"x\/y"}'),
+          ('{"nonce":1,"a":1}', '{"nonce":1, "a":1}'),
+          ('{"a":"nonce","b":1}', '{"a":"nonce","b":2}'),
+        ]) {
+          final found = compare(ours, theirs);
+          expect(found.map((d) => d.kind), ['body'], reason: theirs);
+        }
+        for (final (ours, theirs) in [
+          (
+            r'[{"nonce" : {"a":["]}\"",2]} ,"b":[1,2]}]',
+            r'[{"nonce" : null ,"b":[1,2]}]',
+          ),
+          (r'{"n\u006fnce":"\\"}', r'{"n\u006fnce":-1.5e3}'),
+          ('{"a":{"nonce":[]},"nonce":true}', '{"a":{"nonce":1},"nonce":"é"}'),
+          ('not json', 'not json'),
+        ]) {
+          expect(compare(ours, theirs), isEmpty, reason: theirs);
+        }
+      });
+
       test('the date, the server and the length are left out', () async {
         extraHeaders = {'server': 'RoadRunner', 'date': 'Wed, 04 Nov 2026'};
         await boot(compare: ShadowCompare.bytes);

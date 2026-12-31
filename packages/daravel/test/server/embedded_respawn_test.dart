@@ -203,9 +203,12 @@ void main() {
     for (final options in const [
       ServeOptions(isolates: 2, port: 0),
       ServeOptions(embedQueue: true, port: 0),
+      // What it dispatches would wait in its isolate for no worker.
+      ServeOptions(embedScheduler: true, port: 0),
     ]) {
       test('isolates: ${options.isolates}, embedQueue: '
-          '${options.embedQueue}', () async {
+          '${options.embedQueue}, embedScheduler: '
+          '${options.embedScheduler}', () async {
         final app = Application.configure(basePath: Directory.systemTemp.path)
             .withEnv({
               'APP_ENV': 'testing',
@@ -215,6 +218,7 @@ void main() {
             .create();
         await app.boot();
         addTearDown(app.shutdown);
+        expect(app.queueRefusal(options), contains('QUEUE_CONNECTION=memory'));
         await expectLater(
           app.serve(options: options),
           throwsA(
@@ -227,5 +231,25 @@ void main() {
         );
       });
     }
+  });
+
+  test('the embedded scheduler needs unique locks that the server '
+      'shares', () async {
+    // Each of them would dispatch the job that is to be there once.
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'QUEUE_CONNECTION': 'database',
+          'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+        })
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    expect(app.queueRefusal(const ServeOptions(port: 0)), isNull);
+    expect(
+      app.queueRefusal(const ServeOptions(embedScheduler: true, port: 0)),
+      contains('QUEUE_UNIQUE_LOCK_STORE=memory'),
+    );
   });
 }

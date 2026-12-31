@@ -334,7 +334,9 @@ BlocProvider(
 
 Untyped `body`/`query` maps are left out of the adapters, because a new
 map on every build would never compare equal. Routes that declare their
-input get every field.
+input get every field; give a provider the same map or list object at every
+build, or it fetches again each time, and a new one when what is in it
+changes: a map that you change in place is still the same to it.
 
 ## Watch mode
 

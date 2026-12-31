@@ -229,11 +229,16 @@ abstract final class HorizonSignals {
     await store?.store.forever(statusKey(name), jsonEncode(state));
   }
 
-  /// The last state of Horizon [name]; its `state` is `inactive` when the
+  /// The last state of Horizon [name]; its `state` is `inactive`, without
+  /// supervisors, when the
   /// master has not written for three intervals (it is gone), when it
   /// never ran, or when what the store holds cannot be read as a state
   /// (another writer, a corrupted value): the commands reading it then
   /// report Horizon inactive instead of failing.
+  ///
+  /// `expired` is true when a master said last that it ran, or that it had
+  /// workers, and has not written for that long: it was killed, or cannot
+  /// reach the store. One that has stopped says so itself.
   static Future<Map<String, Object?>> status(
     CacheRepository? store,
     String name,
@@ -248,10 +253,24 @@ abstract final class HorizonSignals {
     final at = (state['at'] as num?)?.toInt() ?? 0;
     final age = DateTime.now().millisecondsSinceEpoch - at;
     if (age > statusEvery.inMilliseconds * 3) {
+      if (raw != null &&
+          (state['state'] != 'inactive' || workersIn(state) > 0)) {
+        state['expired'] = true;
+      }
       state['state'] = 'inactive';
+      // Its workers went with it: they are isolates of its process.
+      state['supervisors'] = <String, Object?>{};
     }
     return state;
   }
+
+  /// How many workers [state] lists.
+  @internal
+  static int workersIn(Map<String, Object?> state) =>
+      ((state['supervisors'] as Map<String, Object?>?) ?? {}).values.fold(
+        0,
+        (sum, workers) => sum + (workers! as List<Object?>).length,
+      );
 
   /// [raw] as a state of the shape [publishStatus] writes (the fields the
   /// commands read, of their types), or null.
@@ -271,6 +290,13 @@ abstract final class HorizonSignals {
         decoded['supervisors'] is! Map<String, Object?>? ||
         decoded['timedOut'] is! List<Object?>?) {
       return null;
+    }
+    final supervisors = decoded['supervisors'] as Map<String, Object?>?;
+    for (final workers in supervisors?.values ?? const <Object?>[]) {
+      if (workers is! List<Object?> ||
+          !workers.every((worker) => worker is Map<String, Object?>)) {
+        return null;
+      }
     }
     return decoded;
   }

@@ -8,8 +8,8 @@ the other.
 
 ## Defining and checking
 
-Define features at boot, for example in a service provider or
-`bootstrap/app.dart`:
+Define features at boot: in the `boot` of a service provider, or in
+`withBindings((_) { ... })` in `bootstrap/app.dart`:
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-define -->
 ```dart

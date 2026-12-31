@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 import 'exceptions.dart';
 import 'model_ids.dart';
 import 'registrar.dart';
+import 'sync.dart';
 
 /// A role (`roles`, spatie/laravel-permission's table).
 final class Role extends Model {
@@ -96,7 +97,6 @@ final class Role extends Model {
       }
       throw RoleAlreadyExists(name, guardName);
     }
-    await registrar.forgetCachedPermissions();
     return role;
   }
 
@@ -272,12 +272,10 @@ final class Role extends Model {
   }
 
   Future<void> _give(List<Permission> permissions) async {
-    for (final permission in permissions) {
-      await insertPivot('role_has_permissions', {
-        'permission_id': permission.id,
-        'role_id': id,
-      });
-    }
+    await insertPivots('role_has_permissions', [
+      for (final permission in permissions)
+        {'permission_id': permission.id, 'role_id': id},
+    ]);
     await PermissionRegistrar.current.forgetCachedPermissions();
   }
 
@@ -301,10 +299,11 @@ final class Role extends Model {
   /// Replaces this role's permissions with [permissions].
   Future<void> syncPermissions(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
-    await CancellationToken.unbroken(() async {
-      await DB.table('role_has_permissions').where('role_id', id).delete();
-      await _give(resolved);
-    });
+    await replaceHeld(
+      this,
+      held: () => DB.table('role_has_permissions').where('role_id', id),
+      give: () => _give(resolved),
+    );
   }
 
   /// Whether the role has [permission]; false for a name that no permission
@@ -316,8 +315,25 @@ final class Role extends Model {
         : names.contains(permission);
   }
 
+  /// Without `global_role` for a role that has a team column, whether
+  /// `PERMISSION_TEAMS` is on or not: MySQL before 8.0.13 keeps the index of
+  /// the global role names on a generated column of that name, shows it among
+  /// the attributes, and refuses it in an insert. On a table without teams a
+  /// column of that name is the application's.
   @override
-  Future<bool> delete() => CancellationToken.unbroken(() async {
+  Model replicate({List<String> except = const []}) => super.replicate(
+    except: [
+      if (attributes.containsKey(_registrar()?.teamsKey ?? 'team_id'))
+        'global_role',
+      ...except,
+    ],
+  );
+
+  @override
+  Future<bool> save() => _saveAndForget(super.save);
+
+  @override
+  Future<bool> delete() => deleteWhole(this, () async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {
@@ -368,22 +384,39 @@ final class Permission extends Model {
       PermissionRegistrar.current.getPermissionsTeamId();
 
   /// Creates a permission; throws [PermissionAlreadyExists] when [guard] has
-  /// one by that name.
+  /// one by that name, also one that another request made meanwhile.
   static Future<Permission> create(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     if (await _find(name, guardName) != null) {
       throw PermissionAlreadyExists(name, guardName);
     }
-    final permission = await query().create({
-      'name': name,
-      'guard_name': guardName,
-    });
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    final permission = query().make({'name': name, 'guard_name': guardName});
+    try {
+      // As in [Role.create]: in a savepoint inside a transaction, and read
+      // again after a refusal, which another index may have made.
+      await DB.transaction(permission.save);
+    } on UniqueConstraintViolationException {
+      final blind = await Role._seesOnlySnapshot();
+      if (!blind && await _find(name, guardName, locked: true) == null) {
+        rethrow;
+      }
+      throw PermissionAlreadyExists(name, guardName);
+    }
     return permission;
   }
 
-  static Future<Permission?> _find(String name, String guard) =>
-      query().where('name', name).where('guard_name', guard).first();
+  /// The permission [name] of [guard]; with [locked], also one committed
+  /// since the transaction began, as in [Role._find].
+  static Future<Permission?> _find(
+    String name,
+    String guard, {
+    bool locked = false,
+  }) async {
+    final named = query().where('name', name).where('guard_name', guard);
+    final lock =
+        locked && (await DB.manager.executor()).dialect != SqlDialect.postgres;
+    return (lock ? named.sharedLock() : named).first();
+  }
 
   /// The permission [name]; throws [PermissionDoesNotExist] without one.
   static Future<Permission> findByName(String name, {String? guard}) async {
@@ -402,10 +435,24 @@ final class Permission extends Model {
         _missing(guardName, PermissionDoesNotExist.withId(id, guardName));
   }
 
-  /// The permission [name], created when missing.
+  /// The permission [name], created when missing; the one that another
+  /// request made meanwhile, when there is one.
   static Future<Permission> findOrCreate(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ?? create(name, guard: guardName);
+    final found = await _find(name, guardName);
+    if (found != null) {
+      return found;
+    }
+    try {
+      return await create(name, guard: guardName);
+    } on PermissionAlreadyExists {
+      final locked = !await Role._seesOnlySnapshot();
+      final made = await _find(name, guardName, locked: locked);
+      if (made == null) {
+        rethrow;
+      }
+      return made;
+    }
   }
 
   /// [permissions] (a name, an id, a [Permission], or a list of them) as stored
@@ -429,7 +476,10 @@ final class Permission extends Model {
   ];
 
   @override
-  Future<bool> delete() => CancellationToken.unbroken(() async {
+  Future<bool> save() => _saveAndForget(super.save);
+
+  @override
+  Future<bool> delete() => deleteWhole(this, () async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {
@@ -459,6 +509,18 @@ Never _missing(String guard, Object error) {
   registrar.startGuardCheck(guard);
   throw error;
 }
+
+/// Saves by [save] and forgets the cached roles and permissions, as
+/// Spatie's `RefreshesPermissionCache` does on `saved`: checks go by the
+/// names and guards a role or a permission has now.
+Future<bool> _saveAndForget(Future<bool> Function() save) =>
+    CancellationToken.unbroken(() async {
+      if (!await save()) {
+        return false;
+      }
+      await Role._registrar()?.forgetCachedPermissions();
+      return true;
+    });
 
 /// The team a role lookup is made for, null for the global roles only, as
 /// opposed to no owner given: the current team.

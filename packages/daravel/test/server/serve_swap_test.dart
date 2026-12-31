@@ -4,7 +4,6 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart' show ServeOptions;
 import 'package:path/path.dart' as p;
@@ -12,6 +11,7 @@ import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
 /// new code with `SIGHUP` while clients keep sending requests through a
@@ -36,30 +36,6 @@ void swapUnderLoad(
   String? banner,
   bool compiled = true,
 }) {
-  // Below the ports of all other tests (support/free_port.dart): nobody listens
-  // on the second bank until the swap, and the proxy asks there all the time. A
-  // server of a test beside this one that took such a port was ready, and
-  // answered `/version` with a 404.
-  Future<int> freePorts() async {
-    final random = Random();
-    while (true) {
-      final port = 12000 + random.nextInt(4996);
-      final bound = <ServerSocket>[];
-      try {
-        for (var i = 0; i < 4; i++) {
-          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
-        }
-        return port;
-      } on SocketException {
-        // Taken: try another.
-      } finally {
-        for (final socket in bound) {
-          await socket.close();
-        }
-      }
-    }
-  }
-
   test(
     'a swap under load fails no request, and a swap to code that is not '
     'ready rolls back',
@@ -68,7 +44,7 @@ void swapUnderLoad(
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
-      final port = await freePorts();
+      final port = await freePort(4);
       final program = compiled
           ? await compileProgram(script, directory)
           : script;
@@ -211,7 +187,7 @@ void swapUnderLoad(
     () async {
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       File(p.join(directory.path, 'version')).writeAsStringSync('1');
-      final port = await freePorts();
+      final port = await freePort(4);
       final program = compiled
           ? await compileProgram(script, directory)
           : script;

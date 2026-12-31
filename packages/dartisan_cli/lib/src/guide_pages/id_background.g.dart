@@ -37,7 +37,7 @@ milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
 milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 `process` atau Redis. `replace` dan `forget` untuk key yang sama punya
 gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
-`replace`, seperti di setiap store. `put`, `replace`, dan `forget` tidak
+`replace`, seperti di setiap store. `put` dan `replace` tidak
 menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
 yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `flush` pada store
 `file` juga tidak menunggu giliran: `replace` pada saat yang sama bisa menulis
@@ -153,7 +153,11 @@ selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
 Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
-selama 15 menit.
+selama 15 menit. Refresh melihat key itu sekali lagi sebelum menyimpan, dan
+membuang hasilnya bila key itu sementara itu sudah ditulis atau dihapus.
+Refresh tetap menulis terakhir bila perubahan itu jatuh di antara pembacaan
+ini dan penulisannya, dan mengembalikan key yang sudah dihapus bila nilainya
+kedaluwarsa selama refresh menghitung.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
@@ -246,6 +250,11 @@ dari package lain mendapatkannya dengan mengimplementasikan
 `LockRefreshingCacheStore`; tanpanya, `refresh` melempar
 `UnsupportedError`.
 
+`acquire` dan `refresh` juga menjawab `false` bila store membutuhkan waktu
+selama umur lock itu (disk yang lambat, perintah SQL yang menunggu): lock itu
+sudah berakhir, dan pihak lain mungkin memegangnya. Pilih `ttl` yang jauh di
+atas waktu yang mungkin dibutuhkan satu penulisan.
+
 `Cache.flush()` dan `dartisan cache:clear` menghapus nilai tetapi
 mempertahankan lock, seperti store array dan database di Laravel, sehingga
 clear di production tidak menyerahkan lock yang sedang dipegang kepada
@@ -261,7 +270,9 @@ dibaca; key yang ditulis sekali dan jarang dibaca lagi (jendela rate limit,
 id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (jadwalkan setiap jam), oleh lotre pada 2 dari 100 penulisan database
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
-file store paling sering sekali per jam.
+file store paling sering sekali per jam. File kosong di `mutex/` milik store
+`file` adalah lock-nya: paling banyak 1.025, berapa pun jumlah key-nya, dan
+tidak pernah dihapus.
 
 Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
 proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah
@@ -306,16 +317,19 @@ final class PublishPost extends Job {
 <!-- /include -->
 
 Job didaftarkan berdasarkan nama di `bootstrap/jobs.dart`
-(`JobDefinition('publish-post', (json) => PublishPost(...))`), karena
-Daravel tidak memakai reflection. Driver: `sync`, `database` (tabel `jobs` /
-`failed_jobs` dari Laravel), dan `memory`. Retry, backoff, timeout, unique
-job, job middleware, `queue:work`, `queue:failed`, `queue:retry`, dan
+(`JobDefinition('publish-post', (json) => PublishPost(...))`), karena Daravel
+tidak memakai reflection. Driver: `sync`, `database` (tabel `jobs` /
+`failed_jobs` dari Laravel), dan `memory`. Retry, backoff, timeout, unique job,
+job middleware, `queue:work`, `queue:failed`, `queue:retry`, dan
 `queue:restart` didukung. Dispatch di dalam transaksi secara default ditunda
-sampai commit. Driver `sync` menjalankan job di dalam dispatch-nya, di
-isolate yang men-dispatch: loop yang men-dispatch lewat driver ini tanpa I/O
-nyata (me-retry job yang langsung gagal lagi pada store di memori) dapat
-membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
-(`timeout`, batas waktu) baru menyala setelah loop selesai.
+sampai commit. Driver `sync` menjalankan job di dalam dispatch-nya dan tidak
+pernah mencobanya lagi: seperti di Laravel, job gagal pada exception
+pertamanya, berapa pun `tries` atau `retryUntil`-nya. Berbeda dengan Laravel,
+dispatch-nya tidak melempar exception itu: job dicatat gagal dan `dispatch`
+selesai. Job berjalan di isolate yang men-dispatch: loop yang men-dispatch
+lewat driver ini tanpa I/O nyata (me-retry job yang langsung gagal lagi pada
+store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
+di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
 
@@ -390,7 +404,19 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   dihentikan saat masih di middleware tidak dimulai lagi. Middleware di
   sekeliling handler yang melewati timeout menerima
   `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
-  bersih-bersih.
+  bersih-bersih. Percobaan itu tetap percobaan yang kehabisan waktu bila
+  middleware menangkapnya, atau melempar exception lain: hanya `ctx.delete()`
+  di sana yang membuang job. Job yang memanggil `ctx.delete()` lalu melempar
+  exception juga tetap terhapus.
+- Listener `JobProcessing`, `JobProcessed`, `JobExceptionOccurred`, dan
+  `JobFailed`, serta `failed()`, mendapat waktu di luar itu: setiap event, dan
+  hook tersebut, ditunggu selama `timeout` job (atau `--timeout`, bila worker
+  memakainya), dan paling sedikit satu menit.
+  Setelah itu worker mencatat error dan melanjutkan tanpa menunggunya, seperti
+  ketika salah satunya melempar exception.
+  Di bawah Horizon waktu itu berakhir lebih awal: Horizon membunuh worker yang
+  job-nya belum selesai pada `timeout` ditambah `HORIZON_KILL_GRACE`, dihitung
+  sejak reservasi, termasuk listener-nya.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -482,9 +508,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
     isolate-nya bisa memblok isolate master dengan cara yang sama. Berbeda
     dengan Laravel, kegagalan itu dicatat saat reservasi berikutnya, bukan
     pada detik timeout; di antara keduanya job tampak tersedia.
-  - Job yang dibunuh sedekat itu dengan `QUEUE_RETRY_AFTER` justru dibiarkan
-    sampai `QUEUE_RETRY_AFTER`, sehingga master tidak pernah melepas reservasi
-    yang mungkin sudah dipegang worker lain. Dalam hal itu tidak ada tanda:
+  - Bersamaan dengan kill itu master meminta queue menahan reservasi job
+    selama `QUEUE_RETRY_AFTER` sekali lagi: selama itulah waktunya untuk
+    memutuskan dan menandai job, sedekat apa pun kill itu dengan akhir
+    reservasinya. Queue database dan Redis bisa melakukannya
+    (`ExtendingQueueDriver`). Dengan driver lain, atau bila signal store tidak
+    menjawab dalam waktu itu, job dibiarkan sampai `QUEUE_RETRY_AFTER`,
+    sehingga master tidak pernah melepas reservasi yang mungkin sudah
+    dipegang worker lain. Dalam hal itu tidak ada tanda:
     job yang percobaannya sudah habis gagal pada pop berikutnya dengan
     `MaxAttemptsExceededException` ("may have previously timed out"), dan job
     `failOnTimeout` yang percobaannya masih tersisa berjalan lagi. Hal yang
@@ -496,11 +527,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   - `dartisan horizon:list` menampilkan worker seperti itu sebagai busy dan
     "not reporting for N s", serta mendaftar percobaan yang dibunuh karena
     melewati timeout.
-  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah tiga
+  - Hanya worker idle yang berhenti menjawab yang dibunuh setelah empat
     heartbeat (lease-nya). Worker melaporkan job begitu driver
     mereservasinya, sebelum `fromJson`: worker yang terblok di `fromJson`
-    sudah dikenal menjalankan job itu, dinilai dengan timeout job, dan
-    job-nya langsung tersedia lagi. Yang tersisa hanya celah di dalam I/O
+    sudah dikenal menjalankan job itu dan dinilai dengan timeout job, seperti
+    job yang sedang berjalan. Yang tersisa hanya celah di dalam I/O
     driver sebelum pop kembali, tanpa kode aplikasi di sana.
   - `HORIZON_HEARTBEAT_MS` di bawah beberapa ratus milidetik membuat worker
     sehat dibunuh pada host yang sibuk (lease-nya hanya empat heartbeat);
@@ -530,7 +561,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
   lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
   dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
-  berlangsung paling lama selama `timeout` job tersebut. Job dari worker yang
+  berlangsung paling lama selama listener ditunggu (`timeout` job tersebut,
+  sedikitnya satu menit); begitu pula selagi
+  listener `JobExceptionOccurred` berjalan, sebelum kegagalan dicatat atau job
+  di-release. Job dari worker yang
   berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga
   `QUEUE_RETRY_AFTER` di atas `timeout` job yang paling lama: worker
   memperingatkan bila timeout sebuah job (atau `--timeout`) tidak di
@@ -541,7 +575,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   berbuat apa-apa, dan worker mencatat satu peringatan per job ("ran past
   retry_after"). Worker itu juga tidak memulai job seperti ini, tidak mengirim
   `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
-  memegang job itu. Bila saat itu worker lain tersebut sudah selesai, job-nya
+  memegang job itu. Di Redis hal ini berlaku pula untuk job yang sementara itu
+  baru dikembalikan ke antrean. Percobaannya sudah terpakai: job dengan
+  `tries: 1` lalu gagal dengan `MaxAttemptsExceededException` tanpa pernah
+  berjalan. Setiap percobaan tambahan menutup satu kehilangan seperti itu;
+  berapa pun jumlahnya tidak menjamin bahwa sebuah job berjalan. Bila saat itu
+  worker lain tersebut sudah selesai, job-nya
   sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
   mengirim `JobProcessed` (juga bila worker lain itu menggagalkannya). Bila job
   worker seperti ini gagal, ia tidak mengumumkan apa-apa (`failed()`,
@@ -632,6 +671,14 @@ berhenti:
   jam, selama worker itu masih mengambil job. Dispatch
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
+- `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
+  masih menunggu; job yang sedang direservasi worker menyimpan kuncinya sampai
+  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya.
+  Reservasi yang lebih tua dari `retry_after` dihitung sebagai job yang
+  menunggu: worker yang memblokir isolate-nya selama itu mungkin masih
+  menjalankannya, dan id yang sama lalu dapat di-dispatch di sampingnya. Di
+  Redis kunci-kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
+  Laravel.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
@@ -651,13 +698,14 @@ Horizon):
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
-  di satu tempat. `withoutDelay()` pada dispatch mengabaikan delay yang dideklarasikan
-  job.
+  di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
   Model yang hilang kini langsung menggagalkan job, seperti di Laravel, bukan
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
-  dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
+  dengan `debounceId` yang sama, selama itu setelahnya. Tanpa `debounceId` (nilai
+  default) semua dispatch class itu adalah satu burst, apa pun isinya, seperti di
+  Laravel: job tentang satu pelanggan menyebut pelanggan itu di sana. `debounceMaxWait` meloloskan
   burst yang panjang: dispatch pertama setelah waktu itu tidak menunggu. Dispatch
   itu tetap harus diambil worker sebelum digantikan dispatch berikutnya. Jadi bila
   jarak antar-dispatch lebih pendek daripada waktu tunggu job akan worker (antrean
@@ -761,6 +809,16 @@ mem-boot aplikasi untuk setiap task:
 - Closure mengirim semua yang ditangkapnya, dan closure di dalam fungsi async
   menangkap seluruh scope-nya. `Request` atau socket di scope itu gagal dengan
   `ArgumentError`, jadi buat task di fungsi kecil, atau pakai fungsi static.
+- Isolate yang Anda mulai dan akhiri sendiri (`Isolate.spawn`, `Isolate.kill`)
+  tidak boleh sedang menjalankan `Directory.list()` saat diakhiri: di Linux dan
+  macOS, Dart sebelum 3.15 bisa membuat seluruh proses crash.
+  `listDirectory(directory)` memberi stream yang sama tanpa bahaya itu, dan
+  `listSync()` juga aman. Di isolate yang dimulai Daravel (worker server, antrean,
+  Horizon, dan pool ini), `Directory.list()` sudah aman apa adanya, kecuali untuk
+  `Directory` yang dibuat di tempat lain lalu dikirim ke sana (kirim path-nya,
+  dan buat objeknya di dalam task), untuk yang berasal dari
+  `Directory.fromRawPath`, dan di tempat aplikasi memasang `IOOverrides` sendiri:
+  `listDirectory` juga aman di sana.
 
 `Concurrency.defer` menjalankan task di worker setelah response terkirim, dan
 mencatat kegagalannya ke log. Untuk pekerjaan tertunda yang butuh facade, pakai
@@ -811,8 +869,9 @@ Context.addHidden('api_token', token);    // ikut terbawa, tidak pernah di-log
 final tenantId = Context.get<int>('tenant_id');
 ```
 
-`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, `all()`, dan
-padanan `…Hidden`-nya melengkapinya. Setiap request dimulai kosong. Nilainya
+`addMany`, `addIf`, `push(key, [values])`, `has`, `forget`, dan `all()`
+melengkapinya, bersama `getHidden`, `hasHidden`, `forgetHidden`, dan
+`allHidden`. Setiap request dimulai kosong. Nilainya
 harus bisa di-encode ke JSON, seperti data job, dan nilai tersembunyi
 disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.
@@ -868,16 +927,17 @@ berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
 (`schedule:work` di Laravel menunggu menit penuh berikutnya). Setiap task
 pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
 yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
-hanya menjalankan task yang belum dimulai. Task yang sudah dimulai tidak
+hanya menjalankan task yang belum dimulai; scheduler lama, selama masih
+bekerja, melewati task yang sudah dimulai scheduler baru. Task yang sudah dimulai tidak
 dijalankan lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak
 menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
 hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
 default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
 `database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
-host yang berbeda. Bila sebuah task tidak dapat dikenali,
-task itu dijalankan lagi daripada tidak sama sekali: store yang sedang mati,
-container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
-`named()`). `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
+host yang berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik
+satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi
+daripada tidak sama sekali: store yang sedang mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+`named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
 ini.
 
 Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
@@ -889,11 +949,17 @@ prosesnya, alih-alih menghalangi run berikutnya sampai lock-nya kedaluwarsa;
 `dartisan schedule:clear-cache` melepas lock overlap yang tertinggal dari
 scheduler yang di-kill. Task yang filter-nya (`when`, `skip`) atau lock-nya
 melempar exception dicatat ke log dan dilewati (`ScheduledTaskSkipped`
-dengan alasan `error`), dan task lain di menit itu tetap berjalan; event
+dengan alasan `error`), dan task lain di menit itu tetap berjalan; begitu juga task yang
+store lock-nya tidak menjawab dalam 30 detik, dan task yang berjalan beberapa
+kali dalam satu menit mencoba lagi pada waktu berikutnya. Event
 listener yang melempar exception dicatat ke log, dan task-nya tetap
 berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
 nama task serta menit saat run dimulai, sehingga task lambat sebelumnya
-tidak bisa menggesernya ke menit berikutnya di satu server; job tanpa nama
+tidak bisa menggesernya ke menit berikutnya di satu server. Lock itu disimpan 23 jam sejak menit
+tersebut (di Laravel satu jam), jadi server yang baru sampai ke task itu
+berjam-jam kemudian tidak menjalankannya lagi. Server yang terlambat lebih
+dari 23 jam melewatkan task itu dan mencatatnya di log, sebab tidak ada lagi
+yang memberi tahu apakah server lain sudah menjalankannya. Job tanpa nama
 dari class yang sama dibedakan lewat datanya, dan closure tanpa nama
 membutuhkan `named(...)`.
 

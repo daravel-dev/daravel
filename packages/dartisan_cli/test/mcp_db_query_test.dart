@@ -256,6 +256,10 @@ Future<void> main() async {
             readOnlySelect(db, "SELECT GET_LOCK('mcp', 0) AS l"),
             throwsArgumentError,
           );
+          await expectLater(
+            readOnlySelect(db, "SELECT GET_LOCK/* it */('mcp', 0) AS l"),
+            throwsArgumentError,
+          );
           // Writes work after, on every pooled connection.
           await db.table('mcp_q').insert({'id': 5, 'name': 'e'});
           expect(await count(), 4);

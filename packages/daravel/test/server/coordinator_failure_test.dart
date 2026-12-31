@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -47,6 +48,124 @@ final class _LostAckChannel implements CoordinatorChannel {
     }
     return result;
   }
+}
+
+/// A service whose calls never end, as behind a store that has stopped
+/// answering.
+final class _HangingService implements CoordinatorService {
+  @override
+  String get name => 'hanging';
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) =>
+      Completer<Object?>().future;
+
+  @override
+  Map<String, Object?> stats() => const {};
+}
+
+final class _EchoService implements CoordinatorService {
+  @override
+  String get name => 'echo';
+
+  @override
+  Map<String, Object?> stats() => const {};
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) async => op;
+}
+
+/// Its calls are refused last.
+final class _CriticalService implements CoordinatorService, PrioritizedService {
+  @override
+  String get name => 'critical';
+
+  @override
+  Map<String, Object?> stats() => const {};
+
+  @override
+  Set<String> get bulkOperations => const {};
+
+  @override
+  CoordinatorPriority get priority => CoordinatorPriority.critical;
+
+  @override
+  CoordinatorPriority priorityFor(String op, Object args) => priority;
+
+  @override
+  Future<Object?> handle(String op, Map<String, Object?> args) async =>
+      op == 'hang' ? await Completer<Object?>().future : op;
+}
+
+/// The answers of a channel made in the root zone, whose hooks throw, and what
+/// was written to stderr.
+Future<List<Object?>> _hooksInTheRootZone() async {
+  // ignore: close_sinks
+  final errors = _Lines();
+  IOOverrides.global = _Stderr(errors);
+  return Zone.root.run(() async {
+    final coordinator = Coordinator()
+      ..register(_HangingService())
+      ..register(_EchoService());
+    final channel = RemoteCoordinatorChannel(coordinator.listen())
+      ..onCallDuration = ((_, _) => throw StateError('recorder closed'))
+      ..onCallTimeout = ((_) => throw StateError('recorder closed'));
+    final answers = [
+      await channel.call('echo', 'get', {}),
+      await channel
+          .call('hanging', 'get', {}, timeout: const Duration(milliseconds: 50))
+          .onError<CoordinatorTimeoutException>((_, _) => 'timed out'),
+      await channel.call('echo', 'get', {}),
+    ];
+    channel.close();
+    coordinator.close();
+    return [...answers, ...errors.lines];
+  });
+}
+
+/// The answers of a channel made in the root zone, whose hook throws while
+/// stderr does too: it is closed, or a flush is under way.
+Future<Object?> _hookWithoutStderr() async {
+  IOOverrides.global = _Stderr(_Closed());
+  return Zone.root.run(() async {
+    final coordinator = Coordinator()..register(_EchoService());
+    final channel = RemoteCoordinatorChannel(coordinator.listen())
+      ..onCallDuration = ((_, _) => throw StateError('recorder closed'));
+    try {
+      return await channel
+          .call('echo', 'get', {})
+          .timeout(const Duration(seconds: 3), onTimeout: () => 'no answer');
+    } finally {
+      channel.close();
+      coordinator.close();
+    }
+  });
+}
+
+final class _Closed implements Stdout {
+  @override
+  void writeln([Object? object = '']) =>
+      throw StateError('StreamSink is closed');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Stderr extends IOOverrides {
+  _Stderr(this.stderr);
+
+  @override
+  final Stdout stderr;
+}
+
+final class _Lines implements Stdout {
+  final List<String> lines = [];
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// A cache store whose backend is down: every call fails.
@@ -209,6 +328,158 @@ void main() {
       expect(await reader.get('forever'), 'x');
       await writer.put('forever', 'y');
       expect(await reader.get('forever'), 'x', reason: 'served from L1');
+    });
+  });
+
+  group('a service that hangs', () {
+    const soon = Duration(milliseconds: 50);
+    late Coordinator coordinator;
+
+    setUp(() {
+      coordinator = Coordinator(maxQueue: 2)
+        ..register(_HangingService())
+        ..register(_EchoService())
+        ..register(_CriticalService());
+    });
+    tearDown(() => coordinator.close());
+
+    test('takes no other service down with it', () async {
+      final channel = RemoteCoordinatorChannel(coordinator.listen());
+      addTearDown(channel.close);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          channel.call('hanging', 'read', {}, timeout: soon),
+          throwsA(isA<CoordinatorTimeoutException>()),
+        );
+      }
+      expect(await channel.call('critical', 'release', {}), 'release');
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          channel.call('critical', 'hang', {}, timeout: soon),
+          throwsA(isA<CoordinatorTimeoutException>()),
+        );
+      }
+      expect(await channel.call('critical', 'release', {}), 'release');
+      expect(await channel.call('echo', 'get', {}), 'get');
+      // Its own calls are refused at once: what waits stays bounded.
+      await expectLater(
+        channel.call('hanging', 'read', {}),
+        throwsA(isA<CoordinatorOverloaded>()),
+      );
+      expect(coordinator.stats()['rejected'], 1);
+    });
+
+    test('has a bound for its critical calls too, and says so', () async {
+      final channel = RemoteCoordinatorChannel(coordinator.listen());
+      addTearDown(channel.close);
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          expectLater(
+            channel.call('critical', 'hang', {}, timeout: soon),
+            throwsA(isA<CoordinatorTimeoutException>()),
+          ),
+      ]);
+      await expectLater(
+        channel.call('critical', 'release', {}),
+        throwsA(
+          isA<CoordinatorOverloaded>().having(
+            (error) => error.message,
+            'message',
+            allOf(
+              contains('20 calls of [critical]'),
+              contains('critical ones are refused too'),
+            ),
+          ),
+        ),
+      );
+      expect(await channel.call('echo', 'get', {}), 'get');
+      expect(coordinator.stats()['rejected'], 1);
+    });
+
+    test('is waited for no longer than the timeout in one isolate '
+        'either', () async {
+      final channel = LocalCoordinatorChannel(coordinator);
+      await expectLater(
+        channel
+            .call('hanging', 'read', {}, timeout: soon)
+            .timeout(const Duration(seconds: 2)),
+        throwsA(isA<CoordinatorTimeoutException>()),
+      );
+      expect(await channel.call('echo', 'get', {}, timeout: soon), 'get');
+    });
+  });
+
+  test('a hook that throws does not end the isolate, though the channel was '
+      'made where nobody hears errors', () async {
+    expect(await Isolate.run(_hooksInTheRootZone), [
+      'get',
+      'timed out',
+      'get',
+      for (var i = 0; i < 3; i++) ...[
+        contains('recorder closed'),
+        contains('_hooksInTheRootZone'), // Its stack trace.
+      ],
+    ]);
+  });
+
+  test(
+    'nor does it keep the answer from its caller when stderr is closed',
+    () async {
+      expect(await Isolate.run(_hookWithoutStderr), 'get');
+    },
+  );
+
+  group('a hook of the channel that throws', () {
+    late Coordinator coordinator;
+    late RemoteCoordinatorChannel channel;
+    late List<Object> uncaught;
+
+    setUp(() {
+      uncaught = [];
+      coordinator = Coordinator()
+        ..register(_HangingService())
+        ..register(_EchoService());
+      runZonedGuarded(
+        () => channel = RemoteCoordinatorChannel(coordinator.listen()),
+        (error, _) => uncaught.add(error),
+      );
+    });
+    tearDown(() {
+      channel.close();
+      coordinator.close();
+    });
+
+    test('onCallDuration: the caller has its answer', () async {
+      channel.onCallDuration = (_, _) => throw StateError('recorder closed');
+      expect(
+        await channel
+            .call('echo', 'get', {})
+            .timeout(const Duration(seconds: 3)),
+        'get',
+      );
+      await pumpEventQueue();
+      expect(uncaught, [isStateError]);
+    });
+
+    test('onCallTimeout: every call still ends', () async {
+      channel.onCallTimeout = (_) => throw StateError('recorder closed');
+      final ends = <Object?>[];
+      for (var i = 0; i < 3; i++) {
+        unawaited(
+          channel
+              .call(
+                'hanging',
+                'read',
+                {},
+                timeout: Duration(milliseconds: 50 + 300 * i),
+              )
+              .then(ends.add, onError: ends.add),
+        );
+      }
+      await eventually(() => ends.length == 3);
+      expect(ends, everyElement(isA<CoordinatorTimeoutException>()));
+      expect(uncaught, hasLength(3));
+      expect(uncaught, everyElement(isStateError));
     });
   });
 }

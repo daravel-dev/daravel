@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/directory_listing.dart';
 import '../foundation/env.dart';
 import 'body_chunks.dart';
 import 'http_exceptions.dart';
@@ -604,7 +605,7 @@ Future<void> sweepUploads() async {
   final before = DateTime.now().subtract(const Duration(days: 1));
   final temporary = Directory.systemTemp;
   try {
-    await for (final entry in temporary.list(followLinks: false)) {
+    await for (final entry in listDirectory(temporary, followLinks: false)) {
       final name = p.basename(entry.path);
       if (entry is Directory && name.startsWith(_ownDirectory)) {
         final empty = (await entry.stat()).modified.isBefore(before);
@@ -626,7 +627,7 @@ Future<void> sweepUploads() async {
 Future<bool> _sweep(Directory directory, DateTime before) async {
   var found = false;
   try {
-    await for (final entry in directory.list(followLinks: false)) {
+    await for (final entry in listDirectory(directory, followLinks: false)) {
       if (entry is! File || !_ownName.hasMatch(p.basename(entry.path))) {
         continue;
       }
@@ -825,6 +826,8 @@ Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
 /// The `key=value` parameters of a `Content-Disposition` header, values
 /// unquoted and unescaped: what the regular expression
 /// `([A-Za-z*]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))` found, in one pass.
+/// A backslash escapes a quote and a backslash, as in PHP; before anything
+/// else it is itself, for no client escapes those of `C:\tmp\a.png`.
 /// That expression retried every position of a long run of letters without
 /// `=` (a client's part header), quadratic: 64 000 letters took 79 s. A
 /// quoted value without its closing quote is taken unquoted, as the
@@ -875,9 +878,12 @@ Iterable<(String, String)> dispositionParameters(String header) sync* {
           if (k + 1 >= n || isLineEnd(header.codeUnitAt(k + 1))) {
             break;
           }
-          value.writeCharCode(header.codeUnitAt(k + 1));
-          k += 2;
-          continue;
+          final next = header.codeUnitAt(k + 1);
+          if (next == 0x22 || next == 0x5c) {
+            value.writeCharCode(next);
+            k += 2;
+            continue;
+          }
         }
         value.writeCharCode(c);
         k++;

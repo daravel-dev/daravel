@@ -17,6 +17,7 @@ import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
 import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
+import '../support/php_query.dart';
 import 'client_breaker.dart';
 import 'headers.dart';
 import 'http_exceptions.dart' show HttpException;
@@ -368,31 +369,13 @@ final class HttpClientFactory {
     bool followRedirects = true,
     BreakerTry? guard,
     void Function()? redirected,
+    void Function()? answering,
   ]) async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
     final fake = _fake;
     final multipart = request._multipart;
     final diverted = _diversions.isEmpty ? null : _diverted(request.url);
-    if (fake != null && diverted == null) {
-      // The fake records every part read, so tests can assert on them.
-      final recorded = multipart == null
-          ? request
-          : await multipart.recorded(request);
-      return _fakeBody(
-        fake._answer(recorded, preventStray: _preventStray),
-        request.url,
-        maxBytes,
-        sink,
-      );
-    }
-    // File lengths first: a file that cannot be read fails before a
-    // connection opens.
-    final bodyLength = await multipart?.length();
-    final client = _client ??= _clientFactory()
-      ..idleTimeout = const Duration(seconds: 5)
-      ..connectionTimeout = connectTimeout
-      ..maxConnectionsPerHost = maxConnectionsPerHost;
     // One deadline for the whole request: each phase gets what is left, or
     // what the work this request belongs to has left.
     final elapsed = Stopwatch()..start();
@@ -407,6 +390,82 @@ final class HttpClientFactory {
       final work = token?.remaining;
       limitedByWork = work != null && work < remaining;
       return limitedByWork ? work! : remaining;
+    }
+
+    Never outOfTime({required bool sent}) {
+      token?.throwIfCancelled(); // The time was that of the work.
+      if (limitedByWork) {
+        // Work that has ended meanwhile, and left this call running.
+        throw OperationCancelledException(
+          const PastDeadline('the time of the work that sent it was up'),
+        );
+      }
+      throw ConnectionException(
+        'Request to ${_shown(request.url)} timed out after '
+        '${_duration(timeout)}.',
+        isTimeout: true,
+        mayHaveBeenSent: sent,
+        method: request.method,
+      );
+    }
+
+    // The service has answered with [status]: whatever becomes of the body
+    // now (a slow disk, one that is too long) is not its doing.
+    void answered(int status) => guard?.leave(ClientResponse(status, ''), null);
+
+    if (fake != null && diverted == null) {
+      try {
+        left(); // First, as for a real one: past it, nothing is sent.
+      } on TimeoutException {
+        guard?.excuse();
+        outOfTime(sent: false);
+      }
+      var recorded = request;
+      if (multipart != null) {
+        // The fake records every part read, so tests can assert on them.
+        try {
+          recorded = await multipart.recorded(
+            request,
+            (part) => _readBody(part, left(), null, request.url, () {}, token),
+          );
+        } on TimeoutException {
+          outOfTime(sent: true); // As a request that was being sent.
+        }
+      }
+      final answer = fake._answer(recorded, preventStray: _preventStray);
+      answering?.call();
+      try {
+        token?.throwIfCancelled();
+        left(); // The stub may have taken it all.
+        return await _fakeBody(
+          answer,
+          request.url,
+          left,
+          maxBytes,
+          sink,
+          token,
+          () => answered(answer.status),
+        );
+      } on ResponseTooLargeException {
+        answered(answer.status);
+        rethrow;
+      } on TimeoutException {
+        outOfTime(sent: true);
+      }
+    }
+    final client = _client ??= _clientFactory()
+      ..idleTimeout = const Duration(seconds: 5)
+      ..connectionTimeout = connectTimeout
+      ..maxConnectionsPerHost = maxConnectionsPerHost;
+
+    Future<List<int?>> lengthsOf(_Multipart multipart) async {
+      try {
+        final time = left();
+        return await _unlessCancelled(multipart.lengths().timeout(time), token);
+      } on Object {
+        guard?.excuse(); // A disk of ours that does not answer.
+        rethrow;
+      }
     }
 
     Future<io.HttpClientRequest> open(String method, Uri url) async {
@@ -427,13 +486,30 @@ final class HttpClientFactory {
       }
     }
 
-    Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) {
+    Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) async {
       final time = left(); // First: past it, nothing is sent.
-      return _unlessCancelled(sent.close().timeout(time), token);
+      final answer = await _unlessCancelled(sent.close().timeout(time), token);
+      answering?.call();
+      if (answer.statusCode < 200) {
+        // A 103, say, before the answer: dart:io takes it for the answer, and
+        // the one that follows for a mistake of the server.
+        _closeUnread(answer);
+        throw io.HttpException(
+          'The server sent an interim answer (${answer.statusCode}), behind '
+          'which the client cannot read',
+        );
+      }
+      return answer;
     }
 
     io.HttpClientRequest? outgoing;
+    late int status;
     try {
+      // File lengths first: a file that cannot be read fails before a
+      // connection opens.
+      final lengths = multipart == null
+          ? const <int?>[]
+          : await lengthsOf(multipart);
       outgoing = await open(request.method, diverted ?? request.url)
         // Followed below: dart:io keeps the request it follows one with to
         // itself, and nothing could stop that one.
@@ -451,10 +527,10 @@ final class HttpClientFactory {
       if (multipart != null) {
         // Streamed part by part: addStream waits for the socket, so a file
         // is never held in memory. Without every length, chunked.
-        outgoing.contentLength = bodyLength ?? -1;
+        outgoing.contentLength = multipart.total(lengths) ?? -1;
         final time = left();
         await _unlessCancelled(
-          outgoing.addStream(multipart.body()).timeout(time),
+          outgoing.addStream(multipart.body(lengths)).timeout(time),
           token,
         );
       } else if (request.body.isNotEmpty) {
@@ -476,16 +552,16 @@ final class HttpClientFactory {
       }
 
       var last = outgoing; // Of those sent, the one whose answer this is.
-      final followed = <Uri>[];
+      final followed = <(Uri, bool)>[];
       while (followRedirects && incoming.isRedirect) {
         redirected?.call();
         // To its end, so that the connection can be used again.
         await _readBody(
-          incoming,
+          _decoded(incoming),
           restFor(incoming),
           null,
           request.url,
-          last,
+          last.abort,
           token,
           keep: false,
         );
@@ -510,6 +586,7 @@ final class HttpClientFactory {
         last = next;
         incoming = await answerTo(next);
       }
+      status = incoming.statusCode;
       final rest = restFor(incoming);
       final headers = Headers();
       incoming.headers.forEach((name, values) {
@@ -517,17 +594,19 @@ final class HttpClientFactory {
           headers.add(name, value);
         }
       });
+      _refuseDeclared(incoming, maxBytes, request.url, last);
+      final body = _decoded(incoming);
       if (sink != null && incoming.statusCode ~/ 100 == 2) {
         final written = await _sinkBody(
-          incoming,
+          body,
           rest,
           maxBytes,
           request.url,
-          last,
+          last.abort,
+          () => _closeUnread(incoming),
           sink,
           token,
-          // What the disk still does is no call of the service.
-          () => guard?.leave(ClientResponse(incoming.statusCode, ''), null),
+          () => answered(status),
         );
         return ClientResponse(
           incoming.statusCode,
@@ -537,11 +616,11 @@ final class HttpClientFactory {
         );
       }
       final bytes = await _readBody(
-        incoming,
+        body,
         rest,
         maxBytes,
         request.url,
-        last,
+        last.abort,
         token,
       );
       return ClientResponse(
@@ -550,17 +629,10 @@ final class HttpClientFactory {
         headers: headers,
         bodyBytes: bytes,
       );
-    } on _BodyError catch (error) {
-      // An attachment failed to read (or gave another length than it
-      // said): its own error, not a connection one.
-      guard?.excuse();
+    } on ResponseTooLargeException {
+      answered(status);
       outgoing?.abort();
-      Error.throwWithStackTrace(error.error, error.stackTrace);
-    } on _SinkError catch (error) {
-      // The disk or file failed: its own error, not a connection one.
-      guard?.excuse();
-      outgoing?.abort();
-      Error.throwWithStackTrace(error.error, error.stackTrace);
+      rethrow;
     } on OperationCancelledException {
       // Nobody waits for the answer. Not a ConnectionException: that one is
       // tried again.
@@ -570,20 +642,7 @@ final class HttpClientFactory {
       // Stop the exchange: the server sees the connection close, and no
       // more of the body is read into memory.
       outgoing?.abort();
-      token?.throwIfCancelled(); // The time was that of the work.
-      if (limitedByWork) {
-        // Work that has ended meanwhile, and left this call running.
-        throw OperationCancelledException(
-          const PastDeadline('the time of the work that sent it was up'),
-        );
-      }
-      throw ConnectionException(
-        'Request to ${_shown(request.url)} timed out after '
-        '${_duration(timeout)}.',
-        isTimeout: true,
-        mayHaveBeenSent: outgoing != null,
-        method: request.method,
-      );
+      outOfTime(sent: outgoing != null);
     } on io.SocketException catch (error) {
       outgoing?.abort();
       throw ConnectionException(
@@ -668,10 +727,11 @@ final class HttpClientFactory {
   // still comes from dart:io.
 
   /// Where the redirect [incoming], the answer to [sent], leads after the
-  /// addresses [followed] so far, with the errors of dart:io.
+  /// addresses [followed] so far, each with whether it was asked with
+  /// credentials; with the errors of dart:io.
   static Uri _redirectTarget(
     io.HttpClientResponse incoming,
-    List<Uri> followed,
+    List<(Uri, bool)> followed,
     io.HttpClientRequest sent,
   ) {
     if (followed.length >= sent.maxRedirects) {
@@ -684,13 +744,26 @@ final class HttpClientFactory {
         [],
       );
     }
-    final url = Uri.parse(location);
-    if (followed.contains(url)) {
+    // Unlike dart:io, which compares the headers: `../` from two places is
+    // no loop. Nor is an address that is asked again without the credentials
+    // that another origin has cost: it may answer differently.
+    final url = sent.uri.resolve(location);
+    final step = (
+      url,
+      // With a login of its own it is asked with credentials from anywhere.
+      url.userInfo.isNotEmpty ||
+          _isSameOrigin(sent.uri, url) &&
+              _originHeaders.any((name) => sent.headers[name] != null),
+    );
+    if (followed.contains(step)) {
       throw const io.RedirectException('Redirect loop detected', []);
     }
-    followed.add(url);
-    return sent.uri.resolveUri(url);
+    followed.add(step);
+    return url;
   }
+
+  static bool _isSameOrigin(Uri a, Uri b) =>
+      a.scheme == b.scheme && a.host == b.host && a.port == b.port;
 
   /// The headers that say who asks: they stay on their origin (RFC 6454).
   static const Set<String> _originHeaders = {
@@ -719,10 +792,7 @@ final class HttpClientFactory {
     io.HttpClientRequest sent,
     io.HttpClientRequest next,
   ) {
-    final sameOrigin =
-        sent.uri.scheme == next.uri.scheme &&
-        sent.uri.host == next.uri.host &&
-        sent.uri.port == next.uri.port;
+    final sameOrigin = _isSameOrigin(sent.uri, next.uri);
     sent.headers.forEach((name, values) {
       if ((next.headers[name] == null || _defaultHeaders.contains(name)) &&
           (sameOrigin || !_originHeaders.contains(name.toLowerCase()))) {
@@ -734,20 +804,20 @@ final class HttpClientFactory {
       ..contentLength = 0;
   }
 
-  /// Reads [incoming] within [timeout], refusing more than [maxBytes]. On
-  /// either, or when [token] is cancelled, the subscription is cancelled
-  /// and the request aborted, so the connection closes instead of streaming
-  /// on into this isolate. Unless [keep], the body is read and dropped.
+  /// Reads the body [incoming] within [timeout], refusing more than
+  /// [maxBytes]. On either, or when [token] is cancelled, the subscription
+  /// is cancelled and [abort] called, so the connection closes instead of
+  /// streaming on into this isolate. Unless [keep], the body is read and
+  /// dropped.
   static Future<Uint8List> _readBody(
-    io.HttpClientResponse incoming,
+    Stream<List<int>> incoming,
     Duration timeout,
     int? maxBytes,
     Uri url,
-    io.HttpClientRequest outgoing,
+    void Function() abort,
     CancellationToken? token, {
     bool keep = true,
   }) {
-    _refuseDeclared(incoming, maxBytes, url, outgoing);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
@@ -765,7 +835,7 @@ final class HttpClientFactory {
       }
       settle();
       unawaited(subscription.cancel().catchError((Object _) {}));
-      outgoing.abort();
+      abort();
       done.completeError(error);
     }
 
@@ -773,29 +843,34 @@ final class HttpClientFactory {
       timeout,
       () => fail(TimeoutException('The response body was too slow.', timeout)),
     );
-    subscription = incoming.listen(
-      (chunk) {
-        if (keep) {
-          body.add(chunk);
-        }
-        if (maxBytes != null && body.length > maxBytes) {
-          fail(ResponseTooLargeException(url, maxBytes));
-        }
-      },
-      onError: (Object error) {
-        if (!done.isCompleted) {
-          settle();
-          done.completeError(error);
-        }
-      },
-      onDone: () {
-        if (!done.isCompleted) {
-          settle();
-          done.complete(body.takeBytes());
-        }
-      },
-      cancelOnError: true,
-    );
+    try {
+      subscription = incoming.listen(
+        (chunk) {
+          if (keep) {
+            body.add(chunk);
+          }
+          if (maxBytes != null && body.length > maxBytes) {
+            fail(ResponseTooLargeException(url, maxBytes));
+          }
+        },
+        onError: (Object error) {
+          if (!done.isCompleted) {
+            settle();
+            done.completeError(error);
+          }
+        },
+        onDone: () {
+          if (!done.isCompleted) {
+            settle();
+            done.complete(body.takeBytes());
+          }
+        },
+        cancelOnError: true,
+      );
+    } on Object {
+      timer.cancel(); // Somebody listens to it already.
+      rethrow;
+    }
     cancelled = token?.onCancel(
       () => fail(OperationCancelledException(token.reason)),
     );
@@ -805,6 +880,17 @@ final class HttpClientFactory {
   /// How long a failed download waits for its sink to remove what it
   /// wrote.
   static const Duration _sinkCleanup = Duration(seconds: 2);
+
+  /// The body of [incoming]. One that is not compressed as its
+  /// `Content-Encoding` says fails with a [FormatException] in dart:io: it is
+  /// a failure of the server like any other, as in Laravel.
+  static Stream<List<int>> _decoded(io.HttpClientResponse incoming) =>
+      incoming.handleError(
+        (Object _) => throw const io.HttpException(
+          'The body is not compressed as its Content-Encoding says',
+        ),
+        test: (error) => error is FormatException,
+      );
 
   /// Closes the connection of a response whose body nobody listens to.
   static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
@@ -833,27 +919,28 @@ final class HttpClientFactory {
     throw ResponseTooLargeException(url, maxBytes);
   }
 
-  /// Streams [incoming] into [sink] within [timeout], refusing more than
-  /// [maxBytes], and returns the bytes written. The sink takes the body as
-  /// fast as it writes it (the socket waits for it), so the body is never
+  /// Streams the body [incoming] into [sink] within [timeout], refusing more
+  /// than [maxBytes], and returns the bytes written. The sink takes the body
+  /// as fast as it writes it (the socket waits for it), so the body is never
   /// held whole. On the deadline, the limit or the cancel of [token] the
-  /// request is aborted and the sink sees an error, so it keeps no partial
-  /// file. An error of the sink itself comes out as a [_SinkError].
+  /// connection is closed ([abort], and [closeUnread] while nobody listens to
+  /// the body) and the sink sees an error, so it keeps no partial file. An
+  /// error of the sink itself comes out as a [_SinkError].
   ///
   /// [onReceived] is called once the whole body has come. From then on the
   /// sink takes the time it takes to finish, and only a cancel ends the
   /// wait for it.
   static Future<int> _sinkBody(
-    io.HttpClientResponse incoming,
+    Stream<List<int>> incoming,
     Duration timeout,
     int? maxBytes,
     Uri url,
-    io.HttpClientRequest outgoing,
+    void Function() abort,
+    void Function() closeUnread,
     _Sink sink,
     CancellationToken? token,
     void Function() onReceived,
   ) async {
-    _refuseDeclared(incoming, maxBytes, url, outgoing);
     var written = 0;
     Object? fromNetwork;
     StreamSubscription<List<int>>? subscription;
@@ -872,11 +959,11 @@ final class HttpClientFactory {
       closed = true;
       final listened = subscription;
       if (listened == null) {
-        _closeUnread(incoming);
+        closeUnread();
       } else {
         unawaited(listened.cancel().catchError((Object _) {}));
       }
-      outgoing.abort();
+      abort();
     }
 
     void fail(Object error) {
@@ -951,38 +1038,54 @@ final class HttpClientFactory {
     return written;
   }
 
-  /// [answer] of a fake, with a streamed body read (refusing more than
-  /// [maxBytes]) or, when successful, written to [sink].
+  /// [answer] of a fake, with a streamed body read or, when successful,
+  /// written to [sink], by the rules of one from the network: [maxBytes],
+  /// the time [left] and the cancel of [token].
   static Future<ClientResponse> _fakeBody(
     ClientResponse answer,
     Uri url,
+    Duration Function() left,
     int? maxBytes,
     _Sink? sink,
+    CancellationToken? token,
+    void Function() onReceived,
   ) async {
     final stream = answer._stream;
     if (sink == null && stream == null) {
-      return answer;
-    }
-    var count = 0;
-    final source = (stream ?? Stream.value(answer.bodyBytes)).map((chunk) {
-      count += chunk.length;
-      if (maxBytes != null && count > maxBytes) {
+      if (maxBytes != null && answer.bodyBytes.length > maxBytes) {
         throw ResponseTooLargeException(url, maxBytes);
       }
-      return chunk;
-    });
+      return answer;
+    }
+    void noConnection() {}
+    final source = stream ?? Stream.value(answer.bodyBytes);
     if (sink != null && answer.successful) {
-      await sink.write(source);
+      final written = await _sinkBody(
+        source,
+        left(),
+        maxBytes,
+        url,
+        noConnection,
+        noConnection,
+        sink,
+        token,
+        onReceived,
+      );
       return ClientResponse(
         answer.status,
         '',
         headers: answer.headers,
-        bytesWritten: count,
+        bytesWritten: written,
       );
     }
-    final bytes = BytesBuilder(copy: false);
-    await source.forEach(bytes.add);
-    final all = bytes.takeBytes();
+    final all = await _readBody(
+      source,
+      left(),
+      maxBytes,
+      url,
+      noConnection,
+      token,
+    );
     return ClientResponse(
       answer.status,
       utf8.decode(all, allowMalformed: true),
@@ -1177,7 +1280,9 @@ final class PendingRequest {
     return this;
   }
 
-  /// Sends `json:` maps as `application/x-www-form-urlencoded`.
+  /// Sends `json:` maps as `application/x-www-form-urlencoded`, as PHP's
+  /// `http_build_query` writes them: `items[0][price]=p_1` for a list and a
+  /// map, 1 and 0 for a boolean, and nothing for `null`.
   PendingRequest asForm() {
     _asForm = true;
     return this;
@@ -1226,7 +1331,12 @@ final class PendingRequest {
   /// the connection fails or the response is a client or server error (or
   /// when [when] says so: [Http.retryOnConnectionOr5xx] leaves other 4xx
   /// alone). The last response is returned either way; the default retries
-  /// every failed response, as Laravel's `Http::retry()` does. A `POST` that
+  /// every failed response, as Laravel's `Http::retry()` does. It does not
+  /// send a `POST` or `PATCH` ([Http.isIdempotent]) again when the connection
+  /// fails once the status and all headers of its answer have come: [when]
+  /// may. One whose connection fails before that is sent again, though the
+  /// server may have done what it asked; [Http.retryOnConnectionOr5xx] does
+  /// not do that. A `POST` that
   /// was answered with a `303` is not sent again, whatever [when] says, when
   /// the `GET` that follows fails.
   ///
@@ -1435,6 +1545,7 @@ final class PendingRequest {
     ConnectionException? error;
     StackTrace? stackTrace;
     var redirected = false;
+    var answering = false;
     ClientResponse outcome() => error == null
         ? response!
         : Error.throwWithStackTrace(error, stackTrace!);
@@ -1454,6 +1565,7 @@ final class PendingRequest {
         }
       }
       response = error = stackTrace = null;
+      answering = false;
       try {
         response = await _factory._send(
           request,
@@ -1463,10 +1575,21 @@ final class PendingRequest {
           _followRedirects,
           guard,
           () => redirected = true,
+          () => answering = true,
         );
       } on ConnectionException catch (e, s) {
         error = e;
         stackTrace = s;
+      } on _BodyError catch (e) {
+        // An attachment failed to read (or gave another length than it
+        // said): its own error, not a connection one.
+        guard?.excuse();
+        Error.throwWithStackTrace(e.error, e.stackTrace);
+      } on _SinkError catch (e) {
+        // The disk or file failed, maybe with a ConnectionException of its
+        // own. The server has answered: a retry would ask it twice.
+        guard?.excuse();
+        Error.throwWithStackTrace(e.error, e.stackTrace);
       } on OperationCancelledException catch (e) {
         if (e.reason is PastDeadline) {
           guard?.cutOff();
@@ -1477,7 +1600,11 @@ final class PendingRequest {
       }
       final retryable =
           _retryWhen?.call(response, error) ??
-          (error != null || response!.failed);
+          // An answer that broke off: the server may have done what a POST
+          // asked.
+          (error != null
+              ? !answering || Http.isIdempotent(request.method)
+              : response!.failed);
       // A stream attachment was read by this try: it cannot be sent again.
       final once = request._multipart?.oneShot ?? false;
       final refused = guard != null && !guard.mayFollow;
@@ -1569,17 +1696,21 @@ final class PendingRequest {
       );
     }
     var payload = body ?? '';
-    final formData =
-        form ??
-        (_asForm && json is Map
-            ? {for (final e in json.entries) '${e.key}': '${e.value}'}
-            : null);
+    final formData = form != null
+        ? Uri(queryParameters: form).query
+        : _asForm && json is Map
+        ? encodePhpQuery({for (final e in json.entries) '${e.key}': e.value})
+              .replaceAll('%20', '+')
+        : null;
     if (formData != null) {
-      payload = Uri(queryParameters: formData).query;
+      payload = formData;
       headers.set('content-type', 'application/x-www-form-urlencoded');
     } else if (json != null) {
       payload = jsonEncode(json);
-      headers.set('content-type', 'application/json');
+      // The caller's own is kept: `application/vnd.api+json`.
+      if (!(headers.first('content-type') ?? '').contains('json')) {
+        headers.set('content-type', 'application/json');
+      }
     }
     return ClientRequest(method.toUpperCase(), uri, headers, payload);
   }
@@ -1651,8 +1782,7 @@ final class ClientRequest {
   String? header(String name) => headers.first(name);
 
   /// Whether the body is JSON.
-  bool get isJson =>
-      (headers.first('content-type') ?? '').contains('application/json');
+  bool get isJson => (headers.first('content-type') ?? '').contains('json');
 
   /// The decoded JSON or form body as a map (empty when there is none).
   /// Of a multipart request: each text part's value, and each file part
@@ -1758,15 +1888,16 @@ final class _Attachment {
     _ => length,
   };
 
-  /// The contents, read as they are sent.
-  Stream<List<int>> read() async* {
+  /// The contents, read as they are sent; of a file no more than the
+  /// [measured] bytes that its request has announced.
+  Stream<List<int>> read([int? measured]) async* {
     switch (contents) {
       case final String text:
         yield utf8.encode(text);
       case final List<int> bytes:
         yield bytes;
       case final io.File file:
-        yield* file.openRead();
+        yield* file.openRead(0, measured);
       case final Stream<List<int>> stream:
         final expected = length;
         var count = 0;
@@ -1843,29 +1974,38 @@ final class _Multipart {
 
   List<int> get _tail => utf8.encode('--$boundary--\r\n');
 
-  /// The length of the whole body, or null when a stream's is unknown.
-  /// Reads the length of each file, so a missing one throws here.
-  Future<int?> length() async {
-    var total = _tail.length;
-    var known = true;
-    for (final part in parts) {
-      final size = await part.size();
-      if (size == null) {
-        known = false;
-      } else {
-        total += _head(part).length + size + _crlf.length;
-      }
+  /// The length of each part, null for a stream's that is unknown. They
+  /// belong to one try: another one of the same request may find a file
+  /// longer. A missing file throws here, as a [_BodyError].
+  Future<List<int?>> lengths() async {
+    try {
+      return [for (final part in parts) await part.size()];
+    } on Object catch (error, stackTrace) {
+      throw _BodyError(error, stackTrace);
     }
-    return known ? total : null;
   }
 
-  /// The body, each file and stream read as it is sent. An error of a
-  /// part comes out as a [_BodyError].
-  Stream<List<int>> body() async* {
-    for (final part in parts) {
+  /// The length of the whole body whose parts have [lengths], or null when
+  /// one is unknown.
+  int? total(List<int?> lengths) {
+    var total = _tail.length;
+    for (final (i, part) in parts.indexed) {
+      final size = lengths[i];
+      if (size == null) {
+        return null;
+      }
+      total += _head(part).length + size + _crlf.length;
+    }
+    return total;
+  }
+
+  /// The body, each file and stream read as it is sent, a file as long as in
+  /// [lengths]. An error of a part comes out as a [_BodyError].
+  Stream<List<int>> body(List<int?> lengths) async* {
+    for (final (i, part) in parts.indexed) {
       yield _head(part);
       // yield* passes a part's errors on as they are: wrap them.
-      yield* part.read().transform(_wrapErrors);
+      yield* part.read(lengths[i]).transform(_wrapErrors);
       yield _crlf;
     }
     yield _tail;
@@ -1877,16 +2017,16 @@ final class _Multipart {
             sink.addError(_BodyError(error, stackTrace), stackTrace),
       );
 
-  /// [request] as [HttpFake] records it: every part read into memory.
-  Future<ClientRequest> recorded(ClientRequest request) async {
+  /// [request] as [HttpFake] records it: every part read into memory by
+  /// [readAll].
+  Future<ClientRequest> recorded(
+    ClientRequest request,
+    Future<Uint8List> Function(Stream<List<int>> part) readAll,
+  ) async {
     final all = BytesBuilder(copy: false);
     final read = <ClientPart>[];
     for (final part in parts) {
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in part.read()) {
-        bytes.add(chunk);
-      }
-      final contents = bytes.takeBytes();
+      final contents = await readAll(part.read());
       read.add(
         ClientPart(
           part.name,

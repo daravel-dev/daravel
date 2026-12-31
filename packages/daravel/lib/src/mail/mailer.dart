@@ -10,6 +10,15 @@ import 'theme.dart';
 import 'message.dart';
 import 'transport.dart';
 
+/// The recipients of one delivery, beside those the mailable itself has.
+typedef _Delivery = ({
+  List<MailAddress> to,
+  List<MailAddress> cc,
+  List<MailAddress> bcc,
+});
+
+const _Delivery _ownOnly = (to: [], cc: [], bcc: []);
+
 /// Renders mailables and hands them to the configured [MailTransport]
 /// (the `Mail` facade).
 final class Mailer {
@@ -32,21 +41,29 @@ final class Mailer {
   /// strings, or lists of them).
   PendingMail to(Object recipients) => PendingMail(this, addresses(recipients));
 
-  /// Sends [mailable] to the recipients it was given, or queues it when it
-  /// is [ShouldQueue] (then returns `null`).
-  Future<SentMessage?> send(Mailable mailable) async {
+  /// Sends [mailable] to its own recipients ([Envelope.to] and
+  /// [Mailable.addRecipients]), or queues it when it is [ShouldQueue] (then
+  /// returns `null`).
+  Future<SentMessage?> send(Mailable mailable) => _send(mailable, _ownOnly);
+
+  Future<SentMessage?> _send(Mailable mailable, _Delivery delivery) async {
     if (mailable is ShouldQueue) {
       final queued = mailable as ShouldQueue;
-      await queue(
+      // They may go by whom it is for.
+      final (queue, connection, delay) = mailable.forDelivery(
+        delivery,
+        () => (queued.queue, queued.connection, queued.delay),
+      );
+      await _queue(
         mailable,
-        queue: queued.queue,
-        connection: queued.connection,
-        delay: queued.delay,
+        delivery,
+        queue: queue,
+        connection: connection,
+        delay: delay,
       );
       return null;
     }
-    final message = mailable.build(defaultFrom: config.from, theme: theme);
-    _checkRecipients(message);
+    final message = _build(mailable, delivery);
     final fake = _fake;
     if (fake != null) {
       final sent = _render(message);
@@ -54,6 +71,15 @@ final class Mailer {
       return sent;
     }
     return sendMessage(message);
+  }
+
+  MailMessage _build(Mailable mailable, _Delivery delivery) {
+    final message = mailable.forDelivery(
+      delivery,
+      () => mailable.build(defaultFrom: config.from, theme: theme),
+    );
+    _checkRecipients(message);
+    return message;
   }
 
   /// Sends an already built [message].
@@ -77,9 +103,22 @@ final class Mailer {
     String? queue,
     String? connection,
     Duration? delay,
+  }) => _queue(
+    mailable,
+    _ownOnly,
+    queue: queue,
+    connection: connection,
+    delay: delay,
+  );
+
+  Future<void> _queue(
+    Mailable mailable,
+    _Delivery delivery, {
+    String? queue,
+    String? connection,
+    Duration? delay,
   }) async {
-    final message = mailable.build(defaultFrom: config.from, theme: theme);
-    _checkRecipients(message);
+    final message = _build(mailable, delivery);
     final fake = _fake;
     if (fake != null) {
       fake.queued.add((mailable: mailable, message: message, delay: delay));
@@ -209,25 +248,28 @@ final class PendingMail {
   }
 
   /// Sends now; a [ShouldQueue] mailable is queued (and `null` returned).
-  Future<SentMessage?> send(Mailable mailable) {
-    _address(mailable);
-    return _mailer.send(mailable);
-  }
+  Future<SentMessage?> send(Mailable mailable) =>
+      _mailer._send(mailable, _delivery);
 
   /// Queues [mailable] (Laravel's `Mail::to()->queue()`).
-  Future<void> queue(Mailable mailable, {String? queue, String? connection}) {
-    _address(mailable);
-    return _mailer.queue(mailable, queue: queue, connection: connection);
-  }
+  Future<void> queue(Mailable mailable, {String? queue, String? connection}) =>
+      _mailer._queue(mailable, _delivery, queue: queue, connection: connection);
 
   /// Queues [mailable] to be sent after [delay] (`Mail::to()->later()`).
-  Future<void> later(Duration delay, Mailable mailable, {String? queue}) {
-    _address(mailable);
-    return _mailer.queue(mailable, queue: queue, delay: delay);
-  }
+  Future<void> later(
+    Duration delay,
+    Mailable mailable, {
+    String? queue,
+    String? connection,
+  }) => _mailer._queue(
+    mailable,
+    _delivery,
+    queue: queue,
+    connection: connection,
+    delay: delay,
+  );
 
-  void _address(Mailable mailable) =>
-      mailable.addRecipients(to: _to, cc: _cc, bcc: _bcc);
+  _Delivery get _delivery => (to: [..._to], cc: [..._cc], bcc: [..._bcc]);
 }
 
 /// What `Mail.fake()` recorded, with Laravel's assertions.
@@ -239,21 +281,29 @@ final class MailFake {
   final List<({Mailable mailable, MailMessage message, Duration? delay})>
   queued = [];
 
+  /// Whether [where] holds for [mail] with the recipients of [message].
+  static bool _matches<M extends Mailable>(
+    M mail,
+    MailMessage message,
+    bool Function(M mail)? where,
+  ) => where == null || mail.asRecorded(message, () => where(mail));
+
   /// The sent mailables of type [M] (matching [where]).
   List<M> sentMailables<M extends Mailable>([bool Function(M mail)? where]) => [
     for (final entry in sent)
-      if (entry.mailable case final M mail when where == null || where(mail))
+      if (entry.mailable case final M mail
+          when _matches(mail, entry.sent.message, where))
         mail,
   ];
 
   /// The queued mailables of type [M] (matching [where]).
-  List<M> queuedMailables<M extends Mailable>([
-    bool Function(M mail)? where,
-  ]) => [
-    for (final entry in queued)
-      if (entry.mailable case final M mail when where == null || where(mail))
-        mail,
-  ];
+  List<M> queuedMailables<M extends Mailable>([bool Function(M mail)? where]) =>
+      [
+        for (final entry in queued)
+          if (entry.mailable case final M mail
+              when _matches(mail, entry.message, where))
+            mail,
+      ];
 
   /// The rendered messages, mailables or not.
   List<SentMessage> get messages => [for (final e in sent) e.sent];

@@ -41,7 +41,10 @@ final class LogFilter {
         !(masker != null && _mayShow(lower, wanted.first))) {
       return false;
     }
-    return levels.isEmpty || levels.any(lower.contains);
+    // The level of a line that has none is in no text.
+    return levels.isEmpty ||
+        levels.contains('unknown') ||
+        levels.any(lower.contains);
   }
 
   /// Whether the entry of [text], which does not hold [wanted], may still
@@ -401,6 +404,25 @@ final class ReverseLogReader {
     return controller.stream;
   }
 
+  /// How many checks an entry waits for the rest of a line after it.
+  static const int _mostIdle = 5;
+
+  /// How many bytes tell one file from another: some entries with their
+  /// times.
+  static const int _beginning = 512;
+
+  static bool _startsWith(Uint8List bytes, Uint8List beginning) {
+    if (bytes.length < beginning.length) {
+      return false;
+    }
+    for (var i = 0; i < beginning.length; i++) {
+      if (bytes[i] != beginning[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// [tail] as a generator, which sees that its reader is gone only when it
   /// has an entry to hand on: in a file that nobody writes to, never. So it
   /// asks [cancelled] with every check.
@@ -420,6 +442,12 @@ final class ReverseLogReader {
     var entryLines = <String>[];
     var entryBytes = 0;
     var entryEnd = 0;
+    // The checks in a row that found nothing new.
+    var idle = 0;
+    // The file went away as it was opened, or is another one.
+    var gone = false;
+    // How the file that is read begins.
+    var beginning = Uint8List(0);
 
     LogEntry? flush() {
       final offset = entryOffset;
@@ -439,20 +467,39 @@ final class ReverseLogReader {
 
     while (!cancelled()) {
       final file = File(path);
-      final length = await file.exists() ? await file.length() : 0;
+      final length = gone ? 0 : await _length(file);
+      gone = false;
       if (length < (position ?? from)) {
         final done = flush();
         if (done != null) {
           yield done;
         }
         position = lineOffset = 0;
+        beginning = Uint8List(0);
         line.clear();
         skipping = false;
       }
       var block = Uint8List(0);
       if (position == null || length > position) {
-        final handle = await file.open();
+        final handle = await _open(file);
+        if (handle == null) {
+          // Gone since: as if it had been empty at this look. What is there
+          // next is another file.
+          gone = true;
+          position ??= 0;
+          continue;
+        }
         try {
+          // What was opened may have taken the place of the file since, and
+          // be longer than that was: it begins otherwise.
+          final opened = await handle.length();
+          final start = await handle.read(math.min(opened, _beginning));
+          if (opened < (position ?? from) || !_startsWith(start, beginning)) {
+            gone = true;
+            position ??= 0;
+            continue;
+          }
+          beginning = start;
           if (position == null) {
             position = math.max(0, from);
             final lineStart = await _lineStart(handle, position);
@@ -461,7 +508,7 @@ final class ReverseLogReader {
           }
           await handle.setPosition(position);
           block = await handle.read(
-            math.min(length - position, 8 * 1024 * 1024),
+            math.min(opened - position, 8 * 1024 * 1024),
           );
         } finally {
           await handle.close();
@@ -504,14 +551,33 @@ final class ReverseLogReader {
         lineOffset = lineEnd;
       }
       position += block.length;
-      if (at == 0) {
-        // No new line: the entry being gathered is complete.
+      idle = block.isEmpty ? idle + 1 : 0;
+      if (idle > (line.isEmpty ? 0 : _mostIdle)) {
+        // Nothing new, and no part of a line that may belong to it (or one
+        // that nobody goes on with): the entry being gathered is complete.
         final done = flush();
         if (done != null) {
           yield done;
         }
       }
       await Future<void>.delayed(interval);
+    }
+  }
+
+  /// How long [file] is; 0 while it is not there (rotated, deleted).
+  static Future<int> _length(File file) async {
+    try {
+      return await file.length();
+    } on PathNotFoundException {
+      return 0;
+    }
+  }
+
+  static Future<RandomAccessFile?> _open(File file) async {
+    try {
+      return await file.open();
+    } on PathNotFoundException {
+      return null;
     }
   }
 }

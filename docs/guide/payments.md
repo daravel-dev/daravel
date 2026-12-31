@@ -65,7 +65,13 @@ void checkoutRoutes(Router router) {
 <!-- /include -->
 
 `amount` is in the currency's main unit; each gateway converts it as its
-API expects (Stripe's minor units, Midtrans' whole rupiah). The payment is
+API expects (Stripe's minor units, Midtrans' whole rupiah). None is rounded:
+an `amount`, or the price of an item, with more decimals than the currency or
+the gateway takes is an `ArgumentError` that names it (two decimals, none for a
+currency like JPY, and whole rupiah at Midtrans). The `items` have to
+add up to it, a shipping cost included: Stripe charges the sum of
+the items, so another `amount` is an `ArgumentError` before Stripe is asked
+(leave `items` out for one line of the whole amount), and Midtrans refuses it. The payment is
 recorded as `pending` before the gateway is asked, and completed with its
 answer. A guest gets a 401, and an `order_id` that is
 missing or names no order a 422 or a 404, before any gateway is called.
@@ -108,7 +114,7 @@ What becomes of a checkout that does not end well:
   the payment is recorded as paid, no other is made, and the try is refused as for
   any paid order; Xendit shows a refunded invoice as paid), and Midtrans replaces the token
   of an order as long as no payment method was chosen. On a route with
-  [`.idempotent()`](routing.md#safe-retries) an error your application answered
+  [`.idempotent()`](routing.md#safe-retries) a 5xx your application answered
   with stays the answer to that `Idempotency-Key`: the client sends a new one
   with that try.
 - **The gateway refuses the payment** (a 4xx other than 408, 409 and 425): no
@@ -179,17 +185,18 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    A fifth distinct `transaction_id` while the waiting batch is full is
    answered 429 with `Retry-After: 1`, which Midtrans retries. Each
    notification about another order makes its own call;
-   `HTTP_MAX_IN_FLIGHT` bounds how many run at once. Completed answers are
+   `HTTP_MAX_IN_FLIGHT` (no limit until you set it) bounds how many run at once. Completed answers are
    not cached. A sender holding one validly signed notification for an
    order can keep those four places full with forged transaction ids:
    measured with eight senders, valid deliveries 150 ms apart were all
    answered 429 while the flood lasted and applied once it stopped
    (Midtrans retries 429). Configure an ingress rate limit through
-   `Payment.webhookRoutes(middleware: ...)` and account for outbound status
+   `withPayments(middleware: ...)` and account for outbound status
    calls and gateway availability; with `throttle` there, the 429 answers
    count against its quota like any other request.
-   Allow outbound HTTPS to `api.midtrans.com` in production or
-   `api.sandbox.midtrans.com` in the sandbox.
+   Allow outbound HTTPS to `api.midtrans.com` and, for checkouts,
+   `app.midtrans.com` in production, or `api.sandbox.midtrans.com` and
+   `app.sandbox.midtrans.com` in the sandbox.
 2. **Applied once.** Its id goes into `payment_webhook_logs` (unique per
    gateway), in the same transaction as the change. Once a notification
    has moved the payment, a retry answers `{"status": "duplicate"}` and
@@ -205,9 +212,11 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    currency or another amount changes nothing, dispatches
    `PaymentAmountMismatch` and leaves an error in the log. Without a
    currency, only the amount is compared.
-4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
+4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`, `refunded`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
-   `refunded`. A late `pending` after `paid` is ignored.
+   `refunded`. A late `pending` after `paid` is ignored. Only Midtrans tells of
+   a refund, of the whole amount: one made at Stripe or Xendit, or a part of
+   the amount, changes nothing here and dispatches no `PaymentRefunded`.
 5. **Matched to the payment on record.** An order can have two payments at
    Stripe or Xendit, for example when the answer to the first checkout was
    lost. When the other one is paid first, it takes the place of the one on
@@ -282,7 +291,20 @@ setting that is missing: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
 ## Reconciling
 
 A notification can get lost. `dartisan payment:check ORDER-42` asks the
-gateway for the payment's status and applies it the same way. With
+gateway for the payment's status and applies it the same way.
+
+Midtrans makes a transaction only when the customer has chosen a payment method
+on the Snap page. Of one who left before that it knows nothing: no notification
+comes, `payment:check` finds no change, and the payment stays `pending`.
+`PaymentExpired` does not come there, so give the stock back yourself, but only
+when nobody can pay any more: how long the page can be paid is a setting of your
+Midtrans account, and a method chosen in its last minute has a time of its own
+after that. A payment can be `pending` for another reason, such as a lost
+notification: run `payment:check` for the order first. Should one be paid after
+all, `PaymentPaid` comes for an order that you have ended: look at the order in
+its listener, and refund what you cannot deliver.
+
+With
 Midtrans, the order is looked up by its id and, when Midtrans does not know
 it, by the stored reference: for an order paid through Snap that never got
 a notification, that reference is the Snap token, which costs one more call

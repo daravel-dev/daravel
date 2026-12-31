@@ -158,6 +158,51 @@ void main() {
     expect(await Lock(store, 'slot').acquire(), isTrue);
   });
 
+  for (final (name, token) in [
+    ('', null),
+    (', under a token', CancellationToken()),
+  ]) {
+    test(
+      'no try comes after the timeout, however long the interval$name',
+      () async {
+        final store = MemoryStore();
+        final holder = Lock(store, 'slot');
+        await holder.acquire();
+        // Free long after the timeout, and long before a try at the interval.
+        final freed = Timer(const Duration(seconds: 2), holder.release);
+        addTearDown(freed.cancel);
+        var ran = false;
+        Future<void> block() => Lock(store, 'slot').block(
+          const Duration(milliseconds: 20),
+          () => ran = true,
+          interval: const Duration(seconds: 4),
+        );
+        await expectLater(
+          token == null ? block() : token.run(block),
+          throwsA(isA<LockTimeoutException>()),
+        );
+        expect(ran, isFalse);
+      },
+    );
+  }
+
+  test('a lock freed before the timeout is taken at the last try', () async {
+    final store = MemoryStore();
+    final holder = Lock(store, 'slot');
+    await holder.acquire();
+    Timer(const Duration(milliseconds: 20), holder.release);
+    expect(
+      await Lock(store, 'slot').block(
+        const Duration(milliseconds: 200),
+        () => 'ran',
+        interval: const Duration(seconds: 30),
+      ),
+      'ran',
+    );
+    // No time to wait is one try.
+    expect(await Lock(store, 'slot').block(Duration.zero, () => 'ran'), 'ran');
+  }, timeout: const Timeout(Duration(seconds: 10)));
+
   test('without a token, the wait still ends at its timeout', () async {
     final store = MemoryStore();
     expect(await Lock(store, 'slot').acquire(), isTrue);

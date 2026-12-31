@@ -25,6 +25,8 @@ final class ModelSource {
     this.generated,
     this.generatedFromStatic = false,
     this.timestampColumns = const <String>{},
+    this.managedColumns = const {'created_at', 'updated_at', 'deleted_at'},
+    this.staticMethods = const <String>{},
   });
 
   /// Parses `final class X extends Model`, `table: '...'`, the casts map
@@ -85,8 +87,50 @@ final class ModelSource {
         if (option('softDeletes', r'(\w+)') == 'true')
           column('deletedAt', 'deleted_at'),
       },
+      managedColumns: {
+        if (option('timestamps', r'(\w+)') != 'false') ...[
+          column('createdAt', 'created_at'),
+          column('updatedAt', 'updated_at'),
+        ],
+        if ((option('softDeletes', r'(\w+)') ?? 'false') != 'false')
+          column('deletedAt', 'deleted_at'),
+      },
+      staticMethods: {
+        ..._staticsOf(source, className),
+        // An empty region, which a sync fills.
+        if (source.contains(_emptyStatics))
+          ..._staticsOf(
+            'class $className {\n${staticLines(className).join('\n')}\n}',
+            className,
+          ),
+      },
     );
   }
+
+  /// The names of the static members of [className] in [source].
+  static Iterable<String> _staticsOf(String source, String className) sync* {
+    final unit = parseString(content: source, throwIfDiagnostics: false).unit;
+    for (final declaration in unit.declarations) {
+      if (declaration
+          case ClassDeclaration(
+            :final namePart,
+            body: BlockClassBody(:final members),
+          )
+          when namePart.typeName.lexeme == className) {
+        for (final member in members) {
+          switch (member) {
+            case MethodDeclaration(isStatic: true, :final name):
+              yield name.lexeme;
+            case FieldDeclaration(isStatic: true, :final fields):
+              yield* fields.variables.map((field) => field.name.lexeme);
+            default:
+          }
+        }
+      }
+    }
+  }
+
+  static final RegExp _emptyStatics = RegExp('$_staticsStart\\s*$_staticsEnd');
 
   /// The strings of the `[key]: [...]` list in [source], or null when it
   /// declares none.
@@ -140,6 +184,16 @@ final class ModelSource {
   /// `updated_at` unless it has `timestamps: false`, `deleted_at` with
   /// `softDeletes: true`, under the names its definition gives them.
   final Set<String> timestampColumns;
+
+  /// The columns the framework writes, which get no setter and are no
+  /// parameter of `createWith`: [timestampColumns], and also those that the
+  /// source may have (`timestamps: stamped`).
+  final Set<String> managedColumns;
+
+  /// The static members of the class, methods (`query`, `find`, `where`) as
+  /// well as getters and fields: an accessor of the same name does not
+  /// compile.
+  final Set<String> staticMethods;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
   /// decides (`test/model_sync_fillable_test.dart` keeps the two equal).
@@ -199,11 +253,68 @@ const Set<String> reservedAccessors = <String>{
   'authPassword',
   'authPasswordName',
   'rememberToken',
-  // The static records model:sync writes: an instance member of the same
-  // name does not compile.
+  // What model:sync writes, and the static that every model has: an instance
+  // member of the same name does not compile.
   'cols',
   'rels',
   'generatedColumns',
+  'definition',
+  'createWith',
+  'makeWith',
+  'fillWith',
+  'updateWith',
+  // The methods of Model: a getter over one does not compile either.
+  'getAttr',
+  'fireEvent',
+  'toJson',
+  'fill',
+  'forceFill',
+  'getDirty',
+  'getChanges',
+  'save',
+  'saveUntouched',
+  'saveQuietly',
+  'updateQuietly',
+  'deleteQuietly',
+  'update',
+  'delete',
+  'forceDelete',
+  'restore',
+  'refresh',
+  'fresh',
+  'touch',
+  'increment',
+  'decrement',
+  'replicate',
+  'related',
+  'relatedQuery',
+  'load',
+  'loadMissing',
+  'attach',
+  'detach',
+  'syncWithoutDetaching',
+  'toggle',
+  'updateExistingPivot',
+  'sync',
+  'withoutEvents',
+  'makeHidden',
+  'makeVisible',
+  'append',
+  'toMap',
+  'toResponse',
+  'toString',
+  'hydrateFrom',
+  'attachDatabase',
+  'setAttr',
+  'hasAttribute',
+  'isDirty',
+  'isClean',
+  'wasChanged',
+  'syncOriginal',
+  'isSameAs',
+  'isNot',
+  'relationLoaded',
+  'setRelation',
   'class',
   'default',
   'new',
@@ -493,7 +604,13 @@ typedef ColumnNames = ({ColumnInfo column, String? getter, String field});
 /// record: `c` before a leading digit, `Column` after an `Object` member, a
 /// reserved word or a taken name, then a number until it is free. The
 /// result follows the order of [columns], so it is the same on every sync.
-List<ColumnNames> columnNames(List<ColumnInfo> columns) {
+///
+/// The names in [reserved] get no accessor either: a model's
+/// [ModelSource.staticMethods].
+List<ColumnNames> columnNames(
+  List<ColumnInfo> columns, {
+  Set<String> reserved = const {},
+}) {
   final taken = <String>{};
   final getters = <String?>[
     for (final column in columns)
@@ -501,6 +618,7 @@ List<ColumnNames> columnNames(List<ColumnInfo> columns) {
         final name
             when _identifier.hasMatch(name) &&
                 !reservedAccessors.contains(name) &&
+                !reserved.contains(name) &&
                 !_objectMembers.contains(name) &&
                 taken.add(name) =>
           name,
@@ -615,7 +733,7 @@ AccessorPlan planAccessors(
   String? idType,
   Map<String, String> foreignIds = const {},
 }) {
-  final names = columnNames(columns);
+  final names = columnNames(columns, reserved: model.staticMethods);
   final lines = <String>[
     ...colsLines(
       model,
@@ -629,7 +747,6 @@ AccessorPlan planAccessors(
   final generated = generatedPlan(model, columns);
   lines.addAll(generated.lines);
   warnings.addAll(generated.warnings);
-  const readOnly = {'created_at', 'updated_at', 'deleted_at'};
   for (final (:column, :getter, :field) in names) {
     switch (_fraction(column.type, dialect)) {
       case (digits: _, time: true):
@@ -691,7 +808,7 @@ AccessorPlan planAccessors(
     // The database computes a generated column and refuses a value for it.
     final writable =
         column.name != model.primaryKey &&
-        !readOnly.contains(column.name) &&
+        !model.managedColumns.contains(column.name) &&
         column.generation == null;
     if (writable) {
       lines.add(
@@ -794,6 +911,7 @@ const Set<String> _manyRelations = {
     final name = relation.name;
     if (!_identifier.hasMatch(name) ||
         reservedAccessors.contains(name) ||
+        model.staticMethods.contains(name) ||
         _objectMembers.contains(name) ||
         _reservedWords.contains(name)) {
       warnings.add(
@@ -1031,12 +1149,11 @@ AccessorPlan typedWriteLines(
   String? idType,
   Map<String, String> foreignIds = const {},
 }) {
-  const timestamps = {'created_at', 'updated_at', 'deleted_at'};
   final params = [
     for (final (:column, :getter, field: _) in names)
       if (getter != null &&
           column.name != model.primaryKey &&
-          !timestamps.contains(column.name) &&
+          !model.managedColumns.contains(column.name) &&
           column.generation == null &&
           model.isFillable(column.name))
         (
@@ -1664,7 +1781,8 @@ ModelSync syncModelSource(
     return (source: null, plan: plan, warnings: warnings);
   }
   final paths = relationPathPlan(model, {
-    for (final n in columnNames(columns)) ?n.getter,
+    for (final n in columnNames(columns, reserved: model.staticMethods))
+      ?n.getter,
   });
   warnings.addAll(paths.warnings);
   var code = paths.lines.join('\n');

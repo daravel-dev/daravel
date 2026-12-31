@@ -1,8 +1,30 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+/// Bounds that count how often one of them is read.
+final class _Read extends ListBase<int> {
+  _Read(this._bounds);
+
+  final List<int> _bounds;
+  static int times = 0;
+
+  @override
+  int get length => _bounds.length;
+  @override
+  set length(int _) => throw UnsupportedError('');
+  @override
+  int operator [](int index) {
+    times++;
+    return _bounds[index];
+  }
+
+  @override
+  void operator []=(int index, int value) => throw UnsupportedError('');
+}
 
 /// A scrape under a supervisor merges the workers' metrics on the worker
 /// being scraped: the coordinator hands over the snapshots as they were
@@ -156,6 +178,28 @@ void main() {
     }
     expect(at.length, greaterThanOrEqualTo(2));
     expect(at[1]! as int, greaterThan(at[0]! as int));
+  });
+
+  test('two bucket lists are compared once, not for every series', () {
+    Map<String, Object?> snapshot(int from) => {
+      'h': {
+        'type': 'histogram',
+        'help': 'H.',
+        'buckets': _Read([for (var i = 0; i < 50; i++) from + i]),
+        'series': {
+          for (var i = 0; i < 100; i++)
+            'id="$i"': {'counts': List.filled(50, 1), 'sum': 1, 'count': 1},
+        },
+      },
+    };
+    _Read.times = 0;
+    final merged = MetricsRegistry.merge([snapshot(1), snapshot(51)]);
+    expect(_Read.times, lessThan(1000));
+    expect(((merged['h']! as Map)['series']! as Map)['id="7"'], {
+      'counts': List.filled(50, 1),
+      'sum': 2,
+      'count': 2,
+    });
   });
 
   test('collect still answers the merged metrics, for a caller that asks '

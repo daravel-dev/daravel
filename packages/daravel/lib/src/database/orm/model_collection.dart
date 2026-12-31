@@ -52,19 +52,14 @@ final class ModelCollection<T extends Model> extends DelegatingList<T>
   }
 
   /// Loads [relations] only on models that do not have them yet: names, or
-  /// a model's typed relations, which are names at run time.
+  /// a model's typed relations, which are names at run time. Of
+  /// `posts.comments`, the comments of the posts that lack them where the
+  /// posts are there.
   Future<ModelCollection<T>> loadMissing(List<Object> relations) async {
     for (final relation in [
       for (final r in relations) QueryBuilder.columnName(r, 'relations'),
     ]) {
-      final pending = where(
-        (model) => !model.relationLoaded(relation.split('.').first),
-      ).toList();
-      if (pending.isNotEmpty) {
-        await pending.first.modelDefinition.eagerLoad(pending, [
-          relation,
-        ], db: pending.first.database);
-      }
+      await Model.loadMissingOn(this, relation);
     }
     return this;
   }
@@ -91,5 +86,5 @@ final class ModelCollection<T extends Model> extends DelegatingList<T>
   ];
 
   @override
-  Response toResponse(Request request) => Response.json(toJson());
+  Response toResponse(Request request) => Response.json(this);
 }

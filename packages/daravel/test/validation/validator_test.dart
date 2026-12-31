@@ -488,7 +488,7 @@ void main() {
       );
       expect(errors['items.2.id'], ['The items.2.id field is required.']);
 
-      final validated = Validator(
+      final validated = await Validator(
         {
           'items': [
             {'id': 1, 'qty': 2, 'extra': 'no'},
@@ -505,7 +505,7 @@ void main() {
           'items.*.qty': 'integer',
           'meta.tags.*': 'string',
         },
-      ).validated();
+      ).validate();
       expect(validated.toMap(), {
         'items': [
           {'id': 1, 'qty': 2},

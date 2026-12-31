@@ -362,6 +362,60 @@ abstract class QueryGrammar {
     Compilation c,
   );
 
+  /// The paths above those of [values], the shorter first, by the value they
+  /// are made before: PostgreSQL and MySQL write nothing below an object that
+  /// is not there, and say nothing of it. None from an item of a list on,
+  /// which is found by its number and not made.
+  ///
+  /// All are made before the first value, but those that lie in a value
+  /// written earlier: they can be made after that alone, which replaces what
+  /// the column holds there. Each is made once, and again only after a value
+  /// that replaces it.
+  static List<List<List<String>>> _jsonParents(
+    List<(List<String>, Object?)> values,
+  ) {
+    final parents = [for (final _ in values) <List<String>>[]];
+    final there = <String>{};
+    for (final (index, (path, _)) in values.indexed) {
+      for (final parent in _parentsOf(path)) {
+        if (there.add(parent.join('->'))) {
+          parents[_within(parent, values.take(index)) ? index : 0].add(parent);
+        }
+      }
+      final written = path.join('->');
+      there
+        ..removeWhere((other) => other.startsWith('$written->'))
+        ..add(written);
+    }
+    return parents;
+  }
+
+  static Iterable<List<String>> _parentsOf(List<String> path) sync* {
+    for (var i = 1; i < path.length; i++) {
+      if (path[i - 1].contains('[') ||
+          path[i].startsWith('[') ||
+          int.tryParse(path[i]) != null) {
+        return;
+      }
+      yield path.sublist(0, i);
+    }
+  }
+
+  /// Whether [path] is below that of one of [written].
+  static bool _within(
+    List<String> path,
+    Iterable<(List<String>, Object?)> written,
+  ) {
+    for (final (above, _) in written) {
+      if (above.length < path.length &&
+          [for (var i = 0; i < above.length; i++) above[i] == path[i]]
+              .every((same) => same)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// `$."a"."b"[0]`: the path of SQLite and MySQL.
   static String jsonPath(List<String> path) {
     final buffer = StringBuffer(r'$');
@@ -1344,12 +1398,119 @@ abstract class QueryGrammar {
 
   static final RegExp _subquery = RegExp(r'\bselect\b', caseSensitive: false);
 
+  static final RegExp _aggregateCall = RegExp(
+    r'(?:avg|count|max|min|sum|total|\w*agg|\w*group_\w+|bool_and|bool_or'
+    r'|every|bit_and|bit_or|bit_xor|std|stddev\w*|variance|var_\w+|corr'
+    r'|covar_\w+|regr_\w+|mode|percentile_\w+)\s*\(',
+    caseSensitive: false,
+  );
+
+  // SQLite's `max(a, b)` and `min(a, b)` are functions of one row.
+  static final RegExp _ofSeveral = RegExp(
+    r'^(?:max|min)\s*\(',
+    caseSensitive: false,
+  );
+
+  static final RegExp _selects = RegExp(
+    r'\(\s*(?:select|with)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _word = RegExp(r'\w');
+
+  // What stands between an aggregate and its `OVER`.
+  static final RegExp _behindCall = RegExp(
+    r'\s*(?:(over)\b|(?:filter|within\s+group|ignore|respect|nulls)\b)',
+    caseSensitive: false,
+  );
+
+  /// Whether [column] makes one row of all, also of none: it holds an
+  /// aggregate outside its subqueries that is no window function. Its
+  /// comments and strings are read as [dialect] writes them.
+  @internal
+  static bool givesOneRow(Object column, {SqlDialect? dialect}) {
+    if (column is! RawExpression) {
+      return false;
+    }
+    final sql = Projection.withoutComments(column.sql, dialect: dialect);
+    if (!_aggregateCall.hasMatch(sql)) {
+      return false;
+    }
+    final skip = dialect?.isMySqlFamily ?? false
+        ? SqlBindings.skipMySqlText
+        : SqlBindings.skipText;
+    for (var i = 0; i < sql.length; i++) {
+      final text = skip(sql, i);
+      if (text > i) {
+        i = text - 1;
+      } else if (_selects.matchAsPrefix(sql, i) != null) {
+        i = _closing(sql, i, skip);
+      } else if (i == 0 || !_word.hasMatch(sql[i - 1])) {
+        final call = _aggregateCall.matchAsPrefix(sql, i);
+        if (call != null) {
+          final close = _closing(sql, call.end - 1, skip);
+          if (!_isWindow(sql, close + 1, skip) &&
+              !(dialect == SqlDialect.sqlite &&
+                  _ofSeveral.hasMatch(call[0]!) &&
+                  Projection.parts(sql.substring(call.end, close)).length >
+                      1)) {
+            return true;
+          }
+          // An aggregate may be in the arguments of either.
+          i = call.end - 1;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isWindow(
+    String sql,
+    int behind,
+    int Function(String sql, int start) skip,
+  ) {
+    var at = behind;
+    while (true) {
+      final match = _behindCall.matchAsPrefix(sql, at);
+      if (match == null || match[1] != null) {
+        return match != null;
+      }
+      at = match.end;
+      final open = sql.indexOf('(', at);
+      if (open >= 0 && sql.substring(at, open).trim().isEmpty) {
+        at = _closing(sql, open, skip) + 1;
+      }
+    }
+  }
+
+  /// The place of the parenthesis that closes the one at [open], or the last;
+  /// [skip] passes over a string.
+  static int _closing(
+    String sql,
+    int open,
+    int Function(String sql, int start) skip,
+  ) {
+    var depth = 0;
+    for (var i = open; i < sql.length; i++) {
+      final text = skip(sql, i);
+      if (text > i) {
+        i = text - 1;
+      } else if (sql[i] == '(') {
+        depth++;
+      } else if (sql[i] == ')' && --depth == 0) {
+        return i;
+      }
+    }
+    return sql.length - 1;
+  }
+
   /// Whether [column] may make one row of all, which has no address; an
   /// aggregate in a subquery does not.
-  static bool _isAggregate(Object column) =>
+  bool _isAggregate(Object column) =>
+      givesOneRow(column, dialect: dialect) ||
       column is RawExpression &&
-      _aggregate.hasMatch(column.sql) &&
-      !_subquery.hasMatch(column.sql);
+          _aggregate.hasMatch(column.sql) &&
+          !_subquery.hasMatch(column.sql);
 
   // A number alone is a position with a sign or in parentheses too, also
   // written as `0x1`.
@@ -1359,30 +1520,15 @@ abstract class QueryGrammar {
     dotAll: true,
   );
 
-  /// [sql] with a blank for each comment.
-  static String _withoutComments(String sql) {
-    if (!sql.contains('--') && !sql.contains('/*')) {
-      return sql;
-    }
-    final out = StringBuffer();
-    for (var i = 0; i < sql.length;) {
-      final end = SqlBindings.skipText(sql, i);
-      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
-      final next = end > i ? end : i + 1;
-      out.write(comment ? ' ' : sql.substring(i, next));
-      i = next;
-    }
-    return '$out';
-  }
-
   /// Whether [order] is by a position in the select list (`1 desc`), which
   /// a write does not have.
-  static bool _isOrdinal(OrderClause order) => switch (order) {
+  bool _isOrdinal(OrderClause order) => switch (order) {
     OrderClause(:final raw?) => Projection.parts(
-      _withoutComments(raw.sql),
+      Projection.withoutComments(raw.sql, dialect: dialect),
+      backslashEscapes: dialect.isMySqlFamily,
     ).any(_ordinal.hasMatch),
     OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
-      _withoutComments(sql),
+      Projection.withoutComments(sql, dialect: dialect),
     ),
     _ => false,
   };
@@ -1439,9 +1585,13 @@ abstract class QueryGrammar {
 
   /// Whether an order of [query] reads an alias it selects (a `withCount`
   /// column), in any letter case.
-  static bool _ordersByAlias(QueryAst query) {
+  bool _ordersByAlias(QueryAst query) {
     final aliases = {
-      for (final name in Projection(query.columns, query.tableName).aliases)
+      for (final name in Projection(
+        query.columns,
+        query.tableName,
+        dialect: dialect,
+      ).aliases)
         name.toLowerCase(),
     };
     return query.orders.any((order) {
@@ -1450,7 +1600,9 @@ abstract class QueryGrammar {
         OrderClause(column: RawExpression(:final sql)) => sql,
         _ => '${order.column}',
       };
-      return Projection.namesIn(sql.toLowerCase()).any(aliases.contains);
+      return Projection.namesIn(
+        Projection.withoutComments(sql, dialect: dialect).toLowerCase(),
+      ).any(aliases.contains);
     });
   }
 
@@ -1808,8 +1960,30 @@ final class PostgresQueryGrammar extends QueryGrammar {
     List<(List<String>, Object?)> values,
     Compilation c,
   ) {
-    var sql = "coalesce($column::jsonb, '{}'::jsonb)";
-    for (final (path, value) in values) {
+    // [sql] with the [parents] that [from] does not have.
+    String made(String sql, String from, List<List<String>> parents) {
+      for (final parent in parents) {
+        final keys = parent.map((key) => '"$key"').join(',');
+        final own = parent.map((key) => "->'$key'").join();
+        sql = "jsonb_set($sql, '{$keys}', coalesce($from$own, '{}'::jsonb))";
+      }
+      return sql;
+    }
+
+    final parents = QueryGrammar._jsonParents(values);
+    var sql = made(
+      "coalesce($column::jsonb, '{}'::jsonb)",
+      '$column::jsonb',
+      parents.first,
+    );
+    for (final (index, (path, value)) in values.indexed) {
+      if (index > 0 && parents[index].isNotEmpty) {
+        // Named, not repeated: it would double with each parent, and a raw
+        // value in it be worked out as often. The offset keeps it apart.
+        sql =
+            '(select ${made('v', 'v', parents[index])} '
+            'from (select $sql as v offset 0) as made)';
+      }
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
       sql = "jsonb_set($sql, '{$keys}', ${_jsonb(value, c)})";
@@ -1930,11 +2104,15 @@ final class PostgresQueryGrammar extends QueryGrammar {
     );
   }
 
+  /// The statement emptying [table], and with [cascade] every table that
+  /// refers to it.
   @override
-  CompiledQuery compileTruncate(String table) => CompiledQuery(
-    'TRUNCATE TABLE ${wrap(table)} RESTART IDENTITY CASCADE',
-    const <Object?>[],
-  );
+  CompiledQuery compileTruncate(String table, {bool cascade = false}) =>
+      CompiledQuery(
+        'TRUNCATE TABLE ${wrap(table)} RESTART IDENTITY'
+        '${cascade ? ' CASCADE' : ''}',
+        const <Object?>[],
+      );
 }
 
 /// MySQL/MariaDB grammar: backtick quoting, `?` placeholders, no RETURNING.
@@ -2008,7 +2186,7 @@ final class MySqlQueryGrammar extends QueryGrammar {
     List<(List<String>, Object?)> values,
     Compilation c,
   ) {
-    final pairs = values.map((v) {
+    String pair((List<String>, Object?) v) {
       final value = switch (v.$2) {
         final bool flag => '$flag',
         // MariaDB has no `cast(? as json)`; both read this as JSON.
@@ -2017,9 +2195,32 @@ final class MySqlQueryGrammar extends QueryGrammar {
         final other => _value(other, c),
       };
       return "'${QueryGrammar.jsonPath(v.$1)}', $value";
-    });
+    }
+
     // JSON_SET on NULL is NULL, which would lose the write.
-    return "json_set(coalesce($column, '{}'), ${pairs.join(', ')})";
+    var sql = "coalesce($column, '{}')";
+    void make(List<List<String>> parents) {
+      if (parents.isNotEmpty) {
+        final made = [
+          for (final parent in parents)
+            "'${QueryGrammar.jsonPath(parent)}', ${_jsonValue("'{}'")}",
+        ];
+        sql = 'json_insert($sql, ${made.join(', ')})';
+      }
+    }
+
+    final parents = QueryGrammar._jsonParents(values);
+    make(parents.first);
+    final pairs = <String>[];
+    for (final (index, value) in values.indexed) {
+      if (index > 0 && parents[index].isNotEmpty) {
+        sql = 'json_set($sql, ${pairs.join(', ')})';
+        pairs.clear();
+        make(parents[index]);
+      }
+      pairs.add(pair(value));
+    }
+    return 'json_set($sql, ${pairs.join(', ')})';
   }
 
   @override

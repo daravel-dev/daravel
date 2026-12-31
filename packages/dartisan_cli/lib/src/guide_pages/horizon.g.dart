@@ -147,7 +147,8 @@ name is added. `waits:` gives queues their target wait.
 ```
 
 The keys of `waits` are `connection:queue`, and a queue without an entry
-has a target wait of 60 seconds. The map used without `waits:` names
+has a target wait of 60 seconds. `Duration.zero` means no target: no
+`LongWaitDetected` for that queue, as in Laravel. The map used without `waits:` names
 `database:default` only, and a key that no supervisor works is a
 configuration warning: pass `waits:` when the queue connection is not
 `database` or no supervisor works `default`.
@@ -264,7 +265,8 @@ database connections: count the `maxProcesses` of every supervisor into the
   `horizon:terminate` stops the supervisors and leaves the server running;
   they start again when the server is started again.
 - **`horizon:pause`** makes every worker stop taking jobs while the running
-  ones finish; `horizon:continue` lets them take jobs again.
+  ones finish; `horizon:continue` lets them take jobs again. An `auto`
+  supervisor keeps its number of workers while it is paused.
 
 ### Under an orchestrator
 
@@ -335,6 +337,7 @@ limits.
 | What happened | The worker | Its job |
 | :-- | :-- | :-- |
 | The job ran past its limit (reason `timeout`) | Killed and replaced | As above; never counted towards `HORIZON_QUARANTINE_AFTER` |
+| A worker did not finish booting its application within a minute (reason `boot`) | Killed and replaced after the delay below | It had taken none |
 | An idle worker sent nothing for four heartbeats (reason `lease`) | Killed and replaced | It had reported none. A job it had reserved but not reported yet comes back after `retry_after` |
 | The worker went down on its own while it ran a job | Replaced | Available again at once. A job that did this `HORIZON_QUARANTINE_AFTER` times is moved to `failed_jobs` with a `JobQuarantinedException` and leaves its queue; `queue:retry` runs it again |
 | The process passed `HORIZON_MEMORY_LIMIT` | Told to stop, and replaced once it is gone | It finishes |
@@ -357,7 +360,8 @@ when the queue or the store takes longer than the rest of the shutdown
 timeout (two seconds at least).
 
 In a supervisor with `balance` `off` or `simple`, the replacement of a
-worker that was killed or went down starts after a delay: as many seconds
+worker that was killed, went down or could not boot its application starts
+after a delay: as many seconds
 as the supervisor lost workers that way in the last minute, and one minute
 after more than five. An `auto` supervisor does not wait for that delay:
 its next evaluation sizes the pool again from the workers it has left:
@@ -366,7 +370,9 @@ up to `minProcesses` at once, and from there by at most `balanceMaxShift`.
 A killed isolate leaves its database connections open while the process
 lives. On PostgreSQL, MySQL and MariaDB the master ends those sessions
 through the driver before it hands the job back, so their locks are
-released; `HORIZON_IDLE_TX_TIMEOUT` is the reserve on the server's side.
+released; `HORIZON_IDLE_TX_TIMEOUT` is the reserve on the server's side,
+and all there is for a worker killed in a boot that blocks its isolate:
+that one never told the master of its sessions.
 SQLite has no such call, which is why it is for development only: after
 a kill on a SQLite file queue, `dartisan horizon` stops its supervisors,
 because only a new process frees the lock. There an idle worker is also
@@ -400,7 +406,9 @@ connection, then `dartisan migrate`. The old tables stay until you drop them.
 
 Every store keeps completed and silenced jobs for 60 minutes, failed jobs
 and the jobs of monitored tags for 7 days, and the last 24 snapshots per
-job name and per queue. `withHorizon` has no parameter for these times.
+job name and per queue. `withHorizon` has no parameter for these times. The
+`database` store keeps the counts behind its snapshots for two and a half
+hours: take a snapshot each hour at least, or it misses jobs.
 
 The `database` and `redis` stores let a dashboard in another process, or on
 another machine, read what the workers recorded. Both buffer the records
@@ -413,8 +421,11 @@ trims them all; on a SQLite file it suits development. Every key of the
 `redis` store but the set of monitored tags expires by itself.
 
 A metric snapshot holds, per job name and per queue, the jobs that finished
-since the previous snapshot and their average run time. The running Horizon
-takes one when `horizon:snapshot` asks for it:
+since the previous snapshot and their average run time. With
+`HORIZON_STORE=database` a snapshot counts the jobs that were there when the
+one before it was taken: the first counts nothing, and each job shows one
+snapshot later. The running Horizon takes one when `horizon:snapshot` asks for
+it:
 
 ```dart
 // routes/console.dart
@@ -513,10 +524,10 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | `horizon [--dashboard=[host]:port]` | Runs the supervisors in this process |
 | `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`; exit code 1 when inactive |
 | `horizon:list` | The workers: name, supervisor, queues, jobs processed, busy; then the last attempts killed past their timeout |
-| `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance |
+| `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance, and whether it is `running`, `paused` or `inactive` |
 | `horizon:pause`, `horizon:continue` | Every worker stops taking jobs; takes them again |
 | `horizon:pause-supervisor <name>`, `horizon:continue-supervisor <name>` | The same for one supervisor |
-| `horizon:terminate [--wait]` | The workers finish their jobs and Horizon stops; `--wait` waits until it is inactive, for 10 minutes at most |
+| `horizon:terminate [--wait]` | The workers finish their jobs and Horizon stops; `--wait` waits until it is inactive, for 10 minutes at most. It fails when Horizon does not say by then that it stopped, also when it wrote no status any more: whether its workers have ended is not known then |
 | `horizon:clear [--queue=default] [--connection=] [--force]` | Deletes every job of a queue; in production only with `--force` |
 | `horizon:forget <id>`, `horizon:forget --all` | Deletes one failed job, by id or uuid, or all of them |
 | `horizon:snapshot` | Asks the running Horizon to take a metric snapshot |

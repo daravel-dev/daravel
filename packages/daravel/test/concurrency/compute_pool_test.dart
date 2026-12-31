@@ -34,6 +34,9 @@ Future<void> pumpUntil(bool Function() ready) async {
 FutureOr<int> Function() holder(String path) =>
     () => holdUntil(path);
 
+int Function() number(int value) =>
+    () => value;
+
 void main() {
   late Directory dir;
   late String gate;
@@ -88,6 +91,40 @@ void main() {
       );
       release();
       expect(await busy, 0);
+    });
+
+    test('fewer workers allowed than there are: the surplus goes, idle or as '
+        'its task ends', () async {
+      var limit = 4;
+      final pool = ComputePool(() => limit);
+      addTearDown(pool.shutdown);
+      final warm = [for (var i = 0; i < 4; i++) pool.run(holder(gate))];
+      await pumpUntil(() => pool.size == 4);
+      limit = 2;
+      final queued = [for (var i = 0; i < 6; i++) pool.run(number(i))];
+      release();
+      expect(await Future.wait(warm), [0, 0, 0, 0]);
+      expect(await Future.wait(queued), [0, 1, 2, 3, 4, 5]);
+      expect(pool.size, 2);
+
+      // Both idle now.
+      limit = 1;
+      File(gate).deleteSync();
+      final busy = pool.run(holder(gate));
+      await expectLater(
+        pool.run(() => 1, queueTimeout: Duration.zero),
+        throwsA(isA<ComputePoolSaturatedError>()),
+      );
+      expect(pool.size, 1);
+      release();
+      expect(await busy, 0);
+
+      limit = 3;
+      File(gate).deleteSync();
+      final again = [for (var i = 0; i < 3; i++) pool.run(holder(gate))];
+      await pumpUntil(() => pool.size == 3);
+      release();
+      expect(await Future.wait(again), [0, 0, 0]);
     });
 
     test('a failed spawn does not strand the tasks queued behind it', () async {
@@ -147,6 +184,74 @@ void main() {
       expect((spawns, pool.size), (1, 1));
     });
 
+    test('a start that shutdown leaves behind holds nobody up', () async {
+      final pool = slowPool();
+      final before = expectLater(pool.run(() => 1), throwsStateError);
+      await pool.shutdown();
+      await before.timeout(const Duration(seconds: 5));
+
+      final stalled = start;
+      start = Completer<void>()..complete();
+      expect(await pool.run(() => 2, queueTimeout: Duration.zero), 2);
+      expect((spawns, pool.size), (2, 1));
+
+      // It may end later, or not: its worker is not one of this pool's, and
+      // its place was given up already.
+      stalled.complete();
+      final busy = [for (var i = 0; i < 4; i++) pool.run(number(i))];
+      expect(await Future.wait(busy), [0, 1, 2, 3]);
+      expect((spawns, pool.size), (2, 1));
+    });
+
+    test('a start that has brought no worker makes none surplus', () async {
+      var limit = 2;
+      final starts = [Completer<void>()..complete(), Completer<void>()];
+      final pool = ComputePool(
+        () => limit,
+        beforeSpawn: () => starts.removeAt(0).future,
+      );
+      addTearDown(pool.shutdown);
+      final slow = starts.last;
+      final busy = pool.run(holder(gate));
+      await pumpUntil(() => pool.size == 1);
+      final starting = pool.run(number(1));
+      final queued = pool.run(number(2));
+      limit = 1;
+      release();
+      expect(await busy, 0);
+      const soon = Duration(seconds: 10);
+      expect(await queued.timeout(soon), 2);
+      expect(await starting.timeout(soon), 1);
+      expect(await pool.run(number(3), queueTimeout: Duration.zero), 3);
+      slow.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(pool.size, 1, reason: 'the late one is above the limit');
+      expect(await pool.run(number(4)), 4);
+    });
+
+    test('a start above the limit serves its task, and then ends', () async {
+      var limit = 2;
+      final starts = [Completer<void>()..complete(), Completer<void>()];
+      final pool = ComputePool(
+        () => limit,
+        maxQueue: () => 0,
+        beforeSpawn: () => starts.removeAt(0).future,
+      );
+      addTearDown(pool.shutdown);
+      final slow = starts.last;
+      final busy = pool.run(holder(gate));
+      await pumpUntil(() => pool.size == 1);
+      // No place in the queue, and no time for one.
+      final starting = pool.run(number(1), queueTimeout: Duration.zero);
+      limit = 1;
+      slow.complete();
+      expect(await starting.timeout(const Duration(seconds: 10)), 1);
+      expect(pool.size, 1);
+      release();
+      expect(await busy, 0);
+      expect(await pool.run(number(2)), 2);
+    });
+
     test('timeout covers the start, and costs no worker', () async {
       final pool = slowPool();
       await expectLater(
@@ -183,18 +288,26 @@ void main() {
       expect(pool.size, 1, reason: 'the worker of before was stopped');
     });
 
-    test('a task whose start outlives its wait and a shutdown fails by its '
-        'wait', () async {
-      final pool = slowPool();
-      final waiting = expectLater(
-        pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
-        throwsA(isA<ComputePoolSaturatedError>()),
-      );
-      await pool.shutdown();
-      await waiting;
-      start.complete();
-      expect(await pool.run(() => 2), 2);
-    });
+    test(
+      'a task whose start outlives a shutdown fails by that, once',
+      () async {
+        final pool = slowPool();
+        final waiting = expectLater(
+          pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('shut down'),
+            ),
+          ),
+        );
+        await pool.shutdown();
+        await waiting;
+        start.complete();
+        expect(await pool.run(() => 2), 2);
+      },
+    );
 
     test('a worker that comes free first serves a task that waits for a '
         'start', () async {

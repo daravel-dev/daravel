@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/core.dart' show CoreSocketEvents;
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -91,22 +92,248 @@ void main() {
   }, testOn: 'linux');
 
   test(
+    'whatever is done in turn, both say the same',
+    () async {
+      const scripts = [
+        ('reads', ['peer sends', 'peer ends', 'send']),
+        ('reads', ['receive', 'send']),
+        ('reads', ['send', 'receive']),
+        ('reads', ['not reading', 'receive', 'send', 'reading']),
+        ('reads', ['not reading', 'send', 'receive', 'reading']),
+        ('reads', ['peer sends', 'receive', 'peer sends', 'send']),
+        ('reads', ['pause', 'peer sends', 'receive', 'send', 'resume']),
+        ('reads', ['pause', 'send', 'receive', 'resume']),
+        ('reads', ['pause', 'peer sends', 'peer ends', 'resume', 'send']),
+        ('reads', ['not reading', 'peer sends', 'peer ends', 'reading']),
+        ('reads', ['peer ends', 'write', 'receive', 'send']),
+        ('reads a part', ['peer sends', 'peer ends', 'send']),
+        ('reads a part', ['not reading', 'peer sends', 'receive', 'reading']),
+        ('reads later', ['peer sends', 'peer ends', 'send']),
+        ('reads later', ['peer sends', 'peer sends', 'send', 'peer ends']),
+        ('reads a part later', ['peer sends', 'peer ends', 'send']),
+        ('reads a part later', ['peer sends', 'receive', 'send']),
+        ('reads a part later', ['pause', 'peer sends', 'resume', 'peer ends']),
+      ];
+      final played = [
+        for (final (how, script) in scripts)
+          (
+            play(RawSocket.connect, how, script),
+            play(
+              (host, port, {timeout}) =>
+                  CoreSocket.connect(core!, host, port, timeout: timeout),
+              how,
+              script,
+            ),
+          ),
+      ];
+      for (final (i, both) in played.indexed) {
+        final (theirs, ours) = await both.wait;
+        expect(ours, theirs, reason: '${scripts[i]}');
+      }
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
+  /// A listener whose queue is full: it answers no handshake.
+  Future<RawServerSocket> silence() async {
+    final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
+    final waiting = <ConnectionTask<RawSocket>>[];
+    addTearDown(() async {
+      for (final task in waiting) {
+        task.cancel();
+      }
+      await silent.close();
+    });
+    for (var i = 0; i < 8; i++) {
+      final task = await RawSocket.startConnect('127.0.0.2', silent.port);
+      task.socket.then((socket) => socket.close()).ignore();
+      waiting.add(task);
+    }
+    await settle();
+    return silent;
+  }
+
+  test(
+    'a port that is none goes to nobody, whoever asks the core',
+    () async {
+      final server = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(server.close);
+      final events = CoreSocketEvents(
+        opened: (_, _) {},
+        data: (_) {},
+        ended: (_) {},
+        written: () {},
+      );
+      for (final port in [server.port + 65536, server.port - 65536]) {
+        final refuses = throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Invalid port $port',
+          ),
+        );
+        const time = Duration(seconds: 1);
+        final address = server.address;
+        expect(() => core!.connectSocket(address, port, time, events), refuses);
+        expect(
+          () => CoreSocket.connectAny(core!, [address], port, time),
+          refuses,
+        );
+      }
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
+  group(
+    'the time to connect',
+    () {
+      final timedOut = throwsA(
+        isA<SocketException>().having((e) => e.osError?.errorCode, 'code', 110),
+      );
+
+      test('is over: no other address of the name is tried', () async {
+        final silent = await silence();
+        final server = await ServerSocket.bind('127.0.0.3', silent.port);
+        addTearDown(server.close);
+        var came = 0;
+        server.listen((peer) {
+          came++;
+          peer.destroy();
+        });
+        await expectLater(
+          CoreSocket.connect(
+            core!,
+            'both',
+            silent.port,
+            timeout: const Duration(milliseconds: 100),
+            lookup: (_) async => [silent.address, server.address],
+          ),
+          timedOut,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(came, 0);
+      });
+
+      test('is over: a full Unix socket is not asked again', () async {
+        final server = await RawServerSocket.bind(unixAddress(), 0, backlog: 1);
+        addTearDown(server.close);
+        final sockets = [
+          for (var i = 0; i < 2; i++)
+            await RawSocket.connect(server.address, 0),
+        ];
+        final ended = expectLater(
+          CoreSocket.connect(
+            core!,
+            server.address,
+            0,
+            timeout: const Duration(milliseconds: 150),
+          ),
+          timedOut,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // There is room before the connect looks again, and it is too late then.
+        server.listen((peer) => peer.close());
+        sleep(const Duration(milliseconds: 300));
+        await ended;
+        for (final socket in sockets) {
+          await socket.close();
+        }
+      });
+
+      test('is over before the first attempt: nobody is called', () async {
+        final server = await RawServerSocket.bind(unixAddress(), 0);
+        addTearDown(server.close);
+        final tcp = await ServerSocket.bind('127.0.0.1', 0);
+        addTearDown(tcp.close);
+        for (final (address, port) in [
+          (server.address, 0),
+          (tcp.address, tcp.port),
+        ]) {
+          await expectLater(
+            CoreSocket.connect(core!, address, port, timeout: Duration.zero),
+            timedOut,
+          );
+        }
+      });
+
+      test('runs from the call, also while the isolate is busy', () async {
+        final silent = await silence();
+        final watch = Stopwatch()..start();
+        final ended = expectLater(
+          CoreSocket.connect(
+            core!,
+            silent.address,
+            silent.port,
+            timeout: const Duration(seconds: 1),
+          ),
+          timedOut,
+        );
+        sleep(const Duration(milliseconds: 1200));
+        await ended;
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      });
+
+      test(
+        'ran out while the isolate was busy, and the connection is there: it '
+        'is given out',
+        () async {
+          final server = await ServerSocket.bind('127.0.0.1', 0);
+          addTearDown(server.close);
+          final socket = CoreSocket.connect(
+            core!,
+            server.address,
+            server.port,
+            timeout: const Duration(milliseconds: 50),
+          );
+          sleep(const Duration(milliseconds: 150));
+          await (await socket).close();
+        },
+      );
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
+  test(
+    'a core that fails as it is given the first attempt: the second one that '
+    'is there is the answer, and nobody calls the third',
+    () async {
+      final own = NativeCore.open()!..log = (_) {};
+      addTearDown(own.close);
+      final silent = await silence();
+      final second = await ServerSocket.bind('127.0.0.3', silent.port);
+      addTearDown(second.close);
+      final third = await ServerSocket.bind('127.0.0.4', silent.port);
+      addTearDown(third.close);
+      final came = StreamIterator(third);
+      own.fail();
+      final socket = await CoreSocket.connectAny(
+        own,
+        [silent.address, second.address, third.address],
+        silent.port,
+        const Duration(seconds: 10),
+      );
+      expect(socket.remoteAddress.address, '127.0.0.3');
+      // Longer than an address has for itself. Who came would be in the queue
+      // before this one.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final last = await RawSocket.connect(third.address, third.port);
+      expect(await came.moveNext(), isTrue);
+      expect(came.current.remotePort, last.port);
+      came.current.destroy();
+      await last.close();
+      await socket.close();
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
+  );
+
+  test(
     'a name whose first address is silent is there soon',
     () async {
-      // A listener whose queue is full answers no handshake.
-      final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
-      final waiting = <ConnectionTask<RawSocket>>[];
-      addTearDown(() async {
-        for (final task in waiting) {
-          task.cancel();
-        }
-        await silent.close();
-      });
-      for (var i = 0; i < 8; i++) {
-        final task = await RawSocket.startConnect('127.0.0.2', silent.port);
-        task.socket.then((socket) => socket.close()).ignore();
-        waiting.add(task);
-      }
+      final silent = await silence();
       final server = await ServerSocket.bind('127.0.0.3', silent.port);
       addTearDown(server.close);
       final watch = Stopwatch()..start();
@@ -126,6 +353,69 @@ void main() {
 }
 
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 50));
+
+/// What a socket says while [script] is done to it, one after the other, and
+/// how many bytes its listener got, which reads as [how] says.
+Future<String> play(Connect connect, String how, List<String> script) async {
+  final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final socket = await connect(server.address, server.port);
+  final peer = await server.first;
+  peer.readEventsEnabled = false;
+  final heard = peer.listen((_) {}, onError: (Object _) {});
+  final said = <String>[];
+  var bytes = 0;
+  void say(String word) {
+    if (said.isEmpty || said.last != word) said.add(word);
+  }
+
+  void read([int? most]) => bytes += socket.read(most)?.length ?? 0;
+  final events = socket.listen(
+    (event) {
+      say('$event'.split('.').last);
+      if (event != RawSocketEvent.read) return;
+      switch (how) {
+        case 'reads':
+          read();
+        case 'reads a part':
+          read(2);
+        case 'reads later':
+          scheduleMicrotask(read);
+        case 'reads a part later':
+          scheduleMicrotask(() => read(2));
+      }
+    },
+    onError: (Object _) => say('error'),
+    onDone: () => say('done'),
+  );
+  await settle();
+  for (final step in script) {
+    switch (step) {
+      case 'peer sends':
+        peer.write([1, 2, 3, 4, 5]);
+      case 'peer ends':
+        peer.shutdown(SocketDirection.send);
+      case 'write':
+        socket.write([1]);
+      case 'receive':
+        socket.shutdown(SocketDirection.receive);
+      case 'send':
+        socket.shutdown(SocketDirection.send);
+      case 'not reading' || 'reading':
+        socket.readEventsEnabled = step == 'reading';
+      case 'pause':
+        events.pause();
+      case 'resume':
+        events.resume();
+    }
+    await settle();
+  }
+  await settle();
+  final all = '${said.join(', ')}: $bytes bytes';
+  await events.cancel();
+  await heard.cancel();
+  await server.close();
+  return all;
+}
 
 /// The path of a socket in a directory of its own.
 InternetAddress unixAddress() {
@@ -260,6 +550,8 @@ void unixConnects(Connect connect) {
 /// a reset (XNU's `tcp_input`, `TCPS_LAST_ACK`), and `dart:io` has none to tell.
 /// The core ends its side only when all is sent, so there the system still has
 /// one. Our clients take `readClosed` as they take an error: it is the end.
+/// And what waits there unread is thrown away when the client ends its reading,
+/// but `dart:io` goes on telling of it, in microtasks: nothing else runs then.
 void contract(
   Connect connect, {
   bool isUnix = false,
@@ -403,6 +695,26 @@ void contract(
     skip: onlyTcp,
   );
 
+  test('a port that is none: an error that says so, and nobody is '
+      'called', () async {
+    for (final port in [server.port + 65536, server.port - 65536, 65536, -1]) {
+      await expectLater(
+        () => connect(server.address, port),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Invalid port $port',
+          ),
+        ),
+      );
+    }
+    final (socket, _) = await pair();
+    // It would have been in the queue before this one.
+    if (!isUnix) expect(accepted.current.remotePort, socket.port);
+    await socket.close();
+  });
+
   test('a name that does not exist', () async {
     await expectLater(
       connect('nobody.invalid', 1),
@@ -510,6 +822,25 @@ void contract(
     await heard.says('done');
     expect(heard.said, ['write', 'readClosed', 'closed', 'done']);
   });
+
+  test('both sides ended by the client, its reading first, while it does not '
+      'read: the end is told when it does', () async {
+    final (socket, peer) = await pair();
+    final heard = Heard(socket);
+    await heard.says('write');
+    socket.readEventsEnabled = false;
+    peer.add([1, 2, 3]);
+    await settle();
+    socket
+      ..shutdown(SocketDirection.receive)
+      ..shutdown(SocketDirection.send);
+    await settle();
+    expect(heard.said, ['write']);
+    socket.readEventsEnabled = true;
+    await heard.says('done');
+    expect(heard.once, ['write', 'read', 'readClosed', 'closed', 'done']);
+    expect(heard.bytes.takeBytes(), [1, 2, 3]);
+  }, skip: isDartIoOnMacOS ? 'it asks for ever for what is gone' : null);
 
   test('closed by the client: nothing more is heard', () async {
     final (socket, peer) = await pair();
@@ -805,6 +1136,57 @@ void contract(
       socket.readEventsEnabled = true;
       await heard.says('readClosed');
       await socket.close();
+    });
+
+    test('a listener that reads a part later is told of the rest', () async {
+      final (socket, peer) = await rawPair();
+      socket.writeEventsEnabled = false;
+      final got = <int>[];
+      final (hasAll, ended) = (Completer<void>(), Completer<void>());
+      socket.listen((event) {
+        if (event == RawSocketEvent.readClosed) ended.complete();
+        if (event != RawSocketEvent.read) return;
+        scheduleMicrotask(() {
+          got.addAll(socket.read(2) ?? const []);
+          if (got.length == 5 && !hasAll.isCompleted) hasAll.complete();
+        });
+      });
+      peer.write([1, 2, 3, 4, 5]);
+      // Nothing else comes that would tell of the rest.
+      await hasAll.future.timeout(const Duration(seconds: 10));
+      expect(got, [1, 2, 3, 4, 5]);
+      peer.shutdown(SocketDirection.send);
+      await ended.future.timeout(const Duration(seconds: 10));
+    });
+
+    test('a listener that reads later hears of the end', () async {
+      final (socket, peer) = await rawPair();
+      final (witness, itsPeer) = await rawPair();
+      socket
+        ..writeEventsEnabled = false
+        ..readEventsEnabled = false;
+      final said = <String>[];
+      final got = <int>[];
+      final ended = Completer<void>();
+      socket.listen((event) {
+        said.add('$event'.split('.').last);
+        if (event == RawSocketEvent.readClosed) ended.complete();
+        if (event != RawSocketEvent.read) return;
+        scheduleMicrotask(() => got.addAll(socket.read() ?? const []));
+      });
+      peer
+        ..write([1, 2, 3])
+        ..shutdown(SocketDirection.send);
+      // What comes after both, on another connection, says that they are there.
+      itsPeer.write([4]);
+      await Heard(witness).says('read');
+      expect(said, isEmpty);
+      socket.readEventsEnabled = true;
+      await ended.future.timeout(const Duration(seconds: 10));
+      expect(got, [1, 2, 3]);
+      await settle();
+      expect(said.last, 'readClosed');
+      expect(said.where((word) => word == 'readClosed'), hasLength(1));
     });
 
     test('a listener that stops reading makes the peer wait', () async {

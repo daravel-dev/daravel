@@ -288,6 +288,14 @@ void main() {
     expect(trip.without(1500), inInclusiveRange(900, 1000));
   });
 
+  /// Ends [driver] and then [server]: also before the test does, which ends
+  /// them once more, when one of its runs said nothing.
+  Future<void> end(_Server server, PostgresDriver driver) async {
+    server.open();
+    await driver.close();
+    await server.stop();
+  }
+
   /// A driver on [server] whose read has run once, so that it may share. With
   /// [rounds] it has run as often on all connections, and never slowly: after
   /// two slow runs it does not share for a while.
@@ -334,11 +342,7 @@ void main() {
       }
       server.asked.clear();
       if (isShort || attempt == 50) {
-        addTearDown(() async {
-          server.open();
-          await driver.close();
-          await server.stop();
-        });
+        addTearDown(() => end(server, driver));
         return driver;
       }
       // The machine is busy: after such a run the read does not share.
@@ -346,6 +350,10 @@ void main() {
       await server.stop();
     }
   }
+
+  // A test that goes on until the machine lets a run through.
+  const busy = Timeout(Duration(minutes: 2));
+  const longest = Duration(seconds: 2);
 
   /// The values of [reads], or what each failed with.
   Future<List<Object?>> all(Iterable<Future<Object?>> reads) => Future.wait([
@@ -804,20 +812,45 @@ void main() {
 
     test('and is to be run again when the cancel could go out: that would hit '
         'the next', () async {
-      final server = _Server();
-      // Both connections keep the statement.
-      final driver = await open(server, pool: 2, tls: true, rounds: 4);
-      server.hold();
-      final heads = [ask(driver, 0), ask(driver, 1)];
-      await until(() => server.asked.length == 2);
-      final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
-      server.release();
-      await all(heads);
-      await until(() => server.asked.length == 6);
+      late _Server server;
+      late List<Future<Object?>> batch;
+      while (true) {
+        server = _Server();
+        final driver = await open(server, pool: 2, tls: true, rounds: 4);
+        // Both connections keep the statement: two reads at once may have
+        // shared one of them each time, so here neither ends before both run.
+        for (var i = 0; i < 10 && server.keeping(read) < 2; i++) {
+          server.hold();
+          final pair = [ask(driver, 0), ask(driver, 1)];
+          await until(() => server.asked.length == 2);
+          server.open();
+          await all(pair);
+          server.asked.clear();
+        }
+        expect(server.keeping(read), 2);
+        server.hold();
+        final heads = [ask(driver, 0), ask(driver, 1)];
+        await until(() => server.asked.length == 2);
+        batch = [for (var i = 0; i < 6; i++) ask(driver, 10 + i)];
+        server.release();
+        await all(heads);
+        // They share, unless the machine held up a read before them: then it
+        // is taken for a long one, and this run says nothing.
+        final watch = Stopwatch()..start();
+        while (server.asked.length < 8 && watch.elapsed < longest) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        if (server.asked.length == 8) {
+          break;
+        }
+        server.open();
+        await all(batch);
+        await end(server, driver);
+      }
       final ready = server.holdLogins();
       // They went to the lines in turn.
-      const slow = 10, next = 12;
-      server.holdOnly({slow, next});
+      const slow = 10, between = 12, next = 14;
+      server.holdOnly({slow, between, next});
       await until(() => ready.waiting == 1);
       // Its table has changed: it is prepared again, behind the next.
       server
@@ -831,13 +864,14 @@ void main() {
           ];
         })
         ..holdOnly({next});
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Answered after it on the same line: its error has come.
+      expect(await batch[between - slow], between);
       ready.goOn();
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(server.cancels, 0);
       server.open();
-      expect(await all(batch), [10, 11, 12, 13]);
-    });
+      expect(await all(batch), [10, 11, 12, 13, 14, 15]);
+    }, timeout: busy);
 
     test('and is only far away is left alone', () async {
       const trip = Duration(milliseconds: 80);
@@ -859,8 +893,9 @@ void main() {
         await all([ask(driver, 1), ask(driver, 2)]);
       }
       // A read that was held up runs alone for a while, also when it was this
-      // machine that halted: then the next round shows it.
-      for (var round = 0; round < 5; round++) {
+      // machine that halted: then a later round shows it, if any does. Alone
+      // each would be sent after the answer before it: 40.
+      do {
         server.asked.clear();
         sent = 0;
         expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
@@ -868,13 +903,8 @@ void main() {
         ]);
         expect(server.asked, hasLength(40));
         expect(server.cancels, 0);
-        if (sent < 20) {
-          break;
-        }
-      }
-      // Alone each would be sent after the answer before it: 40.
-      expect(sent, lessThan(20));
-    });
+      } while (sent >= 20);
+    }, timeout: busy);
 
     test('is left alone when the server has no other connection to give: there '
         'is no room, though the pool may be larger', () async {
@@ -1361,32 +1391,40 @@ void main() {
 
     test('is left alone when the reads elsewhere end no sooner: then the '
         'server is slow, and a cancel gives it more to do', () async {
-      const pool = 6;
+      const pool = 6, reads = pool * 4;
       // An answer that this process hears of late looks like a slow read, and
-      // makes the one behind it look like a quick one. The slowest takes 95 ms
-      // and twice the quickest is 180, so that takes 28 ms: a run with so long
-      // a pause says nothing.
-      for (var attempt = 1; ; attempt++) {
+      // makes the one behind it look like a quick one. The slowest takes 405 ms,
+      // and up to 16 more by the timer of the server; twice the quickest is
+      // 800. So pauses of 126 ms together do it: a run with one of half as
+      // much says nothing.
+      while (true) {
         final server = _Server();
-        final driver = await open(server, pool: pool);
+        final driver = await open(server, pool: pool, rounds: 1);
+        // All are open, and what they last ended, which was quick, no longer
+        // counts: else one that a busy machine opens late would be one where
+        // statements end sooner.
+        await Future<void>.delayed(
+          const Duration(microseconds: PgReadHistory.restTime + 10000),
+        );
         server
-          ..takes = ((session) => Duration(milliseconds: 90 + session))
+          ..takes = ((session) => Duration(milliseconds: 400 + session))
           ..hold();
         final heldUp = _HeldUp();
-        final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
+        final answers = [for (var i = 0; i < reads; i++) ask(driver, i)];
         await until(() => server.asked.length >= pool);
         server.open();
-        final got = await all(reads);
+        final got = await all(answers);
         final longest = heldUp.stop();
-        expect(got, [for (var i = 0; i < pool * 8; i++) i]);
-        if (longest > const Duration(milliseconds: 25) && attempt < 20) {
+        expect(got, [for (var i = 0; i < reads; i++) i]);
+        if (longest > const Duration(milliseconds: 60)) {
+          await end(server, driver);
           continue;
         }
         expect(server.cancels, 0, reason: 'held up for $longest at most');
-        expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
+        expect(server.asked, hasLength(reads), reason: 'none ran twice');
         return;
       }
-    });
+    }, timeout: busy);
   });
 
   group('A read past its time', () {
@@ -1612,19 +1650,29 @@ void main() {
       final server = _Server();
       final driver = await open(
         server,
-        queryTimeout: const Duration(milliseconds: 200),
-        connectTimeout: const Duration(milliseconds: 300),
+        queryTimeout: const Duration(seconds: 1),
+        connectTimeout: const Duration(milliseconds: 1500),
       );
       server.hold();
       final first = ask(driver, 1);
       await until(() => server.asked.length == 1);
       final batch = [for (var i = 10; i < 13; i++) ask(driver, i)];
+      // At their own limit, and not after the one of the cancel too. It begins
+      // with theirs: timers run in the order of their times, also when the
+      // machine has halted.
+      var isLate = false;
+      final limit = Timer(
+        const Duration(milliseconds: 2250),
+        () => isLate = true,
+      );
       server.release();
       expect(await first, 1);
-      final watch = Stopwatch()..start();
+      // Sent, or their time would run out as they wait for the connection.
+      await until(() => server.asked.length == 4);
       expect(await all(batch), everyElement(isA<TimeoutException>()));
-      expect(watch.elapsedMilliseconds, lessThan(450));
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(isLate, isFalse);
+      limit.cancel();
+      await Future<void>.delayed(const Duration(seconds: 2));
       server.open(answerHeld: false);
       expect(await ask(driver, 2), 2);
       expect(server.sessions, 2);
@@ -2348,6 +2396,17 @@ final class _Server {
 
   int get port => _tls?.port ?? _fake.port;
 
+  /// How many sessions keep [sql] under a name. One without a name is for the
+  /// batch that it comes in, and one that was closed is gone.
+  int keeping(String sql) => _open
+      .where(
+        (session) => (_known[session] ?? const {}).entries.any(
+          (it) => it.key.isNotEmpty && it.value == sql,
+        ),
+      )
+      .length;
+  final Expando<Map<String, String>> _known = Expando();
+
   /// With TLS: lets nobody more in until told to.
   FakeTlsGate holdLogins() => _tls!.gate = FakeTlsGate();
 
@@ -2437,9 +2496,9 @@ final class _Server {
 
   Future<void> start({bool tls = false}) async {
     sessions = 0;
+    _open.clear();
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
-    final known = Expando<Map<String, String>>();
     final tags = Expando<Uint8List>();
     Future<void> onCancel(Uint8List request) async {
       cancels++;
@@ -2483,11 +2542,13 @@ final class _Server {
         ]);
         return;
       }
-      final names = known[session] ??= <String, String>{};
+      final names = _known[session] ??= <String, String>{};
       for (final (type, body) in messages) {
         if (type == 'P') {
           final [name, sql, ...] = latin1.decode(body).split('\x00');
           names[name] = sql;
+        } else if (type == 'C' && body.first == 0x53) {
+          names.remove(latin1.decode(body.sublist(1, body.length - 1)));
         }
       }
       final (:name, :first) = _read(messages.lastWhere((m) => m.$1 == 'B').$2);

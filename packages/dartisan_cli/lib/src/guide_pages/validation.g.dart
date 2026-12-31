@@ -286,9 +286,9 @@ looked up as written, as Laravel does: an internationalized host
 both, without a lookup here. `email:dns` does convert it (punycode), as
 egulias does.
 
-Both make the server look up a name the user sent. Each lookup adds latency
-to the request (at most 2 seconds, then the rule fails), so put routes that
-use them behind a rate limit. Lookups go through the `DnsResolver` bound in
+Both make the server look up a name the user sent. A lookup may take up to 2
+seconds, and `email:dns` can need several one after the other, so put routes
+that use them behind a rate limit. Lookups go through the `DnsResolver` bound in
 the container (`SystemDnsResolver` by default); in tests, bind
 `FakeDnsResolver` from `daravel_test`, Laravel's `fakeDnsLookups`. Two
 differences from PHP: the system lookup also reads `/etc/hosts`; and on

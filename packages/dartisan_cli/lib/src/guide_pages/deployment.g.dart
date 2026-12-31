@@ -162,8 +162,9 @@ dart run bin/dartisan.dart build --no-sqlite   # no SQLite library in bundle/lib
 
 `--no-sqlite` sets `package:sqlite3`'s `source: system` build option only for
 the build (in the workspace root's pubspec for a workspace member) and puts
-the file back afterwards, so `dart run` and `dart test` keep the bundled
-SQLite that tests usually rely on. It refuses when `DB_CONNECTION` is
+the file back afterwards, also after Ctrl+C or a `SIGTERM`, so `dart run` and
+`dart test` keep the bundled SQLite that tests usually rely on. After a
+`SIGKILL` the next build takes the section out. It refuses when `DB_CONNECTION` is
 `sqlite` (`--force` builds anyway, for servers that have `libsqlite3`); a
 server that then opens SQLite without the library gets an error that says
 so.
@@ -219,8 +220,8 @@ The Linux x64 bundles ran on WSL (Ubuntu 22.04), and CI builds the
 `libsqlite3.so.0`).
 
 If a build stops with "Hash of downloaded file libsqlite3...", the SQLite
-download from GitHub failed: `package:sqlite3` 3.8.0 does not check the
-HTTP status, so an error response shows up as a wrong hash. `dartisan
+download from GitHub failed: `package:sqlite3` before 3.9.1 does not check
+the HTTP status, so an error response shows up as a wrong hash. `dartisan
 build` says so; run it again, or build with `--no-sqlite --force` when the
 application uses PostgreSQL or MySQL.
 
@@ -329,7 +330,7 @@ What can be busy at once in one server process:
 | HTTP | `APP_ISOLATES`; with more than one, the main isolate next to them |
 | Hashing | up to `HASH_CONCURRENCY` for **each** HTTP isolate: every isolate has a pool of its own. Unset, what the number leaves (below) |
 | `Concurrency.run` | up to `Concurrency.maxWorkers` (the smaller of the processors and 4) for each isolate that calls it |
-| Embedded | one for `--embed-queue`, one for `--embed-scheduler`, one for each `--embed-worker` |
+| Embedded | one for `--embed-queue` (or as many as `SERVER_EMBED_QUEUE_WORKERS` names), one for `--embed-scheduler`, one for each `--embed-worker` |
 | The application's own | every isolate it spawns |
 
 With `APP_ISOLATES=8` on eight cores and nothing else set, that is
@@ -427,7 +428,12 @@ code 1 too, however long they took: with two processes and the default
 timeouts after about three minutes. The process manager then starts it anew.
 While another program listens on the port of a process that exited, that
 process is not started: an error in the log names the port, and each try
-counts as one more exit and as such a start.
+counts as one more exit and as such a start. The start of the server looks at
+the ports too, before it starts the first process: a warning names one that
+another program has, and the start fails when that is still so after 10 seconds,
+or after `SERVER_READY_TIMEOUT` when that is shorter. It does not look again: a
+program that takes a port between this look and the moment the process listens
+is taken for the process, until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without
 it, and `/up/ready` answers 503 until it is back. Only an application that
 waits for its database in its own boot (a service provider that runs a query)
@@ -493,9 +499,11 @@ that was ready may have requests in progress, which finish. Then
 `Swap rolled back: <reason>` is logged, with what the readiness last
 answered. A port of the other bank already in
 use (another application on `APP_PORT + N`) refuses the swap before
-anything starts, and a new process counts as ready only when it answers
+anything starts, and so does a process there that an earlier swap or restart
+asked for and that the system has not started yet. A new process counts as ready only when it answers
 with its generation's token, so another server on its port is never
-taken for it. A `SIGHUP` during a swap is refused with a warning, not
+taken for it. A `SIGHUP` during a swap, or before every process of a
+server that starts listens, is refused with a warning, not
 queued. Run in a terminal, `SIGHUP` is the terminal's hangup (an ssh
 session closed) and stops the server as `SIGTERM` does; the swap is for a
 server run without one (systemd, a container, `nohup`). A container given
@@ -598,7 +606,8 @@ that is said above holds, with these differences to several processes:
   that long, and a task of the current minute can run in both. With
   `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis, which both releases share,
   `onOneServer()` keeps it to one run and `withoutOverlapping()` keeps two runs
-  apart; the `process` store does neither, since each release has its own.
+  apart. With the `process` store, which each release has for itself,
+  `withoutOverlapping()` does not, and a task with `onOneServer()` never runs.
 - The supervisor is one process more. It holds no database connection and
   answers no request; for the compiled starter application it took 25 MB of
   memory (20 MB of its own) beside the 33 MB of the server with four isolates,
@@ -618,8 +627,8 @@ deploy script needs only its exit code:
 | Code | |
 |---|---|
 | 0 | the new release serves |
-| 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink; the line says why |
-| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over, or the time was up |
+| 1 | the release before serves on: the swap was rolled back or refused, or started that one again because the server was not started through the symlink. Or another new release serves, to which the symlink leads by now, and not the one that asks. The line says why |
+| 2 | no server that can swap runs here, it is stopping or ended meanwhile, a process of the new release has exited since it took over or could not be told that it did and is being replaced, a process that is to serve no more (of the release before, or of one that was rolled back) still runs though it was killed, another swap came after this one and the command does not know its own release (it runs from source), or the time was up |
 | 64 | an option it does not know, or several servers run here and `--port` names none |
 
 It waits as long as the running server gives a swap (`SERVER_READY_TIMEOUT`
@@ -1461,7 +1470,7 @@ one, the server stays down. Until it is back, every connection is refused:
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once: with `relic` in the whole process, with `core` in each isolate of `APP_ISOLATES`. `0` sets no cap. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | not set | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. Not set, `HTTP_SEND_TIMEOUT` counts (300 seconds), as on `dart:io`. |
 
 Not served with `relic`:
 
@@ -1727,10 +1736,15 @@ isolate for itself. What it does otherwise, on purpose:
   gets a `408`, also when the route has a longer timeout or none. After that,
   or after a chunk that makes no sense, a handler has once more as long to
   answer before the connection closes.
-- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
-  (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
-  for ever, with the answer in memory, but for a client of `Response.sse`
-  that was [cut off for being slow](responses.md).
+- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`,
+  or without that for `HTTP_SEND_TIMEOUT` (300 seconds), is disconnected. A
+  system may confirm megabytes at a time, so with 300 seconds that can also be
+  a client that takes [less than about 7 KB a second](configuration.md).
+  `dart:io` does the same after `HTTP_SEND_TIMEOUT` on Linux, by the bytes
+  that arrived, and waits for such a client elsewhere, where the system does
+  not tell. It closes the connection of a client of
+  `Response.sse` that was [cut off for being slow](responses.md) after 30
+  seconds.
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the
@@ -1912,10 +1926,12 @@ change the query, encoded as PHP's `http_build_query` does.
 
 Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the
-proxy's buffer, not one of the application's in-flight slots. Daravel
-itself does not limit a client that stops reading such a response yet;
-[server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
-have limits of their own.
+proxy's buffer, not one of the application's in-flight slots. Without such a
+proxy, a client that stops reading holds its response and its slot until
+[`HTTP_SEND_TIMEOUT`](configuration.md) disconnects it (300 seconds; with
+`dart:io` on Linux alone).
+[Server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
+have limits of their own besides.
 
 ## Secrets: encrypted environment files
 
@@ -1965,12 +1981,12 @@ is started again at once; a crashed one after a second per crash in the last
 minute, and once a minute, logged as an error each time, after more than
 five crashes in a minute, so it is never given up while the server runs. An
 uncaught asynchronous error in either isolate (a fire-and-forget future in a
-listener or a background task) is logged instead of ending it. On `SIGTERM` the current job or tick finishes before the process
-exits. Scheduled console commands run when
-the server is started with `dartisan serve`; started as `bin/server`, the
-embedded scheduler runs jobs, closures and `exec` tasks. Embedding needs a
-file or PostgreSQL database (an in-memory SQLite database is refused) and a
-queue other than `memory`, whose jobs stay in the isolate that dispatched
+listener or a background task) is logged instead of ending it. On `SIGTERM`
+the current job or tick has `SHUTDOWN_TIMEOUT` to finish. Scheduled console
+commands run when the server is started with `dartisan serve`; started as
+`bin/server`, the embedded scheduler runs jobs, closures and `exec` tasks.
+Embedding needs a database that is not in memory (`:memory:` is refused) and
+a queue other than `memory`, whose jobs stay in the isolate that dispatched
 them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
@@ -2446,9 +2462,9 @@ none. The swap behind nginx was not measured.
 
 #### Two processes on one port
 
-With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
-listen on the port while the old one still serves: start it, wait until it
-listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
+With `DARAVEL_ENGINE=native` and its `core` on Linux, a new process of the
+same user can listen on the port while the old one still serves: start it,
+wait until it listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
 requests a second, none of about 205,000 requests was lost. A process of your
 own that listens by mistake is let in the same way, and the log warns of it. It
 was tried on Linux only.
@@ -2528,7 +2544,8 @@ one process (`memory`, `process`), which lives in the command's own process, and
 `APP_ENV=testing` logs a warning for them. An unknown store name fails the
 boot.
 
-If the store cannot be read, a server keeps the state it read last: a
+If the store cannot be read, or does not answer within five seconds, a
+server keeps the state it read last: a
 site that is down stays down and a site that is up stays up. It logs one
 error until a read succeeds again (then a notice). A server that has
 never read the store, one that starts during an outage, answers as down

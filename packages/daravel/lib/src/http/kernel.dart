@@ -153,6 +153,11 @@ final class HttpKernel {
   /// `http_request_overrun_seconds`).
   final void Function(String mode, Duration overrun)? onOverrun;
 
+  /// Looks for timeouts that have passed, as it does every second, now: for
+  /// tests, which hold the [ServeClock].
+  @internal
+  void expirePassed() => _deadlines.expirePassed();
+
   late final _Deadlines _deadlines = _Deadlines(
     onExpired: _reportTimeout,
     onLate: _reportOverrun,
@@ -232,6 +237,7 @@ final class HttpKernel {
 
   static Response _finish(Request request, Response answer) {
     var response = answer;
+    request.answeredStatus = response.status;
     // Last, after every middleware (compression, cache headers) has seen the
     // body a GET would get: HEAD answers the same headers without it. The
     // method on the wire decides, as it does for the socket: a request
@@ -1012,6 +1018,10 @@ final class _Deadlines {
       _sweeper = null;
       return;
     }
+    expirePassed();
+  }
+
+  void expirePassed() {
     final now = ServeClock.read();
     _expire([
       for (final deadline in _pending)

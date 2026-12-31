@@ -98,8 +98,7 @@ void main() {
     await expectLater(
       db.transaction(() async {
         await db.statement('INSERT INTO lost_answers VALUES (1)');
-        relay.drop();
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await relay.lose();
       }),
       throwsA(isNot(isA<UnknownCommitException>())),
     );
@@ -124,9 +123,23 @@ final class _Relay {
 
   final ServerSocket _listener;
   final Set<Socket> _sockets = {};
+
+  /// The clients, each with its end.
+  final Map<Socket, Completer<void>> _clients = {};
   _Fault? fault;
 
   int get port => _listener.port;
+
+  /// Ends every connection, and waits until each client has heard of it: it has
+  /// ended its side too. No time is long enough for that; a client that has not
+  /// heard yet sends its COMMIT, and then nobody knows what became of it.
+  Future<void> lose() async {
+    final heard = [for (final end in _clients.values) end.future];
+    for (final client in _clients.keys.toList()) {
+      client.close().ignore();
+    }
+    await Future.wait(heard);
+  }
 
   void drop() {
     for (final socket in _sockets.toList()) {
@@ -153,6 +166,15 @@ final class _Relay {
       server.destroy();
     }
 
+    final left = _clients[client] = Completer<void>();
+    void leave([Object? _]) {
+      _clients.remove(client);
+      if (!left.isCompleted) {
+        left.complete();
+      }
+      end();
+    }
+
     client.listen(
       (data) {
         isCommitted =
@@ -160,8 +182,8 @@ final class _Relay {
             latin1.decode(data).toUpperCase().contains('COMMIT');
         server.add(data);
       },
-      onError: end,
-      onDone: end,
+      onError: leave,
+      onDone: leave,
     );
     server.listen(
       (data) {

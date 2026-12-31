@@ -254,7 +254,7 @@ final class RedisStore
   ) async {
     var batch = <String>[];
     await for (final key in client.scan(
-      match: '${_escape('$prefix$flushPrefix')}*',
+      match: '${_escape('$prefix${shapePrefix(flushPrefix)}')}*',
     )) {
       batch.add(key);
       if (batch.length >= 500) {
@@ -570,7 +570,15 @@ if count + 1 > max then
   return {0, 0, 2 * window - elapsed, wait}
 end
 redis.call('HINCRBY', KEYS[1], index, 1)
-redis.call('HDEL', KEYS[1], index - 2)
+if redis.call('HLEN', KEYS[1]) > 2 then
+  for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
+    -- Higher ones are of a window that was shorter.
+    local of = tonumber(field)
+    if of ~= index and of ~= index - 1 then
+      redis.call('HDEL', KEYS[1], field)
+    end
+  end
+end
 redis.call('PEXPIRE', KEYS[1], 2 * window)
 return {1, math.floor(max - count - 1), 2 * window - elapsed, 0}''');
 

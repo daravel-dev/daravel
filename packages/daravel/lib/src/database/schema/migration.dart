@@ -126,6 +126,8 @@ final class Migrator {
   /// in goes on to its end. A process that has the lock meanwhile waits for
   /// that end, when it is in a transaction ([Migration.withinTransaction]),
   /// and then leaves the migration out: [onSkipped] is called with its name.
+  /// A rollback that finds a newer migration recorded after the wait stops
+  /// with a [MigrationLockException] rather than take back an older one.
   Future<T> locked<T>(
     Future<T> Function() body, {
     void Function()? onWait,
@@ -235,13 +237,15 @@ final class Migrator {
 
   /// Before each migration: a lock lost meanwhile (its connection was
   /// closed) may already be another process's.
-  Future<void> _ensureLocked() async {
+  Future<void> _ensureLocked([
+    String stopped =
+        'Stopped before the next migration; the ones before it are recorded.',
+  ]) async {
     final lock = _heldLock()?.lock;
     if (lock != null && !await lock.isHeld()) {
-      throw const MigrationLockException(
+      throw MigrationLockException(
         'The connection that held the migration lock was lost, so another '
-        'process may be migrating by now. Stopped before the next '
-        'migration; the ones before it are recorded. Run it again.',
+        'process may be migrating by now. $stopped Run it again.',
       );
     }
   }
@@ -273,10 +277,31 @@ final class Migrator {
   /// Runs all pending migrations in one new batch; returns their names.
   Future<List<String>> run() => locked(_run);
 
+  /// [migrations] by name. The `migrations` table cannot tell two of one name
+  /// apart: the second would never run, and a rollback would undo what it
+  /// makes in place of the first. Two of one class may differ as well; only the
+  /// same object, a `const` one that is listed twice, is one migration.
+  Map<String, Migration> _byName() {
+    final byName = <String, Migration>{};
+    for (final migration in migrations) {
+      final other = byName[migration.name] ??= migration;
+      if (!identical(other, migration)) {
+        throw StateError(
+          'Two migrations have the name [${migration.name}]: '
+          '${other.runtimeType} and ${migration.runtimeType}. Give the one '
+          'that has not run its own, that of its file, or list it once if '
+          'they are the same. Nothing was done.',
+        );
+      }
+    }
+    return byName;
+  }
+
   Future<List<String>> _run() async {
+    final all = _byName().values;
     await install();
     final ran = await _ranNames();
-    final pending = migrations.where((m) => !ran.contains(m.name)).toList();
+    final pending = all.where((m) => !ran.contains(m.name)).toList();
     if (pending.isEmpty) {
       return const <String>[];
     }
@@ -284,7 +309,7 @@ final class Migrator {
     final migrated = <String>[];
     for (final migration in pending) {
       await _ensureLocked();
-      final applied = await _apply(migration, whenRecorded: false, () async {
+      final applied = await _apply(migration, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
         // It is done: unrecorded, the next run would do it again.
         await CancellationToken.uncancellable(
@@ -298,9 +323,20 @@ final class Migrator {
     return migrated;
   }
 
-  /// Rolls back the last [steps] batches; returns the migration names.
-  Future<List<String>> rollback({int steps = 1}) =>
-      locked(() => _rollback(steps));
+  /// Rolls back the last [steps] batches, or the last [migrations] whatever
+  /// their batch (`migrate:rollback --step`); returns the migration names.
+  Future<List<String>> rollback({int steps = 1, int? migrations}) => locked(
+    () async =>
+        migrations == null ? _rollback(steps) : _rollbackLast(migrations),
+  );
+
+  Future<List<String>> _rollbackLast(int count) async {
+    await install();
+    return _rollbackNames(
+      (await _recordedByName()).take(count).toList(),
+      _recordedByName,
+    );
+  }
 
   Future<List<String>> _rollback(int steps) async {
     await install();
@@ -313,7 +349,7 @@ final class Migrator {
       return const <String>[];
     }
     final batches = <int>{};
-    final targets = <String>[];
+    final targets = <String>{};
     for (final row in rows) {
       final batch = (row['batch'] as num).toInt();
       if (!batches.contains(batch) && batches.length >= steps) {
@@ -322,12 +358,19 @@ final class Migrator {
       batches.add(batch);
       targets.add(row['migration'] as String);
     }
-    return _rollbackNames(targets);
+    return _rollbackNames(targets.toList(), _recordedLastFirst);
   }
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
+  ///
+  /// Inside [locked] it asks whether the lock is still held before the first
+  /// drop. One that is lost while the tables are dropped is not noticed until
+  /// the first migration: a process that has begun meanwhile may lose tables.
   Future<List<String>> fresh() => locked(() async {
+    _byName();
     final schema = SchemaBuilder(await _db.executor());
+    // A `locked` around this may have begun long ago.
+    await _ensureLocked('No table was dropped.');
     await schema.dropAllTables();
     return _run();
   });
@@ -337,14 +380,7 @@ final class Migrator {
 
   Future<List<String>> _reset() async {
     await install();
-    final rows = await _ledger()
-        .select(['migration'])
-        .orderByDesc('batch')
-        .orderByDesc('id')
-        .get();
-    return _rollbackNames(<String>[
-      for (final row in rows) row['migration'] as String,
-    ]);
+    return _rollbackNames(await _recordedLastFirst(), _recordedLastFirst);
   }
 
   /// Reports every known migration with its ran/batch state.
@@ -365,8 +401,12 @@ final class Migrator {
     ];
   }
 
-  Future<List<String>> _rollbackNames(List<String> names) async {
-    final byName = <String, Migration>{for (final m in migrations) m.name: m};
+  /// Rolls back [names], which stand in the order of [recorded].
+  Future<List<String>> _rollbackNames(
+    List<String> names,
+    Future<List<String>> Function() recorded,
+  ) async {
+    final byName = _byName();
     final rolledBack = <String>[];
     for (final name in names) {
       final migration = byName[name];
@@ -377,11 +417,9 @@ final class Migrator {
         );
       }
       await _ensureLocked();
-      final applied = await _apply(migration, whenRecorded: true, () async {
+      final applied = await _apply(migration, recorded: recorded, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
-        await CancellationToken.uncancellable(
-          _ledger().where('migration', name).delete,
-        );
+        await CancellationToken.uncancellable(() => _forget(name));
       });
       if (applied) {
         rolledBack.add(name);
@@ -395,21 +433,22 @@ final class Migrator {
   ///
   /// Behind the lock, a transaction first waits for the one of a process that
   /// lost the lock in the middle of a migration ([AdvisoryLock.join]). False
-  /// when that process did this [migration], so that it is no longer
-  /// [whenRecorded], and [body] did not run.
+  /// when that process did this [migration], and [body] did not run.
+  ///
+  /// A rollback gives what is [recorded] in the order it goes by.
   Future<bool> _apply(
     Migration migration,
     Future<void> Function() body, {
-    required bool whenRecorded,
+    Future<List<String>> Function()? recorded,
   }) => runZoned(
-    () => _applyHere(migration, body, whenRecorded: whenRecorded),
+    () => _applyHere(migration, body, recorded: recorded),
     zoneValues: <Object?, Object?>{_migratingKey: _db},
   );
 
   Future<bool> _applyHere(
     Migration migration,
     Future<void> Function() body, {
-    required bool whenRecorded,
+    Future<List<String>> Function()? recorded,
   }) async {
     final held = _heldLock();
     if (!migration.withinTransaction) {
@@ -435,8 +474,17 @@ final class Migrator {
         }
         // Compared here, as what is pending: a collation of the database may
         // take two names for one.
-        final recorded = (await _ranNames()).contains(migration.name);
-        if (recorded == whenRecorded) {
+        final names = await (recorded ?? _ranNames)();
+        if (names.contains(migration.name) == (recorded != null)) {
+          if (recorded != null && names.first != migration.name) {
+            throw MigrationLockException(
+              'Another process, which had lost the migration lock, recorded '
+              '[${names.first}] meanwhile, and a rollback takes that back '
+              'before [${migration.name}]. Stopped before '
+              '[${migration.name}]; the ones rolled back before it are done. '
+              'Run it again.',
+            );
+          }
           await run();
         } else {
           skipped = true;
@@ -467,6 +515,48 @@ final class Migrator {
   Future<Set<String>> _ranNames() async {
     final rows = await _ledger().select(['migration']).get();
     return <String>{for (final row in rows) row['migration'] as String};
+  }
+
+  /// The names, the one that ran last first: the order in which whole batches
+  /// are rolled back. One that is recorded twice is here once, for [_forget]
+  /// takes both rows.
+  Future<List<String>> _recordedLastFirst() async => {
+    for (final row
+        in await _ledger()
+            .select(['migration'])
+            .orderByDesc('batch')
+            .orderByDesc('id')
+            .get())
+      row['migration'] as String,
+  }.toList();
+
+  /// The names in the order of `migrate:rollback --step`, that of Laravel's
+  /// `DatabaseMigrationRepository::getMigrations`, each once. The id
+  /// decides where a collation of the database takes two names for one.
+  Future<List<String>> _recordedByName() async => {
+    for (final row
+        in await _ledger()
+            .select(['migration'])
+            .orderByDesc('batch')
+            .orderByDesc('migration')
+            .orderByDesc('id')
+            .get())
+      row['migration'] as String,
+  }.toList();
+
+  /// Deletes what is recorded of [name], by id: a collation of the database
+  /// may take the name of another migration for the same. A name that is there
+  /// twice goes with both rows, as in Laravel: its tables are gone, and with a
+  /// row left the next run would not make them.
+  Future<void> _forget(String name) async {
+    final rows = await _ledger()
+        .select(['id', 'migration'])
+        .where('migration', name)
+        .get();
+    await _ledger().whereIn('id', [
+      for (final row in rows)
+        if (row['migration'] == name) row['id'],
+    ]).delete();
   }
 
   Future<int> _lastBatch() async {

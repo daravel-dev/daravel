@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/application.dart' show EmbeddedInbox;
 import 'package:test/test.dart';
 
 import 'support/free_port.dart';
@@ -578,6 +579,24 @@ void main() {
       expect(tally.counts['started'], isNull);
     },
   );
+
+  test('a message to an isolate that ends before it can take one is no wait '
+      'without end', () async {
+    final done = Completer<void>();
+    final inbox = EmbeddedInbox(Completer<SendPort>().future, done.future);
+    final sent = inbox.orEnd;
+    done.complete();
+    expect(await sent.timeout(const Duration(seconds: 10)), isNull);
+  });
+
+  test('a message leaves nothing that waits for the end of the isolate', () {
+    final inbox = EmbeddedInbox(
+      Completer<SendPort>().future,
+      Completer<void>().future,
+    );
+    // One race for all of them: each would wait at `done` until the end.
+    expect(inbox.orEnd, same(inbox.orEnd));
+  });
 
   test('a role or custom worker listed twice is refused', () {
     for (final (roles, custom) in <(List<EmbeddedRole>, List<String>)>[

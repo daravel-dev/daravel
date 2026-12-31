@@ -364,13 +364,16 @@ void main() {
           url,
           engine,
           _jobs,
-          retryAfter: const Duration(seconds: 1),
+          // Renewed every two seconds, and gone after four: a machine
+          // that stalls for a second does not decide this.
+          retryAfter: const Duration(seconds: 4),
         );
         await app.run(() async {
           app.container.make<EventDispatcher>().listen<JobProcessing>((
             _,
           ) async {
-            for (var i = 0; i < 17; i++) {
+            final watch = Stopwatch()..start();
+            while (watch.elapsed < const Duration(milliseconds: 4500)) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               if (await Queue.connection().pop('default') != null) {
                 _log.add('taken');

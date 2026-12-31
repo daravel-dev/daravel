@@ -363,6 +363,26 @@ void main() {
     expect(summary(), 'lost unknown');
   });
 
+  test('the time that was over in one worker cut nothing off in another', () {
+    StopCensus worker({required bool isTimedOut, required int writeFailed}) =>
+        StopCensus(
+          engine: 'io',
+          elapsed: Duration.zero,
+          isTimedOut: isTimedOut,
+          droppedHandling: 0,
+          writeFailed: writeFailed,
+        );
+    final late = worker(isTimedOut: true, writeFailed: 0);
+    final lossy = worker(isTimedOut: false, writeFailed: 1);
+    final sum = StopCensus.sum([late, lossy]);
+    expect(sum.isTimedOut, isTrue);
+    expect(sum.lost, 1);
+    expect(sum.wasForced, isFalse);
+    expect(StopCensus.sum([sum, lossy]).wasForced, isFalse);
+    final cut = worker(isTimedOut: true, writeFailed: 1);
+    expect(StopCensus.sum([sum, cut]).wasForced, isTrue);
+  });
+
   test('what one worker knows as lost stays so beside one that knows '
       'nothing', () {
     // One serves through a transport that does not count, and the other with

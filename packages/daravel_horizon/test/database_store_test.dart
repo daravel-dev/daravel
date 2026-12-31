@@ -64,7 +64,7 @@ void main() {
         });
         final store = DatabaseHorizonStore(
           app.container.make<DatabaseManager>(),
-        );
+        )..snapshotLag = Duration.zero;
         return (
           store: store as HorizonStore,
           setNow: (DateTime at) => Clock.travelTo(at),
@@ -146,6 +146,90 @@ void main() {
       expect(dropped(first) + dropped(second), 0);
     }, skip: name.contains('SQLite') ? 'one connection: no race' : null);
 
+    // The schedulers of two machines may ask at once: rounds with and
+    // without a cursor from before.
+    test(
+      '$name: two snapshots at once count each job once',
+      () async {
+        final settings = env();
+        Application open() =>
+            Application.configure(basePath: Directory.systemTemp.path)
+                .withEnv({'APP_ENV': 'testing', ...settings})
+                .withLogLevel(LogLevel.critical)
+                .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+                .create();
+        final apps = [open(), open()];
+        for (final app in apps) {
+          await app.boot();
+        }
+        addTearDown(() async {
+          await apps.first.run(
+            () async =>
+                const CreateHorizonTables().down(await Schema.builder()),
+          );
+          for (final app in apps) {
+            await app.shutdown();
+          }
+        });
+        final stores = [
+          for (final app in apps)
+            DatabaseHorizonStore(
+              app.container.make<DatabaseManager>(),
+              flushEvery: const Duration(hours: 1),
+            )..snapshotLag = const Duration(milliseconds: 1),
+        ];
+        // The next one counts what the one before it saw.
+        Future<void> snapshotLater() async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await stores.first.snapshot();
+        }
+
+        final counted = <int>[];
+        for (var round = 0; round < 6; round++) {
+          await apps.first.run(() async {
+            final schema = await Schema.builder();
+            await const CreateHorizonTables().down(schema);
+            await const CreateHorizonTables().up(schema);
+          });
+          if (round.isOdd) {
+            await stores.first.snapshot();
+          }
+          for (var i = 0; i < 10; i++) {
+            await stores.first.record(
+              RecordedJob(
+                uuid: '$round-$i',
+                name: 'SendInvoice',
+                queue: 'default',
+                status: 'completed',
+                at: DateTime.now().millisecondsSinceEpoch - 1000,
+              ),
+            );
+          }
+          await stores.first.flush();
+          if (round < 4) {
+            await snapshotLater();
+          }
+          await Future.wait([for (final store in stores) store.snapshot()]);
+          await snapshotLater();
+          await snapshotLater();
+          final queues =
+              (await stores.last.metrics())['queues']! as Map<String, Object?>;
+          counted.add(
+            [
+              for (final point in queues['default']! as List<Object?>)
+                (point! as Map)['count'] as int,
+            ].fold(0, (a, b) => a + b),
+          );
+        }
+        expect(counted, List.filled(6, 10));
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+      skip: name.contains('SQLite')
+          ? 'one isolate: the connection that waits for the lock blocks '
+                'the one that has it'
+          : null,
+    );
+
     // The trim is two statements per table (ids with LIMIT, then a delete
     // by id): DELETE … LIMIT is not portable, so each dialect runs it.
     test('$name: each write trims at most trimBatch old rows; prune trims '
@@ -194,9 +278,12 @@ void main() {
       await store.record(at('new', 'completed'));
       await store.flush();
       expect(await rows(), 5, reason: '2 trimmed by the write');
-      // The 3 old jobs left, and their 3 rows in horizon_job_counts.
-      expect(await store.prune(), 6);
+      // The 3 old jobs left; the 5 rows in horizon_job_counts stay for the
+      // snapshots, two and a half times as long.
+      expect(await store.prune(), 3);
       expect(await rows(), 2, reason: 'new, and the failed one kept');
+      Clock.travelTo(start.add(const Duration(minutes: 151)));
+      expect(await store.prune(), 6, reason: 'those 5, and the job new');
     });
 
     /// An application on a fresh set of tables, closed after the test.

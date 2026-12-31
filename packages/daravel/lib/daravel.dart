@@ -12,7 +12,7 @@ export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
 export 'src/database/advisory_lock.dart';
 export 'src/database/query_executor.dart'
-    hide LostTransaction, PoolWaitMetrics, fullServerWarning;
+    hide ListenerFailure, LostTransaction, PoolWaitMetrics, fullServerWarning;
 export 'src/database/schema/blueprint.dart';
 // For the migrations of the framework's packages.
 // ignore: invalid_export_of_internal_element
@@ -24,11 +24,13 @@ export 'src/features/feature.dart';
 export 'src/foundation/drain.dart';
 export 'src/foundation/locale.dart' hide checkCurrentLocale;
 export 'src/foundation/loggable.dart';
-export 'src/foundation/application.dart';
+export 'src/foundation/application.dart' hide EmbeddedInbox;
 export 'src/foundation/cancellation.dart';
 export 'src/foundation/config.dart';
 export 'src/foundation/config_validator.dart';
 export 'src/foundation/container.dart';
+export 'src/foundation/directory_listing.dart' show listDirectory;
+export 'src/foundation/safe_directories.dart' show SafeDirectories;
 export 'src/foundation/env.dart';
 export 'src/foundation/exceptions.dart';
 export 'src/foundation/ids.dart';
@@ -222,6 +224,8 @@ export 'src/observability/health.dart';
 export 'src/observability/live_doctor.dart';
 export 'src/observability/metrics.dart';
 export 'src/storage/read_through_disk.dart';
+// Utf8Disk, for the disks of the framework's packages.
+// ignore: invalid_export_of_internal_element
 export 'src/storage/storage.dart';
 export 'src/storage/temporary_urls.dart';
 export 'src/storage/write_options.dart';

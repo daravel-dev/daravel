@@ -3,6 +3,44 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// Whoever finds the id of the tag `odd` damaged takes a lock to give it
+/// another. When the lock is there the damaged one has left the store, and
+/// right after the look that says so [meanwhile] runs.
+final class _Leaving implements CacheStore {
+  final MemoryStore inner = MemoryStore();
+  Future<void> Function()? meanwhile;
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    await inner.forget('tag:odd:key');
+    return inner.acquireLock(name, owner, ttl);
+  }
+
+  @override
+  Future<Object?> get(String key) async {
+    final value = await inner.get(key);
+    if (value == null) {
+      final other = meanwhile;
+      meanwhile = null;
+      await other?.call();
+    }
+    return value;
+  }
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
+      inner.add(key, value, ttl: ttl);
+  @override
+  Future<void> forever(String key, Object? value) => inner.forever(key, value);
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      inner.releaseLock(name, owner);
+  @override
+  StateScope get scope => StateScope.isolate;
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Coordinator coordinator;
   setUp(() => coordinator = createStandardCoordinator());
@@ -46,6 +84,38 @@ void main() {
         expect(await cache.get<int>('plain'), 1);
       });
 
+      test('two at once that use a tag for the first time share it', () async {
+        final other = CacheRepository(cache.store, prefix: 'app_');
+        final added = await Future.wait([
+          for (final repository in [cache, other])
+            repository.tags(['orders', 'new']).add('42', 'x'),
+        ]);
+        expect(added.where((first) => first), hasLength(1));
+        await Future.wait([
+          for (var i = 0; i < 20; i++) cache.tags(['hits']).increment('n'),
+        ]);
+        expect(await cache.tags(['hits']).get<int>('n'), 20);
+      });
+
+      test('an id that is none is replaced', () async {
+        // A lock of the application is not in its way.
+        expect(await cache.lock('tag:odd:key').acquire(), isTrue);
+        for (final wrong in ['', 7]) {
+          await cache.put('tag:odd:key', wrong);
+          await cache.tags(['odd']).put('k', 'v');
+          expect(await cache.tags(['odd']).get<String>('k'), 'v');
+        }
+      });
+
+      test('and by one alone, however many find it', () async {
+        await cache.put('tag:odd:key', '');
+        final added = await Future.wait([
+          for (var i = 0; i < 5; i++) cache.tags(['odd']).add('k', i),
+        ]);
+        expect(added.where((won) => won), hasLength(1));
+        expect(await cache.tags(['odd']).get<int>('k'), added.indexOf(true));
+      });
+
       test('remember, increment, many and locks', () async {
         final tagged = cache.tags(['counts']);
         expect(await tagged.remember('n', null, () => 5), 5);
@@ -64,6 +134,17 @@ void main() {
       });
     });
   }
+
+  test('a damaged id that is gone when its turn comes is made as a first one '
+      'is', () async {
+    final store = _Leaving();
+    await store.forever('tag:odd:key', '');
+    late final String theirs;
+    store.meanwhile = () async =>
+        theirs = await TagSetCacheStore(store.inner, ['odd']).itemKey('k');
+    final ours = await TagSetCacheStore(store, ['odd']).itemKey('k');
+    expect(ours, theirs);
+  });
 
   test('the file store cannot tag, as in Laravel', () {
     final dir = Directory.systemTemp.createTempSync('tags_');

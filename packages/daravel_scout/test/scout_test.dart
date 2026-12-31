@@ -32,6 +32,32 @@ final class Post extends Model with Searchable {
   Object? toSearchableEmbedding() => getAttr<String>('body');
 }
 
+/// Names its embedding column with the table, and counts it as searchable.
+final class Qualified extends Model with Searchable {
+  static final ModelDefinition<Qualified> definition =
+      ModelDefinition<Qualified>(
+        table: 'posts',
+        factory: Qualified.new,
+        timestamps: false,
+        casts: const {'embedding': Cast.vector},
+      );
+
+  @override
+  ModelDefinition<Qualified> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {
+    'title': null,
+    'embedding': null,
+  };
+
+  @override
+  String? get searchableEmbeddingColumn => 'posts.embedding';
+
+  @override
+  Object? toSearchableEmbedding() => const [7.25, 1.0];
+}
+
 final class Plain extends Model {
   static final ModelDefinition<Plain> definition = ModelDefinition<Plain>(
     table: 'posts',
@@ -254,6 +280,34 @@ void main() {
     });
   });
 
+  test('a weight that is no finite number is refused', () {
+    final search = Scout.search(Post.definition, 'x');
+    for (final weight in [double.nan, double.infinity]) {
+      expect(
+        () => search.hybrid(textWeight: weight),
+        throwsA(isA<ScoutException>()),
+      );
+      expect(
+        () => search.hybrid(semanticWeight: weight),
+        throwsA(isA<ScoutException>()),
+      );
+    }
+  });
+
+  test('an embedding column named with its table is written, and is no '
+      'text to search in', () async {
+    await app.run(() async {
+      final post = (await Qualified.definition.query().find(1))!;
+      await Scout.makeSearchable([post]);
+
+      expect(post.getAttr<Object?>('embedding'), [7.25, 1.0]);
+      expect(post.attributes, isNot(contains('posts.embedding')));
+      final row = await DB.table('posts').where('id', 1).first();
+      expect(row!['embedding'], '[7.25,1.0]');
+      expect(await Scout.search(Qualified.definition, '7.25').keys(), isEmpty);
+    });
+  });
+
   test('a model without Searchable is refused', () {
     expect(
       () => Scout.search(Plain.definition, 'x').get(),
@@ -334,4 +388,27 @@ void main() {
       expect(row!['embedding'], '[4.0,1.0]');
     });
   });
+
+  for (final (many, vectors) in const [('more', 5), ('fewer', 3)]) {
+    test('an embedder that gives $many vectors than texts writes '
+        'none', () async {
+      // As one that cuts a long text into pieces, or leaves out what it has
+      // seen before: nobody can say whose vector is whose.
+      Scout.embedder = (_) async => List.filled(vectors, [1.0, 2.0]);
+      await app.run(() async {
+        final posts = await Post.definition.query().get();
+        await expectLater(
+          Scout.makeSearchable(posts),
+          throwsA(
+            isA<ScoutException>().having(
+              (e) => e.message,
+              'message',
+              contains('$vectors vectors for 4 texts'),
+            ),
+          ),
+        );
+        expect(await DB.table('posts').whereNotNull('embedding').count(), 0);
+      });
+    });
+  }
 }

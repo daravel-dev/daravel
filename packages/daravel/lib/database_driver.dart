@@ -20,3 +20,4 @@ export 'src/database/savepoint_executor.dart'
     show OpenTransaction, SavepointExecutor;
 export 'src/database/statement_cache.dart' show StatementCache;
 export 'src/database/transaction_level.dart' show TransactionLevel;
+export 'src/foundation/diagnosis_line.dart' show diagnosisLine;

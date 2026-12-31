@@ -18,21 +18,46 @@ typedef MatchPredicate<T extends Object> = bool Function(
   Map<String, String> params,
 );
 
+/// A place in a path. It has one child for a parameter, whatever the routes
+/// call it: with one per name, the names decided which route answers.
 final class _Node<T extends Object> {
   final Map<String, _Node<T>> statics = <String, _Node<T>>{};
-  final List<_Node<T>> params = <_Node<T>>[];
+  _Node<T>? param;
   List<_Spanning<T>>? spanning;
-  _Node<T>? wildcard;
-  String? name;
-  final List<T> values = <T>[];
+
+  /// Those of the routes whose wildcard takes the rest from here on.
+  List<_Leaf<T>>? wildcards;
+  final List<_Leaf<T>> values = <_Leaf<T>>[];
+}
+
+/// The parameters of a path, each with the number of segments before it.
+typedef _Names = List<(int, String)>;
+
+/// A registered [value] and what its path calls the parameters. The routes of
+/// one place in a row that call them the same have the same list.
+final class _Leaf<T extends Object> {
+  _Leaf(this.value, this.names);
+
+  final T value;
+  final _Names names;
 }
 
 /// A route whose parameter [name] takes several segments at a node, because
 /// its constraint allows a slash, and the segments [after] it.
 final class _Spanning<T extends Object> {
-  _Spanning(this.value, this.name, this.pattern, this.after, this.earlier);
+  _Spanning(
+    this.value,
+    this.before,
+    this.name,
+    this.pattern,
+    this.after,
+    this.earlier,
+  );
 
   final T value;
+
+  /// The parameters before it.
+  final _Names before;
   final String name;
 
   /// What the whole text of the parameter must match.
@@ -42,6 +67,24 @@ final class _Spanning<T extends Object> {
   /// Those of the parameters before it in the same path, in their order,
   /// each with the number of segments before it.
   final List<(int, _Spanning<T>)> earlier;
+
+  /// Whether this one goes before [other], of the same node and registered
+  /// before it, for a path that both have. The segments of the path decide,
+  /// the first in which the two differ: the one that takes fewer of them has
+  /// a segment of its own where the other still takes them all, and fixed
+  /// text goes before a parameter.
+  bool goesBefore(_Spanning<T> other) {
+    if (after.length != other.after.length) {
+      return after.length > other.after.length;
+    }
+    for (var i = 0; i < after.length; i++) {
+      final isText = after[i].param == null;
+      if (isText != (other.after[i].param == null)) {
+        return isText;
+      }
+    }
+    return false;
+  }
 }
 
 /// The path of one lookup. What a parameter captures is decoded, and the
@@ -88,6 +131,14 @@ final class _RequestPath {
     final all = _decoded ??= List<String?>.filled(segments.length, null);
     return all[index] ??= RadixTree._decode(segments[index]);
   }
+
+  /// What the parameters called [names] take: one segment each, the one at
+  /// [wildcard] the rest.
+  Map<String, String> captured(_Names names, {int? wildcard}) =>
+      <String, String>{
+        for (final (index, name) in names)
+          name: index == wildcard ? rest(index) : decoded(index),
+      };
 
   /// The segments from [index] on, decoded and joined by `/`.
   String rest(int index) {
@@ -147,12 +198,12 @@ final class _RequestPath {
 /// backtracking (BLUEPRINT_V2 §7.3.1). A parameter takes several segments,
 /// if its constraint allows a slash, of a path that no route has otherwise.
 ///
-/// A node may hold several values (routes registered for the same path, e.g.
-/// `/posts/{id}` constrained to digits and `/posts/{slug}` for the rest) and
-/// several parameter children with different names; [lookup] visits them in
-/// registration order and returns the first one accepted by the predicate,
-/// which gives Laravel's "first matching route wins" semantics with
-/// constraints.
+/// A node may hold several values: routes whose paths differ in nothing but
+/// the names of the parameters, e.g. `/posts/{id}` constrained to digits and
+/// `/posts/{slug}` for the rest. [lookup] asks them in registration order and
+/// returns the first one accepted by the predicate, which gives Laravel's
+/// "first matching route wins" semantics with constraints. The names are kept
+/// beside the value and have no part in the search.
 ///
 /// Supported syntaxes: `/users/{id}`, `/users/:id`, `/files/{path*}`,
 /// `/files/*path`. Wildcards must be the last segment.
@@ -180,7 +231,7 @@ final class RadixTree<T extends Object> {
   /// Registers [value] for [path].
   void insert(String path, T value) {
     final segments = splitPath(path);
-    var literal = true;
+    final names = <(int, String)>[];
     var node = _root;
     for (var i = 0; i < segments.length; i++) {
       final segment = segments[i];
@@ -191,32 +242,14 @@ final class RadixTree<T extends Object> {
             'Wildcard segment must be last in route "$path".',
           );
         }
-        final existing = node.wildcard;
-        if (existing != null && existing.name != wildcard) {
-          throw ArgumentError(
-            'Conflicting wildcard names "${existing.name}" and "$wildcard" '
-            'in route "$path".',
-          );
-        }
-        node = node.wildcard ??= (_Node<T>()..name = wildcard);
-        literal = false;
-        continue;
+        names.add((i, wildcard));
+        _add(node.wildcards ??= <_Leaf<T>>[], value, names);
+        return;
       }
       final param = paramName(segment);
       if (param != null) {
-        _Node<T>? child;
-        for (final candidate in node.params) {
-          if (candidate.name == param) {
-            child = candidate;
-            break;
-          }
-        }
-        if (child == null) {
-          child = _Node<T>()..name = param;
-          node.params.add(child);
-        }
-        node = child;
-        literal = false;
+        names.add((i, param));
+        node = node.param ??= _Node<T>();
         continue;
       }
       // Under the text a client sends too: `é` arrives as `%C3%A9`.
@@ -227,11 +260,32 @@ final class RadixTree<T extends Object> {
       }
       node = child;
     }
-    node.values.add(value);
-    if (literal) {
+    _add(node.values, value, names);
+    if (names.isEmpty) {
       _literals['/${segments.join('/')}'] = node;
       _literals['/${segments.map(spelled).join('/')}'] = node;
     }
+  }
+
+  static void _add<T extends Object>(
+    List<_Leaf<T>> leaves,
+    T value,
+    _Names names,
+  ) {
+    final last = leaves.lastOrNull?.names;
+    leaves.add(_Leaf<T>(value, _isSame(last, names) ? last! : names));
+  }
+
+  static bool _isSame(_Names? one, _Names other) {
+    if (one == null || one.length != other.length) {
+      return false;
+    }
+    for (var i = 0; i < one.length; i++) {
+      if (one[i] != other[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Lets the parameters of [path], which [insert] was given with [value],
@@ -246,6 +300,7 @@ final class RadixTree<T extends Object> {
     if (segments.isEmpty || wildcardName(segments.last) != null) {
       return; // A wildcard takes the rest.
     }
+    final before = <(int, String)>[];
     final earlier = <(int, _Spanning<T>)>[];
     var node = _root;
     for (final (at, segment) in segments.indexed) {
@@ -259,14 +314,25 @@ final class RadixTree<T extends Object> {
           for (final next in segments.skip(at + 1))
             (param: paramName(next), text: next, sent: spelled(next)),
         ];
-        final spanning = _Spanning<T>(value, name, pattern, after, [
-          ...earlier,
-        ]);
-        (node.spanning ??= <_Spanning<T>>[]).add(spanning);
+        final spanning = _Spanning<T>(
+          value,
+          [...before],
+          name,
+          pattern,
+          after,
+          [...earlier],
+        );
+        final all = node.spanning ??= <_Spanning<T>>[];
+        var place = all.length;
+        while (place > 0 && spanning.goesBefore(all[place - 1])) {
+          place--;
+        }
+        all.insert(place, spanning);
         earlier.add((at, spanning));
         _spans = true;
       }
-      node = node.params.firstWhere((child) => child.name == name);
+      before.add((at, name));
+      node = node.param!;
     }
   }
 
@@ -278,7 +344,16 @@ final class RadixTree<T extends Object> {
   @internal
   RouteMatch<T>? lookupLiteral(String path, MatchPredicate<T> accept) {
     final node = _literals[path];
-    return node == null ? null : _select(node, <String, String>{}, accept);
+    if (node == null) {
+      return null;
+    }
+    final params = <String, String>{};
+    for (final leaf in node.values) {
+      if (accept(leaf.value, params)) {
+        return RouteMatch<T>(leaf.value, params);
+      }
+    }
+    return null;
   }
 
   /// Finds the first route matching [path] whose [accept] predicate passes.
@@ -294,8 +369,8 @@ final class RadixTree<T extends Object> {
             : (value, params) => accept(value, Map<String, String>.of(params)),
       );
 
-  /// [lookup] that hands [accept] the working map of the search, not a
-  /// copy: for a predicate that neither keeps nor changes the map. Without
+  /// [lookup] that hands [accept] the map of the match itself, not a copy:
+  /// for a predicate that neither keeps nor changes the map. Without
   /// [spans] it stops before the routes that have [path] only where one
   /// parameter takes several segments of it ([insertSpanning]), but where it
   /// finds a route that [yields] it goes on to those all the same.
@@ -307,10 +382,8 @@ final class RadixTree<T extends Object> {
   }) {
     final sent = _RequestPath(path);
     final accepts = accept ?? _acceptAll;
-    return _match(_root, sent, 0, <String, String>{}, accepts) ??
-        (spans && _spans
-            ? _match(_root, sent, 0, <String, String>{}, accepts, spans: true)
-            : null);
+    return _match(_root, sent, 0, accepts) ??
+        (spans && _spans ? _match(_root, sent, 0, accepts, spans: true) : null);
   }
 
   /// The first route under [node] for the segments of [path] from [index] on.
@@ -319,90 +392,52 @@ final class RadixTree<T extends Object> {
     _Node<T> node,
     _RequestPath path,
     int index,
-    Map<String, String> params,
     MatchPredicate<T> accept, {
     bool spans = false,
   }) {
     if (index == path.segments.length) {
       if (!spans) {
-        return _select(node, params, accept);
+        return _select(node.values, path, accept);
       }
-      return index == 0 ? _matchRoot(params, accept) : null;
+      return index == 0 ? _matchRoot(accept) : null;
     }
     if (index != path.afterEmpty) {
-      final staticChild = node.statics[path.segments[index]];
-      if (staticChild != null) {
-        final found = _match(
-          staticChild,
-          path,
-          index + 1,
-          params,
-          accept,
-          spans: spans,
-        );
+      final next = node.statics[path.segments[index]];
+      if (next != null) {
+        final found = _match(next, path, index + 1, accept, spans: spans);
         if (found != null) {
           return found;
         }
       }
-
-      for (final paramChild in node.params) {
-        final name = paramChild.name!;
-        final previous = params[name];
-        params[name] = path.decoded(index);
-        final found = _match(
-          paramChild,
-          path,
-          index + 1,
-          params,
-          accept,
-          spans: spans,
-        );
+      final param = node.param;
+      if (param != null) {
+        final found = _match(param, path, index + 1, accept, spans: spans);
         if (found != null) {
           return found;
-        }
-        if (previous == null) {
-          params.remove(name);
-        } else {
-          params[name] = previous;
         }
       }
     }
     return spans
-        ? _matchSpanning(node, path, index, params, accept)
-        : _matchWildcard(node, path, index, params, accept);
+        ? _matchSpanning(node, path, index, accept)
+        : _matchWildcard(node, path, index, accept);
   }
 
   RouteMatch<T>? _matchWildcard(
     _Node<T> node,
     _RequestPath path,
     int index,
-    Map<String, String> params,
     MatchPredicate<T> accept,
   ) {
-    final wildcard = node.wildcard;
-    if (wildcard == null) {
+    final wildcards = node.wildcards;
+    if (wildcards == null) {
       return null;
     }
-    final name = wildcard.name!;
-    final previous = params[name];
-    params[name] = path.rest(index);
-    final found = _select(wildcard, params, accept);
-    if (found != null &&
-        !(_spans && (yields?.call(found.value, params) ?? false))) {
+    final found = _select(wildcards, path, accept, wildcard: index);
+    if (found == null ||
+        !(_spans && (yields?.call(found.value, found.params) ?? false))) {
       return found;
     }
-    // A copy: the search goes on with the working map.
-    final nothing = found == null
-        ? null
-        : RouteMatch<T>(found.value, {...params});
-    if (previous == null) {
-      params.remove(name);
-    } else {
-      params[name] = previous;
-    }
-    return nothing == null
-        ? null
-        : _match(node, path, index, params, accept, spans: true) ?? nothing;
+    return _match(node, path, index, accept, spans: true) ?? found;
   }
 
   /// The first route with a parameter at [node] that takes several segments.
@@ -410,18 +445,17 @@ final class RadixTree<T extends Object> {
     _Node<T> node,
     _RequestPath path,
     int index,
-    Map<String, String> params,
     MatchPredicate<T> accept,
   ) {
     for (final route in node.spanning ?? <_Spanning<T>>[]) {
-      final found = _divide(route, path, index, params, accept);
+      final found = _divide(route, path, index, accept);
       if (found == null) {
         continue;
       }
       // The first of its parameters that can takes them, as in Laravel, where
       // each takes as much as it can.
       for (final (at, first) in route.earlier) {
-        if (_divide(first, path, at, params, accept) case final before?) {
+        if (_divide(first, path, at, accept) case final before?) {
           return before;
         }
       }
@@ -436,7 +470,6 @@ final class RadixTree<T extends Object> {
     _Spanning<T> route,
     _RequestPath path,
     int index,
-    Map<String, String> params,
     MatchPredicate<T> accept,
   ) {
     final after = route.after;
@@ -462,7 +495,7 @@ final class RadixTree<T extends Object> {
     if (value == null || !route.pattern.hasMatch(value)) {
       return null;
     }
-    final all = <String, String>{...params, route.name: value};
+    final all = path.captured(route.before)..[route.name] = value;
     for (var i = 0; i < after.length; i++) {
       if (after[i].param case final name?) {
         all[name] = path.decoded(end + i);
@@ -473,10 +506,8 @@ final class RadixTree<T extends Object> {
 
   /// `/` for `/{any}` whose constraint takes an empty text, without the
   /// parameter, as in Laravel.
-  RouteMatch<T>? _matchRoot(
-    Map<String, String> params,
-    MatchPredicate<T> accept,
-  ) {
+  RouteMatch<T>? _matchRoot(MatchPredicate<T> accept) {
+    final params = <String, String>{};
     for (final route in _root.spanning ?? <_Spanning<T>>[]) {
       if (route.after.isEmpty &&
           route.pattern.hasMatch('') &&
@@ -487,16 +518,24 @@ final class RadixTree<T extends Object> {
     return null;
   }
 
+  /// The first of [leaves] that [accept] takes for [path]; the parameter at
+  /// [wildcard], if given, takes the rest.
   RouteMatch<T>? _select(
-    _Node<T> node,
-    Map<String, String> params,
-    MatchPredicate<T> accept,
-  ) {
-    for (final value in node.values) {
-      if (accept(value, params)) {
-        // The working map of this lookup, not a copy: once a route is
-        // found, the search returns and nothing changes the map again.
-        return RouteMatch<T>(value, params);
+    List<_Leaf<T>> leaves,
+    _RequestPath path,
+    MatchPredicate<T> accept, {
+    int? wildcard,
+  }) {
+    _Names? names;
+    var params = const <String, String>{};
+    for (final leaf in leaves) {
+      // One map for all that call the parameters the same: nobody changes it.
+      if (!identical(leaf.names, names)) {
+        names = leaf.names;
+        params = path.captured(names, wildcard: wildcard);
+      }
+      if (accept(leaf.value, params)) {
+        return RouteMatch<T>(leaf.value, params);
       }
     }
     return null;

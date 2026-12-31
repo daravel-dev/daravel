@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -285,6 +286,50 @@ void main() {
       );
     });
 
+    test('an If-Range by date gives the whole file: two versions of one '
+        'second have the same date', () async {
+      final first = await Response.file(file, request: get());
+      final second = await Response.file(
+        file,
+        request: get({
+          'range': 'bytes=4-',
+          'if-range': first.headers.first('last-modified')!,
+        }),
+      );
+      expect(second.status, 200);
+      expect(await text(second), '0123456789');
+    });
+
+    for (final name in ['etag', 'ETag']) {
+      test('an $name of the application is the one compared', () async {
+        Future<Response> ask(Map<String, String> headers, [String? tag]) =>
+            Response.file(
+              file,
+              headers: {name: tag ?? '"revision-42"'},
+              request: get(headers),
+            );
+        final own = (await Response.file(
+          file,
+          request: get(),
+        )).headers.first('etag')!;
+        final first = await ask(const {});
+        expect(first.headers.all('etag'), ['"revision-42"']);
+        expect((await ask({'if-none-match': '"revision-42"'})).status, 304);
+        expect((await ask({'if-none-match': own})).status, 200);
+        const range = {'range': 'bytes=0-1'};
+        expect(
+          (await ask({...range, 'if-range': '"revision-42"'})).status,
+          206,
+        );
+        expect((await ask({...range, 'if-range': own})).status, 200);
+        // A weak tag does not say that the bytes are the same.
+        expect(
+          (await ask({...range, 'if-range': 'W/"r"'}, 'W/"r"')).status,
+          200,
+        );
+      });
+    }
+
     test('a stale If-Range gives the whole file', () async {
       final first = await Response.file(file, request: get());
       final fresh = await Response.file(
@@ -317,6 +362,32 @@ void main() {
       expect(file.existsSync(), isTrue);
       expect(await text(response), '0123456789');
       expect(file.existsSync(), isFalse);
+    });
+
+    test('deleteFileAfterSend leaves a file that took the place of the one '
+        'sent', () async {
+      final response = await Response.download(
+        _ReplacedWhileSent(file),
+        deleteFileAfterSend: true,
+      );
+      expect(await text(response), '0123456789');
+      expect(file.readAsStringSync(), 'the next report');
+    });
+
+    test('nor does it send a part of one that came before', () async {
+      final response = await Response.download(file, deleteFileAfterSend: true);
+      file.writeAsStringSync('the next report');
+      await expectLater(text(response), throwsA(isA<FileSystemException>()));
+      expect(file.readAsStringSync(), 'the next report');
+    });
+
+    test('nor the whole of one that is as long', () async {
+      final response = await Response.download(file, deleteFileAfterSend: true);
+      file
+        ..writeAsStringSync('abcdefghij')
+        ..setLastModifiedSync(DateTime.now().add(const Duration(hours: 1)));
+      await expectLater(text(response), throwsA(isA<FileSystemException>()));
+      expect(file.readAsStringSync(), 'abcdefghij');
     });
 
     test('a file deleted after sending offers no ranges', () async {
@@ -373,4 +444,56 @@ void main() {
       expect(disk.download('nope.pdf'), throwsA(isA<NotFoundHttpException>()));
     });
   });
+}
+
+/// A file that another request replaces while it is sent.
+final class _ReplacedWhileSent implements File {
+  _ReplacedWhileSent(this.file);
+
+  final File file;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<FileStat> stat() => file.stat();
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _ReplacedHandle(file, await file.open(mode: mode));
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// What [_ReplacedWhileSent] opens: the file is replaced once it is read.
+final class _ReplacedHandle implements RandomAccessFile {
+  _ReplacedHandle(this.file, this.handle);
+
+  final File file;
+  final RandomAccessFile handle;
+
+  @override
+  Future<int> length() => handle.length();
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) =>
+      handle.setPosition(position);
+
+  @override
+  Future<Uint8List> read(int count) => handle.read(count);
+
+  @override
+  Future<void> close() async {
+    await handle.close();
+    file
+      ..renameSync('${file.path}.old')
+      ..writeAsStringSync('the next report');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

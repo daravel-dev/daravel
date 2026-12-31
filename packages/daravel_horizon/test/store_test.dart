@@ -175,6 +175,29 @@ void main() {
     );
   });
 
+  test('a snapshot counts a job that ended before the one before it, and was '
+      'reported after it', () {
+    recordJob('s1', name: 'mail', queue: 'q', ms: 10);
+    service.handle('snapshot', {});
+    now = now.add(const Duration(milliseconds: 20));
+    // Its worker sent it 30 ms after it ended.
+    record('completed', queue: 'q', ms: 5, ago: 30);
+    now = now.add(const Duration(minutes: 5));
+    service
+      ..handle('snapshot', {})
+      ..handle('snapshot', {});
+    final metrics = jsonDecode(
+      service.handle('metrics', {})! as String,
+    ) as Map<String, Object?>;
+    expect(
+      [
+        for (final point in (metrics['queues']! as Map)['q']! as List<Object?>)
+          (point! as Map)['count'],
+      ],
+      [1, 1, 0],
+    );
+  });
+
   test('the uuid index holds no more jobs than the lists: a record trimmed '
       'from them leaves it too', () {
     for (var i = 0; i < 10; i++) {

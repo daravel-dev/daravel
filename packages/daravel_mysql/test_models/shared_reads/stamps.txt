@@ -2,48 +2,51 @@
 # somebody last compared the two: see tool/models.dart.
 
 packages/daravel_mysql/lib/src/mysql_driver.dart
-  6900857e9f0e MySqlDriver._withConnection: Shared.Ask
-  1427f29b100d MySqlDriver._onReady: Shared.Ask Shared.Back
-  749fa186dc2b MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
+  a5f61aefc576 MySqlDriver._withConnection: Shared.Ask
+  cc60b73299e6 MySqlDriver._onReady: Shared.Ask Shared.Back
+  bd3d4f71b4a4 MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
   8bcc6d97486a MySqlDriver._handOn: Shared.HandOn
   ae239e9f916f MySqlDriver._sharedRead: Shared.Use
-  1c3664de71a7 MySqlDriver._goTogether: Shared.Use Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
+  a5a7b885fb21 MySqlDriver._goTogether: Shared.Use Shared.Joins Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
   a2e379ef635f MySqlDriver._lookAtSent: Shared.Look
   6bbc3d04fe91 MySqlDriver._stop: Shared.Stopped Shared.KillLate Shared.KillLost
   7d7563e6d6a8 MySqlDriver._finish: Shared.Result
   5a3974400de7 MySqlDriver._dropReaders: Shared.Use
-  544c6845b34f MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use
+  ea0ccb287725 MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use Shared.Notices Shared.Joins
   147ee97f7ef6 MySqlDriver._watchWaits: Shared.WaitOver
   37323c056101 MySqlDriver._endWait: Shared.WaitOver
   5c5eb9f67b70 MySqlDriver._mayKill: Shared.KillRefused
   4ca7fd2f7466 _SentReads.undone: Shared.Undone Shared.AreTold Shared.Result
-  c8e724c3232e _SharedRead.goInto: Shared.Use Shared.Together
+  c8e724c3232e _SharedRead.goInto: Shared.Use Shared.Notices Shared.Together
   5964796e4cfb _SharedRead.next: Shared.Late Shared.HandOn
   e4ee1c6b56f1 _SharedRead.checkTime: Shared.Late
   556ab0d9a2d0 _SharedRead.within: Shared.LateAlone
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   04fc43ddf4fa ReadBatch.add: Kept.Add
-  9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go
+  9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go Limit.Send
   0c0a012b758a ReadBatch.stop: Shared.GoesOut Shared.KillLost
   f76789c1852c ReadBatch._tellLate: Shared.Late
   80c49f38eabd ReadBatch._tooLate: Shared.Grace
   c16d5204628a ReadBatch.packet: Shared.Read
-  990416ba6f42 ReadBatch._answered: Shared.Read
-  777ebbed5e7a ReadBatch._end: Shared.Read Shared.Ended
-  b41967ea0a95 ReadBatch._settle: Shared.Ended
+  990416ba6f42 ReadBatch._answered: Shared.Read Limit.Read
+  777ebbed5e7a ReadBatch._end: Shared.Read Shared.Ended Limit.End
+  b41967ea0a95 ReadBatch._settle: Shared.Ended Limit.Settle
   a76470eeeffb ReadBatch._finish: Shared.Ended
   93734c01208e _LimitCheck.packet: Shared.Read
-  b4a0ac942cb5 _LimitCheck._end: Shared.Read Shared.AskLate
-  8a64c2baf872 _LimitCheck.fail: Shared.AskLate Shared.Lost
+  b4a0ac942cb5 _LimitCheck._end: Shared.Read Shared.AskLate Limit.Counted
+  8a64c2baf872 _LimitCheck.fail: Shared.AskLate Shared.Lost Limit.Lost
   3080bdd325b1 ReadBatch.fail: Shared.Fail
+  73993ee0d69c MySQLConnection._mayBeHit: Limit.Read Limit.Counted
+  7519ba91b122 MySQLConnection._saysNothing: Limit.Nothing
   b0723f80e82b MySQLConnection.isFree: Shared.HandOn Shared.Use
   c0a69cfd05cf MySQLConnection.readTogether: Kept.Begin
   4415183d2362 MySQLConnection._await: Shared.Alone Shared.Together
   171303cb7698 MySQLConnection._onSocketData: Shared.Read Shared.Ended
   ce6bcfc4b3d0 MySQLConnection._forceClose: Shared.Closed Shared.Lost Shared.Fail
-  740d5f68a3c5 MySQLConnection._killRunningQuery: Shared.KillSent Shared.StaleSent Shared.KillRefused Shared.KillSeen Shared.KillLost
-  7a2b05f1ad6a MySQLConnection._stopCommand: Shared.LateAlone
+  86edd6c0241a MySQLConnection._killRunningQuery: Shared.KillSent Shared.StaleSent Shared.KillRefused Shared.KillSeen Shared.KillLost
+  8bb02ec0ae7e MySQLConnection._stopCommand: Shared.LateAlone
+  56bd72644753 MySQLConnection._timeLimit: Shared.Grace
   43ae62c4fecf MySQLConnection._send: Kept.Send
   328c86d6094d MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
   df6b884540b3 MySQLConnection._knownStmt: Kept.One Kept.Add
@@ -51,14 +54,22 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   9a300a64ca96 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
   d450e9ce9484 PreparedStmt._isOld: Kept.Old
 
+packages/daravel_mysql/lib/src/wire/src/mysql_client/time_limit.dart
+  89d66abc817c TimeLimit._rang: Shared.Grace
+
 packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
-  4e4a125052df MySQLConnectionPool.takeReady: Shared.Ask
-  680944da0b37 MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
-  98a28f227082 MySQLConnectionPool._queue: Shared.Open
+  b9cc39324fc0 MySQLConnectionPool.takeReady: Shared.Ask
+  ff7a4691191d MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
+  606ca34e33e3 MySQLConnectionPool._queue: Shared.Open
   c05021a7e649 MySQLConnectionPool._createAndTrackConnection: Shared.Opened Shared.OpenFails Shared.Lost
   dba34f32fa44 MySQLConnectionPool._releaseConnection: Shared.Back
-  b762bb198fc3 MySQLConnectionPool._returnConnection: Shared.Back
+  eee6acf8b11a MySQLConnectionPool._returnConnection: Shared.Back
   e166738eeefd MySQLConnectionPool._retireConnection: Shared.Back
-  c124c38096df MySQLConnectionPool._nextWaiter: Shared.Back
-  f759c00e80b0 MySQLConnectionPool._wakeNextWaiter: Shared.Open
+  23f0bd1636bb MySQLConnectionPool._nextWaiter: Shared.Back
+  90d5addd0859 MySQLConnectionPool._wakeNextWaiter: Shared.Open
   29e56ab64074 MySQLConnectionPool._mayOpen: Shared.Live
+
+packages/daravel/lib/src/foundation/cancellation.dart
+  bfc62c4ea973 CancellationToken.throwIfCancelled: Shared.Notices
+  3e495c1c6a53 CancellationToken._checkTime: Shared.Notices Shared.Gone
+  4ffb683367d8 CancellationToken.cancel: Shared.Notices Shared.Gone

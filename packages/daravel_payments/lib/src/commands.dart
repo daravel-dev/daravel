@@ -41,7 +41,7 @@ final class PaymentCheckCommand extends DaravelCommand {
       for (final payment in await Payment.manager.starting()) {
         try {
           await _check(payment.orderId, payment.gateway);
-        } on Exception catch (error) {
+        } on Object catch (error) {
           // The others are not to wait for this one.
           failed = true;
           stderr.writeln('${payment.orderId} (${payment.gateway}): $error');

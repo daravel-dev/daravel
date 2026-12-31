@@ -28,7 +28,9 @@ Future<Object?> createCharge(String apiKey) async {
   (dengan `json:`, `form:`, atau `body:` mentah), `delete`.
 - Opsi: `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`,
   `withUserAgent`, `accept` / `acceptJson`, `asForm` (mengirim map `json:`
-  sebagai form), `timeout` (default 30 detik, seperti di Laravel: satu
+  sebagai form; list dan map di dalamnya menjadi `items[0][price]=…`,
+  boolean menjadi `1` atau `0`, dan `null` tidak dikirim, seperti dari
+  Laravel), `timeout` (default 30 detik, seperti di Laravel: satu
   tenggat untuk koneksi, pengiriman, dan pembacaan seluruh body; begitu
   lewat, koneksi ditutup), `maxResponseSize(bytes)` (default 32 MiB,
   `HttpClientFactory.maxResponseBytes`; body yang lebih besar melempar
@@ -66,6 +68,11 @@ Future<Object?> createCharge(String apiKey) async {
   `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
   menambahkan alamat yang path-nya rahasia untuk panggilan itu.
   Seperti di Laravel, setiap respons gagal diulang secara default.
+  `POST` atau `PATCH` yang koneksinya gagal setelah status dan semua header
+  jawabannya datang tidak diulang: pihak lain mungkin sudah menjalankannya.
+  `when:` Anda sendiri dapat menghendakinya. Yang gagal sebelum itu, termasuk
+  timeout tanpa jawaban, dikirim lagi, walau mungkin juga sudah dijalankan:
+  kedua `when:` di bawah tidak melakukannya.
   `backoff:` menggantikan jeda tetap (`Http.exponentialBackoff()`, atau
   `Http.backoffSequence([...])` untuk `retry(3, [100, 200])` di Laravel),
   `jitter:` (0 sampai 1) menyebar jeda, dan

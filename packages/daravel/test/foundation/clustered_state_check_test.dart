@@ -751,6 +751,19 @@ void main() {
       );
     });
 
+    test('an embedded worker that nothing registered is refused before the '
+        'children start', () async {
+      final outcome = await _serve(
+        {..._shared, 'SERVER_EMBED_WORKERS': 'indexer'},
+        processes: 2,
+        warnedOf: 'indexer',
+      );
+      expect(
+        outcome.refused?.message,
+        contains('Unknown embedded worker [indexer]'),
+      );
+    });
+
     test(
       'sessions kept in each isolate are told once, by the parent',
       () async {

@@ -267,18 +267,34 @@ final class Lock {
     if (!await acquire()) {
       return false;
     }
-    if (callback == null) {
-      return true;
-    }
-    try {
-      await callback();
-    } finally {
-      await release();
+    if (callback != null) {
+      await _releasedAfter(callback);
     }
     return true;
   }
 
-  /// Waits up to [timeout] (polling every [interval]) then runs [callback].
+  /// Runs [callback] under the lock, and releases that. When both fail it is
+  /// the error of [callback] that the caller gets: a store that is gone is
+  /// often why, and the lock ends with its [ttl].
+  Future<T> _releasedAfter<T>(FutureOr<T> Function() callback) async {
+    final T result;
+    try {
+      result = await callback();
+    } on Object {
+      try {
+        await release();
+      } on Object {
+        // See above.
+      }
+      rethrow;
+    }
+    await release();
+    return result;
+  }
+
+  /// Waits up to [timeout] (polling every [interval], and a last time as
+  /// [timeout] ends) then runs [callback]. The last try begins late, and may
+  /// still take the lock, when the isolate is busy as [timeout] ends.
   /// A try the coordinator did not answer in time counts as not acquired
   /// (the store has released whatever it may have taken), so a stalled
   /// coordinator ends in [LockTimeoutException] like a held lock.
@@ -298,11 +314,7 @@ final class Lock {
     } finally {
       mark?.leave();
     }
-    try {
-      return await callback();
-    } finally {
-      await release();
-    }
+    return _releasedAfter(callback);
   }
 
   /// The wait of [block]: returns once the lock is held.
@@ -325,10 +337,11 @@ final class Lock {
         }
         return;
       }
-      if (waited.elapsed >= timeout) {
+      final left = timeout - waited.elapsed;
+      if (left <= Duration.zero) {
         throw LockTimeoutException(name, timeout);
       }
-      await _pause(interval, token);
+      await _pause(left < interval ? left : interval, token);
     }
   }
 
@@ -1304,7 +1317,8 @@ final class CacheRepository {
           extending?.cancel();
           try {
             await guard.release();
-          } on CacheUnreachableException {
+          } on Object {
+            // The value is there, or its own error: neither is this one.
             unawaited(_releaseLater(guard));
           }
         }
@@ -1415,8 +1429,13 @@ final class CacheRepository {
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit. While the store cannot be reached, the value is computed as
-  /// [remember] does then.
+  /// hit. What it computed is dropped when it finds the key forgotten or
+  /// written meanwhile, by a caller that came after `stale` for one: that is
+  /// newer. It looks before it stores, in two steps: it still writes last
+  /// over a change that falls between them, and stores a key that was
+  /// forgotten when the value ran out (`stale`) while it computed.
+  /// While the store cannot be reached, the value is computed as [remember]
+  /// does then.
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
@@ -1432,7 +1451,7 @@ final class CacheRepository {
     final age = _flexibleAge<T>(raw);
     if (age != null && age < stale) {
       if (age >= fresh) {
-        _scheduleRefresh(key, window, compute);
+        _scheduleRefresh(key, window, compute, _madeAt(raw));
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
@@ -1496,10 +1515,16 @@ final class CacheRepository {
         )
       : null;
 
+  /// When [flexible] stored [raw]; null when it is no entry of its.
+  static Object? _madeAt(Object? raw) =>
+      raw is Map<String, Object?> ? raw['c'] : null;
+
+  /// Refreshes the entry that was made at [made].
   void _scheduleRefresh<T>(
     String key,
     (Duration fresh, Duration stale) window,
     FutureOr<T> Function() compute,
+    Object? made,
   ) {
     final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final refreshing = _refreshing[store] ??= <String, Stopwatch>{};
@@ -1518,12 +1543,13 @@ final class CacheRepository {
     // order: the zone outside the transaction has the caller's token again.
     DatabaseManager.outsideTransactions.run(
       () => unawaited(
-        CancellationToken.uncancellable(() => _refresh(key, window, compute))
-            .whenComplete(() {
-              if (identical(refreshing[full], mine)) {
-                refreshing.remove(full);
-              }
-            }),
+        CancellationToken.uncancellable(
+          () => _refresh(key, window.$2, compute, made),
+        ).whenComplete(() {
+          if (identical(refreshing[full], mine)) {
+            refreshing.remove(full);
+          }
+        }),
       ),
     );
   }
@@ -1531,10 +1557,10 @@ final class CacheRepository {
   /// Never throws: every error goes to [onRefreshError].
   Future<void> _refresh<T>(
     String key,
-    (Duration fresh, Duration stale) window,
+    Duration stale,
     FutureOr<T> Function() compute,
+    Object? made,
   ) async {
-    final (fresh, stale) = window;
     final guard = lock('flexible:$key', ttl: _refreshLock);
     try {
       if (!await guard.acquire()) {
@@ -1547,12 +1573,21 @@ final class CacheRepository {
     final extending = _extend(guard);
     var failed = false;
     try {
-      // Refreshed elsewhere between the caller's read and the lock.
-      final age = _flexibleAge<T>(await store.get(_key(key)));
-      if (age != null && age < fresh) {
+      // Refreshed, written or forgotten between the caller's read and the
+      // lock, or it ran out: then it is for the next caller, as in Laravel.
+      final before = await store.get(_key(key));
+      if (_madeAt(before) != made) {
         return;
       }
       final value = await compute();
+      final now = await store.get(_key(key));
+      final mayStore = now == null
+          // Not there: it has run out, or somebody has forgotten it.
+          ? (_flexibleAge<T>(before) ?? stale) >= stale
+          : _madeAt(now) == made;
+      if (!mayStore) {
+        return;
+      }
       await store.put(_key(key), <String, Object?>{
         'v': value,
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
@@ -1916,8 +1951,9 @@ final class CacheManager {
   }
 }
 
-/// Creates Laravel's `cache` and `cache_locks` tables (same schema and
-/// migration name as Laravel 11's default).
+/// Creates Laravel's `cache` and `cache_locks` tables (the schema and the
+/// migration name of its own `cache.stub`, `expiration` a big integer since
+/// Laravel 12.55).
 final class CreateCacheTable extends Migration {
   /// The migration creating `cache` and `cache_locks`, as Laravel's.
   const CreateCacheTable();
@@ -1930,12 +1966,12 @@ final class CreateCacheTable extends Migration {
     await schema.create('cache', (table) {
       table.string('key').primary();
       table.mediumText('value');
-      table.integer('expiration').index();
+      table.bigInteger('expiration').index();
     });
     await schema.create('cache_locks', (table) {
       table.string('key').primary();
       table.string('owner');
-      table.integer('expiration').index();
+      table.bigInteger('expiration').index();
     });
   }
 

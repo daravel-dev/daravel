@@ -313,7 +313,8 @@ final class ConnectionConfig {
         'mariadb:// or sqlite:).',
       );
     }
-    final database = uri.pathSegments.where((s) => s.isNotEmpty).join('/');
+    // Not `pathSegments`, which are decoded already.
+    final database = uri.path.split('/').where((s) => s.isNotEmpty).join('/');
     if (database.isEmpty) {
       throw FormatException('No database name in "${redactUrl(url)}".');
     }

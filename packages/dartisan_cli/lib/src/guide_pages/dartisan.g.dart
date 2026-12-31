@@ -25,6 +25,7 @@ options.
 | `about` | Versions, environment, drivers and paths |
 | `doctor [--production]` | Checks configuration, database, storage, the port, the HTTP engine ("Native") and whether a singleton [takes what belongs to one request](architecture.md#service-container), in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
 | `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
+| `profile <METHOD> <path> [--times] [--header] [--as] [--json-body] [--json] [--force]` | Where the time of one route goes: queries, CPU by function, waiting, see [Performance](performance.md#where-the-time-of-one-route-goes) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
@@ -133,9 +134,10 @@ dartisan pub:search excel --online # also pub.dev
 dartisan pub:add rbac activitylog  # several at once; rbac is an alias of permission
 ```
 
-A name must match a package or an alias exactly: a typo stops with
-"Did you mean …?" instead of guessing. A package that is not part of
-Daravel goes through `dart pub add` after you confirm it, or with `--yes`.
+A name must match a package or an alias exactly: a mistyped `daravel_…`
+stops with "Did you mean …?". Any other name is taken for a package of
+pub.dev, also a mistyped alias: it goes through `dart pub add` after you
+confirm it, or at once with `--yes`.
 Without a terminal, `pub:add` never asks: an ambiguous name exits with
 code 64. A project on a local checkout (`dartisan new --path-deps` or
 `--path`) gets the package from the same checkout, the database and Redis
@@ -179,7 +181,8 @@ whose own CLI is older than the commands. Read the
 before moving to a new minor version.
 
 When it is done, `upgrade` lists what to look at in the project before a
-deploy, such as a file that names an API the new version removed. It knows
+deploy, such as a file that names an API the new version removed, or for 1.37 one that
+calls `truncate()` and a migration whose key was not made. It knows
 the notes of its own version: run `dartisan self-update` first to get those
 of the latest release. `dart fix --apply` then makes the changes that are
 mechanical, and `dart analyze` finds the rest.
@@ -202,7 +205,7 @@ mechanical, and `dart analyze` finds the rest.
 | Command | What it does |
 | :-- | :-- |
 | `migrate [--seed [--force]]`, `migrate:status` | Migrations (seeding is refused in production without `--force`) |
-| `migrate:rollback [--step] [--force]`, `migrate:reset [--force]` | Roll back the last batches, or everything (refused in production without `--force`) |
+| `migrate:rollback [--step=N] [--force]`, `migrate:reset [--force]` | Roll back the last batch, or with `--step` the last N migrations as in Laravel, or everything (refused in production without `--force`) |
 | `migrate:fresh [--seed] [--force]` | Drops every table and migrates again (refused in production without `--force`) |
 | `db:seed [--class] [--force]` | Runs seeders (refused in production without `--force`) |
 | `db:show`, `db:table <table> [--limit]` | Tables, columns and rows |
@@ -234,9 +237,11 @@ mechanical, and `dart analyze` finds the rest.
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
-`make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command`, `make:test` and `make:e2e`. Each one writes the file
-from a template and adds it to the matching registry in `bootstrap/`.
+`make:notification`, `make:observer --model=<Model>`, `make:query-filter`
+(daravel_teorion), `make:provider`, `make:command`, `make:test` and
+`make:e2e`. Each one writes the file from a template and adds it to its
+registry in `bootstrap/`, when it has one: `make:policy` needs `--model` for
+that, `make:listener` needs `--event`.
 
 The global `dartisan` runs them, and `stub:publish`, in the project's own
 `dartisan_cli` without compiling your application, so they take about a
@@ -276,7 +281,7 @@ application, so agents see the application as it is, not a guess:
 | `routes` | Methods, URI, name, action, middleware, validation rules and their JSON Schema, documented response |
 | `schema` | Tables with column and row counts, or one table's columns |
 | `models` | The registered models and their relations, or one model's attributes, keys and relations |
-| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds (not an `EXPLAIN` on MySQL, whose limit is for `SELECT` only); `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
+| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds (not an `EXPLAIN` on MySQL, whose limit is for `SELECT` only); `GET_LOCK` is refused on MySQL and MariaDB. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the log files (`LOG_STACK` with `daily` or `single`), or the newest error |
 | `conventions` | Registries and generators, models, queries, validation, time, locked Laravel formats, tests and checks; its code is compiled and tested with the framework |
 | `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
@@ -326,6 +331,10 @@ The dartisan process `run_command` starts checks again with the
 configuration it boots, so a `.env` changed to production after the server
 started still refuses those commands; restart the server anyway, so that
 the offered list is right. Protocol messages use stdout; logs go to stderr.
+Other requests are answered while a command runs. Commands run one after
+another, and one that the client cancels before its turn does not run; one that
+runs already is not stopped, and a command that hangs holds back those after
+it until you end it.
 
 Packages add tools through the commands they register: a command that is an
 `McpToolSource` brings its `McpTool`s. With `redisCommands` in

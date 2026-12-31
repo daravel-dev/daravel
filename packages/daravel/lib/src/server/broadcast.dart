@@ -130,8 +130,12 @@ final class Broadcaster {
   final Map<String, Future<void>> _leaving = <String, Future<void>>{};
   final Set<String> _straying = <String>{};
   ReceivePort? _port;
+  bool _closed = false;
 
+  /// The port of this isolate. None is opened after [close]: nothing would
+  /// close it, and the isolate could never exit.
   SendPort get _sendPort {
+    _refuseIfClosed();
     final existing = _port;
     if (existing != null) {
       return existing.sendPort;
@@ -158,6 +162,12 @@ final class Broadcaster {
     ).value;
     _port = port;
     return port.sendPort;
+  }
+
+  void _refuseIfClosed() {
+    if (_closed) {
+      throw StateError('The broadcaster is closed: the application stops.');
+    }
   }
 
   /// Sends [message] to everyone subscribed to [channel]: a `String` as it
@@ -187,8 +197,9 @@ final class Broadcaster {
   ///
   /// When the coordinator cannot register this isolate (a timeout, a full
   /// queue), this throws and leaves nothing behind: the next subscriber
-  /// tries again.
+  /// tries again. After [close] it throws a [StateError].
   Future<BroadcastSubscription> subscribe(String channel) async {
+    _refuseIfClosed();
     late final StreamController<String> controller;
     controller = StreamController<String>(
       onCancel: () => _leave(channel, controller),
@@ -249,9 +260,18 @@ final class Broadcaster {
     List<String> channels, {
     FutureOr<void> Function(Object? message)? onMessage,
   }) async {
-    final subscriptions = [
-      for (final channel in channels) await subscribe(channel),
-    ];
+    final subscriptions = <BroadcastSubscription>[];
+    try {
+      for (final channel in channels) {
+        subscriptions.add(await subscribe(channel));
+      }
+    } on Object {
+      // Nobody would listen to those before it, whose messages pile up.
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      rethrow;
+    }
     for (final subscription in subscriptions) {
       subscription.messages.listen((message) {
         // A message can arrive between the close and the unsubscribe below.
@@ -362,6 +382,7 @@ final class Broadcaster {
 
   /// Closes every subscription of this isolate (application shutdown).
   Future<void> close() async {
+    _closed = true;
     for (final listeners in [..._local.values]) {
       for (final controller in [...listeners]) {
         // Not awaited: close() of a stream nobody listened to never completes.

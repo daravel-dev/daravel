@@ -162,6 +162,12 @@ final class StressResult {
       .where((e) => e.key != 0 && !scenario.expected.contains(e.key))
       .fold(0, (sum, e) => sum + e.value);
 
+  /// Those of [unexpected] below 500, which [serverErrors] does not count.
+  int get _unexpectedBelow500 => statuses.entries
+      .where((e) => e.key < 500)
+      .where((e) => e.key != 0 && !scenario.expected.contains(e.key))
+      .fold(0, (sum, e) => sum + e.value);
+
   /// Responses with an unexpected status, and connection errors.
   int get errors => unexpected + connectionErrors;
 
@@ -217,6 +223,10 @@ final class StressResult {
 /// Sends [requests] requests of [scenario] to [base] from [concurrency]
 /// connections spread over [isolates] isolates.
 ///
+/// A server that is silent for [timeout], before its answer or in the middle
+/// of it, gave none: the request counts as a connection error and the next one
+/// is sent.
+///
 /// Redirects are not followed; `scenario.path` is resolved against [base]
 /// as given, so keeping it on the origin is the caller's job.
 Future<StressRound> runStressRound(
@@ -225,6 +235,7 @@ Future<StressRound> runStressRound(
   required int requests,
   required int concurrency,
   int isolates = 1,
+  Duration timeout = const Duration(seconds: 30),
 }) async {
   final parts = math.max(1, math.min(isolates, concurrency));
   final url = base.resolve(scenario.path).toString();
@@ -239,9 +250,17 @@ Future<StressRound> runStressRound(
         final connections =
             concurrency ~/ parts + (i < concurrency % parts ? 1 : 0);
         return parts == 1
-            ? _drive(url, method, headers, body, share, connections)
+            ? _drive(url, method, headers, body, share, connections, timeout)
             : Isolate.run(
-                () => _drive(url, method, headers, body, share, connections),
+                () => _drive(
+                  url,
+                  method,
+                  headers,
+                  body,
+                  share,
+                  connections,
+                  timeout,
+                ),
               );
       }(),
   ]);
@@ -266,6 +285,7 @@ Future<(List<int>, Map<int, int>)> _drive(
   String? body,
   int requests,
   int connections,
+  Duration timeout,
 ) async {
   final client = HttpClient()
     ..maxConnectionsPerHost = connections
@@ -290,10 +310,9 @@ Future<(List<int>, Map<int, int>)> _drive(
           request.contentLength = bytes.length;
           request.add(bytes);
         }
-        final response = await request.close().timeout(
-          const Duration(seconds: 30),
-        );
-        await response.drain<void>();
+        final response = await request.close().timeout(timeout);
+        // Each part of the body in time: a long one may last longer.
+        await response.timeout(timeout).drain<void>();
         status = response.statusCode;
       } on Object {
         // A request left open would keep its connection slot, and the
@@ -313,15 +332,28 @@ Future<(List<int>, Map<int, int>)> _drive(
   return (latencies, statuses);
 }
 
+/// The `token` of the JSON object [answer] is, or null.
+Object? _tokenIn(String answer) {
+  try {
+    final decoded = jsonDecode(answer);
+    return decoded is Map ? decoded['token'] : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 /// The scenarios `test:stress` can run against [base], found by probing
 /// it: the health check, `/api/ping`, a 404, `/api/auth/me` with the token
 /// of a synthetic user it registers, a rate-limited login, and [paths].
 /// The probes follow no redirect: a health check that redirects is left
 /// out with a note that gives its status, not where it leads.
+/// A probe without its whole answer after [timeout] throws a
+/// [TimeoutException].
 Future<(List<StressScenario>, List<String>)> discoverScenarios(
   Uri base, {
   List<String> paths = const [],
   DateTime? now,
+  Duration timeout = const Duration(seconds: 30),
 }) async {
   const json = {
     'accept': 'application/json',
@@ -342,8 +374,18 @@ Future<(List<StressScenario>, List<String>)> discoverScenarios(
     if (body != null) {
       request.write(jsonEncode(body));
     }
-    final response = await request.close();
-    return (response.statusCode, await utf8.decodeStream(response));
+    Future<(int, String)> answer() async {
+      final response = await request.close();
+      const text = Utf8Decoder(allowMalformed: true);
+      return (response.statusCode, await response.transform(text).join());
+    }
+
+    return answer().timeout(
+      timeout,
+      onTimeout: () => throw TimeoutException(
+        '$method $path has no whole answer after $timeout',
+      ),
+    );
   }
 
   try {
@@ -395,7 +437,7 @@ Future<(List<StressScenario>, List<String>)> discoverScenarios(
       },
     );
     if (registered == 201 || registered == 200) {
-      final token = (jsonDecode(answer) as Map<String, Object?>)['token'];
+      final token = _tokenIn(answer);
       if (token is String) {
         scenarios.add(
           StressScenario(
@@ -404,6 +446,10 @@ Future<(List<StressScenario>, List<String>)> discoverScenarios(
             path: '/api/auth/me',
             headers: {...json, 'authorization': 'Bearer $token'},
           ),
+        );
+      } else {
+        notes.add(
+          'auth_me skipped: registering answered $registered without a token.',
         );
       }
     } else if (registered == 429) {
@@ -535,6 +581,33 @@ String? _checkHeader(String name, String value) {
     return 'the value must be printable ASCII (tabs allowed)';
   }
   return null;
+}
+
+/// The headers of `--header="Name: value"` options by lower case name, or
+/// [refuse] with why one is not taken: it names the header or its position,
+/// never its value.
+Map<String, String> requestHeaders(
+  List<String> given,
+  Never Function(String message) refuse,
+) {
+  final headers = <String, String>{};
+  for (final (i, header) in given.indexed) {
+    final colon = header.indexOf(':');
+    if (colon < 0) {
+      refuse('--header takes "Name: value": header ${i + 1} has no colon.');
+    }
+    final name = header.substring(0, colon).trim();
+    final value = header.substring(colon + 1);
+    if (_checkHeader(name, value) case final why?) {
+      final shown = _shown(name);
+      refuse('--header ${i + 1}${shown == null ? '' : ' ($shown)'}: $why.');
+    }
+    if (headers.containsKey(name.toLowerCase())) {
+      refuse('--header ${i + 1} ($name) is given twice.');
+    }
+    headers[name.toLowerCase()] = value.trim();
+  }
+  return headers;
 }
 
 /// Why [path] is refused before it is resolved, or null: a space, a
@@ -861,27 +934,7 @@ final class TestStressCommand extends Command<int> {
   List<StressScenario> _customScenarios(ArgResults r, Uri base) {
     final paths = r['path'] as List<String>;
     final file = r['scenario-file'] as String?;
-    final headers = <String, String>{};
-    for (final (i, header) in (r['header'] as List<String>).indexed) {
-      final colon = header.indexOf(':');
-      if (colon < 0) {
-        usageException(
-          '--header takes "Name: value": header ${i + 1} has no colon.',
-        );
-      }
-      final name = header.substring(0, colon).trim();
-      final value = header.substring(colon + 1);
-      if (_checkHeader(name, value) case final why?) {
-        final shown = _shown(name);
-        usageException(
-          '--header ${i + 1}${shown == null ? '' : ' ($shown)'}: $why.',
-        );
-      }
-      if (headers.containsKey(name.toLowerCase())) {
-        usageException('--header ${i + 1} ($name) is given twice.');
-      }
-      headers[name.toLowerCase()] = value.trim();
-    }
+    final headers = requestHeaders(r['header'] as List<String>, usageException);
     if (paths.isEmpty) {
       for (final option in ['method', 'body', 'body-file']) {
         if (r[option] != null) {
@@ -1158,8 +1211,8 @@ List<String> stressFailures(
       '${result.scenario.name}: ${result.serverErrors} server errors (5xx)',
     if (result.connectionErrors > 0)
       '${result.scenario.name}: ${result.connectionErrors} requests without a response',
-    if (result.unexpected - result.serverErrors > 0)
-      '${result.scenario.name}: ${result.unexpected - result.serverErrors} '
+    if (result._unexpectedBelow500 > 0)
+      '${result.scenario.name}: ${result._unexpectedBelow500} '
           'unexpected statuses (expected ${result.scenario.expected.join('/')})',
     if (result.scenario.name != 'rate_limit') ...[
       if (maxP95 != null && result.quantileMs(.95) > maxP95)

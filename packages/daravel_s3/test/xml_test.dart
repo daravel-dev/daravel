@@ -39,4 +39,40 @@ void main() {
     }
     expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
   });
+
+  test('an answer is whole when its root ends and nothing follows it', () {
+    for (final (xml, isWhole) in const [
+      ('<?a?><A><B/></A>', true),
+      ('<A></A >\n', true),
+      ('<A></A\n> <!-- a --> <?a?>', true),
+      ('<A/>', true),
+      ('<A b="c" /> <!-- a -->', true),
+      ('<A><B/>', false),
+      ('<A></A', false),
+      ('<A></A ', false),
+      ('<A></AB>', false),
+      ('<A></A><B/>', false),
+      ('<A></A> a', false),
+      ('<A/>a', false),
+    ]) {
+      expect(xmlRoot(xml), (name: 'A', isWhole: isWhole), reason: xml);
+    }
+  });
+
+  test('what stands before the root is read once, however much it is', () {
+    const parts = ['<?a?>', '<!--a-->', '<?a', '<!--a', ' ', '<'];
+    final watch = Stopwatch()..start();
+    for (final part in parts) {
+      expect(xmlRoot('${part * 24}!'), isNull, reason: part);
+    }
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    for (final part in parts) {
+      expect(xmlRoot('${part * 400000}!'), isNull, reason: part);
+    }
+    expect(xmlRoot('${'<?a?> <!-- <b> -->' * 400000}<Key/>'), (
+      name: 'Key',
+      isWhole: true,
+    ));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+  });
 }

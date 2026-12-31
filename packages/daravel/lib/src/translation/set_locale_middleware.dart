@@ -31,7 +31,8 @@ final class SetLocaleMiddleware implements Middleware {
         negotiate(request.header('accept-language'), supported);
     if (locale != null) {
       setCurrentLocale(locale);
-      request.attributes['locale'] = locale;
+      // One set before would win over this, and over a later App.setLocale.
+      request.attributes.remove('locale');
     }
     return next(request);
   }

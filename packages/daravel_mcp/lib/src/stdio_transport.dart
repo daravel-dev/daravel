@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'answers.dart';
 import 'config.dart';
 import 'modern.dart';
 import 'protocol.dart';
@@ -17,8 +19,8 @@ import 'server.dart';
 /// Every message runs in a scope of its own, as a request does, so
 /// per-request state never leaks from one tool call to the next; with
 /// [actingAs] each scope authenticates that user first (`Auth.user()`,
-/// `Gate`). Requests run concurrently (at most [maxConcurrency]), so a
-/// `notifications/cancelled` reaches a long one; responses and
+/// `Gate`). Requests run concurrently (at most [maxConcurrency]), and a
+/// `notifications/cancelled` waits behind none of them; responses and
 /// notifications are written whole, one per line.
 ///
 /// stdout must carry nothing but protocol messages: `mcp:app` sends the
@@ -52,7 +54,8 @@ final class McpStdioRunner {
   /// given).
   final int maxJsonDepth;
 
-  /// Requests handled at once; more wait (stdin is not read meanwhile).
+  /// Requests handled at once; more wait. stdin is read on meanwhile, as a
+  /// cancellation may come, until what waits is more than [maxLineBytes].
   final int maxConcurrency;
 
   /// Authenticates each message's scope (`Auth.setUser`), or null for a
@@ -64,74 +67,157 @@ final class McpStdioRunner {
   Future<void> serve(Stream<List<int>> input, IOSink output) async {
     final session = McpSession.fresh(server);
     var writing = Future<void>.value();
-    void write(Map<String, Object?> message) {
-      final line = utf8.encode('${jsonEncode(message)}\n');
+    void writeLine(String json) {
+      final line = utf8.encode('$json\n');
       writing = writing.then((_) {
         output.add(line);
         return output.flush();
       });
     }
 
+    void write(Map<String, Object?> message) =>
+        writeLine(Response.encodeJson(message));
+
     final container = Container.current;
     final running = <Future<void>>{};
-    Completer<void>? slot;
+    final waiting = ListQueue<(Object?, int)>();
+    var waitingBytes = 0;
+    Completer<void>? room;
+    // The messages that have been read and not reached the server yet.
+    final ahead = Set<Object?>.identity();
 
-    Future<void> handle(Object? payload) async {
-      if (payload is List<Object?> &&
-          (payload.isEmpty ||
-              payload.length > maxBatchSize ||
-              isModern(payload) ||
-              !mcpAllowsBatches(session.protocolVersion))) {
-        // The batch as a whole is refused: one error, as for an empty one.
-        if (isModern(payload)) {
-          write(
-            modernError(
-              null,
-              const McpError(
-                McpErrorCode.invalidRequest,
-                'A message with its own protocol version comes alone.',
-              ),
-            ),
-          );
-          return;
-        }
-        write(
-          jsonRpcError(
-            null,
+    // Why [payload] is refused as a whole, or null.
+    Map<String, Object?>? refusal(Object? payload) {
+      if (payload is! List<Object?>) {
+        return null;
+      }
+      if (isModern(payload)) {
+        return modernError(
+          null,
+          const McpError(
             McpErrorCode.invalidRequest,
-            payload.isEmpty
-                ? 'Empty batch'
-                : !mcpAllowsBatches(session.protocolVersion)
-                ? 'Batches are not supported in MCP '
-                      '${session.protocolVersion}.'
-                : 'A batch holds 1 to $maxBatchSize messages.',
+            'A message with its own protocol version comes alone.',
           ),
         );
+      }
+      final batches = mcpAllowsBatches(session.protocolVersion);
+      if (batches && payload.isNotEmpty && payload.length <= maxBatchSize) {
+        return null;
+      }
+      // One error, as for an empty one.
+      return jsonRpcError(
+        null,
+        McpErrorCode.invalidRequest,
+        payload.isEmpty
+            ? 'Empty batch'
+            : !batches
+            ? 'Batches are not supported in MCP ${session.protocolVersion}.'
+            : 'A batch holds 1 to $maxBatchSize messages.',
+      );
+    }
+
+    List<Object?> messagesOf(Object? payload) =>
+        payload is List<Object?> ? payload : [payload];
+
+    // Whether there is nothing left to do of [payload].
+    bool isDone(Object? payload) {
+      final messages = messagesOf(payload);
+      return messages.isNotEmpty &&
+          messages.every(
+            (m) => m is Map<String, Object?> && !ahead.contains(m),
+          );
+    }
+
+    // Follows [message] when it is a cancellation: at once, also when its
+    // request still waits for its turn or for the user of its scope.
+    void cancel(Object? message) {
+      if (message
+          case {
+            'jsonrpc': '2.0',
+            'method': 'notifications/cancelled',
+            'params': final Map<String, Object?> params,
+          }
+          when !message.containsKey('id')) {
+        final id = params['requestId'];
+        if (id is String || id is int) {
+          ahead
+            ..remove(message)
+            ..removeWhere((m) => m is Map<String, Object?> && m['id'] == id);
+          waiting.removeWhere((entry) {
+            final (payload, bytes) = entry;
+            if (!isDone(payload)) {
+              return false;
+            }
+            waitingBytes -= bytes;
+            return true;
+          });
+          server.cancelRequest(session, id, params['reason']);
+        }
+      }
+    }
+
+    Future<void> handle(Object? payload) async {
+      if (refusal(payload) case final error?) {
+        write(error);
+        ahead.removeAll(messagesOf(payload));
         return;
       }
-      final answers = await container.runScoped<List<Map<String, Object?>>>(
-        'request',
-        (_) async {
+      // What has not been cancelled before it began.
+      List<Object?> take() => [
+        for (final message in messagesOf(payload))
+          if (message is! Map<String, Object?> || ahead.remove(message))
+            message,
+      ];
+      List<Map<String, Object?>>? answers;
+      List<Object?>? begun;
+      try {
+        await container.runScoped<void>('request', (_) async {
           final user = await actingAs?.call();
           if (user != null) {
             Auth.setUser(user);
           }
-          return server.handleMessage(
-            payload,
-            McpExchange(session: session, notify: write),
-          );
-        },
-      );
-      if (payload is List<Object?>) {
-        if (answers.isNotEmpty) {
-          writing = writing.then((_) {
-            output.add(utf8.encode('${jsonEncode(answers)}\n'));
-            return output.flush();
-          });
-        }
-      } else {
-        answers.forEach(write);
+          final messages = begun = take();
+          answers = messages.isEmpty
+              ? const []
+              : await server.handleMessage(
+                  payload is List<Object?> ? messages : payload,
+                  McpExchange(session: session, notify: write),
+                );
+        });
+      } on Object catch (error, stackTrace) {
+        logFailure(server, error, stackTrace);
+        // Nothing has been answered yet, unless the scope failed to end.
+        answers ??= [
+          for (final message in begun ?? take())
+            if (message case {'id': final Object id, 'method': String _})
+              failureOf(id),
+        ];
       }
+      final lines = answers!.map((answer) => encodeAnswer(server, answer));
+      if (payload is! List<Object?>) {
+        lines.forEach(writeLine);
+      } else if (lines.isNotEmpty) {
+        writeLine('[${lines.join(',')}]');
+      }
+    }
+
+    void start(Object? payload) {
+      late final Future<void> task;
+      task = handle(payload)
+          .catchError((Object error, StackTrace stackTrace) {
+            Zone.current.handleUncaughtError(error, stackTrace);
+          })
+          .whenComplete(() {
+            running.remove(task);
+            if (waiting.isNotEmpty) {
+              final (next, bytes) = waiting.removeFirst();
+              waitingBytes -= bytes;
+              start(next);
+            }
+            room?.complete();
+            room = null;
+          });
+      running.add(task);
     }
 
     await for (final line in _lines(input, maxLineBytes)) {
@@ -165,23 +251,27 @@ final class McpStdioRunner {
         write(jsonRpcError(null, McpErrorCode.parseError, 'Parse error'));
         continue;
       }
-      while (running.length >= maxConcurrency) {
-        await (slot ??= Completer<void>()).future;
+      final messages = messagesOf(payload);
+      ahead.addAll(messages.whereType<Map<String, Object?>>());
+      if (refusal(payload) == null) {
+        messages.forEach(cancel);
       }
-      late final Future<void> task;
-      task = handle(payload)
-          .catchError((Object error, StackTrace stackTrace) {
-            Zone.current.handleUncaughtError(error, stackTrace);
-          })
-          .whenComplete(() {
-            running.remove(task);
-            final waiting = slot;
-            slot = null;
-            waiting?.complete();
-          });
-      running.add(task);
+      if (isDone(payload)) {
+        continue;
+      }
+      if (running.length < maxConcurrency) {
+        start(payload);
+        continue;
+      }
+      waiting.add((payload, line.length));
+      waitingBytes += line.length;
+      while (waitingBytes > maxLineBytes) {
+        await (room ??= Completer<void>()).future;
+      }
     }
-    await Future.wait([...running]);
+    while (running.isNotEmpty) {
+      await Future.wait([...running]);
+    }
     await writing;
   }
 

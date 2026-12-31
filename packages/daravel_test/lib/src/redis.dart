@@ -282,7 +282,7 @@ final class TestRedis {
   }
 
   String _set(String key, String value, List<String> options) {
-    if (options.contains('NX') && _has(key)) {
+    if (options.contains(_has(key) ? 'NX' : 'XX')) {
       return _text(null);
     }
     _data[key] = (value, null);

@@ -370,6 +370,82 @@ void main() {
       expect(streamed.bytes, isEmpty);
     });
 
+    test('HEAD: what the engine answers itself has no body either', () async {
+      final (_, fake) = await serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          maxInFlight: 1,
+          maxHeaders: 5,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final busy = fake.send(_FakeExchange('GET', '/slow'));
+      final shed = await fake.send(_FakeExchange('HEAD', '/ok'));
+      release.complete();
+      await busy;
+      await pumpEventQueue();
+      final large = await fake.send(
+        _FakeExchange(
+          'HEAD',
+          '/ok',
+          headers: {for (var i = 0; i < 6; i++) 'x-$i': 'a'},
+        ),
+      );
+      for (final (response, status, message) in [
+        (shed, 503, 'Service Unavailable'),
+        (large, 431, 'Request Header Fields Too Large'),
+      ]) {
+        expect(response.status, status);
+        expect(response.contentLength, '{"message":"$message"}'.length);
+        expect(response.bytes, isEmpty);
+      }
+    });
+
+    test('an answer of the engine itself that cannot be written ends the '
+        'connection', () async {
+      final (engine, fake) = await serve();
+      final exchange = _FakeExchange(
+        'GET',
+        '/ok',
+        headers: {'content-length': 'x'},
+      )..failWrite = true;
+      expect((await fake.send(exchange)).status, 400);
+      await pumpEventQueue();
+      expect(exchange.aborted, isTrue);
+    });
+
+    test('an answer that cannot be written, on a connection that cannot be '
+        'ended either, is no uncaught error', () async {
+      final uncaught = <Object>[];
+      late final ServerEngine engine;
+      await runZonedGuarded(() async {
+        final (serving, fake) = await serve();
+        engine = serving;
+        for (final (headers, status) in [
+          (const {'content-length': 'x'}, 400),
+          (const <String, String>{}, 200),
+        ]) {
+          final exchange = _FakeExchange('GET', '/ok', headers: headers)
+            ..failWrite = true
+            ..failAbort = true;
+          expect((await fake.send(exchange)).status, status);
+          await pumpEventQueue();
+          expect(exchange.aborted, isTrue);
+        }
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, isEmpty);
+      expect(engine.uncaughtErrors, 0);
+      expect(engine.inFlight, 0);
+      expect(
+        memory.records.where((it) => it.message.contains('Request scope')),
+        isEmpty,
+      );
+    });
+
     test('a status without a body declares no length', () async {
       final (_, fake) = await serve();
       final response = await fake.send(_FakeExchange('GET', '/none'));
@@ -996,6 +1072,172 @@ void main() {
       },
     );
 
+    test('a transport whose close fails: who waits for a handler is not '
+        'started any more', () async {
+      final transport = _FakeTransport('fake-broken-line')
+        ..closeError = StateError('no such listener')
+        ..forceCloseHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-broken-line',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      final stopping = engine.stop();
+      while (!fake.listener.forced) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      release.complete();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+      await stopping;
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      // It cannot say how many it dropped.
+      expect(engine.stopCensus!.hasLosses, isTrue);
+    });
+
+    test('a transport whose close fails: nor when the handler in front ends '
+        'at that moment', () async {
+      final transport = _FakeTransport('fake-broken-at-once')
+        ..closeError = StateError('no such listener');
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-broken-at-once',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      transport.onClose = release.complete;
+      await engine.stop();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+    });
+
+    test('a transport whose close ends with a time that was over: its own, '
+        'and not that of the stop', () async {
+      final transport = _FakeTransport('fake-own-timeout')
+        ..closeError = TimeoutException('the backend did not close');
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-own-timeout',
+      );
+      await engine.stop();
+      expect(fake.listener.forced, isTrue);
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      final said = [for (final it in memory.records) it.message];
+      expect(said, contains('Error while closing server'));
+      expect(said, isNot(contains(startsWith('Shutdown timeout reached'))));
+    });
+
+    test('who waits for a handler when the time of the stop is over is not '
+        'shed, also before the timer has said so', () async {
+      final transport = _FakeTransport('fake-late-turn')..closeHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-late-turn',
+          maxConcurrency: 1,
+          drainGrace: Duration.zero,
+          shutdownTimeout: Duration(milliseconds: 100),
+        ),
+      );
+      release = Completer<void>();
+      final first = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final second = fake.send(_FakeExchange('GET', '/ok'));
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      final stopping = engine.stop();
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      sleep(const Duration(milliseconds: 150));
+      release.complete();
+      expect((await first).status, 200);
+      expect((await second).status, 503);
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 0);
+      await stopping;
+    });
+
+    test('a transport that tells of its failed close where it was bound ends '
+        'the stop at once', () async {
+      final transport = _FakeTransport('fake-zone')..closesWithBound = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-zone',
+      );
+      final stopped = engine.stop();
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      transport.closing.completeError(const SocketException('close failed'));
+      await stopped.timeout(const Duration(seconds: 10));
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+      expect(fake.listener.forced, isTrue);
+      expect(engine.uncaughtErrors, 0);
+    });
+
+    test('a transport that binds after the stop, and whose forced close '
+        'hangs, is given up as well', () async {
+      final binding = Completer<void>();
+      final fake = _FakeTransport('fake-late-stuck')
+        ..binding = binding.future
+        ..forceCloseHangs = true;
+      final starting = serve(engine: 'fake-late-stuck', transport: fake);
+      await fake.asked.future;
+      final engine = fake.engine!;
+      await engine.stop();
+      binding.complete();
+      await starting.timeout(const Duration(seconds: 10));
+      expect(engine.port, isNull);
+      expect(engine.transportHeld, isTrue);
+    });
+
+    test('a second start while the transport binds is refused', () async {
+      final binding = Completer<void>();
+      final fake = _FakeTransport('fake-twice')..binding = binding.future;
+      final starting = serve(engine: 'fake-twice', transport: fake);
+      await fake.asked.future;
+      final second = expectLater(fake.engine!.start(), throwsStateError);
+      await pumpEventQueue();
+      binding.complete();
+      await second;
+      await starting;
+      expect(fake.bindings, 1);
+    });
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(
@@ -1030,7 +1272,15 @@ final class _FakeTransport implements ServerTransport {
   final Object? bindError;
   final String? note;
   bool closeHangs = false;
+
+  /// What the listener's close waits for, made while it is bound: of the zone
+  /// of the server, as a transport's own state is.
+  bool closesWithBound = false;
+  late final Completer<void> closing;
   Object? closeError;
+
+  /// Called as the listener is asked to close.
+  void Function()? onClose;
   bool forceCloseHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
@@ -1045,6 +1295,7 @@ final class _FakeTransport implements ServerTransport {
   ServerEngine? engine;
   final List<Future<void>> _answers = [];
   bool bound = false;
+  int bindings = 0;
   late final _FakeListener listener;
   late void Function(ServerTransportExchange exchange) _onExchange;
 
@@ -1072,18 +1323,29 @@ final class _FakeTransport implements ServerTransport {
     if (bindError case final error?) {
       throw error;
     }
-    asked.complete();
+    if (!asked.isCompleted) {
+      asked.complete();
+    }
     await binding;
     bound = true;
+    bindings++;
+    if (closesWithBound) {
+      closing = Completer<void>();
+    }
     _onExchange = onExchange;
     return listener = _FakeListener(
-      closing: () => closeHangs
-          ? Completer<void>().future
-          : closeError != null
-          ? Future<void>.error(closeError!)
-          : closeUntilAnswered
-          ? Future.wait(_answers)
-          : Future<void>.value(),
+      closing: () {
+        onClose?.call();
+        return closesWithBound
+            ? closing.future
+            : closeHangs
+            ? Completer<void>().future
+            : closeError != null
+            ? Future<void>.error(closeError!)
+            : closeUntilAnswered
+            ? Future.wait(_answers)
+            : Future<void>.value();
+      },
       forceCloseHangs: forceCloseHangs,
     );
   }
@@ -1143,6 +1405,7 @@ final class _FakeExchange implements ServerTransportExchange {
   final Headers _headers;
   final Object? unreadable;
   bool failWrite = false;
+  bool failAbort = false;
 
   /// Whether a streamed body is written, to its end.
   bool readsBody = false;
@@ -1184,5 +1447,10 @@ final class _FakeExchange implements ServerTransportExchange {
   }
 
   @override
-  void abort() => aborted = true;
+  void abort() {
+    aborted = true;
+    if (failAbort) {
+      throw const SocketException('gone already');
+    }
+  }
 }

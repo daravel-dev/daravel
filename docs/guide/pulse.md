@@ -75,10 +75,11 @@ unchanged.
   path), with their count and the slowest.
 - **Slow queries.** Grouped by SQL and connection. The bindings are never
   kept, so the values in a `where` do not reach the page.
-- **N+1 and query storms.** A request that ran one statement
+- **N+1 and query storms.** A request, a job, a scheduled task or a scope that
+  you name ([below](#n1-in-jobs-tasks-and-commands)) that ran one statement
   `PULSE_N_PLUS_ONE_THRESHOLD` times, or `PULSE_QUERY_STORM_THRESHOLD` queries
-  in all, with the statement and the route. Fast queries add up, so no slow
-  query threshold would catch these.
+  in all, with the statement and the route or the name. Fast queries add up, so
+  no slow query threshold would catch these.
 - **Connection waits.** Queries that waited `PULSE_POOL_WAIT_THRESHOLD` for a
   free connection, by connection. These mean the pool is too small, not that
   the database is slow. A transaction counts once, when it takes its connection,
@@ -86,18 +87,66 @@ unchanged.
 - **Shadow parity drift.** Routes that answered differently from Laravel, with
   `withUpstream(shadowSampleRate:)`: the paths and kinds of the differences,
   never values.
-- **Exceptions.** Server errors grouped by class and by the first frame in
-  your code, with the latest message and stack trace. 4xx responses
-  (validation, not found, forbidden) are not exceptions here.
+- **Exceptions.** Server errors, and whatever jobs throw (each attempt), grouped
+  by class and by the first frame in your code, with the latest message and
+  stack trace. The 4xx responses of requests (validation, not found, forbidden)
+  are not exceptions here.
 - **Queues and jobs.** The pending jobs of each queue in `PULSE_QUEUES`, the
   `failed_jobs` rows of the period (from every worker process, as they come
-  from the table), and the slow or failed jobs this server's isolates ran.
+  from the table), and the slow or failed jobs this server's isolates ran. Past
+  500 failed jobs the card says `500+`; a store of your own that is no
+  `FailedJobPages` is counted whole.
 - **Workers.** Each isolate, the requests it answered, those in flight, and
   the process's memory.
 - **Reverb.** With Pusher clients connected ([Broadcasting](broadcasting.md#watching-the-server)),
   each isolate's last report by application: connections, subscriptions by
   channel type, messages in and out since the report before, and the fan-out
   p95. Hidden when no isolate serves Pusher clients.
+
+### N+1 in jobs, tasks and commands
+
+The card shows a request as `GET /orders`, and other work by its kind and its
+name:
+
+- `JOB`: a job, on a worker or on the `sync` driver, by the name that the slow
+  jobs have. Each attempt counts, also one that fails.
+- `TASK`: a scheduled task, by its name (`named`), a scheduled command included.
+- `SCOPE`: a scope that you open with a name of your own.
+
+A command is not listed by itself, for it can run for weeks. Name each turn of
+its loop, and the turns are:
+
+```dart
+while (true) {
+  await app.run(() => importNewOrders(), scope: 'poll');
+  await Future<void>.delayed(const Duration(seconds: 5));
+}
+```
+
+A command or a `queue:work` is a process of its own: the dashboard of the
+server shows its rows only with `PULSE_STORAGE_DRIVER=database`
+([below](#every-server-across-restarts)). By default they stay in the memory of
+that process.
+
+Name the turn, not the loop: a scope that is open for more than an hour is not
+listed, and its queries count for the job, the task or the request around it, if
+there is one. Nor is what a queue worker or the scheduler itself asks the
+database.
+Without a scope of your own (`app.run` alone is `command`), nothing is counted.
+
+A query counts for the innermost of these. A `sync` job or a named scope in a
+request that is past a threshold is listed by itself, and its queries do not
+count for the request; the queries of one below the thresholds do, when it ends
+before the request does. Requests and
+other work have ten places each on the card, so that a large batch does not
+hide a page.
+
+Not every repeat is an N+1. A job that reads a table page by page, writes in
+batches or pushes many jobs runs one statement often, and is listed too. Look
+at the statement: a lookup of one row (`WHERE id = ?`) is the one to load for
+all rows at once. Where jobs do so by design, set
+`PULSE_WORK_QUERY_THRESHOLD`: from this many queries on, a job, a task or a
+scope is listed, in place of the two thresholds, which stay those of requests.
 
 ## Settings
 
@@ -107,8 +156,9 @@ unchanged.
 | `PULSE_PATH` | `/pulse` | The dashboard's path |
 | `PULSE_SLOW_REQUESTS_THRESHOLD` | `1000` | Milliseconds from which a request is listed |
 | `PULSE_SLOW_QUERIES_THRESHOLD` | `1000` | Milliseconds from which a query is listed |
-| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Repeats of one statement in a request that are listed |
-| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Queries in a request that are listed, whatever they are |
+| `PULSE_N_PLUS_ONE_THRESHOLD` | `5` | Repeats of one statement in a request, a job, a scheduled task or a named scope that are listed |
+| `PULSE_QUERY_STORM_THRESHOLD` | `25` | Queries in one of these that are listed, whatever they are |
+| `PULSE_WORK_QUERY_THRESHOLD` | the two above | Queries from which a job, a scheduled task or a named scope is listed, in place of the two above; Daravel's own |
 | `PULSE_POOL_WAIT_THRESHOLD` | `20` | Milliseconds of waiting for a connection that are listed |
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Drifts of one route in the period from which the Shadow parity drift card marks it; Daravel's own |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milliseconds from which a job is listed |
@@ -125,13 +175,17 @@ The threshold keys are Laravel Pulse's, so one `.env` serves both.
 Each isolate keeps a `PulseRecorder`: request counts by minute, and the
 slow requests, slow queries, exceptions and jobs in ten-minute buckets,
 grouped (at most 50 groups of a kind per bucket), for 24 hours. Memory stays
-bounded however busy the server is.
+bounded however busy the server is, and so does what a worker sends. The first
+50 keep their places, which need not be the slowest: a card says how many more
+there were.
 
 With `APP_ISOLATES` above 1, an isolate that recorded something sends it to
 the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`): only the ten
 minutes it recorded in, not the whole day. The isolate answering the
 dashboard merges what every worker sent, of the period shown, with its own
-report. A worker that crashes takes its report with it. By default
+report. A worker that crashes takes its report with it. Embedded
+workers ([deployment](deployment.md#one-process-embedded-queue-and-scheduler)) send theirs in the same way, also
+beside a server with one isolate. By default
 data lives in the process: a restart starts from zero, and two servers
 behind a load balancer each show their own.
 
@@ -183,17 +237,19 @@ storage, any storage the application binds, the database queue's sizes
 and failed jobs) are a savepoint of that transaction, so one that fails
 (the tables not made yet) does not end it on PostgreSQL. Those reads are
 not cut off after five seconds: they wait as the application's own
-queries do, so the savepoint is over before the dashboard answers. On
-MySQL and MariaDB the driver's client deadline is off inside a
-transaction too, so such a read has no deadline but the server's lock
-wait timeout. A read that uses no such connection (a Redis, memory or
+queries do, a statement up to `DB_QUERY_TIMEOUT` (`0` is no limit), so the
+savepoint is over before the dashboard answers. A read that uses no such connection (a Redis, memory or
 sync queue, failed jobs kept in memory, a database storage on another
 connection) keeps the five seconds. A queue driver of the application
 (`QueueManager.extend`) is read as one that may use the transaction's
 connection, unless it implements `NonDatabaseQueueDriver`. Pulse resolves
 the driver once per size read. If the factory throws, the size is unknown.
 For database storage, queues and failed jobs, Pulse checks the transaction
-on the implementation's own `DatabaseManager` and connection.
+on the implementation's own `DatabaseManager` and connection. A storage, queue
+or failed-job store of the application counts as one that may use any open
+transaction, whatever its `DatabaseManager`. So a read of it inside a
+transaction has no deadline, and one that waits for that transaction to commit
+waits forever.
 
 If the read ends the transaction (a MySQL deadlock, or a lock wait timeout
 with `innodb_rollback_on_timeout`), Pulse throws
@@ -219,7 +275,11 @@ or splitting one. The dashboard waits two seconds at most for its
 isolate's write, then reads what is stored (five seconds at most outside
 a transaction on the storage's connection, as above, else it shows its
 own server), at most 5,000 entries of a card, those of the
-newest buckets: past them, the card leaves the oldest out. Rows older than
+newest buckets: past them, the card leaves the oldest out. One query reads the
+entries of all cards, so an ordinary load of the page is five queries over any
+range. The sizes of the queues and the failed jobs come on top when they are in
+the database, and so do the writes of what this isolate has just recorded and,
+once a minute, the removal of old rows. Rows older than
 a day are removed outside the writes, a few hundred at a time, by one
 isolate of the cluster at a time, which stops when another took its lease
 over or the lease ran out. Each delete checks again, in the statement,

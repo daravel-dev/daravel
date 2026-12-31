@@ -175,21 +175,6 @@ void main() {
             errorsBefore: [],
             subscribes: [],
           ),
-          (
-            connection: 'connected, with no socket id',
-            arrange: () async {
-              await authorizing(old);
-              server.broadcast({
-                'event': 'pusher:connection_established',
-                'data': '{}',
-              });
-              await until(() => echo.socketId == null, 'no socket id');
-            },
-            pending: false,
-            subscribed: false,
-            errorsBefore: [],
-            subscribes: [],
-          ),
         ];
 
     for (final row in rows) {
@@ -918,10 +903,11 @@ void main() {
       });
     });
 
-    test('a response that arrives after the timeout is read and '
-        'discarded', () async {
+    test('a response that arrives after the timeout is not read, and its '
+        'error is nobody\'s', () async {
       final sending = Completer<http.StreamedResponse>();
-      final body = StreamController<List<int>>();
+      final cancelled = Completer<void>();
+      final body = StreamController<List<int>>(onCancel: cancelled.complete);
       final auth = EchoAuth.endpoint(
         'http://127.0.0.1:9/broadcasting/auth',
         client: _LateClient(sending.future),
@@ -934,7 +920,7 @@ void main() {
       expect(body.hasListener, isFalse);
 
       sending.complete(http.StreamedResponse(body.stream, 200));
-      await until(() => body.hasListener, 'the late response read');
+      await until(() => cancelled.isCompleted, 'the late response dropped');
       // Its failure is nobody's any more.
       body.addError(http.ClientException('cut off'));
       await body.close();

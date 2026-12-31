@@ -228,6 +228,24 @@ void main() {
     await eventually(() async => (await info('news'))['occupied'] == false);
   });
 
+  test('a leave that stands still does not keep the other channels '
+      'either', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 200);
+    final client = await connect();
+    for (final channel in ['a', 'b', 'c']) {
+      client.subscribe(channel);
+      await client.next();
+    }
+    state.hang('leave', once: true);
+    await client.socket.close();
+    await sessions.single.timeout(const Duration(seconds: 3));
+    await eventually(() async => (await info('c'))['occupied'] == false);
+    expect((await info('b'))['occupied'], isFalse);
+    expect((await info('a'))['occupied'], isTrue, reason: 'it hangs');
+    expect(listened(), 0);
+    expect(observed.subscriptions, observed.unsubscriptions);
+  });
+
   test('a client that is on another channel as well is let go at once '
       'too', () async {
     final client = await connect();
@@ -306,6 +324,40 @@ void main() {
     for (var i = 0; i < channels; i++) {
       expect((await client.next())['channel'], '$name$i');
     }
+    await client.socket.close();
+  });
+
+  test('what waits behind an unsubscribe that stands still does not wait '
+      'for ever', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 200);
+    final client = await connect();
+    client.subscribe('news');
+    await client.next();
+    state.hang('leave');
+    client.socket
+      ..add('{"event":"pusher:unsubscribe","data":{"channel":"news"}}')
+      ..add('{"event":"pusher:ping"}');
+    await client.ended.timeout(const Duration(seconds: 3));
+    expect(client.socket.closeCode, 4100);
+    await sessions.single.timeout(const Duration(seconds: 3));
+  });
+
+  test('messages that each wait for less than the limit are all '
+      'handled', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 600);
+    state.joinWaits = () =>
+        Future<void>.delayed(const Duration(milliseconds: 150));
+    final client = await connect();
+    for (var i = 0; i < 8; i++) {
+      client.subscribe('c$i');
+    }
+    for (var i = 0; i < 8; i++) {
+      expect((await client.next())['channel'], 'c$i');
+    }
+    // Nothing waits any more: no limit is left over.
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    client.socket.add('{"event":"pusher:ping"}');
+    expect((await client.next())['event'], 'pusher:pong');
     await client.socket.close();
   });
 
@@ -432,11 +484,19 @@ final class _HangingState implements ChannelState {
   Completer<void> _reached = Completer<void>();
 
   bool _answered = false;
+  bool _once = false;
 
   /// From now on [op] waits for [release] ([and] too); with [answered],
   /// once it was made, with its answer.
-  void hang(String op, {String? and, bool answered = false}) {
+  /// With [once], only the next one does.
+  void hang(
+    String op, {
+    String? and,
+    bool answered = false,
+    bool once = false,
+  }) {
     _ops = {op, ?and};
+    _once = once;
     _answered = answered;
     _released = Completer<void>();
     _reached = Completer<void>();
@@ -458,6 +518,9 @@ final class _HangingState implements ChannelState {
       await waits();
     }
     if (_ops.contains(op)) {
+      if (_once) {
+        _ops = const {};
+      }
       final answer = _answered ? await inner.call('channels', op, args) : null;
       if (!_reached.isCompleted) {
         _reached.complete();

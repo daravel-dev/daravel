@@ -1,5 +1,6 @@
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 void main() {
   dayFieldTests();
@@ -206,5 +207,68 @@ void dayFieldTests() {
         reason: expression,
       );
     }
+  });
+
+  test('next of a local time is a local time after it', () {
+    final everyMinute = CronExpression.parse('* * * * *');
+    final after = DateTime(2026, 1, 15, 10, 0, 20);
+    expect(everyMinute.next(after), DateTime(2026, 1, 15, 10, 1));
+    expect(everyMinute.next(after)!.isUtc, isFalse);
+  });
+
+  test('next in a zone whose clock changes', () {
+    // Fixed moments of named zones: that of the machine may change nothing.
+    tz.TZDateTime at(String zone, String time) =>
+        tz.TZDateTime.parse(Clock.timeZone(zone), time);
+    void expectNext(String cron, String zone, String after, String next) {
+      final found = CronExpression.parse(cron).next(at(zone, after));
+      expect(found, at(zone, next), reason: '$cron after $after in $zone');
+      expect((found! as tz.TZDateTime).location.name, zone);
+    }
+
+    // 02:00 to 03:00 is skipped: 02:30 comes an hour later, also for who asks
+    // when the clock has gone forward already.
+    const newYork = 'America/New_York';
+    for (final after in ['01:50-05:00', '03:05-04:00', '03:29-04:00']) {
+      expectNext(
+        '30 2 * * *',
+        newYork,
+        '2026-03-08T$after',
+        '2026-03-08T03:30-04:00',
+      );
+    }
+    expectNext(
+      '30 2 * * *',
+      newYork,
+      '2026-03-08T03:30-04:00',
+      '2026-03-09T02:30-04:00',
+    );
+    // Half an hour is skipped: 02:20 comes at 02:50, after 02:35.
+    const lordHowe = 'Australia/Lord_Howe';
+    expectNext(
+      '20,35 2 * * *',
+      lordHowe,
+      '2026-10-04T01:50+10:30',
+      '2026-10-04T02:35+11:00',
+    );
+    expectNext(
+      '20,35 2 * * *',
+      lordHowe,
+      '2026-10-04T02:35+11:00',
+      '2026-10-04T02:50+11:00',
+    );
+    // A repeated time comes once: 01:00 to 02:00, and two hours on Troll.
+    expectNext(
+      '30 * * * *',
+      newYork,
+      '2026-11-01T01:30-04:00',
+      '2026-11-01T02:30-05:00',
+    );
+    expectNext(
+      '30 * * * *',
+      'Antarctica/Troll',
+      '2026-10-25T02:30+02:00',
+      '2026-10-25T03:30+00:00',
+    );
   });
 }

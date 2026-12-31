@@ -57,7 +57,7 @@ abortIf(request.header('x-tenant').isBlank, 400); // juga untuk null
 
 Method yang sudah dimiliki `String` (`contains`, `startsWith`, `padLeft`, …)
 tetap bermakna seperti di Dart; `Str.contains` dan kawan-kawan memberi makna
-Laravel. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
+Laravel. `replaceLast` dan `padBoth` hanya ada di `Str`. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
 `String?`.
 
 ## Waktu
@@ -191,7 +191,8 @@ apa pun.
 
 `app()` dari Laravel adalah `App.make<T>()`: `app` global akan tertutup oleh
 variabel `app` yang dipakai di mana-mana dalam kode dan test Daravel.
-`route()` dan `url()` adalah `router.url(name, params: {...})`. `config()`
+`route()` adalah `router.url(name, params: {...})`, yang memberi path saja
+kecuali Anda menambahkan `absolute: true`. `config()`
 adalah `Config.get<T>(key)` dan `__()` adalah `trans(key)`. Tidak ada
 `collect()`: [method koleksi](#koleksi) bekerja langsung pada setiap
 `Iterable`. Tidak ada `Arr` juga: `dataGet` mencakup `Arr::get` dan
@@ -202,7 +203,8 @@ adalah `Config.get<T>(key)` dan `__()` adalah `trans(key)`. Tidak ada
 Helper koleksi adalah extension pada `Iterable` apa pun (list, set, hasil
 query, koleksi model), jadi tidak ada yang perlu dikonversi: `pluck` (path
 bertitik), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`, `avgBy`,
-`sortBy`, `sortByDesc` (stabil), dan `partition`. Semuanya melengkapi
+`sortBy`, `sortByDesc` (stabil), dan `partition`. Pada koleksi model, `pluck`,
+`keyBy`, dan `groupBy` menerima nama atribut. Semuanya melengkapi
 `package:collection` (`firstWhereOrNull`, `slices`, ...), bukan
 menggantikannya.
 
@@ -215,7 +217,7 @@ diketahui:
   huruf (`ß` tetap `ß`, Laravel menulis `SS`; `Σ` di akhir kata menjadi `σ`),
   dan `Str.camel`, `Str.studly`, serta `Str.lcfirst` mengubah huruf pertama
   dari aksara apa pun. `Str.ascii` dan `Str.slug` hanya mengenal huruf beraksen
-  Eropa Barat (Latin-1 dan `œ`): `ł`, `ž`, atau `ẵ` hilang, dan teks Yunani
+  Eropa Barat (Latin-1 dan `œ`): `ł`, `ž`, atau `ẵ` tetap di `ascii` dan hilang dari `slug`, dan teks Yunani
   atau Kiril memberi slug kosong.
 - **Kata:** `Str.wordCount` menghitung kata dari setiap aksara, dan
   `Str.words` dengan jumlah di bawah 1 tidak menyisakan apa pun.

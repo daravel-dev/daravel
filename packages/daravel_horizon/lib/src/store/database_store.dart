@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
@@ -200,6 +201,15 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   /// The snapshots kept per job name and per queue.
   final int maxSnapshots;
 
+  /// How long ago a snapshot must have seen a row for one to count it and
+  /// all before it: the rows get their ids before their transaction commits,
+  /// so one just before the newest may not be there yet, and would never be
+  /// counted once that one is. Longer than a write of records takes; a write
+  /// that takes longer still, past the next snapshot, may be missed. Zero
+  /// counts what is there. Replaceable for tests.
+  @internal
+  Duration snapshotLag = const Duration(seconds: 10);
+
   /// Where dropped records are counted.
   final AppMetrics? appMetrics;
 
@@ -209,6 +219,9 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   final List<RecordedJob> _buffer = [];
   Timer? _timer;
   Future<void>? _flushing;
+
+  /// The flush that follows [_flushing], for all who asked meanwhile.
+  Future<void>? _next;
   DateTime? _lastDropLog;
   bool _closed = false;
 
@@ -250,7 +263,12 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
   Future<void> flush() {
     final running = _flushing;
     if (running != null) {
-      return running.then((_) => _buffer.isEmpty ? null : flush());
+      // One wait for the write under way, shared: each finished job asks
+      // while the buffer is full, and a write may hang for long.
+      return _next ??= running.then((_) {
+        _next = null;
+        return _buffer.isEmpty ? null : flush();
+      });
     }
     if (_buffer.isEmpty) {
       return Future<void>.value();
@@ -462,7 +480,11 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
           row['id'],
       ];
       if (ids.isNotEmpty) {
-        deleted += await _table(table).whereIn('id', ids).delete();
+        // Asked again: a row may have become a newer record's since.
+        deleted += await _table(table)
+            .whereIn('id', ids)
+            .where((QueryBuilder w) => old(w))
+            .delete();
       }
     }
 
@@ -482,13 +504,17 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
               ..where('at', '<', failed);
           }),
     );
+    // A snapshot counts what the one before it saw, so jobs of up to two of
+    // them ago: with one each [retention] they have to be here so long, and
+    // for one that comes late. What reads the counts asks for their time.
+    final counted = now - (retention * 2.5).inMilliseconds;
     await trim(
       'horizon_job_counts',
       (q) => q
           .where((QueryBuilder w) {
             w
               ..where('status', '!=', 'failed')
-              ..where('at', '<', finished);
+              ..where('at', '<', counted);
           })
           .orWhere((QueryBuilder w) {
             w
@@ -677,18 +703,65 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
 
   @override
   Future<void> snapshot() => _outside(() async {
+    // Committed before the transaction that takes it, so that of another
+    // snapshot sees it. Two at once may each make one: they are taken, and
+    // written, together.
+    if (!await _table('horizon_snapshots').where('kind', _cursor).exists()) {
+      await _table('horizon_snapshots')
+          .insert({'kind': _cursor, 'key': '', 'taken_at': _now, 'count': 0});
+    }
+    await database.transaction(_snapshot, connection: connection);
+  });
+
+  /// The `kind` of the row of `horizon_snapshots` whose `key` is two ids of
+  /// `horizon_job_counts`, `counted|seen`: the last row that a snapshot has
+  /// counted, and the last one that was there at `taken_at`, up to which the
+  /// next one counts (empty before the first one). By their ids, not by the
+  /// time the jobs ended: a worker writes a job a moment after its end, or
+  /// much later while the next one blocks it.
+  static const String _cursor = 'cursor';
+
+  Future<void> _snapshot() async {
     final now = _now;
-    final last = await _table('horizon_snapshots').max('taken_at');
-    final since = last == null
-        ? now - retention.inMilliseconds
-        : _number(last)!.toInt();
+    QueryBuilder cursor() => _table('horizon_snapshots').where('kind', _cursor);
+    // First of all, and a write: it holds the row until the end, so another
+    // snapshot waits here and then reads what this one has counted.
+    await cursor().update({'count': 0});
+    ({int counted, int seen, int at})? last;
+    for (final row in await cursor().select(['key', 'taken_at']).get()) {
+      final ids = '${row['key']}'.split('|').map(int.tryParse).toList();
+      if (ids case [final counted?, final seen?]
+          when last == null || seen > last.seen) {
+        last = (
+          counted: counted,
+          seen: seen,
+          at: _number(row['taken_at'])!.toInt(),
+        );
+      }
+    }
+    // Never back, unless the table was emptied and its ids begin anew.
+    final newest = switch (_number(await _table('horizon_job_counts').max('id'))
+        ?.toInt()) {
+      final id? => max(id, last?.seen ?? 0),
+      null => 0,
+    };
+    last ??= (counted: await _countedBefore(newest), seen: newest, at: now);
+    // Another snapshot of moments ago may have seen a row before those that
+    // come ahead of it: this one counts nothing.
+    final due = (now - last.at).abs() >= snapshotLag.inMilliseconds;
+    final counted = min(last.counted, newest);
+    final until = !due
+        ? counted
+        : snapshotLag == Duration.zero
+        ? newest
+        : min(last.seen, newest);
     Future<void> add(String kind, String column) async {
       // Grouped by the database, not read row by row.
       final groups = <String, ({int count, double? avg})>{
         for (final row
             in await _table('horizon_job_counts')
-                .where('at', '>', since)
-                .where('at', '<=', now)
+                .where('id', '>', counted)
+                .where('id', '<=', until)
                 .select([column])
                 .selectRaw('COUNT(*) AS jobs, AVG(duration_ms) AS avg_ms')
                 .groupBy([column])
@@ -741,7 +814,29 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
 
     await add('job', 'name');
     await add('queue', 'queue');
-  });
+    await cursor().update(
+      due
+          ? {'key': '$until|$newest', 'taken_at': now}
+          : {'key': '$counted|${min(last.seen, newest)}', 'taken_at': last.at},
+    );
+  }
+
+  /// The last row of `horizon_job_counts`, up to [newest], that a release
+  /// which kept no cursor has counted: it went by the time the jobs ended,
+  /// so the first one that ended after its last snapshot came after it.
+  Future<int> _countedBefore(int newest) async {
+    final taken = _number(
+      await _table('horizon_snapshots')
+          .where('kind', '!=', _cursor)
+          .max('taken_at'),
+    )?.toInt();
+    final first = _number(
+      await _table('horizon_job_counts')
+          .where('at', '>', taken ?? _now - retention.inMilliseconds)
+          .min('id'),
+    )?.toInt();
+    return first == null ? newest : first - 1;
+  }
 
   @override
   Future<Map<String, Object?>> metrics() async {
@@ -751,7 +846,7 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     };
     for (final row in await _table(
       'horizon_snapshots',
-    ).orderBy('taken_at').orderBy('id').get()) {
+    ).where('kind', '!=', _cursor).orderBy('taken_at').orderBy('id').get()) {
       final into = row['kind'] == 'job' ? out['jobs']! : out['queues']!;
       into.putIfAbsent('${row['key']}', () => []).add({
         'at': (row['taken_at']! as num).toInt(),

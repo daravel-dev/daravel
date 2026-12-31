@@ -151,7 +151,8 @@ final class GoogleOAuth {
   bool isRevoked(GoogleToken token) => _revoked.containsKey(token.refreshToken);
 
   /// Revokes [token] (its refresh token when it has one, which also ends
-  /// its access tokens).
+  /// its access tokens). One that has expired or that the user has revoked
+  /// already is fine.
   Future<void> revoke(GoogleToken token) async {
     final response = await _http.factory
         .request()
@@ -161,7 +162,10 @@ final class GoogleOAuth {
           form: {'token': token.refreshToken ?? token.accessToken},
         );
     if (!response.successful) {
-      throw GoogleException.from('Revoke the token', response);
+      final error = GoogleException.from('Revoke the token', response);
+      if (error.status != 400 || error.reason != 'invalid_token') {
+        throw error;
+      }
     }
   }
 

@@ -238,7 +238,7 @@ _Subject _now(_Case c) {
     // How Request.validate and FormRequest ask, which `validate` answered.
     answer: () async => v.validateNow(),
     expand: Validator.expandPattern,
-    validated: v.validated,
+    validated: v.named,
     errors: () => v.errors,
     failed: v.failed,
     rules: v.rules,

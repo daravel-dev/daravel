@@ -92,19 +92,22 @@ abstract final class Mcp {
   /// reconnects with `Last-Event-ID`. Returns its event number.
   ///
   /// [store] names the cache store when the endpoint was given one other
-  /// than `MCP_SESSION_STORE`.
+  /// than `MCP_SESSION_STORE`, and [sessionTtl] is its `sessionTtl` when it
+  /// has one of its own: the message is kept for that time from now on, also
+  /// when the session is renewed.
   static Future<int> notify(
     McpServerDefinition server,
     String sessionId,
     String method, {
     Map<String, Object?>? params,
     String? store,
+    Duration? sessionTtl,
   }) {
     final config = McpConfig.current;
     return McpSessionStore(
       server,
       cache: Cache.store(store ?? config.sessionStore),
-      ttl: config.sessionTtl,
+      ttl: sessionTtl ?? config.sessionTtl,
       replay: config.streamReplay,
     ).push(sessionId, jsonRpcNotification(method, params));
   }

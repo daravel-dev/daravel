@@ -17,7 +17,7 @@ mutant() {
 }
 one() {
   local cfg=$1 tag=$2 rc=0 module=Shared work="$work/$1-$2-$5"
-  [[ $cfg = Kept ]] && module=Kept
+  [[ $cfg = Kept || $cfg = Limit ]] && module=$cfg
   local log="$work/log"
   mkdir -- "$work"
   # In the one line with the mark, and there once. (From the environment: awk
@@ -50,6 +50,7 @@ one() {
 # Whose answer it is, and how often it is told.
 mutant Three ping 'a[1] # P' FALSE OwnRows
 mutant One once 't.r[i].st = "told"' FALSE ToldOnce
+mutant One joins 't.r[j].st = "told"' FALSE ToldOnce
 mutant One error '{"killed", "error"}' '{"error"}' NoForeignStop
 mutant One place 'n > t.c[k].from' 'n > t.c[k].from + 1' NoForeignStop
 
@@ -70,6 +71,7 @@ mutant One may 't.c[k].may' FALSE NextUserSafe
 mutant One lost '!.c[k].may = TRUE' '!.c[k].may = @' NextUserSafe
 mutant One wait 't.c[k].kill # "-"' FALSE BackOnce
 mutant One under 't.c[k].mode # "batch"' TRUE NothingUnread
+mutant One settling '~s.c[k].asks' TRUE EndsOnce
 mutant One opening 't.c[k].st = "opening"' FALSE AtMost
 mutant Two opening 't.c[k].st = "opening"' FALSE AtMost
 
@@ -86,4 +88,13 @@ mutant Kept leak 'closes \o IdsOf(SubSeq(all, 1, out))' closes NoneLeft
 mutant Kept front ', closes)' ', <<>>)' NoneLeft
 mutant Kept alter 'closes \o IdsOf(cache)' closes NoneLeft
 mutant Kept anew 'Rest(text)' cache Once
+
+# The server's own limit. That a FLUSH STATUS hides a hit is known.
+mutant Limit all 's.b.now >= Near' FALSE LimitTold
+mutant Limit none 'Nothing(t.b.got[n].a)' FALSE LimitTold
+mutant Limit before 'THEN None' 'THEN 0' LimitTold
+mutant Limit more 'Told(t.b)' 'Told(t.b) + 1' LimitTold
+mutant Limit more 'more > Told(t.b)' TRUE NotAgain
+mutant Limit flush FALSE TRUE LimitTold
+mutant Limit flush FALSE TRUE NeverMore
 while [[ -n $(jobs -p) ]]; do wait -n; done

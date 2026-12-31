@@ -42,6 +42,58 @@ Iterable<String> _blocks(String xml, String tag) sync* {
   }
 }
 
+/// [xml] with every element under its local name: a server may write
+/// `<s3:Error xmlns:s3="...">` for `<Error xmlns="...">`.
+String xmlWithoutPrefixes(String xml) => xml.replaceAllMapped(
+  RegExp(r'<(/?)[\w.-]+:'),
+  (match) => '<${match.group(1)}',
+);
+
+/// The name of the root element of [xml], and whether [xml] goes on to the end
+/// of that element and no further; `null` when it starts with none.
+({String name, bool isWhole})? xmlRoot(String xml) {
+  final at = _next(xml, 0);
+  final start = at < 0 ? null : _startTag.matchAsPrefix(xml, at);
+  if (start == null) {
+    return null;
+  }
+  final name = start.group(1)!;
+  var end = start.end;
+  if (start.group(2) != '/') {
+    final close = '</$name';
+    final last = xml.lastIndexOf(close);
+    final tag = last < 0
+        ? null
+        : _tagEnd.matchAsPrefix(xml, last + close.length);
+    if (tag == null) {
+      return (name: name, isWhole: false);
+    }
+    end = tag.end;
+  }
+  return (name: name, isWhole: _next(xml, end) < 0);
+}
+
+/// Where [xml] goes on from [from], behind declarations, comments and blanks,
+/// each read once; -1 when it does not.
+int _next(String xml, int from) {
+  var at = xml.indexOf(_notBlank, from);
+  while (at >= 0) {
+    final (open, close) = xml.startsWith('<!--', at)
+        ? ('<!--', '-->')
+        : ('<?', '?>');
+    if (!xml.startsWith(open, at)) {
+      break;
+    }
+    final end = xml.indexOf(close, at + open.length);
+    at = end < 0 ? -1 : xml.indexOf(_notBlank, end + close.length);
+  }
+  return at;
+}
+
+final RegExp _notBlank = RegExp(r'\S');
+final RegExp _startTag = RegExp(r'<([\w.-]+)(?:\s[^>]*?)?(/?)>');
+final RegExp _tagEnd = RegExp(r'\s*>');
+
 /// Escapes text for an element body.
 String xmlEscape(String text) => text
     .replaceAll('&', '&amp;')

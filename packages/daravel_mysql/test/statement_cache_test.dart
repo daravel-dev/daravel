@@ -340,7 +340,7 @@ void main() {
     for (final set in [
       "SET SESSION sql_mode = 'PIPES_AS_CONCAT'",
       "set @@session.sql_mode='PIPES_AS_CONCAT'",
-      "SET time_zone = '+00:00', SQL_MODE = 'PIPES_AS_CONCAT'",
+      "SET sql_safe_updates = 0, SQL_MODE = 'PIPES_AS_CONCAT'",
     ]) {
       expect(await value(db), 1, reason: 'before $set');
       await db.unprepared(set);

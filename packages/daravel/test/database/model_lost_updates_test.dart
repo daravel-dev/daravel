@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -66,6 +67,47 @@ final class DocObserver extends ModelObserver<Doc> {
   FutureOr<bool?> deleting(Doc model) => _run('deleting', model);
   @override
   FutureOr<bool?> deleted(Doc model) => _run('deleted', model);
+}
+
+/// Owners to touch that an application works out, and sometimes cannot.
+final class Owners extends ListBase<String> {
+  static bool fails = false;
+  static List<String> names = const [];
+
+  /// How often it was asked whether there are any.
+  static int asked = 0;
+
+  @override
+  bool get isEmpty {
+    asked++;
+    return super.isEmpty;
+  }
+
+  @override
+  int get length => fails ? throw StateError('touches') : names.length;
+  @override
+  set length(int length) => throw UnsupportedError('length');
+  @override
+  String operator [](int index) => names[index];
+  @override
+  void operator []=(int index, String value) => throw UnsupportedError('[]=');
+}
+
+/// A model that nobody hears of.
+final class Unheard extends Model {
+  static final ModelDefinition<Unheard> definition = ModelDefinition<Unheard>(
+    table: _table,
+    factory: Unheard.new,
+    guarded: [],
+    touches: Owners(),
+    relations: {
+      'owner': () =>
+          BelongsTo<Unheard>(() => Unheard.definition, foreignKey: 'hits'),
+    },
+  );
+
+  @override
+  ModelDefinition<Unheard> get modelDefinition => definition;
 }
 
 /// A default of a type no copy has, and casts that read it by that type.
@@ -778,6 +820,131 @@ void modelLostUpdateTests(DatabaseOpener open) {
     writes.clear();
     await doc.save();
     expect(writes, isEmpty);
+  });
+
+  group('what an observer wrote in a transaction that its error rolls back '
+      'is written by the next save:', () {
+    final kinds = <String, Future<void> Function(Doc)>{
+      'a save': (m) => m.save(),
+      'a quiet save': (m) => m.saveQuietly(),
+    };
+    for (final MapEntry(key: name, value: write) in kinds.entries) {
+      for (final event in ['saving', 'updating', 'updated', 'saved']) {
+        test('$name in $event', () async {
+          final doc = await make({'title': 'a', 'slug': 'a', 'hits': 0});
+          DocObserver.on[event] = (m) async {
+            DocObserver.on.clear();
+            m.setAttr('slug', 'b');
+            await write(m);
+            throw StateError(event);
+          };
+          doc.setAttr('title', 'b');
+          await expectLater(db.transaction(doc.save), throwsStateError);
+          expect(await stored(doc, 'slug'), 'a');
+          await doc.save();
+          expect(await stored(doc, 'title'), 'b');
+          expect(await stored(doc, 'slug'), 'b');
+        });
+      }
+    }
+
+    test('a quiet save in saving, when updating throws', () async {
+      final doc = await make({'title': 'a', 'slug': 'a', 'hits': 0});
+      DocObserver.on['saving'] = (m) async {
+        DocObserver.on.remove('saving');
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+        m.setAttr('hits', 1);
+      };
+      DocObserver.on['updating'] = (m) => throw StateError('updating');
+      doc.setAttr('title', 'b');
+      await expectLater(db.transaction(doc.save), throwsStateError);
+      DocObserver.on.clear();
+      await doc.save();
+      expect(await stored(doc, 'title'), 'b');
+      expect(await stored(doc, 'slug'), 'b');
+    });
+
+    test('an increment in updated', () async {
+      final doc = await make({'title': 'a', 'hits': 1});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        await m.increment('hits', 2);
+        throw StateError('updated');
+      };
+      doc.setAttr('title', 'b');
+      await expectLater(db.transaction(doc.save), throwsStateError);
+      expect(await stored(doc, 'hits'), 1);
+      await doc.save();
+      expect(doc.getAttr<Object>('hits'), 3);
+      expect(await stored(doc, 'hits'), 3);
+    });
+
+    test('a save in the updated of an increment', () async {
+      final doc = await make({'slug': 'a', 'hits': 1});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+        throw StateError('updated');
+      };
+      await expectLater(
+        db.transaction(() => doc.increment('hits')),
+        throwsStateError,
+      );
+      await doc.save();
+      expect(await stored(doc, 'slug'), 'b');
+      expect(await stored(doc, 'hits'), 2);
+    });
+
+    test('and not once more after that', () async {
+      final doc = await make({'title': 'a', 'slug': 'a'});
+      DocObserver.on['updated'] = (m) async {
+        DocObserver.on.clear();
+        m.setAttr('slug', 'b');
+        await m.saveQuietly();
+      };
+      doc.setAttr('title', 'b');
+      await doc.save();
+      DocObserver.on['updated'] = (m) => throw StateError('updated');
+      doc.setAttr('title', 'c');
+      await expectLater(doc.save(), throwsStateError);
+      DocObserver.on.clear();
+      writes.clear();
+      await doc.save();
+      expect(writes.single, isNot(contains('slug')));
+    });
+  });
+
+  test('a save that nobody hears of asks once whether it has owners to '
+      'touch', () async {
+    final doc = await Unheard.definition.query(db: db).create({'title': 'a'});
+    Owners.names = ['owner'];
+    addTearDown(() => Owners.names = const []);
+    doc.setAttr('title', 'b');
+    Owners.asked = 0;
+    await doc.save();
+    expect(Owners.asked, 1);
+  });
+
+  test('a save that nobody hears of and whose owners to touch throw is '
+      'written again after the rollback', () async {
+    final doc = await Unheard.definition.query(db: db).create({'title': 'a'});
+    addTearDown(() => Owners.fails = false);
+    await expectLater(
+      db.transaction(() async {
+        doc.setAttr('title', 'b');
+        Owners.fails = true;
+        await doc.save();
+      }),
+      throwsStateError,
+    );
+    Owners.fails = false;
+    Future<Object?> title() async =>
+        (await db.table(_table).where('id', doc.key).first())!['title'];
+    expect(await title(), 'a');
+    await doc.save();
+    expect(await title(), 'b');
   });
 
   group('a save that changed the key, and whose observer threw,', () {

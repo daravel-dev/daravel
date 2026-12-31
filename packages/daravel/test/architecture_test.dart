@@ -134,6 +134,27 @@ Iterable<(String, File)> _testFiles() sync* {
   }
 }
 
+/// The library files of every package with their path under `packages`,
+/// comment lines left empty.
+Iterable<(String, String)> _packageSources() sync* {
+  final root = p.normalize(p.join(Directory.current.path, '..'));
+  for (final package in Directory(root).listSync().whereType<Directory>()) {
+    final lib = p.join(package.path, 'lib');
+    if (!Directory(lib).existsSync()) {
+      continue;
+    }
+    for (final file in _dartFiles(lib)) {
+      yield (
+        p.relative(file.path, from: root).replaceAll(r'\', '/'),
+        [
+          for (final line in file.readAsLinesSync())
+            line.trimLeft().startsWith('//') ? '' : line,
+        ].join('\n'),
+      );
+    }
+  }
+}
+
 void main() {
   test('no test sets the working directory: dart test runs the files of a '
       'package as isolates of one process', () {
@@ -208,6 +229,19 @@ void main() {
     expect(violations, isEmpty, reason: violations.join('\n'));
   });
 
+  // An AOT program holds what can be reached, run or not, and unpacks it into
+  // the memory of each server when it starts. The registry of pointycastle
+  // names every algorithm it has, and its curves and signers all reach it.
+  test('the core takes no package that holds every algorithm', () {
+    for (final file in _dartFiles(_src)) {
+      expect(
+        file.readAsStringSync(),
+        isNot(contains("'package:pointycastle/")),
+        reason: file.path,
+      );
+    }
+  });
+
   test('the core never depends on testing or CLI packages', () {
     final forbidden = RegExp(
       r'''package:(daravel_test|dartisan_cli|test|daravel_lints)/''',
@@ -270,6 +304,110 @@ void main() {
     final gone = _knownFutureFields.keys.toSet().difference(found);
     expect(unknown, isEmpty, reason: 'new Future or Completer fields');
     expect(gone, isEmpty, reason: 'listed but no longer there');
+  });
+
+  test('the main library of a package does not reach the CLI, which a server '
+      'would be compiled with', () {
+    final sources = {for (final (path, text) in _packageSources()) path: text};
+    final uris = RegExp(
+      r'''^(?:import|export)\s+'(?!dart:)([^']+)'''
+      "'",
+      multiLine: true,
+    );
+    // `package:name/x.dart` and `x.dart` beside [from] as a path of [sources].
+    String pathOf(String uri, String from) => uri.startsWith('package:')
+        ? uri.substring('package:'.length).replaceFirst('/', '/lib/')
+        : p.url.normalize(p.url.join(p.url.dirname(from), uri));
+
+    final offenders = <String>[];
+    for (final path in sources.keys) {
+      final name = path.split('/').first;
+      // Tests of commands, and what the CLI serves itself.
+      if (path != '$name/lib/$name.dart' ||
+          const {'dartisan_cli', 'daravel_test'}.contains(name)) {
+        continue;
+      }
+      final cameFrom = <String, String>{path: ''};
+      final open = [path];
+      while (open.isNotEmpty) {
+        final from = open.removeLast();
+        for (final match in uris.allMatches(sources[from] ?? '')) {
+          final to = pathOf(match.group(1)!, from);
+          if (to.startsWith('dartisan_cli/')) {
+            offenders.add('$name: $from');
+          } else if (!cameFrom.containsKey(to)) {
+            cameFrom[to] = from;
+            open.add(to);
+          }
+        }
+      }
+    }
+    expect(offenders, isEmpty);
+  });
+
+  test('no package lists a folder with Directory.list(): an isolate that '
+      'ends meanwhile takes the process with it', () {
+    // listDirectory (foundation/directory_listing.dart) gives the same
+    // stream, and listSync is safe too.
+    final lists = RegExp(
+      r'([\w)\]]+)\s*\.list\(\s*(?:\)|recursive:|followLinks:)',
+    );
+    // The validation rule.
+    const others = {'Rules', '_chain'};
+    final offenders = <String>[];
+    for (final (path, text) in _packageSources()) {
+      if (path == 'daravel/lib/src/foundation/directory_listing.dart' ||
+          // The guide, which tells of it.
+          path.startsWith('dartisan_cli/lib/src/guide_pages/')) {
+        continue;
+      }
+      for (final match in lists.allMatches(text)) {
+        if (!others.contains(match.group(1))) {
+          final line = '\n'.allMatches(text.substring(0, match.end)).length + 1;
+          offenders.add('$path:$line');
+        }
+      }
+    }
+    expect(offenders, isEmpty);
+  });
+
+  test('an isolate that a package starts lists folders safely, or is known '
+      'to list none', () {
+    // One that can be killed runs code of the application: the first thing
+    // it does is SafeDirectories.install().
+    const listsNone = {
+      'daravel/lib/src/database/postgres/pg_login.dart': 'hashes a password',
+      'daravel/lib/src/database/sqlite_driver.dart': 'a timer',
+      'daravel/lib/src/foundation/start_stop.dart': 'hears a signal',
+      'daravel/lib/src/server/exit_backstop.dart': 'counts to the exit',
+      // The command line, which kills none of them.
+      'dartisan_cli/lib/src/stress.dart': 'sends requests',
+    };
+    const entries = {
+      'daravel/lib/src/concurrency/compute_pool.dart':
+          'daravel/lib/src/concurrency/compute_pool.dart',
+      'daravel/lib/src/foundation/embedded_workers.dart':
+          'daravel/lib/src/foundation/embedded_workers.dart',
+      'daravel/lib/src/server/supervisor.dart':
+          'daravel/lib/src/server/supervisor.dart',
+      'daravel_horizon/lib/src/master.dart':
+          'daravel_horizon/lib/src/worker_isolate.dart',
+    };
+    final starts = RegExp(r'\bIsolate\.(?:spawn|spawnUri|run)\b[<(]');
+    final found = <String>{};
+    for (final (path, text) in _packageSources()) {
+      if (starts.hasMatch(text)) {
+        found.add(path);
+      }
+    }
+    expect(found, {...listsNone.keys, ...entries.keys});
+    for (final entry in entries.values) {
+      expect(
+        File(p.join('..', entry)).readAsStringSync(),
+        matches(RegExp(r'\) (?:async )?\{\s+SafeDirectories\.install\(\);')),
+        reason: entry,
+      );
+    }
   });
 
   test('periodic timers and stream listeners are detached or known', () {
@@ -507,10 +645,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'and SIGTERM in an isolate of its own, until the process ends',
   ),
   'http/buffered_web_socket.dart': (
-    3,
+    4,
     'per WebSocket connection: the application\'s listen, the server\'s '
         'read for a handler that returned without listening, or an empty '
-        'stream for a listen after that read ended',
+        'stream for a listen after that read ended; and the stream the '
+        'application adds, cancelled when the socket closes',
   ),
   'http/websocket_guard.dart': (
     3,
@@ -584,10 +723,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
         '(a swap or a stop), the parent watch',
   ),
-  'server/supervisor.dart': (
-    9,
-    'the isolate supervisor; a worker\'s session reports until it drains',
+  'server/session_endings.dart': (
+    1,
+    'a worker isolate\'s session reports until it drains',
   ),
+  'server/supervisor.dart': (8, 'the isolate supervisor'),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
@@ -602,6 +742,8 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'broadcasting/cluster.dart:done':
+      'completed with no error, after a read, a second or as the loop ends',
   'broadcasting/cluster.dart:_returning':
       'each completed with no error, in the finally of _restore',
   'broadcasting/pusher_server.dart:_leaveFailed': 'completed with no error',
@@ -657,6 +799,8 @@ const Map<String, String> _knownFutureFields = {
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
+  'database/orm/model.dart:done':
+      'the end of an insert: completed without a value, never with an error',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
       'endings under way: each tracked future catches its error, never fails',
@@ -684,7 +828,8 @@ const Map<String, String> _knownFutureFields = {
   'foundation/drain.dart:_completer': 'completed with no error',
   'foundation/cancellation.dart:_whenCancelled':
       'completed with no error, never with one',
-  'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
+  'foundation/embedded_workers.dart:orEnd':
+      'completed with no error: with the port, or by the end of the isolate',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
   'foundation/embedded_workers.dart:_stopping': 'per worker, one owner',
   'foundation/shared_result.dart:_settled': 'never fails, by design',
@@ -717,6 +862,7 @@ const Map<String, String> _knownFutureFields = {
   'http/multipart.dart:_changed': 'per request body, one zone',
   'http/multipart.dart:writing': 'per file of an upload, one zone',
   'http/realtime.dart:_closeDone': 'completed with no error, never with one',
+  'http/request.dart:_ended': 'completed with no error, never with one',
   'http/request_framing.dart:_pending':
       'per write, made in the zone of its writer, which alone awaits it',
   'http/server_engine.dart:_done': 'completed with no error',
@@ -734,8 +880,7 @@ const Map<String, String> _knownFutureFields = {
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',
-  'queue/drivers.dart:_subscribing':
-      'LISTEN single flight: never fails, _subscribe catches the LISTEN',
+  'queue/drivers.dart:_untilSubscribed': 'completed with no error',
   'queue/queue_manager.dart:_future': 'per PendingDispatch, one owner',
   'queue/queue_manager.dart:_idle': 'completed with no error',
   'schedule/schedule.dart:_ticks': 'the scheduler, one owner',
@@ -756,11 +901,11 @@ const Map<String, String> _knownFutureFields = {
       'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
   'server/supervisor.dart:_finishing': 'the last worker has ended: completed with no error, waited for by stop()',
-  'server/supervisor.dart:_cleanups':
+  'server/session_endings.dart:_cleanups':
       'session endings: catchError logs every error, never fails',
-  'server/supervisor.dart:_terminations':
+  'server/session_endings.dart:_terminations':
       'settled futures (errors handled), waited for by done',
-  'server/supervisor.dart:_endings':
+  'server/session_endings.dart:_endings':
       'per connection name, the queue\'s tail: errors are caught, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',

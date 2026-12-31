@@ -106,7 +106,8 @@ OpenFails(k) ==
     /\ s.c[k].st = "opening" /\ s.left.loss > 0
     /\ LET t == [s EXCEPT !.c[k] = Free, !.left.loss = @ - 1]  i == s.c[k].by IN
        s' = IF i # P /\ s.r[i].st = "queue" THEN Tell(t, i, "unreachable") ELSE t
-\* _watchWaits, after DB_CONNECT_TIMEOUT. _whenFree: who is cancelled leaves.
+\* _watchWaits, after DB_CONNECT_TIMEOUT. _whenFree: one whose time is up leaves
+\* once whoever gave it that time cancels it.
 WaitOver(i) ==
     /\ s.r[i].st = "queue"
     /\ \/ s' = Tell(s, i, "exhausted")
@@ -133,11 +134,21 @@ Together(t, k, line) ==
                 ELSE IF t.c[m].st = "opening" /\ t.c[m].by \in Range(line)
                 THEN [t.c[m] EXCEPT !.by = P] ELSE t.c[m]],
        !.bad = @ \cup (IF \E i \in Range(line) : t.r[i].gone THEN {"late"} ELSE {})]
-\* The look at work whose time is up cancels it, and that tells its caller:
-\* once, for the wait is over then.
+\* The driver asks each mate, inside the step that puts the batch together,
+\* whether its work is still wanted. When its time is up that look is the first
+\* to notice: it cancels the work, and the listener of that ends the wait of the
+\* mate, which is one of another caller (CancellationToken.throwIfCancelled;
+\* "wait.cancelled" in _whenFree). Behind the look the driver ends the wait with
+\* what the look threw ("joins"), unless it is over by then. A wait that is
+\* ended twice throws, and the batch is left as it is: never sent, and its
+\* connection never given back.
+Notices(t, j) == IF t.r[j].st = "queue" THEN Tell(t, j, "cancelled") ELSE t
+Joins(t, j) == IF t.r[j].st = "told"                             \* joins fence
+               THEN t ELSE Tell(t, j, "cancelled")
 RECURSIVE Refuse(_,_)
 Refuse(t, set) == IF set = {} THEN t
-                  ELSE LET i == Least(set) IN Refuse(Tell(t,i,"cancelled"), set \ {i})
+                  ELSE LET i == Least(set) IN
+                       Refuse(Joins(Notices(t,i),i), set \ {i})
 Use(k) ==
     /\ s.c[k].mode = "given"
     /\ LET i == s.c[k].by  t == [s EXCEPT !.c[k].by = i] IN
@@ -183,12 +194,13 @@ Over(t, k) ==
                                           !.kills = 0, !.from = 0, !.asks = FALSE]] IN
     IF t.c[k].kill # "-"                                         \* wait fence
     THEN u ELSE AfterKill(u, k)
-\* ReadBatch.fail, _forceClose: nobody gets anything.
+\* ReadBatch.fail, _forceClose: nobody gets anything. While the question is open
+\* the batch has ended but for that: this would end it a second time.
 Fail(t, k) ==
     LET lost == {i \in Range(t.c[k].line) : t.r[i].st = "sent"} IN
-    Over(Closed([t EXCEPT !.r = [i \in Callers |-> IF i \in lost
+    Over(Closed(Note([t EXCEPT !.r = [i \in Callers |-> IF i \in lost
                    THEN [t.r[i] EXCEPT !.st = "told", !.told = "unreachable", !.n = @ + 1]
-                   ELSE t.r[i]]], k), k)
+                   ELSE t.r[i]]], "ends", t.c[k].asks), k), k)
 \* _SentReads.undone: the n-th has to run once more. An error that came behind
 \* the first KILL may be what that did; so may rows, unless there is an error of
 \* a stopped statement for each KILL, or the server never stops without one.
@@ -287,11 +299,16 @@ StaleSent(k) ==
 StaleRuns(k) == s.c[k].stale > 0 /\ s' = Hit([s EXCEPT !.c[k].stale = @ - 1], k)
 
 -----------------------------------------------------------------------------
-\* The caller is gone: its request was cancelled. Of those, only one that waits
-\* for a connection is told by it (WaitOver).
+\* The work of the caller is given up. Either somebody cancels it: then one that
+\* waits for a connection is told at once ("wait.cancelled" in _whenFree). Or
+\* the time that it was given is up (CancellationToken.expireIn), and nobody has
+\* noticed: whoever looks at it next does, the one that gave it that time
+\* (WaitOver) or a step of the driver for another caller (Notices).
 Gone(i) ==
     /\ s.r[i].st \in {"new","queue","sent","again"} /\ ~s.r[i].gone /\ s.left.gone > 0
-    /\ s' = [s EXCEPT !.r[i].gone = TRUE, !.left.gone = @ - 1]
+    /\ LET t == [s EXCEPT !.r[i].gone = TRUE, !.left.gone = @ - 1] IN
+       \/ s' = t
+       \/ s.r[i].st = "queue" /\ s' = Tell(t, i, "cancelled")
 \* Its time is up: ReadBatch._tellLate; _SharedRead.next.
 Late(i) ==
     /\ s.r[i].st \in {"sent","again"}                            \* time fence
@@ -302,10 +319,12 @@ LateAlone(k) ==
     /\ LET t == Tell(s, s.c[k].by, "timeout") IN
        \/ s' = HandOn(Closed(t, k), k)
        \/ s' = HandOn([t EXCEPT !.c[k] = [@ EXCEPT !.srv = <<>>, !.ans = <<>>, !.sig = FALSE]], k)
-\* ReadBatch._tooLate: nobody waits any more, and the grace is over.
+\* ReadBatch._tooLate: nobody waits any more, and the grace is over. An open
+\* question has its own time (TimeLimit.settling).
 Grace(k) ==
     /\ s.c[k].mode = "batch" /\ \A i \in Range(s.c[k].line) : s.r[i].st = "told"
     /\ TRUE                                                      \* grace fence
+    /\ ~s.c[k].asks                                              \* settling fence
     /\ s' = Fail(s, k)
 \* The connection ends, wherever it is.
 Lost(k) ==
@@ -349,6 +368,7 @@ NoForeignStop == \A i \in Callers : s.r[i].told # "killed"
 NothingCut == \A i \in Callers : s.r[i].told # "cut"
 NoStaleSend == "late" \notin s.bad
 BackOnce == "twice" \notin s.bad
+EndsOnce == "ends" \notin s.bad
 NothingUnread == "unread" \notin s.bad
 AtMost == Live(s) <= Max
 Heard == \A i \in Callers : s.r[i].st # "new" ~> s.r[i].st = "told"

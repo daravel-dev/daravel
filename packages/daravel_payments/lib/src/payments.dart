@@ -1010,18 +1010,35 @@ final class PaymentManager {
     if (record.starting) {
       return _reconcileStarting(record);
     }
-    final event = await this
-        .gateway(record.gateway)
-        .status(orderId, reference: record.reference);
+    final PaymentEvent event;
+    try {
+      event = await this
+          .gateway(record.gateway)
+          .status(orderId, reference: record.reference);
+    } on ArgumentError catch (error) {
+      if (record.reference != null || !_needsReference(error)) {
+        rethrow;
+      }
+      // Given up, and the gateway needs the reference that nobody has.
+      return PaymentOutcome.unchanged;
+    }
     return apply(event);
   }
+
+  /// Whether [error] is the one of [PaymentGateway.status] without the
+  /// reference it needs.
+  static bool _needsReference(ArgumentError error) =>
+      error.name == 'reference' && error.invalidValue == null;
 
   Future<PaymentOutcome> _reconcileStarting(PaymentRecord record) async {
     PaymentEvent? event;
     try {
       event = await gateway(record.gateway).status(record.orderId);
-    } on ArgumentError {
-      // Needs the reference that nobody has.
+    } on ArgumentError catch (error) {
+      if (!_needsReference(error)) {
+        rethrow;
+      }
+      // Nobody has it.
     } on PaymentGatewayException catch (error) {
       if (error.status case final status? when status != 404) {
         rethrow;
@@ -1192,6 +1209,11 @@ final class PaymentManager {
         }
       }
 
+      final next = event.status;
+      if (next == null) {
+        // Also without an order: nothing would come of it once it is stored.
+        return PaymentOutcome.ignored;
+      }
       final (:row, :other) = await _look(
         event.gateway,
         event.orderId,
@@ -1214,10 +1236,6 @@ final class PaymentManager {
       if (judged != null &&
           (!payment.starting || _Attempt.of(row)?.key != judged.key)) {
         return PaymentOutcome.unchanged;
-      }
-      final next = event.status;
-      if (next == null) {
-        return PaymentOutcome.ignored;
       }
       final amount = event.amount;
       final currency = event.currency;

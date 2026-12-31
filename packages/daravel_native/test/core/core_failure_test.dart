@@ -13,6 +13,13 @@ import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
+import '../support/without_stderr.dart';
+
+/// An error that fails as it is written.
+final class _Mute implements Exception {
+  @override
+  String toString() => throw StateError('no words');
+}
 
 void main() {
   final core = testCore();
@@ -118,6 +125,57 @@ void main() {
     await echo.close();
     expect(core.openRequests, 0);
   });
+
+  test('a log that throws holds up nothing of it', () async {
+    core.log = (_) => throw StateError('no log');
+    final (server, _) = await serve();
+    final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(echo.close);
+    echo.listen((peer) => peer.listen(null, onError: (Object _) {}));
+    final client = await CoreSocket.connect(core, '127.0.0.1', echo.port);
+    final heard = client.drain<void>().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    core.fail();
+    expect(
+      await heard.timeout(const Duration(seconds: 2)),
+      isA<SocketException>(),
+    );
+    expect(await get(server.port, '/'), endsWith('\r\n\r\nhello'));
+    await server.forceClose();
+  });
+
+  // On a core of its own: the fourth failure of one in a minute ends the
+  // process.
+  for (final (what, error, isClosed) in [
+    ('and an stderr that is closed', StateError('no log'), true),
+    ('an error without words', _Mute(), false),
+  ]) {
+    test('a log that throws, $what: it recovers', () async {
+      final own = NativeCore.open()!..log = (_) => throw error;
+      addTearDown(own.close);
+      if (isClosed) {
+        IOOverrides.global = WithoutStderr();
+        addTearDown(() => IOOverrides.global = null);
+      }
+      final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(echo.close);
+      echo.listen((peer) => peer.listen(null, onError: (Object _) {}));
+      final client = await CoreSocket.connect(own, '127.0.0.1', echo.port);
+      final heard = client.drain<void>().then<Object?>(
+        (_) => null,
+        onError: (Object error) => error,
+      );
+      own.fail();
+      expect(
+        await heard.timeout(const Duration(seconds: 10)),
+        isA<SocketException>(),
+      );
+      final next = await CoreSocket.connect(own, '127.0.0.1', echo.port);
+      await next.close();
+    });
+  }
 
   test('a stopping server does not listen again', () async {
     final (server, held) = await serve();

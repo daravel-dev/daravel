@@ -268,9 +268,7 @@ final class _Session {
         continue;
       }
       final value = switch (body[0]) {
-        // The value is the last byte of an EXECUTE: the client sends an
-        // integer below 128 as one.
-        0x17 => body.last,
+        0x17 => _valueOf(body),
         _ => null,
       };
       if (body[0] == 0x17) {
@@ -288,6 +286,27 @@ final class _Session {
       final text = latin1.decode(body.sublist(1));
       _last = _last.then((_) => _answer(body[0], value, text));
     }
+  }
+
+  /// The type of the last parameter of each statement: it comes with the first
+  /// EXECUTE, and when it changes.
+  final Map<int, int> _types = {};
+
+  /// The integer that an EXECUTE has as its value, in as few bytes as the client
+  /// needs for it (below 128 one); of anything else the last byte.
+  int _valueOf(Uint8List body) {
+    final isTyped = body[11] == 1;
+    final id = ByteData.sublistView(body).getUint32(1, Endian.little);
+    if (isTyped) {
+      _types[id] = body[12];
+    }
+    final value = ByteData.sublistView(body, isTyped ? 14 : 12);
+    return switch ((_types[id], value.lengthInBytes)) {
+      (2, 2) => value.getInt16(0, Endian.little),
+      (3, 4) => value.getInt32(0, Endian.little),
+      (8, 8) => value.getInt64(0, Endian.little),
+      _ => body.last,
+    };
   }
 
   static List<int> _usual(int command, String text) => switch (text) {

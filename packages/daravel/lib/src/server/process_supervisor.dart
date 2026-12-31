@@ -380,9 +380,21 @@ final class ProcessSupervisor {
     ],
   );
 
-  /// Spawns whose `Process.start` has not returned yet: [done] waits for
-  /// them too, since [stop] cannot signal a child it does not know of.
-  int _starting = 0;
+  /// The ports of the spawns whose `Process.start` has not returned yet:
+  /// [done] waits for them too, since [stop] cannot signal a child it does not
+  /// know of.
+  final List<int> _starting = <int>[];
+
+  /// The ports of children that started too late for their generation, until
+  /// they have been stopped: one may come to listen meanwhile.
+  final List<int> _late = <int>[];
+
+  /// Stops [process], which started on [port] too late for its generation.
+  Future<void> _retireLate(int port, Process process) async {
+    _late.add(port);
+    await _retire([process]);
+    _late.remove(port);
+  }
 
   /// The generation serving: 0 at the start, one more for each [swap].
   int get generation => _generation;
@@ -428,6 +440,7 @@ final class ProcessSupervisor {
     if (handleSignals) {
       _installSignalHandlers();
     }
+    await _waitForPorts();
     for (var i = 0; i < processes && !_stopping; i++) {
       await _spawn(i);
     }
@@ -460,6 +473,41 @@ final class ProcessSupervisor {
     return exitCode;
   }
 
+  /// Waits until nobody listens on the ports of the first generation: what
+  /// accepts there before a child runs is another program, which [_waitReady]
+  /// would take for the child. One that is stopping may still let go of them;
+  /// a [StateError] when it does not within [_portsAllowance].
+  Future<void> _waitForPorts() async {
+    final allowed = _atMost(_portsAllowance, options.readyTimeout);
+    final watch = Stopwatch()..start();
+    var told = false;
+    while (!_stopping) {
+      final taken = await Future.wait([
+        for (final port in ports)
+          _accepts(port, within: const Duration(milliseconds: 500)),
+      ]);
+      final index = taken.indexOf(true);
+      if (index < 0) {
+        return;
+      }
+      final why = 'another program listens on port ${portOf(index)}';
+      if (watch.elapsed >= allowed) {
+        throw StateError('Process $index could not be started: $why.');
+      }
+      if (!told) {
+        told = true;
+        logger.warning(
+          'Process $index is not started yet: $why. Waiting up to '
+          '${readyTimeoutText(allowed)} for it to end.',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// How long a server that ends may take to let go of its ports.
+  static const Duration _portsAllowance = Duration(seconds: 10);
+
   /// An nginx `upstream` block (Caddy: `reverse_proxy` with the same
   /// addresses) that balances over the children of both banks: one bank
   /// serves, the other is where a [swap] starts the next generation.
@@ -486,7 +534,7 @@ final class ProcessSupervisor {
       // A swap took over while it started: drained with the generation
       // it belongs to.
       unawaited(process.exitCode.then((code) => _onExit(index, process, code)));
-      unawaited(_retire([process]));
+      unawaited(_retireLate(portOf(index, bank: generation % 2), process));
       return process;
     }
     _children[index] = process;
@@ -509,8 +557,8 @@ final class ProcessSupervisor {
     String token, {
     bool takesOver = false,
   }) async {
-    _starting++;
     final port = portOf(index, bank: generation % 2);
+    _starting.add(port);
     final Process process;
     try {
       process = await _startProcess(
@@ -535,11 +583,11 @@ final class ProcessSupervisor {
         },
       );
     } on Object {
-      _starting--;
+      _starting.remove(port);
       _finishIfStopped();
       rethrow;
     }
-    _starting--;
+    _starting.remove(port);
     _uptime[process] = Stopwatch()..start();
     // Logs go where this process's go; stdin stays open as the lifeline.
     process.stdout.listen(stdout.add, onError: (Object _) {});
@@ -557,7 +605,7 @@ final class ProcessSupervisor {
         _children.isEmpty &&
         _incoming.isEmpty &&
         _outgoing.isEmpty &&
-        _starting == 0 &&
+        _starting.isEmpty &&
         !_done.isCompleted) {
       _done.complete();
     }
@@ -706,10 +754,15 @@ final class ProcessSupervisor {
       onTimeout: () {
         logger.warning('Process ${child.pid} did not stop in time; killing.');
         child.kill(ProcessSignal.sigkill);
-        return child.exitCode;
+        return child.exitCode.timeout(_killAllowance, onTimeout: () => -1);
       },
     );
   }
+
+  /// How long the end of a killed process is waited for. The system ends it
+  /// at once, but for one that waits in the kernel (for a disk that does not
+  /// answer).
+  static const Duration _killAllowance = Duration(seconds: 2);
 
   /// The index of the child that holds the most memory, of those that have
   /// run long enough to be replaced; null when none has.
@@ -776,6 +829,50 @@ final class ProcessSupervisor {
       child.stdin.writeln(word);
     } on Object {
       // Gone: its exit is handled where it is reported.
+    }
+  }
+
+  /// Writes [word] to [child]: why it does not hear, or null once it is
+  /// written.
+  Future<Object?> _write(Process child, String word) async {
+    try {
+      child.stdin.done.ignore();
+      child.stdin.writeln(word);
+      await child.stdin.flush().timeout(const Duration(seconds: 2));
+      return null;
+    } on Object catch (error) {
+      return error;
+    }
+  }
+
+  /// Fails when child [index] of the generation that a swap starts could not
+  /// be told that it takes over. It would serve then, but its embedded workers
+  /// would wait for ever, with those of the generation before gone. Asked of
+  /// all of them before any is told: the workers of one that was told have
+  /// begun, and no rollback undoes what they do.
+  Future<void> _askToHear(int index, Process child) async {
+    // A release that does not know the word collects its garbage.
+    if (await _write(child, _doYouHear) case final error?) {
+      throw StateError(
+        'process $index of generation ${_generation + 1} could not be told '
+        'that it takes over ($error)',
+      );
+    }
+  }
+
+  /// Tells [child], which serves as [index] now, that it has taken over. One
+  /// that hears no more is replaced, as after a crash: its workers would never
+  /// start.
+  Future<void> _tellTakenOver(int index, Process child) async {
+    if (await _write(child, _takenOver) case final error?) {
+      logger.error(
+        'Process $index (pid ${child.pid}) could not be told that it has taken '
+        'over ($error); stopping it.',
+      );
+      // From here on, and not only once it has exited: it may drain for longer
+      // than the swap takes.
+      _down[index] = 0;
+      unawaited(_end(child));
     }
   }
 
@@ -945,9 +1042,10 @@ final class ProcessSupervisor {
     }
     _restarts.clear();
     // Before the first await: a start that returns during it signals its
-    // own child, which this loop must not signal again. The generation a
-    // swap replaced is already draining.
-    _children.values.forEach(_drain);
+    // own child, which this loop must not signal again. The generation that a
+    // swap has replaced may not have been asked yet: the new one is told
+    // first.
+    [..._children.values, ..._outgoing].forEach(_drain);
     // The swap stops the generation it is starting.
     final failed = _incomingFailed;
     if (failed != null && !failed.isCompleted) {
@@ -1015,14 +1113,17 @@ final class ProcessSupervisor {
   /// generation as [stop] would, within [ServeOptions.shutdownTimeout].
   /// When a new child exits or is not ready in time, the new generation is
   /// stopped in the same way and the old one serves on ([SwapRolledBack]).
-  /// A swap asked for while one runs, or during a stop, is refused, not
-  /// queued.
+  /// A swap asked for while one runs, before [start] is over or during a stop
+  /// is refused, not queued.
   ///
   /// A refused swap is logged as a warning and not given to [onSwap]:
   /// nothing was tried.
   Future<SwapOutcome> swap() async {
     final refused = _stopping
         ? 'the server is stopping'
+        // [start] waits for the first generation, on its ports.
+        : !_started
+        ? 'the server is still starting'
         : _swapping
         ? 'a swap is already running'
         : null;
@@ -1040,6 +1141,25 @@ final class ProcessSupervisor {
     } finally {
       _swapping = false;
     }
+    // Whatever the outcome: another swap may end before a deploy looks.
+    final down = [..._down.keys];
+    final left = [for (final child in _outgoing) child.pid];
+    void tell(String message, {required bool swapped}) => report?.ended(
+      swapped: swapped,
+      message: [
+        message,
+        if (down.isNotEmpty)
+          'But process ${down.join(', ')} has exited since, or is about to, '
+              'and does not listen again yet: the log of the server tells why.',
+        if (left.isNotEmpty)
+          'But pid ${left.join(', ')} still runs, though it was to end: it may '
+              'answer requests.',
+      ].join(' '),
+      ports: ports,
+      program: _executable,
+      down: down,
+      left: left,
+    );
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
         final again = _sameAgain;
@@ -1049,27 +1169,11 @@ final class ProcessSupervisor {
             '${processes == 1 ? 'port' : 'ports'} $_range. It runs '
             '$_executable${again == null ? '' : ' again: $again leads there'}.';
         logger.info(message);
-        final down = [..._down.keys];
-        report?.ended(
-          swapped: true,
-          message: down.isEmpty
-              ? message
-              : '$message But process ${down.join(', ')} has exited since and '
-                    'does not listen again yet: the log of the server tells '
-                    'why.',
-          ports: ports,
-          program: _executable,
-          down: down,
-        );
+        tell(message, swapped: true);
       case SwapRolledBack(:final reason):
         final message = 'Swap rolled back: $reason.';
         logger.error(message);
-        report?.ended(
-          swapped: false,
-          message: message,
-          ports: ports,
-          program: _executable,
-        );
+        tell(message, swapped: false);
     }
     onSwap?.call(outcome);
     return outcome;
@@ -1093,9 +1197,15 @@ final class ProcessSupervisor {
     }
     // A port of the bank taken (another application on APP_PORT + N):
     // the new children could not bind it, and what answers there is not
-    // them.
+    // them. Nor is what an earlier generation asked for and may come to
+    // listen there yet.
     for (var i = 0; i < processes; i++) {
       final at = portOf(i, bank: bank);
+      if (_starting.contains(at) || _late.contains(at)) {
+        return SwapRolledBack(
+          'a start on port $at of bank $bank is still pending',
+        );
+      }
       if (await _accepts(at)) {
         return SwapRolledBack('port $at of bank $bank is in use');
       }
@@ -1106,14 +1216,15 @@ final class ProcessSupervisor {
     }
     final token = _newToken();
     final failed = _incomingFailed = Completer<String>();
+    final since = Stopwatch()..start();
     try {
       for (var i = 0; i < processes; i++) {
-        final process = await _launch(
+        final process = await _launched(
+          _launch(i, generation, executable, token, takesOver: true),
+          portOf(i, bank: bank),
           i,
-          generation,
-          executable,
-          token,
-          takesOver: true,
+          failed,
+          since,
         );
         _incoming[i] = process;
         unawaited(process.exitCode.then((code) => _onExit(i, process, code)));
@@ -1126,12 +1237,19 @@ final class ProcessSupervisor {
       }
       final ready = Future.wait([
         for (var i = 0; i < processes; i++)
-          _waitAnswering(portOf(i, bank: bank), i, token, failed),
+          _waitAnswering(portOf(i, bank: bank), i, token, failed, since),
       ]);
       // A new child that exits, or a stop, completes [failed]: the waits
       // end at their next try, and one for an answer is not waited for,
       // since the children that are ready are to drain now.
       await Future.any([ready, failed.future]);
+      if (failed.isCompleted) {
+        throw StateError(await failed.future);
+      }
+      await Future.wait([
+        for (final MapEntry(key: index, value: child) in _incoming.entries)
+          _askToHear(index, child),
+      ]);
       if (failed.isCompleted) {
         throw StateError(await failed.future);
       }
@@ -1168,22 +1286,57 @@ final class ProcessSupervisor {
     _down.clear();
     _inVain = 0;
     _moveLogs(executable);
+    _outgoing.addAll(old);
     // Before the old ones are asked to stop: a tick that these leave out is
     // the first of the new ones.
-    for (final child in _children.values) {
-      _tell(child, _takenOver);
-    }
-    await _retire(old);
+    await Future.wait([
+      for (final MapEntry(key: index, value: child) in _children.entries)
+        _tellTakenOver(index, child),
+    ]);
+    await _retire([...old.where(_outgoing.contains)]);
     return Swapped(generation, watch.elapsed);
   }
 
+  /// The child [index] on [port] that [launching] starts for a swap; an error
+  /// once [failed], or when it has not started within the ready timeout
+  /// [since] the first one was asked for. One that starts after that is
+  /// stopped.
+  Future<Process> _launched(
+    Future<Process> launching,
+    int port,
+    int index,
+    Completer<String> failed,
+    Stopwatch since,
+  ) async {
+    final left = options.readyTimeout - since.elapsed;
+    final process = await Future.any<Process?>([
+      launching,
+      failed.future.then((_) => null),
+    ]).timeout(_atMost(options.readyTimeout, left), onTimeout: () => null);
+    if (process != null) {
+      return process;
+    }
+    launching.then((late) {
+      unawaited(late.exitCode.then((code) => _onExit(index, late, code)));
+      return _retireLate(port, late);
+    }).ignore();
+    throw failed.isCompleted
+        ? StateError(await failed.future)
+        : TimeoutException(
+            'process $index could not be started within '
+            '${readyTimeoutText(options.readyTimeout)} (SERVER_READY_TIMEOUT)',
+          );
+  }
+
   /// Stops [children], which no longer count as this server's, and waits
-  /// for them to exit: up to the shutdown timeout, then they are killed.
+  /// for them to exit: up to the shutdown timeout, then they are killed. One
+  /// that has not ended [_killAllowance] after that stays in [_outgoing].
   Future<void> _retire(List<Process> children) async {
     _outgoing.addAll(children);
     children.forEach(_drain);
     _finishIfStopped();
-    await Future.wait([for (final child in children) child.exitCode]).timeout(
+    final ended = Future.wait([for (final child in children) child.exitCode]);
+    await ended.timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
         for (final child in children) {
@@ -1194,7 +1347,19 @@ final class ProcessSupervisor {
             child.kill(ProcessSignal.sigkill);
           }
         }
-        return const <int>[];
+        return ended.timeout(
+          _killAllowance,
+          onTimeout: () {
+            for (final child in children) {
+              if (_outgoing.contains(child)) {
+                logger.error(
+                  'Process ${child.pid} still runs, though it was killed.',
+                );
+              }
+            }
+            return const <int>[];
+          },
+        );
       },
     );
   }
@@ -1218,6 +1383,8 @@ final class ProcessSupervisor {
           .get(options.host, port, path)
           .timeout(const Duration(seconds: 2));
       final token = _token;
+      // Its own answer counts, not that of the place it leads to.
+      request.followRedirects = false;
       request.headers.set(_tokenHeader, token);
       // The headers tell: the body, which may never end, is not read.
       final response = await request.close().timeout(
@@ -1258,16 +1425,17 @@ final class ProcessSupervisor {
 
   /// Waits until [port] answers [readinessPath] with 200 and the
   /// generation's [token] (or accepts a connection, without a path),
-  /// within [ServeOptions.readyTimeout]. The timeout names what it last
-  /// answered. It gives up once the generation has [failed].
+  /// within [ServeOptions.readyTimeout] [since] the first child was asked
+  /// for. The timeout names what it last answered. It gives up once the
+  /// generation has [failed].
   Future<void> _waitAnswering(
     int port,
     int index,
     String token,
     Completer<String> failed,
+    Stopwatch since,
   ) async {
-    final watch = Stopwatch()..start();
-    Duration left() => options.readyTimeout - watch.elapsed;
+    Duration left() => options.readyTimeout - since.elapsed;
     final path = readinessPath;
     String? last;
     final client = _probe();
@@ -1287,6 +1455,8 @@ final class ProcessSupervisor {
             final request = await client
                 .get(options.host, port, path)
                 .timeout(_atMost(const Duration(seconds: 2), left()));
+            // A page behind a redirect is there when nothing is ready.
+            request.followRedirects = false;
             request.headers.set(_tokenHeader, token);
             final response = await request.close().timeout(
               _atMost(const Duration(seconds: 5), left()),
@@ -1392,6 +1562,9 @@ final class SwapRolledBack extends SwapOutcome {
 /// What a [ProcessSupervisor] writes to a child that has taken over.
 const String _takenOver = 'taken over';
 
+/// What it writes before, to learn whether the child can be written to.
+const String _doYouHear = 'do you hear';
+
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
 /// stopped, crashed or was killed. The parent writes when a child that a swap
@@ -1412,9 +1585,10 @@ Future<void> Function() watchSupervisorParent(
   }
   final subscription = stdin.listen(
     (written) {
-      if (String.fromCharCodes(written).contains(_takenOver)) {
+      final words = String.fromCharCodes(written);
+      if (words.contains(_takenOver)) {
         onTakenOver?.call();
-      } else {
+      } else if (words.trim() != _doYouHear) {
         MemoryProbe.current.collect();
       }
     },

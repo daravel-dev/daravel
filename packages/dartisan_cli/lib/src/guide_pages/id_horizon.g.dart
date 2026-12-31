@@ -151,7 +151,8 @@ ditambahkan. `waits:` memberi queue target waktu tunggunya.
 ```
 
 Key pada `waits` berbentuk `connection:queue`, dan queue tanpa entri punya
-target waktu tunggu 60 detik. Map yang dipakai tanpa `waits:` hanya
+target waktu tunggu 60 detik. `Duration.zero` berarti tanpa target: tidak
+ada `LongWaitDetected` untuk queue itu, seperti di Laravel. Map yang dipakai tanpa `waits:` hanya
 menyebut `database:default`, dan key yang tidak dikerjakan supervisor mana
 pun menjadi peringatan konfigurasi: berikan `waits:` bila koneksi queue
 bukan `database` atau tidak ada supervisor yang mengerjakan `default`.
@@ -276,7 +277,8 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   ulang.
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
-  mengambil job lagi.
+  mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
+  selama dijeda.
 
 ### Di bawah orchestrator
 
@@ -349,6 +351,7 @@ batasan yang diketahui.
 | Yang terjadi | Worker | Job-nya |
 | :-- | :-- | :-- |
 | Job berjalan melewati batasnya (alasan `timeout`) | Dibunuh dan diganti | Seperti di atas; tidak pernah dihitung untuk `HORIZON_QUARANTINE_AFTER` |
+| Worker tidak selesai mem-boot aplikasinya dalam satu menit (alasan `boot`) | Dibunuh dan diganti setelah jeda di bawah | Ia belum mengambil job |
 | Worker yang menganggur tidak mengirim apa pun selama empat heartbeat (alasan `lease`) | Dibunuh dan diganti | Ia belum melaporkan job. Job yang sudah di-reserve tetapi belum dilaporkan kembali setelah `retry_after` |
 | Worker jatuh sendiri saat menjalankan job | Diganti | Langsung tersedia lagi. Job yang melakukannya `HORIZON_QUARANTINE_AFTER` kali dipindahkan ke `failed_jobs` dengan `JobQuarantinedException` dan keluar dari queue-nya; `queue:retry` menjalankannya lagi |
 | Proses melewati `HORIZON_MEMORY_LIMIT` | Diminta berhenti, dan diganti setelah ia keluar | Diselesaikan |
@@ -372,7 +375,8 @@ berhenti juga menunggunya bila queue atau store perlu waktu lebih lama dari
 sisa batas waktu shutdown (paling sedikit dua detik).
 
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
-yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
+yang dibunuh, jatuh, atau tidak dapat mem-boot aplikasinya berjalan setelah
+jeda: sebanyak detik jumlah worker
 yang hilang dengan cara itu dari supervisor itu dalam satu menit terakhir,
 dan satu menit bila lebih dari lima. Supervisor `auto` tidak menunggu jeda
 itu: evaluasi berikutnya menentukan ukuran pool lagi dari worker yang
@@ -382,7 +386,9 @@ tersisa: langsung naik sampai `minProcesses`, dan dari situ paling banyak
 Isolate yang dibunuh meninggalkan koneksi database-nya terbuka selama
 proses hidup. Pada PostgreSQL, MySQL, dan MariaDB master mengakhiri session
 itu lewat driver sebelum mengembalikan job, sehingga lock-nya dilepas;
-`HORIZON_IDLE_TX_TIMEOUT` adalah cadangan di sisi server. SQLite tidak
+`HORIZON_IDLE_TX_TIMEOUT` adalah cadangan di sisi server, dan satu-satunya
+untuk worker yang dibunuh saat boot-nya memblokir isolate: worker itu tidak
+pernah memberi tahu master tentang session-nya. SQLite tidak
 punya pemanggilan seperti itu, dan karena itulah SQLite hanya untuk
 development: setelah sebuah kill pada queue file SQLite, `dartisan horizon`
 menghentikan supervisor-nya, karena hanya proses baru yang melepas lock
@@ -419,7 +425,9 @@ menghapusnya.
 Setiap store menyimpan job yang selesai dan yang di-silence selama 60
 menit, job yang gagal dan job dari tag yang dipantau selama 7 hari, serta
 24 snapshot terakhir per nama job dan per queue. `withHorizon` tidak punya
-parameter untuk waktu-waktu ini.
+parameter untuk waktu-waktu ini. Store `database` menyimpan hitungan di balik
+snapshot-nya selama dua setengah jam: ambil snapshot sedikitnya setiap jam,
+atau ada job yang tidak terhitung.
 
 Store `database` dan `redis` memungkinkan dashboard di proses lain, atau di
 mesin lain, membaca yang dicatat worker. Keduanya menampung catatan dan
@@ -433,8 +441,11 @@ cocok untuk development. Setiap key store `redis` kecuali set tag yang
 dipantau kedaluwarsa dengan sendirinya.
 
 Snapshot metrik berisi, per nama job dan per queue, job yang selesai sejak
-snapshot sebelumnya dan rata-rata waktu jalannya. Horizon yang sedang
-berjalan mengambil satu snapshot saat `horizon:snapshot` memintanya:
+snapshot sebelumnya dan rata-rata waktu jalannya. Dengan
+`HORIZON_STORE=database`, sebuah snapshot menghitung job yang sudah ada saat
+snapshot sebelumnya diambil: snapshot pertama tidak menghitung apa pun, dan
+setiap job tampil satu snapshot kemudian. Horizon yang sedang berjalan
+mengambil satu snapshot saat `horizon:snapshot` memintanya:
 
 ```dart
 // routes/console.dart
@@ -536,10 +547,10 @@ route sebuah tab dashboard. Path berada di bawah
 | `horizon [--dashboard=[host]:port]` | Menjalankan supervisor di proses ini |
 | `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`; exit code 1 bila inactive |
 | `horizon:list` | Worker: nama, supervisor, queue, job yang diproses, sibuk; lalu percobaan terakhir yang dibunuh karena melewati timeout |
-| `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance |
+| `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |
 | `horizon:pause-supervisor <name>`, `horizon:continue-supervisor <name>` | Hal yang sama untuk satu supervisor |
-| `horizon:terminate [--wait]` | Worker menyelesaikan job-nya dan Horizon berhenti; `--wait` menunggu sampai inactive, paling lama 10 menit |
+| `horizon:terminate [--wait]` | Worker menyelesaikan job-nya dan Horizon berhenti; `--wait` menunggu sampai inactive, paling lama 10 menit. Perintah ini gagal bila sampai saat itu Horizon tidak menyatakan sudah berhenti, juga bila Horizon tidak lagi menulis statusnya: apakah worker-nya sudah selesai tidak diketahui |
 | `horizon:clear [--queue=default] [--connection=] [--force]` | Menghapus setiap job sebuah queue; di production hanya dengan `--force` |
 | `horizon:forget <id>`, `horizon:forget --all` | Menghapus satu job gagal, menurut id atau uuid, atau semuanya |
 | `horizon:snapshot` | Meminta Horizon yang berjalan mengambil snapshot metrik |

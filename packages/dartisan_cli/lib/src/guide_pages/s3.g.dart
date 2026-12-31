@@ -38,7 +38,7 @@ AWS_SECRET_ACCESS_KEY=...
 AWS_DEFAULT_REGION=ap-southeast-1
 AWS_BUCKET=my-app-files
 AWS_URL=https://cdn.example.com   # optional public base URL (a CDN)
-AWS_VISIBILITY=private            # or public: objects get x-amz-acl public-read
+AWS_VISIBILITY=private            # Daravel's own; public: objects get x-amz-acl public-read
 # AWS_SESSION_TOKEN=...           # temporary credentials
 ```
 
@@ -114,6 +114,16 @@ since S3 cannot append.
 `url(path)` is `AWS_URL/key` when `AWS_URL` is set and the bucket's own URL
 otherwise. It is only reachable when the object is public (bucket policy or
 `AWS_VISIBILITY=public`); for private objects use a temporary URL.
+
+### Moving from another disk
+
+`ReadThroughDisk(primary: s3, fallback: old)` serves the files of the old disk
+while they move: a file that the bucket lacks is read from the old disk and
+copied to the bucket, and writes go to the bucket. Meanwhile nothing else may
+write to the old disk, also not a Laravel application: a file replaced there
+while a read copies it leaves its older version in the bucket, and every later
+read gets that one. Both disks have to read a text alike (`get`): once a file is
+in the bucket, it is read as UTF-8.
 
 ## Streaming large files
 
@@ -202,7 +212,11 @@ The client sends the file with exactly the returned `headers`:
 
 ```dart
 // Flutter, package:http
-await http.put(Uri.parse(json['url']), headers: json['headers'], body: bytes);
+await http.put(
+  Uri.parse(json['url']),
+  headers: Map<String, String>.from(json['headers']),
+  body: bytes,
+);
 ```
 
 `contentType` and `contentLength` are part of the signature: S3 rejects an
@@ -284,10 +298,11 @@ A request may take `timeout` (5 minutes) to send its body and get its
 response headers, and a response body may go quiet for that long; past it
 the request is aborted or the body cut off with a `ConnectionException`
 (`isTimeout`), and the socket is not returned to the pool. A call that S3
-answers `500`, `502`, `503` (`SlowDown`) or `504`, or whose connection
-fails before any response, is sent again up to `retries` (3) more times
-after `retryDelay` (100 ms) doubled each time with jitter, as the AWS
-SDKs do; every call carries its whole body, so a resend is exact.
+answers `500`, `502`, `503` (`SlowDown`) or `504`, or `408` or `429` as
+other servers say it, or whose connection fails before any response, is sent
+again up to `retries` (3) more times after `retryDelay` (100 ms) doubled
+each time with jitter, as the AWS SDKs do; every call carries its whole
+body, so a resend is exact.
 
 ## Limits
 
@@ -297,6 +312,9 @@ SDKs do; every call carries its whole body, so a resend is exact.
   instance roles and web identity tokens are not read yet.
 - Every part but the last of a multipart upload must be at least 5 MiB;
   `S3Disk(..., partSize: ...)` changes the 8 MiB default.
+- A multipart upload has at most 10,000 parts, which is about 78 GiB with the
+  default. For a larger file give a larger `partSize`; each upload keeps one
+  part in memory.
 
 ## Laravel equivalents
 

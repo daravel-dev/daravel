@@ -17,6 +17,7 @@ Available commands:
   lint                  Check the project with the Daravel lint rules and registries.
   list                  List the commands.
   migrate               Run the pending database migrations.
+  profile               Show where the time of one route goes: queries, CPU and waiting.
   self-update           Update the global dartisan.
   serve                 Serve the application over HTTP.
   sponsor               How to support Daravel, and the sponsor lines.

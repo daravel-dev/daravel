@@ -8,7 +8,7 @@ final BigInt p256Order = BigInt.parse(
 );
 
 /// The prime `p` of P-256's field.
-final BigInt _prime = BigInt.parse(
+final BigInt p256Prime = BigInt.parse(
   'ffffffff00000001000000000000000000000000ffffffffffffffffffffffff',
   radix: 16,
 );
@@ -72,15 +72,15 @@ bool p256IsPublicKey(List<int> point) {
   }
   final x = p256Integer(point.sublist(1, 33));
   final y = p256Integer(point.sublist(33));
-  if (x >= _prime || y >= _prime) {
+  if (x >= p256Prime || y >= p256Prime) {
     return false;
   }
-  return (y * y - _rightSide(x)) % _prime == BigInt.zero;
+  return (y * y - _rightSide(x)) % p256Prime == BigInt.zero;
 }
 
 /// `x³ - 3x + b`, mod p.
 BigInt _rightSide(BigInt x) =>
-    (x.modPow(BigInt.from(3), _prime) - BigInt.from(3) * x + _b) % _prime;
+    (x.modPow(BigInt.from(3), p256Prime) - BigInt.from(3) * x + _b) % p256Prime;
 
 /// Whether [scalar] is a P-256 private key: 32 bytes for a number from 1
 /// to n - 1.
@@ -102,16 +102,16 @@ bool p256IsPrivateKey(List<int> scalar) {
 /// square root is a power.
 Uint8List? _decompress(List<int> point) {
   final x = p256Integer(point.sublist(1));
-  if (x >= _prime) {
+  if (x >= p256Prime) {
     return null;
   }
   final right = _rightSide(x);
-  var y = right.modPow((_prime + BigInt.one) >> 2, _prime);
-  if ((y * y) % _prime != right) {
+  var y = right.modPow((p256Prime + BigInt.one) >> 2, p256Prime);
+  if ((y * y) % p256Prime != right) {
     return null;
   }
   if (y.isOdd != (point[0] == 0x03)) {
-    y = (_prime - y) % _prime;
+    y = (p256Prime - y) % p256Prime;
   }
   return Uint8List.fromList([0x04, ...p256Bytes(x), ...p256Bytes(y)]);
 }

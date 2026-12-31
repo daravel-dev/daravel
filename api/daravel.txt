@@ -784,6 +784,7 @@ ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <Str
 ctor EmbeddedWorkers.new(logger:) required Logger
 ctor EmbeddedWorkers.new(queueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
+ctor EmbeddedWorkers.new(terminateSession:) optional Future<bool> Function(String, String, bool Function())?
 ctor EmptyBody.new const generative
 ctor EncodingRule.new const generative
 ctor EncodingRule.new(0) required String
@@ -1778,6 +1779,9 @@ ctor PgAlarm.new(0) required int Function(int)
 ctor PgCancelBudget.new generative
 ctor PgReadHistory.new generative
 ctor PgRoundTrip.new generative
+ctor PhpEnum.new const generative
+ctor PhpEnum.new(0) required String
+ctor PhpEnum.new(1) required String
 ctor PhpJsonEncoder.new const generative
 ctor PhpJsonEncoder.new(emptyMapsAsArrays:) optional bool = true
 ctor PhpJsonEncoder.new(escapeSlashes:) optional bool = true
@@ -1849,6 +1853,8 @@ ctor PreventRequestsDuringMaintenance.using generative
 ctor PreventRequestsDuringMaintenance.using(0) required MaintenanceModeDriver
 ctor PreventRequestsDuringMaintenance.using(checkInterval:) optional Duration = const Duration(seconds: 1)
 ctor PreventRequestsDuringMaintenance.using(except:) optional Set<String> = const <String>{}
+ctor PreventRequestsDuringMaintenance.using(readTimeout:) optional Duration = const Duration(seconds: 5)
+ctor PrioritizedMiddleware.new generative
 ctor PrioritizedService.new generative
 ctor Process.new generative
 ctor ProcessCacheService.new generative
@@ -2350,6 +2356,7 @@ ctor RuleBuilder.new generative
 ctor RuleBuilder.new(0) optional Iterable<Rule> = const []
 ctor RuleParser.new generative
 ctor Rules.new generative
+ctor RunsAfterBindings.new generative
 ctor RunsBeforeBindings.new generative
 ctor SameRule.differentFrom const generative
 ctor SameRule.differentFrom(0) required String
@@ -2457,6 +2464,7 @@ ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServeOptions.new(reportForcedStop:) optional bool = false
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
+ctor ServeOptions.new(sendTimeout:) optional Duration = const Duration(seconds: 300)
 ctor ServeOptions.new(shared:) optional bool = true
 ctor ServeOptions.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServerEngine.new generative
@@ -3554,6 +3562,7 @@ lib daravel.dart MiddlewareExplanation
 lib daravel.dart MiddlewareFactory
 lib daravel.dart MiddlewareOrigin
 lib daravel.dart MiddlewarePipeline
+lib daravel.dart MiddlewarePriority
 lib daravel.dart MiddlewareRegistry
 lib daravel.dart MiddlewareStatus
 lib daravel.dart MiddlewareToken
@@ -3630,6 +3639,7 @@ lib daravel.dart PendingDispatch
 lib daravel.dart PendingMail
 lib daravel.dart PendingRequest
 lib daravel.dart PersonalAccessToken
+lib daravel.dart PhpEnum
 lib daravel.dart PhpJsonEncoder
 lib daravel.dart PhpObject
 lib daravel.dart Policy
@@ -3649,6 +3659,7 @@ lib daravel.dart PresentRule
 lib daravel.dart PresignedPost
 lib daravel.dart PresignedRequest
 lib daravel.dart PreventRequestsDuringMaintenance
+lib daravel.dart PrioritizedMiddleware
 lib daravel.dart PrioritizedService
 lib daravel.dart ProcessCacheService
 lib daravel.dart ProcessRateLimitStore
@@ -3772,7 +3783,9 @@ lib daravel.dart RuleBuilder
 lib daravel.dart RuleChain
 lib daravel.dart RuleParser
 lib daravel.dart Rules
+lib daravel.dart RunsAfterBindings
 lib daravel.dart RunsBeforeBindings
+lib daravel.dart SafeDirectories
 lib daravel.dart SameRule
 lib daravel.dart Schedule
 lib daravel.dart ScheduleCommandRunner
@@ -4018,6 +4031,7 @@ lib daravel.dart jsonDate
 lib daravel.dart jsonTypeOf
 lib daravel.dart laravelErrorResponse
 lib daravel.dart laravelImplicitRules
+lib daravel.dart listDirectory
 lib daravel.dart listReplicaGenerations
 lib daravel.dart liveDoctorAccess
 lib daravel.dart looksPhpSerialized
@@ -4297,6 +4311,7 @@ lib database_driver.dart SeenEnds
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
+lib database_driver.dart diagnosisLine
 lib database_driver.dart fullServerWarning
 lib database_driver.dart never
 lib database_driver.dart pgNow
@@ -4360,9 +4375,11 @@ lib foundation.dart Logger
 lib foundation.dart LoggingConfig
 lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
+lib foundation.dart PhpEnum
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
 lib foundation.dart RawSocketOpener
+lib foundation.dart SafeDirectories
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
@@ -4389,6 +4406,7 @@ lib foundation.dart escapeHtml
 lib foundation.dart inject
 lib foundation.dart isSensitiveKeyName
 lib foundation.dart jsonDate
+lib foundation.dart listDirectory
 lib foundation.dart looksPhpSerialized
 lib foundation.dart maybeInject
 lib foundation.dart normalizeKeyName
@@ -4530,6 +4548,7 @@ lib http.dart MiddlewareExplanation
 lib http.dart MiddlewareFactory
 lib http.dart MiddlewareOrigin
 lib http.dart MiddlewarePipeline
+lib http.dart MiddlewarePriority
 lib http.dart MiddlewareRegistry
 lib http.dart MiddlewareStatus
 lib http.dart MiddlewareToken
@@ -4543,6 +4562,7 @@ lib http.dart PayloadTooLargeHttpException
 lib http.dart PendingRequest
 lib http.dart PreparedResponsable
 lib http.dart PreventRequestsDuringMaintenance
+lib http.dart PrioritizedMiddleware
 lib http.dart ProcessRateLimitStore
 lib http.dart ProvidesSolution
 lib http.dart RadixTree
@@ -4579,6 +4599,7 @@ lib http.dart RoutePatterns
 lib http.dart RouteRejection
 lib http.dart RouteResponse
 lib http.dart Router
+lib http.dart RunsAfterBindings
 lib http.dart RunsBeforeBindings
 lib http.dart SecurityHeadersMiddleware
 lib http.dart ServeOptions
@@ -5402,6 +5423,7 @@ member AuthenticateMiddleware.guards field final List<String>
 member AuthenticateMiddleware.handle method -> Future<Response>
 member AuthenticateMiddleware.handle(0) required Request
 member AuthenticateMiddleware.handle(1) required Future<Response> Function(Request)
+member AuthenticateMiddleware.priority getter -> MiddlewarePriority
 member AuthenticationException.guards field final List<String>
 member AuthenticationException.prettyJson getter -> bool
 member AuthenticationException.redirectTo field final String?
@@ -5451,6 +5473,7 @@ member AuthorizationGate.policy(0) required Policy<T>
 member AuthorizationGate.policyFor method -> Policy<Object>?
 member AuthorizationGate.policyFor(0) required Object?
 member AuthorizeMiddleware.ability field final String
+member AuthorizeMiddleware.boundParameters getter -> List<String>
 member AuthorizeMiddleware.handle method -> Future<Response>
 member AuthorizeMiddleware.handle(0) required Request
 member AuthorizeMiddleware.handle(1) required Future<Response> Function(Request)
@@ -6427,6 +6450,7 @@ member ClientSockets.openerFor static method -> Future<RawSocket> Function(Objec
 member ClientSockets.openerFor(0) required Object
 member ClientSockets.openerFor(client:) required String
 member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.overridden static getter -> bool
 member ClientSockets.use static method -> void
 member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.use(log:) optional void Function(String)?
@@ -7955,6 +7979,7 @@ member EmbeddedWorkers.send(1) required Object?
 member EmbeddedWorkers.start method -> Future<void>
 member EmbeddedWorkers.stop method -> Future<void>
 member EmbeddedWorkers.stop(timeout:) optional Duration = const Duration(seconds: 30)
+member EmbeddedWorkers.terminateSession field final Future<bool> Function(String, String, bool Function())?
 member EncodingRule.encoding field final String
 member EncodingRule.knownToPhp field static const Set<String>
 member EncodingRule.name getter -> String
@@ -8147,6 +8172,7 @@ member ExceptionHandler.render method <T extends Object> -> void
 member ExceptionHandler.render(0) required FutureOr<Response?> Function(T, Request)
 member ExceptionHandler.report method <T extends Object> -> void
 member ExceptionHandler.report(0) required FutureOr<void> Function(T, StackTrace, Request)
+member ExceptionHandler.reportTimeout field var Duration
 member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
@@ -10368,6 +10394,11 @@ member MiddlewarePipeline.run(0) required List<Middleware>
 member MiddlewarePipeline.run(1) required Request
 member MiddlewarePipeline.run(2) required Future<Response> Function(Request)
 member MiddlewarePipeline.run(rescue:) optional Future<Response> Function(Object, StackTrace, Request)?
+member MiddlewarePriority.authenticate value
+member MiddlewarePriority.authenticateSession value
+member MiddlewarePriority.encryptCookies value
+member MiddlewarePriority.startSession value
+member MiddlewarePriority.throttle value
 member MiddlewareRegistry.alias method -> void
 member MiddlewareRegistry.alias(0) required String
 member MiddlewareRegistry.alias(1) required Middleware
@@ -10435,6 +10466,7 @@ member Migrator.locked(onWait:) optional void Function()?
 member Migrator.migrations field final List<Migration>
 member Migrator.reset method -> Future<List<String>>
 member Migrator.rollback method -> Future<List<String>>
+member Migrator.rollback(migrations:) optional int?
 member Migrator.rollback(steps:) optional int = 1
 member Migrator.run method -> Future<List<String>>
 member Migrator.status method -> Future<List<MigrationStatus>>
@@ -10531,7 +10563,7 @@ member Model.keyForSaveQuery getter -> Object?
 member Model.load method -> Future<Model>
 member Model.load(0) required Object
 member Model.loadMissing method -> Future<Model>
-member Model.loadMissing(0) required List<String>
+member Model.loadMissing(0) required List<Object>
 member Model.makeHidden method -> Model
 member Model.makeHidden(0) required List<String>
 member Model.makeVisible method -> Model
@@ -10903,7 +10935,7 @@ member ModelQuery.orWhereDoesntHave method -> ModelQuery<T>
 member ModelQuery.orWhereDoesntHave(0) required Object
 member ModelQuery.orWhereDoesntHave(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.orWhereDoesntHaveMorph method -> ModelQuery<T>
-member ModelQuery.orWhereDoesntHaveMorph(0) required String
+member ModelQuery.orWhereDoesntHaveMorph(0) required Object
 member ModelQuery.orWhereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereExists method -> ModelQuery<T>
@@ -10914,7 +10946,7 @@ member ModelQuery.orWhereHas method -> ModelQuery<T>
 member ModelQuery.orWhereHas(0) required Object
 member ModelQuery.orWhereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.orWhereHasMorph method -> ModelQuery<T>
-member ModelQuery.orWhereHasMorph(0) required String
+member ModelQuery.orWhereHasMorph(0) required Object
 member ModelQuery.orWhereHasMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.orWhereHasMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.orWhereIn method -> ModelQuery<T>
@@ -10973,6 +11005,10 @@ member ModelQuery.orWhereTodayOrAfter method -> ModelQuery<T>
 member ModelQuery.orWhereTodayOrAfter(0) required Object
 member ModelQuery.orWhereTodayOrBefore method -> ModelQuery<T>
 member ModelQuery.orWhereTodayOrBefore(0) required Object
+member ModelQuery.orWhereVectorDistanceLessThan method -> ModelQuery<T>
+member ModelQuery.orWhereVectorDistanceLessThan(0) required String
+member ModelQuery.orWhereVectorDistanceLessThan(1) required List<num>
+member ModelQuery.orWhereVectorDistanceLessThan(2) required double
 member ModelQuery.orWhereYear method -> ModelQuery<T>
 member ModelQuery.orWhereYear(0) required String
 member ModelQuery.orWhereYear(1) required Object
@@ -11011,6 +11047,10 @@ member ModelQuery.selectRaw(0) required String
 member ModelQuery.selectRaw(1) optional List<Object?> = const []
 member ModelQuery.selectVector method -> ModelQuery<T>
 member ModelQuery.selectVector(0) required String
+member ModelQuery.selectVectorDistance method -> ModelQuery<T>
+member ModelQuery.selectVectorDistance(0) required String
+member ModelQuery.selectVectorDistance(1) required List<num>
+member ModelQuery.selectVectorDistance(alias:) optional String?
 member ModelQuery.sharedLock method -> ModelQuery<T>
 member ModelQuery.simplePaginate method -> Future<SimplePaginator<T>>
 member ModelQuery.simplePaginate(page:) optional int?
@@ -11074,7 +11114,7 @@ member ModelQuery.whereDoesntHave method -> ModelQuery<T>
 member ModelQuery.whereDoesntHave(0) required Object
 member ModelQuery.whereDoesntHave(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.whereDoesntHaveMorph method -> ModelQuery<T>
-member ModelQuery.whereDoesntHaveMorph(0) required String
+member ModelQuery.whereDoesntHaveMorph(0) required Object
 member ModelQuery.whereDoesntHaveMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereDoesntHaveMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereExists method -> ModelQuery<T>
@@ -11086,7 +11126,7 @@ member ModelQuery.whereHas(0) required Object
 member ModelQuery.whereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.whereHas(2) optional String = 'AND'
 member ModelQuery.whereHasMorph method -> ModelQuery<T>
-member ModelQuery.whereHasMorph(0) required String
+member ModelQuery.whereHasMorph(0) required Object
 member ModelQuery.whereHasMorph(1) required List<ModelDefinition<Model>>
 member ModelQuery.whereHasMorph(2) optional void Function(ModelQuery<Model>, ModelDefinition<Model>)?
 member ModelQuery.whereIn method -> ModelQuery<T>
@@ -11154,6 +11194,10 @@ member ModelQuery.whereTodayOrAfter method -> ModelQuery<T>
 member ModelQuery.whereTodayOrAfter(0) required Object
 member ModelQuery.whereTodayOrBefore method -> ModelQuery<T>
 member ModelQuery.whereTodayOrBefore(0) required Object
+member ModelQuery.whereVectorDistanceLessThan method -> ModelQuery<T>
+member ModelQuery.whereVectorDistanceLessThan(0) required String
+member ModelQuery.whereVectorDistanceLessThan(1) required List<num>
+member ModelQuery.whereVectorDistanceLessThan(2) required double
 member ModelQuery.whereVectorSimilarTo method -> ModelQuery<T>
 member ModelQuery.whereVectorSimilarTo(0) required String
 member ModelQuery.whereVectorSimilarTo(1) required List<num>
@@ -11182,7 +11226,7 @@ member ModelQuery.withSum(0) required Object
 member ModelQuery.withSum(1) required Object
 member ModelQuery.withTrashed method -> ModelQuery<T>
 member ModelQuery.withWhereHas method -> ModelQuery<T>
-member ModelQuery.withWhereHas(0) required String
+member ModelQuery.withWhereHas(0) required Object
 member ModelQuery.withWhereHas(1) optional void Function(ModelQuery<Model>)?
 member ModelQuery.with_ method -> ModelQuery<T>
 member ModelQuery.with_(0) required Object
@@ -11370,6 +11414,8 @@ member MySqlSchemaGrammar.compileChange(1) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumn method -> String
 member MySqlSchemaGrammar.compileColumn(0) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumns method -> String
+member MySqlSchemaGrammar.compileCreate method -> List<String>
+member MySqlSchemaGrammar.compileCreate(0) required Blueprint
 member MySqlSchemaGrammar.compileDropForeign method -> String
 member MySqlSchemaGrammar.compileDropForeign(0) required String
 member MySqlSchemaGrammar.compileDropForeign(1) required String
@@ -11648,6 +11694,7 @@ member PendingMail.cc(0) required Object
 member PendingMail.later method -> Future<void>
 member PendingMail.later(0) required Duration
 member PendingMail.later(1) required Mailable
+member PendingMail.later(connection:) optional String?
 member PendingMail.later(queue:) optional String?
 member PendingMail.queue method -> Future<void>
 member PendingMail.queue(0) required Mailable
@@ -11779,6 +11826,12 @@ member PgReadHistory.wasLong(0) required int
 member PgRoundTrip.time getter -> int
 member PgRoundTrip.without method -> int
 member PgRoundTrip.without(0) required int
+member PhpEnum.== operator -> bool
+member PhpEnum.==(0) required Object
+member PhpEnum.caseName field final String
+member PhpEnum.className field final String
+member PhpEnum.hashCode getter -> int
+member PhpEnum.toString method -> String
 member PhpJsonEncoder.convert method -> String
 member PhpJsonEncoder.convert(0) required Object?
 member PhpJsonEncoder.emptyMapsAsArrays field final bool
@@ -11944,6 +11997,7 @@ member PostgresQueryGrammar.compileInsert(1) required List<Map<String, Object?>>
 member PostgresQueryGrammar.compileInsert(ignore:) optional bool = false
 member PostgresQueryGrammar.compileTruncate method -> CompiledQuery
 member PostgresQueryGrammar.compileTruncate(0) required String
+member PostgresQueryGrammar.compileTruncate(cascade:) optional bool = false
 member PostgresQueryGrammar.compileUpsert method -> CompiledQuery
 member PostgresQueryGrammar.compileUpsert(0) required String
 member PostgresQueryGrammar.compileUpsert(1) required List<Map<String, Object?>>
@@ -12046,10 +12100,12 @@ member PreventRequestsDuringMaintenance.hasValidBypassCookie static method -> bo
 member PreventRequestsDuringMaintenance.hasValidBypassCookie(0) required Request
 member PreventRequestsDuringMaintenance.hasValidBypassCookie(1) required String
 member PreventRequestsDuringMaintenance.mode getter -> MaintenanceMode
+member PreventRequestsDuringMaintenance.readTimeout field final Duration
 member PreventRequestsDuringMaintenance.refreshAfter static method -> String?
 member PreventRequestsDuringMaintenance.refreshAfter(0) required Object?
 member PreventRequestsDuringMaintenance.retryAfter static method -> String?
 member PreventRequestsDuringMaintenance.retryAfter(0) required Object?
+member PrioritizedMiddleware.priority abstract getter -> MiddlewarePriority
 member PrioritizedService.bulkOperations getter -> Set<String>
 member PrioritizedService.priority abstract getter -> CoordinatorPriority
 member PrioritizedService.priorityFor method -> CoordinatorPriority
@@ -12697,6 +12753,7 @@ member QueryBuilder.tap(0) required void Function(QueryBuilder)
 member QueryBuilder.toRawSql method -> String
 member QueryBuilder.toSql method -> String
 member QueryBuilder.truncate method -> Future<void>
+member QueryBuilder.truncate(cascade:) optional bool = false
 member QueryBuilder.union method -> QueryBuilder
 member QueryBuilder.union(0) required Subquery
 member QueryBuilder.union(all:) optional bool = false
@@ -13498,7 +13555,7 @@ member Request.applyForwarded(ips:) optional List<String>?
 member Request.applyForwarded(port:) optional int?
 member Request.applyForwarded(scheme:) optional String?
 member Request.applyForwardedId method -> bool
-member Request.attributes field final Map<String, Object?>
+member Request.attributes field late final Map<String, Object?>
 member Request.bearerToken method -> String?
 member Request.bindRoute method -> void
 member Request.bindRoute(0) required RouteEntry
@@ -13619,7 +13676,8 @@ member Request.replace method -> void
 member Request.replace(0) required Map<String, Object?>
 member Request.replaceCookies method -> void
 member Request.replaceCookies(0) required Map<String, String>
-member Request.requestIdTrustHeader field var String?
+member Request.requestIdTrustHeader getter -> String?
+member Request.requestIdTrustHeader= setter String?
 member Request.route getter -> RouteEntry?
 member Request.routeParams getter -> Map<String, String>
 member Request.scheme getter -> String
@@ -15176,6 +15234,12 @@ member Rules.whenInput static method -> Rule
 member Rules.whenInput(0) required bool Function(Map<String, Object?>)
 member Rules.whenInput(1) required List<Rule>
 member Rules.whenInput(otherwise:) optional List<Rule> = const []
+member RunsAfterBindings.boundParameters abstract getter -> List<String>
+member SafeDirectories.createDirectory method -> Directory
+member SafeDirectories.createDirectory(0) required String
+member SafeDirectories.getCurrentDirectory method -> Directory
+member SafeDirectories.getSystemTempDirectory method -> Directory
+member SafeDirectories.install static method -> void
 member SameRule.name getter -> String
 member SameRule.negate field final bool
 member SameRule.other field final String
@@ -15292,6 +15356,7 @@ member ScheduledTask.onSuccess(0) required FutureOr<void> Function()
 member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
+member ScheduledTask.passesFilters(at:) optional DateTime?
 member ScheduledTask.quarterly method -> ScheduledTask
 member ScheduledTask.quarterlyOn method -> ScheduledTask
 member ScheduledTask.quarterlyOn(0) optional int = 1
@@ -15667,6 +15732,7 @@ member ServeOptions.port field final int
 member ServeOptions.readyTimeout field final Duration
 member ServeOptions.reportForcedStop field final bool
 member ServeOptions.requestTimeout field final Duration?
+member ServeOptions.sendTimeout field final Duration
 member ServeOptions.shared field final bool
 member ServeOptions.shutdownTimeout field final Duration
 member ServerEngine.acceptedConnections getter -> int
@@ -15945,6 +16011,7 @@ member SqlBindings.expand static method -> (String, List<Object?>)
 member SqlBindings.expand(0) required String
 member SqlBindings.expand(1) required Object?
 member SqlBindings.expand(2) required String Function(int)
+member SqlBindings.expand(dialect:) optional SqlDialect?
 member SqlDialect.isMySqlFamily getter -> bool
 member SqlDialect.mariadb value
 member SqlDialect.mysql value
@@ -15988,6 +16055,7 @@ member SqliteDriver.select(0) required String
 member SqliteDriver.select(1) optional List<Object?> = const <Object?>[]
 member SqliteDriver.transaction method <T> -> Future<T>
 member SqliteDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member SqliteDriver.transaction(timeout:) optional Duration?
 member SqliteDriver.unprepared method -> Future<void>
 member SqliteDriver.unprepared(0) required String
 member SqliteQueryGrammar.compileLimitOffset method -> String
@@ -16526,6 +16594,7 @@ member ThrottleMiddleware.limiter field final RateLimiter?
 member ThrottleMiddleware.limiterName field final String?
 member ThrottleMiddleware.maxAttempts field final int
 member ThrottleMiddleware.prefix field final String
+member ThrottleMiddleware.priority getter -> MiddlewarePriority
 member ThrottleMiddleware.userKeyResolver field final FutureOr<Object?> Function(Request)?
 member ThrottledReporter.call method -> void
 member ThrottledReporter.call(0) required Object
@@ -17178,6 +17247,8 @@ top describeRelation(0) required Relation<Model>
 top detectMimeType function -> String
 top detectMimeType(0) required List<int>
 top detectMimeType(readAt:) optional List<int>? Function(int, int)?
+top diagnosisLine function -> String
+top diagnosisLine(0) required Object
 top div function -> Element
 top div(0) required List<Object?>
 top div(attributes:) optional Map<String, Object?> = const {}
@@ -17348,6 +17419,10 @@ top link(classes:) optional String?
 top link(href:) required String
 top link(id:) optional String?
 top link(rel:) required String
+top listDirectory function -> Stream<FileSystemEntity>
+top listDirectory(0) required Directory
+top listDirectory(followLinks:) optional bool = true
+top listDirectory(recursive:) optional bool = false
 top listReplicaGenerations function -> Future<List<String>>
 top listReplicaGenerations(0) required Disk
 top listReplicaGenerations(1) required String
@@ -17695,11 +17770,11 @@ type AuthScope abstract final class
 type AuthState final class
 type Authenticatable abstract interface class
 type AuthenticatableModel base mixin on Model implements Authenticatable
-type AuthenticateMiddleware final class implements Middleware, RunsBeforeBindings
+type AuthenticateMiddleware final class implements Middleware, PrioritizedMiddleware
 type AuthenticationException final class extends HttpException
 type AuthorizationException final class extends HttpException
 type AuthorizationGate final class
-type AuthorizeMiddleware final class implements Middleware
+type AuthorizeMiddleware final class implements RunsAfterBindings
 type BadRequestHttpException final class extends HttpException
 type BailRule final class extends Rule
 type Base64Rule final class extends Rule
@@ -18150,7 +18225,7 @@ type MatchPredicate <T extends Object> typedef bool Function(T, Map<String, Stri
 type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
-type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
+type MemoryDisk final class implements Disk, TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
@@ -18171,6 +18246,7 @@ type MiddlewareExplanation final class
 type MiddlewareFactory typedef Middleware Function(List<String>)
 type MiddlewareOrigin enum
 type MiddlewarePipeline final class
+type MiddlewarePriority enum
 type MiddlewareRegistry final class
 type MiddlewareStatus enum
 type MiddlewareToken extension type (String) implements String
@@ -18252,6 +18328,7 @@ type PgAlarm final class
 type PgCancelBudget final class
 type PgReadHistory final class
 type PgRoundTrip final class
+type PhpEnum final class
 type PhpJsonEncoder final class
 type PhpObject final class
 type Policy <T extends Object> abstract class
@@ -18271,6 +18348,7 @@ type PresentRule final class extends Rule
 type PresignedPost final class
 type PresignedRequest final class
 type PreventRequestsDuringMaintenance final class implements Middleware
+type PrioritizedMiddleware abstract interface class implements RunsBeforeBindings
 type PrioritizedService abstract mixin class
 type Process abstract final class
 type ProcessCacheService final class with PrioritizedService implements TypedCoordinatorService<LockMessage>
@@ -18405,7 +18483,9 @@ type RuleBuilder final class
 type RuleChain extension on Rule
 type RuleParser abstract final class
 type Rules abstract final class
+type RunsAfterBindings abstract interface class implements Middleware
 type RunsBeforeBindings abstract interface class implements Middleware
+type SafeDirectories final class extends IOOverrides
 type SameRule final class extends Rule
 type SavepointExecutor abstract interface class
 type Schedule final class
@@ -18523,7 +18603,7 @@ type TerminableMiddleware abstract interface class implements Middleware
 type TextColumnConditions <M extends Model> extension on ModelColumn<M, String?>
 type TextNode final class extends HtmlNode
 type TextPayload final class extends IsolatePayload
-type ThrottleMiddleware final class implements RunsBeforeBindings
+type ThrottleMiddleware final class implements PrioritizedMiddleware
 type ThrottleRequestsException final class extends HttpException
 type ThrottleResponseBuilder typedef Response Function(Request, Map<String, String>)
 type ThrottledReporter final class

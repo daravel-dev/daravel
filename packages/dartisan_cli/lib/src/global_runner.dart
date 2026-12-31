@@ -11,6 +11,7 @@ import 'check_command.dart';
 import 'console/console.dart';
 import 'console/nudges.dart';
 import 'console/runner_console.dart';
+import 'e2e.dart';
 import 'generator.dart';
 import 'make_commands.dart';
 import 'model_sync_entry.dart';
@@ -112,9 +113,14 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     return _fromSource.contains(command) || _generators.contains(command);
   }
 
+  /// The command that [args] name: `--no-color` and `--ansi` may stand before
+  /// it.
   static String? _command(List<String> args) {
-    final first = args.firstOrNull;
-    return first == 'help' && args.length > 1 ? args[1] : first;
+    Iterable<String> named(Iterable<String> args) =>
+        args.skipWhile((arg) => arg.startsWith('-'));
+    final names = named(args);
+    final first = names.firstOrNull;
+    return first == 'help' ? named(names.skip(1)).firstOrNull ?? first : first;
   }
 
   static const Set<String> _globalOnly = {'new', 'upgrade', 'self-update'};
@@ -132,6 +138,7 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     MakeRequestCommand(),
     MakeMiddlewareCommand(),
     MakeJobCommand(),
+    MakeE2eCommand(),
     ...extraMakeCommands(),
   ];
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -145,13 +146,22 @@ final class UpstreamProxy {
       } else if (chunked) {
         sending.headers.chunkedTransferEncoding = true;
       }
-      // One deadline for sending the body and getting the answer.
+      // One deadline for sending the body and getting the answer. Asked
+      // first: past it, nothing is sent.
+      final left = _left(deadline);
       answer = await Future<HttpClientResponse>(() async {
+        _left(deadline); // Other work may have come before this.
         if ((length ?? 0) > 0 || (length == null && chunked)) {
           await sending.addStream(request.bodyStream());
         }
         return sending.close();
-      }).timeout(_left(deadline));
+      }).timeout(left);
+      if (answer.statusCode < 200) {
+        // A 103, say: dart:io gives it as the answer, and not the one behind
+        // it. Its connection is of no more use.
+        _closeUnread(answer);
+        throw const HttpException(502, 'Bad Gateway');
+      }
       answered = true;
     } on TimeoutException {
       throw const HttpException(504, 'Gateway Timeout');
@@ -207,6 +217,14 @@ final class UpstreamProxy {
     );
   }
 
+  /// Closes the connection of [answer], whose body nobody reads.
+  static void _closeUnread(HttpClientResponse answer) => unawaited(
+    answer.detachSocket().then<void>(
+      (socket) => socket.destroy(),
+      onError: (Object _) {},
+    ),
+  );
+
   /// What is left of [timeout] since [started]; throws once it is spent.
   Duration _left(Stopwatch started) {
     final left = timeout - started.elapsed;
@@ -258,7 +276,12 @@ final class UpstreamProxy {
         ..set(ShadowParityRunner.header, '1')
         // A body to compare, not to decompress.
         ..set(HttpHeaders.acceptEncodingHeader, 'identity');
-      final answer = await sending.close().timeout(_left(deadline));
+      final left = _left(deadline); // First: past it, nothing is sent.
+      final answer = await sending.close().timeout(left);
+      if (answer.statusCode < 200) {
+        _closeUnread(answer); // As in [forward].
+        return null;
+      }
       final body = BytesBuilder(copy: false);
       // One deadline for the whole answer: a timeout of the stream would
       // start anew with every chunk.
@@ -305,6 +328,11 @@ final class UpstreamProxy {
   }
 
   void _copyRequestHeaders(Request request, HttpHeaders out) {
+    // Those that dart:io has set by itself: a client that did not ask for
+    // gzip would get it, and Laravel see two user agents.
+    out
+      ..removeAll(HttpHeaders.acceptEncodingHeader)
+      ..removeAll(HttpHeaders.userAgentHeader);
     final dropped = _connectionHeaders(request.headers.all('connection'));
     for (final MapEntry(key: name, value: values) in request.headers.entries) {
       if (name == 'host') {
@@ -324,7 +352,7 @@ final class UpstreamProxy {
         continue;
       }
       for (final value in values) {
-        out.add(name, value, preserveHeaderCase: true);
+        out.add(name, _ascii(value), preserveHeaderCase: true);
       }
     }
     // What the client sent through any proxy in front, then this hop; not
@@ -336,7 +364,7 @@ final class UpstreamProxy {
     out
       ..set(
         'x-forwarded-for',
-        chain == null || chain.isEmpty ? peer : '$chain, $peer',
+        chain == null || chain.isEmpty ? peer : '${_ascii(chain)}, $peer',
       )
       ..set('x-forwarded-proto', request.scheme)
       ..set('x-forwarded-host', request.host);
@@ -344,6 +372,27 @@ final class UpstreamProxy {
         ? request.uri.port
         : (request.scheme == 'https' ? 443 : 80);
     out.set('x-forwarded-port', '$port');
+  }
+
+  /// [value] with each byte past ASCII as `%XX`: dart:io sends none, and
+  /// throws. In a cookie, where browsers send what a script has set, PHP
+  /// reads the same.
+  static String _ascii(String value) {
+    final units = value.codeUnits;
+    if (!units.any((unit) => unit > 0x7f)) {
+      return value;
+    }
+    // A header that came from a client has a byte in each unit.
+    final bytes = units.any((unit) => unit > 0xff) ? utf8.encode(value) : units;
+    final result = StringBuffer();
+    for (final byte in bytes) {
+      if (byte > 0x7f) {
+        result.write('%${byte.toRadixString(16).toUpperCase()}');
+      } else {
+        result.writeCharCode(byte);
+      }
+    }
+    return result.toString();
   }
 
   /// Closes the connections to the upstream.

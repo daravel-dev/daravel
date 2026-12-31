@@ -44,4 +44,56 @@ void main() {
     broken = false;
     expect(await validator.passes(), isTrue);
   });
+
+  group('validate() gives what its own run read, also when the next begins '
+      'before its caller goes on', () {
+    var hidden = true;
+    setUp(() => hidden = true);
+    // `price` is left out of the first run only.
+    Validator validator(Map<String, Object> rules) => Validator(
+      {'price': 42, 'email': 'a@example.com'},
+      {
+        'price': Rules.whenInput(
+          (_) => hidden,
+          [Rules.exclude()],
+          otherwise: [Rules.integer()],
+        ),
+        ...rules,
+      },
+    );
+
+    test('at once', () async {
+      final both = validator(const {});
+      final first = both.validate();
+      hidden = false;
+      final second = both.validate();
+      expect((await first).toMap(), isEmpty);
+      expect((await second).toMap(), {'price': 42});
+    });
+
+    test('after a rule that waits', () async {
+      final answers = [Completer<String?>(), Completer<String?>()];
+      final both = validator({
+        'email': [_Asks(answers)],
+      });
+      final first = both.validate();
+      hidden = false;
+      answers.first.complete(null);
+      // The next one, in the first moment that the validator takes it.
+      Object? second;
+      while (second == null) {
+        try {
+          second = both.validateNow();
+        } on StateError {
+          await null;
+        }
+      }
+      expect((await first).toMap(), {'email': 'a@example.com'});
+      answers.last.complete(null);
+      expect((await (second as Future<ValidatedData>)).toMap(), {
+        'price': 42,
+        'email': 'a@example.com',
+      });
+    });
+  });
 }

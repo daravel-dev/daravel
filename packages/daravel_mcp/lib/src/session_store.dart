@@ -61,20 +61,67 @@ final class McpSessionStore {
   String _key(String id, String suffix) =>
       'mcp.${server.name}.${sha256.convert(utf8.encode(id))}.$suffix';
 
-  /// Saves [session] for [ttl].
+  /// What [find] read, by the session it gave, or [save] has written of it.
+  static final Expando<Map<String, Object?>> _found = Expando();
+
+  /// Saves [session] for [ttl], and the count of its messages and its stream
+  /// with it. Of one that [find] gave only what has been
+  /// changed since is written, over what other requests have saved
+  /// meanwhile; one that has ended meanwhile stays so.
   Future<void> save(McpSession session) async {
     final id = session.id;
     if (id == null) {
       return;
     }
+    final key = _key(id, 'session');
+    final json = session.toJson();
+    final found = _found[session];
     await ServiceUnavailableHttpException.guard(
-      () => cache.put(
-        _key(id, 'session'),
-        jsonEncode(session.toJson()),
-        ttl: ttl,
-      ),
+      () => found == null
+          ? cache.put(key, jsonEncode(json), ttl: ttl)
+          : cache.lock('$key.save').block(const Duration(seconds: 5), () async {
+              final now = _decode(await _read(key));
+              if (now == null) {
+                return;
+              }
+              for (final MapEntry(key: name, :value) in json.entries) {
+                if (value != found[name]) {
+                  now[name] = value;
+                }
+              }
+              await cache.replace(key, jsonEncode(now), ttl: ttl);
+              _found[session] = json;
+            }, interval: const Duration(milliseconds: 20)),
     );
     session.markSaved();
+    await _renew(id, const ['seq', 'stream']);
+  }
+
+  /// Another [ttl] for these entries of session [id], or none where the store
+  /// takes no writes: the next request renews them.
+  Future<void> _renew(String id, List<String> entries) async {
+    try {
+      await Future.wait([
+        for (final entry in entries) cache.touch(_key(id, entry), ttl),
+      ]);
+    } on CacheUnreachableException {
+      // See above.
+    }
+  }
+
+  /// The JSON of a session in the store, or null when [raw] is none.
+  static Map<String, Object?>? _decode(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    try {
+      final json = jsonDecode(raw);
+      return json is Map<String, Object?> && json['protocolVersion'] is String
+          ? json
+          : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// A damaged entry is lost, so it is a missing one: a client starts a new
@@ -88,33 +135,23 @@ final class McpSessionStore {
         }
       });
 
-  /// The session [id], renewed for another [ttl]; null when it does not
-  /// exist or expired. A store that is read but takes no writes gives it
-  /// all the same, not renewed.
+  /// The session [id], renewed for another [ttl] with the count of its
+  /// messages and its stream; null when it does not exist or expired. A
+  /// store that is read but takes no writes gives it all the same, not
+  /// renewed.
   Future<McpSession?> find(String id) async {
     if (!plausibleId(id)) {
       return null;
     }
     final key = _key(id, 'session');
-    final raw = await _read(key);
-    if (raw is! String) {
+    final json = _decode(await _read(key));
+    if (json == null) {
       return null;
     }
-    final Object? json;
-    try {
-      json = jsonDecode(raw);
-    } on FormatException {
-      return null;
-    }
-    if (json is! Map<String, Object?> || json['protocolVersion'] is! String) {
-      return null;
-    }
-    try {
-      await cache.touch(key, ttl);
-    } on CacheUnreachableException {
-      // The next request renews it.
-    }
-    return McpSession.fromJson(id, json);
+    await _renew(id, const ['session', 'seq', 'stream']);
+    final session = McpSession.fromJson(id, json);
+    _found[session] = json;
+    return session;
   }
 
   /// Ends the session [id]; false when there was none.
@@ -136,6 +173,8 @@ final class McpSessionStore {
   /// is more: a session without one must not fill the cache.
   static const int _unread = 1000;
 
+  int get _kept => max(replay, _unread);
+
   /// Queues [message] for the `GET` stream of session [id] and returns its
   /// event number. The last 1000 are kept, or [replay] when that is more.
   Future<int> push(String id, Map<String, Object?> message) async {
@@ -145,7 +184,7 @@ final class McpSessionStore {
       final seq = await cache.increment(seqKey);
       await cache.touch(seqKey, ttl);
       await cache.put(_key(id, 'ev.$seq'), jsonEncode(message), ttl: ttl);
-      final old = seq - max(replay, _unread);
+      final old = seq - _kept;
       if (old > 0) {
         try {
           await cache.forget(_key(id, 'ev.$old'));
@@ -167,20 +206,19 @@ final class McpSessionStore {
     };
   }
 
-  /// The messages after event [after], oldest first, as (number, JSON
-  /// text): at most the last [replay]. A missing message stops the list
-  /// (`gap` is its number): it may be numbered but not stored yet by
-  /// another isolate, and comes next time. With [skipGaps] missing
-  /// messages (expired, evicted) are skipped instead.
+  /// The messages after event [after] that are still kept, oldest first, as
+  /// (number, JSON text). A missing message stops the list (`gap` is its
+  /// number): it may be numbered but not stored yet by another isolate, and
+  /// comes next time. With [skipGaps] missing messages (expired, evicted)
+  /// are skipped instead.
   Future<({List<(int, String)> events, int? gap})> eventsAfter(
     String id,
     int after, {
     bool skipGaps = false,
   }) async {
     final last = await lastEvent(id);
-    final first = max(after + 1, last - replay + 1);
     final events = <(int, String)>[];
-    for (var n = first; n <= last; n++) {
+    for (var n = max(after, last - _kept) + 1; n <= last; n++) {
       final text = await _read(_key(id, 'ev.$n'));
       if (text is! String) {
         if (skipGaps) {
@@ -221,20 +259,30 @@ final class McpSessionStore {
   }
 
   /// The reason request [requestId] was cancelled from another isolate,
-  /// or null.
+  /// or null. It is given once: it was for that request, not for a later
+  /// one of the same id.
   Future<String?> cancelFlag(String id, Object? requestId) async {
     final (key, name) = _cancelPlace(id, requestId);
     final kept = await _read(key);
     if (kept is! String) {
       return null;
     }
+    final String reason;
     try {
-      return switch (jsonDecode(kept)) {
-        [final String of, final String reason] when of == name => reason,
-        _ => null, // Of another request.
-      };
+      if (jsonDecode(kept) case [final String of, final String text]
+          when of == name) {
+        reason = text;
+      } else {
+        return null; // Of another request.
+      }
     } on FormatException {
-      return null;
+      return null; // Of a server of an earlier release.
+    }
+    try {
+      // Another that looked at the same time may have taken it.
+      return await cache.forget(key) ? reason : null;
+    } on CacheUnreachableException {
+      return reason; // The entry ends by itself.
     }
   }
 

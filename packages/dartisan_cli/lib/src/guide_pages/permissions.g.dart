@@ -25,9 +25,13 @@ Application createApp() => Application.configure(basePath: basePath)
 ```
 
 `CreatePermissionTables` creates `roles`, `permissions`, `model_has_roles`,
-`model_has_permissions` and `role_has_permissions` with Spatie's columns,
-keys and index names, and does nothing when `permissions` exists already,
-so a database that ran Spatie's migration keeps it.
+`model_has_permissions` and `role_has_permissions` with Spatie's columns, keys
+and index names, and does nothing when `permissions` exists already, so a
+database that ran Spatie's migration keeps it. A rollback leaves the tables too
+when the `migrations` table has that migration
+(`<timestamp>_create_permission_tables`), and otherwise drops them with their
+rows. With only some of the others there (a run on MySQL that stopped part
+way), it throws and names those that are missing.
 
 ## The model
 
@@ -77,11 +81,20 @@ await user.revokePermissionTo('posts.publish');
 ```
 <!-- /include -->
 
+`syncRoles` and `syncPermissions` run in a transaction that locks the model's
+own row first, so of two for one model at the same moment the later one waits
+and replaces what the other gave. A model whose table is on another connection
+than the permission tables has no such lock: it may keep what both gave. So may
+one that is synced on PostgreSQL in a transaction of yours with the isolation
+level `REPEATABLE READ`: it does not see what was committed since it began.
+On MySQL and MariaDB a sync in a transaction of yours can also keep changes of
+other models waiting until you commit, so keep that transaction short.
+
 As in Spatie, a role or a permission exists before it is given:
 `assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
 `PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
 `PermissionDoesNotExist` too, for a permission nobody could have (a typo),
-and `checkPermissionTo` answers `false` instead. `hasDirectPermission` and
+and `checkPermissionTo` answers `false` instead, as both do with wildcards on. `hasDirectPermission` and
 `role.hasPermissionTo` answer `false` for such a name, where Spatie throws.
 `givePermissionTo` takes ids too (`givePermissionTo(3)`). `Role.create` refuses a
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
@@ -374,7 +387,8 @@ with Spatie's migration: move them with an `UPDATE` when your first team
 has another key. Each of `model_has_roles` and `model_has_permissions` is
 copied into a new table, since a primary key cannot be changed in place
 on every database; their team column keeps the default of `1` that
-Spatie's migration gives it. Each step is skipped when done already, so a
+Spatie's migration gives it, and the other columns the type, length and
+collation they had (on SQLite those of a new table). Each step is skipped when done already, so a
 run that stopped part way (MySQL cannot roll a schema change back) is
 finished by the next; the old unique index of `roles` is found by its
 columns, whatever its name, and a new pivot left without its indexes or
@@ -397,7 +411,17 @@ PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
 rebuild cannot run in one. A rollback of `AddPermissionTeamFields` leaves the
 tables as they are, as that of Spatie's migration does: the team columns, the
 index below and every assignment stay, and the next `migrate` finds each step
-done.
+done. What turns teams off is `PERMISSION_TEAMS`: without it nobody reads the
+team, so a role given in one team holds everywhere, and the same role given to
+a model in two teams is one. The rollback logs a warning that counts both when
+roles or permissions are given in more than one team (a model stored under two
+types, its morph alias and its class, is counted as two there); take away what
+should not hold before you turn teams off. What is given from then on names no
+team. On pivots that `AddPermissionTeamFields` upgraded it goes to team `1`,
+the default of their team column. On pivots made with teams on, by Laravel or
+by Daravel, that column has no default: PostgreSQL, MySQL and MariaDB refuse
+the row, and SQLite leaves it out without an error. Give the team column of both
+pivots a default first.
 
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
@@ -407,13 +431,17 @@ to the tables meets too: a partial index on PostgreSQL and SQLite, an
 expression in the index on MySQL from 8.0.13, and on MariaDB, and MySQL
 before 8.0.13, a generated column `global_role` (1 for a global role)
 that the index covers. MariaDB keeps it out of `SELECT *`; on such an
-older MySQL a role has it among its attributes; a `global_role` column
+older MySQL a role has it among its attributes, and Laravel's
+`$role->replicate()` copies it, which the server refuses to insert: write
+`$role->replicate(['global_role'])` there (Daravel's leaves it out by
+itself for a role that has a team column). A `global_role` column
 that is not that one (the application's) is refused before anything is
 changed, never indexed. A team column named `global_role`
 (`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
 table is made. On SQLite an index by that name that names a collation of its
 own (`name COLLATE BINARY`) is made again, so that it compares names as the
-column does. For teams tables that a
+column does, and so is one on MySQL and MariaDB over the beginning of a name
+only (`name(50)`), which refuses two names that begin alike. For teams tables that a
 Laravel application made, list `AddPermissionTeamFields` too, to add it.
 When `roles` already holds a global role twice, as the database compares
 names (under MySQL's default collation `Admin` and `admin` are one), the
@@ -421,6 +449,46 @@ migration stops before changing anything and names each with its ids (the first 
 since either may be given and grant permissions. Move the assignments
 (`model_has_roles`) and grants (`role_has_permissions`) to the one that
 stays, delete the others, and run it again.
+
+## Tables that an earlier release made
+
+A migration that is recorded as run does not run again, so what an earlier
+release left out of these tables stays out. Look at them once after the
+upgrade to 1.37:
+
+1. Run `dartisan schema:diff`. It names a missing table, a column of another
+   type, and a key, an index or a foreign key that is missing or another one.
+2. Compare what it does not: the collations of `model_has_roles` and
+   `model_has_permissions`, with `SHOW CREATE TABLE` (MySQL, MariaDB) or `\d`
+   (PostgreSQL), and with teams that `roles_global_role_names_unique` covers
+   whole names (no `name(50)`) in the collation of the column.
+
+Where `permissions` is there and another of the tables is not, or on MySQL and
+MariaDB a foreign key is missing:
+
+1. Write down the `batch` of the row
+   `2026_10_27_000000_create_permission_tables` in `migrations`, and delete the
+   row.
+2. Run `dartisan migrate`. It names what is missing and changes nothing. Add
+   that, and run it again until it names nothing: then it records the row anew.
+3. Give the row its old `batch` back at once. It is the last batch until then,
+   and the next `dartisan migrate:rollback` drops these tables with every role
+   and permission in them.
+
+Three cases go another way:
+
+- `permissions` itself is missing: do not do the above, for the migration would
+  make it and stop at the next table that is there. Restore the table from a
+  backup, with the ids that the other tables name.
+- A foreign key on PostgreSQL: the migration does not look at them there. Add a
+  missing one yourself.
+- `roles_global_role_names_unique` is missing or covers a part of the name:
+  delete the row `2026_12_20_000000_add_teams_fields` and run
+  `dartisan migrate` with `PERMISSION_TEAMS` on. It makes the index and passes
+  over what is done.
+
+A pivot column that an earlier `AddPermissionTeamFields` gave the default type
+or collation is not changed back: do that with an `ALTER TABLE`.
 
 ## Configuration
 
@@ -451,7 +519,7 @@ final List<CommandFactory> commands = [...permissionCommands];
 | :-- | :-- |
 | `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Creates a role, and gives it permissions |
 | `permission:create-permission <name> [--guard]` | Creates a permission |
-| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
+| `permission:assign <id> <role> [--model] [--guard] [--team] [--id]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
 | `permission:show [--guard]` | Roles against permissions |
 | `permission:cache-reset` | Forgets the cached roles and permissions |
 
@@ -462,8 +530,11 @@ final List<CommandFactory> commands = [...permissionCommands];
 it, Daravel assigns, Laravel reads it (`hasRole`, `can`), on tables
 without teams. The teams tables are Spatie's shape and its rules (a role
 given in one team, global roles with a null team), so a Laravel
-application with `'teams' => true` shares them; the script does not run
-that variant yet, nor models with [keys that are texts](#keys-that-are-texts).
+application with `'teams' => true` shares them. The script does not run
+that variant: `test/laravel_teams_rows_test.dart` of the package checks it
+against the tables and rows that Spatie's source writes, in both directions.
+Models with [keys that are texts](#keys-that-are-texts) are not run there
+either.
 
 ## Laravel equivalents
 

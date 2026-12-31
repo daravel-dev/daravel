@@ -51,9 +51,9 @@ final class _ScopedTeam {
 final class PermissionRegistrar {
   /// Loads and caches the roles and permissions.
   ///
-  /// [wallClock] is what the retry of a failed [checkGuard] measures time
-  /// with, `DateTime.now` unless a test passes its own: the wall clock, as
-  /// detached work does, so a frozen `Clock` does not stop the retry.
+  /// [wallClock] is what [versionCheck] and the retry of a failed
+  /// [checkGuard] measure time with, `DateTime.now` unless a test passes its
+  /// own: the wall clock, so a frozen `Clock` does not stop them.
   PermissionRegistrar(
     this.config,
     this._shared, {
@@ -229,14 +229,26 @@ final class PermissionRegistrar {
     _knownVersion = version;
   }
 
+  /// Whether less than [bound] has passed since [then], by the wall clock: a
+  /// polling interval, not domain time. Not when [then] is still to come: the
+  /// clock was set back, and would hold up the next poll by as much.
+  bool _isWithin(Duration bound, DateTime then) {
+    final passed = _wallClock().difference(then);
+    return !passed.isNegative && passed < bound;
+  }
+
+  /// Whether what expires at [expires] can be used [now]. It was kept for
+  /// [PermissionConfig.cacheTtl], so one that expires later than that from
+  /// now is from before the clock was set back.
+  bool _isFresh(DateTime expires, DateTime now) =>
+      expires.isAfter(now) && !expires.isAfter(now.add(config.cacheTtl));
+
   Future<int> _version() async {
-    // Wall clock: a polling interval, not domain time.
-    final now = DateTime.now();
     final known = _knownVersion;
-    if (known != null && now.difference(_checkedAt) < versionCheck) {
+    if (known != null && _isWithin(versionCheck, _checkedAt)) {
       return known;
     }
-    _checkedAt = now;
+    _checkedAt = _wallClock();
     final change = _changes;
     final version = await _sharedVersion();
     // A change made meanwhile has set a later one.
@@ -367,7 +379,7 @@ final class PermissionRegistrar {
     final change = _unannounced = ++_changes;
     final version = _newVersion();
     _know(version);
-    _checkedAt = DateTime.now();
+    _checkedAt = _wallClock();
     var written = false;
     try {
       await _write(_shared(), version, change);
@@ -402,6 +414,11 @@ final class PermissionRegistrar {
   Future<void> listen(Broadcaster broadcaster) async {
     _broadcaster = broadcaster;
     final subscription = await broadcaster.subscribe(invalidationChannel);
+    if (!identical(_broadcaster, broadcaster)) {
+      await subscription.cancel(); // closed meanwhile, or listens elsewhere
+      return;
+    }
+    final replaced = _subscription;
     _subscription = subscription;
     subscription.messages.listen((message) {
       final version = int.tryParse(message);
@@ -414,8 +431,9 @@ final class PermissionRegistrar {
         _unannounced = _changes;
       }
       _know(version ?? _newVersion());
-      _checkedAt = DateTime.now();
+      _checkedAt = _wallClock();
     });
+    await replaced?.cancel();
   }
 
   /// The check in flight, or done; null before it and after a failure.
@@ -489,8 +507,7 @@ final class PermissionRegistrar {
       return;
     }
     final failedAt = _guardCheckFailedAt;
-    if (failedAt != null &&
-        _wallClock().difference(failedAt) < _guardCheckRetry) {
+    if (failedAt != null && _isWithin(_guardCheckRetry, failedAt)) {
       return;
     }
     try {
@@ -616,9 +633,10 @@ final class PermissionRegistrar {
   Future<void> close() async {
     await _again?.cancel();
     _again = null;
-    await _subscription?.cancel();
-    _subscription = null;
     _broadcaster = null;
+    final subscription = _subscription;
+    _subscription = null;
+    await subscription?.cancel();
   }
 
   /// The roles and permissions (direct and through roles) of the model
@@ -672,7 +690,7 @@ final class PermissionRegistrar {
     final cached = _local[key];
     if (cached != null &&
         cached.version == version &&
-        cached.expires.isAfter(now)) {
+        _isFresh(cached.expires, now)) {
       // Most recently used last, so the sweep below drops cold entries.
       _local.remove(key);
       _local[key] = cached;
@@ -684,7 +702,7 @@ final class PermissionRegistrar {
       // dropping what a newer version or the TTL has already retired, and
       // when that is not enough, the oldest half.
       _local.removeWhere(
-        (_, entry) => entry.version != version || !entry.expires.isAfter(now),
+        (_, entry) => entry.version != version || !_isFresh(entry.expires, now),
       );
       if (_local.length >= maxCachedModels) {
         for (final old in _local.keys.take(_local.length ~/ 2).toList()) {
@@ -720,7 +738,7 @@ final class PermissionRegistrar {
     final cached = _allPermissions[guard];
     if (cached != null &&
         cached.version == version &&
-        cached.expires.isAfter(now)) {
+        _isFresh(cached.expires, now)) {
       return cached.names;
     }
     final names = await load();

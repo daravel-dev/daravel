@@ -16,7 +16,8 @@ dartisan pub:add log-viewer
 ```
 
 `pub:add` menambahkan dependency, pemanggilan `.withLogViewer()` di bawah
-(tanpa middleware: tambahkan sebelum halaman ini dipakai di luar local),
+(definisikan gate-nya, [di bawah](#siapa-yang-boleh-melihat), sebelum halaman
+ini dipakai di luar local),
 dan pengaturan `LOG_VIEWER_*` ke `.env.example`. Dengan
 `dart pub add daravel_log_viewer`, daftarkan sendiri:
 
@@ -44,7 +45,8 @@ LOG_STACK=console,daily
 Log mengungkap banyak hal tentang sebuah aplikasi. Viewer hanya terbuka di
 `APP_ENV=local`. Di tempat lain (termasuk `testing` dan staging), setiap
 route, termasuk unduh, hapus, dan tail langsung, menjawab 403 kecuali gate
-`viewLogViewer` mengizinkan user yang login:
+`viewLogViewer` mengizinkan user yang login (dari guard default: dengan session,
+set `AUTH_GUARD=web`):
 
 ```dart
 // bootstrap/policies.dart
@@ -97,8 +99,7 @@ memperhitungkan `-` dan `_`, seperti `LOG_REDACT`: `api_key` mencakup
 `X-Api-Key` dan `apiKey`): di context
 pada kedalaman berapa pun, dan di teks seperti `password=...`,
 `"token": "..."`, `Authorization: Bearer ...`, atau `Cookie: a=1; b=2`.
-Password di dalam URL (`pgsql://app:...@db/shop`) juga disembunyikan,
-kecuali `LOG_VIEWER_MASK_KEYS` kosong.
+Password di dalam URL (`pgsql://app:...@db/shop`) juga disembunyikan.
 
 Di dalam teks, nilai yang diapit tanda kutip atau kurung disembunyikan
 sampai akhir, sedangkan nilai tanpa keduanya hanya sampai spasi, koma, atau
@@ -134,8 +135,8 @@ keluar dari folder dijawab 404.
 
 ## API
 
-Halaman ini memakai endpoint JSON di bawah path-nya, yang juga bisa
-dipakai tool lain (di balik middleware yang sama):
+Halaman ini memakai endpoint di bawah path-nya, yang juga bisa dipakai tool
+lain (di balik gate yang sama):
 
 | | |
 | :-- | :-- |

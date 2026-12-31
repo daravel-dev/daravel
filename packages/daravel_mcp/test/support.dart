@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
+import 'package:test/test.dart';
 
 /// A user for `actingAs`, without a database.
 final class Member implements Authenticatable {
@@ -348,4 +350,56 @@ Application buildApp({
         },
       )
       .create();
+}
+
+/// Reads a server-sent event stream as it arrives.
+final class EventReader {
+  EventReader(Stream<List<int>> bytes) {
+    _subscription = bytes
+        .transform(utf8.decoder)
+        .listen(
+          (chunk) {
+            _text.write(chunk);
+            _changed.add(null);
+          },
+          onDone: () {
+            done = true;
+            _changed.add(null);
+          },
+        );
+  }
+
+  late final StreamSubscription<String> _subscription;
+  final StringBuffer _text = StringBuffer();
+  final StreamController<void> _changed = StreamController<void>.broadcast();
+  bool done = false;
+
+  String get text => _text.toString();
+
+  /// The `message` events so far: (id, JSON).
+  List<(String?, Map<String, Object?>)> get events => [
+    for (final block in text.split('\n\n'))
+      if (block.contains('data: {'))
+        (
+          RegExp(r'^id: (.*)$', multiLine: true).firstMatch(block)?[1],
+          jsonDecode(
+            RegExp(r'^data: (.*)$', multiLine: true).firstMatch(block)![1]!,
+          ) as Map<String, Object?>,
+        ),
+  ];
+
+  Future<void> waitFor(bool Function() condition) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (!condition()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('Timed out; the stream so far:\n$text');
+      }
+      await _changed.stream.first.timeout(
+        const Duration(milliseconds: 200),
+        onTimeout: () {},
+      );
+    }
+  }
+
+  Future<void> cancel() => _subscription.cancel();
 }

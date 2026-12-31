@@ -17,13 +17,14 @@ Di dalam proyek, `dartisan` global menjalankan CLI milik proyek itu,
 sebuah command.
 
 ## Proyek
-<!-- sha256:b00eb885280a -->
+<!-- sha256:6bc9be98d647 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, port, engine HTTP ("Native"), dan apakah ada singleton yang [mengambil milik satu request](architecture.md#service-container), di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
 | `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
+| `profile <METHOD> <path> [--times] [--header] [--as] [--json-body] [--json] [--force]` | Ke mana waktu satu route habis: query, CPU per fungsi, waktu menunggu, lihat [Performa](performance.md#ke-mana-waktu-satu-route-habis) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -122,7 +123,7 @@ barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
 setelah `cp .env.example .env` dan `migrate`.
 
 ### Paket
-<!-- sha256:2955f026c11e -->
+<!-- sha256:dbf5d2dae3d8 -->
 
 `dartisan pub:add` (alias `install`) memasang paket first-party dan
 menyambungkannya: dependency di `pubspec.yaml`, pemanggilan `.with*()` di
@@ -137,16 +138,17 @@ dartisan pub:search excel --online # juga pub.dev
 dartisan pub:add rbac activitylog  # beberapa sekaligus; rbac adalah alias permission
 ```
 
-Nama harus cocok persis dengan paket atau alias: salah ketik berhenti
-dengan "Did you mean …?" alih-alih menebak. Paket di luar Daravel dipasang
-lewat `dart pub add` setelah Anda konfirmasi, atau dengan `--yes`. Tanpa
+Nama harus cocok persis dengan paket atau alias: `daravel_…` yang salah
+ketik berhenti dengan "Did you mean …?". Nama lain dianggap paket pub.dev,
+juga alias yang salah ketik: paketnya dipasang lewat `dart pub add` setelah
+Anda konfirmasi, atau langsung dengan `--yes`. Tanpa
 terminal, `pub:add` tidak pernah bertanya: nama yang ambigu keluar dengan
 kode 64. Proyek yang memakai checkout lokal (`dartisan new --path-deps`
 atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:323365bb00cd -->
+<!-- sha256:792a09ab65b4 -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -183,7 +185,8 @@ di proyek yang CLI-nya lebih tua dari command ini. Baca
 sebelum pindah ke versi minor baru.
 
 Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
-sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru.
+sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru,
+atau untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat.
 Yang ia ketahui adalah catatan versinya sendiri: jalankan
 `dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
 `dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`
@@ -204,12 +207,12 @@ menemukan sisanya.
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database
-<!-- sha256:f3e45e2e33b2 -->
+<!-- sha256:539217a1f972 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `migrate [--seed [--force]]`, `migrate:status` | Migrasi (seeding ditolak di produksi tanpa `--force`) |
-| `migrate:rollback [--step] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau semuanya (ditolak di produksi tanpa `--force`) |
+| `migrate:rollback [--step=N] [--force]`, `migrate:reset [--force]` | Membatalkan batch terakhir, atau dengan `--step` N migration terakhir seperti di Laravel, atau semuanya (ditolak di produksi tanpa `--force`) |
 | `migrate:fresh [--seed] [--force]` | Menghapus semua tabel lalu migrasi lagi (ditolak di produksi tanpa `--force`) |
 | `db:seed [--class] [--force]` | Menjalankan seeder (ditolak di produksi tanpa `--force`) |
 | `db:show`, `db:table <table> [--limit]` | Tabel, kolom, dan baris |
@@ -237,15 +240,17 @@ menemukan sisanya.
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
-<!-- sha256:25186d19be37 -->
+<!-- sha256:9f043e1f2fb5 -->
 
 `make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
-`make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command`, `make:test`, dan `make:e2e`. Masing-masing menulis file dari template dan menambahkannya ke
-registry yang sesuai di `bootstrap/`.
+`make:notification`, `make:observer --model=<Model>`, `make:query-filter`
+(daravel_teorion), `make:provider`, `make:command`, `make:test`, dan
+`make:e2e`. Masing-masing menulis file dari template dan menambahkannya ke
+registry-nya di `bootstrap/`, bila ada: untuk itu `make:policy` membutuhkan
+`--model`, dan `make:listener` membutuhkan `--event`.
 
 `dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`
 milik proyek tanpa mengompilasi aplikasi Anda. Karena itu generator selesai
@@ -278,7 +283,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:533677e12abd -->
+<!-- sha256:c0e5d4815811 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -291,7 +296,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `routes` | Method, URI, nama, action, middleware, rule validasi beserta JSON Schema-nya, respons yang didokumentasikan |
 | `schema` | Tabel beserta jumlah kolom dan baris, atau kolom satu tabel |
 | `models` | Model yang terdaftar beserta relasinya, atau atribut, key, dan relasi satu model |
-| `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik (kecuali `EXPLAIN` di MySQL, yang batasnya hanya berlaku untuk `SELECT`); `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
+| `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik (kecuali `EXPLAIN` di MySQL, yang batasnya hanya berlaku untuk `SELECT`); `GET_LOCK` ditolak di MySQL dan MariaDB. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
 | `read_logs`, `last_error` | Record terbaru dari file log (`LOG_STACK` dengan `daily` atau `single`), atau error terbaru |
 | `conventions` | Registry dan generator, model, query, validasi, waktu, format Laravel yang dikunci, test dan pemeriksaan; kodenya dikompilasi dan diuji bersama framework |
 | `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |
@@ -345,6 +350,10 @@ menyebut apa saja yang ditawarkan. Proses dartisan yang dijalankan
 sehingga `.env` yang diubah ke production setelah server berjalan tetap
 menolak command tersebut. Tetap jalankan ulang server supaya daftar yang
 ditawarkan benar. Pesan protokol memakai stdout; log masuk ke stderr.
+Permintaan lain tetap dijawab selama sebuah command berjalan. Command berjalan
+satu per satu, dan yang dibatalkan klien sebelum gilirannya tidak dijalankan;
+yang sudah berjalan tidak dihentikan, dan command yang macet menahan command
+sesudahnya sampai Anda mengakhirinya.
 
 Paket menambahkan tool lewat command yang mereka daftarkan: command yang
 merupakan `McpToolSource` membawa `McpTool`-nya. Dengan `redisCommands` di

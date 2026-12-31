@@ -82,6 +82,38 @@ void pivotValueTests(DatabaseOpener open) {
     addTearDown(Clock.restore);
   });
 
+  test(
+    'two sync() at once that both detach a row: the later one holds',
+    () async {
+      for (final (first, second) in [
+        ([2], [3]),
+        ([2, 1], [3]),
+        ([3], [1, 3]),
+        (<int>[], [3]),
+      ]) {
+        await member.sync('roles', [1, 4]);
+        final results = await Future.wait([
+          member.sync('roles', first),
+          member.sync('roles', second),
+        ]);
+        expect(
+          await db.table('pv_member_role').orderBy('role_id').pluck('role_id'),
+          anyOf(equals(second), equals([...first]..sort())),
+          reason: '$first and $second',
+        );
+        if (first.contains(1) || second.contains(1)) {
+          continue; // When one of them took row 1 too, nobody can tell.
+        }
+        expect(
+          [for (final result in results) ...result['detached']!]
+              .where((id) => id == 4),
+          hasLength(1),
+          reason: '$first and $second',
+        );
+      }
+    },
+  );
+
   /// The pivot rows in the order they were written.
   Future<List<String>> pivots() async => [
     for (final row in await db.table('pv_member_role').orderBy('id').get())

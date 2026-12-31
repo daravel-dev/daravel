@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
 import 'support/write_outcome_process.dart';
+import '../server/support/free_port.dart';
 
 /// An application served the way a project serves it: by
 /// `Application.serveWith` from the `main` of a process of its own
@@ -82,26 +83,6 @@ List<String> workerLines(ServerProcess server) => [
     if ('${record['message']}'.startsWith('Worker '))
       '${record['message']}'.replaceAll(RegExp(r' on port \d+$'), ''),
 ]..sort();
-
-/// A port whose next one is free too, below every ephemeral range, for
-/// the two processes of APP_PROCESSES.
-Future<int> _freePair() async {
-  final random = Random();
-  while (true) {
-    final port = 20000 + random.nextInt(12000);
-    ServerSocket? first;
-    try {
-      first = await ServerSocket.bind('127.0.0.1', port);
-      final second = await ServerSocket.bind('127.0.0.1', port + 1);
-      await second.close();
-      return port;
-    } on SocketException {
-      // Taken: try another pair.
-    } finally {
-      await first?.close();
-    }
-  }
-}
 
 void main() {
   test('a log line that arrives twice counts once where a write can repeat, '
@@ -781,7 +762,7 @@ void main() {
       server = process = await ServerProcess.start(
         script: script,
         givenPort: true,
-        onPort: await _freePair(),
+        onPort: await freePort(2),
         arguments: ['env'],
         environment: {
           'SERVED_DB_CONNECTION': 'pgsql',
@@ -878,7 +859,7 @@ void main() {
       server = process = await ServerProcess.start(
         script: script,
         givenPort: true,
-        onPort: await _freePair(),
+        onPort: await freePort(2),
         arguments: ['env'],
         environment: {
           'SERVED_DB_CONNECTION': 'pgsql',
@@ -991,7 +972,7 @@ void main() {
       server = process = await ServerProcess.start(
         script: script,
         givenPort: true,
-        onPort: await _freePair(),
+        onPort: await freePort(2),
         arguments: ['-1'],
         environment: {
           'SERVED_DB_CONNECTION': 'pgsql',

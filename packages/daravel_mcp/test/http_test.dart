@@ -633,6 +633,17 @@ void main() {
     });
   });
 
+  test('a URI that does not decode is one that is not there', () async {
+    final mcp = McpTestClient(http);
+    await mcp.initialize();
+    for (final sku in ['%FF', '%C3%28', '%zz']) {
+      final read = await mcp.request('resources/read', {
+        'uri': 'docs://products/$sku',
+      });
+      read.assertError(McpErrorCode.resourceNotFound);
+    }
+  });
+
   group('sessions are bound to their principal', tags: 'security', () {
     test('another user cannot use the session (403)', () async {
       final alice = McpTestClient(http.actingAs(Member(1)));

@@ -164,6 +164,16 @@ bool pgHasMoment(String sql) {
   if (!sql.contains("'") && !sql.contains(r'$')) {
     return false;
   }
+  return _hasMomentWritten(sql) ||
+      (sql.contains('\n') || sql.contains('\r')) &&
+          (sql.contains('--') &&
+                  (sql.length > _long || _tooLongToRead.hasMatch(sql)) ||
+              _continued.hasMatch(sql) &&
+                  _hasMomentWritten(sql.replaceAll(_continued, '')));
+}
+
+/// [pgHasMoment] of a text whose literals are each in one piece.
+bool _hasMomentWritten(String sql) {
   if (sql.contains(r'\') && _escaped.hasMatch(sql)) {
     return true; // `E'n\157w'`: an escape can write any word.
   }
@@ -187,6 +197,24 @@ const int _long = 64 * 1024;
 final RegExp _moment = RegExp(
   r'(?<![a-z])(?:now|today|tomorrow|yesterday)(?![a-z])',
   caseSensitive: false,
+);
+
+/// Where a literal goes on in another line, which makes one of both:
+/// `'no'`, and `'w'` below it, with any space between them. Comments of any
+/// length or number are not looked for: the time this takes has to go with the
+/// length of the text. So too there is one way only to read a space: up to the
+/// first line break, and all that is behind it.
+final RegExp _continued = RegExp(
+  r"'[ \t\v\f]*(?:--[^\n\r]{0,100})?[\n\r][ \t\v\f\n\r]*"
+  r"(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){0,3}'",
+);
+
+/// Behind a literal more, or longer, comments than [_continued] reads: what
+/// comes after them may go on with it.
+final RegExp _tooLongToRead = RegExp(
+  r"'[ \t\v\f]*(?:--[^\n\r]{101}|(?:--[^\n\r]{0,100})?[\n\r][ \t\v\f\n\r]*"
+  r'(?:(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){0,2}--[^\n\r]{101}|'
+  r'(?:--[^\n\r]{0,100}[\n\r][ \t\v\f\n\r]*){3}--))',
 );
 
 /// `E'…'` or `U&'…'`.

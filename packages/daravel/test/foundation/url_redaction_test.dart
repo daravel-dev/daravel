@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
+import '../support/own_time.dart';
 
 /// Shared URL redaction supports database, Redis, and upstream messages
 /// without requiring a valid URL.
@@ -831,9 +833,11 @@ void main() {
       ) => test(name, () async {
         const mib = 1 << 20;
         // How the processor time of this isolate grows with the text: an
-        // eighth first, where quadratic work ends soon.
+        // eighth first, where quadratic work ends soon. And no more of it
+        // than twenty looks at such a text take: seconds would be those of
+        // one processor, and of what else it is given to do.
         for (final size in [mib ~/ 8, mib]) {
-          await expectLinear(size, within: const Duration(seconds: 2), (n) {
+          await expectLinear(size, within: _looks(20, size), (n) {
             final text = build(n);
             return () => redact(text);
           });
@@ -967,4 +971,23 @@ void main() {
       expect('$error', contains('http://u:***@[::1/legacy'));
     },
   );
+}
+
+/// What it takes here and now to look through [n] characters for the schemes
+/// of URLs, [times] over.
+Duration _looks(int times, int n) {
+  final text = 'a://' * (n ~/ 4);
+  final scheme = RegExp('([a-z]+)://');
+  int once() {
+    final time = OwnTime();
+    var found = 0;
+    for (final match in scheme.allMatches(text)) {
+      found += match[1]!.length;
+    }
+    expect(found, n ~/ 4);
+    return time.elapsedMicroseconds;
+  }
+
+  final fastest = [for (var i = 0; i < 4; i++) once()].reduce(min);
+  return Duration(microseconds: times * fastest);
 }

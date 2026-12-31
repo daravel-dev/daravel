@@ -293,7 +293,8 @@ final class ModelUserProvider<T extends Authenticatable>
   Future<void> updateRememberToken(T user, String token) async {
     final model = user as Model;
     model.forceFill(<String, Object?>{'remember_token': token});
-    await model.save();
+    // Not a change of the user, for whom `updated_at` stays, as in Laravel.
+    await model.saveUntouched();
   }
 
   @override
@@ -503,6 +504,10 @@ final class AuthState {
   /// for as long as it is the very object the guard holds.
   final Map<String, Authenticatable> _set = <String, Authenticatable>{};
 
+  /// The resolve whose answer each guard holds; no entry for a user who was
+  /// set.
+  final Map<String, _Resolving> _answeredBy = <String, _Resolving>{};
+
   /// Forgets the token of [guard] when [forget] says so for the resolve that
   /// was running where it was kept.
   void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
@@ -538,8 +543,9 @@ final class AuthState {
 }
 
 /// Base for guards that resolve the user from the current [Request]:
-/// caches per scope, so every call within one request hits the database at
-/// most once.
+/// caches per scope, so the calls within one request that come after the
+/// first answer ask the database nothing. Calls that are made at once, before
+/// there is an answer, each resolve the user.
 abstract base class RequestGuard<T extends Authenticatable>
     implements Guard<T> {
   /// A guard [name] reading the user from the request.
@@ -571,6 +577,9 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// answer with what the request holds by then. Code that asks a wrapped
   /// guard directly, beside the guard that wraps it, is not held by the
   /// wrapper: the two share the user of their name.
+  ///
+  /// When it throws, the guard has no answer, and whoever asks again asks
+  /// anew: a user that a guard it wraps has found is not kept.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -592,9 +601,22 @@ abstract base class RequestGuard<T extends Authenticatable>
               () => resolveUser(request),
               zoneValues: {_Resolving.key: resolve},
             );
-    } finally {
+    } on Object {
       resolve.done = true;
+      // No answer: what a guard asked inside has kept is none of this one's
+      // either, or whoever asks again would get a user it did not accept. The
+      // answer of a resolve beside this one stays.
+      final by = state._answeredBy[name];
+      if (!resolve.orphan &&
+          state._set[name] == null &&
+          (by == null || by.within(resolve))) {
+        state.users.remove(name);
+        state.resolved.remove(name);
+      }
+      state._forgetWhere(name, (by) => by != null && by.within(resolve));
+      rethrow;
     }
+    resolve.done = true;
     final answered = state.resolved.contains(name);
     final held = answered ? state.users[name] : null;
     final same = user != null && held != null && _sameUser(held, user);
@@ -630,6 +652,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     state.users[name] = user;
     state.resolved.add(name);
     state._set.remove(name);
+    state._answeredBy[name] = resolve;
     return user;
   }
 
@@ -672,6 +695,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     state.users[name] = user;
     state.resolved.add(name);
+    state._answeredBy.remove(name);
     if (_Resolving.runs(state, name)) {
       state._set.remove(name);
     } else {
@@ -685,6 +709,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     state.users.remove(name);
     state.resolved.remove(name);
     state._set.remove(name);
+    state._answeredBy.remove(name);
     state.setToken(name, null);
   }
 }

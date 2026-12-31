@@ -15,6 +15,8 @@ import 'support/test_databases.dart';
 void main() {
   const lost = 'ended [] undone';
   const saved = 'done [1] committed';
+  // The callbacks are those of the row that a ROLLBACK took.
+  const savedLater = 'done [1] undone';
 
   group('SQLite', () {
     late DatabaseManager db;
@@ -81,27 +83,24 @@ void main() {
         'with its COMMIT', () async {
       const insert = 'INSERT INTO {t} VALUES (2)';
       for (final (body, end) in [
-        (['ROLLBACK; BEGIN; $insert; COMMIT'], 'done [2] committed'),
-        (['ROLLBACK; SAVEPOINT a; $insert; RELEASE a'], 'done [2] committed'),
-        (
-          ['ROLLBACK', 'SAVEPOINT a', insert, 'RELEASE a'],
-          'done [2] committed',
-        ),
+        (['ROLLBACK; BEGIN; $insert; COMMIT'], 'done [2] undone'),
+        (['ROLLBACK; SAVEPOINT a; $insert; RELEASE a'], 'done [2] undone'),
+        (['ROLLBACK', 'SAVEPOINT a', insert, 'RELEASE a'], 'done [2] undone'),
         (
           [
             for (final sql in ['ROLLBACK', 'SAVEPOINT a', insert, 'RELEASE a'])
               'one: $sql',
           ],
-          'done [2] committed',
+          'done [2] undone',
         ),
         // One in another: only the outer one saves, by its own RELEASE.
         (
           ['ROLLBACK; SAVEPOINT a; SAVEPOINT b; $insert; RELEASE b; RELEASE a'],
-          'done [2] committed',
+          'done [2] undone',
         ),
         (
           ['ROLLBACK; SAVEPOINT a; SAVEPOINT b', insert, 'RELEASE a'],
-          'done [2] committed',
+          'done [2] undone',
         ),
         (
           ['ROLLBACK; SAVEPOINT a; SAVEPOINT b; $insert; RELEASE b'],
@@ -110,11 +109,11 @@ void main() {
         // Going back ends nothing.
         (
           ['ROLLBACK; BEGIN; SAVEPOINT a; $insert; ROLLBACK TO a; COMMIT'],
-          'done [] committed',
+          'done [] undone',
         ),
         (
           ['ROLLBACK; SAVEPOINT a; $insert; ROLLBACK TO a; RELEASE a'],
-          'done [] committed',
+          'done [] undone',
         ),
         (['ROLLBACK; SAVEPOINT a; $insert; ROLLBACK TO a'], 'ended [] undone'),
         // The last end counts here too.
@@ -178,10 +177,24 @@ void main() {
             await within();
             await db.unprepared('RELEASE a');
           }),
-          'done [2] committed',
+          'done [2] undone',
         );
       },
     );
+
+    test('a callback follows the end of the work before it', () async {
+      for (final MapEntry(key: scripts, value: heard)
+          in endsOfCallbacks.entries) {
+        if (scripts.startsWith('COMMIT; ROLLBACK')) {
+          continue; // SQLite refuses a ROLLBACK with nothing open.
+        }
+        expect(
+          await callbacksOfEnds(db, 'ends', scripts.split('|')),
+          heard,
+          reason: scripts,
+        );
+      }
+    });
 
     test('a ROLLBACK that SQLite refuses is an error as elsewhere', () async {
       for (final body in [
@@ -230,6 +243,17 @@ void main() {
         );
       }
 
+      test('a callback follows the end of the work before it', () async {
+        for (final MapEntry(key: scripts, value: heard)
+            in endsOfCallbacks.entries) {
+          expect(
+            await callbacksOfEnds(db, table, scripts.split('|')),
+            heard,
+            reason: scripts,
+          );
+        }
+      });
+
       test('a COMMIT with nothing open saves nothing', () async {
         for (final body in [
           ['ROLLBACK; COMMIT'],
@@ -242,12 +266,12 @@ void main() {
         ]) {
           expect(await bodyEnd(db, table, body), lost, reason: '$body');
         }
+        expect(await bodyEnd(db, table, ['COMMIT; COMMIT']), saved);
         for (final body in [
-          ['COMMIT; COMMIT'],
           ['ROLLBACK; COMMIT; BEGIN; INSERT INTO {t} VALUES (1); COMMIT'],
           ['ROLLBACK AND CHAIN; INSERT INTO {t} VALUES (1); COMMIT'],
         ]) {
-          expect(await bodyEnd(db, table, body), saved, reason: '$body');
+          expect(await bodyEnd(db, table, body), savedLater, reason: '$body');
         }
       });
     });

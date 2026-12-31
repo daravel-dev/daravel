@@ -61,7 +61,10 @@ import 'session.dart';
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
 /// warning.
-final class StartSessionMiddleware implements RunsBeforeBindings {
+final class StartSessionMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.startSession;
+
   /// Starts the session of each request and saves it after the response.
   const StartSessionMiddleware({this.lottery}) : readOnly = false;
 
@@ -147,9 +150,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
-        request.header('purpose') != 'prefetch';
+        !_isPrefetch(request);
     if (visited) {
-      session.previousUrl = request.url;
+      session.previousUrl = request.fullUrl;
     }
     try {
       await session.save(request: request);
@@ -240,7 +243,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   /// Sweeps for a request that wins the lottery: a handler that
   /// [SweepsInRounds] detached ([SessionGarbageCollector]), any other in
-  /// the request, so its query stays in the request's transaction.
+  /// the request, so its query stays in the transaction of a refreshDatabase
+  /// test. One that fails does not fail the request; in a transaction of the
+  /// application, where PostgreSQL would refuse all that comes after it, the
+  /// session and the commit, there is none.
   Future<void> _collectGarbage(
     SessionManager manager,
     SessionConfig config,
@@ -251,11 +257,23 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       return;
     }
     final handler = manager.handler;
+    final database = App.tryMake<DatabaseManager>();
     if (handler is SweepsInRounds) {
       // Never fails: a sweep's error goes to the application's logger.
       unawaited(manager.garbageCollector.trigger());
-    } else {
-      await handler.gc(config.lifetime);
+    } else if (database == null ||
+        database.applicationTransactionLevel(connection: config.connection) ==
+            0) {
+      try {
+        await handler.gc(config.lifetime);
+      } on Exception catch (error) {
+        // The route has run, and its session is still to be saved. The next
+        // sweep takes the rows.
+        Log.logger.warning(
+          'Could not sweep the expired sessions',
+          <String, Object?>{'error': redactUrlInText('$error')},
+        );
+      }
     }
   }
 
@@ -281,6 +299,15 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   static bool _isAjax(Request request) =>
       request.header('x-requested-with') == 'XMLHttpRequest';
+
+  /// Whether the browser fetches the page ahead (`Request::prefetch`): the
+  /// visitor is not on it. `Sec-Purpose` may say more after a `;`.
+  static bool _isPrefetch(Request request) =>
+      const ['x-moz', 'purpose', 'sec-purpose'].any(
+        (name) =>
+            request.header(name)?.split(';').first.trim().toLowerCase() ==
+            'prefetch',
+      );
 }
 
 /// The `session.read` alias: a [StartSessionMiddleware] that loads the
@@ -363,7 +390,10 @@ abstract final class CookieValuePrefix {
 /// route that names its own, directly or under another alias), one only
 /// calls the next layer, so the outer one's [except] is the one that
 /// counts.
-final class EncryptCookiesMiddleware implements RunsBeforeBindings {
+final class EncryptCookiesMiddleware implements PrioritizedMiddleware {
+  @override
+  MiddlewarePriority get priority => MiddlewarePriority.encryptCookies;
+
   /// Encrypts every cookie except [except], as Laravel's.
   const EncryptCookiesMiddleware({this.except = const <String>[]});
 
@@ -470,7 +500,8 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
     this.addHttpCookie = true,
   });
 
-  /// Paths without a leading slash; a trailing `*` matches any suffix.
+  /// Paths (`webhooks/*`) or, with a scheme, whole URLs with their query
+  /// (`https://shop.test/hooks/*`); a `*` stands for any text.
   final List<String> except;
 
   /// Whether to set the `XSRF-TOKEN` cookie.
@@ -513,21 +544,44 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
   static bool _isReading(Request request) =>
       const {'HEAD', 'GET', 'OPTIONS'}.contains(request.method);
 
+  /// Laravel's `ExcludesPaths`, but for one thing: a pattern that does not
+  /// begin with a scheme is of the path only, and a `*` in a scheme is one of
+  /// that. Laravel looks for each in the whole URL as well, where `*webhook`
+  /// exempts `/account?next=webhook`.
   bool _isExcepted(Request request) {
-    final path = request.path.replaceFirst(RegExp(r'^/+'), '');
+    final path = _trimmed(request.path);
     for (final pattern in except) {
-      final clean = pattern.replaceFirst(RegExp(r'^/+'), '');
-      if (clean.endsWith('*')) {
-        final prefix = clean.substring(0, clean.length - 1);
-        if (path.startsWith(prefix)) {
-          return true;
-        }
-      } else if (path == clean) {
+      final clean = _trimmed(pattern);
+      if (clean == path) {
+        return true;
+      }
+      final scheme = _scheme.stringMatch(pattern) ?? '';
+      if (scheme.length > clean.length) {
+        continue; // Nothing but a scheme.
+      }
+      final matches = RegExp(
+        '^${_expression(scheme, '[^/]*')}'
+        '${_expression(clean.substring(scheme.length), '.*')}\$',
+        dotAll: true,
+      ).hasMatch;
+      if (matches(scheme.isEmpty ? path : request.fullUrl)) {
         return true;
       }
     }
     return false;
   }
+
+  /// `https://`, `http*://` or `*://`.
+  static final RegExp _scheme = RegExp(
+    r'^(?:\*|[a-z][a-z0-9+.-]*\*?)://',
+    caseSensitive: false,
+  );
+
+  static String _expression(String pattern, String any) =>
+      pattern.split('*').map(RegExp.escape).join(any);
+
+  static String _trimmed(String path) =>
+      path.replaceAll(RegExp(r'^/+|/+$'), '');
 
   Future<bool> _tokensMatch(Request request, Session session) async {
     final expected = session.token;

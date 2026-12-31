@@ -108,6 +108,11 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   pertama yang membuat semua batasan terpenuhi mengambil semua segmen
   lebihnya, dan yang lain masing-masing satu segmen. `{any*}` mengambil sisa
   path tanpa batasan dan tanpa segmen kosongnya.
+- Nilai itu sudah didekode, jadi `%2F` atau `%5C` di URL menjadi `/` atau `\`
+  di dalamnya, sedangkan Laravel tidak mencocokkan path seperti itu. Karena
+  itu, nilai yang menjadi bagian dari path sebuah file perlu diberi batasan
+  (`where('name', r'[\w-]+')`), atau dibuka lewat disk `Storage`, yang menolak
+  path yang keluar dari root-nya.
 - `url` mempertahankan garis miring dalam nilai seperti itu bila route itu
   menjawab path-nya dengan nilai yang sama. Garis miringnya di-escape bila
   route lain yang menjawab path itu, bila parameter lain akan mengambil
@@ -125,10 +130,18 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
   pertama cocok. Parameter yang mengambil beberapa segmen mendapat giliran
   setelah semua route lain, termasuk `{path*}` yang lebih dekat ke akar, dan
-  setelah file `withStatic` yang ada. Bila dua route memiliki method dan path
-  yang sama, di sini yang didaftarkan pertama yang menjawab, di Laravel yang
-  terakhir. Jadi route yang menggantikan route lain (misalnya dari sebuah
-  package) harus didaftarkan sebelum route itu.
+  setelah file `withStatic` yang ada. Di antara beberapa route seperti itu
+  yang parameternya di tempat yang sama, yang memiliki lebih banyak segmen di
+  belakangnya didahulukan, lalu yang memiliki teks tetap di sana:
+  `/{page}/edit` menjawab `/docs/start/edit` meskipun `/{any}` didaftarkan
+  lebih dulu. Bila tempatnya berbeda, yang lebih belakang didahulukan, karena
+  di tempat parameter yang satunya ada teks tetap atau parameter biasa.
+- Nama parameter tidak berpengaruh: `/items/{id}` dan `/items/{slug}` adalah
+  path yang sama. Bila beberapa route memiliki method dan path yang sama,
+  yang menjawab adalah yang didaftarkan pertama dan batasannya terpenuhi. Di
+  Laravel, route yang ditulis persis seperti route sebelumnya, termasuk nama
+  parameternya, menggantikan route itu; di sini route yang menggantikan route
+  lain (misalnya dari sebuah package) harus didaftarkan sebelum route itu.
 - Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
   dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
   `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan
@@ -223,8 +236,10 @@ memindahkan path-nya. Halaman ini memuat Scalar dari jsDelivr, jadi browser
 butuh akses internet; JSON-nya tidak.
 
 `rulesToJsonSchema(rules)` adalah konversi yang dipakai untuk schema
-request: key bertitik menjadi bersarang, `*` menjadi item array, `nullable`
-menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
+request: key bertitik menjadi bersarang, `*` menjadi item array (atau
+`additionalProperties` dari objek di bawah rule `map`), `nullable` menambahkan
+`null`, juga ke nilai-nilai `in`, `confirmed` menambahkan field yang harus
+mengulang field ini, dan `min`/`max`/`between`/`size` dipetakan ke batas
 yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
 tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
 diperiksa, jadi `items.*.id` tidak membuat `items` wajib.
@@ -278,7 +293,24 @@ Middleware global dikonfigurasi di `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), grup dengan `m.group('api', [...])`,
 dan per route dengan `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (alias `'auth'` dan `'can:update,post'`). Urutannya global → grup →
-route, diurutkan menurut daftar prioritas middleware.
+route seperti yang ditulis, kecuali middleware yang disebut
+`$middlewarePriority` Laravel. Pada sebuah route, middleware itu berjalan
+menurut urutan daftar tersebut, bagaimana pun route dan grupnya
+menuliskannya: cookie, sesi, `auth`, `throttle`, `auth.session`, binding
+route, `can`. Jadi `['can:view,match', 'throttle:rooms']` sama dengan urutan
+sebaliknya: throttle menghitung lebih dulu, juga permintaan yang kemudian
+ditolak, dan policy menerima modelnya. Yang tidak disebut daftar itu tetap di
+tempat ia ditulis, seperti di Laravel: middleware dari daftar yang harus
+berjalan lebih awal dipindahkan tepat ke depan middleware yang harus
+didahuluinya.
+
+Middleware buatan sendiri berjalan sebelum binding bila mengimplementasikan
+`RunsBeforeBindings`, mendapat tempat `auth` (atau yang lain dari daftar itu)
+dengan `PrioritizedMiddleware`, dan berjalan sesudah binding dengan
+`RunsAfterBindings`. `m.priority([...])` menaruh tipe yang disebutnya paling
+depan, menurut urutannya; yang lain mengikuti aturan di atas. Route yang
+membuat `can` berjalan sebelum modelnya di-bind ditolak saat boot.
+`dartisan route:list` menampilkan urutan yang berjalan.
 
 Route `withRouting(web:)` menjalankan middleware group `web`, seperti
 `routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route
@@ -414,33 +446,32 @@ limiter.define(
 ```
 <!-- /include -->
 
-Respons membawa `X-RateLimit-Limit` dan `X-RateLimit-Remaining`; request
-yang terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
-`Retry-After` dan `X-RateLimit-Reset`. `throttle:60,1` (tanpa limiter
-bernama) menghitung per klien seperti Laravel: domain route yang cocok dan
-alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
-route di bawah batas itu pada satu domain berbagi bucket klien yang sama;
-limiter bernama memakai key dari `Limit.by(...)`-nya sendiri. Limiter yang
-mengembalikan beberapa batas memberi masing-masing key sendiri, dengan sebuah
-kata di depannya: `by('minute|$ip')` dan `by('day|$ip')`. Batas-batas dalam
-satu list yang key-nya sama, atau tanpa key, juga dihitung sendiri-sendiri,
-tetapi dengan nama tersendiri (lihat di bawah), yang tidak dimiliki batas yang
-dikembalikan sendirian. Batasnya
-dibagi oleh setiap isolate dalam proses melalui coordinator. Seperti
-Laravel, sebuah jendela dimulai pada hit pertama dan di-reset setelah
-`decay`. Dengan beberapa isolate, key dengan batas longgar (32 percobaan
-atau lebih) dilayani dari lease lokal kecil yang membesar untuk key yang
-ramai dan mengembalikan hit yang tidak
-terpakai: batasnya tidak pernah terlampaui (hit yang di-lease satu worker
-bisa sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat
-worker itu berhenti menerima request), dan coordinator tidak lagi dilibatkan
-di setiap request: request bersamaan untuk satu key di satu worker berbagi
-satu permintaan lease.
-Sebuah lease berakhir paling lambat bersama jendelanya, dan perubahan jam
-sistem tidak mengakhiri maupun memperpanjang jendela. `limiter.clear` langsung
-memulai hitungan sebuah key dari awal; selama paling lama 200 ms worker lain
-masih bisa memakai hit yang sudah mereka lease sebelumnya (jumlahnya tidak
-pernah lebih dari satu batas) atau menjawab `429` dari memori.
+Respons membawa `X-RateLimit-Limit` dan `X-RateLimit-Remaining`; request yang
+terkena batas mendapat `429 {"message": "Too Many Attempts."}` dengan
+`Retry-After` dan `X-RateLimit-Reset`. `throttle:60,1` (tanpa limiter bernama)
+menghitung per pengguna seperti Laravel, dan tamu per domain route yang cocok
+dan alamat klien, tidak pernah header `Host` yang dikirim klien, sehingga semua
+route di bawah batas itu berbagi bucket pengguna yang sama; limiter bernama
+memakai key dari `Limit.by(...)`-nya sendiri. Limiter yang mengembalikan
+beberapa batas memberi masing-masing key sendiri, dengan sebuah kata di
+depannya: `by('minute|$ip')` dan `by('day|$ip')`. Batas-batas dalam satu list
+yang key-nya sama, atau tanpa key, juga dihitung sendiri-sendiri, tetapi dengan
+nama tersendiri (lihat di bawah), yang tidak dimiliki batas yang dikembalikan
+sendirian. Batasnya dibagi
+oleh setiap isolate dalam proses melalui coordinator. Seperti Laravel, sebuah
+jendela dimulai pada hit pertama dan di-reset setelah `decay`. Dengan beberapa
+isolate, key dengan batas longgar (32 percobaan atau lebih) dilayani dari lease
+lokal kecil yang membesar untuk key yang ramai dan mengembalikan hit yang tidak
+terpakai: batasnya tidak pernah terlampaui (hit yang di-lease satu worker bisa
+sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat worker
+itu berhenti menerima request), dan coordinator tidak lagi dilibatkan di setiap
+request: request bersamaan untuk satu key di satu worker berbagi satu
+permintaan lease. Sebuah lease berakhir paling lambat bersama jendelanya, dan
+perubahan jam sistem tidak mengakhiri maupun memperpanjang jendela.
+`limiter.clear` langsung memulai hitungan sebuah key dari awal; selama paling
+lama 200 ms worker lain masih bisa memakai hit yang sudah mereka lease
+sebelumnya (jumlahnya tidak pernah lebih dari satu batas) atau menjawab `429`
+dari memori.
 
 Coordinator menyimpan hitungan untuk sekitar 100.000 key. Setiap kali
 kelebihannya mencapai 6.250 key, jendela yang sudah berakhir dibuang. Hanya bila
@@ -874,7 +905,8 @@ Parameter hanya satu label dan masuk ke `request.routeParams` sebelum parameter
 path, sehingga `{tenant}` yang di-bind menjadi cakupan model sesudahnya. Route
 dengan domain dicoba lebih dulu, dan host dicocokkan tanpa port serta tanpa
 membedakan huruf besar. Alamat IPv6 tidak cocok dengan domain mana pun. Di
-belakang proxy, `TrustProxies` menentukan host yang dipakai.
+belakang proxy, `TRUSTED_PROXIES` dan `TRUSTED_HEADERS` menentukan host yang
+dipakai.
 
 `router.url()` menghasilkan URL absolut pada host itu, dengan skema dari base
 URL. Parameter host harus berupa nilai yang memang dilayani route: 1 sampai 63
@@ -1031,7 +1063,7 @@ dan shutdown masuk ke stderr. Output dari detached task milik aplikasi
 (`runDetached`) selama boot tidak dialihkan dan bisa masuk ke stdout. Jika
 laporan dibaca oleh sebuah tool, gunakan `--output=<path>`: file tersebut
 hanya berisi laporan, berupa JSON dengan `--json` atau teks tanpanya. Perintah ini juga tersedia lewat
-`run_command` di `mcp:serve`.
+`run_command` di `mcp:serve --allow-write`.
 
 CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.
 Service provider dapat menjalankan query database. Perintah ini memanggil

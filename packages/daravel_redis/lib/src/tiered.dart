@@ -64,9 +64,11 @@ final class RedisInvalidations {
     final random = Random();
     while (!client.isClosed && unsupported == null) {
       final connections = <RedisConnection>[];
+      final joined = Completer<void>();
       Timer? keepAlive;
       try {
-        for (final master in await client.masterClients()) {
+        final masters = await client.masterClients();
+        for (final master in masters) {
           final connection = await master.dedicated(onMessage: _onPush);
           connections.add(connection);
           await connection.send(['HELLO', 3]);
@@ -89,8 +91,15 @@ final class RedisInvalidations {
               connection.send(['PING']).then<void>((_) {}, onError: (_) {}),
             );
           }
+          unawaited(
+            _othersThan(masters).then((others) {
+              if (others && !joined.isCompleted) {
+                joined.complete();
+              }
+            }),
+          );
         });
-        await Future.any([for (final c in connections) c.done]);
+        await Future.any([joined.future, for (final c in connections) c.done]);
       } on RedisUnavailableException {
         // It loads its data set, or a cluster is down: reconnect below.
       } on RedisCommandException catch (error) {
@@ -115,6 +124,23 @@ final class RedisInvalidations {
         Duration(milliseconds: random.nextInt(backoff.inMilliseconds + 1)),
       );
       backoff = Duration(milliseconds: min(5000, backoff.inMilliseconds * 2));
+    }
+  }
+
+  /// Whether the cluster has a master that is none of [masters]: what is
+  /// written there is not told. Asks for the slot map, as a client whose reads
+  /// all come from memory hears of no change of it.
+  Future<bool> _othersThan(List<RedisNodeClient> masters) async {
+    final cluster = client;
+    if (cluster is! RedisClusterClient) {
+      return false;
+    }
+    try {
+      await cluster.refresh();
+      final now = await cluster.masterClients();
+      return now.any((master) => !masters.contains(master));
+    } on Object {
+      return false; // No node answers: asked again with the next tick.
     }
   }
 

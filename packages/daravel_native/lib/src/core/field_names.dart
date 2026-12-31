@@ -12,8 +12,10 @@ final class FieldName {
   /// it is, not by what it says: a value from anywhere else is checked and
   /// written, whatever it is.
   Uint8List? line(String value) {
-    for (final (own, line) in _own) {
-      if (identical(own, value)) return line;
+    final own = _own;
+    for (var i = 0; i < own.length; i++) {
+      final (constant, line) = own[i];
+      if (identical(constant, value)) return line;
     }
     return null;
   }

@@ -371,12 +371,16 @@ for the session's `GET` stream from anywhere (a queued job, a listener),
 whichever isolate holds the stream. Messages are numbered: a client that
 reconnects with `Last-Event-ID` gets the ones it missed (the last
 `MCP_STREAM_REPLAY`). A newer stream of the session replaces the older one,
-so no message is sent twice, and streams end when the server drains.
+so no message is sent twice, and streams end when the server drains. For an
+endpoint with a `sessionStore` or `sessionTtl` of its own, pass the same as
+`store:` and `sessionTtl:`. A message is kept for that time from its
+publication on, also when the session goes on, and of messages that nobody
+reads the last 1000 are.
 
 ### stdio
 
-With `mcpAppCommands` in `bootstrap/commands.dart`,
-`dartisan mcp:app [name]` serves one of the servers given to `withMcp` over
+With `mcpAppCommands` (from `package:daravel_mcp/commands.dart`) in
+`bootstrap/commands.dart`, `dartisan mcp:app [name]` serves one of the servers given to `withMcp` over
 stdin and stdout, for a desktop client: in the AOT bundle too. stdout
 carries only protocol messages; logs and `print` go to stderr.
 `--user=<id>` authenticates every message as that user.

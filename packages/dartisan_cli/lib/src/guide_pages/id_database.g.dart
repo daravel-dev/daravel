@@ -102,13 +102,28 @@ sendiri, yang tidak diekspor: biarkan parameter callback tanpa tipe
 (`(connection) async { ... }`).
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
-level, timeout statement dan lock, `search_path`) dipasang sekali saat pool
-membuka koneksi itu, sama untuk setiap request yang meminjamnya. `SET` yang
-dijalankan aplikasi sendiri tetap menempel pada koneksi pool itu, dan pool
-tidak me-reset koneksi saat dikembalikan: request berikutnya yang
-meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
-PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
-koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
+level, timeout statement dan lock, `search_path`) dipasang saat pool membuka
+koneksi itu, dan lagi setelah reset, sama untuk setiap request yang
+meminjamnya. Nasib `SET` yang dijalankan aplikasi sendiri bergantung pada
+client-nya:
+
+- **MySQL dan MariaDB**: tetap menempel pada koneksi pool itu, yang tidak
+  di-reset oleh pool: request berikutnya yang meminjamnya mendapat nilai
+  tersebut.
+- **PostgreSQL**: pool me-reset koneksi (`DISCARD ALL`, lalu pengaturan di
+  atas) sebelum dipakai pihak lain, jika sebuah statement mungkin
+  meninggalkan sesuatu di sesi: `SET`, `LISTEN`, `PREPARE`, tabel sementara,
+  atau advisory lock milik sesi. Client milik Daravel, yang menjadi default,
+  melakukannya juga setelah `CALL`, dan setelah `CALL` atau `DO` yang gagal.
+- **PostgreSQL dengan `DB_PGSQL_CLIENT=package`**: sama, tetapi tidak setelah
+  `CALL`: apa yang diatur atau dikunci sebuah procedure tetap menempel pada
+  koneksinya.
+
+Tidak ada client yang melihat apa yang diatur oleh function yang dipanggil
+sebuah `SELECT`. Jadi jangan mengandalkan keduanya: batasi pengaturan ke
+transaksi (`SET LOCAL` di PostgreSQL di dalam `DB.transaction`), atau, di
+MySQL, pasang di setiap koneksi dengan `DB_INIT_COMMANDS` atau
+`onConnectionOpen`.
 
 MySQL dan MariaDB tidak punya `SET LOCAL` yang berakhir bersama transaksi,
 dan rollback tidak membatalkan sebuah `SET`. Untuk pengaturan yang
@@ -117,8 +132,9 @@ menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
 mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
 ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
 dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
-biasa. Pengaturan yang diubah di dalam stored procedure atau lewat `PREPARE`
-dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
+biasa. `USE` ke database lain di dalam `DB.transaction` berakhir bersamanya
+dengan cara yang sama. Pengaturan yang diubah di dalam stored procedure atau
+lewat `PREPARE` dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
 
 ```dart
 await DB.transaction(() async {
@@ -128,7 +144,16 @@ await DB.transaction(() async {
 ```
 
 Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
-luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya.
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya,
+kecuali `time_zone` (lihat [Zona waktu session](#zona-waktu-session)).
+
+`USE` di luar `DB.transaction` hanya berlaku untuk satu koneksi pool itu, dan
+bisa hilang kapan saja: query berikutnya bisa mendapat koneksi lain, dan pool
+menutup koneksi yang sudah tua, yang terputus, atau yang menjalankan `SET` atau
+skrip yang menyebut `time_zone`, walaupun hanya untuk membacanya atau di dalam
+komentar. Request lain juga bisa mendapat koneksi itu. Jangan mengandalkannya:
+sebut database-nya di dalam query (`other.table`), atau buat konfigurasi koneksi
+sendiri untuknya.
 
 ### Zona waktu session
 
@@ -149,6 +174,12 @@ membacanya: client dengan zona waktu session lain, sebuah laporan, atau
 server yang dipindah ke zona lain. `TIMESTAMP` yang diisi server sendiri
 (`CURRENT_TIMESTAMP`) menyimpan waktu sebenarnya, dan Daravel membacanya
 bergeser sebesar offset itu.
+
+Query yang men-set `time_zone` sendiri melakukannya hanya untuk
+`DB.transaction`-nya, atau untuk skrip `DB.unprepared`-nya. Setelah itu
+koneksinya ditutup dan tidak kembali ke pool, jadi request lain tidak
+mendapat zona itu. Di luar keduanya, `SET` semacam itu tidak berpengaruh pada
+query berikutnya, dan log menyebutnya satu kali.
 
 `dartisan doctor` menampilkan session yang bukan UTC sebagai notice, apa pun
 nilai `DB_TIMEZONE`. Driver menulis peringatan ke standard error, sekali
@@ -374,7 +405,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 | Yang diubah | Dengan |
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (lalu `dart pub get`; `--no-get` melewatinya) |
-| `bootstrap/app.dart` | import dan `.withPostgres()` (`.withSqlite()`, atau baris `withDatabaseDriver` untuk MySQL) setelah `Application.configure(...)` |
+| `bootstrap/app.dart` | import dan `.withPostgres()` (atau `.withSqlite()`) setelah `Application.configure(...)`; MySQL dan MariaDB masuk ke `bootstrap/database.dart` bila proyek memiliki file itu |
 | `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong disesuaikan untuk isolate bila `APP_ISOLATES` bernilai `auto` atau tidak diisi, dan 10 per isolate dengan angka ([Operasional](operations.md#koneksi-database)) |
 
 Menjalankannya lagi tidak mengubah apa pun.
@@ -485,9 +516,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
 - **User yang menjalankan aplikasi harus punya akses** ke file itu dan
   direktorinya. Kalau koneksi gagal, pesan galatnya menyebutkan path-nya.
 - **Tanpa TLS.** Tidak ada data yang keluar dari mesin. Hapus `DB_SSLMODE`:
-  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. Lewat
-  `DB_SOCKET`, MySQL dan MariaDB tetap mengenkripsi, tetapi sertifikatnya
-  tidak diperiksa, dengan `verify-full` sekalipun.
+  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. MySQL
+  dan MariaDB akan mengenkripsi, tetapi tidak memeriksa sertifikatnya, dengan
+  `verify-full` sekalipun.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
   MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya
@@ -509,10 +540,10 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | :-- | :-- | :-- |
 | `disable` (MySQL: `DISABLED`) | tanpa TLS | tanpa TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, sertifikat tidak diperiksa | TLS, sertifikat tidak diperiksa, kecuali CA diberikan |
-| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
+| `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan) | TLS, sertifikat dan nama host diperiksa |
 | tidak diisi | tanpa TLS; dengan CA, seperti `verify-full` | tanpa TLS; dengan CA, seperti `verify-full` |
-| `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
-| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
+| `prefer`, `allow` | tanpa TLS, dengan peringatan saat koneksi pertama dibuka | seperti `require` |
+| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan. Di `DB_URL`: ditolak |
 
 Mode dibaca tanpa membedakan huruf besar/kecil, dengan `-` atau `_` (`REQUIRE`, `verify_full`).
 Hanya `DB_SSLMODE` yang jatuh ke nilai lain dengan peringatan di MySQL:
@@ -645,8 +676,9 @@ LEGACY_DB_URL=mysql://shop:secret@10.0.0.5:3306/shop
 
 `ConnectionConfig.fromUrl` membaca URL `pgsql://`, `mysql://`, `mariadb://`,
 dan `sqlite:`, dan query string-nya menetapkan `sslmode`, `pool`, `charset`,
-dan `timezone`. Koneksi yang driver-nya MySQL atau MariaDB tetap perlu
-driver itu didaftarkan (`db:install mysql`).
+dan `timezone`. URL `sqlite:` tidak punya query string: `?` di dalamnya
+adalah bagian dari nama file. Koneksi yang driver-nya MySQL atau MariaDB
+tetap perlu driver itu didaftarkan (`db:install mysql`).
 
 Query dan model memilih koneksi berdasarkan nama:
 
@@ -732,10 +764,34 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
   default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
   literal dibandingkan seperti yang disimpan database, sehingga `'true'`
   dan `'TRUE'` berbeda. Migrasi memberi kolom `ON UPDATE` dengan
-  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database).
+  [`useCurrentOnUpdate()`](#modifier-kolom-yang-bergantung-pada-database);
+- per tabel, sejak 1.37.0, primary key, unique key, index, foreign key, dan
+  check yang hanya ada di satu sisi, menurut isinya dan bukan namanya:
+  `UNIQUE (email)`, `FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE
+  CASCADE`. Yang berbeda di kedua sisi muncul di dua baris. Kondisi partial
+  index dan ekspresi functional index ikut dihitung, begitu juga panjang
+  prefix di MySQL dan MariaDB. SQLite menyimpan index seperti itu persis
+  seperti ditulis, dan begitu pula ia dibandingkan: `WHERE` dan `where`, atau
+  `sku` dan `"sku"`, adalah perbedaan di sana. `enum` di PostgreSQL adalah
+  sebuah check, seperti di Laravel.
 
-Character set dan collation kolom atau tabel tidak dibandingkan: periksa
-sendiri (`SHOW CREATE TABLE` di MySQL dan MariaDB).
+Yang tidak dibandingkan, dan disebut di output serta help-nya: nama key dan
+index, apakah unique key di PostgreSQL berupa constraint atau index saja (`ON
+CONFLICT ON CONSTRAINT` butuh constraint-nya), character set dan collation,
+comment, view, trigger, function, type dan domain yang dibuat dengan `CREATE`,
+sequence ([di bawah](#sequence-postgresql-saat-cutover)), hak akses, dan
+penyimpanan tabel (engine, partisi); di SQLite, check, apakah sebuah foreign
+key ditunda (`DEFERRABLE INITIALLY DEFERRED`), dan apa yang dilakukan sebuah
+key saat konflik (`UNIQUE ON CONFLICT IGNORE`). Periksa sendiri (`SHOW CREATE
+TABLE` di MySQL dan MariaDB, `pg_dump --schema-only` di PostgreSQL). Terutama
+trigger: database yang dipakai bersama Laravel dan Daravel tetap memilikinya,
+sedangkan yang dibangun migrasi tidak punya.
+
+Beberapa perbedaan memang wajar pada database buatan Laravel 12: `json()`-nya
+adalah `json` di PostgreSQL, sedangkan migrasi di sini membuat `jsonb`; tabel
+`cache` yang dibuatnya sebelum 12.55 memakai `integer` untuk `expiration`, begitu
+juga yang dibuat Daravel sebelum 1.37, sedangkan migrasi framework kini membuat
+`bigint`; dan kolom generated dibiarkan nullable di SQLite, MySQL, dan MariaDB.
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
@@ -777,7 +833,12 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   keluar dengan kode 2 dan menyebut direktorinya. Database yang dikunci
   penulis lebih dari 5 detik, atau yang tidak bisa dibaca koneksi
   read-only (journal yang ditinggalkan proses yang crash), keluar dengan
-  kode 2, begitu juga snapshot yang gagal (disk penuh). File yang tidak
+  kode 2, begitu juga snapshot yang gagal (disk penuh). Salinan dibuat
+  25.600 page sekaligus (100 MB untuk ukuran page SQLite yang biasa):
+  Ctrl-C menghentikannya di antara dua langkah, begitu juga lock yang
+  membuat tidak ada yang tersalin selama 5 detik (sejak 1.37.0). Selama
+  masih berjalan, salinan boleh memakan waktu seperlunya, dan penulis
+  database menunggunya kecuali database dalam mode WAL. File yang tidak
   ada ditolak (kode 2), bukan dibuat. Aplikasi di-boot
   lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
   dilakukan provider-nya saat boot (query di koneksi default) sudah
@@ -854,19 +915,31 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   flag itu untuk pemeriksaan CI terhadap server yang mirip production.
 - **`--tables`** membatasi perbandingan, diulang untuk setiap tabel. Ledger
   `migrations` tidak pernah dibandingkan.
-- **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil**:
-  tabel yang dibangun Laravel menulis `varchar`, tabel yang sama dari
-  Daravel `VARCHAR`. Begitu juga keyword sebuah default
-  (`current_timestamp` dan `CURRENT_TIMESTAMP`); string berkutip tetap
+- **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil dan
+  panjang**: tabel yang dibangun Laravel menulis `varchar`, tabel yang sama
+  dari Daravel `VARCHAR(255)`, dan SQLite tidak menghiraukan panjangnya
+  (hanya `tinyint(1)`, sebuah boolean bagi `model:sync`, yang bukan
+  `tinyint`). Primary key yang tampak seperti rowid tetapi bukan
+  (`INTEGER(8) PRIMARY KEY`, `INTEGER PRIMARY KEY DESC`, tabel
+  `WITHOUT ROWID`), sehingga SQLite tidak menomori sendiri baris-barisnya,
+  disebut sebagai key tersendiri: `PRIMARY KEY (id) (not the rowid)`. Keyword
+  sebuah default (`current_timestamp` dan
+  `CURRENT_TIMESTAMP`) juga cocok dalam huruf apa pun; string berkutip tetap
   dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
-  ia ekspresi, bukan sebagai teks yang ditampilkan.
+  ia ekspresi, bukan sebagai teks yang ditampilkan. SQLite melaporkan
+  default persis seperti di `CREATE TABLE`, jadi literal dibandingkan
+  sebagai nilai yang diterima kolom darinya (sejak 1.37.0): `draft` dan
+  `'draft'`, `0x10` dan `16`, serta tanpa default dan `NULL` adalah sama,
+  begitu juga `'0'` dari Laravel dan `0` dari migrasi di kolom integer.
+- **String ditampilkan dalam tanda kutip** bila database melaporkannya
+  tanpa kutip (MySQL), sehingga `none` berarti tanpa default dan `'none'`
+  adalah string itu.
 
-Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
-PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa
-panjang: `varchar(100)` dan `varchar(255)` sama-sama terbaca `character
-varying`. Index dan foreign key tidak dibandingkan. Dengan
-`APP_ENV=production`, `mcp:serve` tidak membuka command ini (command ini
-membuat database); jalankan di terminal.
+Type dibandingkan seperti yang dilaporkan `Schema.getColumns`, tetapi di
+PostgreSQL (sejak 1.37.0) seperti yang ditulis `format_type`, dengan
+panjangnya: `character varying(100)` bukan `character varying(255)`, dan
+`text[]` bukan `integer[]`. Dengan `APP_ENV=production`, `mcp:serve` tidak
+membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
 
@@ -914,9 +987,14 @@ database.
   menurun dilanjutkan di bawah id terendah. Id yang berada sebelum rentang
   sequence (id eksplisit di bawah `MINVALUE`-nya) juga membuatnya tetap di
   start-nya. Sequence dipindahkan dengan `ALTER SEQUENCE ... RESTART`,
-  yang ikut di-rollback bersama baris-barisnya bila transfer gagal. Id
+  yang ikut di-rollback bersama baris-barisnya bila transfer gagal; role di
+  `--to` harus memilikinya ([di bawah](#sequence-postgresql-saat-cutover)). Id
   yang disalin sampai ke ujung sebuah sequence (`MAXVALUE`-nya) tidak
-  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun.
+  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun. Satu
+  hal tidak dikembalikan oleh transfer yang gagal: nomor yang diambil kolom
+  `serial` atau identity untuk baris salinan karena source tidak punya kolom
+  itu. PostgreSQL tidak pernah menarik kembali sebuah nomor, jadi baris
+  berikutnya mendapat nomor yang lebih tinggi.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
   `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), masing-masing
@@ -925,7 +1003,76 @@ database.
   dengan offset, dan setiap potongan lebih lama daripada yang sebelumnya; begitu
   juga tabel yang key-nya punya kolom yang boleh `NULL` di SQLite, atau yang bukan
   bilangan bulat, teks, atau UUID di database lain. `--tables=users,posts`
-  membatasi penyalinan.
+  membatasi penyalinan. `--truncate` berhenti bila ia akan menghapus atau
+  mengubah baris tabel yang tidak ikut disalin, lewat foreign key dengan
+  `ON DELETE CASCADE`, `SET NULL`, atau `SET DEFAULT` (sejak 1.37.0): salin
+  tabel itu juga, atau kosongkan sendiri. Di PostgreSQL pihak lain baru bisa
+  menulis ke tabel yang dikosongkan setelah penyalinan selesai. Sumber dan target yang merupakan satu
+  database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
+  `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
+  port-nya, tidak dikenali sebagai satu.
+- **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
+  satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
+  target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
+  Hentikan dulu aplikasi dan worker-nya (`dartisan down` hanya menghentikan
+  request).
+
+### Sequence PostgreSQL saat cutover
+
+Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
+tersendiri di samping tabel, dengan posisi, pemilik, dan hak akses. Apa yang
+harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
+
+- **Database yang sama**, Laravel dan Daravel berdampingan atau bergantian:
+  tidak ada yang perlu dipindahkan. Keduanya mengambil nomor berikutnya dari
+  sequence yang sama. Bila Daravel terhubung dengan role yang berbeda dari
+  Laravel, role itu butuh hak selain hak atas tabel: `USAGE` pada sequence
+  kolom `serial`, yang dibuat `id()` di Laravel (tanpa itu insert gagal dengan
+  "permission denied for sequence"); kolom identity tidak membutuhkannya.
+
+  ```sql
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app;
+  -- dan untuk tabel yang nanti dibuat role laravel:
+  ALTER DEFAULT PRIVILEGES FOR ROLE laravel IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO app;
+  ```
+
+- **Disalin dengan `db:transfer`**: setiap sequence dipindahkan ke belakang id
+  tertinggi yang disalin. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
+  PostgreSQL hanya diizinkan bagi pemilik sequence; `UPDATE` padanya, yang
+  cukup untuk `setval`, tidak cukup di sini ("must be owner of sequence", dan
+  tidak ada yang disalin). Jalankan transfer sebagai role pemilik tabel, atau
+  sebagai anggotanya (`GRANT laravel TO app`). Sequence milik kolom `serial`
+  atau identity selalu berpemilik sama dengan tabelnya:
+  `ALTER TABLE users OWNER TO app` ikut memindahkannya, dan `ALTER SEQUENCE`
+  sendiri tidak bisa mengubahnya.
+- **Disalin dengan cara lain** (`COPY`, `INSERT ... SELECT`, logical
+  replication): baris datang dengan id-nya dan sequence tetap di tempatnya,
+  sehingga insert pertama bertabrakan dengannya. Pindahkan setiap sequence
+  setelah baris terakhir datang dan sebelum insert pertama; ini butuh `UPDATE`
+  pada sequence:
+
+  ```sql
+  SELECT setval(pg_get_serial_sequence('users', 'id'), max(id)) FROM users;
+  ```
+
+  Pada tabel kosong, perintah itu tidak mengubah apa pun. Untuk sequence yang
+  menghitung mundur (`INCREMENT BY -1`), pakai `min(id)`. Bila semua id yang
+  disalin di bawah minimum sequence itu (biasanya 0 ke bawah), `setval`
+  menolaknya ("value 0 is out of bounds"): biarkan sequence di tempatnya,
+  nomor-nomornya masih bebas.
+- **Sequence yang tidak dimiliki kolom mana pun** (`DEFAULT
+  nextval('users_seq')` yang ditulis tangan, di skema lama) tidak ditemukan
+  `pg_get_serial_sequence`, dan `db:transfer` membiarkannya di tempatnya.
+  Berikan dulu ke kolomnya: `ALTER SEQUENCE users_seq OWNED BY users.id`.
+
+`schema:diff` menunjukkan apakah sebuah kolom menghitung, dan menampilkan nama
+sequence-nya bila default-nya berbeda, tetapi bukan posisi sequence itu atau
+siapa pemiliknya. Periksa itu sebelum cutover:
+
+```sql
+SELECT sequencename, sequenceowner, last_value FROM pg_sequences;
+```
 
 ### Statement timeout di MySQL dan MariaDB
 
@@ -1700,9 +1847,10 @@ Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
 baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
 menghapusnya. Daravel mengenali constraint-nya dari kolomnya
 (`VARCHAR(255)`), nama otomatisnya (`<tabel>_<kolom>_check`), dan isinya yang
-hanya berupa daftar nilai. Constraint dengan nama lain tetap ada,
+hanya berupa daftar nilai. `renameColumn` dan `schema.rename` ikut mengganti
+nama constraint itu. Constraint dengan nama lain tetap ada,
 dan harus dihapus atau diubah di dalam migration. Begitu juga check pada
-tabel atau kolom yang diganti namanya dalam perubahan sebelumnya, karena
+tabel atau kolom yang diganti namanya sebelum 1.37, karena
 namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
 ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
 milik Daravel dan dihapus oleh `change()` pada kolom itu. Untuk
@@ -2319,7 +2467,10 @@ termasuk `DB.transaction` bersarang (savepoint-nya berakhir bersama level
 yang timeout, sehingga tidak pernah menulis ke transaksi di sekitarnya atau
 di luar transaksi). Query yang sudah menunggu di dalam database (misalnya pada row lock) baru
 selesai saat database melepaskannya, jadi pasangkan dengan lock timeout
-dari database itu sendiri.
+dari database itu sendiri. Body yang membuat isolate sibuk melewati waktu itu
+di-rollback saat selesai. SQLite menjalankan satu transaksi pada satu waktu di
+koneksinya: di sana timeout itu, dan pembatalan request atau job, juga
+mengakhiri penantian terhadap transaksi yang lebih dulu.
 
 Query builder bersifat mutable, seperti di Laravel: setiap pemanggilan
 `where…` atau `orderBy…` pada `DB.table(...)`, `Model.query()`, atau
@@ -2415,6 +2566,12 @@ Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
 global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
 diberi tanda kurung bila memuat `OR`: `where(a).orWhereNull(b)` menjadi
 `(a OR b IS NULL) AND deleted_at IS NULL`.
+
+`whereAny([], ...)`, tanpa satu kolom pun, tidak cocok dengan baris mana pun,
+seperti `whereIn` dengan list kosong; Laravel mengabaikan kondisinya.
+`orWhereAny([], ...)` di belakang kondisi lain tidak menambah baris, jadi
+diabaikan. `whereAll([], ...)` dan `whereNone([], ...)` berlaku untuk semua
+baris.
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
 ```dart
@@ -2553,6 +2710,20 @@ barisnya, atau pakai `update()`:
 await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
 await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
 ```
+
+MySQL dan MariaDB mengabaikan argumen kedua `upsert`, seperti di Laravel: baris
+yang melanggar unique index mana pun pada tabelnya mengubah baris yang
+ditemuinya di sana. Dengan unique index pada `sku` dan pada `barcode`,
+`upsert(..., ['sku'])` untuk `sku` baru dengan `barcode` yang sudah terpakai
+mengubah produk lain itu dan tidak menambah apa pun. PostgreSQL dan SQLite
+menolaknya dengan `QueryException`. Bila tabelnya punya unique index kedua,
+cari dulu barisnya, lalu pakai `insert()` atau `update()`.
+
+`truncate()` mengosongkan tabelnya. Tabel yang dirujuk foreign key ditolak di
+PostgreSQL, MySQL, dan MariaDB. Di PostgreSQL, `truncate(cascade: true)` ikut
+mengosongkan tabel-tabel yang merujuknya, dengan semua baris di dalamnya, apa
+pun `ON DELETE`-nya; Laravel melakukannya tanpa diminta. Tabel yang mewarisinya
+(`INHERITS`) atau menjadi partisinya selalu ikut dikosongkan.
 
 ## Mencocokkan pola
 
@@ -2794,7 +2965,7 @@ await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
   table.vectorIndex('embedding'); // HNSW, cosine
-  table.tsvector('search').nullable();
+  table.tsvector('search').nullable(); // hanya PostgreSQL
 });
 
 final nearest = await Document.query()
@@ -2831,7 +3002,8 @@ statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
 statement kedua (`SELECT 1; DROP TABLE users`) ditolak dengan
 `QueryException` dan tidak ada yang dijalankan, sehingga nilai yang
 terselip ke teks SQL tidak bisa menambahkan statement sendiri. `;` atau
-komentar di akhir tetap boleh.
+komentar di akhir tetap boleh. `DB.insertGetId` memberi `null` bila SQL-nya tidak
+menulis baris apa pun (`INSERT OR IGNORE`).
 
 Skrip berisi beberapa statement, atau statement yang tidak bisa di-prepare
 server, dijalankan lewat `DB.unprepared`, seperti `DB::unprepared` di
@@ -2854,9 +3026,14 @@ panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
 MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
 di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
 MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
-juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
-dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
-koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
+juga ditutup, dan log menyebutnya satu kali. Pada koneksi yang sejak dibuka
+autocommit-nya mati, misalnya lewat `init_commands`, setiap panggilan di luar
+`DB.transaction` adalah transaksi sendiri: panggilan yang berhasil diikuti
+`COMMIT`, dan yang ditulis panggilan yang gagal di-rollback. Koneksi yang
+autocommit-nya dinyalakan oleh sebuah query ditutup sesudahnya. SQLite punya satu
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya, juga
+query dari request lain, kecuali bila skrip yang memulainya gagal: saat itu
+transaksinya di-rollback.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
@@ -3073,7 +3250,11 @@ itu
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
   dihitung sebagai `ROLLBACK`. Begitu pula `COMMIT; ROLLBACK`, walaupun
-  `COMMIT`-nya sudah menyimpan.
+  `COMMIT`-nya sudah menyimpan,
+- `ROLLBACK` membawa serta callback yang didaftarkan sebelumnya, apa pun yang
+  menyusul: `ROLLBACK; BEGIN; ...; COMMIT` dilaporkan berhasil, tetapi untuk yang
+  didaftarkan sebelum skrip itu, callback `DB.afterRollback` yang berjalan, dan
+  callback `DB.afterCommit` tidak.
 
 Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
 menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan
@@ -3161,7 +3342,12 @@ Di MySQL dan MariaDB, deadlock (juga error 1206, tabel lock yang penuh, dan erro
 kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
 error itu, semua statement berikutnya di dalam callback gagal, begitu juga
-commit-nya.
+commit-nya. Lock wait timeout (1205) hanya membatalkan statement-nya, kecuali
+server berjalan dengan `innodb_rollback_on_timeout`: maka sama seperti deadlock.
+Di belakang proxy yang tidak meneruskan apakah sebuah transaksi masih terbuka,
+Daravel tidak bisa tahu bahwa server sudah membatalkannya, dan yang ditulis
+callback setelah menangkap 1205 itu bisa tersimpan tanpa bagian yang lain: dengan
+setelan itu dan proxy seperti itu, tangkap juga di luar `DB.transaction`.
 
 `query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah
 dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
@@ -3335,6 +3521,20 @@ Supervisor(
 
 Tanpanya, ia mencatat peringatan.
 
+Embedded worker (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`,
+`withEmbeddedWorker`) juga melaporkan sesinya, sejak 1.37.0: server mengakhiri
+sesi milik worker yang dibunuhnya saat berhenti, yang crash, atau yang berakhir
+tanpa menutupnya, juga dengan satu isolate HTTP. `EmbeddedWorkers` yang Anda
+buat sendiri menerima `terminateSession` yang sama; `stop()`-nya menunggu
+pengakhiran itu selesai, melewati batas waktunya sampai 20 detik bila
+database tidak menjawab. Koneksi yang dibuka worker seperti itu saat
+aplikasinya dilepas di akhir baru diketahui setelah pelepasan itu selesai.
+
+Semua ini berlaku untuk koneksi `DatabaseManager` milik aplikasi sendiri, yang
+ada di balik `DB`. Worker yang membuat manager lain (`DatabaseManager(config)`,
+`db.forConnection(...)`) tidak melaporkan apa pun tentangnya: sesinya tetap
+terbuka sampai proses berakhir.
+
 `DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
 Atur ini bila ada pooler di antara aplikasi dan database yang bisa
 menyerahkan sesi server kepada klien lain di antara dua statement: ProxySQL,
@@ -3374,10 +3574,10 @@ Tanpa listener, query tidak diukur waktunya dan tidak dilaporkan. Daftarkan
 listener sekali saja, di `boot` sebuah service provider: setiap listener
 berjalan untuk setiap query di isolate itu. `DB.listen`,
 `DB.listenTransactions`, dan `DB.whenQueryingForLongerThan` mengembalikan
-fungsi yang menghapus listener tersebut. Error yang dilempar listener
-`DB.listen` menjadi error query itu, seperti di Laravel, padahal database
-sudah selesai mengerjakannya: tangkap di dalam listener apa pun yang tidak
-boleh menggagalkan `INSERT` yang sudah tertulis.
+fungsi yang menghapus listener tersebut. Yang dilempar listener `DB.listen`
+keluar dari query itu apa adanya, bukan sebagai `QueryException`, seperti di
+Laravel, padahal database sudah selesai mengerjakannya: tangkap di dalam listener
+apa pun yang tidak boleh menggagalkan `INSERT` yang sudah tertulis.
 
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)
@@ -3662,6 +3862,17 @@ chunkById operation was aborted because the [id] column is not present in the
 query result.` Bila kolom itu bernama lain di baris hasil, sebutkan namanya:
 `select(['posts.id as post_id'])` dengan
 `chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
+
+`chunk()`, `chunkById()`, dan `lazy()` mematuhi `limit()` dan `offset()` dari
+query-nya, dihitung untuk semua halaman bersama-sama, dan menolak ukuran di
+bawah 1. `offset()` pada `cursorPaginate()` hanya berlaku untuk halaman
+pertama. Pada join, pilih kolom yang dipakai `cursorPaginate()` untuk
+mengurutkan, dan beri alias pada kolom bernama sama dari tabel lain
+(`authors.id as author_id`). Bila pilihan kolomnya menyebut kolom lain itu,
+hasilnya `CursorOrderError`. Dengan `*` hanya database yang tahu milik siapa
+kolomnya: halaman yang angkanya tidak bertambah maju ditolak, tetapi bila nilai
+pengurut pertama yang berbeda berupa teks atau tanggal, klien masih dapat dibawa
+berputar-putar.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari

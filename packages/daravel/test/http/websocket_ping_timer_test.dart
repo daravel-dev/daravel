@@ -7,6 +7,23 @@ import 'package:test/test.dart';
 
 import 'support/websocket_counts.dart';
 
+final class _FailingState implements ChannelState {
+  @override
+  Future<Object?> call(String op, Map<String, Object?> args) async =>
+      throw StateError('The state is away.');
+}
+
+final class _QuietRelay implements BroadcastRelay {
+  @override
+  Future<void> start(void Function(String, String) deliver) async {}
+
+  @override
+  Future<void> send(String channel, String envelope) async {}
+
+  @override
+  Future<void> close() async {}
+}
+
 /// The ping timer of a WebSocket ends with the socket. `dart:io` leaves it
 /// running after `close()` when the reader stopped as well (a `break` out
 /// of `await for`), and it holds the process for up to two intervals after
@@ -53,10 +70,14 @@ void main() {
             'REVERB_APP_KEY': 'key',
             'REVERB_APP_SECRET': 'secret',
             'REVERB_APP_ACTIVITY_TIMEOUT': '${ping.inSeconds}',
-            // The tables of the scaling driver are not migrated: every
-            // subscription fails.
+            // The state fails: every subscription does.
             'REVERB_SCALING_ENABLED': 'true',
+            'REVERB_SCALING_DRIVER': 'failing',
           })
+          .withBroadcastScaling(
+            'failing',
+            (_, _, _) => (state: _FailingState(), relay: _QuietRelay()),
+          )
           .withLogLevel(LogLevel.critical),
     ).create();
     await app.boot();

@@ -650,7 +650,9 @@ void main() {
 
     test('connections that wait in the kernel when it stops are answered as '
         'well, with Connection: close', () async {
-      final (_, engine) = await serving();
+      final (_, engine) = await serving(
+        shutdownTimeout: const Duration(seconds: 20),
+      );
       final asked = await _askedWhileBusy(engine.port!, '/ping', waiting(400));
       final stopping = engine.stop();
       final answers = await asked();

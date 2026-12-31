@@ -31,9 +31,10 @@ return Response.json({'theme': theme})
 Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
 tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
 singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
-adanya: middleware `EncryptCookies` dari Laravel belum punya padanan,
-sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
-terenkripsinya.
+adanya, dan cookie yang dienkripsi Laravel terbaca sebagai payload
+terenkripsinya, kecuali di route dengan middleware
+`encrypt_cookies` dari [`daravel_session`](sessions.md#cookie), yang termasuk
+dalam group `web`-nya.
 
 ## API resource
 
@@ -484,7 +485,8 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   boleh ada event yang terlewat, beri setiap event sebuah `id` dan lanjutkan
   dari `last-event-id`. Client yang setelah itu tidak mengambil apa pun selama
   30 detik kehilangan koneksinya (dengan `core` dari engine native, selama
-  `HTTP_NATIVE_SEND_TIMEOUT`). Satu event yang lebih besar dari batas itu
+  `HTTP_NATIVE_SEND_TIMEOUT`, atau tanpa itu selama `HTTP_SEND_TIMEOUT`, 300
+  detik). Satu event yang lebih besar dari batas itu
   tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
   sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
   seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat
@@ -492,6 +494,15 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
+- Pada `dart:io` di Linux, client yang tidak mengonfirmasi apa pun dari yang
+  dikirim selama [`HTTP_SEND_TIMEOUT`](configuration.md) (300 detik)
+  kehilangan koneksinya, dan sumbernya dibatalkan. Waktunya dihitung sejak
+  kiriman pertama yang tidak dikonfirmasi. Untuk ponsel yang tidak terjangkau,
+  itu event atau komentar `: keep-alive` berikutnya, paling lama 15 detik
+  setelah ponsel itu hilang; `EventSource` tersambung ulang. Dengan
+  `heartbeat: null` dan sumber yang diam tidak ada yang dikirim, dan tidak ada
+  yang diputus. Client yang sistemnya masih mengonfirmasi apa yang tiba,
+  misalnya tab di latar belakang, tetap tersambung.
 
 `router.ws` meng-upgrade koneksi menjadi WebSocket setelah middleware route
 lolos. `auth`, `throttle`, dan parameter route bekerja seperti di route mana
@@ -684,9 +695,10 @@ void sessionRoutes(Router router) {
   frame-nya berubah.
 - `publish` menerima seluruh state sesering state itu dihitung. Event yang
   sama dengan event terakhir yang dikirim dengan namanya tidak dikirim ke
-  mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
-  tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
-  phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
+  mana pun. Berikan `changeKey:` pada channel untuk membandingkan hal lain,
+  misalnya data tanpa field yang selalu berubah:
+  `SseStateChannel(changeKey: (event) => (event.event, phaseOf(event)))`.
+  Kunci itu dibandingkan dengan `==`, jadi kembalikan
   string atau record, bukan map. Nama yang diberikan dua kali dalam satu
   `publish` memakai yang terakhir. Seluruh daftar diperiksa dan di-encode
   sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa
@@ -785,9 +797,14 @@ error. File yang tidak ada menjadi 404.
 
 Kirim `request` untuk `Range`: 206 untuk satu range, 416 jika melewati akhir file,
 seperti yang dibutuhkan penampil PDF dan pemutar iOS, serta 304 untuk
-`If-None-Match`. Request dengan beberapa range menerima file utuh.
-`deleteFileAfterSend` menghapus file setelah terkirim dan tidak menawarkan range,
-karena range kecil pertama dari penampil akan menghapusnya.
+`If-None-Match`. Request dengan beberapa range menerima file utuh, begitu juga
+`If-Range` yang bukan `ETag`: tanggal tidak dapat membedakan dua versi dalam
+detik yang sama. `etag` Anda sendiri di `headers:` menggantikan milik kami untuk
+semua ini. `deleteFileAfterSend` menghapus file setelah terkirim dan tidak
+menawarkan range, karena range kecil pertama dari penampil akan menghapusnya.
+File lain yang sementara itu menggantikannya tidak dikirim dan tidak dihapus
+sejauh terlihat dari ukuran dan waktunya, jadi tanpa jaminan: beri setiap request
+nama file sendiri.
 
 Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk
@@ -927,7 +944,10 @@ sama (tipe, teks, dan tempatnya; angka di dalam teks hanya dibedakan bila berupa
 status atau kode) datang lebih dari lima kali per detik, sisanya hanya dihitung:
 satu baris per detik lalu menyebutkan berapa yang dilewati (`suppressed`) dan
 membawa stack trace sekali per menit, supaya halaman yang gagal untuk semua orang
-tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya.
+tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya. Reporter
+tidak pernah menentukan jawaban: yang melempar exception dicatat di log, dan
+jawaban menunggu semua reporter bersama-sama paling lama tiga detik
+(`e.reportTimeout`); laporan yang lebih lama diteruskan sesudah jawaban.
 
 ### Halaman error buatan sendiri
 
@@ -1068,9 +1088,10 @@ sebuah test mendapat body yang dikirim production.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
-didaftarkan untuk suatu tipe menambah solusi lain, dan dua solusi sudah
-bawaan, untuk binding container yang tidak ada (tempat mendaftarkannya)
-dan tabel yang tidak ada (`dartisan migrate`):
+didaftarkan untuk suatu tipe menambah solusi lain, dan yang sudah bawaan
+adalah solusi untuk binding container yang tidak ada (tempat
+mendaftarkannya), tabel yang tidak ada (`dartisan migrate`), dan `APP_KEY`
+yang belum diisi (`dartisan key:generate`) atau tidak bisa dipakai:
 
 ```dart
 .withExceptions((e) => e.solution<PaymentDeclined>(
@@ -1088,6 +1109,22 @@ dan tabel yang tidak ada (`dartisan migrate`):
 dari program yang berjalan). Tanpa `APP_DEBUG` semua ini tidak dibuat:
 body-nya `{"message": "Server Error"}`, tidak ada source yang dibaca, dan
 tidak ada query yang disimpan.
+
+Terminal juga membantu dengan `APP_DEBUG=true`: di atas stack trace exception
+yang tidak ditangani sebuah request, channel `console` dan `stderr` mencetak
+frame pertama milik aplikasi beserta baris source-nya, dan perintah dari solusi
+bawaan:
+
+```text
+2026-12-29T12:52:16.944Z [ERROR] Unhandled exception while handling GET /notes {"request_id":"..."}
+  error: ConfigException: APP_KEY is not set; Crypt needs it. Run `dartisan key:generate`.
+  at lib/app/http/controllers/note_controller.dart:18
+      return Crypt.encryptString(note.body);
+  run: dartisan key:generate
+#0      ...
+```
+
+Channel `json` dan channel file menulis yang selalu mereka tulis.
 
 ## Padanan Laravel
 

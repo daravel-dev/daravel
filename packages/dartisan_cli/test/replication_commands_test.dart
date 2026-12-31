@@ -60,6 +60,33 @@ void main() {
     expect(await dartisan(['db:restore', '--disk=local', '--if-missing']), 0);
   });
 
+  test('db:restore as the start command of a container', () async {
+    final path = p.join(dir.path, 'database', 'app.sqlite');
+    const start = [
+      'db:restore',
+      '--disk=local',
+      '--if-missing',
+      '--if-replica-exists',
+    ];
+    // The first deploy: nothing was ever replicated.
+    expect(await dartisan(start), 0);
+    expect(File(path).existsSync(), isFalse);
+    // Without the option that is an error, as a wrong bucket would be.
+    expect(await dartisan(['db:restore', '--disk=local', '--if-missing']), 1);
+
+    Directory(p.dirname(path)).createSync(recursive: true);
+    sqlite3.open(path)
+      ..execute('PRAGMA journal_mode=WAL')
+      ..execute('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)')
+      ..execute("INSERT INTO notes (body) VALUES ('kept')")
+      ..close();
+    expect(await dartisan(['db:replicate', '--once', '--disk=local']), 0);
+    // The next deploy: a new disk, without the folder of the database.
+    Directory(p.dirname(path)).deleteSync(recursive: true);
+    expect(await dartisan(start), 0);
+    expect(count(path), 1);
+  });
+
   for (final (args, named) in [
     (['backup.sqlite'], 'backup.sqlite'),
     (['--to=copy.sqlite', '2026-10-29T08:00Z'], '2026-10-29T08:00Z'),

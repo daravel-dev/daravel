@@ -33,9 +33,18 @@ const String _teamHelp =
 /// Sets the team `--team` names for the rest of the command: a key in
 /// decimal digits, as the team columns hold (not `0x7`, `+7` or `7-west`,
 /// which a database might read as another team).
-void _team(DaravelCommand command) {
+/// False, once it has said so, with teams off: the command is to change nothing.
+bool _team(DaravelCommand command) {
   final team = command.argResults?['team'] as String?;
   if (team != null) {
+    if (!PermissionRegistrar.current.teams) {
+      stderr.writeln(
+        'PERMISSION_TEAMS is off: --team has no effect, and what is given or '
+        'made holds everywhere. Turn teams on, or leave --team out. Nothing '
+        'was changed.',
+      );
+      return false;
+    }
     if (!RegExp(r'^[0-9]{1,18}$').hasMatch(team)) {
       command.usageException(
         '--team takes a team key in decimal digits; got "$team".',
@@ -43,6 +52,7 @@ void _team(DaravelCommand command) {
     }
     PermissionRegistrar.current.setPermissionsTeamId(int.parse(team));
   }
+  return true;
 }
 
 /// `permission:create-role <name> [--guard] [--permissions=a,b] [--team]`
@@ -76,31 +86,37 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       stderr.writeln('Usage: dartisan permission:create-role <name>');
       return 64;
     }
-    _team(this);
+    if (!_team(this)) {
+      return 1;
+    }
     final registrar = PermissionRegistrar.current;
     final guard = _guard(this) ?? registrar.config.guard;
     final Role role;
     if (registrar.teams && argResults!['team'] != null) {
       final team = registrar.getPermissionsTeamId();
-      final own = await Role.query()
+      Future<Role?> own() => Role.query()
           .where('name', name)
           .where('guard_name', guard)
           .where(registrar.teamsKey, team)
           .first();
-      if (own != null) {
-        role = own;
-      } else {
+      Role? found = await own();
+      if (found == null) {
         try {
-          role = await Role.create(name, guard: guard, team: team);
+          found = await Role.create(name, guard: guard, team: team);
         } on RoleAlreadyExists {
-          stderr.writeln(
-            'Role `$name` (guard `$guard`) is a global role, and team $team '
-            'has none of its own: a team cannot take the name of a global '
-            'role. Nothing was changed.',
-          );
-          return 1;
+          // The team's own, when another request made it since.
+          found = await own();
         }
       }
+      if (found == null) {
+        stderr.writeln(
+          'Role `$name` (guard `$guard`) is a global role, and team $team '
+          'has none of its own: a team cannot take the name of a global '
+          'role. Nothing was changed.',
+        );
+        return 1;
+      }
+      role = found;
     } else {
       role = await Role.findOrCreate(name, guard: guard);
     }
@@ -175,6 +191,21 @@ abstract base class _AssignmentCommand extends DaravelCommand {
   /// one when null); how many assignments it added or removed.
   Future<int> apply(String type, Object id, Role role, {Object? team});
 
+  /// The key that [text] names: a number in decimal digits, or a text such
+  /// as a uuid. Not `0x7`, `+7` or `-7`, which Dart reads as a number, and
+  /// so as another key than the one that was meant. `007` is a text: another
+  /// key than `7` where keys are texts.
+  Object _key(String text) {
+    final number = int.tryParse(text);
+    if (number != null && !RegExp(r'^[0-9]+$').hasMatch(text)) {
+      throw UsageException(
+        'A key is given in decimal digits; got "$text".',
+        usage,
+      );
+    }
+    return number != null && '$number' == text ? number : text;
+  }
+
   /// What to say when [apply] changed nothing; null when that is fine.
   String? unchanged(String type, Object id, Role role, {Object? team}) => null;
 
@@ -183,7 +214,9 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     final [id, roleName] = argResults!.rest.length == 2
         ? argResults!.rest
         : (throw UsageException('Expected <model-id> <role>.', usage));
-    _team(this);
+    if (!_team(this)) {
+      return 1;
+    }
     final registrar = PermissionRegistrar.current;
     // Read once: the role is looked up and the change made in one team.
     final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
@@ -196,18 +229,16 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     }
     final Role role;
     if (argResults!['id'] == true) {
-      final roleId =
-          int.tryParse(roleName) ??
-          (throw UsageException('--id needs a role id, not $roleName.', usage));
+      final roleId = _key(roleName);
+      if (roleId is! int) {
+        throw UsageException('--id needs a role id, not $roleName.', usage);
+      }
       role = await Role.findById(roleId, guard: _guard(this));
     } else {
       role = await Role.findByName(roleName, guard: _guard(this));
     }
     final type = argResults!['model'] as String;
-    // A number only where it is the same text again: `007` is another key
-    // than `7` where keys are texts.
-    final number = int.tryParse(id);
-    final model = number != null && '$number' == id ? number : id;
+    final model = _key(id);
     if (!await canHoldModelId('model_has_roles', model)) {
       stderr.writeln(
         'Not a key that model_has_roles can hold: $id. Its column model_id '

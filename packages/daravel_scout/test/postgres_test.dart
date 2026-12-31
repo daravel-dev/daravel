@@ -187,6 +187,15 @@ void main() {
       });
     });
 
+    test('a similarity that is no number is refused', () async {
+      await app.run(() async {
+        await expectLater(
+          Scout.search(Article.definition, 'dart').semantic(double.nan).get(),
+          throwsA(isA<ScoutException>()),
+        );
+      });
+    });
+
     test('hybrid fuses the text and the meaning ranks', () async {
       await app.run(() async {
         final found = await Scout.search(

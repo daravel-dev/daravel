@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
 import 'loaded_media.dart';
 import 'media_library.dart';
+import 'renamed_files.dart';
 
 /// A row of `media` (Spatie's `Media` model): a file attached to a model.
 ///
@@ -133,31 +135,88 @@ final class Media extends Model {
       _map(getAttr<Object?>('manipulations'));
 
   /// The conversions and whether each was generated.
-  Map<String, bool> get generatedConversions => {
-    for (final MapEntry(:key, :value) in _map(
-      getAttr<Object?>('generated_conversions'),
-    ).entries)
+  Map<String, bool> get generatedConversions =>
+      _flags(getAttr<Object?>('generated_conversions'));
+
+  static Map<String, bool> _flags(Object? value) => {
+    for (final MapEntry(:key, :value) in _map(value).entries)
       key: value == true,
   };
 
-  /// Whether the custom property [name] is set.
-  bool hasCustomProperty(String name) =>
-      dataGet(customProperties, name) != null;
+  /// Whether the custom property at the dot [path] is set, and not null.
+  bool hasCustomProperty(String path) => getCustomProperty(path) != null;
 
   /// The custom property at the dot [path].
-  Object? getCustomProperty(String path, [Object? defaultValue]) =>
-      dataGet(customProperties, path) ?? defaultValue;
+  Object? getCustomProperty(String path, [Object? defaultValue]) {
+    final value = _property(path);
+    return identical(value, _absent) ? defaultValue : value ?? defaultValue;
+  }
 
-  /// Sets a custom property; call [save] to store it.
-  Media setCustomProperty(String name, Object? value) {
-    setAttr('custom_properties', {...customProperties, name: value});
+  static const Object _absent = Object();
+
+  Object? _property(String path) {
+    final properties = customProperties;
+    // The exact key first, as Laravel's `Arr::get()`.
+    return properties.containsKey(path)
+        ? properties[path]
+        : dataGet(properties, path, _absent);
+  }
+
+  /// Sets the custom property at the dot [path] (`crop.x`), as Laravel's
+  /// `Arr::set()`; call [save] to store it. A property that has [path] itself
+  /// for its key, as reading finds first, is the one that changes.
+  Media setCustomProperty(String path, Object? value) {
+    final properties = customProperties;
+    setAttr(
+      'custom_properties',
+      _changed(properties, _keysOf(path, properties), (map, key) {
+        map[key] = value;
+      }),
+    );
     return this;
   }
 
-  /// Removes the custom property [name].
-  Media forgetCustomProperty(String name) {
-    setAttr('custom_properties', {...customProperties}..remove(name));
+  static List<String> _keysOf(String path, Map<String, Object?> properties) =>
+      properties.containsKey(path) ? [path] : path.split('.');
+
+  /// Removes the custom property at the dot [path], as Laravel's
+  /// `Arr::forget()`; call [save] to store it.
+  Media forgetCustomProperty(String path) {
+    final properties = customProperties;
+    if (!identical(_property(path), _absent)) {
+      setAttr(
+        'custom_properties',
+        _changed(
+          properties,
+          _keysOf(path, properties),
+          (map, key) => map.remove(key),
+        ),
+      );
+    }
     return this;
+  }
+
+  /// A copy of [value] after [change] of the last of [keys] in it. What is no
+  /// map or list on the way becomes a map.
+  static Object? _changed(
+    Object? value,
+    List<String> keys,
+    void Function(Map<String, Object?> map, String key) change,
+  ) {
+    final [key, ...rest] = keys;
+    final map = value is List<Object?>
+        ? {for (final (index, item) in value.indexed) '$index': item}
+        : {..._map(value)};
+    if (rest.isEmpty) {
+      change(map, key);
+    } else {
+      map[key] = _changed(map[key], rest, change);
+    }
+    return value is List &&
+            value.isNotEmpty &&
+            map.keys.indexed.every((entry) => entry.$2 == '${entry.$1}')
+        ? [...map.values]
+        : map;
   }
 
   /// Whether [conversion] was generated.
@@ -264,13 +323,25 @@ final class Media extends Model {
       Storage.disk(conversion.isEmpty ? disk : conversionsDisk)
           .getBytes(path(conversion));
 
-  /// Spatie's JSON: the attributes plus `original_url` and `preview_url`.
+  /// Spatie's JSON: the attributes plus `original_url` and `preview_url`,
+  /// which are empty on a disk without public URLs (`local`), where [url]
+  /// throws.
   @override
   Map<String, Object?> toJson() => {
     ...super.toJson(),
-    'original_url': url(),
-    'preview_url': hasGeneratedConversion('preview') ? url('preview') : '',
+    'original_url': _urlOrEmpty(),
+    'preview_url': hasGeneratedConversion('preview')
+        ? _urlOrEmpty('preview')
+        : '',
   };
+
+  String _urlOrEmpty([String conversion = '']) {
+    try {
+      return url(conversion);
+    } on StorageException {
+      return '';
+    }
+  }
 
   /// Deletes the file and its conversions (the observer that calls it runs
   /// once the row is deleted); the rows of other media keep their files.
@@ -297,8 +368,20 @@ final class Media extends Model {
   };
 }
 
-/// Fills `uuid` and `order_column` on create and removes the files after a
-/// delete, as Spatie's `HasUuid`, `IsSorted` and `MediaObserver` do.
+/// The flags of [Media.generatedConversions] that are not as the row of
+/// [media] had them when it was read or last saved.
+Map<String, bool> changedConversions(Media media) {
+  final before = media.original['generated_conversions'];
+  final read = Media._flags(before is String ? jsonDecode(before) : before);
+  return {
+    for (final MapEntry(:key, :value) in media.generatedConversions.entries)
+      if (value != read[key]) key: value,
+  };
+}
+
+/// Fills `uuid` and `order_column` on create, renames the files with
+/// `file_name` and removes them after a delete, as Spatie's `HasUuid`,
+/// `IsSorted` and `MediaObserver` do.
 final class _MediaObserver extends ModelObserver<Media> {
   const _MediaObserver();
 
@@ -329,6 +412,22 @@ final class _MediaObserver extends ModelObserver<Media> {
       if (media.getAttr<Object?>(column) == null) {
         media.setAttr(column, const <Object?>[]);
       }
+    }
+    return null;
+  }
+
+  @override
+  Future<bool?> updating(Media media) async {
+    if (nameBefore(media) case final before?) {
+      await copyToNewName(media, before);
+    }
+    return null;
+  }
+
+  @override
+  Future<bool?> updated(Media media) async {
+    if (nameBefore(media) != null) {
+      await CancellationToken.uncancellable(() => dropOldNames(media));
     }
     return null;
   }

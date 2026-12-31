@@ -217,6 +217,25 @@ void main() {
       expect(list.length, lessThanOrEqualTo(10001));
     }, timeout: const Timeout(Duration(seconds: 10)));
 
+    test('so does one below the depth that is written', () {
+      var visited = 0;
+      // More than the budget, with an end: the test has one either way.
+      Iterable<int> many() sync* {
+        for (var i = 0; i < 20000; i++) {
+          visited++;
+          yield i;
+        }
+      }
+
+      Object nested = many();
+      for (var i = 0; i < 31; i++) {
+        nested = [nested];
+      }
+      final text = jsonEncode(logger.redact({'items': nested}));
+      expect(text, allOf(contains('[DEPTH]'), contains('[TRUNCATED]')));
+      expect(visited, lessThanOrEqualTo(10000));
+    });
+
     test(
       'a structure holding itself twice ends at the budget, not 2^32 nodes',
       () {

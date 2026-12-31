@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
@@ -652,11 +654,21 @@ void twirpRetryTests() {
 }
 
 void webhookReplayTests() {
+  var failing = false;
+  Future<void>? waiting;
+
+  /// Completed, once, when a handler has its event: its delivery holds it.
+  Completer<void>? entered;
+  late String payload;
+  late Map<String, String> signed;
+
   /// An application whose `/hook` takes webhooks, and what sends it the same
   /// signed one.
   Future<(Application, Future<Response> Function())> receiving([
     Map<String, String> env = const {},
   ]) async {
+    waiting = null;
+    entered = null;
     Clock.fake(DateTime.utc(2026, 10, 27, 7, 30));
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -667,10 +679,18 @@ void webhookReplayTests() {
           ...env,
         })
         .withLivekit()
+        .withMigrations(const [CreateCacheTable()])
         .withRouting(
           apiPrefix: '',
           api: (router) => router.post('/hook', (request) async {
             final event = await Livekit.webhook(request);
+            final inside = entered;
+            entered = null;
+            inside?.complete();
+            await waiting;
+            if (failing) {
+              throw StateError('The database is down.');
+            }
             return {'id': event.id};
           }),
         )
@@ -687,15 +707,17 @@ void webhookReplayTests() {
       ttl: const Duration(minutes: 5),
       sha256: base64.encode(sha256.convert(body).bytes),
     ).toJwt();
+    payload = utf8.decode(body);
+    signed = {
+      'authorization': 'Bearer $token',
+      'content-type': 'application/json',
+    };
     Future<Response> deliver() => app.handle(
       Request.fake(
         method: 'POST',
         path: '/hook',
-        body: utf8.decode(body),
-        headers: {
-          'authorization': 'Bearer $token',
-          'content-type': 'application/json',
-        },
+        body: payload,
+        headers: signed,
       ),
     );
     return (app, deliver);
@@ -712,6 +734,98 @@ void webhookReplayTests() {
     expect(await again.bodyText(), contains('already received'));
   });
 
+  test('an event whose handler failed is taken when LiveKit sends it again '
+      '(through a socket, with ids in the database)', () async {
+    // LiveKit sends one again that it got a 5xx for, with the same id.
+    failing = true;
+    final (app, deliver) = await receiving({'CACHE_STORE': 'database'});
+    await app.run(() => App.make<Migrator>().run());
+    final engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(handlers: []),
+    );
+    await engine.start();
+    final client = HttpClient();
+    addTearDown(() async {
+      client.close(force: true);
+      await engine.stop();
+    });
+    Future<int> post() async {
+      final request = await client.post('127.0.0.1', engine.port!, '/hook');
+      signed.forEach(request.headers.set);
+      request.write(payload);
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    expect(await post(), 500);
+    failing = false;
+    expect(await post(), 200);
+    expect(await post(), 401, reason: 'taken now: a replay');
+    expect((await deliver()).status, 401);
+  });
+
+  test('an event whose handler failed is taken again (test client)', () async {
+    failing = true;
+    final (_, deliver) = await receiving();
+    expect((await deliver()).status, 500);
+    failing = false;
+    expect((await deliver()).status, 200);
+    expect((await deliver()).status, 401, reason: 'taken now: a replay');
+  });
+
+  test('a blank LiveKit setting leaves its other name and its default', () {
+    LivekitConfig read(Map<String, String> env) =>
+        LivekitConfig.fromEnv(Env.fromMap(env));
+    final older = read(const {
+      'LIVEKIT_URL': '',
+      'LIVEKIT_HOST': 'https://livekit.example.com',
+      'LIVEKIT_API_SECRET': '',
+      'LIVEKIT_SECRET_KEY': 'older',
+    });
+    expect(older.url, 'https://livekit.example.com');
+    expect(older.apiSecret, 'older');
+    expect(read(const {'LIVEKIT_URL': ''}).url, 'http://127.0.0.1:7880');
+    // Only whitespace is a mistake that the boot tells of.
+    expect(read(const {'LIVEKIT_API_SECRET': '  '}).apiSecret, '  ');
+  });
+
+  test('a handler that fails late does not give back what another delivery '
+      'holds', () async {
+    final (app, deliver) = await receiving();
+    final late = Completer<void>();
+    waiting = late.future;
+    var inside = entered = Completer<void>();
+    final first = deliver();
+    await inside.future;
+    // Its entry is gone (evicted, or its time ran out), and the event comes
+    // again and is taken.
+    await app.run(() async {
+      await Cache.store().flush();
+      final store = Cache.store().store;
+      if (store is LockFlushingCacheStore) {
+        await store.flushLocks();
+      }
+    });
+    final held = Completer<void>();
+    waiting = held.future;
+    inside = entered = Completer<void>();
+    final second = deliver();
+    await inside.future;
+    failing = true;
+    late.complete();
+    expect((await first).status, 500);
+    failing = false;
+    waiting = null;
+    expect((await deliver()).status, 503, reason: 'the second still holds it');
+    held.complete();
+    expect((await second).status, 200);
+    expect((await deliver()).status, 401, reason: 'taken by the second');
+  });
+
   test('another isolate refuses it too with CACHE_STORE=memory, a store each '
       'isolate has for itself', () async {
     final (app, deliver) = await receiving({'CACHE_STORE': 'memory'});
@@ -722,4 +836,62 @@ void webhookReplayTests() {
     expect(again.status, 401);
     expect(await again.bodyText(), contains('already received'));
   });
+
+  test('an event that failed while the database was away is taken again, '
+      'after a wait that LiveKit is told', () async {
+    final (app, deliver) = await receiving({'CACHE_STORE': 'database'});
+    await app.run(() => App.make<Migrator>().run());
+    Future<void> rename(String from, String to) =>
+        app.run(() => DB.statement('ALTER TABLE $from RENAME TO $to'));
+
+    final gone = Completer<void>();
+    waiting = gone.future;
+    failing = true;
+    final inside = entered = Completer<void>();
+    final first = deliver();
+    await inside.future;
+    // The handler fails since the database is away, and so does giving the
+    // event back.
+    await rename('cache', 'cache_away');
+    await rename('cache_locks', 'cache_locks_away');
+    gone.complete();
+    expect((await first).status, 500);
+    await rename('cache_away', 'cache');
+    await rename('cache_locks_away', 'cache_locks');
+
+    waiting = null;
+    failing = false;
+    final soon = await deliver();
+    expect(soon.status, 503, reason: 'LiveKit gives up at a 4xx');
+    expect(soon.headers['retry-after'], '30');
+    Clock.travel(const Duration(seconds: 31));
+    expect((await deliver()).status, 200);
+    expect((await deliver()).status, 401, reason: 'taken now: a replay');
+  });
+
+  test('an event that is being worked on is not a replay yet', () async {
+    final (_, deliver) = await receiving();
+    final done = Completer<void>();
+    waiting = done.future;
+    final inside = entered = Completer<void>();
+    final first = deliver();
+    await inside.future;
+    // LiveKit waits 10 seconds for an answer, and sends it again then.
+    expect((await deliver()).status, 503);
+    done.complete();
+    expect((await first).status, 200);
+    expect((await deliver()).status, 401);
+  });
+
+  test(
+    'a taken event is refused for as long as it would be accepted',
+    () async {
+      final (_, deliver) = await receiving();
+      expect((await deliver()).status, 200);
+      Clock.travel(const Duration(minutes: 4));
+      final again = await deliver();
+      expect(again.status, 401);
+      expect(await again.bodyText(), contains('already received'));
+    },
+  );
 }

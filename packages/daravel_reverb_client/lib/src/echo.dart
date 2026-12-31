@@ -6,10 +6,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'auth.dart';
 import 'auth_support.dart';
+import 'connect.dart' if (dart.library.io) 'connect_io.dart';
 import 'secretbox.dart';
-
-/// The client's version, sent in the connection URL (`version=`).
-const String reverbClientVersion = '1.27.0';
+import 'version.dart';
 
 /// Where the connection to the server is.
 enum EchoConnectionState {
@@ -58,15 +57,15 @@ final class Echo {
     String path = '',
     this.auth,
     this.namespace = 'App.Events',
-    EchoConnector? connector,
+    this._connector,
     this.reconnectBase = const Duration(seconds: 1),
     this.reconnectMax = const Duration(seconds: 30),
     this.pongTimeout = const Duration(seconds: 30),
+    this.connectTimeout = const Duration(seconds: 15),
     Duration? activityTimeout,
     Random? random,
     bool autoConnect = true,
   }) : uri = _endpoint(host, path, key),
-       _connector = connector ?? WebSocketChannel.connect,
        _clientActivity = activityTimeout ?? const Duration(seconds: 120),
        _random = random ?? Random() {
     if (autoConnect) {
@@ -111,10 +110,17 @@ final class Echo {
   /// The longest reconnect delay.
   final Duration reconnectMax;
 
-  /// How long a `pusher:ping` waits for its `pusher:pong`.
+  /// How long a `pusher:ping` waits for its `pusher:pong`, or for any other
+  /// message.
   final Duration pongTimeout;
 
-  final EchoConnector _connector;
+  /// How long a connection may take to open, until the server's
+  /// `pusher:connection_established`; then it is closed and tried again
+  /// after a backoff. As in pusher-js, a try that ran out gives the next
+  /// one twice the time, up to four times this.
+  final Duration connectTimeout;
+
+  final EchoConnector? _connector;
   final Duration _clientActivity;
   final Random _random;
 
@@ -125,6 +131,12 @@ final class Echo {
       StreamController<Map<String, Object?>>.broadcast(sync: true);
 
   WebSocketChannel? _socket;
+
+  /// Whether [_socket] is open (its upgrade was answered).
+  bool _opened = false;
+
+  /// Ends the try of [_socket] while it is not open.
+  void Function()? _abort;
   StreamSubscription<Object?>? _subscription;
   EchoConnectionState _state = EchoConnectionState.initialized;
   String? _socketId;
@@ -132,7 +144,34 @@ final class Echo {
   Timer? _activityTimer;
   Timer? _pongTimer;
   Timer? _reconnectTimer;
+  Timer? _connectTimer;
+
+  /// The tries in a row that ran out of [connectTimeout].
+  int _silent = 0;
   int _attempts = 0;
+
+  /// How long the connection has been established.
+  final Stopwatch _up = Stopwatch();
+
+  /// The closes in a row for the rate limit (4301), each soon after the
+  /// connection was established.
+  int _limited = 0;
+
+  /// Sends the subscriptions again that the rate limit may have refused,
+  /// and how often in a row it did so without one confirmed.
+  Timer? _againTimer;
+  int _again = 0;
+
+  /// Whether the server refused a message since [_againTimer] last ran.
+  bool _refused = false;
+
+  /// The channels unsubscribed from lately, oldest first, each with when
+  /// ([_up]): no server confirms that, so any of them may be the message
+  /// that a refusal is about.
+  final Map<String, Duration> _left = {};
+
+  /// The one of [_left] that was sent again last.
+  String? _undoing;
   bool _closing = false;
 
   /// The connection's socket id once connected: the `X-Socket-ID` header
@@ -147,7 +186,9 @@ final class Echo {
 
   /// `pusher:error` frames (`{code, message}`), failed authorizations
   /// (`{channel, status}`), errors of the WebSocket
-  /// (`{type: 'WebSocketError', error}`, as pusher-js emits them) and
+  /// (`{type: 'WebSocketError', error}`, as pusher-js emits them), a
+  /// `pusher:connection_established` without a socket id
+  /// (`{type: 'HandshakeError', error}`; the client tries again) and
   /// events of an encrypted channel that could not be opened
   /// (`{type: 'DecryptionError', channel, event}`; the event is dropped).
   Stream<Map<String, Object?>> get onError => _errors.stream;
@@ -166,13 +207,16 @@ final class Echo {
   /// Closes the connection for good; channels are kept, for [connect].
   ///
   /// The client is [EchoConnectionState.disconnected] at once, and the
-  /// future ends when the WebSocket is closed: a [connect] in between opens
+  /// future ends when the WebSocket is closed (at once when it was not open
+  /// yet): a [connect] in between opens
   /// a connection that this call leaves alone.
   Future<void> disconnect() async {
     _closing = true;
     _reconnectTimer?.cancel();
     _stopTimers();
     final socket = _socket;
+    final opened = _opened;
+    final abort = _abort;
     _socket = null;
     final subscription = _subscription;
     _subscription = null;
@@ -180,8 +224,15 @@ final class Echo {
     _socketId = null;
     _release(socketId);
     _setState(EchoConnectionState.disconnected);
-    await subscription?.cancel();
-    await socket?.sink.close(1000);
+    if (opened) {
+      await subscription?.cancel();
+      await socket?.sink.close(1000);
+    } else {
+      // Not open yet, and maybe never: closed if it opens after all.
+      subscription?.cancel().ignore();
+      socket?.sink.close(1000).ignore();
+      abort?.call();
+    }
   }
 
   /// A public channel ([name] as it is: `orders`, `cache-prices`).
@@ -225,23 +276,45 @@ final class Echo {
   /// cancelled, and left (`pusher:unsubscribe`) once the server confirms
   /// it, as pusher-js does: an unsubscribe sent earlier could reach a
   /// server still subscribing, and the subscription would stay there.
+  /// Its listeners are gone at once: joined again meanwhile, it has only
+  /// those of whoever joined it then.
   void leaveChannel(String name) {
     final channel = _channels[name];
     if (channel == null) {
       return;
     }
     if (channel._pending) {
-      channel._cancelled = true;
+      channel
+        .._cancelled = true
+        .._forget();
       return;
     }
     _channels.remove(name);
     if (channel.subscribed) {
-      _send({
-        'event': 'pusher:unsubscribe',
-        'data': {'channel': name},
-      });
+      channel._subscribed = false;
+      _unsubscribe(name);
     }
   }
+
+  void _unsubscribe(String name) {
+    final now = _up.elapsed;
+    // A refusal takes no longer than a pong. While the timer runs, one is
+    // known, and each of them waits for its turn.
+    while (_againTimer == null &&
+        _left.isNotEmpty &&
+        now - _left.values.first > pongTimeout) {
+      _left.remove(_left.keys.first);
+    }
+    _left
+      ..remove(name)
+      ..[name] = now;
+    _sendUnsubscribe(name);
+  }
+
+  void _sendUnsubscribe(String name) => _send({
+    'event': 'pusher:unsubscribe',
+    'data': {'channel': name},
+  });
 
   /// Leaves every channel.
   void leaveAll() {
@@ -274,6 +347,11 @@ final class Echo {
       // Joined again while a cancelled subscription is on its way: it
       // stands (pusher-js reinstateSubscription).
       existing._cancelled = false;
+      // One whose subscription failed is asked for again (pusher-js
+      // subscribe); [EchoChannel._subscribe] leaves the others alone.
+      if (_state == EchoConnectionState.connected) {
+        unawaited(existing._subscribe());
+      }
       return existing;
     }
     final channel = create();
@@ -337,7 +415,8 @@ final class Echo {
     _subscription = null;
     if (previous != null) {
       unawaited(previousSubscription?.cancel());
-      unawaited(previous.sink.close(1000));
+      previous.sink.close(1000).ignore();
+      _abort?.call();
     }
     _setState(EchoConnectionState.connecting);
     // A listener may have called [disconnect], and [connect] after it.
@@ -346,12 +425,24 @@ final class Echo {
     }
     final WebSocketChannel socket;
     try {
-      socket = _connector(uri);
+      if (_connector case final connector?) {
+        socket = connector(uri);
+        _abort = null;
+      } else {
+        final opening = openWebSocket(uri);
+        socket = opening.channel;
+        _abort = opening.abort;
+      }
     } on Object {
       _lost(null);
       return;
     }
     _socket = socket;
+    _opened = false;
+    _connectTimer = Timer(connectTimeout * min(1 << _silent, 4), () {
+      _silent = min(_silent + 1, 2);
+      _abandon();
+    });
     // Each callback checks that its socket is still the current one: a
     // socket replaced or closed here must not touch the new connection.
     _subscription = socket.stream.listen(
@@ -372,7 +463,21 @@ final class Echo {
       },
       cancelOnError: false,
     );
-    socket.ready.catchError((Object _) {});
+    socket.ready.then((_) {
+      if (identical(_socket, socket)) {
+        _opened = true;
+      }
+    }, onError: (Object _) {});
+  }
+
+  /// Closes a connection that is of no use, for [_lost] with [code] to
+  /// follow; what it still sends reaches nobody.
+  void _abandon([int? code, int closeWith = 1000]) {
+    final socket = _socket;
+    unawaited(_subscription?.cancel());
+    socket?.sink.close(closeWith).ignore();
+    _abort?.call();
+    _lost(code);
   }
 
   void _lost(int? code) {
@@ -390,6 +495,11 @@ final class Echo {
     if (code != null && code >= 4000 && code < 4100) {
       _setState(EchoConnectionState.disconnected);
       return;
+    }
+    if (code == 4301) {
+      // Over the rate limit: the next connection subscribes the same
+      // channels, and is closed for it as soon.
+      _attempts = _limited++;
     }
     final delay = code != null && code >= 4200 && code < 4300
         ? Duration.zero
@@ -415,8 +525,19 @@ final class Echo {
     for (final channel in _channels.values) {
       channel
         .._subscribed = false
-        .._pending = false;
+        .._pending = false
+        .._sent = null;
     }
+    // After one that lasted, the closes for the rate limit count anew.
+    if (_up.elapsed > reconnectMax) {
+      _limited = 0;
+    }
+    _up
+      ..stop()
+      ..reset();
+    _left.clear();
+    _undoing = null;
+    _refused = false;
     if (auth case final ClosableEchoAuth closable) {
       closable.close(socketId);
     }
@@ -424,10 +545,11 @@ final class Echo {
 
   /// The next reconnect delay: exponential, capped, with jitter (half to
   /// all of it) so clients do not all come back at once.
-  Duration _backoff() {
-    final exp = reconnectBase * pow(2, _attempts.clamp(0, 16)).toInt();
+  Duration _backoff() => _delay(_attempts++);
+
+  Duration _delay(int attempts) {
+    final exp = reconnectBase * pow(2, attempts.clamp(0, 16)).toInt();
     final capped = exp > reconnectMax ? reconnectMax : exp;
-    _attempts++;
     final ms = capped.inMilliseconds;
     return Duration(milliseconds: ms ~/ 2 + _random.nextInt(ms ~/ 2 + 1));
   }
@@ -435,22 +557,63 @@ final class Echo {
   void _stopTimers() {
     _activityTimer?.cancel();
     _pongTimer?.cancel();
+    _connectTimer?.cancel();
+    _againTimer?.cancel();
+    _againTimer = null;
     _activityTimer = null;
     _pongTimer = null;
+    _connectTimer = null;
   }
 
+  /// The connection said something, a pong or anything else: it is there,
+  /// and the next ping waits for the next silence (pusher-js
+  /// resetActivityCheck).
   void _resetActivity() {
     _activityTimer?.cancel();
+    _pongTimer?.cancel();
+    _pongTimer = null;
     _activityTimer = Timer(_activity, () {
       _send({'event': 'pusher:ping', 'data': <String, Object?>{}});
       _pongTimer?.cancel();
       _pongTimer = Timer(pongTimeout, () {
         // No pong: the connection is gone without a close.
-        final socket = _socket;
-        unawaited(_subscription?.cancel());
-        unawaited(socket?.sink.close(4201));
-        _lost(4201);
+        _abandon(4201, 4201);
       });
+    });
+  }
+
+  /// The server refused a message for its rate limit, without saying which:
+  /// the subscriptions it has not confirmed are sent again after a pause, a
+  /// longer one each time that confirmed none, until it takes them. So are
+  /// the unsubscribes, one with each pause: one that no refusal followed
+  /// has been taken.
+  void _sendAgain() {
+    if (_againTimer != null ||
+        (_left.isEmpty &&
+            !_channels.values.any((channel) => channel._sent != null))) {
+      return;
+    }
+    _againTimer = Timer(_delay(_again++), () {
+      final refused = _refused;
+      _refused = false;
+      if (!refused) {
+        _again = 0;
+        _left.remove(_undoing);
+      }
+      _undoing = _left.keys.firstOrNull;
+      if (refused) {
+        for (final channel in [..._channels.values]) {
+          channel._sendAgain();
+        }
+      }
+      if (_undoing case final name?) {
+        // It keeps its place, or each would wait for all the others.
+        _sendUnsubscribe(name);
+      }
+      _againTimer = null;
+      if (_undoing != null) {
+        _sendAgain();
+      }
     });
   }
 
@@ -471,17 +634,40 @@ final class Echo {
     if (decoded is! Map<String, Object?>) {
       return;
     }
-    _resetActivity();
+    // Pings begin with the established connection; what comes before it is
+    // [connectTimeout]'s.
+    if (_socketId != null) {
+      _resetActivity();
+    }
     final event = decoded['event'];
     final data = _data(decoded['data']);
     final channelName = decoded['channel'];
     switch (event) {
       case 'pusher:connection_established':
+        final socket = _socket;
         final socketId = data['socket_id'];
-        _socketId = socketId is String ? socketId : null;
+        if (socketId is! String || socketId.isEmpty) {
+          // Connected without one, no channel could be subscribed.
+          _error({'type': 'HandshakeError', 'error': 'no socket_id'});
+          // A listener may have closed it.
+          if (identical(_socket, socket)) {
+            _abandon();
+          }
+          return;
+        }
+        _socketId = socketId;
         _activity = _activityFrom(data['activity_timeout'], _clientActivity);
         _attempts = 0;
+        _silent = 0;
+        _again = 0;
+        _up.start();
+        _connectTimer?.cancel();
+        _connectTimer = null;
         _setState(EchoConnectionState.connected);
+        // A listener may have closed it: its timers and channels are over.
+        if (!identical(_socket, socket)) {
+          return;
+        }
         _resetActivity();
         // Channels left while subscribing on the lost connection are gone
         // (pusher-js subscribeAll).
@@ -492,13 +678,34 @@ final class Echo {
       case 'pusher:ping':
         _send({'event': 'pusher:pong', 'data': <String, Object?>{}});
       case 'pusher:pong':
-        _pongTimer?.cancel();
-        _pongTimer = null;
+        break;
       case 'pusher:error':
+        final socket = _socket;
+        final refused = _socketId == null;
         _error(data);
+        // Before the connection is established it is the answer to it, and
+        // its code says what to do next (pusher-js processHandshake):
+        // Laravel Reverb closes such a connection without a code. A
+        // listener may have closed it.
+        // Without a code it is the close that says it, or connectTimeout.
+        final code = data['code'];
+        if (refused) {
+          if (code is int && socket != null && identical(_socket, socket)) {
+            _abandon(code);
+          }
+        } else if (code == 4301) {
+          _refused = true;
+          _sendAgain();
+        }
       default:
-        if (channelName is String && event is String) {
-          _channels[channelName]?._receive(event, decoded['data']);
+        if (channelName is! String || event is! String) {
+          return;
+        }
+        if (_channels[channelName] case final channel?) {
+          channel._receive(event, decoded['data']);
+        } else if (event == 'pusher_internal:subscription_succeeded') {
+          // Left before the server said so: it has it, and nobody else does.
+          _unsubscribe(channelName);
         }
     }
   }
@@ -548,6 +755,9 @@ base class EchoChannel {
   /// confirmed).
   bool _pending = false;
 
+  /// The subscription as it was sent, until the server answers it.
+  Map<String, Object?>? _sent;
+
   /// Left while [_pending]: unsubscribed once confirmed.
   bool _cancelled = false;
 
@@ -591,25 +801,34 @@ base class EchoChannel {
   }
 
   /// Calls [callback] when the subscription fails (authorization refused,
-  /// `pusher:subscription_error`).
+  /// `pusher:subscription_error`). Asking the [Echo] for the channel again
+  /// then subscribes it again, its listeners kept.
   EchoChannel error(void Function(Object error) callback) {
     _onError.add(callback);
     return this;
   }
 
+  /// Drops every listener: the channel was left.
+  void _forget() {
+    _listeners.clear();
+    _all.clear();
+    _onSubscribed.clear();
+    _onError.clear();
+  }
+
   Future<Map<String, Object?>> _authorization() async =>
       const <String, Object?>{};
 
-  /// Whether the connection an authorization was for ([socketId]) is no
+  /// Whether the connection an authorization was for ([socket]) is no
   /// longer the current one, so that what the authorization ends with, an
   /// error too, counts for nothing and is not reported. A newer connection
   /// subscribes for itself, and [_pending] is its; with none (closed, lost,
   /// or one without a socket id) nothing is on its way, and a channel left
   /// meanwhile is dropped here: a newer connection drops such channels
   /// when it is established, and without one nothing else would.
-  bool _outdated(String socketId) {
+  bool _outdated(WebSocketChannel? socket) {
     final current = _echo.socketId;
-    if (current == socketId) {
+    if (current != null && identical(_echo._socket, socket)) {
       return false;
     }
     if (current == null) {
@@ -623,16 +842,19 @@ base class EchoChannel {
 
   Future<void> _subscribe() async {
     final socketId = _echo.socketId;
-    if (socketId == null) {
+    // Joined by a listener of `connected`, it is on its way already when
+    // the connection comes to its channels.
+    if (socketId == null || _pending || _subscribed) {
       return;
     }
+    final socket = _echo._socket;
     _pending = true;
     final Map<String, Object?> authorization;
     try {
       authorization = await _authorization();
     } on Object catch (error) {
       // Its connection is gone: a failure there is not one of the channel.
-      if (_outdated(socketId)) {
+      if (_outdated(socket)) {
         return;
       }
       _pending = false;
@@ -644,12 +866,12 @@ base class EchoChannel {
         'channel': name,
         'status': error is EchoAuthException ? error.status : 0,
       });
-      for (final callback in _onError) {
+      for (final callback in [..._onError]) {
         callback(error);
       }
       return;
     }
-    if (_outdated(socketId)) {
+    if (_outdated(socket)) {
       return;
     }
     if (!_echo._channels.containsKey(name)) {
@@ -661,16 +883,45 @@ base class EchoChannel {
       _echo.leaveChannel(name);
       return;
     }
-    _echo._send({
-      'event': 'pusher:subscribe',
-      'data': {'channel': name, ...authorization},
-    });
+    _echo._left.remove(name);
+    _echo._send(
+      _sent = {
+        'event': 'pusher:subscribe',
+        'data': {'channel': name, ...authorization},
+      },
+    );
+  }
+
+  /// Sends the subscription again when the server has not answered it; one
+  /// left meanwhile is undone, in case the server has it after all (when it
+  /// says so later, [Echo] undoes it once more).
+  void _sendAgain() {
+    final sent = _sent;
+    if (sent == null) {
+      return;
+    }
+    if (!_cancelled) {
+      _echo._send(sent);
+      return;
+    }
+    _pending = false;
+    _sent = null;
+    _echo
+      .._channels.remove(name)
+      .._unsubscribe(name);
   }
 
   void _receive(String event, Object? raw) {
     switch (event) {
       case 'pusher_internal:subscription_succeeded':
+        if (_sent == null) {
+          // Of a subscription before, or sent twice ([_sendAgain]) and
+          // confirmed twice.
+          return;
+        }
         _pending = false;
+        _sent = null;
+        _echo._again = 0;
         _subscribed = true;
         if (_cancelled) {
           // Left while subscribing: leave now, and tell no listener.
@@ -684,11 +935,12 @@ base class EchoChannel {
         return;
       case 'pusher:subscription_error':
         _pending = false;
+        _sent = null;
         if (_cancelled) {
           _echo.leaveChannel(name);
           return;
         }
-        for (final callback in _onError) {
+        for (final callback in [..._onError]) {
           callback(Echo._data(raw));
         }
         return;
@@ -873,6 +1125,14 @@ final class EchoPresenceChannel extends EchoPrivateChannel {
   EchoPresenceChannel leaving(EchoMemberListener callback) {
     _leaving.add(callback);
     return this;
+  }
+
+  @override
+  void _forget() {
+    super._forget();
+    _here.clear();
+    _joining.clear();
+    _leaving.clear();
   }
 
   @override

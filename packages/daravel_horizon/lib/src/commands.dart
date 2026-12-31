@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 import 'events.dart';
@@ -226,7 +227,13 @@ final class HorizonCommand extends DaravelCommand {
       );
       ServerEngine? server;
       if (address case (final host, final port)) {
-        server = await serveDashboard(app, host: host, port: port);
+        try {
+          server = await serveDashboard(app, host: host, port: port);
+        } on Object {
+          // A port in use: nobody else would stop the workers.
+          await master.stop(timeout: config.shutdownTimeout);
+          rethrow;
+        }
         stdout.writeln(
           'Dashboard: http://$host:${server.port}'
           '${app.container.make<HorizonRoutes>().path}',
@@ -378,12 +385,18 @@ final class HorizonSupervisorsCommand extends DaravelCommand {
       stdout.writeln('Warning: ${HorizonConfig.sqliteWarning}');
     }
     final running = (state['supervisors'] as Map<String, Object?>?) ?? {};
+    // Those of a Horizon that is gone are paused no more.
+    final paused = switch (state) {
+      {'state': 'running', 'paused': final List<Object?> names} => names,
+      _ => const <Object?>[],
+    };
     for (final plan in config.plans) {
       final workers = (running[plan.name.value] as List<Object?>?) ?? const [];
       stdout.writeln(
         '${plan.name.value}  [${[for (final q in plan.queues) q.value].join(', ')}]  '
         '${workers.length} of ${plan.minProcesses}..${plan.maxProcesses} '
-        'workers  ${plan.balance.name}  (${state['state']})',
+        'workers  ${plan.balance.name}  '
+        '(${paused.contains(plan.name.value) ? 'paused' : state['state']})',
       );
     }
     return 0;
@@ -397,8 +410,12 @@ abstract base class _SignalCommand extends DaravelCommand {
 
   String get done;
 
+  /// When the command began, before it was sent.
+  DateTime _begun = DateTime.now();
+
   @override
   Future<int> run() => withApp((app) async {
+    _begun = DateTime.now();
     final store = _signals(app);
     if (!await HorizonSignals.send(store, _name(app), command)) {
       stderr.writeln('No signal store (QUEUE_SIGNAL_STORE) to reach Horizon.');
@@ -459,6 +476,10 @@ final class HorizonTerminateCommand extends _SignalCommand {
     );
   }
 
+  /// How long `--wait` waits; replaceable for tests.
+  @visibleForTesting
+  static Duration waitLimit = const Duration(minutes: 10);
+
   @override
   String get name => 'horizon:terminate';
 
@@ -476,23 +497,62 @@ final class HorizonTerminateCommand extends _SignalCommand {
     if (!(argResults!['wait'] as bool)) {
       return 0;
     }
-    final deadline = DateTime.now().add(const Duration(minutes: 10));
+    final deadline = DateTime.now().add(waitLimit);
+    var alive = false;
+    var silent = false;
     while (DateTime.now().isBefore(deadline)) {
       final state = await HorizonSignals.status(store, _name(app));
-      final supervisors = (state['supervisors'] as Map<String, Object?>?) ?? {};
-      final left = supervisors.values.fold<int>(
-        0,
-        (sum, workers) => sum + (workers! as List<Object?>).length,
-      );
-      if (state['state'] == 'inactive' && left == 0) {
+      final expired = state['expired'] == true;
+      // Sending it may have taken a while: the status may have run out since.
+      final at = (state['at'] as num?)?.toInt() ?? 0;
+      if (expired &&
+          !alive &&
+          _begun.difference(DateTime.fromMillisecondsSinceEpoch(at)) > _age) {
+        stdout.writeln(
+          'Horizon is inactive: it had not written its status for '
+          '${_age.inSeconds} seconds before this command.',
+        );
+        return 0;
+      }
+      // A Horizon that stops says so: a status that is gone since it was seen, or
+      // cannot be read, is no proof that it did.
+      final unread = alive && at == 0;
+      alive = true;
+      if (!expired &&
+          !unread &&
+          state['state'] == 'inactive' &&
+          HorizonSignals.workersIn(state) == 0) {
         stdout.writeln('Horizon is inactive.');
         return 0;
       }
+      if (expired && !silent) {
+        // No proof that it ended: its store may not answer it.
+        stderr.writeln(
+          'Horizon has not written its status for ${_age.inSeconds} seconds: '
+          'it was killed, or cannot reach its store. Waiting for it still.',
+        );
+      }
+      if (unread && !silent) {
+        stderr.writeln(
+          'The status of Horizon is gone or cannot be read. Waiting for it '
+          'still.',
+        );
+      }
+      silent = expired || unread;
       await Future<void>.delayed(const Duration(seconds: 1));
     }
-    stderr.writeln('Horizon did not stop within 10 minutes.');
+    final limit = '${waitLimit.inMinutes} minutes';
+    stderr.writeln(
+      silent
+          ? 'Horizon did not say within $limit that it stopped: whether its '
+                'workers have ended is not known.'
+          : 'Horizon did not stop within $limit.',
+    );
     return 1;
   }
+
+  /// How old a status is that has run out ([HorizonSignals.status]).
+  static Duration get _age => HorizonSignals.statusEvery * 3;
 }
 
 /// `horizon:clear [--queue=default] [--connection=]`: deletes every job of

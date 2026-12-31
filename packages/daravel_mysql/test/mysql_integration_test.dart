@@ -147,6 +147,41 @@ void main() {
     expect(await db.table('my_items').count(), 2);
   });
 
+  test('exists and unique ask for a boolean in a column of booleans, of '
+      'numbers and of texts', () async {
+    await db.table('my_items').insert([
+      {'name': 'a', 'qty': 1, 'active': false},
+      {'name': '0', 'qty': 2, 'active': false},
+    ]);
+    final container = Container()..instance<DatabaseManager>(db);
+    for (final (column, value, held) in const [
+      ('active', false, true),
+      ('active', true, false),
+      ('qty', false, false),
+      ('qty', true, true),
+      ('name', true, false),
+      ('name', false, true),
+    ]) {
+      Future<bool> passes(Object? value, String rule) => Validator(
+        {'field': value},
+        {'field': '$rule:my_items,$column'},
+        container: container,
+      ).passes();
+      final reason = '$column $value';
+      expect(await passes(value, 'exists'), held, reason: reason);
+      expect(await passes([value], 'exists'), held, reason: reason);
+      expect(await passes(value, 'unique'), !held, reason: reason);
+    }
+    // `a` is not it.
+    await db.table('my_items').where('name', '0').delete();
+    final validator = Validator(
+      {'name': false},
+      {'name': 'exists:my_items,name'},
+      container: container,
+    );
+    expect(await validator.passes(), isFalse);
+  });
+
   test('exists and unique compare a number with a text as texts, and with a '
       'number as numbers', () async {
     await db.statement('DROP TABLE IF EXISTS my_codes');
@@ -462,6 +497,55 @@ void main() {
     expect(await queue.pop('default'), isNull, reason: '1 ms before');
     now = DateTime.fromMillisecondsSinceEpoch(second + 4000, isUtc: true);
     expect((await queue.pop('default'))!.id, job.id);
+  });
+
+  test('clear() tells of the unique jobs that waited, and a failed job is '
+      'forgotten alone', () async {
+    final schema = SchemaBuilder(await db.executor());
+    const tables = ['failed_jobs', 'job_batches', 'jobs'];
+    for (final table in tables) {
+      await schema.dropIfExists(table);
+    }
+    await const CreateJobsTable().up(schema);
+    addTearDown(() async {
+      for (final table in tables) {
+        await schema.dropIfExists(table);
+      }
+    });
+    final told = <String?>[];
+    final queue = DatabaseQueue(db);
+    // ignore: invalid_use_of_internal_member
+    queue.onCleared = (payload) async => told.add(payload.uniqueKey);
+    for (final key in ['held', 'one', 'two', null]) {
+      await queue.push(
+        JobPayload.forJob(
+          const _Ping(),
+          uniqueKey: key,
+          uniqueOwner: key == null ? null : 'owner',
+        ),
+        queue: 'default',
+      );
+    }
+    expect((await queue.pop('default'))!.payload.uniqueKey, 'held');
+    expect(await queue.clear('default'), 4);
+    expect(told, ['one', 'two']);
+
+    final failed = DatabaseFailedJobProvider(db);
+    final first = await failed.log(
+      connection: 'mysql',
+      queue: 'default',
+      payload: '{"uuid":"a"}',
+      exception: 'boom',
+    );
+    final other = await failed.log(
+      connection: 'mysql',
+      queue: 'default',
+      payload: '{"uuid":"$first"}',
+      exception: 'boom',
+    );
+    expect((await failed.find('$first'))?.id, other);
+    expect(await failed.forget(first), isTrue);
+    expect([for (final job in await failed.all()) job.id], [other]);
   });
 
   test('an application uses the driver through withDatabaseDriver', () async {

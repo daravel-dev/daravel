@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/file_owner.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
@@ -331,4 +334,216 @@ void main() {
       'template': null,
     });
   });
+
+  test('who reads while the options are written gets the old or the new '
+      'ones, never none', () async {
+    mode.activate(secret: 's0', except: ['/api/status']);
+    final path = mode.path;
+    final writing = Isolate.run(_writing(path));
+    var done = false;
+    unawaited(writing.whenComplete(() => done = true));
+    var reads = 0;
+    while (!done) {
+      final options = mode.read();
+      expect(options?['secret'], startsWith('s'), reason: 'read $reads');
+      reads++;
+      await Future<void>.delayed(const Duration(microseconds: 100));
+    }
+    await writing;
+    expect(mode.read()!['secret'], 's100');
+    // Nothing is left beside it.
+    expect(File(path).parent.listSync().map((e) => e.path), [path]);
+  });
+
+  test(
+    'down that cannot replace the options says so and keeps the old ones',
+    () {
+      mode.activate(secret: 's0', except: ['/api/status']);
+      // Windows replaces no file that somebody has open.
+      final reader = File(mode.path).openSync();
+      addTearDown(reader.closeSync);
+      expect(
+        () => mode.activate(secret: 's1'),
+        throwsA(
+          isA<FileSystemException>().having((e) => e.path, 'path', mode.path),
+        ),
+      );
+      expect(mode.read()!['secret'], 's0');
+      expect(File(mode.path).parent.listSync().map((e) => e.path), [mode.path]);
+    },
+    testOn: 'windows',
+  );
+
+  test('a file that may not be read is no reason to wait', () {
+    for (final (code, tries) in [
+      (5, 1),
+      // Only Windows has it: somebody replaces the file at this moment.
+      (32, Platform.isWindows ? 50 : 1),
+    ]) {
+      final refused = _Refused(code);
+      expect(
+        () => IOOverrides.runZoned(mode.read, createFile: (_) => refused),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(refused.tries, tries, reason: 'error $code');
+    }
+  });
+
+  test('a file that cannot be read fails no health check', () async {
+    final middleware = PreventRequestsDuringMaintenance(mode, except: {'/up'});
+    Future<Response> ask(String path) => IOOverrides.runZoned(
+      () => middleware.handle(
+        Request.fake(path: path),
+        (_) async => Response.text('ok'),
+      ),
+      createFile: (_) => _Refused(13),
+    );
+    expect((await ask('/up')).status, 200);
+    // Nobody knows what it says: neither served nor let through.
+    await expectLater(ask('/x'), throwsA(isA<FileSystemException>()));
+  });
+
+  test('the options keep the permissions that the file had', () {
+    int permissions() => File(mode.path).statSync().mode & 0x1ff;
+    mode.activate(secret: 's0');
+    final plain = File('${mode.path}.plain')..createSync();
+    // One that is new is as open as any file: the server may be another user.
+    expect(permissions(), plain.statSync().mode & 0x1ff);
+    // Two, as one of them may be what a new file has here.
+    for (final (text, bits) in [('600', 0x180), ('640', 0x1a0)]) {
+      _run('chmod', [text, mode.path]);
+      mode.activate(secret: 's$text');
+      expect(permissions(), bits);
+      expect(mode.read()!['secret'], 's$text');
+    }
+  }, testOn: '!windows');
+
+  group('the options stay with the owner that the file had:', () {
+    String owner() => _run('stat', [
+      ...Platform.isMacOS ? ['-f', '%u:%g'] : ['-c', '%u:%g'],
+      mode.path,
+    ]);
+
+    test('who that is', () {
+      mode.activate(secret: 's0');
+      final own = fileOwner(mode.path)!;
+      expect('${own.user}:${own.group}', owner());
+      final root = fileOwner('/etc/passwd')!;
+      expect((root.user, root.group), (0, 0));
+      expect(fileOwner('${mode.path}.none'), isNull);
+    });
+
+    test('a user who may not give it back writes it in place', () {
+      if (_run('id', ['-u']) == '0') {
+        markTestSkipped('root may');
+        return;
+      }
+      String inode() => _run('ls', ['-i', mode.path]).split(' ').first;
+      debugFileOwner = (path) => path == mode.path ? (user: 0, group: 0) : null;
+      addTearDown(() => debugFileOwner = null);
+      mode.activate(secret: 's0');
+      _run('chmod', ['660', mode.path]);
+      // Held, so that no new file gets the number of this one.
+      final held = File(mode.path).openSync();
+      addTearDown(held.closeSync);
+      final before = inode();
+      mode.activate(secret: 's1');
+      expect(inode(), before);
+      expect(mode.read()!['secret'], 's1');
+      expect(File(mode.path).parent.listSync().map((e) => e.path), [mode.path]);
+      // Whom it belongs to matters to nobody when all may read it.
+      _run('chmod', ['644', mode.path]);
+      mode.activate(secret: 's2');
+      expect(inode(), isNot(before));
+      expect(mode.read()!['secret'], 's2');
+    });
+
+    test('its group', () {
+      final own = _run('id', ['-g']);
+      final other = _run('id', [
+        '-G',
+      ]).split(' ').where((group) => group != own).firstOrNull;
+      if (other == null) {
+        markTestSkipped('this user has one group');
+        return;
+      }
+      mode.activate(secret: 's0');
+      _run('chgrp', [other, mode.path]);
+      _run('chmod', ['640', mode.path]);
+      final before = owner();
+      mode.activate(secret: 's1');
+      expect(owner(), before);
+      expect(File(mode.path).statSync().mode & 0x1ff, 0x1a0);
+      expect(mode.read()!['secret'], 's1');
+    });
+
+    test('its user, when root takes the application down again', () {
+      if (_run('id', ['-u']) != '0') {
+        markTestSkipped('only root gives a file to another user');
+        return;
+      }
+      mode.activate(secret: 's0');
+      _run('chown', ['12345:12346', mode.path]);
+      _run('chmod', ['600', mode.path]);
+      mode.activate(secret: 's1');
+      expect(owner(), '12345:12346');
+      expect(File(mode.path).statSync().mode & 0x1ff, 0x180);
+      expect(mode.read()!['secret'], 's1');
+    });
+  }, testOn: '!windows');
+
+  test('up is no error when another one was faster', () async {
+    // Of two that see the file, one deletes it.
+    final deleted = IOOverrides.runZoned(
+      mode.deactivate,
+      createFile: (path) => _Gone(),
+    );
+    expect(deleted, isFalse);
+  });
+}
+
+void Function() _writing(String path) => () {
+  for (var i = 1; i <= 100; i++) {
+    MaintenanceMode(path).activate(secret: 's$i', except: ['/api/status']);
+  }
+};
+
+/// What the program [name] prints; it has to succeed.
+String _run(String name, List<String> arguments) {
+  final result = Process.runSync(name, arguments);
+  expect(result.exitCode, 0, reason: '$name: ${result.stderr}');
+  return '${result.stdout}'.trim();
+}
+
+/// A file that cannot be read, because of the error [code].
+final class _Refused implements File {
+  _Refused(this.code);
+
+  final int code;
+  int tries = 0;
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) {
+    tries++;
+    throw FileSystemException('Cannot open file', 'down', OSError('', code));
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A file that another process deletes once it was seen.
+final class _Gone implements File {
+  @override
+  bool existsSync() => true;
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      throw const PathNotFoundException(
+        'down',
+        OSError('No such file or directory', 2),
+      );
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

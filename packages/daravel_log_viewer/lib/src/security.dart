@@ -70,8 +70,9 @@ final class PathGuard {
       return files;
     }
     // Read each timestamp once so sorting does no I/O and a file being
-    // appended to keeps the same sort key throughout this listing.
-    final dated = [for (final file in files) (file, file.lastModifiedSync())]
+    // appended to keeps the same sort key throughout this listing. One that
+    // is gone by now is as old as can be.
+    final dated = [for (final file in files) (file, file.statSync().modified)]
       ..sort((a, b) => b.$2.compareTo(a.$2));
     return [for (final entry in dated) entry.$1];
   }

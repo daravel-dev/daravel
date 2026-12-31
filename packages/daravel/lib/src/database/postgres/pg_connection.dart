@@ -42,7 +42,6 @@ abstract final class _Call<T> {
   _Call(
     this.statement,
     this.parameters,
-    this.want,
     this.deadline,
     this.transaction, {
     bool simple = false,
@@ -73,6 +72,7 @@ abstract final class _Call<T> {
   static const int _hasCaller = 1 << 17;
   static const int _isOwn = 1 << 18;
   static const int _hasForgotten = 1 << 19;
+  static const int _empty = 1 << 20;
 
   bool _is(int flag) => _flags & flag != 0;
 
@@ -98,7 +98,9 @@ abstract final class _Call<T> {
     return parameters;
   }
 
-  final _Want want;
+  // Of its class, and no field: with one more it is over 240 bytes, which is
+  // too large (see [_flags]).
+  _Want get want;
 
   /// The work it belongs to, for one that shares its connection: cancelled
   /// before it is sent, it is not.
@@ -262,6 +264,11 @@ abstract final class _Call<T> {
   int affected = 0;
   String tag = '';
 
+  /// Whether it has no tag of its own: the server found nothing in it to run,
+  /// or it only carries those it is [paying].
+  bool get isEmpty => _is(_empty);
+  set isEmpty(bool value) => _set(_empty, value);
+
   /// Whether it is the COMMIT of a transaction and the server has said that it
   /// is done: all is kept, though the word that it is ready never arrives.
   bool get hasCommitted => !cancellable && error == null && tag == 'COMMIT';
@@ -288,11 +295,14 @@ abstract final class _Call<T> {
 /// The rows as maps.
 final class _RowsCall extends _Call<List<Map<String, Object?>>> {
   _RowsCall(
-    PgStatement statement,
-    List<Object?> parameters,
-    int deadline,
-    _WireTransaction? transaction,
-  ) : super(statement, parameters, _Want.rows, deadline, transaction);
+    super.statement,
+    super.parameters,
+    super.deadline,
+    super.transaction,
+  );
+
+  @override
+  _Want get want => _Want.rows;
 
   @override
   List<Map<String, Object?>> get result => rows ?? <Map<String, Object?>>[];
@@ -301,11 +311,14 @@ final class _RowsCall extends _Call<List<Map<String, Object?>>> {
 /// The rows as `ColumnSelect.selectColumns` gives them.
 final class _CellsCall extends _Call<List<Map<String, Object?>>> {
   _CellsCall(
-    PgStatement statement,
-    List<Object?> parameters,
-    int deadline,
-    _WireTransaction? transaction,
-  ) : super(statement, parameters, _Want.cells, deadline, transaction);
+    super.statement,
+    super.parameters,
+    super.deadline,
+    super.transaction,
+  );
+
+  @override
+  _Want get want => _Want.cells;
 
   @override
   List<Map<String, Object?>> get result {
@@ -323,11 +336,14 @@ final class _CellsCall extends _Call<List<Map<String, Object?>>> {
 /// The first value of the first row.
 final class _ValueCall extends _Call<Object?> {
   _ValueCall(
-    PgStatement statement,
-    List<Object?> parameters,
-    int deadline,
-    _WireTransaction? transaction,
-  ) : super(statement, parameters, _Want.value, deadline, transaction);
+    super.statement,
+    super.parameters,
+    super.deadline,
+    super.transaction,
+  );
+
+  @override
+  _Want get want => _Want.value;
 
   @override
   Object? get result => value;
@@ -336,11 +352,14 @@ final class _ValueCall extends _Call<Object?> {
 /// The number of rows the command tag names.
 final class _CountCall extends _Call<int> {
   _CountCall(
-    PgStatement statement,
-    List<Object?> parameters,
-    int deadline,
-    _WireTransaction? transaction,
-  ) : super(statement, parameters, _Want.count, deadline, transaction);
+    super.statement,
+    super.parameters,
+    super.deadline,
+    super.transaction,
+  );
+
+  @override
+  _Want get want => _Want.count;
 
   /// One of `DB.transaction` itself.
   factory _CountCall.own(
@@ -361,14 +380,10 @@ final class _ScriptCall extends _Call<String> {
     int deadline,
     _WireTransaction? transaction, {
     super.cancellable,
-  }) : super(
-         statement,
-         const <Object?>[],
-         _Want.nothing,
-         deadline,
-         transaction,
-         simple: true,
-       );
+  }) : super(statement, const <Object?>[], deadline, transaction, simple: true);
+
+  @override
+  _Want get want => _Want.nothing;
 
   @override
   String get result => tag;
@@ -898,7 +913,7 @@ final class PgWireConnection implements PgConnection {
       case 0x43: // C, CommandComplete
         _commandComplete(_expected(call), start, end);
       case 0x49: // I, EmptyQueryResponse
-        _expected(call);
+        _expected(call).isEmpty = true;
       case 0x5A: // Z, ReadyForQuery
         if (end - start != 1) {
           throw const FormatException('It is ready, but not how.');
@@ -926,6 +941,10 @@ final class PgWireConnection implements PgConnection {
         if (_reads != null) {
           _follow(call, type);
         }
+        _session.failed(
+          call.statement.hints,
+          isFirst: !call.simple || _scriptAt == 0,
+        );
         call.error ??= error;
         _transaction?.failure = error;
       case 0x4E || 0x53 || 0x41: // N, S, A: a notice, a setting, a message
@@ -1281,6 +1300,14 @@ final class PgWireConnection implements PgConnection {
     if (status == _failed && _status != _failed && call.error == null) {
       // The `E` that begins the error of a pooler, for one.
       throw const FormatException('A transaction has failed without an error.');
+    }
+    if (call.error == null &&
+        (call.cancellable
+            ? call.paying.isNotEmpty || call.tag.isEmpty && !call.isEmpty
+            : call.tag != 'COMMIT' && call.tag != 'ROLLBACK')) {
+      // Ready, and not a word of what became of it: it may be done or not, and
+      // the rows may not be all.
+      throw _Broken(pg.PgException('$pgNoAnswer; the connection was closed.'));
     }
     _status = status;
     if (status == _idle) {
@@ -1756,6 +1783,7 @@ final class PgWireConnection implements PgConnection {
                 transaction,
               )
               ..paying = owed
+              ..isEmpty = true
               ..work = call.work
               ..latest = latest;
         // Nothing can fail from here on: the script would wait for ever.
@@ -2662,10 +2690,7 @@ final class PgWireConnection implements PgConnection {
       call
         ..isDropped = true
         ..statement.history.wasLong(now)
-        ..error = TimeoutException(
-          'Query timed out. It shared its connection, so the server was not '
-          'asked to cancel it.',
-        )
+        ..error = TimeoutException(pgNotAsked)
         ..complete();
     }
     if (!identical(active, _active) || !active.isDropped) {

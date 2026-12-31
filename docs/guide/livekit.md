@@ -99,6 +99,11 @@ await rooms.deleteRoom('class-7a');
 ```
 <!-- /include -->
 
+`updateParticipant(permission: ParticipantPermission(...))` replaces all
+permissions of the participant: a field left out is `false` at LiveKit, so
+`ParticipantPermission(canPublish: false)` alone also ends what they see and
+hear. Name each one they keep, such as `canSubscribe: true`.
+
 Each call is signed with a 10-minute token carrying only the grant it needs
 (`roomCreate`, `roomList`, or `roomAdmin` on that room), as LiveKit's SDKs
 do. A refusal is a `LivekitException` with Twirp's `code` (`not_found`,
@@ -146,7 +151,12 @@ else is a 401 `LivekitWebhookException`. An empty `LIVEKIT_API_KEY` or
 `LIVEKIT_API_SECRET` is a configuration error (500), and a token's identity
 may not hold control characters. There is no switch to skip that check: a
 webhook route that accepts unsigned events lets anyone mark a meeting as
-finished. The ids are kept in the default cache store, or in the `process`
+finished. The id is remembered when your route has answered. LiveKit sends an
+event again that it got a 5xx or no answer for: after an error (400 or more)
+your handler sees it again, so it should do no harm twice, and while the first
+is being worked on, for 30 seconds at most, the second is a 503 with
+`Retry-After`, after which LiveKit comes back.
+The ids are kept in the default cache store, or in the `process`
 store when each isolate has the default one for itself (`memory`); several
 servers need a store they share, such as Redis.
 

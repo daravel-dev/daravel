@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -53,6 +54,21 @@ final class NotifyManager extends QueuedListener<BigOrderPlaced> {
 }
 
 void main() {
+  test('a once listener hears one of two events that overlap', () async {
+    final gate = Completer<void>();
+    final heard = <int>[];
+    final events = EventDispatcher()
+      ..listen<OrderPlaced>((_) => gate.future, priority: 10)
+      ..listen<OrderPlaced>((e) => heard.add(e.id), once: true);
+    final both = [
+      events.dispatch(const OrderPlaced(1)),
+      events.dispatch(const OrderPlaced(2)),
+    ];
+    gate.complete();
+    await both.wait;
+    expect(heard, [1]);
+  });
+
   test(
     'listeners run by priority, once listeners drop out, subtypes match',
     () async {

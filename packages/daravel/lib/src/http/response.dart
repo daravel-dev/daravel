@@ -797,7 +797,11 @@ final class Response {
         _noBody(out);
         // The headers go out as they are; a plain close would add
         // `Content-Length: 0`.
-        await out.addStream(const Stream<List<int>>.empty());
+        late final Future<void> written;
+        RequestFramingSocket.writeWhole(
+          () => written = out.addStream(const Stream<List<int>>.empty()),
+        );
+        await written;
       case EmptyBody():
         out.contentLength = _declaredLength;
       case BytesBody(:final bytes):
@@ -871,7 +875,7 @@ final class Response {
   }) {
     final Headers wireHeaders;
     if (headers.isPlain) {
-      wireHeaders = isOwn && !headers.has('content-length')
+      wireHeaders = isOwn && headers.valuesOfLower('content-length') == null
           ? headers
           : (headers.copy()..remove('content-length'));
     } else {
@@ -909,7 +913,7 @@ final class Response {
       BytesBody(:final bytes) => ServerTransportResponse(
         status: status,
         headers: wireHeaders,
-        bytes: bytes,
+        bytes: head ? const <int>[] : bytes,
         contentLength: bytes.length,
         close: close,
       ),

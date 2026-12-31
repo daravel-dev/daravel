@@ -260,6 +260,15 @@ final class _Reader {
         }
         _expect(0x7D);
         return PhpObject(className, properties);
+      case 0x45:
+        _expect(0x3A);
+        final start = offset;
+        final [className, ...rest] = _string().split(':');
+        _expect(0x3B);
+        if (className.isEmpty || rest.join(':').isEmpty) {
+          throw FormatException('Not a case of an enum', null, start);
+        }
+        return PhpEnum(className, rest.join(':'));
       case 0x43 || 0x72 || 0x52:
         throw FormatException(
           'Unsupported serialized value "${String.fromCharCode(type)}:" '

@@ -17,12 +17,12 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 | :-- | :-- | :-- | :-- |
 | 1 | **Production Debug Guard** | `APP_DEBUG=true` pada `APP_ENV=production` otomatis menghentikan server saat booting | `ConfigValidator` |
 | 2 | **Kekuatan Kunci Enkripsi** | `APP_KEY` wajib 32 byte (`base64:...`) untuk AES-256; kunci dengan panjang lain menghentikan boot. Begitu juga satu byte yang diulang 32 kali, yang hanya diterima `APP_ENV=testing`, dengan peringatan | `ConfigValidator`, `Encrypter` |
-| 3 | **CORS Lockdown** | Menolak seluruh origin liar secara default; wildcard `*` dengan kredensial ditolak keras | `CorsMiddleware` |
-| 4 | **Header Keamanan HTTP** | Memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
+| 3 | **CORS Lockdown** | Browser tidak mendapat akses dari origin lain sampai Anda memasang `CorsMiddleware` dan mendaftarkannya; wildcard `*` dengan kredensial ditolak | `CorsMiddleware` |
+| 4 | **Header Keamanan HTTP** | Starter template memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
 | 5 | **Isolasi Header Bersih (v1.4.1)** | Menghapus default header `dart:io` dan mengganti nilai per-request agar tidak terjadi akumulasi header berulang | `ServerEngine`, `Response` |
 | 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email huruf kecil + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
-| 7 | **Sanitasi Log Audit** | Redaksi otomatis pada password, token, dan data rahasia; request body tidak pernah dicatat mentah ke stdout | `Logger` |
-| 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), blokir file PHP, batasan ukuran, dan pembersihan file temporer | `detectMimeType`, `normalizeDiskPath` |
+| 7 | **Sanitasi Log Audit** | Password, token, dan data rahasia disamarkan menurut nama key-nya di context log, bukan di dalam teks pesan; access log tidak memuat request body | `Logger` |
+| 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), file PHP ditolak oleh aturan `mimes`, `mimetypes`, dan `extensions`, path tidak bisa keluar dari disk | `detectMimeType`, `normalizeDiskPath` |
 | 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; satu pemeriksaan password per login yang gagal, terhadap hash tersimpan bila akun punya hash yang bisa diperiksa dan selain itu terhadap hash tiruan (*dummy hash*) dengan driver dan cost yang dikonfigurasi | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Audit Kesiapan Produksi** | Perintah `dartisan doctor --production` memeriksa konfigurasi sebelum aplikasi dirilis | `dartisan_cli` |
 
@@ -71,7 +71,7 @@ Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `R
 
 ## Framing Request
 
-Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons. Sejak 1.35 begitu juga untuk body chunked yang barisnya tidak berbentuk seperti di RFC 9112 (§7.1): baris yang hanya diakhiri LF, tanpa ukuran, dengan karakter kontrol di ekstensinya, dengan CR kedua di akhir, atau lebih dari 1 KB.
+Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Sejak 1.37 juga request yang `Transfer-Encoding`-nya memuat karakter kontrol atau spasi tanpa pemisah (*no-break space*) di samping `chunked`, yang di HTTP bukan spasi (RFC 9110 §5.6.3). Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons. Sejak 1.35 begitu juga untuk body chunked yang barisnya tidak berbentuk seperti di RFC 9112 (§7.1): baris yang hanya diakhiri LF, tanpa ukuran, dengan karakter kontrol di ekstensinya, dengan CR kedua di akhir, atau lebih dari 1 KB.
 
 ---
 
@@ -81,7 +81,7 @@ Pada `dart:io` standar, instance `HttpServer` memulai setiap respons dengan meny
 
 Pada Daravel `1.4.1`:
 1. **Pembersihan Header Bawaan**: Server membersihkan `server.defaultResponseHeaders.clear()` saat *bind* socket.
-2. **Semantik Ganti Nilai (*Replace*)**: `Response.writeTo()` memanggil `out.headers.removeAll(key)` sebelum menambahkan nilai baru.
+2. **Semantik Ganti Nilai (*Replace*)**: `Response.writeTo()` mengganti nilai sebuah header dan tidak pernah menambahinya.
 3. **Pemisahan Konteks Format**: Header `X-Frame-Options` hanya disertakan pada halaman HTML; respons JSON API tidak lagi terkena polusi header frame yang tidak relevan.
 4. **Penghapusan Header Usang**: Header usang seperti `X-XSS-Protection` tidak lagi dikirimkan sesuai anjuran OWASP modern.
 
@@ -163,13 +163,13 @@ Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pe
 
 ## Suite Pengujian Keamanan Terotomatisasi
 
-Suite pengujian regresi keamanan Daravel dieksekusi pada setiap commit dan telah meraih **kelulusan 100% pada 38 vektor uji standar industri (OWASP API Security Top 10 & CWE Top 25)**:
+Suite regresi keamanan dijalankan di CI. Yang diuji antara lain:
 
-* **SQL Injection**: Payload SQLi OWASP ditolak dengan aman oleh layer validasi `FormRequest` dan *parameter binding*.
-* **HTTP Parameter Pollution**: Parameter URL duplikat dan injeksi *null-byte* (`%00`) ditangani bersih tanpa crash.
-* **Verb Tampering**: Verba HTTP berisiko (`TRACE`, `TRACK`, `CONNECT`, `DEBUG`, `PURGE`) ditolak dengan status `405 Method Not Allowed`.
-* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat dengan `BodyLimitsMiddleware`, body JSON dan form dibatasi 1 MiB dan body lain 50 MiB, dan regex divalidasi berskala linear $O(n)$.
-* **Isolasi Konkurensi**: Request paralel simultan berjalan terisolasi penuh di dalam lingkup Dart `Zone` tanpa kebocoran state.
+* **SQL Injection**: Payload SQLi OWASP tetap menjadi data: nilai di-bind, dan payload yang dipakai sebagai nama kolom di-quote.
+* **Header Palsu**: `X-Forwarded-*` dari peer yang tidak dipercaya diabaikan; CR dan LF di nilai header ditolak.
+* **Token**: JWT yang diubah, kedaluwarsa, atau memakai `alg: none`, dan personal access token yang kedaluwarsa, ditolak.
+* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat dengan `BodyLimitsMiddleware`, body JSON dan form dibatasi 1 MiB dan body lain 50 MiB, dan aturan pola bawaan berjalan dalam waktu linear $O(n)$.
+* **Path Traversal**: Path storage tidak bisa keluar dari root disk-nya.
 
 Jalankan suite uji keamanan secara lokal:
 ```bash

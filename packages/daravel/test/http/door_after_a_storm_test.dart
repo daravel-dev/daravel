@@ -161,7 +161,32 @@ void main() {
     expect(await Future.wait(requests), contains(503));
     await quiet();
     for (var n = 0; n < 5; n++) {
-      await served(() => Future.wait([for (var i = 0; i < 60; i++) get(1)]));
+      final clock = Stopwatch();
+      late List<int> answers;
+      do {
+        // All are here before the first is done: of who came one after the
+        // other a slow machine made a storm.
+        held = Completer<void>();
+        final before = engine.shedRequests;
+        final asked = [ask('/held')];
+        // Before any other, which would be done with before the last is here.
+        await inFlight(1);
+        clock
+          ..reset()
+          ..start();
+        asked.addAll([for (var i = 0; i < 59; i++) get(1)]);
+        while (engine.inFlight + engine.shedRequests - before < 60) {
+          if (clock.elapsed > const Duration(seconds: 10)) {
+            fail('${engine.inFlight} in flight, not 60');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        clock.stop();
+        held.complete();
+        answers = await Future.wait(asked);
+        // Or the first had waited for too long when the last came.
+      } while (clock.elapsedMilliseconds > limitMs);
+      expect(answers, everyElement(200));
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -68,6 +69,22 @@ final class WelcomeNotification extends Notification {
   List<String> via(Object notifiable) => ['mail'];
   @override
   Mailable toMail(Object notifiable) => Welcome();
+}
+
+/// Holds its mailable, where the guide makes one in [toMail].
+final class SharedMail extends Notification {
+  const SharedMail(this.mail);
+  final Mailable mail;
+
+  @override
+  List<String> via(Object notifiable) => const ['mail'];
+
+  @override
+  Mailable toMail(Object notifiable) => mail;
+}
+
+final class QueuedSharedMail extends SharedMail with ShouldQueue {
+  const QueuedSharedMail(super.mail);
 }
 
 final class Ping extends Notification {
@@ -287,6 +304,102 @@ void main() {
     });
     // Created only when missing: a database Laravel migrated is fine.
     await const CreateNotificationsTable().up(await Schema.builder());
+  });
+
+  test('a rollback leaves a notifications table that Laravel filled', () async {
+    final schema = await Schema.builder();
+    const migration = CreateNotificationsTable();
+    // Laravel made the table and wrote into it; `migrate` here kept it.
+    await teo.notify(const InvoicePaid(7));
+    await migration.up(schema);
+
+    await migration.down(schema);
+
+    expect(await schema.hasTable('notifications'), isTrue);
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+
+    // One with nothing in it goes, and a second rollback finds none.
+    await DB.table('notifications').delete();
+    await migration.down(schema);
+    expect(await schema.hasTable('notifications'), isFalse);
+    await migration.down(schema);
+  });
+
+  test('a rollback keeps what is written while it looks', () async {
+    const migration = CreateNotificationsTable();
+    final schema = await Schema.builder();
+    final written = Completer<void>();
+    final commit = Completer<void>();
+    // Laravel, about to commit a notification.
+    final writing = DB.transaction(() async {
+      await teo.notify(const InvoicePaid(7, channels: ['database']));
+      written.complete();
+      await commit.future;
+    });
+    await written.future;
+    final rollback = migration.down(schema);
+    // Once the rollback waits for the table, however long that takes.
+    final waited = Stopwatch()..start();
+    while ((await DB.select(
+      'SELECT 1 FROM pg_locks WHERE NOT granted '
+      "AND relation = to_regclass('notifications')",
+    )).isEmpty) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 20)));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    commit.complete();
+    await writing;
+    await rollback;
+
+    expect(await schema.hasTable('notifications'), isTrue);
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+  }, skip: pg == null || pg.isEmpty ? 'DARAVEL_TEST_PG is not set' : false);
+
+  test('a rollback that may not see every row drops nothing', () async {
+    await teo.notify(const InvoicePaid(7, channels: ['database']));
+    await expectLater(
+      DB.transaction(() async {
+        for (final sql in [
+          'CREATE ROLE daravel_tenant',
+          'ALTER TABLE notifications OWNER TO daravel_tenant',
+          'ALTER TABLE notifications ENABLE ROW LEVEL SECURITY',
+          'ALTER TABLE notifications FORCE ROW LEVEL SECURITY',
+          'SET LOCAL ROLE daravel_tenant',
+        ]) {
+          await DB.statement(sql);
+        }
+        await const CreateNotificationsTable().down(await Schema.builder());
+        throw StateError('the rollback went through');
+      }),
+      throwsA(
+        isA<QueryException>().having(
+          (e) => '$e',
+          'message',
+          contains('row-level security'),
+        ),
+      ),
+    );
+    expect((await Notifications.of(teo)).single.data['total'], 7);
+  }, skip: pg == null || pg.isEmpty ? 'DARAVEL_TEST_PG is not set' : false);
+
+  test('one mailable for every recipient goes to each of them alone', () async {
+    final mail = Mail.fake();
+    addTearDown(Mail.restore);
+    await Notifications.send([teo, ana], SharedMail(Welcome()));
+    await Notifications.route(
+      'mail',
+      'ops@shop.test',
+    ).notify(QueuedSharedMail(mail.sentMailables<Welcome>().first));
+
+    expect(
+      [
+        for (final sent in mail.messages)
+          sent.message.recipients.map((a) => a.email).join(','),
+        for (final queued in mail.queued)
+          queued.message.recipients.map((a) => a.email).join(','),
+      ],
+      ['teo@shop.test', 'ana@shop.test', 'ops@shop.test'],
+    );
   });
 
   test(

@@ -36,7 +36,11 @@ runs the code itself.)
 Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (6g) and
-`TLC_TIMEOUT` (465s) can be set. `.github/workflows/models.yml` runs every
+`TLC_TIMEOUT` (465s) can be set.
+`TLC_FP` (27) says with which of its 131 functions TLC makes a fingerprint of a
+state. With a fixed one, two states that it takes for one are one in every run:
+give another now and then.
+`.github/workflows/models.yml` runs every
 configuration and `mutants.sh` each week, and for a pull request that changes a
 file here. No test suite does; one runs `QueueTrace.tla`, see
 [below](#are-real-runs-in-it).
@@ -48,15 +52,16 @@ from one to the bound, not always the same as the other's.
 
 | Configuration | Workers | Reservations | Tries | Distinct states | Depth | Time (cores) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Control` | 2 | 3 | 1 to 3 | 731,952 | 30 | 6 s (6) |
-| `Mixed` | 2, one of 1.32 | 3 | 1 to 3, the same | 228,050 | | 2 s (6) |
-| `Three`, one retry | 3 | 3 | 1 to 2 | 870,714 | 27 | 11 s (3) |
-| `Four` | 2 | 4 | 1 to 2 | 2,220,442 | 37 | 20 s (3) |
-| `Live` | 2 | 3 | 1 to 3 | 731,952 | 30 | 53 s (2) |
-| `Lost` | 2 | 3 | 1 to 3 | 1,850,333 | 33 | 35 s (2) |
-| `Outage` | 2 | 3 | 1 to 3 | 2,615,214 | 33 | 90 s (1) |
+| `Control` | 2 | 3 | 1 to 3 | 927,108 | 32 | 6 s (6) |
+| `Mixed` | 2, one of 1.32 | 3 | 1 to 3, the same | 305,665 | | 2 s (6) |
+| `Three`, one retry | 3 | 3 | 1 to 2 | 1,060,424 | 28 | 11 s (3) |
+| `Four` | 2 | 4 | 1 to 2 | 3,040,701 | 39 | 20 s (3) |
+| `Live` | 2 | 3 | 1 to 3 | 927,108 | 32 | 53 s (2) |
+| `Lost` | 2 | 3 | 1 to 3 | 2,277,062 | 33 | 35 s (2) |
+| `Outage` | 2 | 3 | 1 to 3 | 3,253,932 | 34 | 90 s (1) |
 
-`mutants.sh`: 18 mutants, 25 s on 8 cores before the last two.
+The times are those of the model before `Hold`, which made a fifth to two fifths
+more states. `mutants.sh`: 19 mutants, 25 s on 8 cores before the last three.
 
 ## What holds, within those bounds
 
@@ -64,7 +69,8 @@ from one to the bound, not always the same as the other's.
 - `Settled`: when nobody is at work on it, a record is that of a job that
   failed for good. The exceptions are below.
 - `OwnerDeletes`, `OwnerReleases`, `OwnerExtends`, `OwnReport`: no worker, and
-  no master for it, touches a reservation that is not its own, also after the
+  no master for it (`Reclaim`, and `Hold` while it decides whether a job it
+  timed out fails), touches a reservation that is not its own, also after the
   job was retried with the same id and has as many attempts again.
 - `SingleWinner`: one worker removes a job, once for each time it was queued.
 - `SingleFailure`, `NoFalseFailure`: `JobFailed` comes once, and not for a job

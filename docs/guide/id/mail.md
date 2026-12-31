@@ -9,13 +9,13 @@ yang disimpan memakai tabel `notifications` dari Laravel, sehingga aplikasi
 Laravel di database yang sama juga bisa menampilkannya.
 
 ## Konfigurasi
-<!-- sha256:1962ca94cf33 -->
+<!-- sha256:5b4f2b2903b3 -->
 
 Key-nya sama dengan `config/mail.php` di Laravel 12:
 
 ```dotenv
 MAIL_MAILER=smtp              # smtp, log (default), array, atau transport Anda sendiri
-MAIL_SCHEME=smtp              # smtp (STARTTLS bila ditawarkan) atau smtps (TLS, port 465)
+MAIL_SCHEME=smtp              # smtp (STARTTLS bila ditawarkan) atau smtps (TLS, dengan MAIL_PORT=465)
 MAIL_HOST=smtp.example.com
 MAIL_PORT=587
 MAIL_USERNAME=postmaster@example.com
@@ -50,7 +50,7 @@ saat aplikasi berhenti. Pesannya berisi penerima dan bagian-bagiannya, dan
 `mime` adalah teks RFC 5322 yang sudah dirender.
 
 ## Mailable
-<!-- sha256:ede57650ed66 -->
+<!-- sha256:a72d59090654 -->
 
 <!-- dartisan make:mail OrderShipped -->
 ```dart
@@ -110,7 +110,10 @@ await Mail.to('Ops <ops@example.com>')
 
 Penerima bisa berupa alamat, string `Name <address>`, model dengan atribut
 `email` (dan `name`), atau list dari semua itu. Pengirimnya adalah `from` di
-envelope, atau `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
+envelope, atau `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`. Mailable yang dikirim ke
+satu penerima lalu ke penerima lain, misalnya dalam loop, sampai ke masing-masing
+saja; di Laravel penerimanya menumpuk, jadi mailable harus dibuat baru untuk tiap
+penerima.
 
 Pesannya berupa MIME standar: teks dan HTML sebagai
 `multipart/alternative`, HTML beserta file yang disematkannya sebagai
@@ -238,15 +241,25 @@ final class User extends Model implements RoutesNotifications {
 ```
 
 ### Tabel notifications
-<!-- sha256:314b7968965a -->
+<!-- sha256:83e8c33c5f96 -->
 
 Tambahkan `CreateNotificationsTable()` ke `bootstrap/migrations.dart`. Ini
 tabel yang dibuat `make:notifications-table` di Laravel (`id` UUID, `type`,
 `notifiable_type`/`notifiable_id`, `data`, `read_at`, timestamp), dan hanya
 dibuat bila belum ada, jadi database yang sudah dimigrasi Laravel bisa
-dipakai apa adanya. Baris ditulis seperti Laravel menulisnya:
+dipakai apa adanya. Rollback menghapusnya hanya bila kosong: tabel yang berisi
+baris dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya menyebut
+perintah untuk menghapusnya. PostgreSQL mengunci tabel sebelum memeriksanya; di
+MySQL dan MariaDB, dan di koneksi PostgreSQL dengan `REPEATABLE READ` atau lebih
+tinggi, hentikan aplikasinya dulu, sebab baris yang ditulis di antara
+pemeriksaan dan penghapusan ikut terhapus. Baris ditulis seperti Laravel
+menulisnya:
 
 - `type` adalah `App\Notifications\InvoicePaid` (timpa `databaseType`);
+- `notifiable_id` adalah kolom bilangan bulat, seperti di migrasi Laravel. Bila
+  key modelnya berupa teks (UUID, ULID, `0007`), ubah dulu menjadi teks lewat
+  migrasi, supaya `0007` tidak membaca kiriman untuk `7`:
+  `table.string('notifiable_id', length: 36).change()`;
 - `notifiable_type` adalah alias model di `Relation.morphMap`, atau bila tidak
   ada, `morphClass`-nya (`App\Models\User`);
 - `data` berupa JSON;
@@ -261,7 +274,7 @@ final count = await Notifications.unreadCount(user);
 ```
 
 ### Broadcast
-<!-- sha256:496d3c0c82f8 -->
+<!-- sha256:1c12a2ff1570 -->
 
 Channel `broadcast` mengirim event `BroadcastNotificationCreated` dari
 Laravel melalui `BROADCAST_CONNECTION` ([Broadcasting](broadcasting.md)):
@@ -269,7 +282,7 @@ di channel private milik notifiable, `private-App.Models.User.1`
 (`morphClass` dengan titik, lalu key-nya), dengan
 
 ```json
-{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\Notifications\InvoicePaid"}
+{"invoice_id": 7, "total": 120000, "id": "<uuid>", "type": "App\\Notifications\\InvoicePaid"}
 ```
 
 dari `toBroadcast`, atau `toArray` (seperti di Laravel, `toDatabase` tidak
@@ -287,7 +300,7 @@ event, dan type-nya; `Notifications.route('broadcast', 'channel')` mengirim
 ke sebuah channel tanpa model.
 
 ## Queue
-<!-- sha256:4c5cc3290efc -->
+<!-- sha256:9f73ef25940f -->
 
 Mengirim lewat SMTP butuh bolak-balik ke server lain. Masukkan pesan ke
 queue agar request tidak perlu menunggunya:
@@ -308,7 +321,8 @@ await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 Notifikasi memakai mixin yang sama:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 
-- Channel `mail` memasukkan mail yang sudah dirender ke queue.
+- Channel `mail` memasukkan mail yang sudah dirender ke queue, `broadcast`
+  event-nya.
 - Channel `database` memasukkan baris yang akan di-insert ke queue. Id dan
   timestamp-nya adalah saat notifikasi dikirim.
 - Channel buatan sendiri bisa mengimplementasikan
@@ -318,8 +332,11 @@ Notifikasi memakai mixin yang sama:
 
 Pekerjaan di queue berjalan di job milik framework sendiri (`daravel:mail`,
 `daravel:notification`), jadi tidak ada yang perlu ditambahkan ke
-`bootstrap/jobs.dart`. `dartisan queue:work` mengirimnya. Job mail dicoba 3
-kali, dengan jeda 10 detik lalu 1 menit di antara percobaan.
+`bootstrap/jobs.dart`. `dartisan queue:work` mengirimnya, dengan
+`--queue=default,mail` untuk `queue` bernama `mail` seperti di atas. Dengan
+`QUEUE_CONNECTION=sync`, yaitu default-nya, request itu sendiri yang langsung
+mengirimnya. Job mail dicoba 3 kali, dengan jeda 10 detik lalu 1 menit di
+antara percobaan.
 
 Di dalam `DB.transaction`, job di-push saat transaksi di-commit dan dibuang
 bila di-rollback (`QUEUE_AFTER_COMMIT`, aktif secara default), jadi pesanan

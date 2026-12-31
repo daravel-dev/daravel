@@ -101,7 +101,8 @@ final class ScalingDecision {
   /// Workers polling every queue in priority order.
   final int shared;
 
-  /// Why: `off`, `simple`, `scale-up`, `scale-down`, `hold`, `wait-calm`.
+  /// Why: `off`, `simple`, `scale-up`, `scale-down`, `hold`, `wait-calm`, or
+  /// `paused` (not scaled).
   final String reason;
 
   /// The state for the next evaluation.
@@ -120,7 +121,8 @@ double ewma(double? previous, double sample, double alpha) =>
 ///   first queue).
 /// - [BalanceStrategy.auto]: per queue `N = ceil(Q·T / W + λ·T)`
 ///   ([AutoScalingStrategy.time], λ and T smoothed) or
-///   `ceil(Q / jobsPerProcess)` ([AutoScalingStrategy.size]); the sum
+///   `ceil(Q / jobsPerProcess)` ([AutoScalingStrategy.size]), at least one
+///   while jobs wait; the sum
 ///   clamped to `[minProcesses, maxProcesses]`, moved at most
 ///   `balanceMaxShift` from the current size, and lowered only after two
 ///   evaluations in a row with every queue waiting under half its target.
@@ -181,9 +183,14 @@ ScalingDecision decide(ScalingInput input, ScalingState previous) {
         (load.size / (input.jobsPerProcess < 1 ? 1 : input.jobsPerProcess))
             .ceil(),
     };
-    need[name] = n < 0 ? 0 : n;
+    // Jobs too fast to measure (a run time of 0) still need a worker.
+    final least = load.size > 0 ? 1 : 0;
+    need[name] = n < least ? least : n;
     final waited = load.oldestWait ?? Duration.zero;
-    if (waited * 2 >= load.targetWait) {
+    // Without a target (0) any wait is too long, and none is calm.
+    if (load.targetWait > Duration.zero
+        ? waited * 2 >= load.targetWait
+        : waited > Duration.zero) {
       calmNow = false;
     }
   }

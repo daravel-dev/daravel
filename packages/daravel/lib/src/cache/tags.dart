@@ -64,11 +64,37 @@ final class TagSetCacheStore
 
   /// The id of tag [name], read strictly: one that could not be read is an
   /// error, not a tag without an id, whose new one would forget everything
-  /// the tag holds.
+  /// the tag holds. Of several that use a tag for the first time at once, one
+  /// gives it its id, and the others read that.
   Future<String> _tagId(String name) async {
-    final id = await _strict(store, _tagKey(name));
-    return id is String && id.isNotEmpty ? id : _resetTag(name);
+    final key = _tagKey(name);
+    return await _wholeId(key) ??
+        // Damaged, and of several that find it so one alone gives a new one.
+        await Lock(store, '$key:repair').block(
+          const Duration(seconds: 5),
+          () async => await _wholeId(key) ?? await _resetTag(name),
+          interval: const Duration(milliseconds: 10),
+        );
   }
+
+  /// The id at [key], which gets one when there is none; null for one that is
+  /// damaged.
+  Future<String?> _wholeId(String key) async {
+    var id = await _strict(store, key);
+    if (id == null) {
+      final first = _newId();
+      if (await store.add(key, first)) {
+        return first;
+      }
+      id = await _strict(store, key);
+    }
+    return id is String && id.isNotEmpty ? id : null;
+  }
+
+  static String _newId() => [
+    for (var i = 0; i < 12; i++)
+      _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ].join();
 
   static Future<Object?> _strict(CacheStore store, String key) =>
       store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
@@ -77,10 +103,7 @@ final class TagSetCacheStore
   /// it after the call timed out, as it does to every other flush.
   Future<String> _resetTag(String name, {bool flush = false}) async {
     final store = this.store;
-    final id = [
-      for (var i = 0; i < 12; i++)
-        _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-    ].join();
+    final id = _newId();
     await (flush && store is ProcessStore
         ? store.putHoweverLate(_tagKey(name), id)
         : store.forever(_tagKey(name), id));

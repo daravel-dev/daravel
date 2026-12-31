@@ -1201,10 +1201,14 @@ final class IntegerRule extends Rule {
 
   /// [value] as an int, to read it: itself, a whole number, or one parsed
   /// from a string, with zeros in front too (`"007"` under `digits:3`);
-  /// null otherwise.
+  /// null otherwise, and for one beyond 64 bits.
   static int? asInt(Object? value) => switch (value) {
     int() => value,
-    double() when value.isFinite && value == value.truncateToDouble() =>
+    // `toInt` gives the largest int for any double above it.
+    double()
+        when value >= -9223372036854775808.0 &&
+            value < 9223372036854775808.0 &&
+            value == value.truncateToDouble() =>
       value.toInt(),
     // `phpNumeric`, as `int.tryParse` reads `0x1A` too.
     String() => switch (phpNumeric(value)) {
@@ -1790,8 +1794,24 @@ final class RegexRule extends Rule {
   @override
   String get name => negate ? 'not_regex' : 'regex';
   @override
-  Map<String, Object?> get schemaHint =>
-      negate ? const {} : {'type': 'string', 'pattern': pattern.pattern};
+  Map<String, Object?> get schemaHint => negate
+      ? const {}
+      : {'type': 'string', if (_isPortable) 'pattern': pattern.pattern};
+
+  /// Whether a JSON Schema can say [pattern]: it has no place for flags, and
+  /// reads each as one of `u`, where `\_` is an error.
+  bool get _isPortable {
+    if (!pattern.isCaseSensitive || pattern.isMultiLine || pattern.isDotAll) {
+      return false;
+    }
+    try {
+      RegExp(pattern.pattern, unicode: true);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
@@ -4041,8 +4061,8 @@ final class UniqueRule extends Rule {
     final db = container.make<DatabaseManager>();
     final col = _columnFor(c, column);
     // A list or a map from the request: Laravel's `where` binds the first
-    // value of it, flattened (`Builder::flattenValue`); an empty one, and
-    // `false`, match nothing. Binding the list itself failed (a 500).
+    // value of it, flattened (`Builder::flattenValue`); an empty one matches
+    // nothing. Binding the list itself failed (a 500).
     var query = db.table(_table(table));
     final value = _bindable(_firstFlat(c.value), mysql: _isMySql(query));
     if (value == _noMatch) {
@@ -4062,21 +4082,19 @@ final class UniqueRule extends Rule {
   }
 }
 
-/// Stands for a request value no row can hold (`false`, an empty list), so
-/// no query is made for it.
+/// Stands for a request value no row can hold (an empty list), so no query is
+/// made for it.
 const Object _noMatch = Object();
 
-/// A scalar request value as a query binds it, as Laravel's PDO binding
-/// does in effect: `true` is `"1"` there, so `1` here (a boolean binding
-/// fails against a number column on PostgreSQL); `false` is `""`, which
-/// no key holds: [_noMatch].
+/// A scalar request value as a query binds it: a boolean as the text `1` or
+/// `0`, which columns of booleans, numbers and texts all take (Laravel's
+/// `DatabasePresenceVerifier::prepareValue`).
 ///
-/// With [mysql] a number, and so `true`, is its text, as in Laravel's
-/// `DatabasePresenceVerifier::prepareValue`: there a column of texts is
-/// turned into numbers to be compared with one.
+/// With [mysql] a number as its text too, as `prepareValue` does: there a
+/// column of texts is turned into numbers to be compared with one.
 Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
-  true => mysql ? '1' : 1,
-  false => _noMatch,
+  true => '1',
+  false => '0',
   final int number when mysql => '$number',
   final double number when mysql =>
     number.abs() < 9007199254740992.0 && number == number.truncateToDouble()
@@ -4182,7 +4200,12 @@ final class ExistsRule extends Rule {
       // of a map: these places are secret.
       final distinct = LinkedHashMap<String, Object?>(hashCode: secretHash);
       for (final v in value) {
-        distinct.putIfAbsent(_phpText(v), () => v);
+        // As it is bound, so `false` and `0` are one. No row holds `null`.
+        final value = _bindable(v, mysql: mysql);
+        if (value == null) {
+          return 'exists';
+        }
+        distinct.putIfAbsent(_phpText(value), () => value);
         // Each value is a placeholder, and drivers cap them (SQLite 32 766,
         // PostgreSQL 65 535): above this many, the rule fails, where Laravel
         // gets a database error.
@@ -4193,26 +4216,14 @@ final class ExistsRule extends Rule {
       if (distinct.isEmpty) {
         return null;
       }
-      final bindings = [
-        for (final v in distinct.values)
-          if (_bindable(v, mysql: mysql) case final b? when b != _noMatch) b,
-      ];
-      if (bindings.length < distinct.length) {
-        // `false` or `null`: no row holds it.
-        return 'exists';
-      }
       final found = await _constrained(
-        query.whereIn(_identifier(col), bindings),
+        query.whereIn(_identifier(col), [...distinct.values]),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
-    final scalar = _bindable(value, mysql: mysql);
-    if (scalar == _noMatch) {
-      return 'exists';
-    }
     final count = await _constrained(
-      query.where(_identifier(col), scalar),
+      query.where(_identifier(col), _bindable(value, mysql: mysql)),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

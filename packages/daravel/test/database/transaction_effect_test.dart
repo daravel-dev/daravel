@@ -151,6 +151,24 @@ void main() {
       'CALL work()',
     ]);
     part(true, [my, mariadb, sqlite], ['UPDATE a SET b = 1; DELETE FROM c']);
+    // SQLite keeps the rows before the one that broke a rule.
+    const fails = [
+      'INSERT OR FAIL INTO a VALUES (1), (1)',
+      'insert\n or  fail into a select b from c',
+      'UPDATE OR FAIL a SET b = 1',
+      'WITH c AS (SELECT 1) INSERT OR FAIL INTO a SELECT * FROM c',
+    ];
+    part(true, [sqlite], fails);
+    part(false, [pg, my, mariadb], fails);
+    part(
+      false,
+      [sqlite],
+      [
+        'INSERT OR ABORT INTO a VALUES (1), (1)',
+        'INSERT OR ROLLBACK INTO a VALUES (1), (1)',
+        'UPDATE a SET b = 1',
+      ],
+    );
     part(true, [my, mariadb], ['EXECUTE it', 'BEGIN NOT ATOMIC CALL a(); END']);
     part(
       false,

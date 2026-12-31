@@ -62,10 +62,18 @@ Launch ==
     /\ late' = (swap' = "starting" /\ ~Open)
     /\ UNCHANGED <<parent,result,worker,moved,request>>
 
+\* ProcessSupervisor._launched gives a start up that takes too long: the swap
+\* is over, and nothing was switched.
+GiveUp ==
+    /\ swap = "starting" /\ Open
+    /\ swap' = "givenup"
+    /\ UNCHANGED <<parent,result,worker,moved,request,late>>
+
 \* ProcessSupervisor._swap registers the child before checking for a stop.
+\* One that comes after its start was given up is retired (_retireLate).
 Registered ==
-    /\ swap = "starting"
-    /\ swap' = IF Open THEN "probe" ELSE "retiring"
+    /\ swap \in {"starting","givenup"}
+    /\ swap' = IF Open /\ swap = "starting" THEN "probe" ELSE "retiring"
     /\ UNCHANGED <<parent,result,worker,moved,request,late>>
 
 \* ProcessSupervisor._swap on readiness or failure. Follow the original
@@ -101,8 +109,8 @@ Exit ==
     /\ worker \in {"up","draining"}
     /\ request' = IF request = "held" THEN "crashed" ELSE request
     /\ IF Open /\ worker = "up" /\ swap # "serving"
-       THEN worker' \in (IF swap \in {"idle","gone"} THEN {"backoff","loop"}
-                         ELSE {"backoff"})
+       THEN worker' \in (IF swap \in {"idle","gone","givenup"}
+                         THEN {"backoff","loop"} ELSE {"backoff"})
        ELSE worker' = "gone"
     /\ \E way \in Ways(worker = "draining" /\ ~moved /\ request = "none") :
          Ended(~moved, way, request = "held")
@@ -190,8 +198,8 @@ Finish ==
     /\ UNCHANGED <<kind,result,worker,swap,moved,request,signals,reason,late,tells>>
 
 Next == phase # "forced" /\
-    (Swap \/ Launch \/ Registered \/ Resolve \/ Retire \/ Accept \/ Answer
-     \/ Exit \/ Respawn \/ Started \/ StopNow \/ Second \/ Drained \/ Cut \/ Tick
+    (Swap \/ Launch \/ GiveUp \/ Registered \/ Resolve \/ Retire \/ Accept
+     \/ Answer \/ Exit \/ Respawn \/ Started \/ StopNow \/ Second \/ Drained \/ Cut \/ Tick
      \/ Finish)
 Spec == Init /\ [][Next]_vars
 NoLateStart == ~late

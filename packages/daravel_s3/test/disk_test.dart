@@ -47,6 +47,23 @@ void main() {
     });
   });
 
+  test('a text that ReadThroughDisk copies is fetched once', () async {
+    final s3 = await FakeS3.start();
+    addTearDown(s3.close);
+    final old = S3Disk.fromConfig('old', s3.config());
+    final primary = MemoryDisk('new');
+    final disk = ReadThroughDisk(primary: primary, fallback: old);
+    // A byte order mark, which the text does not have and the file keeps.
+    await old.put('a.csv', [0xef, 0xbb, 0xbf, 0x41]);
+    await old.put('b.csv', [0xff, 0x41]);
+    s3.log.clear();
+    expect(await disk.get('a.csv'), 'A');
+    expect(s3.log.where((l) => l.startsWith('GET')), hasLength(1));
+    expect(await primary.getBytes('a.csv'), [0xef, 0xbb, 0xbf, 0x41]);
+    await expectLater(disk.get('b.csv'), throwsFormatException);
+    expect(await primary.exists('b.csv'), isFalse);
+  });
+
   group('S3Disk, a server that compresses its answers', () {
     late FakeS3 s3;
     tearDown(() => s3.close());

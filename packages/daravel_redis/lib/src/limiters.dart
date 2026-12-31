@@ -12,6 +12,11 @@ final class LimiterTimeoutException extends DaravelException {
     : super('Timed out waiting for the [$name] limiter.');
 }
 
+/// [duration] in whole seconds, no shorter than it is and one at least: `EXPIRE`
+/// of 0 deletes the key, and with it what was counted.
+int _seconds(Duration duration) =>
+    max(1, (duration.inMicroseconds / Duration.microsecondsPerSecond).ceil());
+
 /// Laravel's `DurationLimiter` with its script and key, so a Laravel
 /// application and a Daravel one count against the same limit: at most
 /// [maxLocks] acquisitions per [decay], in a hash at [name].
@@ -33,7 +38,8 @@ final class RedisDurationLimiter {
   /// The runs allowed per window.
   final int maxLocks;
 
-  /// The length of the window.
+  /// The length of the window, in whole seconds as Laravel counts it: a part
+  /// of one counts as one.
   final Duration decay;
 
   /// When the current window ends (unix seconds), after [acquire] or
@@ -78,7 +84,7 @@ return {0, ARGV[2] + ARGV[3]}''');
     return [
       (ms / 1000).toStringAsFixed(4),
       ms ~/ 1000,
-      decay.inSeconds,
+      _seconds(decay),
       maxLocks,
     ];
   }
@@ -150,7 +156,8 @@ final class RedisConcurrencyLimiter {
   /// The runs allowed at once.
   final int maxLocks;
 
-  /// How long a slot is held if a run never releases it.
+  /// How long a slot is held if a run never releases it, in whole seconds: a
+  /// part of one counts as one.
   final Duration releaseAfter;
 
   static final RedisScript _lock = RedisScript('''
@@ -175,7 +182,7 @@ end''');
   Future<String?> acquire(String id) async => await client.eval(
     _lock,
     keys: [for (var i = 1; i <= maxLocks; i++) '$name$i'],
-    args: [name, max(1, releaseAfter.inSeconds), id],
+    args: [name, _seconds(releaseAfter), id],
   ) as String?;
 
   /// Frees the [slot] held by [id].

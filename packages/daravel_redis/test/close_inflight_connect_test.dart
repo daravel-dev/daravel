@@ -25,6 +25,7 @@ final class _Server {
     this._server, {
     required bool holdAuth,
     required bool holdSlots,
+    required bool holdEnd,
     required this.silent,
     required this.confirmSubscribe,
   }) {
@@ -33,6 +34,9 @@ final class _Server {
     }
     if (!holdSlots) {
       _slotsReleased.complete();
+    }
+    if (!holdEnd) {
+      _endReleased.complete();
     }
     _server.listen((socket) {
       final ended = Completer<void>();
@@ -48,7 +52,8 @@ final class _Server {
       final decoder = RespDecoder((command) => _answer(socket, command));
       socket.listen(
         decoder.add,
-        onDone: () {
+        onDone: () async {
+          await _endReleased.future;
           if (!ended.isCompleted) {
             ended.complete();
           }
@@ -66,12 +71,14 @@ final class _Server {
   static Future<_Server> start({
     bool holdAuth = false,
     bool holdSlots = false,
+    bool holdEnd = false,
     bool silent = false,
     bool confirmSubscribe = true,
   }) async => _Server._(
     await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
     holdAuth: holdAuth,
     holdSlots: holdSlots,
+    holdEnd: holdEnd,
     silent: silent,
     confirmSubscribe: confirmSubscribe,
   );
@@ -81,6 +88,7 @@ final class _Server {
   final bool confirmSubscribe;
   final Completer<void> _authReleased = Completer<void>();
   final Completer<void> _slotsReleased = Completer<void>();
+  final Completer<void> _endReleased = Completer<void>();
 
   /// The commands received, by name, in order.
   final List<String> received = [];
@@ -124,6 +132,10 @@ final class _Server {
 
   /// Answers the `CLUSTER SLOTS` held so far, and every later one at once.
   void releaseSlots() => _slotsReleased.complete();
+
+  /// Closes this side of the connections that the client has ended, and of
+  /// every later one at once.
+  void releaseEnd() => _endReleased.complete();
 
   void _accepted() {
     for (final callback in [..._onAccept]) {
@@ -181,7 +193,8 @@ final class _Server {
       case 'PING':
         reply('+PONG\r\n');
       case 'SET':
-        reply('+OK\r\n');
+        // Held too with the end: a command that close() undoes.
+        unawaited(_endReleased.future.then((_) => reply('+OK\r\n')));
       case 'SMEMBERS':
         reply('*0\r\n');
       case 'CLUSTER':
@@ -722,7 +735,7 @@ void main() {
     addTearDown(dropped.close);
     final added = await _Server.start();
     addTearDown(added.close);
-    final seed = await _Server.start();
+    final seed = await _Server.start(holdEnd: true);
     addTearDown(seed.close);
     seed.slots = [(0, 8191, dropped.port), (8192, 16000, seed.port)];
     dropped.slots = [(0, 16383, added.port)];
@@ -749,12 +762,14 @@ void main() {
       for (final node in nodes) node.config.port,
     ], unorderedEquals([dropped.port, seed.port]));
 
-    // close() waits on the seed's node while a subscription's listener is
-    // paused: the subscription's stream ends only once the listener resumes.
+    // close() waits on the seed's node until the server has read what undoes
+    // a command without a reply, and has closed its side.
     final seedNode = nodes.firstWhere((node) => node.config.port == seed.port);
-    final subscription = seedNode.subscribe(['news']);
-    final listener = subscription.messages.listen((_) {})..pause();
-    await subscription.ready;
+    final setting = expectLater(
+      seedNode.command(['SET', 'k', 'v'], undo: (_) => ['DEL', 'k']),
+      throwsA(isA<RedisConnectionException>()),
+    );
+    await seed.receivedCommand('SET');
 
     // A slot map read, in flight on the dropped node, and a command of a
     // slot no node serves yet, waiting for that read.
@@ -768,11 +783,11 @@ void main() {
     dropped.releaseSlots();
     await refreshing;
     expect(closed, isFalse, reason: 'close() was to wait on the seed');
-    listener.resume();
+    seed.releaseEnd();
 
     await closing;
     await orphanFails;
-    await listener.cancel();
+    await setting;
     await seed.allClosed('the seed kept a connection');
     await dropped.allClosed('the dropped node kept a connection');
     expect(

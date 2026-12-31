@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/swap_report.dart';
@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// `ProcessSupervisor.swap()` (#447): a new generation of the children on
 /// the other bank of ports, from the executable at the launcher's path; it
@@ -21,30 +22,6 @@ final ProcessSignal _stopSignal = Platform.isWindows
     : ProcessSignal.sigterm;
 
 void main() {
-  /// Four free consecutive ports: two banks of two children. Below the ports of
-  /// all other tests (support/free_port.dart; serve_swap_test.dart has those
-  /// below 17000): nobody listens on the second bank until a swap, which fails
-  /// when a server of a test beside this one has taken one of them.
-  Future<int> freePorts() async {
-    final random = Random();
-    while (true) {
-      final port = 17000 + random.nextInt(2996);
-      final bound = <ServerSocket>[];
-      try {
-        for (var i = 0; i < 4; i++) {
-          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
-        }
-        return port;
-      } on SocketException {
-        // Taken: try another.
-      } finally {
-        for (final socket in bound) {
-          await socket.close();
-        }
-      }
-    }
-  }
-
   late int port;
   late List<_FakeChild> children;
   late List<HttpServer> servers;
@@ -70,6 +47,27 @@ void main() {
   /// listen, after its boot.
   final doomed = <int>{};
 
+  /// Ports whose children answer their readiness with a redirect to a page
+  /// that is there.
+  final redirected = <int>{};
+
+  /// Ports whose children cannot be written to.
+  final deaf = <int>{};
+
+  /// Ports whose children cannot be told that they take over, though they could
+  /// be written to before.
+  final deafened = <int>{};
+
+  /// Ports of new children that take the word once this is completed.
+  final slowToHear = <int, Completer<void>>{};
+
+  /// Ports whose children no signal ends.
+  final unkillable = <int>{};
+
+  /// Ports for which `Process.start` waits for [holdStart].
+  final heldStarts = <int>{};
+  Completer<void> holdStart = Completer<void>();
+
   /// While set, a start of the first generation waits for it.
   Completer<void>? holdFirstGeneration;
 
@@ -80,7 +78,7 @@ void main() {
   var stubborn = false;
 
   setUp(() async {
-    port = await freePorts();
+    port = await freePort(4);
     children = [];
     servers = [];
     ready.clear();
@@ -89,6 +87,13 @@ void main() {
     doomed.clear();
     endless.clear();
     guarded.clear();
+    redirected.clear();
+    deaf.clear();
+    deafened.clear();
+    slowToHear.clear();
+    unkillable.clear();
+    heldStarts.clear();
+    holdStart = Completer<void>();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -132,6 +137,11 @@ void main() {
     });
     server.listen((request) {
       if (request.uri.path != '/up/ready') {
+        // A middleware for all requests echoes the token here too.
+        final asked = request.headers.value('x-daravel-process-token');
+        if (asked != null) {
+          request.response.headers.set('x-daravel-process-token', asked);
+        }
         request.response.statusCode = 200;
         unawaited(request.response.close());
         return;
@@ -140,6 +150,12 @@ void main() {
       if (guarded.contains(at)) {
         request.response.statusCode = 403;
         unawaited(request.response.close());
+        return;
+      }
+      if (redirected.contains(at)) {
+        unawaited(
+          request.response.redirect(Uri(path: '/welcome')).then((_) {}),
+        );
         return;
       }
       final status = ready[at] ?? 200;
@@ -201,12 +217,20 @@ void main() {
             held++;
             await holdFirstGeneration?.future;
           }
+          final at = int.parse(environment['APP_PORT']!);
+          if (heldStarts.contains(at)) {
+            await holdStart.future;
+          }
           final child = _FakeChild(
             1000 + children.length,
             executable: executable,
             directory: workingDirectory,
             environment: environment,
             stubborn: stubborn,
+            unkillable: unkillable.contains(at),
+            deaf: deaf.contains(at),
+            deafened: deafened.contains(at),
+            hears: slowToHear[at]?.future,
           );
           children.add(child);
           await serve(child);
@@ -316,6 +340,313 @@ void main() {
     expect(manager.ports, [port + 2, port + 3]);
   });
 
+  test('a swap asked for while the server starts is refused, and the server '
+      'starts', () async {
+    holdFirstGeneration = Completer<void>();
+    final manager = supervisor();
+    addTearDown(manager.stop);
+    final starting = manager.start();
+    await pumpUntil(() => held == 1);
+    final early = manager.swap();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    holdFirstGeneration!.complete();
+    expect(
+      await early,
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        'the server is still starting',
+      ),
+    );
+    await starting;
+    expect(manager.generation, 0);
+    expect(children.map((child) => child.signals), everyElement(isEmpty));
+    expect(await manager.swap(), isA<Swapped>());
+  });
+
+  test('a new child whose readiness leads elsewhere is not ready', () async {
+    final manager = await started(readyTimeout: const Duration(seconds: 1));
+    redirected.addAll([port + 2, port + 3]);
+    expect(
+      await manager.swap(),
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        contains('answered 302'),
+      ),
+    );
+    expect(manager.generation, 0);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+  });
+
+  test('a new child that cannot be told that it takes over does not: its '
+      'workers would wait for ever', () async {
+    final manager = await started();
+    deaf.add(port + 3);
+    expect(
+      await manager.swap(),
+      isA<SwapRolledBack>().having(
+        (outcome) => outcome.reason,
+        'reason',
+        contains('process 1 of generation 1 could not be told'),
+      ),
+    );
+    expect(manager.generation, 0);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+    expect(children.skip(2).map((c) => c.exited), everyElement(isTrue));
+    // The one that could be told has not begun either.
+    expect(
+      children.skip(2).map((c) => c.told.toString()),
+      everyElement(isNot(contains('taken over'))),
+    );
+    deaf.clear();
+    expect(await manager.swap(), isA<Swapped>());
+  });
+
+  test('a new child that is deaf only once the others have been told is '
+      'replaced: they have begun', () async {
+    final manager = await started();
+    deafened.add(port + 3);
+    expect(await manager.swap(), isA<Swapped>());
+    expect(children[2].told.toString(), contains('taken over'));
+    expect(children[2].signals, isEmpty);
+    expect(children[3].signals, [_stopSignal]);
+    await pumpUntil(() => children.length == 5);
+    expect(children[4].environment['APP_PORT'], '${port + 3}');
+    expect(
+      children[4].environment.keys,
+      isNot(contains('DARAVEL_PROCESS_TAKES_OVER')),
+    );
+  });
+
+  test('a stop while the new children are told that they take over asks the '
+      'old ones too, at once', () async {
+    final manager = await started();
+    final heard = slowToHear[port + 3] = Completer<void>();
+    final swap = manager.swap();
+    await pumpUntil(() => manager.generation == 1);
+    expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+    final stopping = manager.stop();
+    expect(children.map((c) => c.signals), everyElement([_stopSignal]));
+    heard.complete();
+    await swap;
+    await stopping;
+    expect(children.map((c) => c.signals), everyElement([_stopSignal]));
+  });
+
+  /// Waits until child [index] has been started and has ended, and the
+  /// supervisor is done with it: only then is its port free for a swap.
+  /// [_FakeChild.exited] is true before that, from the signal on.
+  Future<void> ended(int index) async {
+    await pumpUntil(() => children.length > index && children[index].exited);
+    await children[index].exitCode;
+    await pumpEventQueue();
+  }
+
+  group('another program on a port of the first start', () {
+    test('is not taken for the child: the start fails and says so', () async {
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1));
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('another program listens on port ${port + 1}'),
+          ),
+        ),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('that lets go of it in time is waited for', () async {
+      final other = await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 5));
+      addTearDown(manager.stop);
+      final starting = manager.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(children, isEmpty);
+      await other.close(force: true);
+      await starting;
+      expect(children, hasLength(2));
+    });
+  });
+
+  group('a new child whose start hangs', () {
+    test('rolls the swap back once its time is up, and is stopped when it '
+        'starts after all', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 1));
+      heldStarts.add(port + 3);
+      expect(
+        await manager.swap().timeout(const Duration(seconds: 8)),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('process 1 could not be started within 1s'),
+        ),
+      );
+      expect(manager.generation, 0);
+      expect(children, hasLength(3));
+      holdStart.complete();
+      await ended(3);
+      expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
+      heldStarts.clear();
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
+    test('keeps the next swap from its port until it has started and '
+        'ended', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 1));
+      heldStarts.add(port + 3);
+      expect(await manager.swap(), isA<SwapRolledBack>());
+      heldStarts.clear();
+      expect(
+        await manager.swap(),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('a start on port ${port + 3} of bank 1 is still pending'),
+        ),
+      );
+      expect(children, hasLength(3));
+      holdStart.complete();
+      await ended(3);
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
+    test('keeps it away also when the generation before had asked for '
+        'it', () async {
+      final manager = await started();
+      final hold = holdFirstGeneration = Completer<void>();
+      children[0].exit(1);
+      await pumpUntil(() => held == 1);
+      expect(await manager.swap(), isA<Swapped>());
+      expect(
+        await manager.swap(),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('a start on port $port of bank 0 is still pending'),
+        ),
+      );
+      hold.complete();
+      await ended(4);
+      expect(await manager.swap(), isA<Swapped>());
+    });
+
+    test('does not hold back the end of a swap whose other child '
+        'exits', () async {
+      final manager = await started(readyTimeout: const Duration(seconds: 30));
+      heldStarts.add(port + 3);
+      silent.add(port + 2);
+      final swapping = manager.swap();
+      await pumpUntil(() => children.length == 3);
+      children[2].exit(1);
+      expect(
+        await swapping.timeout(const Duration(seconds: 8)),
+        isA<SwapRolledBack>().having(
+          (outcome) => outcome.reason,
+          'reason',
+          contains('process 0 of generation 1 exited (1)'),
+        ),
+      );
+      holdStart.complete();
+      await pumpUntil(() => children.length == 4 && children[3].exited);
+    });
+  });
+
+  group('serve:swap learns', () {
+    late Directory base;
+    late ProcessSupervisor manager;
+
+    setUp(() async {
+      base = await Directory.systemTemp.createTemp('daravel_swap_');
+      addTearDown(() => deleteTempDirectory(base));
+      Directory(p.join(base.path, 'storage')).createSync();
+      final report = await SwapReport.open(
+        base.path,
+        port: port,
+        limit: const Duration(seconds: 20),
+        logger: Logger(minimumLevel: .critical),
+      );
+      addTearDown(report!.close);
+      manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..report = report;
+      addTearDown(manager.stop);
+      addTearDown(() {
+        for (final child in children) {
+          child.exit(-9);
+        }
+      });
+    });
+
+    Future<SwapAnswer> ask() => requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+
+    test('that a process of the release before does not end, whatever it is '
+        'sent, also once the next swap is rolled back', () async {
+      unkillable.add(port);
+      await manager.start();
+      final answer = await ask();
+      expect(children.first.signals.last, ProcessSignal.sigkill);
+      expect(manager.generation, 1);
+      expect(answer.code, 2);
+      expect(answer.message, contains('But pid 1000 still runs'));
+      // It has its port still.
+      final next = await ask();
+      expect(manager.generation, 1);
+      expect(next.message, contains('Swap rolled back: port $port'));
+      expect(next.message, contains('But pid 1000 still runs'));
+      expect(next.code, 2);
+    });
+
+    test('that a process of a release that was rolled back does not '
+        'end', () async {
+      await manager.start();
+      unkillable.add(port + 2);
+      ready[port + 3] = 503;
+      final answer = await ask();
+      expect(manager.generation, 0);
+      expect(answer.message, contains('Swap rolled back: process 1'));
+      expect(answer.message, contains('But pid 1002 still runs'));
+      expect(answer.code, 2);
+    });
+
+    test('after a rollback too which process does not listen', () async {
+      await manager.start();
+      ready[port + 2] = 503;
+      silent.add(port); // The one that is started again in its place.
+      children[0].exit(1);
+      expect((await ask()).code, 1);
+      final file = File(
+        p.join(base.path, 'storage', 'framework', 'server-$port.json'),
+      );
+      expect(jsonDecode(file.readAsStringSync()), containsPair('down', [0]));
+    });
+  });
+
+  test('a swap is over once the processes it had to kill have ended', () async {
+    unkillable.add(port);
+    final manager = await started();
+    children.first.onKill = () {
+      if (children.first.signals.length > (Platform.isWindows ? 0 : 1)) {
+        Timer(
+          Duration(milliseconds: Platform.isWindows ? 4700 : 700),
+          () => children.first.exit(-9),
+        );
+      }
+    };
+    expect(await manager.swap(), isA<Swapped>());
+    expect(children.first.exited, isTrue);
+  });
+
   test(
     'a child that a swap starts hears that it has taken over, before the '
     'one before is asked to stop; one that is rolled back never does',
@@ -339,7 +670,7 @@ void main() {
       for (final child in first) {
         child.onKill = () => expect(
           fresh.map((child) => '${child.told}'),
-          everyElement('taken over\n'),
+          everyElement(endsWith('\ntaken over\n')),
         );
       }
       ready[port + 2] = 200;
@@ -358,6 +689,41 @@ void main() {
       );
     },
   );
+
+  test('serve:swap gets 2 when a new process could not be told that it has '
+      'taken over, and drains still', () async {
+    final base = await Directory.systemTemp.createTemp('daravel_swap_');
+    addTearDown(() => deleteTempDirectory(base));
+    Directory(p.join(base.path, 'storage')).createSync();
+    final report = await SwapReport.open(
+      base.path,
+      port: port,
+      limit: const Duration(seconds: 20),
+      logger: Logger(minimumLevel: .critical),
+    );
+    addTearDown(report!.close);
+    final manager = supervisor()..report = report;
+    addTearDown(manager.stop);
+    await manager.start();
+    deafened.add(port + 3);
+    unkillable.add(port + 3);
+    final asked = requestSwap(
+      [base.path],
+      signal: (_) {
+        manager.swap().ignore();
+        return null;
+      },
+    );
+    final answer = await asked;
+    expect(children[3].exited, isFalse);
+    expect(answer.code, 2);
+    expect(answer.message, contains('process 1'));
+
+    // It is replaced once it has exited, and that one is not down.
+    unkillable.clear();
+    children[3].exit();
+    await pumpUntil(() => children.length == 5);
+  });
 
   test('serve:swap learns that a swap took over, that one was rolled back, '
       'and that a second one is refused', () async {
@@ -809,7 +1175,7 @@ void main() {
     'a crash loop asks the child that serves itself, not HTTP_PROXY',
     () async {
       // A proxy where nothing listens.
-      final closed = await freePorts();
+      final closed = await freePort(4);
       await HttpOverrides.runWithHttpOverrides(() async {
         final log = MemoryHandler();
         final manager = await started(
@@ -1154,7 +1520,8 @@ void main() {
     await pumpUntil(() => held == 1);
     expect(await manager.swap(), isA<Swapped>());
     hold.complete();
-    await pumpUntil(() => children.length == 5);
+    // It is started, and told to stop only then.
+    await ended(4);
     expect(children[4].environment['DARAVEL_PROCESS_GENERATION'], '0');
     expect(children[4].signals, [_stopSignal]);
     expect(children.sublist(2, 4).map((c) => c.signals), everyElement(isEmpty));
@@ -1455,7 +1822,23 @@ final class _FakeChild implements Process {
     required this.directory,
     required this.environment,
     this.stubborn = false,
+    this.unkillable = false,
+    this.deaf = false,
+    this.deafened = false,
+    this.hears,
   });
+
+  /// Whether no signal ends it.
+  final bool unkillable;
+
+  /// Whether what is written to it fails.
+  final bool deaf;
+
+  /// Whether that begins when it is told that it takes over.
+  final bool deafened;
+
+  /// When it has heard that it takes over; at once without one.
+  final Future<void>? hears;
 
   /// Whether it ignores `SIGTERM`.
   bool stubborn;
@@ -1498,13 +1881,18 @@ final class _FakeChild implements Process {
 
   @override
   // ignore: close_sinks
-  late final IOSink stdin = _Told(told);
+  late final IOSink stdin = _Told(
+    told,
+    isBroken: () => deaf || deafened && told.toString().contains('taken over'),
+    hears: () async =>
+        told.toString().contains('taken over') ? await hears : null,
+  );
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
     onKill?.call();
-    if (stubborn && signal != ProcessSignal.sigkill) {
+    if (unkillable || stubborn && signal != ProcessSignal.sigkill) {
       return true;
     }
     exit(signal == ProcessSignal.sigkill ? -9 : 0);
@@ -1514,9 +1902,19 @@ final class _FakeChild implements Process {
 
 /// The stdin of a [_FakeChild].
 final class _Told implements IOSink {
-  _Told(this._told);
+  _Told(this._told, {required this.isBroken, required this.hears});
 
   final StringBuffer _told;
+  final bool Function() isBroken;
+  final Future<void> Function() hears;
+
+  @override
+  Future<void> flush() async {
+    if (isBroken()) {
+      throw const SocketException('Write failed (OS Error: Broken pipe)');
+    }
+    await hears();
+  }
 
   @override
   Future<void> get done => Future.value();

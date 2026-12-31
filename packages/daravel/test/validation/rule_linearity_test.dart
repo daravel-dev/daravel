@@ -500,7 +500,7 @@ Future<_Result> _run(
     ruleKey: [witness, ...entry.rules],
   }, container: environment.container);
   final errors = await validator.run();
-  final output = validator.validated();
+  final output = validator.named();
   final reads = counter.reads;
   final ids = switch (plain['items']) {
     final Map<String, Object?> items => items.keys.toSet(),
@@ -529,7 +529,7 @@ Future<int> _valueReads(
     container: environment.container,
   );
   await validator.run();
-  validator.validated();
+  validator.named();
   return counter.reads;
 }
 
@@ -558,7 +558,7 @@ Future<Growth> _timeGrowth(
         ruleKey: entry.rules,
       }, container: environment.container);
       await validator.run();
-      return validator.validated();
+      return validator.named();
     };
   },
 );

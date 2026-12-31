@@ -33,7 +33,11 @@ final class SessionConfig implements ConfigSection {
   /// `SESSION_DOMAIN` count as not set when they are empty or `null`.
   factory SessionConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
-    final sameSite = env.string('SESSION_SAME_SITE', 'lax');
+    // In any case, as Symfony's cookie takes it.
+    final sameSite = env
+        .string('SESSION_SAME_SITE', 'lax')
+        .trim()
+        .toLowerCase();
     // Blank, and what env() of Laravel reads as null, is not set.
     // Env.boolean takes null for false.
     bool unset(String key) => const {
@@ -65,7 +69,9 @@ final class SessionConfig implements ConfigSection {
         _isHttps(env.string('APP_URL', '')),
       ),
       httpOnly: flag('SESSION_HTTP_ONLY', true),
-      sameSite: sameSite == 'null' || sameSite.isEmpty ? null : sameSite,
+      sameSite: const {'', 'null', '(null)'}.contains(sameSite)
+          ? null
+          : sameSite,
       encrypt: env.boolean('SESSION_ENCRYPT', false),
       partitioned: env.boolean('SESSION_PARTITIONED_COOKIE', false),
       serialization: env.string(
@@ -146,12 +152,8 @@ final class SessionConfig implements ConfigSection {
   /// session keeps the format it has (`Session`).
   final String serialization;
 
-  /// Laravel's `Str::slug($name, '_')`: lower case, letters and digits,
-  /// runs of anything else as one `_`.
-  static String slug(String value) => value
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-      .replaceAll(RegExp(r'^_+|_+$'), '');
+  /// Laravel's `Str::slug($name, '_')`.
+  static String slug(String value) => Str.slug(value, separator: '_');
 
   static bool _isHttps(String url) => url.toLowerCase().startsWith('https://');
 

@@ -228,6 +228,7 @@ final class ServeOptions {
     this.idleTimeout = const Duration(seconds: 60),
     this.shutdownTimeout = const Duration(seconds: 30),
     this.requestTimeout = const Duration(seconds: 30),
+    this.sendTimeout = const Duration(seconds: 300),
     this.handleSignals = true,
     this.readyTimeout = const Duration(seconds: 30),
     this.embedQueue = false,
@@ -335,6 +336,10 @@ final class ServeOptions {
       idleTimeout: env.duration(
         'HTTP_IDLE_TIMEOUT',
         const Duration(seconds: 60),
+      ),
+      sendTimeout: env.duration(
+        'HTTP_SEND_TIMEOUT',
+        const Duration(seconds: 300),
       ),
       embedQueue: embedQueue ?? env.boolean('SERVER_EMBED_QUEUE'),
       embedScheduler: embedScheduler ?? env.boolean('SERVER_EMBED_SCHEDULER'),
@@ -570,6 +575,36 @@ final class ServeOptions {
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
   final Duration? requestTimeout;
+
+  /// How long a client may take nothing of its answer while some of that
+  /// waits for it, before its connection is ended (`HTTP_SEND_TIMEOUT`,
+  /// 300 s; zero for no limit). It counts from the last byte the client took,
+  /// not from the start of the answer. What the server's system has taken and
+  /// the client has not confirmed waits too. A stream of which the client has
+  /// all is not cut, however long its source is quiet, nor an upgraded
+  /// WebSocket, which has limits of its own.
+  ///
+  /// It holds while the answer is written. That is over once the server's system
+  /// has all of it, which may be megabytes before the client has: the request is
+  /// over then, and a client that takes nothing of the rest is no failed write
+  /// ([ServerEngine.writeFailures]).
+  ///
+  /// The system of a client that reads slowly makes room in steps, and may
+  /// confirm nothing between two of them: that of Windows confirms 2 MiB at a
+  /// time. So with 300 s a client that takes less than about 7 KB a second can
+  /// be cut, and a shorter limit cuts faster ones. The server looks once a
+  /// second and counts its looks, so a client is usually cut up to two seconds
+  /// later than this says, and later still when the isolate is busy: a limit of
+  /// less than a second is one of about two.
+  ///
+  /// On `dart:io` it holds on Linux alone, which tells how many bytes arrived;
+  /// before 4.6 not for a client that has no room left. Elsewhere no client is
+  /// disconnected for this, except from an answer held in memory, of more than
+  /// 64 KB, that does not wait for the rest of the request's body: one that was
+  /// not read and has not arrived, or was refused while it was read. The server
+  /// sends that in parts and sees each one leave. A streamed one or a file is
+  /// written as any other.
+  final Duration sendTimeout;
 
   /// Whether this engine installs SIGINT/SIGTERM handlers (workers under a
   /// supervisor leave signals to the supervisor).
@@ -1112,6 +1147,13 @@ final class ServerEngine {
   /// first alone does, and not its replacement.
   @internal
   static bool tellsChoice = true;
+
+  /// How long after its start a server has old uploads deleted. Not at once:
+  /// nobody waits for it, and what a server does before its first answers is
+  /// time in which it does not answer.
+  @internal
+  static Duration sweepsAfter = const Duration(seconds: 10);
+  Timer? _sweepTimer;
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals =
       <StreamSubscription<ProcessSignal>>[];
@@ -1142,7 +1184,11 @@ final class ServerEngine {
 
   /// Whether nothing is started any more: the connections are closed, or
   /// about to be.
-  bool get _isOver => _forced || _isTimeOver;
+  bool get _isOver => _forced || _isCutOff || _isTimeOver;
+
+  /// Whether the server has let go of its connections, whatever the stop came
+  /// to that by: also by a close that failed.
+  bool _isCutOff = false;
 
   /// What the drain waits on during its grace: completed when the grace is
   /// over, or by a forced stop.
@@ -1307,8 +1353,9 @@ final class ServerEngine {
 
   /// Responses that could not be written whole: a body that did not match
   /// its declared length, a source that failed, a response that could not
-  /// be ended. Each is logged (`Failed to write response`), its request is
-  /// terminated as any other and its connection is closed.
+  /// be ended, on `dart:io` a client given up for taking nothing of it
+  /// ([ServeOptions.sendTimeout]). Each is logged (`Failed to write response`),
+  /// its request is terminated as any other and its connection is closed.
   int get writeFailures => _writeFailures;
 
   /// Errors nothing in the server's zone caught (see [start]). Each is
@@ -1540,7 +1587,17 @@ final class ServerEngine {
   /// Sets the limit of [HandlerConcurrency.auto].
   void _applyLimit(int limit) {
     _gate!.limit = limit;
-    onHandlerLimit?.call(limit);
+    _tellLimit(limit);
+  }
+
+  /// What [onHandlerLimit] throws keeps nothing here from going on: neither a
+  /// start, whose port is bound, nor a stop, which has to close it.
+  void _tellLimit(int limit) {
+    try {
+      onHandlerLimit?.call(limit);
+    } on Object catch (error, stackTrace) {
+      _uncaught(error, stackTrace);
+    }
   }
 
   /// `HTTP_MAX_CONCURRENCY` as a log line names it.
@@ -1724,7 +1781,7 @@ final class ServerEngine {
   /// [ServerTransport].
   void _endOverdue() {
     final server = _server;
-    if (server != null && !_forced && !_isOverdue) {
+    if (server != null && !_forced && !_isOverdue && !_isCutOff) {
       _isOverdue = true;
       logger.warning(_timeoutReached);
       unawaited(_cutOff(server));
@@ -1864,16 +1921,21 @@ final class ServerEngine {
   ///
   /// The response itself may take as long as its client goes on reading, as
   /// any other may. One that takes nothing of it is let go after
-  /// [ServeOptions.idleTimeout], and after [_linger] when the server stops or
-  /// the response is short: refusals are, and what is refused is not to keep
-  /// a server that has too much to do.
+  /// [ServeOptions.sendTimeout], or [ServeOptions.idleTimeout] without a limit
+  /// there, and after [_linger] when the server stops or the response is
+  /// short: refusals are, and what is refused is not to keep a server that has
+  /// too much to do. This server sees each part leave, so it holds on every
+  /// system.
   ///
   /// The detached socket belongs to the zone the server accepts in, and
   /// so do the futures of its end: all of this runs in that zone, and its
   /// outcome is handed to the caller's (see [Response.writeTo]).
   ///
-  /// It returns once the response is written, or was given up; [end] is what
-  /// the connection ends as when it is.
+  /// It returns once the response is written, or its client has left; [end] is
+  /// what the connection ends as when it is. It throws when the client was let
+  /// go before that, other than by a stop. One that is let go later, with the
+  /// rest still in the system, is not told of: the request would have to wait
+  /// for that, which the ones of other answers do not.
   Future<void> _writeClosing(
     HttpRequest httpRequest,
     Response response, {
@@ -1921,6 +1983,8 @@ final class ServerEngine {
     // server may stop meanwhile.
     final still = Stopwatch();
     var reached = 0;
+    // What the client was let go after, before it was written.
+    String? givenUpAfter;
     void look() {
       // A stop waits for nobody once the system has all of the response.
       final now = isWritten && _stopping ? null : connection?.reached;
@@ -1929,14 +1993,20 @@ final class ServerEngine {
         still.reset();
       }
       final hasIt = isWritten && (now?.isAll ?? true);
-      final idle = options.idleTimeout;
-      final most = isShort || hasIt || _stopping || idle < _linger
-          ? _linger
-          : idle;
+      final (most, after) = isShort || hasIt || _stopping
+          ? (_linger, 'a second')
+          : options.sendTimeout > Duration.zero
+          ? (options.sendTimeout, _sendLimit)
+          : options.idleTimeout > _linger
+          ? (options.idleTimeout, 'as long as HTTP_IDLE_TIMEOUT allows')
+          : (_linger, 'a second');
       final left = most - still.elapsed;
       if (left > Duration.zero) {
         timer = Timer(left < _look ? left : _look, look);
       } else {
+        if (!isWritten && !_stopping) {
+          givenUpAfter = after;
+        }
         end();
       }
     }
@@ -2006,6 +2076,13 @@ final class ServerEngine {
     // The request is over when its answer is out, as with any other: a stop
     // that did not wait ended the process with a part of it unsent.
     await Future.any([written, gone]);
+    if (connection?.isGivenUp ?? false) {
+      // Its own check was first.
+      givenUpAfter = _sendLimit;
+    }
+    if (givenUpAfter case final after?) {
+      throw _notTaken(after);
+    }
   }
 
   /// Answers `503` without routing, scope or body read. A body-less
@@ -2144,7 +2221,7 @@ final class ServerEngine {
   /// sent away from the line, or its turn came when nothing [_isOver] starts.
   /// Nobody reads it where the connections are closed already.
   Response _notLetIn(Request request) {
-    if (!_forced && !_isOverdue) {
+    if (!_isOver) {
       _countShed(request.method, request.path);
     }
     return _refusal();
@@ -2203,6 +2280,8 @@ final class ServerEngine {
         reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
       } else if (_forced) {
         reason = 'the stop is forced';
+      } else if (_isCutOff) {
+        reason = 'the server has stopped';
       } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else if (wasLate) {
@@ -2284,18 +2363,17 @@ final class ServerEngine {
         'keep the rest of the timeout.',
       );
     }
-    if (tellsChoice) {
-      unawaited(sweepUploads());
-    }
     // Made outside that zone, where the caller is: a future hands its
     // error to the listeners of its own error zone only.
     final started = Completer<void>();
     runZonedGuarded(() {
       unawaited(
-        _start().then<void>(
-          (_) => started.complete(),
-          onError: started.completeError,
-        ),
+        _start().then<void>((_) {
+          if (tellsChoice && !_stopping) {
+            _sweepTimer = Timer(sweepsAfter, () => unawaited(sweepUploads()));
+          }
+          started.complete();
+        }, onError: started.completeError),
       );
     }, _uncaught);
     return started.future;
@@ -2343,10 +2421,22 @@ final class ServerEngine {
     }
   }
 
+  /// Whether a [start] has not ended yet.
+  bool _isStarting = false;
+
   Future<void> _start() async {
-    if (_server != null || _listener != null) {
+    if (_isStarting || _server != null || _listener != null) {
       throw StateError('ServerEngine is already running.');
     }
+    _isStarting = true;
+    try {
+      await _bind();
+    } finally {
+      _isStarting = false;
+    }
+  }
+
+  Future<void> _bind() async {
     if (app.selectHttpEngine(options.engine)
         case (final name, final transport)?) {
       if (await _startTransport(name, transport)) {
@@ -2372,6 +2462,9 @@ final class ServerEngine {
         connections: _connections,
         onFirst: (connection) => socket.heard(connection),
         idleTimeout: options.idleTimeout,
+        sendTimeout: options.sendTimeout > Duration.zero
+            ? options.sendTimeout
+            : null,
         maxHeaders: options.maxHeaders,
       ),
     );
@@ -2395,7 +2488,7 @@ final class ServerEngine {
     app.startLiveDoctor();
     final handlerGate = _gate;
     if (handlerGate != null) {
-      onHandlerLimit?.call(handlerGate.limit);
+      _tellLimit(handlerGate.limit);
       onWaiting?.call(0);
     }
     final address = server.address;
@@ -2692,6 +2785,7 @@ final class ServerEngine {
       await socket.close(WebSocketStatus.internalServerError);
     } finally {
       _sockets.remove(socket);
+      _goingAway.remove(socket)?.cancel();
       await kernel.terminate(request, response);
     }
   }
@@ -2753,6 +2847,7 @@ final class ServerEngine {
     }
     if (!_stopping) {
       _stopping = true;
+      _sweepTimer?.cancel();
       _sinceStop.start();
       _connections.begin();
       if (_listener case final listener?) {
@@ -2765,6 +2860,11 @@ final class ServerEngine {
       // closes the idle ones in this very turn.
       _connections.mayBeUnread = true;
       unawaited(_socket?.finish()); // also when it still takes some in
+      for (final MapEntry(key: socket, value: timer)
+          in _goingAway.entries.toList()) {
+        timer.cancel();
+        _sendAway(socket);
+      }
       _grace?.complete();
       _grace = null;
       _idle?.complete();
@@ -2936,6 +3036,9 @@ final class ServerEngine {
       _lagTimer?.cancel();
       _lagTimer = null;
       _takeCensus();
+      // Whoever still holds a handler may never give it back.
+      _isCutOff = true;
+      _gate?.sendAllAway();
       if (!_closed.isCompleted) {
         _closed.complete();
       }
@@ -3024,20 +3127,27 @@ final class ServerEngine {
   static const Duration _lateListen = Duration(seconds: 5);
 
   /// Closes [socket] `goingAway` at once, or at a random moment within its
-  /// route's drain [spread] (bounded by the shutdown timeout).
+  /// route's drain [spread] (bounded by what is left of the shutdown timeout),
+  /// which a forced stop does not wait for.
   void _closeGoingAway(WebSocket socket, Duration? spread) {
-    void close() => unawaited(
-      socket.close(WebSocketStatus.goingAway, 'Server shutting down'),
-    );
-    final bound = spread == null || spread < options.shutdownTimeout
-        ? spread
-        : options.shutdownTimeout;
-    if (bound == null || bound <= Duration.zero) {
-      close();
-    } else {
-      Timer(bound * _drainRandom.nextDouble(), close);
+    final left = options.shutdownTimeout - _sinceStop.elapsed;
+    final bound = spread == null || spread < left ? spread : left;
+    if (_forced || bound == null || bound <= Duration.zero) {
+      _sendAway(socket);
+    } else if (_sockets.containsKey(socket)) {
+      _goingAway[socket] = Timer(
+        bound * _drainRandom.nextDouble(),
+        () => _sendAway(socket),
+      );
     }
   }
+
+  /// The open ones that are to go away at their moment within the spread.
+  final Map<WebSocket, Timer> _goingAway = <WebSocket, Timer>{};
+
+  static void _sendAway(WebSocket socket) => unawaited(
+    socket.close(WebSocketStatus.goingAway, 'Server shutting down'),
+  );
 
   void _installSignalHandlers() {
     _signals.add(
@@ -3186,6 +3296,21 @@ final class ServerEngine {
       head: httpRequest.method == 'HEAD',
     );
   }
+
+  /// Throws when the client of [httpRequest], whose answer is written as far
+  /// as `dart:io` tells, was given up ([RequestFramingSocket.isGivenUp]): then
+  /// it was not.
+  void _checkTaken(HttpRequest httpRequest, RequestFramingSocket? connection) {
+    if ((connection ?? RequestFramingSocket.of(httpRequest))?.isGivenUp ??
+        false) {
+      throw _notTaken(_sendLimit);
+    }
+  }
+
+  static const String _sendLimit = 'as long as HTTP_SEND_TIMEOUT allows';
+
+  static SocketException _notTaken(String after) =>
+      SocketException('the client took nothing of its answer for $after');
 
   /// Writes [response] with its streamed [body] to [httpRequest]; it counts
   /// as [_streams] tells meanwhile.
@@ -3551,12 +3676,19 @@ final class ServerEngine {
                     // The detached socket owns the remaining body read.
                     bodyDetached = true;
                   } else {
-                    if (_stopping || refused) {
+                    if (_stopping ||
+                        refused ||
+                        (unread != null && !unread.arrived)) {
                       // A request in flight when the drain began, or a
-                      // body still arriving.
+                      // body still arriving: dart:io closes behind the
+                      // answer then, and the client is told.
                       raw!.response.persistentConnection = false;
                     }
+                    final givenUp = RequestFramingSocket.givenUp;
                     await _write(response, raw!, connection);
+                    if (RequestFramingSocket.givenUp != givenUp) {
+                      _checkTaken(raw!, connection);
+                    }
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
                     if (refused) {

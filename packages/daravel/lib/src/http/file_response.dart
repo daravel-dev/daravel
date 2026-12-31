@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:mime/mime.dart';
 
@@ -170,14 +171,18 @@ Response _serve({
   Request? request,
   bool ranges = true,
 }) {
-  final etag =
+  var etag =
       '"${size.toRadixString(16)}-${modified.millisecondsSinceEpoch.toRadixString(16)}"';
-  final lastModified = HttpDate.format(modified);
+  headers?.forEach((name, value) {
+    if (name.toLowerCase() == 'etag') {
+      etag = value; // What the client gets, and sends back.
+    }
+  });
   final common = <String, Object>{
     'content-type': contentType,
     if (ranges) 'accept-ranges': 'bytes',
     'etag': etag,
-    'last-modified': lastModified,
+    'last-modified': HttpDate.format(modified),
     // A browser must not turn an upload into a page by sniffing it.
     'x-content-type-options': 'nosniff',
     'content-disposition': ?disposition,
@@ -195,7 +200,11 @@ Response _serve({
     return Response(status: 304, headers: Headers(common));
   }
   final ifRange = request?.headers.first('if-range');
-  final current = ifRange == null || ifRange == etag || ifRange == lastModified;
+  // Not by its date, which two versions of one second share: the client would
+  // join parts of both (RFC 9110 §13.1.5 asks for a strong validator, and has
+  // a client that was given an entity tag send that).
+  final current =
+      ifRange == null || (ifRange == etag && !etag.startsWith('W/'));
   final range = ranges && readable && current
       ? _parseRange(request!.headers.first('range'), size)
       : null;
@@ -290,7 +299,9 @@ Future<Response> sendFile(
     // A viewer probing with `Range: bytes=0-1023` would delete the file
     // before its real request.
     ranges: !deleteAfterSend,
-    open: (start, end) => _read(file, start, end, deleteAfterSend),
+    open: (start, end) => deleteAfterSend
+        ? _readAndDelete(file, stat, start, end)
+        : file.openRead(start, end),
   );
 }
 
@@ -318,17 +329,45 @@ Future<Response> sendStaticFile(
 }
 
 /// Deletes once the stream ended or the client went away. A HEAD or a 304
-/// never listens, so the file stays for the real download.
-Stream<List<int>> _read(File file, int start, int end, bool delete) async* {
+/// never listens, so the file stays for the real download. So does one that
+/// has taken the place of the file described by [sent]: it is somebody
+/// else's, and may not have been sent to anybody. As far as the size and the
+/// time tell, and until the moment of the deletion.
+Stream<List<int>> _readAndDelete(
+  File file,
+  FileStat sent,
+  int start,
+  int end,
+) async* {
   try {
-    yield* file.openRead(start, end);
-  } finally {
-    if (delete) {
-      try {
-        await file.delete();
-      } on FileSystemException {
-        // Already gone.
+    final opened = await file.open();
+    try {
+      // The time only after it was opened: what replaces the file later is
+      // not what is read.
+      final now = await file.stat();
+      if (await opened.length() != sent.size || now.modified != sent.modified) {
+        throw FileSystemException('Replaced before it was sent', file.path);
       }
+      await opened.setPosition(start);
+      for (var left = end - start; left > 0;) {
+        final chunk = await opened.read(math.min(left, 64 * 1024));
+        if (chunk.isEmpty) {
+          break; // Cut short meanwhile.
+        }
+        left -= chunk.length;
+        yield chunk;
+      }
+    } finally {
+      await opened.close();
+    }
+  } finally {
+    try {
+      final now = await file.stat();
+      if (now.size == sent.size && now.modified == sent.modified) {
+        await file.delete();
+      }
+    } on FileSystemException {
+      // Already gone.
     }
   }
 }

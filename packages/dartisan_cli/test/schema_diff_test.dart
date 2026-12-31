@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/schema_keys.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as raw;
 import 'package:test/test.dart';
@@ -432,6 +433,80 @@ void main() {
       );
     });
 
+    test('a string that comes without its quotes, a bare word of SQLite, is '
+        'shown with them', () {
+      String shown(String? dflt) => diffSchemas(
+        {
+          't': [column('a', dflt: dflt)],
+        },
+        {
+          't': [column('a', dflt: '7')],
+        },
+      ).single.expected;
+      expect(shown(null), 'none');
+      expect(shown('none'), "'none'");
+      expect(shown(''), "''");
+      expect(shown('now() (expression)'), "'now() (expression)'");
+      expect(shown('draft'), "'draft'");
+      expect(shown('0'), '0');
+      expect(shown('-1.50'), '-1.50');
+      expect(shown("'quoted'"), "'quoted'");
+      expect(shown("b'1'"), "b'1'");
+      expect(shown('NULL::character varying'), 'NULL::character varying');
+      expect(shown('(-1)'), '(-1)');
+    });
+
+    test("on PostgreSQL a literal is compared without the cast that the "
+        "server writes for Laravel's quoted default", () {
+      List<SchemaDifference> diff(String type, String? want, String? have) =>
+          diffSchemas(
+            {
+              't': [column('a', type: type, dflt: want)],
+            },
+            {
+              't': [column('a', type: type, dflt: have)],
+            },
+          );
+      for (final (type, one, other) in [
+        ('smallint', '0', "'0'::smallint"),
+        ('smallint', "'-1'::integer", "'-1'::smallint"),
+        ('smallint', '(-1)', "'-1'::smallint"),
+        ('bigint', '0', "'0'::bigint"),
+        ('numeric(10,2)', '0', "'0'::numeric"),
+        ('numeric(10,2)', '1.5', "'1.50'::numeric"),
+        ('double precision', '1.5', "'1.5'::double precision"),
+        ('integer', '7', "'7'::integer"),
+        ('double precision', "'-1.5'::numeric", "'-1.5'::double precision"),
+        (
+          'timestamp(0) without time zone',
+          "'x'::timestamp without time zone",
+          "'x'",
+        ),
+        ('character varying(9)', "'x'::character varying", "'x'"),
+        ('character varying(9)', 'NULL::character varying', null),
+      ]) {
+        expect(diff(type, one, other), isEmpty, reason: '$one = $other');
+      }
+      for (final (type, one, other) in [
+        ('bigint', '0', "'10'::bigint"),
+        ('numeric(10,2)', '10', "'1'::numeric"),
+        ('double precision', "'1.5e+30'::real", "'1.5e+3'::real"),
+        // Through a cast that is not the column's own type: 0.100000001.
+        ('double precision', "'0.1'::real", "'0.1'::double precision"),
+        ('double precision', "'0.1'::real", '0.1'),
+        ('numeric(9,2)', "'1.5'::numeric(9,0)", "'1.5'::numeric"),
+        ('text', "'x '::character(2)", "'x '::text"),
+        ('text', "'x '::bpchar", "'x '::text"),
+        ('numeric(30,20)', '0.10000000000000000001', '0.10000000000000000002'),
+        ('text', "'1.5'::text", "'1.50'::text"),
+        ('text', "'NULL'::text", 'NULL::text'),
+        ('text', "'x'::text", "'X'::text"),
+        ('boolean', 'true', 'false'),
+      ]) {
+        expect(diff(type, one, other), hasLength(1), reason: '$one, $other');
+      }
+    });
+
     test('the current time as SQL keywords matches in any case; literal '
         'strings keep theirs', () {
       List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
@@ -472,6 +547,86 @@ void main() {
       };
       expect(diffSchemas(expected, actual), hasLength(1));
       expect(diffSchemas(expected, actual, ignoreTypeCase: true), isEmpty);
+    });
+
+    test('ignoreTypeCase: of the lengths only the one of tinyint(1) '
+        'counts', () {
+      int differences(String want, String have) => diffSchemas(
+        {
+          't': [column('a', type: want)],
+        },
+        {
+          't': [column('a', type: have)],
+        },
+        ignoreTypeCase: true,
+      ).length;
+      expect(differences('tinyint', 'TINYINT(4)'), 0);
+      expect(differences('tinyint(2)', 'tinyint(4)'), 0);
+      expect(differences('tinyint(1)', 'TINYINT ( 1 )'), 0);
+      expect(differences('tinyint(1)', 'tinyint'), 1);
+      expect(differences('tinyint(1)', 'tinyint(4)'), 1);
+    });
+
+    test('ignoreTypeCase: a primary key has no length either: whether it is '
+        'the rowid is a matter of the key', () {
+      int differences(String want, String have, {bool primary = true}) =>
+          diffSchemas(
+            {
+              't': [
+                ColumnInfo(
+                  name: 'a',
+                  type: want,
+                  nullable: false,
+                  primary: primary,
+                ),
+              ],
+            },
+            {
+              't': [
+                ColumnInfo(
+                  name: 'a',
+                  type: have,
+                  nullable: false,
+                  primary: primary,
+                ),
+              ],
+            },
+            ignoreTypeCase: true,
+          ).length;
+      expect(differences('INTEGER', 'integer(8)'), 0);
+      expect(differences('INTEGER', 'integer'), 0);
+      expect(differences('INTEGER', 'integer(8)', primary: false), 0);
+      expect(differences('VARCHAR(255)', 'varchar'), 0);
+    });
+
+    test('PostgreSQL: a numeric without a scale of its own keeps the one of '
+        'its default', () {
+      int differences(String type, String want, String have) => diffSchemas(
+        {
+          't': [
+            ColumnInfo(
+              name: 'a',
+              type: type,
+              nullable: true,
+              defaultValue: want,
+            ),
+          ],
+        },
+        {
+          't': [
+            ColumnInfo(
+              name: 'a',
+              type: type,
+              nullable: true,
+              defaultValue: have,
+            ),
+          ],
+        },
+      ).length;
+      expect(differences('numeric', '1.0', '1.00'), 1);
+      expect(differences('numeric', "'0'::numeric", '0'), 0);
+      expect(differences('numeric(8,2)', '1.0', '1.00'), 0);
+      expect(differences('real', '1.0', '1.00'), 0);
     });
 
     test('nothing when the schemas match', () {
@@ -732,6 +887,213 @@ void main() {
       );
     });
 
+    /// What is shown of the defaults of [one] and [other], two column
+    /// definitions of SQLite, or nothing when they are one.
+    Future<String> defaults(String one, String other) async {
+      for (final (table, definition) in [('one', one), ('other', other)]) {
+        await target.statement('DROP TABLE IF EXISTS $table');
+        await target.statement('CREATE TABLE $table (v $definition)');
+      }
+      final read = await readSchema(target);
+      return [
+        for (final d in diffSchemas(
+          {'t': read['one']!},
+          {'t': read['other']!},
+          ignoreTypeCase: true,
+        ))
+          '${d.kind.label}: ${d.expected} -> ${d.actual}',
+      ].join('; ');
+    }
+
+    test('one default in two spellings is one default', () async {
+      for (final (one, other) in [
+        ("TEXT DEFAULT 'draft'", 'TEXT DEFAULT draft'),
+        ("TEXT DEFAULT 'draft'", 'TEXT DEFAULT "draft"'),
+        ("TEXT DEFAULT 'it''s \"x\"'", 'TEXT DEFAULT "it\'s ""x"""'),
+        ('INTEGER DEFAULT 16', 'INTEGER DEFAULT 0x10'),
+        ('INTEGER DEFAULT -16', 'INTEGER DEFAULT -0X10'),
+        // Words to SQLite, which Dart reads as numbers.
+        ('INTEGER DEFAULT NaN', 'INTEGER DEFAULT NaN'),
+        ('INTEGER DEFAULT NaN', "INTEGER DEFAULT 'NaN'"),
+        ("REAL DEFAULT 'Infinity'", 'REAL DEFAULT Infinity'),
+        // As Laravel's `Grammar::getDefaultValue` writes a number and a
+        // boolean, into a column that makes numbers of them.
+        ('INTEGER DEFAULT 0', "integer DEFAULT '0'"),
+        ('BOOLEAN DEFAULT 1', "BOOLEAN DEFAULT '1'"),
+        ('BOOLEAN DEFAULT TRUE', "BOOLEAN DEFAULT '1'"),
+        ('NUMERIC DEFAULT 1.5', "numeric DEFAULT '1.50'"),
+        // A text column makes a text of a number.
+        ('TEXT DEFAULT 5', "TEXT DEFAULT '5'"),
+        // A column without a default has the default NULL.
+        ('TEXT DEFAULT NULL', 'TEXT'),
+        ('TEXT DEFAULT NULL', 'TEXT DEFAULT null'),
+      ]) {
+        expect(await defaults(one, other), '', reason: '$one = $other');
+        expect(await defaults(other, one), '', reason: '$other = $one');
+      }
+    });
+
+    test('two defaults that look alike are two', () async {
+      for (final (one, other, shown) in [
+        ("TEXT DEFAULT 'null'", 'TEXT DEFAULT NULL', "'null' -> NULL"),
+        ('TEXT DEFAULT "null"', 'TEXT DEFAULT "NULL"', '"null" -> "NULL"'),
+        ('TEXT DEFAULT "null"', 'TEXT', '"null" -> none'),
+        // SQLite has no keyword LOCALTIME: two strings.
+        (
+          'TEXT DEFAULT localtime',
+          'TEXT DEFAULT LOCALTIME',
+          "'localtime' -> 'LOCALTIME'",
+        ),
+        // The bare word is the string none, and is shown as one.
+        ('TEXT DEFAULT none', 'TEXT', "'none' -> none"),
+        ('TEXT DEFAULT draft', 'TEXT DEFAULT Draft', "'draft' -> 'Draft'"),
+        // Text in a hexadecimal spelling stays text in every column.
+        ('INTEGER DEFAULT 16', "INTEGER DEFAULT '0x10'", "16 -> '0x10'"),
+        ('BLOB DEFAULT 5', "BLOB DEFAULT '5'", "5 -> '5'"),
+        ("TEXT DEFAULT ''", 'TEXT', "'' -> none"),
+        (
+          'TEXT DEFAULT CURRENT_TIMESTAMP',
+          "TEXT DEFAULT 'CURRENT_TIMESTAMP'",
+          "CURRENT_TIMESTAMP (expression) -> 'CURRENT_TIMESTAMP'",
+        ),
+      ]) {
+        expect(
+          await defaults(one, other),
+          'default: $shown',
+          reason: '$one, $other',
+        );
+      }
+    });
+
+    test('keys, indexes and foreign keys are read by what they are, of any '
+        'name', () async {
+      for (final sql in [
+        'CREATE TABLE p (a INT, b INT, PRIMARY KEY (b, a))',
+        'CREATE TABLE "odd on (x)" (id INTEGER PRIMARY KEY, '
+            'a TEXT COLLATE nocase, "b c" TEXT UNIQUE, p_id INT REFERENCES p, '
+            'FOREIGN KEY (a, id) REFERENCES p (b, a) ON DELETE SET NULL '
+            'ON UPDATE CASCADE)',
+        'CREATE INDEX "i on (z)" ON "odd on (x)" (a, "b c" DESC)',
+        'CREATE INDEX "bin" ON "odd on (x)" (a COLLATE binary)',
+        'CREATE UNIQUE INDEX low ON "odd on (x)"(lower(a)) WHERE id > 1',
+      ]) {
+        await target.statement(sql);
+      }
+      final keys = await readKeys(target, ['p', 'odd on (x)']);
+      expect(keys['p'], ['PRIMARY KEY (b, a)']);
+      expect(
+        keys['odd on (x)'],
+        unorderedEquals([
+          'PRIMARY KEY (id)',
+          'UNIQUE ("b c")',
+          'INDEX (a COLLATE NOCASE, "b c" DESC)',
+          'INDEX (a)',
+          'UNIQUE (lower(a)) WHERE id > 1',
+          'FOREIGN KEY (p_id) REFERENCES p',
+          'FOREIGN KEY (a, id) REFERENCES p (b, a) ON UPDATE CASCADE '
+              'ON DELETE SET NULL',
+        ]),
+      );
+    });
+
+    test('a primary key that is the rowid, which SQLite fills in, is told '
+        'from one that is not', () async {
+      Future<List<String>?> key(String columns, [String options = '']) async {
+        await target.statement('CREATE TABLE t ($columns) $options');
+        final keys = await readKeys(target, ['t']);
+        await target.statement('DROP TABLE t');
+        return keys['t'];
+      }
+
+      for (final columns in [
+        'id INTEGER PRIMARY KEY',
+        'id integer primary key autoincrement not null',
+        'id INTEGER, PRIMARY KEY (id DESC)',
+      ]) {
+        expect(await key(columns), ['PRIMARY KEY (id)'], reason: columns);
+      }
+      for (final (columns, options) in [
+        ('id INTEGER(8) PRIMARY KEY', ''),
+        ('id INTEGER PRIMARY KEY DESC', ''),
+        ('id INTEGER PRIMARY KEY', 'WITHOUT ROWID'),
+      ]) {
+        expect(await key(columns, options), [
+          'PRIMARY KEY (id) (not the rowid)',
+        ], reason: '$columns $options');
+      }
+      // Nobody takes these for it.
+      expect(await key('id TEXT PRIMARY KEY'), ['PRIMARY KEY (id)']);
+      expect(await key('id INTEGER(8), b TEXT, PRIMARY KEY (id, b)'), [
+        'PRIMARY KEY (id, b)',
+      ]);
+    });
+
+    test('a column that has a comma in its name is told from two', () async {
+      for (final sql in [
+        'CREATE TABLE p (a INT, b INT, "a, b" INT, PRIMARY KEY (a, b))',
+        'CREATE TABLE q (a INT, b INT, "a, b" INT, PRIMARY KEY ("a, b"))',
+        'CREATE UNIQUE INDEX pu ON p (a, b)',
+        'CREATE UNIQUE INDEX qu ON q ("a, b")',
+        'CREATE TABLE r (a INT, b INT, "say ""a b""" INT, '
+            'FOREIGN KEY (a, b) REFERENCES p (a, b), '
+            'FOREIGN KEY ("say ""a b""") REFERENCES "p (a)" ("a b"))',
+      ]) {
+        await target.statement(sql);
+      }
+      final keys = await readKeys(target, ['p', 'q', 'r']);
+      expect(keys['p'], ['PRIMARY KEY (a, b)', 'UNIQUE (a, b)']);
+      expect(keys['q'], ['PRIMARY KEY ("a, b")', 'UNIQUE ("a, b")']);
+      expect(
+        keys['r'],
+        unorderedEquals([
+          'FOREIGN KEY (a, b) REFERENCES p (a, b)',
+          'FOREIGN KEY ("say ""a b""") REFERENCES "p (a)" ("a b")',
+        ]),
+      );
+    });
+
+    test('an index with a condition is one whatever stands before WHERE, a '
+        'comment too', () async {
+      await target.statement('CREATE TABLE u (email TEXT, gone TEXT)');
+      await target.statement(
+        'CREATE UNIQUE INDEX live ON u(email) /* active */ WHERE gone IS NULL',
+      );
+      expect((await readKeys(target, ['u']))['u'], [
+        'UNIQUE (email) /* active */ WHERE gone IS NULL',
+      ]);
+    });
+
+    test('an index is read past its name and the one of its table, whatever '
+        'they are', () async {
+      for (final table in ['t', '"t on u(v)"', "'t ''2'", '[t (3)]', '`t"4`']) {
+        for (final sql in [
+          'CREATE TABLE $table (x TEXT, y INT)',
+          'CREATE INDEX "a on b(c)" ON $table (lower(x))',
+          'CREATE INDEX "a on b(c) where d" ON $table (x)',
+          'CREATE INDEX "a "" on b(c)"ON $table(y) WHERE y > 1',
+          "create index 'e on f(g)' on $table (upper(x))",
+          'CREATE UNIQUE INDEX IF NOT EXISTS [h on i(j)]\nON $table\n(abs(y))',
+          'CREATE INDEX `k on l(m)` ON $table (-y)',
+          'CREATE INDEX salon ON $table (x || y)',
+          'CREATE INDEX /* on z(z) */ n ON $table (y) WHERE y > 2',
+        ]) {
+          await target.statement(sql);
+        }
+        final schema = await readSchema(target);
+        expect((await readKeys(target, schema.keys)).values.single, [
+          'INDEX (y) WHERE y > 1',
+          'INDEX (lower(x))',
+          'INDEX (x)',
+          'INDEX (upper(x))',
+          'UNIQUE (abs(y))',
+          'INDEX (-y)',
+          'INDEX (y) WHERE y > 2',
+          'INDEX (x || y)',
+        ], reason: table);
+        await target.statement('DROP TABLE $table');
+      }
+    });
+
     test('a Laravel-built table, its types in lower case, matches', () async {
       await target.statement(
         'CREATE TABLE "diff_posts" ("id" integer primary key autoincrement '
@@ -783,6 +1145,111 @@ void main() {
         ]);
       },
     );
+  });
+
+  group('copySqlite', () {
+    late Directory dir;
+    late raw.Database source;
+    late raw.Database target;
+    late raw.Database other;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('dartisan_copy_sqlite');
+      source = raw.sqlite3.open(p.join(dir.path, 'source.sqlite'))
+        ..execute('CREATE TABLE t (x BLOB)')
+        ..execute('INSERT INTO t VALUES (zeroblob(20000))');
+      target = raw.sqlite3.open(p.join(dir.path, 'target.sqlite'));
+      other = raw.sqlite3.open(p.join(dir.path, 'target.sqlite'));
+    });
+    tearDown(() async {
+      for (final database in [source, target, other]) {
+        database.close();
+      }
+      await deleteTempDirectory(dir);
+    });
+
+    Future<void> copy({
+      Duration standstill = const Duration(milliseconds: 600),
+      int pages = 25600,
+      bool Function()? stopped,
+    }) =>
+        copySqlite(
+          source,
+          target,
+          standstill: standstill,
+          pages: pages,
+          stopped: stopped,
+        ).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => fail('the copy goes on'),
+        );
+    int rows() =>
+        target.select('SELECT count(*) AS n FROM t').single['n'] as int;
+
+    test('ends when a lock lets it copy nothing for the time given, and '
+        'leaves both databases usable', () async {
+      other.execute('BEGIN EXCLUSIVE');
+      await expectLater(copy(), throwsA(isA<TimeoutException>()));
+      other.execute('ROLLBACK');
+      // The backup is finished: its target is free, and can be copied to.
+      await copy();
+      expect(rows(), 1);
+    });
+
+    test('goes on when the lock is gone in time', () async {
+      other.execute('BEGIN EXCLUSIVE');
+      Timer(const Duration(milliseconds: 300), () => other.execute('ROLLBACK'));
+      await copy(standstill: const Duration(seconds: 3));
+      expect(rows(), 1);
+    });
+
+    test('may take longer than that while it copies', () async {
+      final watch = Stopwatch()..start();
+      await copy(
+        standstill: const Duration(milliseconds: 300),
+        pages: 1,
+        stopped: () {
+          sleep(const Duration(milliseconds: 100));
+          return false;
+        },
+      );
+      expect(watch.elapsed, greaterThan(const Duration(milliseconds: 500)));
+      expect(rows(), 1);
+    });
+
+    test('does not wait between two steps, but lets the event loop '
+        'turn', () async {
+      // 50 pages: 12 seconds with a wait after each, and copy() has 8.
+      source.execute('INSERT INTO t VALUES (zeroblob(200000))');
+      await copy(pages: 1);
+      expect(rows(), 2);
+      var turned = false;
+      Timer.run(() => turned = true);
+      await expectLater(
+        copy(pages: 1, stopped: () => turned),
+        throwsStateError,
+      );
+    });
+
+    test('ends when asked to', () async {
+      var steps = 0;
+      await expectLater(
+        copy(pages: 1, stopped: () => ++steps == 2),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'stopped by a signal',
+          ),
+        ),
+      );
+      expect(steps, 2);
+    });
+
+    test('copies nothing when it is asked to before it begins', () async {
+      await expectLater(copy(stopped: () => true), throwsStateError);
+      expect(target.select('SELECT name FROM sqlite_master'), isEmpty);
+    });
   });
 
   group('schema:diff', () {
@@ -899,6 +1366,37 @@ void main() {
       final (matched, matchedOut, _) = await run(['schema:diff']);
       expect(matched, 0);
       expect(matchedOut, contains("matches the migrations' schema"));
+    });
+
+    test('a key that is gone is a difference; what is not looked at is named, '
+        'also where nothing differs, and in the help', () async {
+      final db = p.join(root.path, 'database.sqlite');
+      await onApp((db) => Migrator(db, migrations).run());
+      const left = 'Not compared: ';
+      var (code, out, _) = await run(['schema:diff']);
+      expect(code, 0);
+      expect(out, contains("The database matches the migrations' schema"));
+      expect(out, contains(left));
+      raw.sqlite3.open(db)
+        ..execute('CREATE UNIQUE INDEX by_title ON diff_posts (title)')
+        ..execute('CREATE VIEW titles AS SELECT title FROM diff_posts')
+        ..close();
+      (code, out, _) = await run(['schema:diff']);
+      expect(code, 1);
+      expect(out, contains('key not in migrations'));
+      expect(out, contains('UNIQUE (title)'));
+      expect(out, contains('1 difference(s).'));
+      final line = out.split('\n').singleWhere((l) => l.startsWith(left));
+      for (final what in ['views', 'triggers', 'collations', 'comments']) {
+        expect(line, contains(what));
+      }
+      expect(line, contains('checks'), reason: 'SQLite keeps them in its SQL');
+      expect(line, contains('compared as it is written'));
+      final command = SchemaDiffCommand(createApp);
+      CommandRunner<int>('dartisan', 'test').addCommand(command);
+      final help = command.usage;
+      expect(help, contains(left));
+      expect(help, contains('triggers'));
     });
 
     test('a SQLite database compared is only read: its journal mode stays, '
@@ -1492,6 +1990,37 @@ void main() {
       );
     });
 
+    test('a signal while the database compared is being copied ends the copy, '
+        'and no temporary database is made', () async {
+      await onApp(createLiveUsers);
+      final exited = Completer<int>();
+      Directory? snapshot;
+      final (code, _, err) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            onSignal(ProcessSignal.sigint);
+            return () async {};
+          },
+          removeSnapshot: (dir) {
+            snapshot = dir;
+            dir.deleteSync(recursive: true);
+          },
+          exitProcess: (code) {
+            if (!exited.isCompleted) {
+              exited.complete(code);
+            }
+          },
+          createTemporary: (_, _) => fail('went on to the scratch database'),
+        ),
+      );
+      expect(code, 2);
+      expect(err, contains('stopped by a signal'));
+      expect(await exited.future.timeout(const Duration(seconds: 10)), 130);
+      expect(snapshot?.existsSync(), isFalse, reason: 'removed');
+    });
+
     test('a signal while the temporary database is being created drops it '
         'once it exists', () async {
       await onApp(createLiveUsers);
@@ -1792,6 +2321,60 @@ void main() {
     );
   }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
+  test('PostgreSQL: an index is read past its name and the one of its table, '
+      'whatever they are, and says when it is checked', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final server = manager(config);
+    addTearDown(server.closeAll);
+    final (own, drop) = await testDatabase(server, config);
+    final db = manager(own);
+    try {
+      const table = '"t "" USING b (c)"';
+      await db.transaction(() async {
+        for (final sql in [
+          'CREATE SCHEMA "s ON x.y USING btree (z"',
+          'SET LOCAL search_path TO "s ON x.y USING btree (z"',
+          'CREATE TABLE $table (id int PRIMARY KEY, a int, b int UNIQUE '
+              'DEFERRABLE, c int UNIQUE DEFERRABLE INITIALLY DEFERRED, '
+              'parent int REFERENCES $table DEFERRABLE INITIALLY DEFERRED, '
+              "n numeric(10,2) DEFAULT '.50', z numeric(10,2) DEFAULT '.00', "
+              "f float8 DEFAULT '.50')",
+          'CREATE INDEX "a USING b" ON $table (a)',
+          'CREATE INDEX "a "" ON x USING btree (b" ON $table USING hash (a)',
+          'CREATE INDEX plain ON $table (a) WHERE a > 1',
+        ]) {
+          await db.statement(sql);
+        }
+        final schema = await readSchema(db);
+        expect(
+          (await readKeys(db, schema.keys)).values.single,
+          unorderedEquals([
+            'PRIMARY KEY (id)',
+            'UNIQUE (b) DEFERRABLE',
+            'UNIQUE (c) DEFERRABLE INITIALLY DEFERRED',
+            'INDEX (a)',
+            'INDEX hash (a)',
+            'INDEX (a) WHERE (a > 1)',
+            'FOREIGN KEY (parent) REFERENCES $table(id) DEFERRABLE '
+                'INITIALLY DEFERRED',
+          ]),
+        );
+        // The server writes a number itself, with a digit before the point.
+        expect(
+          [
+            for (final column in schema.values.single)
+              if (column.defaultValue != null)
+                column.defaultValue!.split('::').first,
+          ],
+          ['0.50', '0.00', "'0.5'"],
+        );
+      });
+    } finally {
+      await db.closeAll();
+      await drop();
+    }
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
   test('PostgreSQL: the temporary database is dropped while a session of '
       'its own is still open', () async {
     final config = ConnectionConfig.fromUrl(pgUrl!);
@@ -1953,6 +2536,46 @@ void main() {
       );
       expect(differences.map((d) => d.kind), [
         SchemaDifferenceKind.defaultValue,
+      ]);
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  test(
+    'MySQL/MariaDB: a string default is shown in quotes, whatever it reads '
+    'like, and a number without',
+    () async {
+      final db = manager(await emptyMySqlDatabase('schema_diff_shown_$pid'));
+      addTearDown(db.closeAll);
+      final strings = ['null', 'true', 'FALSE', '123abc', '(draft)', '0', ''];
+      await db.statement(
+        'CREATE TABLE had (${[for (final (i, value) in strings.indexed) "s$i varchar(20) DEFAULT '$value'"].join(', ')}, '
+        "e enum('1', '2') DEFAULT '1', d date DEFAULT '2020-01-01', "
+        "n int DEFAULT 5, f decimal(5,2) DEFAULT '1.5', b bit(1) DEFAULT b'1')",
+      );
+      final had = (await readSchema(db))['had']!;
+      final shown = [
+        for (final d in diffSchemas(
+          {'t': had},
+          {
+            't': [
+              for (final c in had)
+                ColumnInfo(name: c.name, type: c.type, nullable: c.nullable),
+            ],
+          },
+          exactLiteralDefaults: true,
+        ))
+          if (d.kind == SchemaDifferenceKind.defaultValue) d.expected,
+      ];
+      expect(shown, [
+        for (final value in strings) "'$value'",
+        "'1'",
+        "'2020-01-01'",
+        '5',
+        '1.50',
+        "b'1'",
       ]);
     },
     skip: mysqlUrl == null || mysqlUrl.isEmpty
@@ -2336,6 +2959,86 @@ void main() {
         ? 'DARAVEL_TEST_MYSQL (MySQL) and DARAVEL_TEST_MARIADB_URL not set'
         : false,
   );
+
+  for (final (variable, label) in [
+    (null, 'SQLite'),
+    ('DARAVEL_TEST_PG', 'PostgreSQL'),
+    ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),
+  ]) {
+    final url = variable == null ? '' : Platform.environment[variable];
+    test('$label: tables of any name are read, and dropped', () async {
+      final config = variable == null
+          ? const ConnectionConfig(driver: 'sqlite', database: 'unused')
+          : ConnectionConfig.fromUrl(url!);
+      final server = manager(config);
+      addTearDown(server.closeAll);
+      final (own, _) = await testDatabase(server, config);
+      final db = manager(own);
+      addTearDown(db.closeAll);
+      final schema = SchemaBuilder(await db.executor());
+      // As the database quotes them, not `wrap`, which refuses them.
+      final q = schema.grammar.quoteOpen;
+      final (parent, child) = ('${q}old-users$q', '${q}old $q${q}posts$q');
+      await db.statement(
+        'CREATE TABLE $parent (${q}user-id$q INTEGER NOT NULL PRIMARY KEY)',
+      );
+      await db.statement(
+        'CREATE TABLE $child (id INTEGER, ${q}user-id$q INTEGER, '
+        'CONSTRAINT ${q}posts-users$q FOREIGN KEY (${q}user-id$q) '
+        'REFERENCES $parent (${q}user-id$q))',
+      );
+      final read = await readSchema(db);
+      expect(
+        {
+          for (final MapEntry(:key, :value) in read.entries)
+            key: [for (final column in value) column.name],
+        },
+        {
+          'old ${q}posts': ['id', 'user-id'],
+          'old-users': ['user-id'],
+        },
+      );
+      await schema.dropAllTables();
+      expect(await schema.getTables(), isEmpty);
+    }, skip: url == null ? '$variable not set' : false);
+
+    test('$label: only the keys of the tables asked for are read', () async {
+      final config = variable == null
+          ? const ConnectionConfig(driver: 'sqlite', database: 'unused')
+          : ConnectionConfig.fromUrl(url!);
+      final server = manager(config);
+      addTearDown(server.closeAll);
+      final (own, _) = await testDatabase(server, config);
+      final db = manager(own);
+      addTearDown(db.closeAll);
+      for (final (table, more) in [
+        ('asked', ''),
+        ('another', ', FOREIGN KEY (a) REFERENCES asked (id)'),
+      ]) {
+        await db.statement(
+          'CREATE TABLE $table '
+          '(id INTEGER NOT NULL PRIMARY KEY, a INTEGER$more)',
+        );
+        await db.statement('CREATE INDEX ${table}_a ON $table (a)');
+      }
+      final ran = <QueryExecuted>[];
+      final stop = db.listen(ran.add);
+      final keys = await readKeys(db, ['asked']);
+      stop();
+      expect(keys, {
+        'asked': unorderedEquals(['PRIMARY KEY (id)', 'INDEX (a)']),
+      });
+      expect(await readKeys(db, const []), isEmpty);
+      final executor = await db.executor();
+      for (final query in ran) {
+        expect(
+          '${await executor.select(query.sql, query.bindings)}',
+          isNot(contains('another')),
+          reason: query.sql,
+        );
+      }
+    }, skip: url == null ? '$variable not set' : false);
+  }
 
   for (final (variable, label) in [
     ('DARAVEL_TEST_PG', 'PostgreSQL'),

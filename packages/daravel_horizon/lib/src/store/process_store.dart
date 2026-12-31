@@ -130,6 +130,10 @@ final class HorizonService
   /// counts once.
   final Set<String> _countedKeys = {};
 
+  /// Those of [_countedKeys] in no [snapshot] yet. By arrival, not by time: a
+  /// record may arrive after a snapshot that its job ended before.
+  final Set<String> _unsnapped = {};
+
   /// How many jobs the uuid index holds: as many as the lists, since a
   /// record trimmed from them leaves the index too.
   int get indexedJobs => _latest.length;
@@ -145,7 +149,6 @@ final class HorizonService
 
   final Map<String, List<Map<String, Object?>>> _jobSnapshots = {};
   final Map<String, List<Map<String, Object?>>> _queueSnapshots = {};
-  int? _lastSnapshotAt;
 
   @override
   String get name => serviceName;
@@ -169,6 +172,7 @@ final class HorizonService
         // (whatever its status), and an older one, arriving late from
         // another worker, never replaces a newer one.
         if (_countedKeys.add('${job.uuid}|${job.status}')) {
+          _unsnapped.add('${job.uuid}|${job.status}');
           final counted = _counted.putIfAbsent(job.status, () => [])..add(job);
           _trimTo(
             counted,
@@ -286,6 +290,7 @@ final class HorizonService
       }
       if (countedKeys) {
         _countedKeys.remove('${job.uuid}|${job.status}');
+        _unsnapped.remove('${job.uuid}|${job.status}');
       }
     }
 
@@ -326,13 +331,11 @@ final class HorizonService
   /// time; the last [maxSnapshots] of each are kept.
   void snapshot() {
     final now = _now;
-    final since = _lastSnapshotAt ?? now - retention.inMilliseconds;
-    _lastSnapshotAt = now;
     final byJob = <String, List<RecordedJob>>{};
     final byQueue = <String, List<RecordedJob>>{};
     for (final list in _counted.values) {
       for (final job in list) {
-        if (job.at > since && job.at <= now) {
+        if (_unsnapped.remove('${job.uuid}|${job.status}')) {
           byJob.putIfAbsent(job.name, () => []).add(job);
           byQueue.putIfAbsent(job.queue, () => []).add(job);
         }

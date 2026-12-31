@@ -52,12 +52,30 @@ final class Holds extends Job {
       Future<void>.delayed(const Duration(seconds: 50));
 }
 
+/// Blocks its worker, so only the master's kill ends it.
+final class Blocks extends Job {
+  const Blocks();
+  factory Blocks.fromJson(Map<String, Object?> json) => const Blocks();
+
+  @override
+  String get jobName => 'blocks';
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < const Duration(seconds: 20)) {}
+  }
+}
+
 /// The Redis queue as the master sees it: [beforeReclaim] runs before the
 /// master hands a job back, [beforeDelete] before it removes one, as what other
 /// processes did just before.
 final class _Racing
     implements
-        ReservingQueueDriver,
+        ExtendingQueueDriver,
         ReservationReclaimableQueueDriver,
         BrowsableQueueDriver,
         OwnershipQueueDriver {
@@ -66,6 +84,16 @@ final class _Racing
   final RedisQueue _queue;
   final Future<void> Function()? beforeReclaim;
   final Future<void> Function()? beforeDelete;
+
+  /// What the master asked to hold, and until when the queue does.
+  final List<(QueuedJob, DateTime?)> held = [];
+
+  @override
+  Future<DateTime?> extend(QueuedJob job) async {
+    final until = await _queue.extend(job);
+    held.add((job, until));
+    return until;
+  }
 
   @override
   Future<bool> owns(QueuedJob job) => _queue.owns(job);
@@ -138,6 +166,7 @@ Application redisApp() =>
         .withJobs([
           JobDefinition('boom', Boom.fromJson),
           JobDefinition('holds', Holds.fromJson),
+          JobDefinition('blocks', Blocks.fromJson),
         ])
         .create();
 
@@ -190,6 +219,65 @@ void main() {
           }
         }
       });
+
+      test(
+        'the reservation of a job killed for its timeout is held while the '
+        'master decides, and no other one',
+        timeout: const Timeout(Duration(minutes: 2)),
+        () async {
+          await app.run(() => Queue.push(const Blocks(), queue: 'a'));
+          final queue = await app.run(() => Queue.connection() as RedisQueue);
+          final racing = _Racing(queue);
+          final events = <String, Map<String, Object?>>{};
+          final m = HorizonMaster(
+            redisApp,
+            HorizonConfig(
+              plans: const [
+                SupervisorPlan(
+                  name: SupervisorName('s'),
+                  connection: 'redis',
+                  queues: [QueueName('a')],
+                  balance: BalanceStrategy.off,
+                  maxProcesses: 1,
+                  timeout: Duration(seconds: 1),
+                  sleep: Duration(milliseconds: 50),
+                ),
+              ],
+              heartbeat: const Duration(milliseconds: 100),
+              killGrace: const Duration(seconds: 1),
+            ),
+            driver: (_) => racing,
+            logger: Logger(minimumLevel: LogLevel.critical),
+            coordinator: coordinator.listen(),
+            store: LocalCoordinatorChannel(coordinator),
+            signals: app.container.make<QueueManager>().signalStore,
+            failsAfterTimeout: (_, _, {tries}) async => true,
+            onEvent: (event, data) => events[event] ??= data,
+          );
+          addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+          await m.start();
+          final deadline = DateTime.now().add(const Duration(seconds: 60));
+          while (!events.containsKey('JobTimedOut')) {
+            if (DateTime.now().isAfter(deadline)) {
+              fail('timed out waiting for the timeout');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          final (job, until) = racing.held.single;
+          expect(job.reservation, isNotNull);
+          expect(
+            until!.difference(DateTime.now()),
+            greaterThan(const Duration(seconds: 60)),
+          );
+          expect(events['JobTimedOut'], containsPair('reclaimed', true));
+          expect(
+            events['JobTimedOut'],
+            containsPair('fate', 'will fail on next reservation'),
+          );
+          // It is over: the same request holds nothing any more.
+          expect(await queue.extend(job), isNull);
+        },
+      );
 
       test(
         'the job of a killed worker that was done, queued again and reserved '

@@ -83,7 +83,10 @@ void main() {
       calls++;
       throw busy(file, 32);
     };
-    await store.forget('mark');
+    await expectLater(
+      store.forget('mark'),
+      throwsA(isA<FileSystemException>()),
+    );
     expect(calls, 1);
   });
 }

@@ -13,6 +13,7 @@ ctor EventAttendee.fromJson(0) required Map<String, Object?>
 ctor EventAttendee.new const generative
 ctor EventAttendee.new(0) required String
 ctor EventAttendee.new(displayName:) optional String?
+ctor EventAttendee.new(id:) optional String?
 ctor EventAttendee.new(optional:) optional bool = false
 ctor EventAttendee.new(responseStatus:) optional String?
 ctor EventTime.date const generative
@@ -127,6 +128,7 @@ member CalendarEvent.toJson method -> Map<String, Object?>
 member CalendarEvent.toJson(0) required String
 member EventAttendee.displayName field final String?
 member EventAttendee.email field final String
+member EventAttendee.id field final String?
 member EventAttendee.optional field final bool
 member EventAttendee.responseStatus field final String?
 member EventAttendee.toJson method -> Map<String, Object?>

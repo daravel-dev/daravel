@@ -13,6 +13,7 @@ import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/file_mutex.dart';
+import '../foundation/safe_directories.dart';
 import '../foundation/loggable.dart';
 import '../foundation/url_redaction.dart';
 
@@ -331,7 +332,7 @@ void Function(String line) _lineWriter(
   if (given != null) {
     return given.writeln;
   }
-  if (IOOverrides.current != null) {
+  if (overridesIo) {
     return (error ? stderr : stdout).writeln;
   }
   return _stdQueue(error).add;
@@ -373,6 +374,9 @@ final class ConsoleHandler implements LogHandler {
   /// Whether each line starts with the channel.
   final bool showChannel;
 
+  /// The lines above the stack trace of one entry ([Logger.errorWithNotes]).
+  static final Expando<List<String> Function()> _notes = Expando();
+
   @override
   void handle(LogRecord record) {
     final buffer = StringBuffer()
@@ -394,10 +398,15 @@ final class ConsoleHandler implements LogHandler {
         ..write('\n  error: ')
         ..write(_escapeControls(_loggableString(record.error)));
     }
-    if (record.stackTrace != null) {
+    if (record.stackTrace case final trace?) {
+      for (final note in _notes[record]?.call() ?? const <String>[]) {
+        buffer
+          ..write('\n  ')
+          ..write(_escapeControls(note));
+      }
       buffer
         ..write('\n')
-        ..write(record.stackTrace);
+        ..write(trace);
     }
     final write = record.level.index >= LogLevel.warning.index ? _err : _out;
     write(buffer.toString());
@@ -851,14 +860,16 @@ final class DailyFileHandler implements LogHandler {
     final pattern = RegExp(
       '^${RegExp.escape(name)}-\\d{4}-\\d{2}-\\d{2}\\.log\$',
     );
-    // The current file is never counted: keep it plus the `days - 1`
-    // newest others.
+    // The newest are kept, as Monolog does, and the current one, which is
+    // none of them when a line of an earlier day opened it.
     final current = _currentDate == null ? null : p.basename(_currentDate!);
     final files = dir.listSync().whereType<File>().where((f) {
-      final base = p.basename(f.path);
-      return pattern.hasMatch(base) && base != current;
+      return pattern.hasMatch(p.basename(f.path));
     }).toList()..sort((a, b) => b.path.compareTo(a.path));
-    for (final stale in files.skip(days - 1)) {
+    for (final stale in files.skip(days)) {
+      if (p.basename(stale.path) == current) {
+        continue;
+      }
       try {
         stale.deleteSync();
       } on FileSystemException {
@@ -1234,6 +1245,18 @@ final class Logger {
     context: context,
   );
 
+  /// As [error], with lines that a console prints above the stack trace. They
+  /// are asked for only when it prints this entry, and belong to no other; the
+  /// other handlers write the entry without them.
+  @internal
+  void errorWithNotes(
+    String message, {
+    Object? error,
+    StackTrace? stackTrace,
+    Map<String, Object?>? context,
+    List<String> Function()? notes,
+  }) => _write(LogLevel.error, message, error, stackTrace, context, notes);
+
   /// Logs [message] at critical level, with the error and stack trace.
   void critical(
     String message, {
@@ -1262,7 +1285,16 @@ final class Logger {
     Object? error,
     StackTrace? stackTrace,
     Map<String, Object?>? context,
-  }) {
+  }) => _write(level, message, error, stackTrace, context);
+
+  void _write(
+    LogLevel level,
+    String message,
+    Object? error,
+    StackTrace? stackTrace,
+    Map<String, Object?>? context, [
+    List<String> Function()? notes,
+  ]) {
     if (!writes(level)) {
       return;
     }
@@ -1281,6 +1313,9 @@ final class Logger {
       error: error,
       stackTrace: stackTrace,
     );
+    if (notes != null) {
+      ConsoleHandler._notes[record] = notes;
+    }
     for (final handler in _handlers) {
       try {
         handler.handle(record);
@@ -1333,11 +1368,12 @@ final class Logger {
   }
 
   Object? _redactValue(Object? value, int depth, _RedactBudget budget) {
-    if (depth > _maxDepth) {
-      return '[DEPTH]';
-    }
+    // Before the depth: an endless iterable may be that deep.
     if (!budget.take()) {
       return '[TRUNCATED]';
+    }
+    if (depth > _maxDepth) {
+      return '[DEPTH]';
     }
     try {
       return switch (value) {

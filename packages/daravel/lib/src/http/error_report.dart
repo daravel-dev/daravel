@@ -17,7 +17,7 @@ import 'request.dart';
 /// in its JSON (Ignition's solutions): from the exception itself
 /// ([ProvidesSolution]), from a provider registered with
 /// `ExceptionHandler.solution<T>()`, or built in (a missing binding, a
-/// missing table).
+/// missing table, a missing `APP_KEY`).
 final class Solution {
   /// A fix titled [title], explained by [description], with the [command]
   /// to run and the [docs] to read, when there are.
@@ -215,8 +215,37 @@ final class ErrorReport {
   static const int _lineLimit = 400;
   static const int _valueLimit = 2000;
 
-  /// Packages whose frames are not the application's.
+  /// Packages whose frames are not the application's: ours, by name, since an
+  /// application may be called `daravel_shop`, and those that run a test.
   static const Set<String> _infrastructure = {
+    'daravel',
+    'daravel_activitylog',
+    'daravel_excel',
+    'daravel_google',
+    'daravel_horizon',
+    'daravel_lints',
+    'daravel_lints_plugin',
+    'daravel_livekit',
+    'daravel_log_viewer',
+    'daravel_mcp',
+    'daravel_medialibrary',
+    'daravel_mysql',
+    'daravel_native',
+    'daravel_payments',
+    'daravel_permission',
+    'daravel_postgres',
+    'daravel_pulse',
+    'daravel_redis',
+    'daravel_reverb',
+    'daravel_reverb_client',
+    'daravel_s3',
+    'daravel_scout',
+    'daravel_session',
+    'daravel_sqlite',
+    'daravel_teobiefy',
+    'daravel_teorion',
+    'daravel_test',
+    'dartisan_cli',
     'async',
     'stack_trace',
     'stream_channel',
@@ -300,7 +329,6 @@ final class ErrorReport {
           ];
         }
       }
-      final package = frame.package;
       frames.add(
         ErrorFrame(
           uri: frame.uri,
@@ -308,11 +336,7 @@ final class ErrorReport {
           line: line,
           column: frame.column,
           member: frame.member ?? '<unknown>',
-          application:
-              !frame.isCore &&
-              !(package != null &&
-                  (package.startsWith('daravel') ||
-                      _infrastructure.contains(package))),
+          application: _isApplication(frame),
           excerpt: excerpt,
         ),
       );
@@ -338,6 +362,43 @@ final class ErrorReport {
       solutions: solutions,
       app: _app(),
     );
+  }
+
+  static bool _isApplication(Frame frame) {
+    final package = frame.package;
+    return !frame.isCore && !_infrastructure.contains(package);
+  }
+
+  /// What a terminal shows above the stack trace of [error]: the first frame
+  /// of the application with its line of source, as far as [sources] can
+  /// read it, and the commands of the built-in fixes. Never fails.
+  static List<String> terminalNotes(
+    Object error,
+    StackTrace stackTrace,
+    SourceLocator sources,
+  ) {
+    final notes = <String>[];
+    try {
+      final frame = Trace.from(stackTrace).frames
+          .where((frame) => frame is! UnparsedFrame && _isApplication(frame))
+          .firstOrNull;
+      if (frame != null) {
+        final line = frame.line;
+        final file = _display(frame.uri);
+        notes.add('at ${line == null ? file : '$file:$line'}');
+        final lines = line == null ? null : sources.lines(frame.uri);
+        if (line != null && lines != null && line <= lines.length) {
+          notes.add('    ${_cut(lines[line - 1].trim(), _lineLimit)}');
+        }
+      }
+    } on Object {
+      // The notes are a help: the trace below says where it was.
+    }
+    return [
+      ...notes,
+      for (final fix in builtIn(error))
+        if (fix.command case final command?) 'run: $command',
+    ];
   }
 
   /// The report for the JSON body: Laravel's `file` and `line` (of [top]),
@@ -476,7 +537,8 @@ final class ErrorReport {
     };
   }
 
-  /// The built-in fixes for [error]: a missing binding, a missing table.
+  /// The built-in fixes for [error]: a missing binding, a missing table, an
+  /// application key that is missing or cannot be used.
   static List<Solution> builtIn(Object error) => switch (error) {
     BindingResolutionException(:final key, :final scope) => [
       Solution(
@@ -498,8 +560,42 @@ final class ErrorReport {
         command: 'dartisan migrate',
       ),
     ],
+    DaravelException(:final message) || StateError(:final message)
+        when _missingKey.any(message.startsWith) =>
+      const [
+        Solution(
+          'Generate an application key',
+          description:
+              'Encryption, sessions, signed URLs and tokens need APP_KEY, '
+              'which is not set. The command writes one to .env; then start '
+              'the server again.',
+          command: 'dartisan key:generate',
+        ),
+      ],
+    // The boot refuses such an APP_KEY itself.
+    DaravelException(:final message)
+        when message.startsWith('APP_KEY must be a base64') =>
+      const [
+        Solution(
+          'Correct the application keys',
+          description:
+              'APP_KEY is `base64:` followed by 32 bytes in base64, and so is '
+              'each of APP_PREVIOUS_KEYS (separated by commas), which may '
+              'leave `base64:` out. The boot checks APP_KEY, so look at '
+              'APP_PREVIOUS_KEYS in .env first: correct the entry that is '
+              'not, or remove it when nothing is encrypted with it.',
+        ),
+      ],
     _ => const <Solution>[],
   };
+
+  /// How our messages that ask for a key begin: `Crypt`, signed URLs, JWT
+  /// guards.
+  static const List<String> _missingKey = [
+    'APP_KEY is not set; ',
+    'Signed URLs require APP_KEY (',
+    'JWT guards need JWT_SECRET (or APP_KEY)',
+  ];
 
   static final RegExp _missingTablePattern = RegExp(
     r'''no such table: ([\w.]+)|relation "([^"]+)" does not exist|Table '([^']+)' doesn't exist''',

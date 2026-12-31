@@ -29,10 +29,11 @@ extension _TransportServing on ServerEngine {
       );
       return false;
     }
+    _zone = Zone.current;
     if (_stopping) {
       // stop() came while the port was being bound and has drained what
       // there was: nothing listens.
-      await listener.forceClose();
+      await _forceClose(listener);
       return true;
     }
     _listener = listener;
@@ -42,7 +43,7 @@ extension _TransportServing on ServerEngine {
     // dartisan doctor --live: measured while the server runs.
     app.startLiveDoctor();
     if (_gate case final gate?) {
-      onHandlerLimit?.call(gate.limit);
+      _tellLimit(gate.limit);
       onWaiting?.call(0);
     }
     final address = listener.address;
@@ -59,7 +60,6 @@ extension _TransportServing on ServerEngine {
     if (transport.info.note case final note? when ServerEngine.tellsChoice) {
       logger.info(note);
     }
-    _zone = Zone.current;
     return true;
   }
 
@@ -78,6 +78,7 @@ extension _TransportServing on ServerEngine {
       return;
     }
     final drainWatch = _sinceStop;
+    var hasFailed = false;
     try {
       if (!force && !_forced) {
         await _untilForced(_drainDelay);
@@ -91,7 +92,15 @@ extension _TransportServing on ServerEngine {
         // what a request that asked for the stop waits for. It cannot wait
         // for the close itself, which waits for that request. The close may
         // fail at once, before it is awaited below.
-        final closing = listener.close()..ignore();
+        final closing = _ofListener(() async {
+          try {
+            await listener.close();
+          } on Object {
+            // Before a handler that ends now gives its turn to another.
+            _isCutOff = true;
+            rethrow;
+          }
+        })..ignore();
         if (!_closed.isCompleted) {
           _closed.complete();
         }
@@ -108,10 +117,14 @@ extension _TransportServing on ServerEngine {
               }
             }),
             forced.future,
-          ]).timeout(left.isNegative ? Duration.zero : left);
-        } on TimeoutException {
-          _isOverdue = true;
-          logger.warning(ServerEngine._timeoutReached);
+          ]).timeout(
+            left.isNegative ? Duration.zero : left,
+            // Not caught: the transport's close may fail with one of its own.
+            onTimeout: () {
+              _isOverdue = true;
+              logger.warning(ServerEngine._timeoutReached);
+            },
+          );
         } finally {
           if (identical(_grace, forced)) {
             _grace = null;
@@ -119,27 +132,44 @@ extension _TransportServing on ServerEngine {
         }
       }
     } catch (error, stackTrace) {
+      hasFailed = true;
       logger.error(
         'Error while closing server',
         error: error,
         stackTrace: stackTrace,
       );
     } finally {
-      _given.cutOff(inFlight: _inFlight, isEarly: _forced || _isOverdue);
-      try {
-        // Also at the end of the shutdown timeout: what it holds is released
-        // only then. One that hangs is given up.
-        await listener.forceClose().timeout(ServerEngine.mostForClosing);
-      } catch (error, stackTrace) {
-        _transportHeld = true;
-        logger.error(
-          'Error while closing server',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
+      _given.cutOff(
+        inFlight: _inFlight,
+        isEarly: _forced || _isOverdue || hasFailed,
+      );
+      _isCutOff = true;
+      // Also at the end of the shutdown timeout: what it holds is released
+      // only then.
+      await _forceClose(listener);
     }
   }
+
+  /// Has [listener] close everything. One that hangs is given up.
+  Future<void> _forceClose(ServerTransportListener listener) async {
+    try {
+      await _ofListener(listener.forceClose)
+          .timeout(ServerEngine.mostForClosing);
+    } catch (error, stackTrace) {
+      _transportHeld = true;
+      logger.error(
+        'Error while closing server',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  /// The outcome of [step] of the listener, which was bound in the server's
+  /// zone and may give a future of that: awaited in another error zone, where
+  /// a stop is asked, it would never tell that it failed.
+  Future<void> _ofListener(Future<void> Function() step) =>
+      _zone.run(() => SharedResult<void>(step)).value;
 
   /// Waits [time] in the drain, or until a stop with `force`.
   Future<void> _untilForced(Duration time) async {
@@ -267,7 +297,7 @@ extension _TransportServing on ServerEngine {
     final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
     final serving = _Serving(this, exchange, request, arrived, gate, slot);
     app.container.startScopedWith(
-      {ConnectionWaitsSlot.key: ?slot},
+      slot == null ? null : {ConnectionWaitsSlot.key: slot},
       'request',
       serving.run,
       onUncaughtError: serving.uncaught,
@@ -456,18 +486,28 @@ extension _TransportServing on ServerEngine {
               'cache-control': 'no-store',
               ...headers,
             }),
-            bytes: body,
+            bytes: exchange.method == 'HEAD' ? const <int>[] : body,
             contentLength: body.length,
             close: close,
           ),
         ),
       ).then<void>(
         (_) => _count(exchange, end, isLast: close),
-        onError: (Object _) {
-          // Client gone.
-        },
+        // Client gone, or an answer that was not written whole: it ends its
+        // connection.
+        onError: (Object _) => _abort(exchange),
       ),
     );
+  }
+}
+
+/// Ends the connection of [exchange], whose answer failed. One that cannot be
+/// ended either is gone, and nobody is left to tell.
+void _abort(ServerTransportExchange exchange) {
+  try {
+    exchange.abort();
+  } on Object {
+    // See above.
   }
 }
 
@@ -523,7 +563,7 @@ final class _Serving {
   /// [run] could not end the request.
   void failed(Object error, StackTrace stackTrace) {
     release();
-    exchange.abort();
+    _abort(exchange);
     engine.logger.error(
       'Request scope failed for ${request.id}',
       error: error,
@@ -751,7 +791,7 @@ final class _Serving {
         '${ServerEngine.writeFailureText(error)}',
       );
       // A response that was not written whole ends its connection.
-      exchange.abort();
+      _abort(exchange);
     }
     await _after(response);
   }

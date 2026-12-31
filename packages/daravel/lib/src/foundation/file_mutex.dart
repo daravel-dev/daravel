@@ -138,8 +138,28 @@ abstract base class FileMutex {
   /// [lockShared] that come later wait, and it does not starve.
   Future<bool> lockAlone(Duration timeout) async {
     final waited = Stopwatch()..start();
-    return await _poll(timeout, () => _tryLock(_queueByte)) &&
-        await _poll(timeout - waited.elapsed, tryLock);
+    if (!await _poll(timeout, () => _tryLock(_queueByte))) {
+      return false;
+    }
+    _alone = true;
+    var taken = false;
+    try {
+      return taken = await _poll(timeout - waited.elapsed, tryLock);
+    } finally {
+      if (!taken) {
+        await _leaveQueue();
+      }
+    }
+  }
+
+  /// Whether the queue byte is held by [lockAlone].
+  bool _alone = false;
+
+  Future<void> _leaveQueue() async {
+    if (_alone) {
+      _alone = false;
+      await _unlock(_queueByte);
+    }
   }
 
   static Future<bool> _poll(
@@ -160,10 +180,23 @@ abstract base class FileMutex {
   }
 
   /// Gives the mutex up, and keeps the file open for the next turn.
-  Future<void> unlock() => _unlock(_mutexByte);
+  Future<void> unlock() async {
+    await _unlock(_mutexByte);
+    await _leaveQueue();
+  }
 
-  /// Gives the mutex up, if it is held, and closes the file.
-  Future<void> close();
+  /// Gives the mutex up, if it is held, and closes the file, once: another
+  /// call does nothing.
+  Future<void> close() async {
+    if (!_closed) {
+      _closed = true;
+      await _close();
+    }
+  }
+
+  bool _closed = false;
+
+  Future<void> _close();
 
   Future<bool> _tryLock(int byte, {bool shared = false});
 
@@ -211,7 +244,7 @@ final class HandleMutex extends FileMutex {
   }
 
   @override
-  Future<void> close() async {
+  Future<void> _close() async {
     await _unlock(_mutexByte);
     await _unlock(_queueByte);
     await _handle.close();
@@ -252,7 +285,7 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     }
   }
 
-  final int _descriptor;
+  int _descriptor;
   final String _path;
 
   @override
@@ -317,13 +350,15 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
   }
 
   @override
-  Future<void> close() async {
+  Future<void> _close() async {
     _closer.detach(this);
     // Not left to the close: a child process being started holds a copy of
     // the descriptor for a moment, and the lock with it.
     await _unlock(_mutexByte);
     await _unlock(_queueByte);
-    _close(_descriptor);
+    _closeFile(_descriptor);
+    // The system gives the number to the next file that is opened.
+    _descriptor = -1;
   }
 
   /// Sets the lock of one [byte] to [type]: 0, or the `errno` of the refusal.
@@ -415,9 +450,8 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
         'flock',
         isLeaf: true,
       );
-  static final _close = _libc.lookupFunction<_CloseNative, int Function(int)>(
-    'close',
-  );
+  static final _closeFile = _libc
+      .lookupFunction<_CloseNative, int Function(int)>('close');
   static final _errno = _libc
       .lookupFunction<_ErrnoNative, Pointer<Int> Function()>(
         _darwin ? '__error' : '__errno_location',

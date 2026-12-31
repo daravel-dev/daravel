@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -603,6 +604,31 @@ void permissionTests({String? databaseUrl}) {
       });
     });
 
+    test('a failed check is tried again when the wall clock was set back '
+        'meanwhile', () async {
+      final app = await boot(env: check);
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      await dropTables(app);
+      await app.run(() async {
+        app.container.instance<PermissionRegistrar>(
+          PermissionRegistrar(
+            PermissionRegistrar.current.config,
+            () => App.make<CacheManager>().store(),
+            wallClock: () => wall,
+          ),
+        );
+        await PermissionRegistrar.current.checkGuard(); // no tables yet
+      });
+      await migrate(app);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        wall = wall.subtract(const Duration(hours: 1));
+        expect(await (await user('Ana')).hasRole('admin'), isFalse);
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
     test('a failed check is tried again, a minute later at most', () async {
       final app = await boot(env: check);
       // The retry measures the wall clock, not Clock: frozen here, it must
@@ -875,6 +901,40 @@ void permissionTests({String? databaseUrl}) {
       ]) {
         expect(await DB.table(table).count(), 0, reason: table);
       }
+    });
+  });
+
+  test('a clock that is set back keeps no role that was taken away', () async {
+    final app = await migrated();
+    var now = DateTime.utc(2026, 12, 14, 9);
+    void to(DateTime time) => Clock.travelTo(now = time);
+    to(now);
+    await app.run(() async {
+      final store = CacheRepository(MemoryStore());
+      PermissionRegistrar server() => PermissionRegistrar(
+        PermissionRegistrar.current.config,
+        () => store,
+        wallClock: () => now,
+      );
+      final other = server();
+      app.container.instance<PermissionRegistrar>(server());
+      final ana = await user('Ana');
+      await Role.create('admin');
+      await Role.create('editor');
+      await ana.assignRole(['admin', 'editor']);
+      expect(await ana.getRoleNames(), ['admin', 'editor']);
+      final admin = (await Role.findByName('admin')).id;
+
+      // Another server takes it away, and says so.
+      to(now.subtract(const Duration(hours: 1)));
+      await DB.table('model_has_roles').where('role_id', admin).delete();
+      await other.forgetCachedPermissions();
+      expect(await ana.getRoleNames(), ['editor']);
+
+      // Laravel does, and tells nobody: PERMISSION_CACHE_TTL is the bound.
+      to(now.subtract(const Duration(hours: 1)));
+      await DB.table('model_has_roles').delete();
+      expect(await ana.getRoleNames(), isEmpty);
     });
   });
 
@@ -1386,6 +1446,57 @@ void permissionTests({String? databaseUrl}) {
         expect(await holders('model_has_roles'), [ana.key]);
       });
     });
+
+    test('after two withoutEvents() that overlapped takes them away', () async {
+      final app = await migrated();
+      await app.run(() async {
+        await Role.create('writer');
+        final ana = await user('Ana');
+        await ana.assignRole('writer');
+        final first = Completer<void>();
+        final second = Completer<void>();
+        final a = ana.withoutEvents(() => first.future);
+        final b = ana.withoutEvents(() => second.future);
+        first.complete();
+        await a;
+        second.complete();
+        await b;
+        expect(await ana.delete(), isTrue);
+        expect(await holders('model_has_roles'), isEmpty);
+      });
+    });
+
+    test(
+      'leaves the model there when its roles cannot be taken away',
+      () async {
+        final app = await migrated();
+        await app.run(() async {
+          await (await user('Budi'))
+              .delete(); // The tables are there, it knows.
+          final ana = await user('Ana');
+          final writer = await Role.create('writer');
+          final edit = await Permission.create('edit articles');
+          await writer.givePermissionTo(edit);
+          await ana.assignRole(writer);
+          final failed = throwsA(isA<QueryException>());
+
+          final schema = await Schema.builder();
+          await schema.dropIfExists('model_has_permissions');
+          await expectLater(ana.delete(), failed);
+          expect(await User.definition.query().count(), 1);
+          expect(await DB.table('model_has_roles').count(), 1);
+          await expectLater(edit.delete(), failed);
+          expect(await writer.permissionNames(), ['edit articles']);
+          // The same object can be deleted again.
+          await expectLater(ana.delete(), failed);
+
+          await schema.dropIfExists('model_has_roles');
+          await expectLater(writer.delete(), failed);
+          expect(await Role.query().count(), 1);
+          expect(await writer.permissionNames(), ['edit articles']);
+        });
+      },
+    );
 
     test('needs no permission tables', () async {
       final app = await migrated();

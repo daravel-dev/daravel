@@ -34,7 +34,6 @@ import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
-import '../observability/diagnosis_line.dart';
 import '../observability/health.dart';
 import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
@@ -100,6 +99,7 @@ import '../server/coordinator.dart';
 import '../server/exit_backstop.dart';
 import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
+import '../server/session_endings.dart';
 import '../server/supervisor.dart';
 import '../server/swap_report.dart';
 import '../validation/auth_rules.dart';
@@ -107,6 +107,7 @@ import 'config.dart';
 import 'config_validator.dart';
 import 'container.dart';
 import 'detached.dart';
+import 'diagnosis_line.dart';
 import 'drain.dart';
 import 'locale.dart';
 import 'env.dart';
@@ -115,6 +116,7 @@ import 'exceptions.dart';
 import 'native_memory.dart';
 import 'plain_spelling.dart';
 import 'processors.dart';
+import 'safe_directories.dart';
 import 'serve_guard.dart';
 import 'server_sizing.dart';
 import 'service_provider.dart';
@@ -1203,7 +1205,7 @@ final class Application {
     final metrics = AppMetrics(
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
-    );
+    )..onWarning = logger.warning;
     // dartisan doctor --live (#448): only when DOCTOR_LIVE_TOKEN is set.
     if (config.section<LiveDoctorConfig>().enabled) {
       final doctor = _liveDoctor = LiveDoctor(channel: channel);
@@ -1710,9 +1712,15 @@ final class Application {
     for (final configure in _builder._authConfigs) {
       configure(auth);
     }
-    _builder._eventsConfig?.call(events);
-    _builder._jobsConfig?.call(jobs);
-    _builder._scheduleConfig?.call(schedule);
+    for (final configure in _builder._eventsConfigs) {
+      configure(events);
+    }
+    for (final configure in _builder._jobsConfigs) {
+      configure(jobs);
+    }
+    for (final define in _builder._scheduleConfigs) {
+      define(schedule);
+    }
     events.afterCommitHook = (callback) =>
         container.make<DatabaseManager>().afterCommit(callback);
     events.queuePusher = (Job job) => container.make<QueueManager>().push(job);
@@ -1726,7 +1734,9 @@ final class Application {
     for (final configure in _builder._policiesConfigs) {
       configure(gate);
     }
-    _builder._rateLimitsConfig?.call(rateLimiter);
+    for (final configure in _builder._rateLimitsConfigs) {
+      configure(rateLimiter);
+    }
 
     router.baseUrl = appConfig.url;
     final appKey = env.maybeString('APP_KEY');
@@ -1822,13 +1832,17 @@ final class Application {
       );
       container.instance<UpstreamProxy>(proxy);
       kernel.unmatched = proxy.forward;
+      final given = env.maybeString('UPSTREAM_SHADOW_SAMPLE')?.trim() ?? '';
       final sample =
           upstream.shadowSampleRate ??
-          double.tryParse(env.maybeString('UPSTREAM_SHADOW_SAMPLE') ?? '') ??
-          0;
-      if (sample < 0 || sample > 1) {
+          (given.isEmpty ? 0 : double.tryParse(given) ?? double.nan);
+      // NaN is neither.
+      if (!(sample >= 0 && sample <= 1)) {
         throw ConfigException(
-          'The shadow sample rate is a share from 0 to 1, not $sample.',
+          upstream.shadowSampleRate == null
+              ? 'UPSTREAM_SHADOW_SAMPLE is a share from 0 to 1, such as 0.01, '
+                    'not "$given".'
+              : 'The shadow sample rate is a share from 0 to 1, not $sample.',
         );
       }
       if (sample > 0) {
@@ -1838,10 +1852,7 @@ final class Application {
           sampleRate: sample,
           maxConcurrency:
               upstream.shadowMaxConcurrency ??
-              int.tryParse(
-                env.maybeString('UPSTREAM_SHADOW_MAX_CONCURRENCY') ?? '',
-              ) ??
-              4,
+              env.integer('UPSTREAM_SHADOW_MAX_CONCURRENCY', 4),
           ignoreKeys:
               upstream.shadowIgnoreKeys ??
               (env.maybeString('UPSTREAM_SHADOW_IGNORE_KEYS') ?? '')
@@ -3366,9 +3377,11 @@ final class Application {
         .._ensureClusterSharesState()
         // What each child would refuse when it starts (a queue or its locks
         // of one isolate, with the isolates and embedded worker handed to
-        // it), refused here once, rather than children that exit and are
-        // started again until the supervisor gives up.
+        // it, or a worker that nothing registered), refused here once, rather
+        // than children that exit and are started again until the supervisor
+        // gives up.
         .._ensureServeable(options)
+        .._ensureEmbeddedWorkers(options.embedWorkers)
         .._warnOfLocalDisks();
       // Said once, here, rather than by every child.
       for (final kept in probe.processLocalState(processCount)) {
@@ -3595,7 +3608,7 @@ final class Application {
           : code;
     }
 
-    // Ends the database sessions of a worker the supervisor kills (#207):
+    // Ends the database sessions of a worker that is killed or dies (#207):
     // a manager of this isolate's own, opened when first needed. Off with
     // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
     final sessionEnder =
@@ -3635,6 +3648,7 @@ final class Application {
           logger: probe.logger,
           commandRunner: commandRunner,
           coordinator: coordinator?.listen(),
+          terminateSession: sessionEnder?.terminate,
           // As the HTTP workers get them: what the server runs, also
           // when `serve` flags rather than the environment said it.
           environment: {
@@ -3728,7 +3742,7 @@ final class Application {
         ownsCoordinator: false,
         onStopping: onServerStopping,
         terminateSession: sessionEnder?.terminate,
-      );
+      )..endingsBeside = embedded?.endings;
       unawaited(
         started.done.then((_) {
           if (started.stoppedBySignal ||
@@ -3837,20 +3851,20 @@ final class Application {
         );
       }
       try {
-        await sessionEnder?.close();
+        await stopEmbedded();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
-          'Closing the connections that end killed workers\' sessions '
-          'failed',
+          'Stopping the embedded workers failed',
           error: error,
           stackTrace: stackTrace,
         );
       }
       try {
-        await stopEmbedded();
+        await sessionEnder?.close();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
-          'Stopping the embedded workers failed',
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
           error: error,
           stackTrace: stackTrace,
         );
@@ -3879,6 +3893,9 @@ final class Application {
   /// through a completer made outside its zone: awaiting a future of the
   /// guarded zone from outside it would never see a hook's error, and
   /// serveWith would hang on a hook that throws (do not "simplify" it).
+  ///
+  /// A hook that is not done when [supervisor] has stopped is not waited for,
+  /// and none after it runs. What it returns later is called at once.
   static Future<List<void Function()>> _installSupervisorHooks(
     List<SupervisorHook> hooks,
     Application probe,
@@ -3906,9 +3923,39 @@ final class Application {
           }
         }());
       }, failed);
-      final stop = await installed.future;
-      if (stop != null) {
-        stops.add(stop);
+      // Who is first says so itself: a hook that ends with the server has
+      // completed [installed] by the time that this goes on.
+      final first = Completer<void>();
+      var hasStopped = false;
+      var isLate = false;
+      unawaited(
+        installed.future.then((stop) {
+          if (stop != null) {
+            isLate ? runZonedGuarded(stop, failed) : stops.add(stop);
+          }
+          if (!first.isCompleted) {
+            first.complete();
+          }
+        }),
+      );
+      unawaited(
+        supervisor.done.then((_) {
+          hasStopped = true;
+          if (!first.isCompleted) {
+            isLate = true;
+            first.complete();
+          }
+        }),
+      );
+      await first.future;
+      if (isLate) {
+        logger.warning(
+          'The server has stopped while a supervisor hook was still at work. '
+          'It is not waited for.',
+        );
+      }
+      if (hasStopped) {
+        break;
       }
     }
     return stops;
@@ -4457,8 +4504,9 @@ final class Application {
   /// Why `serveWith` would refuse the queue settings with [options] once
   /// booted (a queue, or the values or locks of `QUEUE_UNIQUE_LOCK_STORE`,
   /// kept in one isolate, with several isolates or the embedded queue
-  /// worker), or null. With `APP_PROCESSES` the process that starts the
-  /// others refuses it before it starts them. For `dartisan doctor`.
+  /// worker; a queue also with the embedded scheduler), or null. With
+  /// `APP_PROCESSES` the process that starts the others refuses it before it
+  /// starts them. For `dartisan doctor`.
   String? queueRefusal(ServeOptions options) {
     try {
       _ensureQueueServeable(options);
@@ -4502,16 +4550,17 @@ final class Application {
   }
 
   /// Queue state kept in one isolate cannot serve several isolates (HTTP
-  /// workers, the embedded queue worker): refuse it at start rather than
-  /// let jobs or their locks go missing.
+  /// workers, the embedded queue worker, the embedded scheduler): refuse it
+  /// at start rather than let jobs or their locks go missing.
   void _ensureQueueServeable(ServeOptions resolved) {
     final isolates = resolved.isolates > 1;
-    if (!isolates && !resolved.embedQueue) {
+    if (!isolates && !resolved.embedQueue && !resolved.embedScheduler) {
       return;
     }
     final where = [
       if (isolates) '${resolved.isolates} isolates',
       if (resolved.embedQueue) 'the embedded queue worker',
+      if (resolved.embedScheduler) 'the embedded scheduler',
     ].join(' and ');
     final queue = config.section<QueueConfig>();
     final driver = container.make<QueueManager>().connection(
@@ -4521,8 +4570,8 @@ final class Application {
       throw ConfigException(
         'QUEUE_CONNECTION=${queue.defaultConnection} keeps its jobs in the '
         'isolate that dispatches them, so with $where they would never be '
-        'processed (the embedded worker and every HTTP isolate have a queue '
-        'of their own). Use the database or redis queue.',
+        'processed (every embedded and every HTTP isolate has a queue of its '
+        'own). Use the database or redis queue.',
       );
     }
     // Its values (the queue's signals) and its locks (unique jobs, the
@@ -4950,10 +4999,10 @@ final class ApplicationBuilder {
   final List<void Function(AuthManager auth)> _authConfigs = [];
   final List<void Function(AuthorizationGate gate)> _policiesConfigs = [];
   final List<void Function(IdParsers ids)> _idsConfigs = [];
-  void Function(RateLimiter limiter)? _rateLimitsConfig;
-  void Function(EventDispatcher events)? _eventsConfig;
-  void Function(JobRegistry jobs)? _jobsConfig;
-  void Function(Schedule schedule)? _scheduleConfig;
+  final List<void Function(RateLimiter limiter)> _rateLimitsConfigs = [];
+  final List<void Function(EventDispatcher events)> _eventsConfigs = [];
+  final List<void Function(JobRegistry jobs)> _jobsConfigs = [];
+  final List<void Function(Schedule schedule)> _scheduleConfigs = [];
   final List<JobDefinition> _jobs = <JobDefinition>[];
   final List<HealthCheck> _healthChecks = <HealthCheck>[];
   _UpstreamConfig? _upstream;
@@ -5050,21 +5099,24 @@ final class ApplicationBuilder {
   }
 
   /// Registers event listeners and subscribers (`EventServiceProvider`).
+  /// Several calls all apply, in order.
   ApplicationBuilder withEvents(
     void Function(EventDispatcher events) configure,
   ) {
-    _eventsConfig = configure;
+    _eventsConfigs.add(configure);
     return this;
   }
 
   /// Registers job definitions (`bootstrap/jobs.dart`); [configure] may add
-  /// more, e.g. queued listeners.
+  /// more, e.g. queued listeners. Several calls all apply, in order.
   ApplicationBuilder withJobs(
     List<JobDefinition> jobs, {
     void Function(JobRegistry jobs)? configure,
   }) {
     _jobs.addAll(jobs);
-    _jobsConfig = configure;
+    if (configure != null) {
+      _jobsConfigs.add(configure);
+    }
     return this;
   }
 
@@ -5127,17 +5179,19 @@ final class ApplicationBuilder {
     return this;
   }
 
-  /// Declares scheduled tasks (`routes/console.dart`).
+  /// Declares scheduled tasks (`routes/console.dart`). Several calls all
+  /// apply, in order.
   ApplicationBuilder withSchedule(void Function(Schedule schedule) define) {
-    _scheduleConfig = define;
+    _scheduleConfigs.add(define);
     return this;
   }
 
-  /// Registers named rate limiters (`RateLimiter::for`).
+  /// Registers named rate limiters (`RateLimiter::for`). Several calls all
+  /// apply, in order.
   ApplicationBuilder withRateLimits(
     void Function(RateLimiter limiter) configure,
   ) {
-    _rateLimitsConfig = configure;
+    _rateLimitsConfigs.add(configure);
     return this;
   }
 
@@ -5285,7 +5339,8 @@ final class ApplicationBuilder {
     return this;
   }
 
-  /// Configures the exception handler (reporting and rendering).
+  /// Configures the exception handler (reporting and rendering). A second
+  /// call takes the place of the first.
   ApplicationBuilder withExceptions(
     void Function(ExceptionHandler exceptions) configure,
   ) {

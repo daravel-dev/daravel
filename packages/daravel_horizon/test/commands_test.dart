@@ -97,6 +97,17 @@ Future<void> until(bool Function() done, String what) async {
   }
 }
 
+/// Standard output, kept.
+final class _Out implements Stdout {
+  final StringBuffer text = StringBuffer();
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Application app;
 
@@ -142,6 +153,9 @@ void main() {
       '{"at": "yesterday"}',
       '{"state": 5}',
       '{"supervisors": [1]}',
+      '{"supervisors": {"s": null}}',
+      '{"supervisors": {"s": [1]}}',
+      '{"state": "running", "at": 9999999999999, "supervisors": {"s": [1]}}',
       '{"timedOut": 5}',
     ]) {
       await signals.store.forever(key, value);
@@ -200,6 +214,45 @@ void main() {
     ]);
   });
 
+  test('horizon:supervisors says which supervisor is paused on its own, as '
+      "Laravel's does", () async {
+    final config = app.config.section<HorizonConfig>();
+    final signals = app.container.make<QueueManager>().signalStore;
+    Future<String> supervisors(void Function(HorizonMaster master) then) async {
+      final master = HorizonMaster(
+        cmdApp,
+        config,
+        driver: (_) => throw StateError('not asked'),
+        logger: app.logger,
+      );
+      then(master);
+      await HorizonSignals.publishStatus(signals, 'horizon', master.status());
+      // ignore: close_sinks (keeps what is written, nothing to close)
+      final out = _Out();
+      await IOOverrides.runZoned(
+        () => dartisan(['horizon:supervisors']),
+        stdout: () => out,
+      );
+      return '${out.text}'.trim();
+    }
+
+    final name = config.plans.single.name.value;
+    expect(await supervisors((_) {}), endsWith('(running)'));
+    expect(
+      await supervisors((m) => m.pauseSupervisor(name)),
+      endsWith('(paused)'),
+    );
+    expect(await supervisors((m) => m.pause()), endsWith('(paused)'));
+    expect(
+      await supervisors(
+        (m) => m
+          ..pauseSupervisor(name)
+          ..resumeSupervisor(name),
+      ),
+      endsWith('(running)'),
+    );
+  });
+
   test(
     'horizon runs the workers until horizon:terminate; status, list and '
     'supervisors read it from another command',
@@ -228,6 +281,119 @@ void main() {
       expect(await dartisan(['horizon:status']), 1);
     },
   );
+
+  group('horizon:terminate --wait', () {
+    late CacheRepository signals;
+    setUp(() {
+      signals = app.container.make<QueueManager>().signalStore!;
+      HorizonTerminateCommand.waitLimit = const Duration(seconds: 5);
+    });
+    tearDown(() {
+      HorizonTerminateCommand.waitLimit = const Duration(minutes: 10);
+    });
+
+    Future<void> status(Duration age, {bool ended = false}) =>
+        HorizonSignals.publishStatus(signals, 'horizon', {
+          'state': ended ? 'inactive' : 'running',
+          'at': DateTime.now().subtract(age).millisecondsSinceEpoch,
+          'supervisors': {
+            'supervisor-1': [
+              if (!ended) {'name': 'w1', 'busy': true},
+            ],
+          },
+        });
+
+    Future<(int?, String, String)> terminate() async {
+      final (out, err) = (_Out(), _Out());
+      final code = await IOOverrides.runZoned(
+        () => dartisan(['horizon:terminate', '--wait']),
+        stdout: () => out,
+        stderr: () => err,
+      );
+      return (code, '${out.text}', '${err.text}');
+    }
+
+    test('a status that runs out meanwhile is no proof that the workers are '
+        'gone: it waits on, and says so', () async {
+      await status(const Duration(seconds: 13));
+      final (code, out, err) = await terminate();
+      expect(code, 1);
+      expect(out, isNot(contains('inactive')));
+      expect('has not written its status'.allMatches(err), hasLength(1));
+      expect(err, contains('not known'));
+    });
+
+    test('a status that comes back after it ran out ends the wait', () async {
+      await status(const Duration(seconds: 13));
+      final ending = Timer(
+        const Duration(milliseconds: 3500),
+        () => unawaited(status(Duration.zero, ended: true)),
+      );
+      addTearDown(ending.cancel);
+      final watch = Stopwatch()..start();
+      final (code, out, _) = await terminate();
+      expect(watch.elapsed, greaterThan(const Duration(seconds: 3)));
+      expect(code, 0);
+      expect(out, contains('Horizon is inactive.'));
+    });
+
+    test('a status that runs out while the command is still being sent is no '
+        'proof either', () async {
+      final others = signals.lock(
+        'horizon:horizon:commands:lock',
+        ttl: const Duration(seconds: 10),
+      );
+      expect(await others.get(), isTrue);
+      await status(const Duration(milliseconds: 13500));
+      final released = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(others.release()),
+      );
+      addTearDown(released.cancel);
+      final (code, out, err) = await terminate();
+      expect(code, 1);
+      expect(out, isNot(contains('inactive')));
+      expect(err, contains('not known'));
+    });
+
+    for (final (what, value) in [
+      ('lost, as by cache:clear', null),
+      ('of a shape that cannot be read', '{"supervisors":{"s":["w1"]}}'),
+    ]) {
+      test('a status that is $what meanwhile is no proof either', () async {
+        await status(Duration.zero);
+        final key = HorizonSignals.statusKey('horizon');
+        final going = Timer(
+          const Duration(milliseconds: 1500),
+          () => unawaited(
+            value == null
+                ? signals.store.forget(key)
+                : signals.store.forever(key, value),
+          ),
+        );
+        addTearDown(going.cancel);
+        final (code, out, err) = await terminate();
+        expect(code, 1);
+        expect(out, isNot(contains('inactive')));
+        expect('cannot be read'.allMatches(err), hasLength(1));
+        expect(err, contains('not known'));
+      });
+    }
+
+    test('without any status there is nothing to wait for', () async {
+      await signals.store.forget(HorizonSignals.statusKey('horizon'));
+      final (code, out, _) = await terminate();
+      expect(code, 0);
+      expect(out, contains('Horizon is inactive.'));
+    });
+
+    test('a Horizon that was gone before is not waited for', () async {
+      await status(const Duration(seconds: 16));
+      final (code, out, _) = await terminate();
+      expect(code, 0);
+      expect(out, contains('had not written its status'));
+    });
+  });
 
   test(
     'horizon:clear empties a queue; horizon:forget deletes failed jobs',

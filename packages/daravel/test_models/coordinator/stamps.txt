@@ -18,9 +18,9 @@ packages/daravel/lib/src/http/rate_limiter.dart
   e6c759b77605 ProcessRateLimitStore._call: Direct.serve Direct.giveUp
   b10ab69495ba ProcessRateLimitStore.attempt: Direct.giveUp
   db781257d46c ProcessRateLimitStore._direct: Direct.serve
-  05135dc02ad5 ProcessRateLimitStore._leased: Quota.spend Quota.discard Quota.retire Timing.read
-  9aacd9be9a20 ProcessRateLimitStore._request: Quota.acquireSync Quota.clear
-  6a09b5d6f119 ProcessRateLimitStore._acquire: Quota.spend Quota.discard Quota.clear Direct.giveUp Direct.giveUpLate Direct.answer Timing.block
+  c46fa9ea30ba ProcessRateLimitStore._leased: Quota.spend Quota.discard Quota.retire Timing.read
+  2625022e9685 ProcessRateLimitStore._request: Quota.acquireSync Quota.clear
+  a8cbd9060062 ProcessRateLimitStore._acquire: Quota.spend Quota.discard Quota.clear Direct.giveUp Direct.giveUpLate Direct.answer Timing.block
   07fb3b0dceff ProcessRateLimitStore.lateGrantTimeout: Direct.giveUpLate
   d44f098372dc ProcessRateLimitStore._sweep: Quota.retire Timing.read
   439751006ab8 ProcessRateLimitStore._startReaper: Quota.retire Timing.blocked
@@ -68,11 +68,11 @@ packages/daravel/lib/src/server/coordinator.dart
   ad235596c975 Coordinator.maxPeers: Cleanup.evictPeer
   77d2f49b293f Coordinator._route: Order.route
   c5063497da82 Coordinator._refuse: Order.route
-  3a0af9f41967 Coordinator._serve: Order.route Order.drain Direct.serve Locks.serve Bulk.serve Cleanup.serveDeferred
+  30f6100d6481 Coordinator._serve: Order.route Order.drain Direct.serve Locks.serve Bulk.serve Cleanup.serveDeferred
   4c56b7342f2b Coordinator._invoke: Direct.serve Locks.serve Cleanup.serveDeferred
   3bbf5afa99f6 Coordinator._onBatch: Order.route Bulk.serve
   4d197b7d43f9 Coordinator._expiredNow: Direct.serve Locks.drop Order.Kept Cleanup.serveDeferred Timing.serve
-  ae48e8164578 Coordinator._defer: Order.route Drain.defer
+  c70e672f8e56 Coordinator._defer: Order.route Drain.defer
   6329c69fbd0e Coordinator._serveDeferred: Order.Kept Cleanup.serveDeferred
   a067aa4a0e29 Coordinator._drain: Order.drain Drain.drain Stop.drain
   6a0625ec78c6 Coordinator.drainBatch: Drain.drain
@@ -86,14 +86,14 @@ packages/daravel/lib/src/server/coordinator.dart
   57cb2aa9d4a3 RemoteCoordinatorChannel._creditBack: Bulk.Free
   8229916be3d9 RemoteCoordinatorChannel._refillAt: Bulk.Free
   0627facb35af RemoteCoordinatorChannel._sendWaiting: Bulk.Free
-  e714ae1f1f0f RemoteCoordinatorChannel._sendWaitingOnce: Bulk.Free
+  6029059d0367 RemoteCoordinatorChannel._sendWaitingOnce: Bulk.Free
   378b2a82dec3 RemoteCoordinatorChannel.callExpiring: Direct.serve Cleanup.serveDeferred
   2196bf11b169 RemoteCoordinatorChannel.callTyped: Locks.drop
   c35ebce2ea16 RemoteCoordinatorChannel._send: Bulk.sendBulk Timing.send
   2f92614cad18 RemoteCoordinatorChannel._startSweeper: Bulk.giveUp Bulk.giveUpBuffered Timing.giveUp Order.giveUp
-  b771bc56c13c RemoteCoordinatorChannel._sweep: Bulk.giveUp Bulk.giveUpBuffered Timing.giveUp Order.giveUp
+  d49c4f514884 RemoteCoordinatorChannel._sweep: Bulk.giveUp Bulk.giveUpBuffered Timing.giveUp Order.giveUp
   a9541acc6592 RemoteCoordinatorChannel._onReply: Bulk.answer
-  e24964835604 RemoteCoordinatorChannel._answer: Bulk.answer
+  3eb96b6be7f4 RemoteCoordinatorChannel._answer: Bulk.answer
   4705799009c8 RemoteCoordinatorChannel.close: Bulk.close
 
 packages/daravel/lib/src/server/coordinator_ops.dart
@@ -124,5 +124,6 @@ packages/daravel/lib/src/server/supervisor.dart
   9fc974fde443 Supervisor.stop: Stop.stop Stop.deadline Stop.finish
   bb27e63ad766 Supervisor._killAllowance: Stop.finish
   1a19ac4295e1 Supervisor._checkAllStopped: Stop.finish
-  e7d7655b048e Supervisor._finish: Stop.finish
-  ae0085a8c5e1 Supervisor._completeDone: Stop.completeDone
+  0fa7bb974963 Supervisor._finish: Stop.finish
+packages/daravel/lib/src/server/session_endings.dart
+  4b071ead3006 SessionEndings.finish: Stop.completeDone

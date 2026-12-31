@@ -35,6 +35,36 @@ void main() {
       exited.close();
     });
 
+    test('pipe() that cannot listen to all its channels listens to '
+        'none', () async {
+      final channel = _FakeChannel(coordinator)..refused = 'orders.8';
+      final piping = Broadcaster(channel);
+      addTearDown(piping.close);
+      await expectLater(
+        piping.pipe(_NoSocket(), ['orders.7', 'orders.8']),
+        throwsA(isA<CoordinatorOverloaded>()),
+      );
+      expect(stats()['channels'], 0);
+    });
+
+    test('a subscription that waits while the application closes opens no '
+        'port after it', () async {
+      final channel = _FakeChannel(coordinator);
+      final closing = Broadcaster(channel);
+      final first = await closing.subscribe('room');
+      final gate = channel.holdUnsubscribe = Completer<void>();
+      final cancelling = first.cancel();
+      await pumpEventQueue();
+      final joining = closing.subscribe('room');
+      final refused = expectLater(joining, throwsStateError);
+      await closing.close();
+      gate.complete();
+      await cancelling;
+      await refused;
+      expect(stats()['channels'], 0);
+      await expectLater(closing.subscribe('late'), throwsStateError);
+    });
+
     test('delivers to subscribers of the channel only', () async {
       final orders = await broadcaster.subscribe('orders.7');
       final other = await broadcaster.subscribe('orders.8');
@@ -229,4 +259,43 @@ final class _Queue {
   }
 
   Future<void> cancel() => _subscription.cancel();
+}
+
+/// The coordinator, which refuses to listen to the channel [refused] and
+/// answers an unsubscribe once [holdUnsubscribe] completes.
+final class _FakeChannel implements CoordinatorChannel {
+  _FakeChannel(Coordinator coordinator)
+    : _inner = LocalCoordinatorChannel(coordinator);
+
+  final LocalCoordinatorChannel _inner;
+  String? refused;
+  Completer<void>? holdUnsubscribe;
+
+  @override
+  StateScope get scope => _inner.scope;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) async {
+    if (op == 'subscribe' && args['channel'] == refused) {
+      throw CoordinatorOverloaded(service);
+    }
+    if (op == 'unsubscribe') {
+      await holdUnsubscribe?.future;
+    }
+    return _inner.call(service, op, args, timeout: timeout);
+  }
+}
+
+/// A connection nothing is asked of.
+final class _NoSocket implements WebSocket {
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

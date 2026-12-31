@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import 'query_executor.dart' show SqlDialect;
+
 /// Expands raw SQL bindings into a dialect's placeholders without touching
 /// string literals, comments, `::casts` or PostgreSQL JSON operators
 /// (ADR-005).
@@ -19,14 +21,60 @@ final class SqlBindings {
 
   /// Returns the SQL with placeholders rewritten by [placeholder] (1-based
   /// index) and the ordered bindings list.
+  ///
+  /// With [dialect] a text, a quoted name and a comment end where that
+  /// database ends them: `'it\'s'` is one text of MySQL and MariaDB, `[it's]`
+  /// a name of SQLite.
   static (String, List<Object?>) expand(
     String sql,
     Object? bindings,
+    String Function(int index) placeholder, {
+    @internal SqlDialect? dialect,
+  }) {
+    final isMySql = dialect?.isMySqlFamily ?? false;
+    var (text, values, :left) = _expand(
+      sql,
+      bindings,
+      placeholder,
+      isMySql
+          ? skipMySqlText
+          : dialect == SqlDialect.sqlite
+          ? _skipSqliteText
+          : skipText,
+    );
+    if (left > 0 && isMySql && sql.contains(r'\')) {
+      // As in [countPositional]: under `NO_BACKSLASH_ESCAPES` it is a letter.
+      final plain = _expand(
+        sql,
+        bindings,
+        placeholder,
+        (sql, i) => skipMySqlText(sql, i, backslashes: false),
+      );
+      if (plain.left == 0) {
+        (text, values, :left) = plain;
+      }
+    }
+    if (left > 0 && bindings is List<Object?>) {
+      throw ArgumentError(
+        'SQL expects ${values.length} positional binding(s) but '
+        '${bindings.length} were given.',
+      );
+    }
+    return (text, values);
+  }
+
+  /// [expand] with [skip] for [skipText], and how many of [bindings] found no
+  /// place.
+  static (String, List<Object?>, {int left}) _expand(
+    String sql,
+    Object? bindings,
     String Function(int index) placeholder,
+    int Function(String sql, int start) skip,
   ) {
     final positional = bindings is List<Object?> ? bindings : null;
     final named = bindings is Map<String, Object?> ? bindings : null;
     final values = <Object?>[];
+    final used = named == null ? null : <String>{};
     final numbered = placeholder(1) != '?';
     final length = sql.length;
     // What stays as it is goes over in runs: `sql[copied..i)` still has to.
@@ -45,9 +93,9 @@ final class SqlBindings {
     while (i < length) {
       switch (sql.codeUnitAt(i)) {
         // String literals, quoted identifiers and comments are copied
-        // verbatim: ' " ` - /
-        case 0x27 || 0x22 || 0x60 || 0x2d || 0x2f:
-          final end = skipText(sql, i);
+        // verbatim: ' " ` - / # [
+        case 0x27 || 0x22 || 0x60 || 0x2d || 0x2f || 0x23 || 0x5b:
+          final end = skip(sql, i);
           i = end > i ? end : i + 1;
         case 0x3f: // ?
           if (numbered && sql.startsWith('?', i + 1)) {
@@ -78,6 +126,7 @@ final class SqlBindings {
             final name = sql.substring(i + 1, end);
             if (named.containsKey(name)) {
               values.add(named[name]);
+              used!.add(name);
               put(placeholder(values.length), i, end);
               i = end;
               continue;
@@ -88,16 +137,16 @@ final class SqlBindings {
           i++;
       }
     }
-    if (positional != null && positionalIndex != positional.length) {
-      throw ArgumentError(
-        'SQL expects $positionalIndex positional binding(s) but ${positional.length} were given.',
-      );
-    }
+    final left =
+        (positional?.length ?? 0) -
+        positionalIndex +
+        (named?.length ?? 0) -
+        (used?.length ?? 0);
     if (copied == 0) {
-      return (sql, values);
+      return (sql, values, left: left);
     }
     put('', length, length);
-    return (out.toString(), values);
+    return (out.toString(), values, left: left);
   }
 
   /// The end of the string literal, quoted identifier or comment that starts
@@ -152,7 +201,7 @@ final class SqlBindings {
     if (!mysql) {
       return _countPositional(sql, _skipSqliteText);
     }
-    final escaped = _countPositional(sql, _skipMySqlText);
+    final escaped = _countPositional(sql, skipMySqlText);
     if (!sql.contains(r'\')) {
       return escaped;
     }
@@ -160,7 +209,7 @@ final class SqlBindings {
     // the mode: the reading with more placeholders refuses less.
     final plain = _countPositional(
       sql,
-      (sql, i) => _skipMySqlText(sql, i, backslashes: false),
+      (sql, i) => skipMySqlText(sql, i, backslashes: false),
     );
     return plain.$1 > escaped.$1 ? plain : escaped;
   }
@@ -194,7 +243,8 @@ final class SqlBindings {
 
   /// [skipText] as MySQL and MariaDB read it: a backslash escapes in a string,
   /// `#` begins a comment, `--` only before a blank, and `/*! ... */` is SQL.
-  static int _skipMySqlText(String sql, int start, {bool backslashes = true}) {
+  @internal
+  static int skipMySqlText(String sql, int start, {bool backslashes = true}) {
     int line() {
       final end = sql.indexOf('\n', start);
       return end == -1 ? sql.length : end;

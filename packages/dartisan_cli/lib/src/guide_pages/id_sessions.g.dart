@@ -129,10 +129,10 @@ Dengan beberapa isolate atau server, pakai `database` atau `redis` (atau
 driver `file` di satu mesin): driver `array` hanya memori satu isolate.
 `CreateSessionsTable` membuat tabel Laravel dan tidak berbuat apa-apa bila
 tabelnya sudah ada. Dengan driver `database`, tabelnya dibuat di
-`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Bila itu
-koneksi lain, rollback menghapus tabelnya hanya bila kosong. Bila berisi
-baris, tabelnya dibiarkan, dan log menyebut nama tabel, koneksinya, dan
-perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
+`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Rollback
+menghapus tabelnya hanya bila kosong, di koneksi mana pun. Bila berisi baris,
+tabelnya dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya (atau
+log, untuk koneksi tersendiri) menyebut perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
 memilih koneksi tersebut punya tabelnya di koneksi default dan migrasinya
 sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: request lalu
 gagal, dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from
@@ -141,9 +141,14 @@ koneksi default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
 menghapusnya.
 
 Seperti di Laravel, 2 dari 100 request membersihkan sesi yang kedaluwarsa.
-Pembersihan driver `database` adalah satu `DELETE` di request itu, di dalam
-transaksinya (sehingga `refreshDatabase` ikut me-rollback-nya bersama uji).
-Pembersihan driver `file` justru berjalan di background, satu per satu per
+Pembersihan driver `database` adalah satu `DELETE` di request itu (sehingga
+`refreshDatabase` ikut me-rollback-nya bersama uji). Request yang
+session-nya berada di dalam `DB.transaction`, misalnya yang dibuka sebuah
+middleware di sekeliling setiap route, tidak membersihkan dan
+menyerahkannya kepada request lain: pembersihan yang gagal akan ikut
+menggagalkan transaksi itu. Bila semua request begitu, hapus baris yang
+`last_activity`-nya lebih tua dari masa hidup session lewat tugas
+terjadwal. Pembersihan driver `file` justru berjalan di background, satu per satu per
 isolate, dalam putaran berisi paling banyak 2.000 berkas atau 250 ms,
 masing-masing melanjutkan dari posisi putaran sebelumnya, sehingga
 direktori dengan banyak sesi tidak pernah menahan request lain di isolate
@@ -257,6 +262,7 @@ final session = request.session;      // atau Session.current
 
 session.put('cart.items', ['a']);     // key bertitik bersarang, seperti di Laravel
 session.push('cart.items', 'b');
+session.put('cart.items.0', 'c');    // angka adalah tempat di dalam list
 session.get<String>('name', 'guest');
 session.pull<int>('hits');
 session.increment('views');
@@ -278,8 +284,16 @@ Atribut ditulis kembali setelah respons sebagai teks `serialize()`, dengan
 key Laravel untuk entri milik framework (`_token`, `_flash.old`,
 `_flash.new`, `_previous.url`), sehingga aplikasi Laravel yang membaca file
 atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
-yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`
-dan ditulis kembali tanpa perubahan.
+yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`,
+sebuah case dari enum sebagai `PhpEnum`, dan keduanya ditulis kembali. Case
+yang ada lebih dari sekali di session ditulis utuh setiap kali, sedangkan PHP
+merujuk ke yang pertama: Laravel membaca hal yang sama darinya, tetapi
+payload-nya lebih panjang.
+
+`forget('cart.0')` membiarkan nomor item lain di list itu, seperti `unset`
+di PHP. Satu hal berbeda dari PHP: setelah `forget` pada item terakhir,
+`push` di request yang sama memakai lagi nomornya, sedangkan PHP mengambil
+nomor berikutnya.
 
 Atribut yang array dan objeknya bersarang lebih dalam dari
 `phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session
@@ -406,7 +420,16 @@ dan Angular sebagai `X-XSRF-TOKEN`. Token yang hilang atau salah dijawab
 Webhook dan endpoint lain yang dipanggil tanpa session melewati pemeriksaan
 lewat `withSession(csrfExcept: ['webhooks/*'])`, atau pada route itu sendiri
 lewat `.withoutMiddleware(['csrf'])`; sekumpulan endpoint seperti itu juga
-bisa ditaruh di `api:` atau `then:`, di luar route web.
+bisa ditaruh di `api:` atau `then:`, di luar route web. Tanda `*` di dalam
+pola berarti teks apa saja (`'shops/*/webhook'`), dan pola yang diawali
+skema (`https://`, juga `http*://` dan `*://`) adalah pola untuk URL utuh
+(`'https://shop.test/webhooks/*'`).
+
+URL utuh memuat query-nya, seperti di Laravel, dan query bisa ditulis siapa
+saja: `'https://shop.test/*/webhook'` juga meloloskan `POST` ke
+`/account?next=/webhook` tanpa token. Letakkan `*` pada pola seperti itu di
+ujungnya, di belakang path. Pola lain hanya dicocokkan dengan path; Laravel
+mencarinya juga di URL utuh, sehingga di sana `'*webhook'` berakibat sama.
 
 ```html
 <form method="post" action="/profile">
@@ -630,8 +653,9 @@ JWT berlaku sampai masa berlakunya habis.
 
 ## Belum tercakup
 
-Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`; route polling bisa memakai
+Driver session `cookie`, `back()->withErrors()` (sebagai gantinya, panggil
+`session.flashErrors(...)` sebelum redirect), dan session blocking
+(`Route::block`; route polling bisa memakai
 [session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.
