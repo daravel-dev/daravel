@@ -34,6 +34,7 @@ import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
 import 'query_row.dart';
+import 'relation_map.dart';
 import 'relations.dart';
 
 part 'model_json.dart';
@@ -460,8 +461,10 @@ abstract base class Model extends _ModelHooks {
   );
   bool _attributesShared = false;
   // The same for [relations]: [_writableRelations] copies a shared map.
-  Map<String, Object?> _relations = <String, Object?>{};
-  bool _relationsShared = false;
+  // Most models have none: these share an empty one, which nobody changes.
+  RelationMap _relations = _noRelations;
+  bool _relationsShared = true;
+  static final RelationMap _noRelations = RelationMap();
 
   // Whether the model holds a row that was read, rather than one the
   // application made and set [exists] on.
@@ -568,9 +571,9 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// `_relations`, copied first when a view shares it.
-  Map<String, Object?> get _writableRelations {
+  RelationMap get _writableRelations {
     if (_relationsShared) {
-      _relations = Map<String, Object?>.of(_relations);
+      _relations = RelationMap.of(_relations);
       _relationsShared = false;
     }
     return _relations;
@@ -1962,8 +1965,8 @@ abstract base class Model extends _ModelHooks {
     }
     _attributes = Map<String, Object?>.of(fresh._attributes);
     syncOriginal();
-    _relations = <String, Object?>{};
-    _relationsShared = false;
+    _relations = _noRelations;
+    _relationsShared = true;
     return this;
   }
 
@@ -2466,7 +2469,8 @@ abstract base class Model extends _ModelHooks {
         );
       }
     }
-    copy._relations = Map<String, Object?>.of(_relations);
+    copy._relations = RelationMap.of(_relations);
+    copy._relationsShared = false;
     return copy;
   }
 

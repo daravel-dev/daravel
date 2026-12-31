@@ -456,11 +456,9 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   var appends = model._appendedNames;
   final relations = model._relations;
   // The one relation most models with any have, taken out of the map once.
-  final only = appends == null && relations.length == 1 && model.pivot == null
-      ? _entryOf(relations)
-      : null;
+  final only = appends == null && model.pivot == null ? relations.only : null;
   if (only != null
-      ? plan.relation(only.key).meets(attributes)
+      ? plan.relation(only).meets(attributes)
       : _namesMeet(model, plan, attributes, appends)) {
     assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
@@ -537,10 +535,10 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     throw StateError('Two members of one name');
   }
   if (only != null && !live) {
-    final relation = plan.relation(only.key);
-    if (shows == null ? relation.shown : shows(only.key)) {
+    final relation = plan.relation(only);
+    if (shows == null ? relation.shown : shows(only)) {
       out.writeKey(relation.key);
-      _writeRelation(only.value, out, plans);
+      _writeRelation(relations.first, out, plans);
     }
   } else if (relations.isNotEmpty) {
     relations.forEach((name, value) {
@@ -615,15 +613,7 @@ bool _namesMeet(
   return names.length != count || names.any(attributes.containsKey);
 }
 
-/// The entry of [relations], which has one: without the iterator that
-/// `entries.first` takes.
-MapEntry<String, Object?> _entryOf(Map<String, Object?> relations) {
-  late final MapEntry<String, Object?> entry;
-  relations.forEach((name, value) => entry = MapEntry(name, value));
-  return entry;
-}
-
-/// [_namesMeet] for one relation: without the iterator `keys.first` takes.
+/// [_namesMeet] for at most one relation: without the iterator `keys.first` takes.
 bool _isMet(
   Map<String, Object?> relations,
   _JsonPlan plan,
