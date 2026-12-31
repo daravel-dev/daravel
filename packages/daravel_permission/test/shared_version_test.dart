@@ -54,7 +54,11 @@ final class SwitchedStore implements CacheStore {
 
   /// The key whose write has no answer until [goesOn].
   String? hangs;
+  bool waits = false;
   final Completer<void> goesOn = Completer<void>();
+
+  /// The key whose write is done at once, and answered with [goesOn].
+  String? answersLate;
   final List<Future<void> Function()> late = [];
 
   Future<T> _write<T>(Future<T> Function() run, [String? key]) {
@@ -63,7 +67,14 @@ final class SwitchedStore implements CacheStore {
       throw const SocketException('Not this one');
     }
     if (key != null && key == hangs) {
-      return goesOn.future.then((_) => run());
+      waits = true;
+      return goesOn.future.then((_) {
+        hangs = null;
+        return _write(run, key);
+      });
+    }
+    if (key != null && key == answersLate) {
+      return run().then((done) => goesOn.future.then((_) => done));
     }
     if (down) {
       throw const SocketException('The store is down');
@@ -312,6 +323,76 @@ void main() {
       await a.shutdown();
       expect(tasks.names, isNot(contains(task)));
     });
+
+    test('the list, which goes too when its isolate has ended before the '
+        'store is back', () async {
+      final channel = LocalCoordinatorChannel(createStandardCoordinator());
+      final one = await server(shared: shared, coordinator: channel);
+      final other = await server(shared: shared, coordinator: channel);
+      expect(await admin(other), 200);
+      shared.down = true;
+      await expectLater(revoke(one), throwsA(isA<SocketException>()));
+      while (await admin(other) != 403) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await one.shutdown();
+      shared.down = false;
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('the list, which Laravel read again between two changes: the late '
+        'answer to the first does not stand for the second', () async {
+      shared.answersLate = list;
+      final first = revoke(a);
+      await gone();
+      shared.answersLate = null;
+      await shared.forever(list, 'a:0:{}');
+      shared.refuses = list;
+      await expectLater(revoke(a, id: 2), throwsA(isA<SocketException>()));
+      shared.goesOn.complete();
+      await first;
+      expect(await shared.get(list), isNotNull);
+
+      shared.refuses = null;
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    for (final (moment, during) in [
+      ('between two tries', false),
+      ('during one', true),
+    ]) {
+      test('the list, which a registrar closed $moment does not try '
+          'again', () async {
+        await a.run(() async {
+          final registrar = PermissionRegistrar(
+            PermissionRegistrar.current.config,
+            Cache.store,
+          );
+          final tasks = a.container.make<DetachedTasks>();
+          bool triesOn() =>
+              tasks.names.contains("Laravel's list of permissions");
+          during ? shared.hangs = list : shared.refuses = list;
+          final change = expectLater(
+            registrar.forgetCachedPermissions(),
+            throwsA(isA<SocketException>()),
+          );
+          if (during) {
+            while (!shared.waits) {
+              await Future<void>.delayed(Duration.zero);
+            }
+            await registrar.close();
+            shared.refuses = list;
+            shared.goesOn.complete();
+            await change;
+          } else {
+            await change;
+            expect(triesOn(), isTrue);
+            await registrar.close();
+          }
+          expect(triesOn(), isFalse);
+        });
+      });
+    }
 
     test('the list, which is given up after an hour with a line in the '
         'log', () async {
