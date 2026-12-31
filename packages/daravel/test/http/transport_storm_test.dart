@@ -12,11 +12,17 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/loop_patience.dart';
 import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
 const int _ms = 1000;
 const int _second = 1000 * _ms;
+
+/// `HTTP_MAX_QUEUE_DELAY`, and how long a line stands before it is known for
+/// that of a storm.
+const int _limit = 500 * _ms;
+const int _known = LoopPatience.burst * _limit;
 
 void main() {
   // A handler does its work before it waits for anything (0 parts), in one
@@ -33,40 +39,93 @@ void main() {
       for (final factor in [2, 5, 10])
         (factor: factor, work: work * _ms, parts: parts),
   ]) {
-    test('$factor times what fits, ${work ~/ _ms} ms each in $parts: who is '
-        'answered has waited for no longer than HTTP_MAX_QUEUE_DELAY, and who '
-        'is refused hears of it then', () async {
+    test(
+      '$factor times what fits, ${work ~/ _ms} ms each in $parts: once it is '
+      'known for a storm, who is answered has waited for no longer than '
+      'HTTP_MAX_QUEUE_DELAY, and who is refused hears of it then',
+      () async {
+        final storm = await _Storm.run(
+          rate: factor * _second / work,
+          work: work,
+          parts: parts,
+          length: 6 * _second,
+        );
+        printOnFailure('$storm');
+        final each = work + (parts + 20) * _Loop._hop;
+        // A turn of the event loop. The longest is that of a handful that is
+        // begun before it is known what one of them takes, with the next turn.
+        final turn = 5 * _ms + each;
+        final longest = 8 * each + turn;
+        expect(storm.requests.map((one) => one.status).toSet(), {200, 503});
+        // Nobody is refused before, as nobody is in a burst.
+        expect([
+          for (final one in storm.requests)
+            if (one.status == 503) one.due + one.waited,
+        ], everyElement(greaterThan(_known)));
+        // The line begins once more than a handful come in one turn.
+        expect([
+          for (final one in storm.requests)
+            if (one.status == 200 && one.begun! > _known + 16 * each)
+              one.begun! - one.came!,
+        ], everyElement(lessThanOrEqualTo(_limit)));
+        for (final status in [200, 503]) {
+          expect(storm.wait(status, 1), lessThan(_known + longest));
+          expect(
+            storm.wait(status, .5, from: _known),
+            lessThan(_limit + turn + each),
+          );
+          expect(
+            storm.wait(status, 1, from: _known),
+            lessThan(_limit + longest),
+          );
+        }
+        expect(storm.probes.map((one) => one.status), everyElement(200));
+        expect(storm.probeWait(.5), lessThan(turn + each));
+        expect(storm.probeWait(1), lessThan(longest));
+        // It has worked all the time, in the order in which they came.
+        expect(
+          storm.inTime(200) * each + storm.inTime(503) * _Exchange.refusal,
+          greaterThan(storm.length * .95),
+        );
+        expect(storm.begun, [...storm.begun]..sort());
+      },
+    );
+  }
+
+  for (final parts in [0, 1]) {
+    test('a burst is answered whole that takes longer than '
+        'HTTP_MAX_QUEUE_DELAY, 5 ms each in $parts', () async {
       final storm = await _Storm.run(
-        rate: factor * _second / work,
-        work: work,
+        rate: 40,
+        work: 5 * _ms,
         parts: parts,
-        length: 6 * _second,
+        length: 4 * _second,
+        burst: 200,
       );
       printOnFailure('$storm');
-      final each = work + (parts + 20) * _Loop._hop;
-      // A turn of the event loop. The longest is that of a handful that is
-      // begun before it is known what one of them takes, with the next turn.
-      final turn = 5 * _ms + each;
-      final longest = 8 * each + turn;
-      const limit = 500 * _ms;
-      expect(storm.requests.map((one) => one.status).toSet(), {200, 503});
-      expect([
-        for (final one in storm.requests)
-          if (one.status == 200) one.begun! - one.came!,
-      ], everyElement(lessThanOrEqualTo(limit)));
-      for (final status in [200, 503]) {
-        expect(storm.wait(status, .5), lessThan(limit + turn + each));
-        expect(storm.wait(status, 1), lessThan(limit + longest));
-      }
-      expect(storm.probes.map((one) => one.status), everyElement(200));
-      expect(storm.probeWait(.5), lessThan(turn + each));
-      expect(storm.probeWait(1), lessThan(longest));
-      // It has worked all the time, in the order in which they came.
-      expect(
-        storm.inTime(200) * each + storm.inTime(503) * _Exchange.refusal,
-        greaterThan(storm.length * .95),
+      expect(storm.requests.map((one) => one.status), everyElement(200));
+      expect(storm.wait(200, 1), greaterThan(2 * _limit));
+      expect(storm.probeWait(1), lessThan(50 * _ms));
+    });
+
+    test('one that takes longer than three times that is not, and ends with '
+        'it, 5 ms each in $parts', () async {
+      final storm = await _Storm.run(
+        rate: 40,
+        work: 5 * _ms,
+        parts: parts,
+        length: 4 * _second,
+        burst: 400,
       );
-      expect(storm.begun, [...storm.begun]..sort());
+      printOnFailure('$storm');
+      final refused = storm.requests.where((one) => one.status == 503);
+      // Of two seconds of work, and what came beside it.
+      expect(refused.length, inInclusiveRange(130, 170));
+      expect(storm.wait(503, 1), lessThan(_known + 50 * _ms));
+      expect(
+        refused.map((one) => one.due),
+        everyElement(lessThan(_Storm.burstAt + _known - _limit + 50 * _ms)),
+      );
     });
   }
 
@@ -188,15 +247,18 @@ final class _Storm {
   final List<_Exchange> probes = [];
   final List<int> begun = [];
 
+  /// When a [run]'s burst comes.
+  static const int burstAt = _second;
+
   /// [rate] requests a second for [length], each of which takes [work] of the
-  /// worker in [parts] (0: before the first `await`), and a health probe
-  /// every 100 ms.
+  /// worker in [parts] (0: before the first `await`), as many as [burst] more
+  /// in one go, and a health probe every 100 ms.
   static Future<_Storm> run({
     required double rate,
     required int work,
     required int length,
     int parts = 1,
-    Duration? maxQueueDelay = const Duration(milliseconds: 500),
+    int burst = 0,
   }) async {
     ServeClock.heldAt = 0;
     addTearDown(() => ServeClock.heldAt = null);
@@ -238,16 +300,19 @@ final class _Storm {
           port: 0,
           handleSignals: false,
           engine: 'batches',
-          maxQueueDelay: maxQueueDelay,
+          maxQueueDelay: const Duration(microseconds: _limit),
         ),
         kernel: app.kernel,
         logger: Logger(handlers: [MemoryHandler()]),
       );
       await server.start();
-      for (var n = 0; n * _second / rate < length; n++) {
-        storm.requests.add(
-          _Exchange('/work?n=$n', (n * _second / rate).round(), loop),
-        );
+      final dues = [
+        for (var n = 0; n * _second / rate < length; n++)
+          (n * _second / rate).round(),
+        for (var n = 0; n < burst; n++) burstAt,
+      ]..sort();
+      for (final (n, due) in dues.indexed) {
+        storm.requests.add(_Exchange('/work?n=$n', due, loop));
       }
       for (var due = 0; due < length; due += 100 * _ms) {
         storm.probes.add(_Exchange('/up', due, loop));
@@ -278,10 +343,12 @@ final class _Storm {
       .where((one) => one.status == status && one.due + one.waited <= length)
       .length;
 
-  /// For how long at most the given [share] of those who got [status] have
-  /// waited for it.
-  int wait(int status, double share) =>
-      _at(requests.where((one) => one.status == status), share);
+  /// For how long at most the given [share] of those who came at [from] or
+  /// later and got [status] have waited for it.
+  int wait(int status, double share, {int from = 0}) => _at(
+    requests.where((one) => one.status == status && one.due >= from),
+    share,
+  );
 
   int probeWait(double share) => _at(probes, share);
 

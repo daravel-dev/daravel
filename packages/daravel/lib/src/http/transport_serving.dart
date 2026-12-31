@@ -198,7 +198,7 @@ extension _TransportServing on ServerEngine {
         held.target,
         exempt: false,
         now: now,
-        heldUs: now - held.since,
+        waitedUs: now - held.since,
       );
     } catch (_) {
       // As for one that fails as a transport hands it over.
@@ -271,8 +271,8 @@ extension _TransportServing on ServerEngine {
       _stopping &&
       isWebSocketHandshake(exchange.method, exchange.protocolVersion, headers);
 
-  /// Answers [exchange], or refuses it: it is [now], and it was held for
-  /// [heldUs].
+  /// Answers [exchange], or refuses it: it is [now], and it has waited in
+  /// [_line] for [waitedUs], if at all.
   void _admit(
     ServerTransportExchange exchange,
     Headers headers,
@@ -280,13 +280,13 @@ extension _TransportServing on ServerEngine {
     String targetText, {
     required bool exempt,
     required int now,
-    int heldUs = 0,
+    int? waitedUs,
   }) {
     if (_isOver ||
         !exempt &&
-            _overloadedAt(now, heldUs) &&
+            _overloadedAt(now, waitedUs: waitedUs) &&
             !(_isLateHandshake(exchange, headers) && _takesLateHandshake())) {
-      _countShed(exchange.method, path, heldUs: heldUs);
+      _countShed(exchange.method, path, waitedUs: waitedUs);
       _answerEarly(
         exchange,
         HttpStatus.serviceUnavailable,

@@ -159,25 +159,29 @@ void main() {
       expect(worker.begun, _range(0, 22));
     });
 
-    test('and more again, once one in line was quick', () async {
+    test('and more again, once others were quick', () async {
       worker
         ..later = 2 * _ms
         ..come(20);
       await worker.drain();
       worker
         ..later = 0
-        ..waiting = 8;
-      for (final most in [4, 8, 8]) {
-        worker.come(1);
-        await worker.drain();
-        worker
-          ..waiting = 0
-          ..come(20);
-        final begun = worker.begun.length;
-        expect(worker.begun.sublist(begun - most), hasLength(most));
-        await worker.drain();
-        worker.waiting = 8;
-      }
+        ..come(20);
+      expect(worker.begun, _range(0, 22));
+      expect(await worker.turn(), hasLength(4));
+      expect(await worker.turn(), hasLength(8));
+      await worker.drain();
+      worker.come(20);
+      expect(worker.begun, _range(0, 48));
+    });
+
+    test('a turn has begun with the first of the next that come', () async {
+      worker.come(20);
+      await worker.drain();
+      worker
+        ..now += 1000 * _ms
+        ..come(100);
+      expect(await worker.turn(), hasLength(16));
     });
   });
 

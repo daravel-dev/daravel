@@ -1282,6 +1282,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     Duration? sendTimeout,
     this._refusal,
     this._refuses,
+    this.mayHaveWaited = false,
     this._closes,
     this._onHeard,
     this._connections,
@@ -1340,6 +1341,33 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// How many bytes of it were read here.
   int _bytes = 0;
+
+  /// Whether its first request may have waited for the connection to be
+  /// accepted, or handed on ([GracefulServerSocket.othersWait]). Those that
+  /// follow have not.
+  bool mayHaveWaited;
+
+  /// How long what was read last had lain in the system, in microseconds: until
+  /// the connection was accepted, or behind others in the event loop. `null`
+  /// where the system does not say. A system call, once for what was read.
+  int? get waitedUs {
+    if (!_isAskedWait) {
+      _isAskedWait = true;
+      _waitedUs = _sinceBytesUs;
+    }
+    return _waitedUs;
+  }
+
+  bool _isAskedWait = false;
+  int? _waitedUs;
+
+  /// Since the last bytes came (`tcpi_last_data_recv`, in milliseconds), by a
+  /// system that says that some did (`tcpi_bytes_received`): Linux.
+  int? get _sinceBytesUs => switch (_info) {
+    final info? when info.getUint64(128, Endian.host) > 0 =>
+      info.getUint32(52, Endian.host) * 1000,
+    _ => null,
+  };
 
   /// Whether the client sent more than the server has begun to answer: it was
   /// not told that its last answer was that, and closing the connection loses
@@ -1516,12 +1544,13 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// Asked only about a request that arrived whole, in one piece, on a
   /// connection where nothing else is to be answered ([_isAnswered]), and
   /// only while [_mayRefuse].
-  final Uint8List? Function(Uint8List request)? _refusal;
+  final Uint8List? Function(RequestFramingSocket connection, Uint8List request)?
+  _refusal;
 
-  /// Whether requests are refused at all just now, or always without it:
-  /// asked first, so that a request costs next to nothing more while none
-  /// is.
-  final bool Function()? _refuses;
+  /// Whether requests are refused at all just now, or what this connection
+  /// brings is, or always without it: asked first, so that a request costs
+  /// next to nothing more while none is.
+  final bool Function(RequestFramingSocket connection)? _refuses;
 
   /// Whether a connection ends with the refusal, whose bytes say so: while the
   /// server stops.
@@ -1842,8 +1871,12 @@ final class RequestFramingSocket extends Stream<Uint8List>
           StreamTransformer<Uint8List, Uint8List>.fromHandlers(
             handleData: (bytes, sink) {
               _bytes += bytes.length;
+              _isAskedWait = false;
               if (_hasSent) {
                 _heardAgain++;
+                if (_framing._whole > 0) {
+                  mayHaveWaited = false;
+                }
               } else {
                 _hasSent = true;
                 _onFirst?.call(this);
@@ -1857,7 +1890,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
               }
               final whole = _framing._whole;
               final refusal = _refusal;
-              if (refusal == null || !(_refuses?.call() ?? true)) {
+              if (refusal == null || !(_refuses?.call(this) ?? true)) {
                 _unseen = 0;
                 _seenUs = _lastTickUs;
                 if (_framing.take(bytes) case final handed?) {
@@ -1873,7 +1906,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
               );
               if (isWhole) {
                 if (isAnswered && _mayRefuse) {
-                  if (refusal(bytes) case final answer?) {
+                  if (refusal(this, bytes) case final answer?) {
                     _unseen++;
                     _answers++;
                     _given++;

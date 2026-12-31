@@ -109,14 +109,10 @@ final class LoopLine<T> {
   /// those at work was begun in it: they may wait for a database, and nobody
   /// knows what the next ones do.
   void _learn(int nowUs) {
-    if (_begun < 1) {
-      return;
-    }
     final fit = _begun * turnUs ~/ math.max(1, nowUs - _sinceUs);
     if (fit < _begun) {
       _handful = math.max(1, fit);
-    } else if (fit >= 2 * _handful &&
-        (_begun == _handful || _handful < atOnce)) {
+    } else if (_begun == _handful && fit >= 2 * _handful) {
       _handful = math.min(most, 2 * _handful);
     }
   }
@@ -138,8 +134,7 @@ final class LoopLine<T> {
         now = _clock();
       }
     } finally {
-      if (_line.isNotEmpty || _begun > 0 && _handful < atOnce) {
-        // Or to learn from the last ones, that it may be more again.
+      if (_line.isNotEmpty) {
         _plan();
       } else if (_handful > atOnce) {
         _handful = atOnce;
