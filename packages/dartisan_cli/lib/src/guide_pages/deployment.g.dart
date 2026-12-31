@@ -1095,11 +1095,12 @@ come than are answered meanwhile, and everybody would wait longer and longer. So
   (1.5 seconds with the default), nobody is refused for it. A wait of less than
   a tenth of the limit (50 ms) is such a break: on a busy worker somebody waits
   for a few milliseconds at any moment.
-- After that, whoever comes is told right away: if those in line will take
-  longer than the limit, it gets the `503`. So those who are served have waited
-  for about as long as the limit says, and the others learn soon that they are
-  not. Whoever is in line stays there, unless its turn comes after one and a
-  half times the limit. All of this ends with the line, or with such a break.
+- After that, as soon as one has to wait for longer than the limit, whoever
+  comes is told right away: if those in line will take longer than the limit, it
+  gets the `503`. So those who are served have waited for about as long as the
+  limit says, and the others learn soon that they are not. Whoever is in line
+  stays there, unless its turn comes after one and a half times the limit. All of
+  this ends with the line, or with such a break.
 
 A request has waited for as long as the worker was late when it read it, and
 since then. A timer measures how late that is. It ticks every 5 ms while
@@ -1236,16 +1237,17 @@ drains in this order:
    files for: a quarter of the limit (`ulimit -n`) stays free for the
    application. Whoever is left is reset. In a storm that can be thousands
    of requests. The oldest are served, as long as the server keeps up and
-   half of the time that was left has not gone by. Once a request in line
-   has waited too long by `HTTP_MAX_QUEUE_DELAY`, or that half is over, or
-   no more time is left than it takes to refuse the others (reckoned from
-   what it cost to accept their connections and from how late the event loop
-   is), it starts none of them any more: all others get their `503` with
-   `Retry-After` at once, also when the server could have served some of them
-   later. The connections accepted just before, whose request is still on its
-   way, are kept and answered, for up to `ServeOptions.drainGrace` (250 ms by
-   default, bounded by `SHUTDOWN_TIMEOUT`). What has arrived by then is still
-   read and answered, also on a machine that is late with it.
+   half of the time that was left has not gone by. Once it had to refuse a
+   request for `HTTP_MAX_QUEUE_DELAY` (other than one that came behind too
+   many others), or that half is over, or no more time is left than it takes
+   to refuse the others (reckoned from what it cost to accept their
+   connections and from how late the event loop is), it starts none of them
+   any more: all others get their `503` with `Retry-After` at once, also when
+   the server could have served some of them later. The connections accepted
+   just before, whose request is still on its way, are kept and answered, for
+   up to `ServeOptions.drainGrace` (250 ms by default, bounded by
+   `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,
+   also on a machine that is late with it.
 3. Every response during the drain carries `Connection: close`, so a
    keep-alive client opens its next connection elsewhere instead of
    sending it on one about to close.

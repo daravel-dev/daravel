@@ -1172,12 +1172,13 @@ dijawab, dan semuanya akan menunggu makin lama. Karena itu
   dengan default), tidak satu pun ditolak karenanya. Waktu tunggu yang kurang
   dari sepersepuluh batas (50 ms) terhitung jeda: di worker yang sibuk selalu
   ada yang menunggu beberapa milidetik.
-- Sesudah itu, siapa pun yang datang langsung diberi tahu: bila yang sudah
-  mengantre akan butuh waktu lebih lama dari batas, ia mendapat `503`. Jadi yang
-  dilayani sudah menunggu kira-kira selama batas itu, dan yang lain segera tahu
-  bahwa mereka tidak dilayani. Siapa pun yang sudah mengantre tetap di sana,
-  kecuali bila gilirannya baru tiba sesudah satu setengah kali batas. Semua ini
-  berakhir bersama antreannya, atau dengan jeda seperti itu.
+- Sesudah itu, begitu ada yang harus menunggu lebih lama dari batas, siapa pun
+  yang datang langsung diberi tahu: bila yang sudah mengantre akan butuh waktu
+  lebih lama dari batas, ia mendapat `503`. Jadi yang dilayani sudah menunggu
+  kira-kira selama batas itu, dan yang lain segera tahu bahwa mereka tidak
+  dilayani. Siapa pun yang sudah mengantre tetap di sana, kecuali bila gilirannya
+  baru tiba sesudah satu setengah kali batas. Semua ini berakhir bersama
+  antreannya, atau dengan jeda seperti itu.
 
 Lama menunggu sebuah request adalah keterlambatan worker saat membacanya,
 ditambah waktu sejak itu. Keterlambatan itu diukur sebuah timer yang berdetak
@@ -1321,13 +1322,14 @@ server menguras koneksinya dengan urutan berikut:
    file yang masih bisa dibuka: seperempat batasnya (`ulimit -n`) tetap
    kosong untuk aplikasi. Sisanya di-reset. Saat badai jumlahnya bisa ribuan
    request. Yang datang paling awal dilayani, selama server masih sanggup dan
-   separuh waktu yang tersisa belum lewat. Begitu satu request di antrean
-   sudah menunggu terlalu lama menurut `HTTP_MAX_QUEUE_DELAY`, atau separuh
-   waktu itu habis, atau sisa waktunya tinggal cukup untuk menolak yang lain
-   (diperkirakan dari lamanya menerima koneksi mereka dan dari keterlambatan
-   event loop), tidak ada lagi yang mulai dikerjakan: semua sisanya langsung
-   mendapat `503` dengan `Retry-After`, juga bila sebagian sebenarnya masih
-   bisa dilayani kemudian. Koneksi yang baru saja diterima dan request-nya
+   separuh waktu yang tersisa belum lewat. Begitu server harus menolak satu
+   request karena `HTTP_MAX_QUEUE_DELAY` (selain yang datang di belakang
+   terlalu banyak request lain), atau separuh waktu itu habis, atau sisa
+   waktunya tinggal cukup untuk menolak yang lain (diperkirakan dari lamanya
+   menerima koneksi mereka dan dari keterlambatan event loop), tidak ada lagi
+   yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
+   `Retry-After`, juga bila sebagian sebenarnya masih bisa dilayani
+   kemudian. Koneksi yang baru saja diterima dan request-nya
    masih dalam perjalanan tetap dipertahankan dan dijawab, paling lama
    `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi `SHUTDOWN_TIMEOUT`).
    Request yang sudah tiba saat itu tetap dibaca dan dijawab, juga di mesin
