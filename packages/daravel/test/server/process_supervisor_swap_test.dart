@@ -764,18 +764,22 @@ void main() {
         expect(await told(), [false, port, port + 1]);
       });
 
-      test('not, with a warning, when that fails in a way nobody '
-          'expects', () async {
-        var asked = 0;
-        manager
-          ..holder = (() async => first(stops: true, ports: []))
-          ..takeReport = () async =>
-              asked++ == 0 ? null : throw StateError('no lock');
-        await manager.start();
-        await pumpUntil(() => log.isNotEmpty);
-        expect(log, [allOf(contains('serve:swap'), contains('no lock'))]);
-        expect(children.map((child) => child.exited), [false, false]);
-      });
+      for (final error in [
+        StateError('no lock'),
+        const FileSystemException('no lock'),
+      ]) {
+        test('not, with a warning, when that fails in a way nobody '
+            'expects (${error.runtimeType})', () async {
+          var asked = 0;
+          manager
+            ..holder = (() async => first(stops: true, ports: []))
+            ..takeReport = () async => asked++ == 0 ? null : throw error;
+          await manager.start();
+          await pumpUntil(() => log.isNotEmpty);
+          expect(log, [allOf(contains('serve:swap'), contains('no lock'))]);
+          expect(children.map((child) => child.exited), [false, false]);
+        });
+      }
 
       test('also when that one told nothing of itself at the first '
           'look', () async {
@@ -804,6 +808,37 @@ void main() {
         expect(timers.where((timer) => timer.isActive), isNotEmpty);
         await manager.stop();
         expect(timers.where((timer) => timer.isActive), isEmpty);
+        expect(manager.report, isNull);
+      });
+
+      test('no more when it is stopped while it takes it: the next server has '
+          'it', () async {
+        final taking = Completer<void>();
+        final isStopped = Completer<void>();
+        var takes = 0;
+        manager.takeReport = () async {
+          if (takes++ == 0) {
+            return null;
+          }
+          final taken = await open();
+          taking.complete();
+          await isStopped.future;
+          return taken;
+        };
+        await manager.start();
+        await before.close();
+        await taking.future;
+        await manager.stop();
+        isStopped.complete();
+        final next = await SwapReport.open(
+          base.path,
+          port: port,
+          limit: Duration.zero,
+          logger: Logger(minimumLevel: .critical),
+          wait: const Duration(seconds: 5),
+        );
+        addTearDown(() => next?.close());
+        expect(next, isNotNull);
         expect(manager.report, isNull);
       });
 
