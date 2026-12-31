@@ -605,7 +605,7 @@ abstract class QueryGrammar {
   /// written, numbered per parent by the names they have, those of each
   /// parent numbered past the group's offset and up to its offset + limit
   /// kept, in the order of their number (Laravel's `compileGroupLimit`).
-  /// The query's own limit and offset are the group's (`getPerParent`
+  /// The query's own limit and offset are the group's (`readPerParent`
   /// moves them there), so it has none of its own left.
   ///
   /// Numbered over the rows rather than beside the selection: a window

@@ -396,11 +396,14 @@ class HasMany<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.values, _batchSize)) {
       final query = _batchQuery(batch, db);
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
-      for (final model in await query.getPerParent(
+      final (scoped, sent) = query.readPerParent(
         partition: foreignKey,
         key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
-      )) {
+      );
+      final models = scoped.modelsOf(await sent.getRows());
+      for (final model
+          in models is ModelCollection<R> ? models : await models) {
         grouped
             .putIfAbsent(keys.of(model.attributes[foreignKey]), () => <R>[])
             .add(model);
@@ -676,11 +679,14 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
-      for (final model in await query.getPerParent(
+      final (scoped, sent) = query.readPerParent(
         partition: ownerKey,
         key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
-      )) {
+      );
+      final models = scoped.modelsOf(await sent.getRows());
+      for (final model
+          in models is ModelCollection<R> ? models : await models) {
         byKey[keys.of(model.attributes[ownerKey])] = model;
       }
     }
@@ -831,7 +837,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         parents.first.modelDefinition,
       );
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
-      for (final model in await query.getPerParent(
+      final (scoped, sent) = query.readPerParent(
         partition: 'pivot_$foreignPivotKey',
         key: '${related.table}.${related.primaryKey}',
         // As Laravel's shouldSelect: the pivot columns whatever was selected.
@@ -839,7 +845,10 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
           Relation.qualifySelect(b, related.table);
           Relation._keepAliases(b, related.table, _pivotSelect);
         },
-      )) {
+      );
+      final models = scoped.modelsOf(await sent.getRows());
+      for (final model
+          in models is ModelCollection<R> ? models : await models) {
         grouped
             .putIfAbsent(keys.of(model.pivot?[foreignPivotKey]), () => <R>[])
             .add(model);
@@ -1305,7 +1314,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
-      for (final model in await query.getPerParent(
+      final (scoped, sent) = query.readPerParent(
         partition: throughKeyAlias,
         key: '${related.table}.${related.primaryKey}',
         keep: (b) {
@@ -1314,7 +1323,10 @@ class HasManyThrough<R extends Model> extends Relation<R> {
             '$throughTable.$firstKey as $throughKeyAlias',
           ]);
         },
-      )) {
+      );
+      final models = scoped.modelsOf(await sent.getRows());
+      for (final model
+          in models is ModelCollection<R> ? models : await models) {
         grouped
             .putIfAbsent(
               keys.of(model.attributes[throughKeyAlias]),
@@ -1618,11 +1630,14 @@ final class MorphTo extends Relation<Model> {
       for (final batch in Relation.chunk(ids, 500)) {
         final query = definition.query(db: db).whereIn(key, batch);
         refuseFuture(constraint?.call(query) as Object?);
-        for (final model in await query.getPerParent(
+        final (scoped, sent) = query.readPerParent(
           partition: key,
           key: '${query.tableName}.${definition.primaryKey}',
           keep: (b) => Relation.keepColumns(b, query.tableName, [key]),
-        )) {
+        );
+        final models = scoped.modelsOf(await sent.getRows());
+        for (final model
+            in models is ModelCollection<Model> ? models : await models) {
           byKey['${model.attributes[key]}'] = model;
         }
       }

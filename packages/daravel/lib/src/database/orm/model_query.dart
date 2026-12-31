@@ -1602,7 +1602,9 @@ final class ModelQuery<T extends Model> implements Subquery {
     return scoped._hydrateAll(await scoped._compiled().getRows());
   }
 
-  /// [get] for an eager-load batch of many parents. [keep] adds the
+  /// The query for an eager-load batch of many parents, ready to be sent, and
+  /// the one that makes the models of its rows ([modelsOf]): the relation
+  /// waits for the rows itself, with no future between. [keep] adds the
   /// columns the relation matches its rows on to the query once its global
   /// scopes are applied, which may have replaced the selection. A limit or
   /// offset the query has then holds for each value of the column named
@@ -1611,11 +1613,11 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// the related key, qualified, in the direction of its last order. A
   /// union or a row lock with a limit is refused before the query runs.
   @internal
-  Future<ModelCollection<T>> getPerParent({
+  (ModelQuery<T>, QueryBuilder) readPerParent({
     required String partition,
     required String key,
     required void Function(QueryBuilder query) keep,
-  }) async {
+  }) {
     final scoped = _applyScopes();
     keep(scoped.builder);
     final query = scoped._compiled();
@@ -1644,8 +1646,14 @@ final class ModelQuery<T extends Model> implements Subquery {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.getRows());
+    return (scoped, query);
   }
+
+  /// The models of [rows], read with this query: at once where nothing more
+  /// is to be waited for.
+  @internal
+  FutureOr<ModelCollection<T>> modelsOf(List<Map<String, Object?>> rows) =>
+      _hydrateAll(rows);
 
   /// Selects every column of the table at most once in [ast], ahead of a
   /// limit per parent: the rows become a derived table, which refuses two

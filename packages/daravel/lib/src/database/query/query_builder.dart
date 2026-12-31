@@ -1354,7 +1354,7 @@ final class QueryBuilder implements Subquery {
   }) async {
     final executor =
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);
-    // An eager load's limit per parent (ModelQuery.getPerParent).
+    // An eager load's limit per parent (ModelQuery.readPerParent).
     final grouped = _ast.groupLimit != null;
     if (grouped) {
       await _requireWindowFunctions(executor);
