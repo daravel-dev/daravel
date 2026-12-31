@@ -897,11 +897,15 @@ abstract base class Model extends _ModelHooks {
       return const {};
     }
     final definition = modelDefinition;
-    return {
-      for (final entry in _attributes.entries)
-        if (_unsure.contains(entry.key) || _differs(definition, entry.key, row))
-          entry.key: _copied(entry.value),
-    };
+    final unsure = _unsure;
+    final changes = <String, Object?>{};
+    // Not by its entries, each of which would be an object.
+    _attributes.forEach((key, value) {
+      if (unsure.contains(key) || _differs(definition, key, row)) {
+        changes[key] = _copied(value);
+      }
+    });
+    return changes;
   }
 
   /// [copies] of attributes for a statement: with the list or map the
@@ -941,8 +945,13 @@ abstract base class Model extends _ModelHooks {
     if (original == null && !state.containsKey(key)) {
       return false;
     }
+    // The deep equality asks for four kinds of collection first, and nearly
+    // every column holds none.
     if (identical(attribute, original) ||
-        const DeepCollectionEquality().equals(attribute, original)) {
+        switch (attribute) {
+          String() || num() || bool() || DateTime() => attribute == original,
+          _ => const DeepCollectionEquality().equals(attribute, original),
+        }) {
       return true;
     }
     if (attribute == null || original == null) {
@@ -1316,13 +1325,16 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (exists && _hasUnsaved) {
-      _requireKey();
-    }
     if (_unheard) {
+      // The key is asked for below.
       await null;
-    } else if (!await _fire(ModelEvent.saving)) {
-      return false;
+    } else {
+      if (exists && _hasUnsaved) {
+        _requireKey();
+      }
+      if (!await _fire(ModelEvent.saving)) {
+        return false;
+      }
     }
     if (!exists) {
       if (restoring) {
@@ -1602,8 +1614,18 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Whether a save has something to write ([_changesToRow]).
-  bool get _hasUnsaved =>
-      _unsure.any(_attributes.containsKey) || _attributes.keys.any(_isUnsaved);
+  bool get _hasUnsaved {
+    final unsure = _unsure;
+    if (unsure.isNotEmpty && unsure.any(_attributes.containsKey)) {
+      return true;
+    }
+    final row = _row;
+    if (identical(_attributes, row)) {
+      return false;
+    }
+    final definition = modelDefinition;
+    return _attributes.keys.any((key) => _differs(definition, key, row));
+  }
 
   /// Whether the model holds a value for [key] that the row does not.
   bool _isUnsaved(String key) =>
