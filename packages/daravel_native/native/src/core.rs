@@ -186,6 +186,10 @@ impl Core {
     /// each that waits, and again, as long as there is room.
     fn serve(&mut self) {
         for _ in 0..ROUNDS {
+            // As nearly always.
+            if self.queue.is_empty() {
+                break;
+            }
             let mut round = self.queue.round();
             loop {
                 let cx = cx!(self);
