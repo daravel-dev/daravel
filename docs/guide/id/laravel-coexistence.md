@@ -172,6 +172,12 @@ berjalan satu kali untuk masing-masing; dalam kasus yang jarang, pada
 penyimpanan lock selain `database`, hanya yang lebih lama dari dua dispatch
 yang dibuat bersamaan yang berjalan.
 
+**Rate limit.** Middleware `throttle` dan `RateLimiter` tiap aplikasi menghitung
+sendiri-sendiri, juga di satu cache store: batas 5 login per menit menjadi 5 di
+masing-masing selama keduanya melayani endpoint itu. Biarkan satu aplikasi saja
+yang melayaninya, atau hitung dengan [`Redis.throttle`](redis.md), yang dibagi
+keduanya.
+
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel
 membawa command yang di-serialize PHP, sedangkan payload Daravel membawa job

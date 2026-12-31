@@ -158,6 +158,11 @@ the newest, until they are upgraded too, and a burst dispatched by both can
 run once for each; in rare cases, on a lock store other than `database`, only
 the older of two dispatches made at once runs.
 
+**Rate limits.** The `throttle` middleware and `RateLimiter` of each application
+keep their own counts, also on one cache store: a limit of 5 logins a minute is
+5 in each while both answer that endpoint. Let one of them answer it, or count
+with [`Redis.throttle`](redis.md), which both share.
+
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a
 registered Dart job. Daravel workers recognise Laravel jobs and skip them
