@@ -5,30 +5,9 @@ on:
 permissions:
   contents: read
 jobs:
-  proof:
+  socket:
     runs-on: macos-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
-        with:
-          sdk: stable
-      - name: What dart:io says, alone
-        run: |
-          dart bench/zz_mac/shutdown_read.dart || echo "exit $?"
-      - run: dart pub get
-      - name: The contract, with the case left out for dart:io
-        run: |
-          cd packages/daravel_native
-          dart test --reporter=expanded test/core/raw_socket_contract_test.dart
-  rest:
-    runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       DARAVEL_CI_SHARD: 4
       DARAVEL_CI_SHARDS: 4
@@ -43,41 +22,17 @@ jobs:
         with:
           sdk: stable
       - run: dart pub get
-      - name: What shard 4 had not reached
+      - name: The profile tests
         run: |
-          shard_files() {
-            find test -name '*_test.dart' | LC_ALL=C sort |
-              awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1'
-          }
-          red=""
-          for pkg in packages/daravel_native packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
-            [ -d "$pkg/test" ] || continue
-            files=$(cd "$pkg" && shard_files)
-            if [ -z "$files" ]; then echo "== $pkg: no file"; continue; fi
-            echo "== $pkg ($(echo "$files" | wc -l) files)"
-            (cd "$pkg" && dart test --reporter=expanded $files) || red="$red $pkg"
-          done
-          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
-      - name: The socket step of shard 4, the small packages
+          cd packages/dartisan_cli
+          dart test --reporter=expanded test/profile_command_test.dart
+      - name: The socket step of shard 4, packages/daravel
         if: ${{ !cancelled() }}
         env:
           DARAVEL_TEST_TRANSPORT: socket
         run: |
-          shard_files() {
-            find test -name '*_test.dart' | LC_ALL=C sort |
-              awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1'
-          }
-          red=""
-          for pkg in packages/daravel_test packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp; do
-            files=$(cd "$pkg" && shard_files)
-            if [ -z "$files" ]; then echo "== $pkg: no file"; continue; fi
-            echo "== $pkg ($(echo "$files" | wc -l) files)"
-            (cd "$pkg" && dart test --reporter=expanded $files) || red="$red $pkg"
-          done
-          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
-      - name: The bundle, and its smoke test
-        if: ${{ !cancelled() }}
-        run: |
-          cd apps/daravel_starter
-          dart build cli -t bin/server.dart -o build/server
-          dart run tool/smoke.dart
+          cd packages/daravel
+          files=$(find test -name '*_test.dart' | LC_ALL=C sort |
+            awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1')
+          echo "== packages/daravel (shard 4 of 4, $(echo "$files" | wc -l) files)"
+          dart test --reporter=expanded $files

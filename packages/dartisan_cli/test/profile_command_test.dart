@@ -242,7 +242,13 @@ void main() {
   final key = Encrypter.generateKey();
 
   setUpAll(() async {
-    project = Directory.systemTemp.createTempSync('daravel_profile_');
+    // Its path has no link in it, as the working directory of a command never
+    // has: macOS keeps its temporary directories behind one.
+    project = Directory(
+      Directory.systemTemp
+          .createTempSync('daravel_profile_')
+          .resolveSymbolicLinksSync(),
+    );
     void write(String path, String content) => File(p.join(project.path, path))
       ..createSync(recursive: true)
       ..writeAsStringSync(content);
