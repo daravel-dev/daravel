@@ -17,6 +17,19 @@ import 'package:test/test.dart';
 import 'support/slow_clock.dart';
 import 'support/slow_to_close.dart';
 
+/// Opens files and closes them, a few in each turn of its event loop.
+Future<void> _opensAndCloses(Object? _) async {
+  while (true) {
+    final files = [
+      for (var n = 0; n < 20; n++) File('/proc/self/limits').openSync(),
+    ];
+    for (final file in files) {
+      file.closeSync();
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
 void main() {
   test('finish completes before listening', () async {
     final socket = await GracefulServerSocket.bind(
@@ -481,6 +494,21 @@ void main() {
       least: 600,
       most: 1024 - 100 - 256,
     );
+  }, testOn: 'linux');
+
+  test('files are counted while others of the process are closed', () async {
+    // So it is before Linux 6.2, in a server whose workers close connections.
+    final closing = [
+      for (var n = 0; n < 2; n++) await Isolate.spawn(_opensAndCloses, null),
+    ];
+    addTearDown(() {
+      for (final isolate in closing) {
+        isolate.kill();
+      }
+    });
+    for (var look = 0; look < 300; look++) {
+      expect(OpenFiles.listed(), greaterThan(0), reason: 'look $look');
+    }
   }, testOn: 'linux');
 
   test('no room is left when the look itself finds no file', () {

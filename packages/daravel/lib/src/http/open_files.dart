@@ -58,6 +58,13 @@ final class OpenFiles {
   static int _countOpen() {
     // Linux says how many since 6.2, and 0 before.
     final size = FileStat.statSync('/proc/self/fd').size;
-    return size > 0 ? size : Directory('/proc/self/fd').listSync().length;
+    return size > 0 ? size : listed();
   }
+
+  /// How many there are, counted by their names alone. To go behind each link
+  /// as well fails when another isolate closes one meanwhile, which [room]
+  /// would take for no file left.
+  @visibleForTesting
+  static int listed() =>
+      Directory('/proc/self/fd').listSync(followLinks: false).length;
 }
