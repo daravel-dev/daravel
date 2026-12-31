@@ -185,17 +185,28 @@ void main() {
     });
 
     test('asks for many rounds holds nothing up', () async {
-      final it = login();
-      ask(it, 10, offer);
-      // What this isolate does itself: the rounds are two seconds of work.
-      final time = OwnTime();
-      final answer = asked(
-        it,
-        11,
-        'r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=300000',
-      );
-      expect(time.elapsedMicroseconds, lessThan(100000));
-      expect(answer, isA<Future<Uint8List>>());
+      late PgLogin it;
+      late FutureOr<Uint8List>? answer;
+      final clock = Stopwatch()..start();
+      var tries = 0;
+      do {
+        it = login();
+        ask(it, 10, offer);
+        clock.reset();
+        // What this isolate does itself: the rounds are two seconds of work.
+        final time = OwnTime();
+        answer = asked(
+          it,
+          11,
+          // The client keeps what it worked out for a salt.
+          'r=rOprNGfwEbeRWgbNEkqOx,s=${base64.encode([7, tries])},i=300000',
+        );
+        expect(time.elapsedMicroseconds, lessThan(100000));
+        expect(answer, isA<Future<Uint8List>>());
+        // Nor does it wait here for somebody else to do it, which takes no
+        // processor time. A machine that halts holds up one, not all of ten.
+      } while (clock.elapsedMilliseconds >= 100 && ++tries < 10);
+      expect(tries, lessThan(10), reason: 'each was held up for 100 ms');
       // Nor may it go on while that is worked out.
       expect(() => ask(it, 12, 'v='), refuses('out of turn'));
       expect(() => ask(it, 0), refuses('without proving'));
