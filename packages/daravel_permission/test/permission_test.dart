@@ -841,6 +841,33 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test('a deleted model is given nothing, which the next one with its key '
+      'would hold', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await Role.create('admin');
+      await Permission.create('x');
+      final di = await user('Di');
+      await di.delete();
+      for (final give in [
+        () => di.assignRole('admin'),
+        () => di.syncRoles('admin'),
+        () => di.givePermissionTo('x'),
+        () => di.syncPermissions('x'),
+      ]) {
+        await expectLater(give(), throwsA(isA<ModelNotFoundException>()));
+      }
+      expect(await DB.table('model_has_roles').count(), 0);
+      expect(await DB.table('model_has_permissions').count(), 0);
+      await di.syncRoles(const <Object>[]);
+
+      // One made by hand for a row that is there is no deleted one.
+      final bo = await user('Bo');
+      await (User()..setAttr('id', bo.id)).assignRole('admin');
+      expect(await bo.getRoleNames(), ['admin']);
+    });
+  });
+
   test('a deleted role takes its assignments with it', () async {
     final app = await migrated();
     await app.run(() async {
