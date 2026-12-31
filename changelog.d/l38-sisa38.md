@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- `DaravelUri.withoutQuery('filter.status')` takes `status` out of `filter`, as `withQuery({'filter.status': ...})` puts it there and as Laravel's does. A key with dots took nothing out.
 - `Mail.to(...).queue(mail)` and `.later(delay, mail)`, and `Mail.queue`, of a mailable `with ShouldQueue` go by its own `queue`, `connection` and (for `queue`) `delay` where the call names none, as in Laravel. They were read by `send` only, and such a mail went to the default queue at once.
 - `daravel_teorion`: a required range is not satisfied by its declared name, which asks for nothing, and `validationRules` and `openApiParameters` name the parameters that a range reads instead of one that it does not. A filter declared by the name of an end (`'period_min'` beside a range `period`) keeps its own rule and is listed once.
 - `daravel_permission`: `assignRole` and `givePermissionTo` on a model that has been deleted wrote rows that nobody saw, and that a later model with the same key would hold (SQLite does not generate the key of a row that was saved a second time where the table was made with `id()`; a key that the application sets, or a table made without `AUTOINCREMENT`, may come again). They throw a `ModelNotFoundException`, as the syncs did for a row deleted meanwhile; Spatie writes nothing there either.
