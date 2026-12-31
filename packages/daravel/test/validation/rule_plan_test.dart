@@ -115,6 +115,7 @@ void main() {
 
     expect(await has(rules), isTrue);
     expect(await has({'a': 'nullable|in:x,y', 'b': 'array'}), isTrue);
+    expect(await has({'a': 'required|email|unique:users'}), isTrue);
     for (final no in <Map<String, Object>>[
       {},
       {'a.b': 'string'},
@@ -122,7 +123,6 @@ void main() {
       {'a': 'string', 'b*': 'string'},
       {'a': 'exclude'},
       {'a': 'exclude|string'},
-      {'a': 'email'},
       {'a': 'required_if:b,1'},
       {'a': 'string', 'b': Rules.string()},
       {
@@ -143,21 +143,25 @@ void main() {
       {'c': 'string', 'a': 'required'},
       {'a': 'required'},
       {'a': 'required', 'b': 'string', 'c': 'string'},
+      // Alike in the first and the last.
+      for (final middle in ['string', 'integer', 'boolean', 'numeric', 'list'])
+        {'a': 'required', 'b': middle, 'c': 'boolean'},
     ];
     for (var round = 0; round < 3; round++) {
       for (final rules in many) {
         final request = post({'a': 1, 'b': 'text', 'c': true});
+        final wrong = {
+          for (final MapEntry(:key, :value) in rules.entries)
+            if (value != 'required' &&
+                !(key == 'b' && value == 'string') &&
+                !(key == 'c' && value == 'boolean'))
+              key,
+        };
         try {
           final data = (await request.validate(rules)).toMap();
           expect(data.keys, rules.keys);
+          expect(wrong, isEmpty, reason: '$rules');
         } on ValidationException catch (error) {
-          final wrong = {
-            for (final MapEntry(:key, :value) in rules.entries)
-              if (value != 'required' &&
-                  !(key == 'b' && value == 'string') &&
-                  !(key == 'c' && value == 'boolean'))
-                key,
-          };
           expect(error.errors.keys.toSet(), wrong, reason: '$rules');
         }
       }

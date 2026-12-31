@@ -283,7 +283,7 @@ abstract class QueryGrammar {
     if (text == '*') {
       return text;
     }
-    if (_isIdentifier(text)) {
+    if (isIdentifier(text)) {
       return '$quoteOpen$text$quoteClose';
     }
     final alias = _alias.firstMatch(text);
@@ -430,9 +430,10 @@ abstract class QueryGrammar {
     return buffer.toString();
   }
 
-  // The same ASCII rule for bare names, aliases and qualified parts.
-  // Only the first character excludes digits.
-  static bool _isIdentifier(String text) {
+  /// The same ASCII rule for bare names, aliases and qualified parts.
+  /// Only the first character excludes digits.
+  @internal
+  static bool isIdentifier(String text) {
     if (text.isEmpty) {
       return false;
     }
@@ -451,7 +452,7 @@ abstract class QueryGrammar {
 
   String _quote(String part) {
     final trimmed = part.trim();
-    if (!_isIdentifier(trimmed)) {
+    if (!isIdentifier(trimmed)) {
       throw ArgumentError.value(part, 'identifier', 'Invalid SQL identifier');
     }
     return '$quoteOpen$trimmed$quoteClose';
@@ -1104,10 +1105,11 @@ abstract class QueryGrammar {
     }
     if (_texts case final texts? when !ignore && rows.length == 1) {
       final row = rows.first;
-      if (WriteTexts.bindingsOf(row) case final bindings?) {
+      final columns = List.filled(row.length, '');
+      if (WriteTexts.bindingsOf(row, columns) case final bindings?) {
         final sql = texts.insert(
           table,
-          row,
+          columns,
           null,
           () => _compileInsert(table, rows, ignore: false).sql,
         );
@@ -1155,10 +1157,11 @@ abstract class QueryGrammar {
     String idColumn,
   ) {
     if (_texts case final texts? when supportsReturning) {
-      if (WriteTexts.bindingsOf(row) case final bindings?) {
+      final columns = List.filled(row.length, '');
+      if (WriteTexts.bindingsOf(row, columns) case final bindings?) {
         final sql = texts.insert(
           table,
-          row,
+          columns,
           idColumn,
           () => _returning(
             _compileInsert(table, [row], ignore: false),
@@ -1217,14 +1220,15 @@ abstract class QueryGrammar {
   ) {
     final texts = _texts;
     final key = texts == null || locked != null ? null : KeyCondition.of(query);
-    final bindings = key == null || values.isEmpty
+    final columns = List.filled(key == null ? 0 : values.length, '');
+    final bindings = columns.isEmpty
         ? null
-        : WriteTexts.bindingsOf(values, key);
+        : WriteTexts.bindingsOf(values, columns, key);
     final sql = bindings == null
         ? null
         : texts!.update(
             query.table,
-            values,
+            columns,
             key!,
             () => _compileUpdateOf(null, query, values).sql,
           );

@@ -22,6 +22,7 @@ import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
 import 'sql_tokens.dart';
+import 'write_texts.dart';
 
 /// The type of [QueryBuilder.absent].
 final class _Absent {
@@ -95,9 +96,13 @@ final class QueryBuilder implements Subquery {
   /// The dialect of the connection the query runs on, read from its
   /// configuration; null for a driver Daravel does not name.
   @internal
-  SqlDialect? get dialect {
+  SqlDialect? get dialect => dialectIn(_db, _connection);
+
+  /// [dialect] of the queries on [connection] of [db].
+  @internal
+  static SqlDialect? dialectIn(DatabaseManager db, [String? connection]) {
     try {
-      return _db.dialectOf(_connection);
+      return db.dialectOf(connection);
     } on UnsupportedError {
       return null;
     }
@@ -1580,6 +1585,41 @@ final class QueryBuilder implements Subquery {
   Future<int> count([Object column = '*']) async =>
       (_numeric(await _aggregate('count', column)) ?? 0).toInt();
 
+  /// `where(column, value)`, and `where(except, '<>', excepted)` where [except]
+  /// is given, `.count()` on [table] of [db]: what `exists` and `unique` ask
+  /// with every request, without a query made for it. The rows are for
+  /// [countIn]. The values are texts or numbers.
+  @internal
+  static Future<List<Map<String, Object?>>> countRowsWith(
+    DatabaseManager db,
+    String table,
+    String column,
+    Object value, [
+    String? except,
+    Object? excepted,
+  ]) {
+    Future<List<Map<String, Object?>>> ask(QueryExecutor executor) {
+      final dialect = executor.dialect;
+      final sql = WriteTexts.of(dialect).count(table, column, except, () {
+        final query = QueryBuilder(db, table)..where(column, value);
+        if (except != null) {
+          query.where(except, '<>', excepted);
+        }
+        query._ast.aggregate = const AggregateClause('count', '*');
+        return QueryGrammar.forDialect(dialect).compileSelect(query._ast).sql;
+      })!;
+      return executor.select(sql, [value, if (except != null) excepted]);
+    }
+
+    final ready = db.readyExecutor();
+    return ready == null ? db.executor().then(ask) : ask(ready);
+  }
+
+  /// The count in the [rows] of [countRowsWith].
+  @internal
+  static int countIn(List<Map<String, Object?>> rows) =>
+      rows.isEmpty ? 0 : (_numeric(rows.first['aggregate']) ?? 0).toInt();
+
   /// The sum of [column], `0` without rows (Laravel's `sum`: `$result ?: 0`).
   ///
   /// The type stays nullable for compatibility; it is never `null`.
@@ -2510,8 +2550,8 @@ final class QueryBuilder implements Subquery {
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) {
-    // Without a future of its own on a connection that is open: each model
-    // that is created comes this way.
+    // Without a future of its own on a connection that is open, as in
+    // [insertInto].
     final QueryExecutor? ready;
     try {
       _refuseConditions('insertGetId');
@@ -2525,6 +2565,36 @@ final class QueryBuilder implements Subquery {
       return Future<Object?>.error(error, stack);
     }
     return _insertGetId(ready, row, idColumn);
+  }
+
+  /// [insertGetId] into [table] of [db], for a model: without a query made for
+  /// it, on a connection that is open.
+  @internal
+  static Future<Object?> insertInto(
+    DatabaseManager db,
+    String table,
+    Map<String, Object?> row, {
+    required String idColumn,
+    String? connection,
+  }) {
+    final QueryExecutor? ready;
+    try {
+      ready = db.readyExecutor(connection);
+      if (ready != null &&
+          ready.dialect != SqlDialect.sqlite &&
+          !idColumn.contains('.')) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileInsertGetId(table, row, idColumn);
+        return ready.insertGetId(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future<Object?>.error(error, stack);
+    }
+    return QueryBuilder(
+      db,
+      table,
+      connection: connection,
+    )._insertGetId(ready, row, idColumn);
   }
 
   /// [insertGetId] on SQLite, or on a connection that has to be opened:

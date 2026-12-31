@@ -8,6 +8,7 @@ import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
 import '../database/run_at_once.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -3913,10 +3914,8 @@ final class ExcludeRule extends Rule {
 // Database
 // ---------------------------------------------------------------------------
 
-final RegExp _identifierPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
-
 String _identifier(String identifier) {
-  if (!_identifierPattern.hasMatch(identifier)) {
+  if (!QueryGrammar.isIdentifier(identifier)) {
     throw ArgumentError.value(
       identifier,
       'identifier',
@@ -3928,7 +3927,9 @@ String _identifier(String identifier) {
 
 /// `table` or `schema.table`, as Laravel's `parseTable` allows.
 String _table(String table) {
-  table.split('.').forEach(_identifier);
+  if (!QueryGrammar.isIdentifier(table)) {
+    table.split('.').forEach(_identifier);
+  }
   return table;
 }
 
@@ -4063,17 +4064,30 @@ final class UniqueRule extends Rule {
     // A list or a map from the request: Laravel's `where` binds the first
     // value of it, flattened (`Builder::flattenValue`); an empty one matches
     // nothing. Binding the list itself failed (a 500).
-    var query = db.table(_table(table));
-    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(query));
+    final from = _table(table);
+    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(db));
     if (value == _noMatch) {
       return null;
     }
-    // The builder quotes identifiers for the connection's dialect.
-    query = query.where(_identifier(col), value);
     final ignoreFrom = this.ignoreFrom;
     final skipped = ignoreFrom != null
         ? _ofField(c, _Reading.key, ignoreFrom, skippedKey)
         : ignored;
+    if (constraints.isEmpty &&
+        _isPlain(value) &&
+        (skipped == null || _isPlain(skipped))) {
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
+        _identifier(col),
+        value!,
+        skipped == null ? null : _identifier(idColumn),
+        skipped,
+      );
+      return QueryBuilder.countIn(rows) > 0 ? 'unique' : null;
+    }
+    // The builder quotes identifiers for the connection's dialect.
+    var query = db.table(from).where(_identifier(col), value);
     if (skipped != null) {
       query = query.where(_identifier(idColumn), '<>', skipped);
     }
@@ -4103,7 +4117,11 @@ Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
   _ => value,
 };
 
-bool _isMySql(QueryBuilder query) => query.dialect?.isMySqlFamily ?? false;
+/// Whether a query with [value] has the same text as with any other.
+bool _isPlain(Object? value) => value is String || value is num;
+
+bool _isMySql(DatabaseManager db) =>
+    QueryBuilder.dialectIn(db)?.isMySqlFamily ?? false;
 
 /// Laravel's `Builder::flattenValue` for `where`: a list or a map gives its
 /// first value, depth first; an empty one gives [_noMatch]. Other values
@@ -4183,8 +4201,8 @@ final class ExistsRule extends Rule {
       final Map<Object?, Object?> map => map.values.toList(),
       final other => other,
     };
-    final query = db.table(_table(table));
-    final mysql = _isMySql(query);
+    final from = _table(table);
+    final mysql = _isMySql(db);
     if (value is List<Object?>) {
       // 13.x validateExists (1039-1059) and getMultiCount: every distinct
       // value (array_unique compares as text) must be found, counted with
@@ -4217,13 +4235,23 @@ final class ExistsRule extends Rule {
         return null;
       }
       final found = await _constrained(
-        query.whereIn(_identifier(col), [...distinct.values]),
+        db.table(from).whereIn(_identifier(col), [...distinct.values]),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
+    final bound = _bindable(value, mysql: mysql);
+    if (constraints.isEmpty && _isPlain(bound)) {
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
+        _identifier(col),
+        bound!,
+      );
+      return QueryBuilder.countIn(rows) > 0 ? null : 'exists';
+    }
     final count = await _constrained(
-      query.where(_identifier(col), _bindable(value, mysql: mysql)),
+      db.table(from).where(_identifier(col), bound),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

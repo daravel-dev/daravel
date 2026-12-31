@@ -12,6 +12,8 @@ import 'query_ast.dart';
 /// own, so the grammar compiles those each time. A kept text is asked for by
 /// all it is made of: the dialect, the table as written, the columns in their
 /// order, the column returned and the columns of the condition.
+///
+/// So is the count that `exists` and `unique` ask for in front of a write.
 @internal
 final class WriteTexts {
   WriteTexts._();
@@ -31,6 +33,7 @@ final class WriteTexts {
   final Map<String, List<_Kept>> _inserts = {};
   final Map<String, List<_Kept>> _updates = {};
   final Map<String, List<_Kept>> _deletes = {};
+  final Map<String, List<_Kept>> _counts = {};
 
   /// Forgets every text of every dialect.
   @visibleForTesting
@@ -40,36 +43,59 @@ final class WriteTexts {
   @visibleForTesting
   static int get length => [
     for (final texts in _of.values)
-      for (final sort in [texts._inserts, texts._updates, texts._deletes])
+      for (final sort in [
+        texts._inserts,
+        texts._updates,
+        texts._deletes,
+        texts._counts,
+      ])
         for (final kept in sort.values) kept.length,
   ].fold(0, (sum, length) => sum + length);
 
-  /// The insert of [row] into [table] returning [returning], from [compile]
+  /// The insert of [columns] into [table] returning [returning], from [compile]
   /// when it is not known; null with a JSON path among the columns, as for
   /// [update]. No value of either may be SQL itself ([bindingsOf]).
   String? insert(
     String table,
-    Map<String, Object?> row,
+    List<String> columns,
     String? returning,
     String Function() compile,
-  ) => _text(_inserts, table, row.keys, returning, null, compile);
+  ) => _text(_inserts, table, columns, returning, null, compile);
 
-  /// The update of [table] that sets the columns of [values] where [key].
+  /// The update of [table] that sets [columns] where [key].
   String? update(
     String table,
-    Map<String, Object?> values,
+    List<String> columns,
     KeyCondition key,
     String Function() compile,
-  ) => _text(_updates, table, values.keys, key.column, key.isNull, compile);
+  ) => _text(_updates, table, columns, key.column, key.isNull, compile);
 
   /// The delete from [table] where [key].
   String delete(String table, KeyCondition key, String Function() compile) =>
       _text(_deletes, table, const [], key.column, key.isNull, compile)!;
 
+  /// The count of the rows of [table] with a value in [column], but for those
+  /// with another in [except]. No value of either may be null or SQL itself.
+  String? count(
+    String table,
+    String column,
+    String? except,
+    String Function() compile,
+  ) => _text(
+    _counts,
+    table,
+    except == null ? const [] : [except],
+    column,
+    null,
+    compile,
+  );
+
   /// The bindings of a write of [values], with the value of [key] after them;
-  /// null when one of them is SQL itself.
+  /// null when one of them is SQL itself. Its columns go to [columns], a list
+  /// of their number made for it.
   static List<Object?>? bindingsOf(
-    Map<String, Object?> values, [
+    Map<String, Object?> values,
+    List<String> columns, [
     KeyCondition? key,
   ]) {
     final count = values.length;
@@ -81,10 +107,11 @@ final class WriteTexts {
     var isPlain = true;
     var i = 0;
     // Once, and not by an iterator: each row written comes through here.
-    values.forEach((_, value) {
+    values.forEach((column, value) {
       if (value is RawExpression) {
         isPlain = false;
       }
+      columns[i] = column;
       bindings[i++] = value;
     });
     return isPlain ? bindings : null;
@@ -93,7 +120,7 @@ final class WriteTexts {
   static String? _text(
     Map<String, List<_Kept>> sort,
     String table,
-    Iterable<String> columns,
+    List<String> columns,
     String? column,
     String? isNull,
     String Function() compile,
@@ -118,25 +145,22 @@ final class WriteTexts {
       if (kept.length >= perTable) {
         kept.clear();
       }
-      kept.add(_Kept(columns.toList(growable: false), column, isNull, sql));
+      kept.add(_Kept(columns, column, isNull, sql));
     } else {
       if (sort.length >= tables) {
         sort.clear();
       }
-      sort[table] = [
-        _Kept(columns.toList(growable: false), column, isNull, sql),
-      ];
+      sort[table] = [_Kept(columns, column, isNull, sql)];
     }
     return sql;
   }
 
-  static bool _same(List<String> kept, Iterable<String> columns) {
+  static bool _same(List<String> kept, List<String> columns) {
     if (kept.length != columns.length) {
       return false;
     }
-    var i = 0;
-    for (final column in columns) {
-      if (kept[i++] != column) {
+    for (var i = 0; i < kept.length; i++) {
+      if (kept[i] != columns[i]) {
         return false;
       }
     }
