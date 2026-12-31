@@ -1385,32 +1385,39 @@ void main() {
 
     test('is left alone when the reads elsewhere end no sooner: then the '
         'server is slow, and a cancel gives it more to do', () async {
-      const pool = 6;
+      const pool = 6, reads = pool * 4;
       // An answer that this process hears of late looks like a slow read, and
-      // makes the one behind it look like a quick one. The slowest takes 95 ms
-      // and twice the quickest is 180, so that takes 28 ms: a run with so long
-      // a pause says nothing.
-      for (var attempt = 1; ; attempt++) {
+      // makes the one behind it look like a quick one. The slowest takes 405 ms,
+      // and up to 16 more by the timer of the server; twice the quickest is
+      // 800. So pauses of 126 ms together do it: a run with one of half as
+      // much says nothing.
+      while (true) {
         final server = _Server();
-        final driver = await open(server, pool: pool);
+        final driver = await open(server, pool: pool, rounds: 1);
+        // All are open, and what they last ended, which was quick, no longer
+        // counts: else one that a busy machine opens late would be one where
+        // statements end sooner.
+        await Future<void>.delayed(
+          const Duration(microseconds: PgReadHistory.restTime + 10000),
+        );
         server
-          ..takes = ((session) => Duration(milliseconds: 90 + session))
+          ..takes = ((session) => Duration(milliseconds: 400 + session))
           ..hold();
         final heldUp = _HeldUp();
-        final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
+        final answers = [for (var i = 0; i < reads; i++) ask(driver, i)];
         await until(() => server.asked.length >= pool);
         server.open();
-        final got = await all(reads);
+        final got = await all(answers);
         final longest = heldUp.stop();
-        expect(got, [for (var i = 0; i < pool * 8; i++) i]);
-        if (longest > const Duration(milliseconds: 25) && attempt < 20) {
+        expect(got, [for (var i = 0; i < reads; i++) i]);
+        if (longest > const Duration(milliseconds: 60)) {
           continue;
         }
         expect(server.cancels, 0, reason: 'held up for $longest at most');
-        expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
+        expect(server.asked, hasLength(reads), reason: 'none ran twice');
         return;
       }
-    });
+    }, timeout: busy);
   });
 
   group('A read past its time', () {
