@@ -424,7 +424,9 @@ final class CreatePermissionTables extends Migration implements KeepsTables {
       if (teamless.isNotEmpty)
         'PERMISSION_TEAMS is on, and these tables were made without the '
             'column [$team]: ${teamless.join(', ')}. Every look at a role or '
-            'a permission fails until it is there. List '
+            'a permission fails until it is there. If Laravel uses teams '
+            'already, set PERMISSION_TEAM_FOREIGN_KEY to the '
+            "`team_foreign_key` of its config/permission.php. If not, list "
             'AddPermissionTeamFields after CreatePermissionTables and migrate '
             'again.',
       if (keyless.isNotEmpty)

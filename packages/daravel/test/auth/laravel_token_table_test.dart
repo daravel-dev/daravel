@@ -68,6 +68,14 @@ void main() {
     expect(told, isEmpty);
   });
 
+  test('a migration that is listed twice is looked at once', () async {
+    await madeBySanctum(migration.name, expires: false);
+
+    await listening(Migrator(db, const [migration, migration]).run);
+
+    expect(told, hasLength(1));
+  });
+
   test('a table that cannot be looked at stops nothing', () async {
     final migrator = Migrator(db, const [_OutOfReach(), migration]);
 
@@ -83,7 +91,11 @@ void main() {
     expect(await rollback(), [migration.name]);
 
     expect(await db.table(table).count(), 1);
-    expect(told.single, contains('because it has rows'));
+    // A new table of users begins at 1 again, and so would its tokens.
+    expect(
+      told.single,
+      allOf(contains('because it has rows'), contains('users')),
+    );
     // The next migrate finds it, and one without rows goes.
     await migrate();
     await db.table(table).delete();

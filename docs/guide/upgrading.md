@@ -129,7 +129,9 @@ Look at these first. No compiler and no start reports them:
   - `personal_access_tokens`, `features`, `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs`
     stay while they have rows, or while a migration of Laravel's that makes them is recorded; so do
     `notifications`, `sessions`, `activity_log` and `media`. An empty one that stays can be in the way of a
-    later migration of Laravel's that makes it: drop it first ([Database](database.md#migrations)).
+    later migration of Laravel's that makes it: drop it first ([Database](database.md#migrations)). After
+    a `migrate:reset` that takes `users` too, empty the tokens, the sessions and the features: they
+    count for whoever gets the id of their user next.
 - **Read the stderr of `dartisan migrate` beside Laravel.** It names a column that a table of Laravel's
   lacks, such as `expires_at` in the tokens of Sanctum 2, with the statement that adds it
   ([Laravel coexistence](laravel-coexistence.md#what-is-shared-and-how)). Its exit code stays 0.

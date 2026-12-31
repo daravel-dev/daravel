@@ -124,12 +124,15 @@ ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
 menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
 
 Migrasi yang dikenal keduanya dengan nama yang sama adalah satu migrasi untuk
-keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users` terhapus
-bersama semua barisnya**; token, `features`, tabel cache, queue, dan tabel lain
-yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
-berisi baris. Namanya lalu tidak tercatat lagi, dan `php artisan migrate` akan
-berhenti di tabel itu: jalankan dulu `dartisan migrate`, yang memakai tabel itu
-apa adanya dan mencatat lagi namanya.
+keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users`
+terhapus bersama semua barisnya**; token, `features`, tabel cache, queue, dan
+tabel lain yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
+berisi baris. Token, session, dan fitur mengenali penggunanya dari id, dan
+`users` yang baru mulai lagi dari 1: kosongkan juga tabel-tabel itu, atau
+isinya berlaku untuk siapa pun yang mendapat id tersebut. Namanya lalu tidak
+tercatat lagi, dan `php artisan migrate` akan berhenti di tabel itu: jalankan
+dulu `dartisan migrate`, yang memakai tabel itu apa adanya dan mencatat lagi
+namanya.
 
 ## Perbedaan yang disengaja
 

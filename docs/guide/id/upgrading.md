@@ -109,7 +109,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:6ab42b048473 -->
+<!-- sha256:6076a305372f -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
@@ -151,7 +151,8 @@ pun.
     tetap ada selama berisi baris, atau selama migration Laravel yang membuatnya tercatat; begitu pula
     `notifications`, `sessions`, `activity_log`, dan `media`. Tabel kosong yang tertinggal bisa
     menghalangi migration Laravel berikutnya yang membuatnya: hapus dulu tabel itu
-    ([Database](database.md#migrasi)).
+    ([Database](database.md#migrasi)). Setelah `migrate:reset` yang juga menghapus `users`, kosongkan
+    token, session, dan fitur: isinya berlaku untuk siapa pun yang kemudian mendapat id penggunanya.
 - **Baca stderr dari `dartisan migrate` bila berdampingan dengan Laravel.** Di situ kini disebut kolom
   yang tidak ada di tabel buatan Laravel, misalnya `expires_at` di token Sanctum 2, beserta perintah yang
   menambahkannya ([Koeksistensi Laravel](laravel-coexistence.md#apa-yang-dibagi-dan-bagaimana)).

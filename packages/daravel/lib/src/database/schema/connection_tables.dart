@@ -39,6 +39,10 @@ mixin ConnectionTables on Migration {
   @internal
   String? get laravelTablesMadeWith => null;
 
+  /// Whether the rows of [laravelTables] sign a user in, by the id they hold.
+  @internal
+  bool get laravelTablesSignIn => false;
+
   /// Makes [connectionTables] on [schema], only those not there yet: on a connection of
   /// their own, `migrate:fresh` (which empties the default connection) leaves
   /// them, and runs this again.
@@ -75,6 +79,7 @@ mixin ConnectionTables on Migration {
                 table,
                 by: name,
                 madeWith: laravelTablesMadeWith,
+                signIn: laravelTablesSignIn,
               )
             : on.dropIfExists(table));
       } else if (on.grammar.dialect.isMySqlFamily) {

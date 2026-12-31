@@ -115,11 +115,14 @@ does not come back with the table: `php artisan migrate` takes its migration for
 done. So roll back Laravel's migrations first.
 
 A migration that both know by the same name is one migration for both, and a
-rollback here takes its tables away too. **`users` goes with all its rows**; the
-tokens, the features, the tables of the cache, the queue and the others that
-[may be Laravel's](database.md#migrations) stay while they have any. The name is
-no longer recorded then, and `php artisan migrate` would stop at the table: run
-`dartisan migrate` first, which keeps the table and records the name again.
+rollback here takes its tables away too. **`users` goes with all its rows**;
+the tokens, the features, the tables of the cache, the queue and the others
+that [may be Laravel's](database.md#migrations) stay while they have any. A
+token, a session and a feature know their user by the id, and a new `users`
+begins at 1 again: empty their tables with it, or they count for whoever gets
+that id. The name is no longer recorded then, and `php artisan migrate` would
+stop at the table: run `dartisan migrate` first, which keeps the table and
+records the name again.
 
 ## Deliberate differences
 

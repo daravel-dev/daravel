@@ -607,5 +607,5 @@ final class CreatePersonalAccessTokensTable extends Migration
   /// the logins of everybody in the Laravel application.
   @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropUnlessFilled(_table, by: name);
+      schema.dropUnlessFilled(_table, by: name, signIn: true);
 }

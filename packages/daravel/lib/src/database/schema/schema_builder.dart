@@ -269,7 +269,8 @@ final class SchemaBuilder {
   /// So does one that another migration than [by] is recorded to have made, or
   /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
   /// some releases of Laravel make in the migration of another): Laravel would
-  /// not make it again.
+  /// not make it again. Rows that [signIn] whoever has the id they hold are
+  /// told as such: a table of users that is made anew begins at 1 again.
   ///
   /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
   /// is seen, but not at REPEATABLE READ or above, where the transaction of the
@@ -282,6 +283,7 @@ final class SchemaBuilder {
     String table, {
     required String by,
     String? madeWith,
+    bool signIn = false,
   }) async {
     if (!await hasTable(table)) {
       return;
@@ -318,8 +320,10 @@ final class SchemaBuilder {
     }
     if (filled) {
       stderr.writeln(
-        'The rollback left the table [$table], because it has rows. To drop '
-        'it with them, run: ${grammar.compileDrop(table)}',
+        'The rollback left the table [$table], because it has rows. '
+        '${signIn ? 'They sign in whoever has the id they hold: drop it too '
+                  'if the table of the users is made anew. ' : ''}'
+        'To drop it with them, run: ${grammar.compileDrop(table)}',
       );
     }
   }

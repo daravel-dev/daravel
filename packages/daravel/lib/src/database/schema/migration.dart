@@ -310,7 +310,7 @@ final class Migrator {
   /// error: an application that does not use the column runs without it, and
   /// one that cannot be looked at is no reason to stop a deployment.
   Future<void> _tellLacking() async {
-    for (final migration in migrations) {
+    for (final migration in _byName().values) {
       if (migration is! KeepsTables) {
         continue;
       }

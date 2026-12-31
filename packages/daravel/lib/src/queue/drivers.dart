@@ -532,9 +532,7 @@ final class QueuedJobView {
   /// takes).
   final Object id;
 
-  /// The dispatch's UUID (empty when the payload has none). Where the table has
-  /// none for it, as Laravel's driver `database` of failed jobs leaves it, the
-  /// row id, by which it is retried and forgotten too.
+  /// The dispatch's UUID (empty when the payload has none).
   final String uuid;
 
   /// The registered job name.
@@ -2043,7 +2041,9 @@ final class FailedJob {
   /// The row id.
   final Object id;
 
-  /// The job's UUID, used by `queue:retry`.
+  /// The job's UUID, used by `queue:retry`. Where the table has none for it, as
+  /// Laravel's driver `database` of failed jobs leaves it, the row id, by which
+  /// it is retried and forgotten too.
   final String uuid;
 
   /// The queue connection it ran on.

@@ -50,6 +50,10 @@ final class CreateSessionsTable extends Migration with ConnectionTables {
 
   @internal
   @override
+  bool get laravelTablesSignIn => true;
+
+  @internal
+  @override
   Future<void> createTables(SchemaBuilder schema) async {
     if (await schema.hasTable('sessions')) {
       return;

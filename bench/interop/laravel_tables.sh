@@ -122,8 +122,12 @@ for major in $VERSIONS; do
   said=$(dartisan migrate --force)
   if [[ "$(rows "select sql from sqlite_master where name = 'personal_access_tokens'")" != *expires_at* ]]; then
     check "Daravel names the column that Sanctum 2 did not make" 'without [expires_at]' "$said"
-    sql "$(sed -E 's/.*run: (ALTER TABLE [^;]*);.*/\1/' <<<"$said")"
+    while read -r statement; do
+      sql "$statement"
+    done < <(grep -oE 'ALTER TABLE [^;]*|CREATE INDEX [^;)]*\)' <<<"$said")
     said=$(dartisan migrate --force)
+    check "What it says adds the index too" 'expires_at' \
+      "$(rows "select sql from sqlite_master where type = 'index' and sql like '%(\"expires_at\")%'")"
   fi
   same "Daravel misses no column" "" "$(grep -o 'was made without.*' <<<"$said")"
   theirs=$(field plain <<<"$(laravel token-write)")

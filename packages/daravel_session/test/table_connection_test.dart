@@ -72,8 +72,14 @@ void main() {
     await within(const {}, (logs) async {
       await App.make<Migrator>().run();
       await handler().write('one', 'payload');
-      await App.make<Migrator>().rollback();
+      final told = StringBuffer();
+      await IOOverrides.runZoned(
+        App.make<Migrator>().rollback,
+        stderr: () => _Told(told),
+      );
       expect(await handler().read('one'), 'payload');
+      // A new table of users begins at 1 again, and so would its sessions.
+      expect('$told', allOf(contains('[sessions]'), contains('users')));
 
       await App.make<Migrator>().run();
       await handler().destroy('one');
@@ -182,4 +188,17 @@ void main() {
       expect(await handler().read('one'), 'payload');
     });
   });
+}
+
+/// A `stderr` that keeps what is written to it.
+final class _Told implements Stdout {
+  _Told(this.text);
+
+  final StringBuffer text;
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

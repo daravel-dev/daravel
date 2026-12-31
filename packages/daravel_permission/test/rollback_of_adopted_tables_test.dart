@@ -113,6 +113,8 @@ void main() {
       expect(await said(const [create]), [
         allOf(
           contains('[team_id]'),
+          // Laravel may have teams already, under another name.
+          contains('PERMISSION_TEAM_FOREIGN_KEY'),
           contains('AddPermissionTeamFields'),
           contains('roles, model_has_permissions, model_has_roles'),
         ),
