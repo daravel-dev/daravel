@@ -74,7 +74,7 @@ Future<void> expectLinear(
 /// machine is busy. For the large size (`large`) the fastest counts. After
 /// three turns the measure ends as soon as the growth is under [limit] and
 /// the large size under [within]; while it is not, it goes on for
-/// [patience].
+/// [patience], and at least until the reference below had three turns.
 ///
 /// A machine may be slower for each item of the large size, which does not
 /// fit into its caches: rules that match a long text were each 2.4 times as
@@ -133,9 +133,9 @@ Future<Growth> measureGrowth(
 
   double growthOf(_Pair pair) => factor * pair.middle.large / pair.middle.small;
   // Not before three turns: one is as good or bad as the moment it had.
-  double machine() => known == null || known.turns.length < 3
-      ? 1
-      : max(1, growthOf(known) / factor);
+  bool isKnown() => known == null || known.turns.length >= 3;
+  double machine() =>
+      known == null || !isKnown() ? 1 : max(1, growthOf(known) / factor);
   double growth() => growthOf(work) / machine();
   int fastest() =>
       work.turns.map((turn) => turn.large).reduce(min) ~/ work.times;
@@ -150,7 +150,7 @@ Future<Growth> measureGrowth(
   await begin(work);
   for (var turn = 0; ; turn++) {
     if (turn >= 3) {
-      if (settled() || total.elapsed > patience) {
+      if (settled() || total.elapsed > patience && isKnown()) {
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));

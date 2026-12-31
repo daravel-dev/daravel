@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:test/test.dart';
 
 import 'growth.dart';
@@ -64,6 +66,9 @@ void main() {
   group('a machine that is slower for each item of the large size', () {
     late int now;
     Growth? growth;
+    var halt = Duration.zero;
+    setUp(() => halt = Duration.zero);
+
     Work slower(int n) =>
         () => now += n > 1000 ? n * 5 ~/ 2 : n;
 
@@ -79,6 +84,8 @@ void main() {
         patience: const Duration(milliseconds: 200),
         linear: linear ?? slower,
         timer: () {
+          sleep(halt);
+          halt = Duration.zero;
           final began = now;
           return () => now - began;
         },
@@ -90,6 +97,11 @@ void main() {
       expect(await measure(slower), growthFactor, reason: growth!.spans);
       expect(growth!.large, 40000, reason: 'what it took, not less');
       expect(growth!.spans, contains('known to be linear'));
+    });
+
+    test('also when the machine halts for longer than the patience', () async {
+      halt = const Duration(milliseconds: 250);
+      expect(await measure(slower), growthFactor, reason: growth!.spans);
     });
 
     test('nor quadratic work linear', () async {
