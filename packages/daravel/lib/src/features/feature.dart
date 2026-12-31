@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../auth/auth_manager.dart';
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/relations.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
@@ -467,7 +471,10 @@ final class EnsureFeaturesAreActive implements Middleware {
 }
 
 /// Pennant's `features` table (`2022_11_01_000001_create_features_table`).
-final class CreateFeaturesTable extends Migration {
+///
+/// A table that is there is kept: since Laravel 11 Pennant publishes its
+/// migration under the date of that day.
+final class CreateFeaturesTable extends Migration implements KeepsTables {
   /// The migration creating `features`, as Pennant's.
   const CreateFeaturesTable();
 
@@ -475,15 +482,26 @@ final class CreateFeaturesTable extends Migration {
   String get name => '2022_11_01_000001_create_features_table';
 
   @override
-  Future<void> up(SchemaBuilder schema) => schema.create('features', (table) {
+  Future<void> up(SchemaBuilder schema) =>
+      schema.createIfNotExists('features', _define);
+
+  static void _define(Blueprint table) {
     table.id();
     table.string('name');
     table.string('scope');
     table.text('value');
     table.timestamps();
     table.unique(['name', 'scope']);
-  });
+  }
 
+  @internal
   @override
-  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('features');
+  Future<List<String>> lacking(SchemaBuilder schema) =>
+      schema.lacking('features', _define);
+
+  /// Drops the table only when it has no rows and no migration of Laravel's is
+  /// recorded to have made it, for [up] keeps one it finds.
+  @override
+  Future<void> down(SchemaBuilder schema) =>
+      schema.dropUnlessFilled('features', by: name);
 }

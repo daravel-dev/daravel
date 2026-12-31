@@ -1590,13 +1590,13 @@ row, unless it overrides `bool get withinTransaction` with false
 `migrate:rollback` takes back the last batch, with `--step=N` the last N
 migrations, and `migrate:reset` all of them. `--step` begins with the last batch
 and goes by name within it, as in Laravel. A table goes with its rows then, also
-`users` and `features`. Two things stay:
+`users`. Two things stay:
 
 - **A recorded migration that is not in `withMigrations()`**, such as one of a
   Laravel application on the same database. The command names it on stderr
   (`Migration not found`) and goes on with the next.
-- **A table that may be Laravel's**: `personal_access_tokens`, `cache`,
-  `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+- **A table that may be Laravel's**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
   `sessions`, `activity_log` and `media`. It goes only when it is empty and
   `migrations` holds no other migration that makes it by its name, such as Laravel's
   `..._create_jobs_table`: Laravel would not make it again. Otherwise the output

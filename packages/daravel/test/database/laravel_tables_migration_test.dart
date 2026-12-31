@@ -85,6 +85,32 @@ void main() {
     expect(await found(), ['jobs', 'job_batches', 'failed_jobs']);
   });
 
+  for (final made in [
+    // Pennant publishes its migration under the date of that day since
+    // Laravel 11, and under this very name before.
+    '2025_01_01_000000_create_features_table',
+    const CreateFeaturesTable().name,
+  ]) {
+    test('the features that $made of Pennant made are kept', () async {
+      final migrator = Migrator(db, const [CreateFeaturesTable()]);
+      await migrator.install();
+      await const CreateFeaturesTable().up(schema);
+      await db.table('migrations').insert({'migration': made, 'batch': 1});
+      await db.table('features').insert({
+        'name': 'new-api',
+        'scope': 'App\\Models\\User|1',
+        'value': 'true',
+      });
+
+      await migrator.run();
+      expect(await db.table('features').count(), 1);
+
+      expect(await migrator.rollback(), hasLength(1));
+      expect(await db.table('features').count(), 1);
+      expect(await migrator.run(), hasLength(1));
+    });
+  }
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();

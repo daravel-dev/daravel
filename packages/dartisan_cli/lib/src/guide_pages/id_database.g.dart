@@ -1698,13 +1698,13 @@ Laravel).
 `migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
 terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
 dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
-barisnya, termasuk `users` dan `features`. Dua hal tetap ada:
+barisnya, termasuk `users`. Dua hal tetap ada:
 
 - **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
   milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr
   (`Migration not found`) lalu melanjutkan ke migrasi berikutnya.
-- **Tabel yang mungkin milik Laravel**: `personal_access_tokens`, `cache`,
-  `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+- **Tabel yang mungkin milik Laravel**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
   `sessions`, `activity_log`, dan `media`. Tabel ini dihapus hanya bila kosong
   dan `migrations` tidak mencatat migrasi lain yang, menurut namanya, membuat tabel itu, seperti
   `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila

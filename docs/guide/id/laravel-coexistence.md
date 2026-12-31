@@ -100,10 +100,11 @@ ke `Schema::hasTable` dulu untuk masing-masing tabel, dan biarkan `down()`-nya
 tidak menghapus apa pun: di database kosong migrasi Laravel sendiri sudah
 membuat keduanya, dan `sessions` bisa jadi buatan `CreateSessionsTable`.
 
-**Tabel yang sudah dibuat Laravel.** `dartisan migrate` memakai
-`personal_access_tokens` yang sudah ada, apa pun nama migrasi yang membuatnya
-(`php artisan install:api` memberinya tanggal hari itu). Tabel buatan Sanctum 2
-tidak punya `expires_at`, padahal `Auth.issueToken` menulis kolom itu: setiap
+**Tabel yang sudah dibuat Laravel.** `dartisan migrate` memakai tabel yang sudah
+ada, seperti `personal_access_tokens` dan `features`, apa pun nama migrasi yang
+membuatnya (`php artisan install:api` memberinya tanggal hari itu). Bisa jadi
+tabel itu tidak punya kolom yang dipakai di sini: tabel token buatan Sanctum 2
+tidak punya `expires_at`, padahal `Auth.issueToken` menulis kolom itu. Setiap
 `migrate` menyebutnya di stderr, lengkap dengan `ALTER TABLE` yang
 menambahkannya, sampai kolom itu ada.
 
@@ -114,9 +115,9 @@ ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
 menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
 
 Migrasi yang dikenal keduanya dengan nama yang sama adalah satu migrasi untuk
-keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users` dan
-`features` terhapus bersama semua barisnya**; token, tabel cache, queue, dan
-tabel lain yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
+keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users` terhapus
+bersama semua barisnya**; token, `features`, tabel cache, queue, dan tabel lain
+yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
 berisi baris. Namanya lalu tidak tercatat lagi, dan `php artisan migrate` akan
 berhenti di tabel itu: jalankan dulu `dartisan migrate`, yang memakai tabel itu
 apa adanya dan mencatat lagi namanya.
