@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
 
 import '../support/fake_postgres.dart';
 
@@ -65,11 +66,13 @@ Future<Map<String, String>> errorTraces() async {
       ),
       'a model that is created': await _itsCaller(
         () => _Note.definition.query(db: db).create({'text': 'a'}),
+        refused: _insert,
       ),
       'a model that is updated': await _itsCaller(
         () => _Note.definition.hydrate({'id': 1, 'text': 'a'}, db: db).update({
           'text': 'b',
         }),
+        refused: _update,
       ),
     };
   } finally {
@@ -78,10 +81,26 @@ Future<Map<String, String>> errorTraces() async {
   }
 }
 
-Future<String> _itsCaller(Future<Object?> Function() query) async {
+/// The trace of the error of [query]: with [refused], that of the server for
+/// this statement, and no other.
+Future<String> _itsCaller(
+  Future<Object?> Function() query, {
+  String? refused,
+}) async {
   try {
     await _whoRunsTheQuery(query);
-  } on Exception catch (_, stack) {
+  } on Exception catch (error, stack) {
+    if (refused != null) {
+      if (error
+          case QueryException(
+            :final sql,
+            previous: pg.ServerException(code: '42P01'),
+          )
+          when sql == refused) {
+        return '$stack';
+      }
+      throw StateError('not the refused statement: $error');
+    }
     return '$stack';
   }
   throw StateError('nothing failed');
