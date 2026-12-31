@@ -284,7 +284,7 @@ final class _MatchedKeys {
   _MatchedKeys(List<Model> parents, String column) {
     final found = <Object?>{};
     for (final parent in parents) {
-      final key = parent.attributes[column];
+      final key = Model.held(parent, column);
       if (key == null || !found.add(key)) {
         continue;
       }
@@ -405,7 +405,7 @@ class HasMany<R extends Model> extends Relation<R> {
       for (final model
           in models is ModelCollection<R> ? models : await models) {
         grouped
-            .putIfAbsent(keys.of(model.attributes[foreignKey]), () => <R>[])
+            .putIfAbsent(keys.of(Model.held(model, foreignKey)), () => <R>[])
             .add(model);
       }
     }
@@ -413,7 +413,7 @@ class HasMany<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, localKey))] ?? <R>[],
         ),
       );
     }
@@ -687,13 +687,14 @@ final class BelongsTo<R extends Model> extends Relation<R> {
       final models = scoped.modelsOf(await sent.getRows());
       for (final model
           in models is ModelCollection<R> ? models : await models) {
-        byKey[keys.of(model.attributes[ownerKey])] = model;
+        byKey[keys.of(Model.held(model, ownerKey))] = model;
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        byKey[keys.of(parent.attributes[foreignKey])] ?? _default?.call(parent),
+        byKey[keys.of(Model.held(parent, foreignKey))] ??
+            _default?.call(parent),
       );
     }
   }
@@ -858,7 +859,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[parentKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, parentKey))] ?? <R>[],
         ),
       );
     }
@@ -1329,7 +1330,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
           in models is ModelCollection<R> ? models : await models) {
         grouped
             .putIfAbsent(
-              keys.of(model.attributes[throughKeyAlias]),
+              keys.of(Model.held(model, throughKeyAlias)),
               () => <R>[],
             )
             .add(model);
@@ -1339,7 +1340,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, localKey))] ?? <R>[],
         ),
       );
     }

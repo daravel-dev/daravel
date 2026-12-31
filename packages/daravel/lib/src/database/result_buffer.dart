@@ -168,9 +168,11 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
       return null;
     }
     final kind = _kinds[column];
-    // A key of PostgreSQL's, which a load asks each row for.
+    // A key first, which a load asks each row for: of PostgreSQL, of SQLite.
     return kind == CellKind.int64Be
         ? _int64Be(_data, start)
+        : kind == CellKind.int64Le
+        ? _data.getInt64(start, Endian.little)
         : _value(kind, start, cells[at + 1]);
   }
 

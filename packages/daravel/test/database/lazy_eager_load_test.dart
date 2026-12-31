@@ -144,6 +144,31 @@ void main() {
   });
 
   test(
+    'a relation goes by the key set on the model, not by the one read',
+    () async {
+      final books = await SignedBook.definition
+          .query(db: db)
+          .whereIn('id', [1, 3])
+          .orderBy('id')
+          .get();
+      books.first.setAttr('author_id', 9);
+      await SignedBook.definition.eagerLoad(books, 'author', db: db);
+      expect(
+        [for (final book in books) (book.relations['author']! as Author).key],
+        [9, 2],
+      );
+
+      final author = await Author.definition.query(db: db).findOrFail(1);
+      author.setAttr('id', 4);
+      await Author.definition.eagerLoad([author], 'books', db: db);
+      expect((author.relations['books']! as List<Book>).map((b) => b.key), [
+        7,
+        8,
+      ]);
+    },
+  );
+
+  test(
     'a relation that is not there fails in the future of the load',
     () async {
       final author = await Author.definition.query(db: db).findOrFail(1);
