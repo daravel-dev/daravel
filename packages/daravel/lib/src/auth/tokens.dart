@@ -71,8 +71,9 @@ final class PersonalAccessToken {
   /// left out. Before, `NULL` or an empty value read as `["*"]`. Sanctum
   /// throws on `NULL`; neither ever writes it.
   static List<String> abilitiesOf(Object? raw) {
-    // What nearly every token has.
-    if (raw == '["*"]') {
+    // What nearly every token has. Only a text says it: what merely equals
+    // one, by an `==` of its own, is of no known kind.
+    if (raw is String && raw == '["*"]') {
       return const ['*'];
     }
     final text = switch (raw) {
