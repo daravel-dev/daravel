@@ -668,14 +668,16 @@ final class ServeOptions {
   final int? maxInFlight;
 
   /// Load shedding by queue delay (`HTTP_MAX_QUEUE_DELAY`,
-  /// `serve --max-queue-delay`): above this delay requests are refused with
-  /// `503` like [maxInFlight]. Two queues are measured. A timer measures
-  /// how late the worker's event loop runs it, which is how long a request
-  /// has been waiting in the socket and event queues before the engine
-  /// even sees it. This catches synchronous work: a handler that only
+  /// `serve --max-queue-delay`): a request that has waited for the worker for
+  /// longer than this when its turn comes is refused with `503` like
+  /// [maxInFlight]. Not in a burst, though: until somebody has been waiting,
+  /// without a break, for three times as long, nobody is refused for it. This
+  /// catches synchronous work: a handler that only
   /// touches SQLite or the CPU finishes within one event-loop turn, so it
   /// never counts as in flight, and the queue in front of it is invisible
-  /// to [maxInFlight]. And requests are refused while queries keep waiting
+  /// to [maxInFlight]. On Linux the wait is what the kernel says, also of a
+  /// connection that was not accepted yet; elsewhere `dart:io` counts how late
+  /// the event loop runs. And requests are refused while queries keep waiting
   /// longer than this for a pooled database connection
   /// (`ServerEngine.recordPoolWait`), or would if
   /// [HandlerConcurrency.auto] kept no request in line. A pool that gives

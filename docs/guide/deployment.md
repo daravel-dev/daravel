@@ -1019,47 +1019,38 @@ want.
   holds a socket, not a slot. This bounds requests that *wait*: a worker
   whose handlers await PostgreSQL, Redis or another service. It cannot see
   synchronous work: a handler that only touches SQLite or the CPU finishes
-  inside one event-loop turn, so a second request is never in flight next
-  to it, however long the queue in front of the worker grows. The [native
-  engine](#native-http-engine-experimental) hands over many requests in
-  one turn: those beyond the limit wait there for the next, and are
-  refused if as many are in flight then, or once they have waited for
-  longer than `HTTP_MAX_QUEUE_DELAY`.
-- `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
-  requests while the worker's event loop runs more than that late. A timer
-  ticks every 5 ms and measures its own delay, smoothed over a few ticks on
-  its way up. It runs while requests are handled and for a few ticks after
-  them, and not for a stream that writes nothing just now (server-sent
-  events), so a quiet worker does not wake up for it;
-  that delay is how long a request waits in the event queue once `dart:io`
-  has accepted its connection, whatever the handler does. Time in the
-  kernel's accept backlog is not seen: `dart:io` accepts the connections of
-  a burst a few at a time, one batch per loop turn, so a burst of new
-  connections can wait longer than the limit without any being refused, as
-  in the bursts above (the burst of 200 took about 1.3 s to clear, and the
-  default refused none). What that leaves to your proxy is
-  [below](#what-stays-for-the-proxy). This is the limit that sees CPU-bound or SQLite
-  work, which the in-flight limit cannot. It also refuses while queries wait
-  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB),
-  or would if nobody were kept in line by
-  [`HTTP_MAX_CONCURRENCY=auto`](#letting-the-worker-choose-auto): a
-  worker whose handlers wait on the database keeps every request in flight
-  while it waits for one of `DB_POOL_SIZE` connections, and its event loop
-  does not fall behind, so that queue is measured where it forms. As CoDel
-  does, the waits are read over 100 ms intervals (what `auto` adds is no
-  measured wait and has [rules of its own](#the-line-a-request-finds)). The pool has a standing
-  queue when even the shortest wait was over the limit in two intervals in a
-  row, each with at least two waits. One query that got its connection
-  sooner means there is no such queue. So does one slow checkout alone, such
-  as a connection the pool had to open again: the wait includes the connect.
-  Only waits a pooled driver measured count; SQLite has no pool and reports
-  none. Below about 20 checkouts a second per worker the pool-wait signal is
-  not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
-  to bound that case; a pool that hands out [nothing at
-  all](#a-pool-that-hands-out-nothing) is seen without it. Measure its effect under your own load (`bench/`
-  scenario 12). Under a supervisor each worker measures its own loop and
-  pools, and with `APP_PROCESSES` each process reads the same setting for
-  its own workers: the limit is per worker, never added up.
+  inside one event-loop turn, so a second request is never in flight next to
+  it, however long the queue in front of the worker grows. The [native
+  engine](#native-http-engine-experimental) hands over many requests in one
+  turn: those beyond the limit wait there for the next, and are refused if
+  as many are in flight then, or if they have waited for too long (the next
+  point).
+- `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses a
+  request that has waited for its worker longer than that when its turn
+  comes, but for a burst that is soon over ([who is
+  refused](#a-burst-and-a-storm)). This is the limit that sees CPU-bound or
+  SQLite work, which the in-flight limit cannot. It also refuses while
+  queries wait that long for a pooled database connection (PostgreSQL,
+  MySQL, MariaDB), or would if nobody were kept in line by
+  [`HTTP_MAX_CONCURRENCY=auto`](#letting-the-worker-choose-auto): a worker
+  whose handlers wait on the database keeps every request in flight while it
+  waits for one of `DB_POOL_SIZE` connections, and its event loop does not
+  fall behind, so that queue is measured where it forms. As CoDel does, the
+  waits are read over 100 ms intervals (what `auto` adds is no measured wait
+  and has [rules of its own](#the-line-a-request-finds)). The pool has a
+  standing queue when even the shortest wait was over the limit in two
+  intervals in a row, each with at least two waits. One query that got its
+  connection sooner means there is no such queue. So does one slow checkout
+  alone, such as a connection the pool had to open again: the wait includes
+  the connect. Only waits a pooled driver measured count; SQLite has no pool
+  and reports none. Below about 20 checkouts a second per worker the
+  pool-wait signal is not used (an interval needs at least two waits); set
+  `HTTP_MAX_IN_FLIGHT` to bound that case; a pool that hands out [nothing at
+  all](#a-pool-that-hands-out-nothing) is seen without it. Measure its
+  effect under your own load (`bench/` scenario 12). Under a supervisor each
+  worker measures its own loop and pools, and with `APP_PROCESSES` each
+  process reads the same setting for its own workers: the limit is per
+  worker, never added up.
 
 Workers share the port with `shared: true`, so the kernel spreads
 *connections*, not requests, over them: one worker can be full while
@@ -1089,6 +1080,32 @@ series per worker, as `http_requests_in_flight`) and logged as a
 warning at most once a second, naming the limit that was hit; a steady
 stream of them means the server needs more isolates or instances, not a
 higher limit.
+
+### A burst and a storm
+
+Requests that come faster than a worker answers them wait. In a burst that is
+over soon, and a `503` would only make the client come again. In a storm more
+come than are answered meanwhile, and everybody would wait longer and longer. So
+`HTTP_MAX_QUEUE_DELAY` tells them apart by how long it takes:
+
+- Until somebody has been waiting, without a break, for three times the limit
+  (1.5 seconds with the default), nobody is refused for it.
+- After that, whoever has waited for longer than the limit gets the `503`,
+  until nobody waits any more. So in a storm that goes on, those who are served
+  have waited for about as long as the limit says, and the others learn soon
+  that they are not.
+
+How long a request has waited, the worker asks the system on Linux, which knows
+when it arrived, also on a connection that the worker has yet to accept. On
+macOS and Windows `dart:io` is not told: there only the time counts by which the
+worker itself is late. A timer measures that. It ticks every 5 ms while requests
+are handled and for a few ticks after them, and not for a stream that writes
+nothing just now (server-sent events), so a quiet worker does not wake up for
+it.
+
+While requests wait, the worker begins a handful of them at a time, in the order
+they came: as many as about 5 ms of work allow. So a health check, a timer or
+the reply of a database waits for that handful, and not for the whole line.
 
 ### The line a request finds
 
@@ -1152,22 +1169,23 @@ full). That is enough for refusals to
 reach everybody in a storm at five times what two cores can do. What it
 cannot do for you:
 
-- **A refusal is cheap, not free.** At five times the load a server spends a
-  fifth to a half of its processor on saying no, more on `dart:io` than on
-  the native engine. Limit the rate of each client in the proxy (`limit_req`
-  in nginx, a rate limit module in Caddy): what it refuses costs the
-  application nothing.
+- **A refusal is cheap, not free.** In a storm of new connections at five
+  times the load, one worker on one core still gave about half of the
+  answers it gives without one on `dart:io` and nine tenths on the native
+  engine, with handlers that take 1 ms; with handlers of 5 ms it was nearly
+  all of them on both. Limit the rate of each client in the proxy
+  (`limit_req` in nginx, a rate limit module in Caddy): what it refuses
+  costs the application nothing.
 - **Connections.** Nothing limits how many are open (the native engine can,
   with `HTTP_NATIVE_MAX_CONNECTIONS`), and each holds memory and an open
   file. Limit them in the proxy (`limit_conn` in nginx), and
   let it keep its own connections to the server alive (`keepalive`): then a
   storm of new connections ends at the proxy.
-- **New connections to handlers that only compute.** A worker that does
-  nothing but work of its own (SQLite, templates, images) takes new
-  connections in portions, between its requests. The rest waits in the
-  kernel, where the server does not see it and refuses nobody. Requests on
-  connections that are open already are seen, which is what a proxy with
-  `keepalive` sends.
+- **New connections on macOS and Windows.** A worker takes them in portions,
+  between its requests. The rest waits in the kernel, where the server does
+  not see it there and refuses nobody ([A burst and a
+  storm](#a-burst-and-a-storm)). Requests on connections that are open already
+  are seen, which is what a proxy with `keepalive` sends.
 
 ## Graceful shutdown and rolling deploys
 
@@ -1556,11 +1574,10 @@ and probes of both engines found them:
   `HTTP_MAX_QUEUE_DELAY` and `HTTP_MAX_CONCURRENCY` apply as on `dart:io`,
   from the moment the native library hands a request over: one whose body (up
   to 1 MiB) still arrives is not in flight yet, and a refused one has had its
-  body read. The native library hands over all it has read in one go, up to
-  64 requests. Daravel begins them in the order they came, as many in one turn
-  of the event loop as about 5 ms of work allow, so timers, the replies of a
-  database and health checks do not wait for all of them; one that has waited
-  for longer than `HTTP_MAX_QUEUE_DELAY` when its turn comes is refused.
+  body read. The native library hands over all it has read in one go, and Daravel
+  begins them a handful at a time ([A burst and a
+  storm](#a-burst-and-a-storm)). How long each has waited is known on every
+  system, from the moment it was read.
 - **Requests the native library cannot read** get a `400` of its own, without
   Daravel's JSON body and without a log line, where `dart:io` routes them or
   answers with Daravel's `400`:
@@ -1761,10 +1778,8 @@ isolate for itself. What it does otherwise, on purpose:
 - **A response held in memory counts as sent** once the core has it, so a
   client that leaves before it read the answer is not a failed write.
 - **New connections are taken in soon.** The core takes in up to 256 of them at
-  each turn of the event loop, and their requests begin a few at a time, as
-  with the library of `relic` (above). So in a storm they wait where
-  `HTTP_MAX_QUEUE_DELAY` counts it, and not in the queue of the kernel, where
-  it cannot, as many do with `dart:io`.
+  each turn of the event loop, `dart:io` a few. So in a storm they wait in the
+  server and not in the queue of the kernel, and it takes less to refuse them.
 - **Two servers of one user can listen on one port** (Linux), and then share
   its requests: that is for a handover to a new process. One started beside
   another by mistake does not fail with `Address already in use`; it logs a
