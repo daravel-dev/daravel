@@ -252,8 +252,8 @@ for major in $VERSIONS; do
   second=$(laravel page "$next")
   same "the second, by Laravel's cursor" "$second" "$(daravel page "$next")"
   previous=$(field previous <<<"$second")
-  # Laravel 8 turns the rows of a page around on the way back.
-  [ "$major" = 8 ] || same "and back" "$(laravel page "$previous")" "$(daravel page "$previous")"
+  # Laravel 8 and 9 turn the rows of a page around on the way back.
+  [ "$major" -lt 10 ] || same "and back" "$(laravel page "$previous")" "$(daravel page "$previous")"
 done
 
 [ $status -eq 0 ] && echo "All Laravel tables checks passed." || echo "Some Laravel tables checks failed."

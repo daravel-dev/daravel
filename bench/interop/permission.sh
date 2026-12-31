@@ -16,6 +16,15 @@ tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
   --exclude='docs/reviews' --exclude='docs/external-reviews' -cf - . |
   tar -C "$WORK/src" -xf -
 
+timeout 600 docker run --rm --network host -v "$WORK/src:/src" \
+  -v "$WORK/pub-cache:/root/.pub-cache" -w /src dart:stable sh -c \
+  'dart pub get && cd bench && dart build cli -t bin/permission_interop.dart -o build/permission' \
+  >"$WORK/permission/build.txt" 2>&1 || {
+  echo "Could not build bench/bin/permission_interop.dart"
+  tail -5 "$WORK/permission/build.txt"
+  exit 1
+}
+
 docker build --network=host -q -t daravel-bench-laravel "$REPO/bench/laravel" >/dev/null
 docker build --network=host -q -t daravel-interop-laravel-permission - >/dev/null <<'DOCKER'
 FROM daravel-bench-laravel
@@ -31,9 +40,9 @@ laravel() { # php code
     daravel-interop-laravel-permission artisan tinker --execute="$1" 2>&1 | grep -v '^$' | tail -1
 }
 daravel() { # step user-id
-  docker run --rm -v "$WORK/permission:/shared" -v "$WORK/src:/src" \
-    -v "$WORK/pub-cache:/root/.pub-cache" -w /src/bench "${DB[@]}" dart:stable \
-    sh -c "dart pub get >/dev/null 2>&1; dart run bin/permission_interop.dart $1 $2" 2>&1 | tail -1
+  docker run --rm -v "$WORK/permission:/shared" -v "$WORK/src:/src:ro" \
+    -w /src/bench "${DB[@]}" dart:stable \
+    build/permission/bundle/bin/permission_interop "$1" "$2" 2>&1 | tail -1
 }
 
 status=0
