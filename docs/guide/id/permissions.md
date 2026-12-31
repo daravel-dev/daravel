@@ -282,7 +282,8 @@ Spatie menyimpan daftar role dan permission di cache Laravel selama 24 jam,
 jadi Laravel bisa belum mengenal permission yang dibuat di sini, atau belum
 tahu bahwa sebuah role kehilangan permission. Perubahan lewat Daravel menghapus
 daftar itu bila keduanya memakai satu cache store (`database` atau `redis`)
-dengan `CACHE_PREFIX` yang sama. Kalau tidak, jalankan
+dengan `CACHE_PREFIX` yang sama, dan Laravel memakai `permission.cache.key`
+bawaan Spatie. Kalau tidak, jalankan
 `php artisan permission:cache-reset` sesudahnya. Role dan permission yang
 dimiliki sebuah model selalu dibaca dari database.
 

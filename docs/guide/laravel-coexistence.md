@@ -81,6 +81,14 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | Routes | `apiResource` names, URIs and parameters |
 | Signed URLs | relative ones (`absolute: false`, `signed:relative`): HMAC-SHA256 of the path and query keyed with `APP_KEY` as written; `APP_PREVIOUS_KEYS` verify ([Routing](routing.md#signed-urls)) |
 
+**Adding a Laravel to a Daravel project.** `dartisan new` makes `users` in a
+migration with the name of Laravel's, so `php artisan migrate` takes its own for
+done, and `password_reset_tokens` and `sessions`, which that one makes as well,
+are missing. Give the Laravel application a migration that makes the two, with
+the `Schema::create` calls of its `0001_01_01_000000_create_users_table`, before
+it resets a password or keeps sessions in the database (its default). Leave
+`sessions` out when `CreateSessionsTable` has made it here.
+
 ## Deliberate differences
 
 | Laravel | Daravel | Why |
@@ -172,9 +180,12 @@ Daravel jobs, so give Daravel its own queue names, for example
 `Queue.dispatch(job).onQueue('daravel')` with `dartisan queue:work
 --queue=daravel`, and keep Laravel's `queue:work` on its own queues.
 Both can also use one `failed_jobs` table: `queue:retry` on either side puts a
-job of the other back on its queue as the other wrote it. Daravel does so only
-for a job whose connection is a `jobs` table here; retry one of Laravel's on
-Redis or SQS with `php artisan queue:retry`.
+job of the other back on its queue. Daravel leaves its payload as Laravel wrote
+it. Laravel writes that of a Daravel job anew from PHP arrays, where an empty
+object in the job's data (`{"options": {}}`) becomes an empty list, so let
+`fromJson` take both. Daravel puts back only a job whose connection is a `jobs`
+table here; retry one of Laravel's on Redis or SQS with
+`php artisan queue:retry`.
 
 The [parity table](parity.md) lists every mapped API and what is missing.
 **Model events.** An observer or listener runs in the application that writes.

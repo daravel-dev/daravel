@@ -258,8 +258,9 @@ Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 Spatie keeps the list of roles and permissions in Laravel's cache for 24 hours,
 so Laravel may not know a permission that was created here, or that a role lost
 one. A change made through Daravel drops that list when both use one cache store
-(`database` or `redis`) with the same `CACHE_PREFIX`. Otherwise run
-`php artisan permission:cache-reset` after it. Which roles and permissions a
+(`database` or `redis`) with the same `CACHE_PREFIX`, and Laravel keeps Spatie's
+`permission.cache.key`. Otherwise run `php artisan permission:cache-reset` after
+it. Which roles and permissions a
 model has is read from the database each time.
 
 Clearing the cache changes nothing in this: the shared version then gets a
