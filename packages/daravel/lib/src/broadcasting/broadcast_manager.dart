@@ -396,16 +396,30 @@ final class BroadcastAuthorization {
   final ChannelRegistry channels;
   final AuthManager _auth;
 
-  /// Writes the details of a member: what PHP has as an array may be a set
-  /// here, or what `where` gives.
-  static final JsonEncoder _userInfo = JsonEncoder(
-    (Object? value) => switch (value) {
-      Iterable<Object?>() => value.toList(),
-      DateTime() || Enum() || BigInt() => Response.jsonValue(value),
+  /// Writes the details of a member: each value by a `toJson()` of its own,
+  /// as `jsonEncode` does, for it may leave out what others must not see.
+  /// Without one it is what a response writes; and what PHP has as an array
+  /// may be a set here, or what `where` gives.
+  static final JsonEncoder _userInfo = JsonEncoder((Object? value) {
+    if (_ownJson(value) case final toJson?) {
+      return toJson();
+    }
+    return value is Iterable<Object?>
+        ? value.toList()
+        : Response.jsonValue(value);
+  });
+
+  /// The `toJson` of [value], or null when it has none. Not called here: an
+  /// error of its own is no lack of it.
+  static Object? Function()? _ownJson(Object? value) {
+    try {
       // ignore: avoid_dynamic_calls (as jsonEncode does)
-      _ => (value as dynamic).toJson(),
-    },
-  );
+      final Object? toJson = (value as dynamic).toJson;
+      return toJson is Object? Function() ? toJson : null;
+    } on NoSuchMethodError {
+      return null;
+    }
+  }
 
   /// Answers `POST /broadcasting/auth` with a signed authorization, or 403.
   Future<Response> handle(Request request) async {

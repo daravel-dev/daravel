@@ -88,6 +88,8 @@ void main() {
                     'since': DateTime.utc(2026, 12, 31, 7, 30),
                     'level': LogLevel.info,
                   },
+                  'own' => {'tags': _Tags(), 'level': _Level.high},
+                  'broken' => {'tags': _Broken()},
                   'object' => {'user': Object()},
                   _ => const Duration(seconds: 1),
                 },
@@ -375,6 +377,10 @@ void main() {
       return data['user_info'];
     }
 
+    expect(await info('own'), {
+      'tags': ['public'],
+      'level': 3,
+    }, reason: 'what an object says itself goes first');
     expect(await info('set'), [7, 9]);
     expect(await info('lazy'), [2, 3]);
     expect(await info('values'), {
@@ -389,7 +395,7 @@ void main() {
     final logs = await app.run(() async {
       final spy = Log.spy();
       final statuses = [
-        for (final kind in ['object', 'duration'])
+        for (final kind in ['object', 'duration', 'broken'])
           (await app.handle(
             Request.fake(
               method: 'POST',
@@ -403,7 +409,7 @@ void main() {
             ),
           )).status,
       ];
-      expect(statuses, [500, 500]);
+      expect(statuses, [500, 500, 500]);
       return spy;
     });
     final errors = [
@@ -416,6 +422,8 @@ void main() {
         contains('a map of strings, numbers'),
       ),
       allOf(contains('[presence-info.duration]'), contains('Duration')),
+      // Its toJson() is at fault, not its lack.
+      allOf(contains('[presence-info.broken]'), contains('_Broken')),
     ]);
   });
 
@@ -1525,4 +1533,27 @@ final class _Client {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await reading.cancel();
   }
+}
+
+/// Tags of which only some are for others to see.
+final class _Tags extends Iterable<String> {
+  @override
+  Iterator<String> get iterator => const ['public', 'private'].iterator;
+
+  Object toJson() => const ['public'];
+}
+
+enum _Level {
+  high;
+
+  int toJson() => 3;
+}
+
+/// A list whose toJson() calls a method that is not there.
+final class _Broken extends Iterable<String> {
+  @override
+  Iterator<String> get iterator => const ['private'].iterator;
+
+  // ignore: avoid_dynamic_calls
+  Object? toJson() => (this as dynamic).missing();
 }
