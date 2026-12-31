@@ -5809,9 +5809,10 @@ final class _GateAbilities implements AbilityChecker {
 /// The `down` file is looked at every time. A store is asked at most once a
 /// second, whatever it said and also when it said nothing: a busy worker
 /// does not ask it for each job, nor a scheduler that waits five seconds for
-/// it for each task. All who ask during a read get the answer of that one, so
-/// none that began earlier comes after it. A store that cannot be read, or
-/// does not answer in time, keeps the state read last, as
+/// it for each task. All who ask during a read get the answer of that one.
+/// One that does not end is given up after five seconds: the next may run
+/// beside it, and what it says later counts for nothing. A store that cannot
+/// be read, or does not answer in time, keeps the state read last, as
 /// `PreventRequestsDuringMaintenance` does: an outage must not send the
 /// workers into the migration they were held for. Before any read has
 /// succeeded the application counts as down.
