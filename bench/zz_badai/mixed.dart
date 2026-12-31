@@ -75,6 +75,9 @@ Uint8List _request(String target) =>
 
 const int _from = 2000000;
 
+/// Whether who comes once comes on a new connection each time.
+final bool _isFresh = Platform.environment['ZZ_FRESH'] == '1';
+
 /// How long a health check takes, asked for every 100 ms on a connection of
 /// its own; 5 seconds for none.
 Future<List<int>> _probe(int port, int seconds) async {
@@ -181,7 +184,11 @@ Future<_Seen> _come(int port, int us, double rate, int seconds) async {
             lost++;
         }
       }
-      idle.add(connection);
+      if (_isFresh) {
+        connection.close();
+      } else {
+        idle.add(connection);
+      }
     } on Object {
       lost++;
       connection.close();
