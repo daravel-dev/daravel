@@ -309,7 +309,10 @@ user yang diautentikasinya adalah user yang dilihat handler.
   untuk JWT sebuah 503. Request tanpa header itu menjadi
   400, dengan session yang sudah kedaluwarsa menjadi 404 (client memulai
   lagi). Selama store-nya tidak bisa dihubungi (Redis mati), jawabannya
-  503: session itu masih ada, dan client mencoba lagi nanti. `GET` membuka stream pesan server untuk session itu, `DELETE`
+  503: session itu masih ada, dan client mencoba lagi nanti. Dalam sebuah batch,
+  bila `logging/setLevel` tidak bisa disimpan, panggilan itu mendapat error dan
+  yang lain mendapat hasilnya: kirim ulang yang gagal saja.
+  `GET` membuka stream pesan server untuk session itu, `DELETE`
   mengakhirinya.
 - **Stateless** (`stateless: true`): tidak ada yang disimpan, `GET` dan
   `DELETE` menjadi 405. Untuk server publik read-only di belakang CDN atau

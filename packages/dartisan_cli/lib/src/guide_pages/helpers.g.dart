@@ -137,6 +137,9 @@ final url = DaravelUri.of('https://shop.test/orders?page=1')
 return url.redirect();
 ```
 
+A key with dots names a value inside another, in both: `withoutQuery('filter.status')`
+takes `status` out of `filter[status]=open&filter[by]=me` and leaves `by`.
+
 ## Processes
 
 `package:daravel/process.dart` runs other programs. It is a library of its own,
