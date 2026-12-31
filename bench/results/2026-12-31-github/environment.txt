@@ -1,0 +1,23 @@
+date:        2026-12-31T02:45:47Z
+commit:      1c1a5868b6119dbd76e3af99a9dbaa1db59e392c
+daravel:     1.36.2
+cpu:         Neoverse-V3
+cores:       4 (4 threads)
+memory:      15Gi
+virtualised: microsoft
+governor:    n/a
+kernel:      Linux 7.0.0-1020-azure
+docker:      28.0.4
+dart:        Dart SDK version: 3.14.5 (stable) (Tue Dec 22 00:00:35 2026 -0800) on "linux_arm64" (dart@sha256:c2fab5fa611722bc911f4efb2f9d10d2460cd9ce78c47d3a84039833ddd258ef)
+php:         8.4.28 (opcache.enable=1, opcache.jit=disable)
+frankenphp:  FrankenPHP v1.14.1 PHP 8.4.28 Caddy v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+laravel:     Laravel Framework 12.78.0
+octane:      v2.28.0
+laravel go:  v0.2.0 (golang:1.27.4-alpine3.23)
+laravel rust: 0.2.0 (rust:1.99.1-slim-trixie)
+postgres:    postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1) (postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57)
+oha:         oha 1.16.0 (oha-linux-arm64, sha256 99a790eb8c3e0fea…)
+settings:    RUNS=5 DURATION=5s WORKERS=1 CURVE=16,64,256 CURVE_SCENARIOS=1,2 PG_SCENARIOS=2,3,4,11,12 OVERLOAD_CONNECTIONS=512 MAX_IN_FLIGHT=32 MAX_QUEUE_DELAY=50ms NOFILE=65536:524288 ENGINES=io,native BEFORE=v1.27.15
+cpus:        servers 0, load generators 1,2,3
+load before: 3.65 2.14 0.89
+containers:  0 running before the run

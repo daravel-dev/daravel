@@ -1,0 +1,76 @@
+{
+  "start": "2026-12-31T04:37:13.771Z",
+  "end": "2026-12-31T04:42:14.022Z",
+  "window": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": true,
+    "p50_ms": 7.321339999999999,
+    "p95_ms": 21.163853449999998,
+    "p99_ms": 22.150512269999997
+  },
+  "window_successful_only": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": false,
+    "p50_ms": 7.321339999999999,
+    "p95_ms": 21.163853449999998,
+    "p99_ms": 22.150512269999997
+  },
+  "totals": {
+    "successful": 14999,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "passed_checks": 29998,
+    "dropped_iterations": 0.0,
+    "failures_by_status": {},
+    "failures_by_error_code": {},
+    "full_windows": 30
+  },
+  "resources": {
+    "app": {
+      "samples": 293,
+      "max_cpu_percent": 35.553823814133594,
+      "mean_cpu_percent": 27.845227729124133,
+      "max_memory_mib": 93.80078125,
+      "max_anon_mib": 68.9609375
+    },
+    "mysql": {
+      "samples": 293,
+      "max_cpu_percent": 2.3171511627906978,
+      "mean_cpu_percent": 1.473682416741569,
+      "max_memory_mib": 444.48046875,
+      "max_anon_mib": 438.47265625
+    },
+    "proxy": {
+      "samples": 293,
+      "max_cpu_percent": 2.121832358674464,
+      "mean_cpu_percent": 1.253530986136682,
+      "max_memory_mib": 33.796875,
+      "max_anon_mib": 31.55859375
+    },
+    "k6": {
+      "samples": 293,
+      "max_cpu_percent": 10.856085686465434,
+      "mean_cpu_percent": 4.355172932280581,
+      "max_memory_mib": 106.28125,
+      "max_anon_mib": 104.12109375
+    }
+  },
+  "window_cpu_percent": {
+    "app": 27.874553136171595,
+    "mysql": 1.4614276429809359,
+    "proxy": 1.2670927209705372,
+    "k6": 3.94948006932409
+  }
+}

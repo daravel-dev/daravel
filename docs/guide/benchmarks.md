@@ -146,15 +146,60 @@ The first two favour Laravel.
 
 ### Published runs
 
-**2026-12-31**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31/report.md)
+**2026-12-31, on GitHub's Arm runner**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31-github/report.md)
+and raw data in
+[`bench/results/2026-12-31-github/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31-github),
+measured by a workflow that everybody can read and repeat
+([run](https://github.com/daravel-dev/daravel/actions/runs/52888190773)).
+Daravel 1.36.2 on both engines, beside Daravel 1.27.15, and Laravel Go and
+Laravel Rust 0.2.0, both betas. A virtual machine with four Neoverse-V3 cores:
+the servers on one of them, the load generators on the other three. Five runs
+of 5 seconds per scenario.
+
+One worker, 64 connections, requests per second, median of the five runs:
+
+| Scenario | Daravel, native | Daravel, `dart:io` | Daravel 1.27.15 | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| `GET /ping` | 146 500 | 40 802 | 27 310 | 2 236 | 812 | 41 558 | 100 466 |
+| JSON + one query | 53 053 | 24 816 | 17 296 | 1 522 | 454 | 17 133 | 47 708 |
+| validation + insert | 16 092 | 11 546 | 9 580 | 992 | 368 | 6 951 | 13 056 |
+| eager loading (20 posts) | 2 994 | 2 894 | 1 608 | 292 | 197 | 1 650 | 1 764 |
+| rate limited route | 98 652 | 33 479 | 24 513 | 1 712 | 701 | 33 106 | 70 931 |
+| token + rate limit + cache | 24 783 | 15 044 | – | 936 | 360 | 10 371 | 26 808 |
+| login (bcrypt) | 18 | 18 | 18 | 18 | 18 | 17 | 19 |
+| PostgreSQL: JSON + one query | 26 738 | 10 046 | 6 051 | 1 097 | 199 | 14 287 | 26 781 |
+| PostgreSQL: validation + insert | 6 499 | 5 004 | 2 751 | 707 | 178 | 4 408 | 5 502 |
+| PostgreSQL: eager loading | 2 499 | 1 740 | 648 | 255 | 114 | 1 738 | 1 221 |
+
+What the run shows:
+
+- On `dart:io`, the default engine, Daravel served 6.8 to 19.6 times
+  Octane's throughput, except for login, which hashing bounds.
+- Beside 1.27.15 on the same engine, 1.36.2 served 1.2 to 1.8 times as much
+  on SQLite, login aside, and 1.7 to 2.7 times as much on PostgreSQL.
+- The native engine, still experimental, served 1.4 to 3.5 times Laravel Go,
+  login aside. Of the nine scenarios without login it was 11% to 105% ahead of
+  Laravel Rust in seven and level with it on PostgreSQL's JSON + one query;
+  Laravel Rust was 8% faster on token + rate limit + cache.
+- Daravel on `dart:io` was 14% to 75% faster than Laravel Go in five of those
+  nine and level with it in three; Laravel Go was 42% faster on PostgreSQL's
+  JSON + one query. Laravel Rust was faster than Daravel on `dart:io` in seven.
+- With 1.5 times as many requests as it can serve on PostgreSQL (scenario 12),
+  `HTTP_MAX_IN_FLIGHT` kept the p99 of the successful requests at 5.6 ms on the
+  native engine and 9.0 ms on `dart:io`; without a limit it was 2.4 and 3.3
+  seconds, with errors. It refused 47% and 35% for that: 21 007 requests per
+  second succeeded instead of 36 379 on the native engine, and 9 724 instead of
+  10 936 on `dart:io`.
+- The same server measured at the beginning and at the end of each run differed
+  by up to 3%. In 15 comparisons oha gave 4% less to 2% more than the table.
+
+**2026-12-31, on a laptop**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31/report.md)
 and raw data in
 [`bench/results/2026-12-31/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31).
-Daravel 1.36.2 on both engines, beside Daravel 1.27.15, the version of the
-run below, and Laravel Go and Laravel Rust 0.2.0, both betas. A laptop with
-an Intel Core i7 (8 cores / 16 threads), Linux in WSL2, no other containers
-running; the servers on two cores, the load generators on the other six.
-Five runs of 6 seconds per scenario. The numbers are this machine's: read
-the ratios.
+The same versions with two workers. A laptop with an Intel Core i7 (8 cores /
+16 threads), Linux in WSL2, no other containers running; the servers on two
+cores, the load generators on the other six. Five runs of 6 seconds per
+scenario. The numbers are this machine's: read the ratios.
 
 Two workers, 64 connections, requests per second, median of the five runs:
 
@@ -218,6 +263,40 @@ metal). Do not compare its numbers with those above: it is another machine,
 and the load generator of that time was slower and could hold a fast server
 back. In that run, Daravel's `GET /ping` gave 47 914 requests a second,
 Octane's 5 244, Laravel Go's 72 078 and Laravel Rust's 174 270.
+
+### Laravel's Chirper benchmark
+
+Laravel's post
+[Laravel Rust: 18× the throughput of Laravel PHP](https://laravel.com/blog/laravel-rust-benchmark)
+measures one small JSON API, "Chirper", with MySQL and k6. `bench/chirper/` is
+that API written with Daravel, and `bench/chirper-run/` runs the post's script
+against it and against Laravel's own three applications, each on one core
+behind the same proxy:
+[report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31-chirper/report.md)
+and raw data in
+[`bench/results/2026-12-31-chirper/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31-chirper),
+[measured](https://github.com/daravel-dev/daravel/actions/runs/52888195245) on
+three of GitHub's Arm runners, median of the three.
+
+The script raises the load to 2 000 requests a second over 20 minutes. What
+counts is the best 10 seconds without a failed request:
+
+| Application | Requests per second | p50 | p99 | Its core was busy | Memory |
+| :-- | --: | --: | --: | --: | --: |
+| Daravel 1.36.2, native | 1 992 | 1 ms | 10 ms | 21% | 30 MiB |
+| Daravel 1.36.2, `dart:io` | 1 991 | 1 ms | 11 ms | 28% | 51 MiB |
+| Laravel Rust | 1 991 | 1 ms | 15 ms | 38% | 11 MiB |
+| Laravel Go | 1 991 | 1 ms | 14 ms | 59% | 11 MiB |
+| Laravel PHP (Octane) | 188 | 760 ms | 1 512 ms | 100% | 228 MiB |
+
+All but PHP reached the end of the script, which is why their throughput is the
+same: how busy the core was tells them apart. One of the three machines had an
+older processor. There Laravel Go and Laravel Rust came to the end of their
+core: their best such window held 1 703 and 1 808 requests a second, that of
+Daravel 1 983 on `dart:io` and 1 993 on the native engine. Laravel's
+applications are those of the post, on Laravel Go 0.1.1, Laravel Rust 0.1.0 and
+Laravel 13.42. In the older run of 2026-12-13, on another machine, Daravel
+1.28.2 held 259 requests a second.
 
 For WebSocket connections (10 000 Laravel Echo clients on one server), see
 [Broadcasting](broadcasting.md#capacity).

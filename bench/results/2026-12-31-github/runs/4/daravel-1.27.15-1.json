@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "date": "2026-12-31T03:25:24.575697Z",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 136523,
+      "errors": 0,
+      "rps": 27289,
+      "p50_us": 2319,
+      "p95_us": 2522,
+      "p99_us": 2580,
+      "server_cores": 1.0,
+      "client_cores": 0.65,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 86468,
+      "errors": 0,
+      "rps": 17278,
+      "p50_us": 3746,
+      "p95_us": 3941,
+      "p99_us": 4005,
+      "server_cores": 1.0,
+      "client_cores": 0.41,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 48101,
+      "errors": 0,
+      "rps": 9608,
+      "p50_us": 5841,
+      "p95_us": 11379,
+      "p99_us": 16086,
+      "server_cores": 0.89,
+      "client_cores": 0.25,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 8114,
+      "errors": 0,
+      "rps": 1610,
+      "p50_us": 39095,
+      "p95_us": 41763,
+      "p99_us": 43821,
+      "server_cores": 1.0,
+      "client_cores": 0.05,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 122324,
+      "errors": 0,
+      "rps": 24451,
+      "p50_us": 2672,
+      "p95_us": 2798,
+      "p99_us": 2859,
+      "server_cores": 1.0,
+      "client_cores": 0.58,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 153,
+      "errors": 0,
+      "rps": 18,
+      "p50_us": 3473695,
+      "p95_us": 3484186,
+      "p99_us": 3493905,
+      "server_cores": 1.0,
+      "client_cores": 0.0,
+      "client_limit": 3
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+  HTTP/1.1 200 OK
+  Content-Encoding: gzip
+  Content-Type: application/json
+  Referrer-Policy: strict-origin-when-cross-origin
+  Vary: Accept-Encoding
+  Via: 1.1 Caddy
+  X-Content-Type-Options: nosniff
+  X-Request-Id: c1c2c5ef0c657f1310647e1d
+  Date: Thu, 31 Dec 2026 04:32:06 GMT
+  Content-Length: 753
+  Connection: close
+  

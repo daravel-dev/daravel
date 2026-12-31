@@ -1,0 +1,118 @@
+{
+  "meta": {
+    "date": "2026-12-31T03:30:12.925493Z",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 500581,
+      "errors": 0,
+      "rps": 100072,
+      "p50_us": 646,
+      "p95_us": 674,
+      "p99_us": 962,
+      "server_cores": 1.0,
+      "client_cores": 1.6,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 238631,
+      "errors": 0,
+      "rps": 47708,
+      "p50_us": 1359,
+      "p95_us": 1386,
+      "p99_us": 1446,
+      "server_cores": 1.0,
+      "client_cores": 0.87,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 66119,
+      "errors": 0,
+      "rps": 13151,
+      "p50_us": 3855,
+      "p95_us": 6903,
+      "p99_us": 21867,
+      "server_cores": 0.98,
+      "client_cores": 0.28,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 8885,
+      "errors": 0,
+      "rps": 1764,
+      "p50_us": 35886,
+      "p95_us": 43874,
+      "p99_us": 48462,
+      "server_cores": 1.0,
+      "client_cores": 0.04,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 354772,
+      "errors": 0,
+      "rps": 70931,
+      "p50_us": 914,
+      "p95_us": 930,
+      "p99_us": 1042,
+      "server_cores": 1.0,
+      "client_cores": 1.28,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 134402,
+      "errors": 0,
+      "rps": 26864,
+      "p50_us": 2412,
+      "p95_us": 2462,
+      "p99_us": 2571,
+      "server_cores": 1.0,
+      "client_cores": 0.51,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 128,
+      "errors": 0,
+      "rps": 19,
+      "p50_us": 3306603,
+      "p95_us": 3489348,
+      "p99_us": 3489418,
+      "server_cores": 1.0,
+      "client_cores": 0.0,
+      "client_limit": 3
+    }
+  ]
+}

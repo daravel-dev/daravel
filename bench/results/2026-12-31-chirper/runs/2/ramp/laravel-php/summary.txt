@@ -1,0 +1,168 @@
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 663418 550.544603/s
+    checks_succeeded...: 8.23%  54626 out of 663418
+    checks_failed......: 91.76% 608792 out of 663418
+
+    ✗ gzip response encoding
+      ↳  8% — ✓ 27314 / ✗ 304396
+    ✗ valid full feed page
+      ↳  6% — ✓ 17911 / ✗ 247457
+    ✗ correct chirp detail
+      ↳  14% — ✓ 9401 / ✗ 56939
+
+    HTTP
+    http_req_blocked...............: avg=96.84µs min=844ns  med=89.43µs  max=10.68ms p(50)=89.43µs  p(90)=140.46µs p(95)=172.49µs p(99)=293.52µs p(99.9)=826.11µs
+    http_req_connecting............: avg=74.19µs min=0s     med=65.08µs  max=9.64ms  p(50)=65.08µs  p(90)=114.27µs p(95)=141.61µs p(99)=256.84µs p(99.9)=704.95µs
+    http_req_duration..............: avg=4.73s   min=1.6ms  med=5s       max=5.03s   p(50)=5s       p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+      { expected_response:true }...: avg=1.82s   min=1.6ms  med=529.03ms max=5.02s   p(50)=529.03ms p(90)=4.99s    p(95)=4.99s    p(99)=5s       p(99.9)=5.01s   
+    http_req_failed................: 91.76% 304396 out of 331710
+    http_req_receiving.............: avg=4.38µs  min=0s     med=0s       max=2.1ms   p(50)=0s       p(90)=0s       p(95)=44.59µs  p(99)=68.42µs  p(99.9)=129.1µs 
+    http_req_sending...............: avg=10.44µs min=2.38µs med=9.1µs    max=8.03ms  p(50)=9.1µs    p(90)=12.84µs  p(95)=14.76µs  p(99)=27.2µs   p(99.9)=180.4µs 
+    http_req_tls_handshaking.......: avg=0s      min=0s     med=0s       max=0s      p(50)=0s       p(90)=0s       p(95)=0s       p(99)=0s       p(99.9)=0s      
+    http_req_waiting...............: avg=4.73s   min=1.57ms med=5s       max=5.03s   p(50)=5s       p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_reqs......................: 331710 275.273131/s
+
+    EXECUTION
+    dropped_iterations.............: 868887 721.055275/s
+    iteration_duration.............: avg=4.73s   min=1.73ms med=5s       max=5.03s   p(50)=5s       p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    iterations.....................: 331708 275.271472/s
+    vus............................: 15     min=0                max=1500
+    vus_max........................: 1500   min=200              max=1500
+
+    NETWORK
+    data_received..................: 23 MB  19 kB/s
+    data_sent......................: 43 MB  36 kB/s
+
+
+  █ SCENARIO: chirp_detail 
+
+    checks_total.......: 132680 110.105933/s
+    checks_succeeded...: 14.17% 18802 out of 132680
+    checks_failed......: 85.82% 113878 out of 132680
+
+    ✗ gzip response encoding
+      ↳  14% — ✓ 9401 / ✗ 56939
+    ✗ correct chirp detail
+      ↳  14% — ✓ 9401 / ✗ 56939
+
+    HTTP
+    http_req_blocked...........: avg=92.89µs min=952ns  med=86.42µs max=7.87ms p(50)=86.42µs p(90)=144.25µs p(95)=189.17µs p(99)=314.89µs p(99.9)=869.14µs
+    http_req_connecting........: avg=71.71µs min=0s     med=63.33µs max=7.84ms p(50)=63.33µs p(90)=117.08µs p(95)=157.12µs p(99)=280.32µs p(99.9)=723.2µs 
+    http_req_duration..........: avg=4.73s   min=1.6ms  med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_req_failed............: 85.82% 56939 out of 66340
+    http_req_receiving.........: avg=7.62µs  min=0s     med=0s      max=1.82ms p(50)=0s      p(90)=39.54µs  p(95)=57µs     p(99)=80.9µs   p(99.9)=169.13µs
+    http_req_sending...........: avg=10.12µs min=2.38µs med=8.77µs  max=2.65ms p(50)=8.77µs  p(90)=12.78µs  p(95)=14.99µs  p(99)=29.25µs  p(99.9)=193.76µs
+    http_req_tls_handshaking...: avg=0s      min=0s     med=0s      max=0s     p(50)=0s      p(90)=0s       p(95)=0s       p(99)=0s       p(99.9)=0s      
+    http_req_waiting...........: avg=4.73s   min=1.57ms med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_reqs..................: 66340  55.052967/s
+
+    EXECUTION
+    dropped_iterations.........: 173779 144.212383/s
+    iteration_duration.........: avg=4.73s   min=1.73ms med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    iterations.................: 66340  55.052967/s
+
+    NETWORK
+    data_received..............: 4.0 MB 3.3 kB/s
+    data_sent..................: 8.8 MB 7.3 kB/s
+
+
+  █ SCENARIO: feed_latest 
+
+    checks_total.......: 331766 275.319604/s
+    checks_succeeded...: 6.76%  22434 out of 331766
+    checks_failed......: 93.23% 309332 out of 331766
+
+    ✗ gzip response encoding
+      ↳  6% — ✓ 11217 / ✗ 154666
+    ✗ valid full feed page
+      ↳  6% — ✓ 11217 / ✗ 154666
+
+    HTTP
+    http_req_blocked...........: avg=96.3µs  min=844ns  med=89.68µs max=7.49ms p(50)=89.68µs p(90)=134.63µs p(95)=161.62µs p(99)=271.03µs p(99.9)=814.45µs
+    http_req_connecting........: avg=73.26µs min=0s     med=65.16µs max=7.46ms p(50)=65.16µs p(90)=108.57µs p(95)=131.64µs p(99)=232.86µs p(99.9)=712.65µs
+    http_req_duration..........: avg=4.73s   min=6.36ms med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_req_failed............: 93.23% 154666 out of 165883
+    http_req_receiving.........: avg=3.55µs  min=0s     med=0s      max=2.1ms  p(50)=0s      p(90)=0s       p(95)=40.39µs  p(99)=62.72µs  p(99.9)=117.37µs
+    http_req_sending...........: avg=10.53µs min=2.54µs med=9.23µs  max=7.91ms p(50)=9.23µs  p(90)=12.77µs  p(95)=14.39µs  p(99)=25.25µs  p(99.9)=175.94µs
+    http_req_tls_handshaking...: avg=0s      min=0s     med=0s      max=0s     p(50)=0s      p(90)=0s       p(95)=0s       p(99)=0s       p(99.9)=0s      
+    http_req_waiting...........: avg=4.73s   min=6.31ms med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_reqs..................: 165883 137.659802/s
+
+    EXECUTION
+    dropped_iterations.........: 434415 360.503987/s
+    iteration_duration.........: avg=4.73s   min=6.63ms med=5s      max=5.03s  p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    iterations.................: 165883 137.659802/s
+
+    NETWORK
+    data_received..............: 12 MB  9.7 kB/s
+    data_sent..................: 21 MB  18 kB/s
+
+
+  █ SCENARIO: feed_next 
+
+    checks_total.......: 132670 110.097635/s
+    checks_succeeded...: 6.72%  8928 out of 132670
+    checks_failed......: 93.27% 123742 out of 132670
+
+    ✗ gzip response encoding
+      ↳  6% — ✓ 4464 / ✗ 61871
+    ✗ valid full feed page
+      ↳  6% — ✓ 4464 / ✗ 61871
+
+    HTTP
+    http_req_blocked...........: avg=101.09µs min=1.11µs med=90.18µs max=10ms     p(50)=90.18µs p(90)=149.28µs p(95)=184.5µs  p(99)=313.83µs p(99.9)=854.33µs
+    http_req_connecting........: avg=78.38µs  min=0s     med=65.66µs max=9.64ms   p(50)=65.66µs p(90)=122.74µs p(95)=153.57µs p(99)=277.66µs p(99.9)=711.89µs
+    http_req_duration..........: avg=4.73s    min=7.31ms med=5s      max=5.03s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_req_failed............: 93.27% 61871 out of 66335
+    http_req_receiving.........: avg=3.59µs   min=0s     med=0s      max=952.61µs p(50)=0s      p(90)=0s       p(95)=42.22µs  p(99)=64.34µs  p(99.9)=115.65µs
+    http_req_sending...........: avg=10.5µs   min=2.68µs med=8.94µs  max=8.03ms   p(50)=8.94µs  p(90)=12.89µs  p(95)=15.42µs  p(99)=29.28µs  p(99.9)=184.02µs
+    http_req_tls_handshaking...: avg=0s       min=0s     med=0s      max=0s       p(50)=0s      p(90)=0s       p(95)=0s       p(99)=0s       p(99.9)=0s      
+    http_req_waiting...........: avg=4.73s    min=7.25ms med=5s      max=5.03s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_reqs..................: 66335  55.048817/s
+
+    EXECUTION
+    dropped_iterations.........: 173784 144.216532/s
+    iteration_duration.........: avg=4.73s    min=7.67ms med=5s      max=5.03s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    iterations.................: 66335  55.048817/s
+
+    NETWORK
+    data_received..............: 4.6 MB 3.8 kB/s
+    data_sent..................: 9.0 MB 7.4 kB/s
+
+
+  █ SCENARIO: feed_previous 
+
+    checks_total.......: 66300  55.019772/s
+    checks_succeeded...: 6.72%  4460 out of 66300
+    checks_failed......: 93.27% 61840 out of 66300
+
+    ✗ gzip response encoding
+      ↳  6% — ✓ 2230 / ✗ 30920
+    ✗ valid full feed page
+      ↳  6% — ✓ 2230 / ✗ 30920
+
+    HTTP
+    http_req_blocked...........: avg=98.91µs min=1.18µs  med=91.11µs max=10.68ms  p(50)=91.11µs p(90)=141.21µs p(95)=172.35µs p(99)=286.5µs  p(99.9)=659.34µs
+    http_req_connecting........: avg=75.44µs min=0s      med=66.32µs max=5.18ms   p(50)=66.32µs p(90)=114.59µs p(95)=141.62µs p(99)=252.09µs p(99.9)=615.36µs
+    http_req_duration..........: avg=4.73s   min=11.58ms med=5s      max=5.02s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_req_failed............: 93.27% 30920 out of 33150
+    http_req_receiving.........: avg=3.61µs  min=0s      med=0s      max=675.38µs p(50)=0s      p(90)=0s       p(95)=42.53µs  p(99)=63.85µs  p(99.9)=121.8µs 
+    http_req_sending...........: avg=10.53µs min=2.64µs  med=9.48µs  max=876.93µs p(50)=9.48µs  p(90)=13.21µs  p(95)=15.31µs  p(99)=27.25µs  p(99.9)=165.5µs 
+    http_req_tls_handshaking...: avg=0s      min=0s      med=0s      max=0s       p(50)=0s      p(90)=0s       p(95)=0s       p(99)=0s       p(99.9)=0s      
+    http_req_waiting...........: avg=4.73s   min=11.53ms med=5s      max=5.02s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    http_reqs..................: 33150  27.509886/s
+
+    EXECUTION
+    dropped_iterations.........: 86909  72.122374/s
+    iteration_duration.........: avg=4.73s   min=11.9ms  med=5s      max=5.03s    p(50)=5s      p(90)=5s       p(95)=5s       p(99)=5s       p(99.9)=5.01s   
+    iterations.................: 33150  27.509886/s
+
+    NETWORK
+    data_received..............: 2.3 MB 1.9 kB/s
+    data_sent..................: 4.5 MB 3.7 kB/s
+
+
+
