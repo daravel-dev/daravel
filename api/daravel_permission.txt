@@ -352,7 +352,7 @@ top wildcardImplies(0) required Iterable<String>
 top wildcardImplies(1) required String
 type Access typedef ({Set<String> permissions, Set<String> roles})
 type AddPermissionTeamFields final class extends Migration
-type CreatePermissionTables final class extends Migration
+type CreatePermissionTables final class extends Migration implements KeepsTables
 type GuardDoesNotMatch final class extends DaravelException
 type HasRoles base mixin on Model
 type HeldRole typedef ({int id, String name})

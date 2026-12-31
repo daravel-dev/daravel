@@ -449,7 +449,7 @@ top sanitizeFileName(0) required String
 top sanitizeFileName(disallowed:) optional List<String> = const []
 type Conversion final class
 type ConversionQueueFullException final class extends HttpException
-type CreateMediaTable final class extends Migration
+type CreateMediaTable final class extends Migration implements KeepsTables
 type CropPosition enum
 type FileAdder final class
 type FileCannotBeAdded final class extends DaravelException

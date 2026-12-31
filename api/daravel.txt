@@ -2646,6 +2646,7 @@ ctor StartsWithRule.new const generative
 ctor StartsWithRule.new(0) required List<String>
 ctor StatefulGuard.new generative
 ctor StatementCache.new generative
+ctor StatementCache.new(dropped:) optional void Function(T)?
 ctor StatementCache.new(size:) optional int = 256
 ctor StaticAssets.new generative
 ctor StaticAssets.new(0) optional List<StaticFiles>?
@@ -5055,7 +5056,7 @@ member Application.serveBroadcastingOnly(debug:) optional bool = false
 member Application.serveBroadcastingOnly(path:) optional String = ''
 member Application.serveWith static method -> Future<int>
 member Application.serveWith(0) required Application Function()
-member Application.serveWith(arguments:) optional List<String> = const <String>[]
+member Application.serveWith(arguments:) optional List<String>?
 member Application.serveWith(childArguments:) optional List<String> = const <String>[]
 member Application.serveWith(commandRunner:) optional Future<int> Function(String, List<String>)?
 member Application.serveWith(concurrency:) optional HandlerConcurrency?
@@ -13995,6 +13996,8 @@ member ResultBuffer.value(0) required int
 member ResultBuffer.value(1) required int
 member ResultBuffer.values method -> List<Object?>
 member ResultBuffer.values(0) required int
+member ResultBuffer.wordAt method -> int
+member ResultBuffer.wordAt(0) required int
 member RetryAllResult.after field final int
 member RetryAllResult.remaining field final int
 member RetryAllResult.retried field final List<String>
@@ -14356,6 +14359,7 @@ member RoutesNotifications.routeNotificationFor(1) required Notification
 member RowBuffer.boxed field final List<Object?>
 member RowBuffer.bytes field var Uint8List
 member RowBuffer.cells field var Int32List
+member RowBuffer.data field late ByteData
 member RowBuffer.length field var int
 member RowBuffer.lists method -> List<List<Object?>>
 member RowBuffer.lists(0) required ColumnTable
@@ -16191,8 +16195,12 @@ member StatementCache.[](0) required String
 member StatementCache.[]= operator -> void
 member StatementCache.[]=(0) required String
 member StatementCache.[]=(1) required T
+member StatementCache.clear method -> void
 member StatementCache.longestSql field static const int
+member StatementCache.remove method -> void
+member StatementCache.remove(0) required String
 member StatementCache.size field final int
+member StatementCache.values getter -> Iterable<T>
 member StaticAssets.directories field final List<StaticFiles>
 member StaticAssets.url method -> String
 member StaticAssets.url(0) required String
@@ -18627,7 +18635,7 @@ type TerminableMiddleware abstract interface class implements Middleware
 type TextColumnConditions <M extends Model> extension on ModelColumn<M, String?>
 type TextNode final class extends HtmlNode
 type TextPayload final class extends IsolatePayload
-type ThrottleMiddleware final class implements PrioritizedMiddleware
+type ThrottleMiddleware final class implements Middleware, PrioritizedMiddleware
 type ThrottleRequestsException final class extends HttpException
 type ThrottleResponseBuilder typedef Response Function(Request, Map<String, String>)
 type ThrottledReporter final class
