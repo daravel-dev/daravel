@@ -76,6 +76,7 @@ void main() {
       final kept = await issue(1, 'kept');
       expect(await guard.findToken(kept), isNotNull);
       late String undone;
+      final rollback = StateError('rolled back');
       await expectLater(
         db.transaction(() async {
           undone = await issue(2, 'undone');
@@ -85,9 +86,9 @@ void main() {
               .where('name', 'kept')
               .delete();
           expect(await guard.findToken(kept), isNull);
-          throw StateError('rolled back');
+          throw rollback;
         }),
-        throwsStateError,
+        throwsA(same(rollback)),
       );
       expect(await guard.findToken(undone), isNull);
       expect(await guard.findToken(kept), isNotNull);
