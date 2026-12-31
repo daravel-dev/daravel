@@ -1,0 +1,54 @@
+# Temporary: storms, and what a steady load costs, on machines that do nothing else.
+name: Storms and throughput (temporary)
+on:
+  push:
+    branches: [zz-badai-138g]
+permissions:
+  contents: read
+jobs:
+  storm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [io, native]
+        us: [1000, 5000]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci.sh ${{ matrix.engine }} ${{ matrix.us }} 2 551d2bc4ab
+  steady:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [io, native]
+        db: [sqlite, pgsql]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: bench
+          POSTGRES_DB: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci3.sh ${{ matrix.engine }} ${{ matrix.db }} 3 551d2bc4abcd6735d91c335b831802169df96ae6 1c0865446505800abd715e1e08a213684b87dc93
