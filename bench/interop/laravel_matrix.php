@@ -129,7 +129,7 @@ if ($step === 'jsonapi') {
         protected $table = 'posts'; public $timestamps = false;
         public function author() { return $this->belongsTo(MatrixAuthor::class, 'author_id'); }
         public function comments() { return $this->hasMany(MatrixComment::class, 'post_id'); }
-        public function labels() { return $this->belongsToMany(MatrixLabel::class, 'label_post', 'post_id', 'label_id'); }
+        public function labels() { return $this->belongsToMany(MatrixLabel::class, 'label_post', 'post_id', 'label_id')->withPivot('rank'); }
     }
     class MatrixLabel extends \Illuminate\Database\Eloquent\Model { protected $table = 'labels'; public $timestamps = false; }
     class MatrixNote extends \Illuminate\Database\Eloquent\Model {
@@ -165,6 +165,30 @@ if ($step === 'jsonapi') {
         public function toLinks($request) { return ['self' => '/posts/'.$this->resource->id]; }
         public function toMeta($request) { return ['views' => 3]; }
     }
+    class MatrixRankedLabelResource extends MatrixLabelResource {
+        public function toMeta($request) { return ['rank' => $this->resource->pivot->rank]; }
+    }
+    class MatrixRankedResource extends Illuminate\Http\Resources\JsonApi\JsonApiResource {
+        public function toType($request) { return 'posts'; }
+        public function toAttributes($request) { return []; }
+        public function toRelationships($request) { return ['labels' => MatrixRankedLabelResource::class]; }
+    }
+    // The default toArray: the array of the model.
+    class MatrixWholeResource extends Illuminate\Http\Resources\JsonApi\JsonApiResource {
+        public function toType($request) { return 'posts'; }
+        public function toRelationships($request) { return ['author' => MatrixAuthorResource::class, 'comments' => MatrixCommentResource::class]; }
+    }
+    // Closures that give resources, not models.
+    class MatrixResolvedResource extends Illuminate\Http\Resources\JsonApi\JsonApiResource {
+        public function toType($request) { return 'posts'; }
+        public function toAttributes($request) { return ['title' => $this->resource->title]; }
+        public function toRelationships($request) {
+            return [
+                'author' => fn ($post) => new MatrixAuthorResource($post->author),
+                'comments' => fn ($post) => MatrixCommentResource::collection($post->comments),
+            ];
+        }
+    }
     PHP;
     eval($classes);
     $author = fn (int $id, string $name) => (new MatrixAuthor)->forceFill(['id' => $id, 'name' => $name]);
@@ -186,6 +210,29 @@ if ($step === 'jsonapi') {
     $note = fn (int $id, $subject) => (new MatrixNote)->forceFill(['id' => $id, 'body' => "n$id"])->setRelation('subject', $subject);
     $notes = [$note(1, $one), $note(2, $ana), $note(3, $two)];
     $app->booted(function () use ($one, $two, $three, $notes) {
+        // Rows, for what is loaded only because the query asks for it.
+        foreach (['authors', 'posts', 'comments', 'labels', 'label_post'] as $table) {
+            Schema::dropIfExists($table);
+        }
+        Schema::create('authors', fn ($t) => [$t->id(), $t->string('name')]);
+        Schema::create('posts', fn ($t) => [$t->id(), $t->string('title'), $t->string('body'), $t->integer('author_id')]);
+        Schema::create('comments', fn ($t) => [$t->id(), $t->string('body'), $t->integer('stars'), $t->integer('post_id'), $t->integer('author_id')]);
+        Schema::create('labels', fn ($t) => [$t->id(), $t->string('name')]);
+        Schema::create('label_post', fn ($t) => [$t->integer('post_id'), $t->integer('label_id'), $t->integer('rank')]);
+        DB::table('authors')->insert([['id' => 1, 'name' => 'Ana'], ['id' => 2, 'name' => 'Budi']]);
+        DB::table('posts')->insert(array_map(fn ($id) => ['id' => $id, 'title' => "T$id", 'body' => "B$id", 'author_id' => 1], [1, 2, 3]));
+        DB::table('comments')->insert([
+            ['id' => 1, 'body' => 'c1', 'stars' => 2, 'post_id' => 1, 'author_id' => 2],
+            ['id' => 2, 'body' => 'c2', 'stars' => 4, 'post_id' => 1, 'author_id' => 1],
+        ]);
+        DB::table('labels')->insert(['id' => 1, 'name' => 'dart']);
+        DB::table('label_post')->insert(array_map(fn ($id) => ['post_id' => $id, 'label_id' => 1, 'rank' => $id < 3 ? 1 : 2], [1, 2, 3]));
+        Route::get('/jsonapi/ranked', fn () => MatrixRankedResource::collection(MatrixPost::orderBy('id')->get()));
+        Route::get('/jsonapi/stored', fn () => new MatrixPostResource(MatrixPost::find(1)));
+        Route::get('/jsonapi/whole', fn () => new MatrixWholeResource(MatrixPost::find(1)));
+        Route::get('/jsonapi/whole-loaded', fn () => new MatrixWholeResource(MatrixPost::with('author')->find(1)));
+        Route::get('/jsonapi/wholes', fn () => MatrixWholeResource::collection(MatrixPost::orderBy('id')->get()));
+        Route::get('/jsonapi/resolved', fn () => new MatrixResolvedResource(MatrixPost::find(1)));
         Route::get('/jsonapi/notes', fn () => MatrixNoteResource::collection(collect($notes)));
         Route::get('/jsonapi/configured', function () use ($two) {
             Illuminate\Http\Resources\JsonApi\JsonApiResource::configure(version: '1.1', ext: ['atomic'], meta: ['a' => 1]);
@@ -222,6 +269,24 @@ if ($step === 'jsonapi') {
         '/jsonapi/notes?include=subject',
         '/jsonapi/notes?include=subject.author',
         '/jsonapi/notes?include=subject&fields[authors]=name',
+        '/jsonapi/ranked?include=labels',
+        '/jsonapi/stored?include=author,comments.author,labels',
+        '/jsonapi/whole',
+        '/jsonapi/whole?include=author,comments',
+        '/jsonapi/whole-loaded?include=author,comments',
+        '/jsonapi/wholes?include=comments.author',
+        '/jsonapi/resolved?include=author,comments',
+        '/jsonapi/resolved?include=comments.author',
+        '/jsonapi/post?fields[posts][]=title',
+        '/jsonapi/post?fields=title',
+        '/jsonapi/post?fields[posts]=title,nothing',
+        '/jsonapi/post?fields[posts]=0',
+        '/jsonapi/post?include=author&fields[authors]=',
+        '/jsonapi/post?include[]=author',
+        '/jsonapi/post?include=',
+        '/jsonapi/post?include=author,author',
+        '/jsonapi/post?include=comments,author',
+        '/jsonapi/post?include=comments.author.nothing',
         '/jsonapi/configured',
     ] as $uri) {
         $response = $kernel->handle(Request::create($uri, 'GET', [], [], [], ['HTTP_ACCEPT' => 'application/vnd.api+json']));

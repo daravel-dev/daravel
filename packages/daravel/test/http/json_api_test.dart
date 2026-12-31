@@ -136,6 +136,71 @@ final class ArticleResource extends JsonApiResource<Article> {
   Map<String, Object?> toMeta(Request? request) => {'views': 3};
 }
 
+/// [LabelResource] with the article of its pivot row in `meta`.
+final class RankedLabelResource extends JsonApiResource<Label> {
+  RankedLabelResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'labels';
+
+  @override
+  Map<String, Object?> toMeta(Request? request) => {
+    'article': resource.pivot?['article_id'],
+  };
+}
+
+final class RankedResource extends JsonApiResource<Article> {
+  RankedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'labels': JsonApiRelationship<Label>(RankedLabelResource.new),
+  };
+}
+
+/// Laravel's default `toArray`: the JSON of the model.
+final class WholeResource extends JsonApiResource<Article> {
+  WholeResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, Object?> toArray(Request? request) => resource.toJson();
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(AuthorResource.new),
+  };
+}
+
+/// Resolvers that give resources, not models.
+final class ResolvedResource extends JsonApiResource<Article> {
+  ResolvedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(
+      AuthorResource.new,
+      resolver: (article) =>
+          AuthorResource(article.relations['author']! as Author),
+    ),
+    'comments': JsonApiRelationship<Note>(
+      NoteResource.new,
+      resolver: (article) => JsonApiResource.collection<Note>(
+        (article.relations['comments']! as Iterable<Object?>).cast<Note>(),
+        NoteResource.new,
+      ),
+    ),
+  };
+}
+
 final class PlainResource extends JsonApiResource<Map<String, Object?>> {
   PlainResource(super.resource);
 
@@ -192,6 +257,39 @@ void main() {
                   ArticleResource.new,
                 );
               })
+              ..get(
+                '/ranked',
+                (Request request) async => JsonApiResource.collection<Article>(
+                  (await Article.definition.query().orderBy('id').get())
+                      .toList(),
+                  RankedResource.new,
+                ),
+              )
+              ..get(
+                '/whole',
+                (Request request) async =>
+                    WholeResource((await Article.definition.query().find(1))!),
+              )
+              ..get('/whole-loaded', (Request request) async {
+                final article = await Article.definition
+                    .query()
+                    .with_(['author'])
+                    .find(1);
+                return WholeResource(article!);
+              })
+              ..get('/resolved', (Request request) async {
+                final article = await Article.definition
+                    .query()
+                    .with_(['author', 'comments'])
+                    .find(1);
+                return ResolvedResource(article!);
+              })
+              ..get(
+                '/resolved-later',
+                (Request request) async => ResolvedResource(
+                  (await Article.definition.query().find(1))!,
+                ),
+              )
               ..get('/one', (Request request) async {
                 final article = await Article.definition.query().find(1);
                 return ArticleResource(article!);
@@ -323,9 +421,74 @@ void main() {
     expect(data, hasLength(2));
   });
 
-  test('BelongsToMany rows stay, for their pivot data', () async {
+  test('BelongsToMany rows with the same content are included once', () async {
     final body = await get('/articles?include=labels');
-    expect((body['included']! as List).length, 2);
+    expect(body['included'], [
+      {
+        'id': '1',
+        'type': 'labels',
+        'attributes': {'name': 'dart'},
+      },
+    ]);
+  });
+
+  test('BelongsToMany rows stay when their pivot data differs', () async {
+    final body = await get('/ranked?include=labels');
+    expect(
+      [
+        for (final label in body['included']! as List)
+          ((label as Map)['meta']! as Map)['article'],
+      ],
+      [1, 2],
+    );
+  });
+
+  test('a relation loaded for include is no attribute of a resource made from '
+      'the JSON of its model', () async {
+    final body = await get('/whole?include=author');
+    expect((body['data']! as Map)['attributes'], {
+      'id': 1,
+      'title': 'One',
+      'body': 'b1',
+      'author_id': 1,
+    });
+    expect(body['included'], hasLength(1));
+  });
+
+  test('a relation the route loaded itself stays an attribute', () async {
+    final body = await get('/whole-loaded?include=author');
+    expect(((body['data']! as Map)['attributes']! as Map)['author'], {
+      'id': 1,
+      'name': 'Ana',
+    });
+  });
+
+  test('a resolver gives a resource or a collection of resources', () async {
+    final body = await get('/resolved?include=author,comments');
+    expect((body['data']! as Map)['relationships'], {
+      'author': {
+        'data': {'id': '1', 'type': 'authors'},
+      },
+      'comments': {
+        'data': [
+          {'id': '1', 'type': 'notes'},
+          {'id': '2', 'type': 'notes'},
+        ],
+      },
+    });
+    expect(body['included'], hasLength(3));
+  });
+
+  test('what a resolver takes from its relation is loaded first, and what is '
+      'asked for below it as well', () async {
+    final body = await get('/resolved-later?include=author,comments.author');
+    expect(
+      [
+        for (final object in body['included']! as List)
+          '${(object as Map)['type']}:${object['id']}',
+      ],
+      ['authors:1', 'notes:1', 'notes:2', 'authors:2'],
+    );
   });
 
   test('a collection loads a page in one query per relation', () async {
