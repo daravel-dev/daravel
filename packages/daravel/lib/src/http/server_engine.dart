@@ -1175,6 +1175,7 @@ final class ServerEngine {
     begin: _begin,
     isFull: () => _isFull,
     zone: () => _zone,
+    comes: _listener == null ? () => _socket?.accepted ?? 0 : null,
   );
 
   /// Who has waited for too long when their turn comes, by
@@ -1744,9 +1745,10 @@ final class ServerEngine {
   bool _mustShed(
     HttpRequest httpRequest,
     int nowUs,
-    RequestFramingSocket? connection,
-  ) {
-    if (!_overloadedAt(nowUs, connection: connection)) {
+    RequestFramingSocket? connection, [
+    int? waitedUs,
+  ]) {
+    if (!_overloadedAt(nowUs, waitedUs: waitedUs, connection: connection)) {
       return false;
     }
     if (_isOver) {
@@ -1832,7 +1834,11 @@ final class ServerEngine {
     final limitUs = patience.limitUs;
     final lagUs = _currentLagUs(nowUs);
     var isLate = lagUs > limitUs;
-    if (connection != null &&
+    if (_stopping && connection != null) {
+      waitedUs = null;
+    } else if (waitedUs != null) {
+      isLate = false;
+    } else if (connection != null &&
         (connection.mayHaveWaited || lagUs > limitUs ~/ 8)) {
       waitedUs = connection.waitedUs;
       if (waitedUs != null) {
@@ -2538,7 +2544,7 @@ final class ServerEngine {
     socket = await GracefulServerSocket.bind(
       options.host,
       options.port,
-      shared: options.shared,
+      shared: options.shared || Platform.environment['ZZ_LISTEN'] == '1',
       heardAgain: () => RequestFramingSocket.heardAgain,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
@@ -3074,7 +3080,7 @@ final class ServerEngine {
               // HttpServer.close ends with the listener and the idle
               // connections. The connections whose requests are being
               // handled stay open, and nothing of dart:io waits for them.
-              if (!force && !_forced && _inFlight > 0) {
+              if (!force && !_forced && (_inFlight > 0 || _line.isNotEmpty)) {
                 await (_idle ??= Completer<void>()).future;
               }
               // Nor for the answers that no such request stands for.
@@ -3576,7 +3582,47 @@ final class ServerEngine {
       );
       return;
     }
-    if (_mustShed(httpRequest, arrived, connection)) {
+    if (_waitsInLine(httpRequest, arrived)) {
+      _line.add(
+        _HeldRequest(
+          httpRequest,
+          connection,
+          number,
+          arrived - (connection?.waitedUs ?? 0),
+        ),
+      );
+      return;
+    }
+    _letIn(httpRequest, connection, number, arrived);
+  }
+
+  static final bool _zzHolds = Platform.environment['ZZ_HOLD'] != '0';
+
+  /// Whether [httpRequest], which `dart:io` has read at [nowUs], has to wait
+  /// in [_line].
+  bool _waitsInLine(HttpRequest httpRequest, int nowUs) {
+    if (!_zzHolds ||
+        _lagTimer == null ||
+        !(_line.isNotEmpty || nowUs - _lagExpectedUs > LoopLine.turnUs) ||
+        _isOver) {
+      return false;
+    }
+    final path = httpRequest.uri.path;
+    return !_neverShed.contains(path) &&
+        !_isPublish(path) &&
+        !_doctorAsked(httpRequest);
+  }
+
+  /// Answers [httpRequest], or refuses it: it is [arrived], and it has waited
+  /// in [_line] for [waitedUs], if at all.
+  void _letIn(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+    int arrived, {
+    int? waitedUs,
+  }) {
+    if (_mustShed(httpRequest, arrived, connection, waitedUs)) {
       _shedRequest(httpRequest, connection, number);
       return;
     }
@@ -3599,10 +3645,7 @@ final class ServerEngine {
         _requestZones.remove(zone);
         _inFlight--;
         _lagStirred = true;
-        if (_inFlight == 0) {
-          _idle?.complete();
-          _idle = null;
-        }
+        _lookIdle();
       }
     }
 

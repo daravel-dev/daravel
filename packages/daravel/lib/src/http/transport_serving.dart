@@ -190,6 +190,20 @@ extension _TransportServing on ServerEngine {
   /// Begins [held], whose turn has come; whether it is at work now.
   bool _begin(_Held held, int now) {
     final inFlight = _inFlight;
+    if (held is _HeldRequest) {
+      _letIn(
+        held.request,
+        held.connection,
+        held.number,
+        now,
+        waitedUs: now - held.since,
+      );
+      if (_line.isEmpty) {
+        _lookIdle();
+      }
+      return _inFlight > inFlight;
+    }
+    held as _HeldExchange;
     try {
       _admit(
         held.exchange,
@@ -259,7 +273,7 @@ extension _TransportServing on ServerEngine {
         !_isOver &&
         !_isBehindAt(arrived) &&
         !_isLateHandshake(exchange, headers)) {
-      _line.add(_Held(exchange, headers, path, targetText, arrived));
+      _line.add(_HeldExchange(exchange, headers, path, targetText, arrived));
       return;
     }
     _admit(exchange, headers, path, targetText, exempt: exempt, now: arrived);
@@ -351,8 +365,12 @@ extension _TransportServing on ServerEngine {
   void _released() {
     _inFlight--;
     _lagStirred = true;
-    if (_inFlight == 0) {
-      _idle?.complete();
+    _lookIdle();
+  }
+
+  void _lookIdle() {
+    if (_idle case final idle? when _inFlight == 0 && _line.isEmpty) {
+      idle.complete();
       _idle = null;
     }
   }
@@ -555,14 +573,34 @@ void _abort(ServerTransportExchange exchange) {
 
 /// A request that waits for the event loop ([ServerEngine._line]), read as
 /// far as the limits ask, once. It came at [since], by [ServeClock].
-final class _Held {
-  _Held(this.exchange, this.headers, this.path, this.target, this.since);
+sealed class _Held {
+  _Held(this.since);
+
+  final int since;
+}
+
+final class _HeldExchange extends _Held {
+  _HeldExchange(
+    this.exchange,
+    this.headers,
+    this.path,
+    this.target,
+    super.since,
+  );
 
   final ServerTransportExchange exchange;
   final Headers headers;
   final String path;
   final String target;
-  final int since;
+}
+
+/// The same of `dart:io`'s engine: request [number] of [connection].
+final class _HeldRequest extends _Held {
+  _HeldRequest(this.request, this.connection, this.number, super.since);
+
+  final HttpRequest request;
+  final RequestFramingSocket? connection;
+  final int number;
 }
 
 /// One request on its way through the engine, in its scope: the handler's

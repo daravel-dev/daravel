@@ -283,6 +283,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// comes, and need not be handed on before.
   bool knowsWaits = false;
 
+  static final bool _zzAtOnce = Platform.environment['ZZ_PORTION'] == '0';
+
   int _acceptedBefore = 0;
   final Stopwatch _turnTime = Stopwatch();
   final Stopwatch _sinceWaiting = Stopwatch();
@@ -384,7 +386,10 @@ final class GracefulServerSocket extends StreamView<Socket>
       }
       return;
     }
-    if (_isHurried) {
+    if (_isHurried || _zzAtOnce) {
+      if (_portion == null) {
+        _startPortion(came: 1);
+      }
       _connections.add(connection);
       return;
     }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
@@ -33,7 +34,42 @@ final class LoopLine<T> {
     required this._isFull,
     required this._zone,
     this._clock = ServeClock.read,
+    this._comes,
   });
+
+  final int Function()? _comes;
+  static final int _zzDoor = int.parse(Platform.environment['ZZ_DOOR'] ?? '0');
+  int _cameBefore = 0;
+  bool _hasPaused = false;
+  int _handfulEndUs = 0;
+
+  bool get isEmpty => _line.isEmpty;
+  bool get isNotEmpty => _line.isNotEmpty;
+
+  /// Whether the door goes first.
+  bool _isDoorFirst(int now) {
+    final comes = _comes;
+    if (comes == null || _zzDoor == 0) {
+      return false;
+    }
+    final accepted = comes();
+    final came = accepted - _cameBefore;
+    _cameBefore = accepted;
+    if (_zzDoor == 1) {
+      if (!_hasPaused && came >= 4) {
+        _hasPaused = _isPlanned = true;
+        _zone().run(() => Timer(const Duration(milliseconds: 1), _take));
+        return true;
+      }
+      _hasPaused = false;
+      return false;
+    }
+    if (came > 0 && now - _handfulEndUs < turnUs) {
+      _plan();
+      return true;
+    }
+    return false;
+  }
 
   final bool Function(T item, int nowUs) _begin;
   final bool Function() _isFull;
@@ -92,6 +128,9 @@ final class LoopLine<T> {
 
   /// Puts [item] in line, which [holds] has told to.
   void add(T item) {
+    if (_line.isEmpty && !_isPlanned) {
+      _handfulEndUs = _clock();
+    }
     _line.add(item);
     _plan();
   }
@@ -120,6 +159,9 @@ final class LoopLine<T> {
   void _take() {
     _isPlanned = false;
     var now = _clock();
+    if (_isDoorFirst(now)) {
+      return;
+    }
     _learn(now);
     _begun = 0;
     _sinceUs = now;
@@ -134,6 +176,7 @@ final class LoopLine<T> {
         now = _clock();
       }
     } finally {
+      _handfulEndUs = now;
       if (_line.isNotEmpty) {
         _plan();
       } else if (_handful > atOnce) {
