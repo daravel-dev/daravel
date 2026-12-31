@@ -1,5 +1,5 @@
 <!-- source: releases.md -->
-<!-- sha256:bce24f54aff1 -->
+<!-- sha256:ca61a27ff646 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -11,6 +11,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.37.0` | Daravel 1.37.0. `dartisan profile` merinci waktu yang dipakai sebuah route, client yang berhenti membaca jawabannya diputus di Linux, `schema:diff` membandingkan key, index, dan foreign key, middleware berjalan dalam urutan Laravel, `migrate:rollback --step` menghitung migration, dan lebih dari 400 perbaikan di queue, database, migration, sesi, file, dan paket tambahan |
 | `1.36.2` | Daravel 1.36.2. Variabel pada template resource MCP tidak memuat pemisah apa pun cara penulisannya, batch permintaan MCP tidak meninggalkan sisa, exists dan unique membandingkan angka dengan kolom teks sebagai teks di MySQL dan MariaDB, dua login bersamaan sama-sama tetap masuk ketika password mendapat hash baru, batas-batas satu limiter dengan kunci yang sama dihitung terpisah, dan Stripe menagih UGX serta lima mata uang berpecahan seribu dengan benar |
 | `1.36.1` | Daravel 1.36.1. Rate limit menghitung berbagai ejaan satu key sebagai satu, dan user hanya ditemukan lewat ejaan itu, id berupa teks tidak pernah dibaca sebagai angka, password yang diganti saat seseorang login tetap berlaku, JWT tanpa jti bisa dicabut, role ditolak untuk model yang key-nya tidak muat di tabelnya, dan daravel_teobiefy mengenkripsi JSON apa pun cara penulisan tipenya |
 | `1.36.0` | Daravel 1.36.0. Server satu proses berpindah ke rilis baru tanpa menolak request dan memberi tahu skrip deploy hasilnya, kolom terenkripsi seperti di Laravel, policy yang dapat menjawab 404, query model sebagai subquery, character set dan collation di migration, dan memori unggahan besar dikembalikan ke sistem |

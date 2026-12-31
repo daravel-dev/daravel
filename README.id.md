@@ -46,7 +46,7 @@
 ---
 
 ## Tentang Daravel
-<!-- sha256:bd88084b8fa4 -->
+<!-- sha256:52ebee41d6e5 -->
 
 Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
 server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi bundle native yang mandiri. Daravel
@@ -54,10 +54,10 @@ menyala dalam sekitar 11 ms, mendukung hot reload saat pengembangan, berjalan be
 database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
 
-> README ini menjelaskan `main`. 1.37.0 membawa `dartisan profile` yang menunjukkan ke mana waktu sebuah
-> route habis, batas waktu untuk client yang tidak mengambil jawabannya, `schema:diff` yang
+> README ini menjelaskan `main`. 1.37.0 membawa `dartisan profile` yang merinci waktu yang dipakai
+> sebuah route, batas waktu untuk client yang berhenti membaca jawabannya, `schema:diff` yang
 > membandingkan key, index, dan foreign key, middleware dalam urutan Laravel, dan lebih dari 400
-> perbaikan di queue, database, migration, dan paket tambahan, semuanya ada di [roadmap](#roadmap).
+> perbaikan di queue, database, migration, dan paket tambahan ([roadmap](#roadmap)).
 > Untuk upgrade dari 1.36, tulis `^1.37.0` untuk `daravel` dan untuk setiap paket Daravel lain yang
 > dipakai aplikasi, dan baca dulu [Upgrade ke 1.37](docs/guide/id/upgrading.md): halaman itu
 > menunjukkan apa yang perlu dicari di skrip dengan `migrate:rollback`, di pemanggilan `truncate()`,
@@ -96,7 +96,7 @@ dipasang.
 | **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, tabel queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
-> `<!-- release -->1.36.2<!-- /release -->`, dipublikasikan di
+> `<!-- release -->1.37.0<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. Daravel tetap di `1.x`: rilis patch tidak pernah merusak kode,
 > dan perubahan yang merusak API Dart hanya datang di rilis minor, dengan catatan upgrade dan
@@ -759,12 +759,12 @@ created lib/app/http/resources/post_resource.dart
   memperhitungkan trusted proxy.
 
 ## Roadmap
-<!-- sha256:56c1da0a0d47 -->
+<!-- sha256:c752b7ba1924 -->
 
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
-| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.36.2<!-- /release -->** | ✅ selesai |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.37.0<!-- /release -->** | ✅ selesai |
 | **1.28** | Dirilis di `1.28.0`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | ✅ selesai |
 | **1.29** | Dirilis di `1.29.0`: load shedding aktif secara default di produksi dan `HTTP_MAX_CONCURRENCY`, graceful shutdown yang menunggu request yang sedang berjalan, group middleware `api` yang terdaftar di setiap route API dan group `web` di setiap route web kecuali ada route web yang sudah menjalankan salah satu middleware-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam `daravel_mysql`, Zstandard di `daravel_teobiefy`, EdDSA lewat `libcrypto` sistem di Linux, dan JSON yang ditulis langsung sebagai byte UTF-8 (`paginateJson`, `streamJson`) | ✅ selesai |
 | **1.30** | Dirilis di `1.30.0`: satu isolate HTTP untuk setiap prosesor secara default (paling banyak 8; satu dengan SQLite) dan cache yang dipakai bersama, `SIGHUP` untuk memindahkan server multi-proses ke rilis baru, tamu di route `auth` dikirim ke halaman login, halaman error yang memuat kode sumber saat `APP_DEBUG` aktif, limit di eager load per parent, ES256 untuk JWT, `TRUSTED_PROXIES`, jadwal setiap beberapa detik, upload file dan download streaming di HTTP client, `dartisan route:explain`, `schema:diff`, dan `doctor --live`, role per tim di `daravel_permission`, workbook `.xls` dan gaya sel di `daravel_excel`, dan data Pulse semua server di satu database | ✅ selesai |
@@ -774,7 +774,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.34** | Dirilis di `1.34.0`: `DB.transaction` yang dibatalkan atau diakhiri oleh SQL-nya sendiri tidak dianggap berhasil, satu baris setiap kali berhenti yang mempertanggungjawabkan setiap koneksi, statement tersimpan yang disiapkan ulang setelah semenit, satu rencana untuk penulisan biasa di PostgreSQL, error PgBouncer yang dibedakan dari error server, penghentian yang menunggu jawaban yang masih ditulis, dan penerimaan koneksi baru yang sampai sekitar dua kali lebih cepat di `dart:io` | ✅ selesai |
 | **1.35** | Dirilis di `1.35.0`: path, `Accept`, parameter yang mengambil beberapa segmen, resource, event model, dan rule validasi seperti di Laravel, `TINYINT(1)` dan `BIT` di MySQL yang terbaca sebagai angka, kolom `UUID` di MariaDB, koneksi ke database dan Redis yang diawasi sistem operasi, `db:transfer` menurut seluruh primary key dan sampai digit terakhir, presence channel yang membandingkan anggotanya (`REVERB_SCALING_RECONCILE`), semua frekuensi scheduler Laravel, gambar di dalam mail (`embed`), nama channel log milik Laravel, dan MCP 2026-07-28 di `daravel_mcp` | ✅ selesai |
 | **1.36** | Dirilis di `1.36.0`: swap ke rilis baru untuk server satu proses (`SERVER_SWAP`), `bin/server serve:swap` yang exit code-nya memberi tahu skrip deploy rilis mana yang melayani, exit code untuk penghentian yang memutus pekerjaan (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` dan `Cast.encryptedJson`, policy yang menjawab 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` untuk UUID dan ULID di samping key, query model sebagai subquery, `useCurrentOnUpdate()`, `charset()`, dan `collation()` di migration, closure `async` di dalam query yang ditolak, tanggal bersistem 1904 di impor Excel, dan memori unggahan besar yang dikembalikan ke sistem | ✅ selesai |
-| **1.37** | Dirilis di `1.37.0`: `dartisan profile` yang menunjukkan ke mana waktu sebuah route habis, `HTTP_SEND_TIMEOUT` untuk client yang tidak mengambil jawabannya, `schema:diff` yang membandingkan key, index, foreign key, dan check, middleware dalam urutan `$middlewarePriority` Laravel, `migrate:rollback --step` yang menghitung migration, `truncate()` di PostgreSQL tanpa `CASCADE`, job dan task terjadwal di kartu query storm Pulse, hitungan worker embedded di `/metrics`, CPU yang lebih hemat untuk tiap request di engine native, dan perbaikan di queue, transaksi, migration, sesi, file, pembayaran, dan paket tambahan | ✅ selesai |
+| **1.37** | Dirilis di `1.37.0`: `dartisan profile` yang merinci waktu yang dipakai satu route, `HTTP_SEND_TIMEOUT` untuk client yang berhenti membaca jawabannya, `schema:diff` yang membandingkan key, index, dan foreign key, middleware dalam urutan `$middlewarePriority` Laravel, `migrate:rollback --step` yang menghitung migration, `truncate()` di PostgreSQL tanpa `CASCADE`, job dan task terjadwal di kartu query storm Pulse, metrik worker embedded di `/metrics`, lebih sedikit instruksi untuk sebuah request di engine native, dan perbaikan di queue, transaksi, migration, sesi, file, pembayaran, dan paket tambahan | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (rilis minor `1.x` mendatang) | direncanakan |
 
