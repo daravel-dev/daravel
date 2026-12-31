@@ -1023,7 +1023,8 @@ want.
   to it, however long the queue in front of the worker grows. The [native
   engine](#native-http-engine-experimental) hands over many requests in
   one turn: those beyond the limit wait there for the next, and are
-  refused only if as many are in flight then.
+  refused if as many are in flight then, or once they have waited for
+  longer than `HTTP_MAX_QUEUE_DELAY`.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks on

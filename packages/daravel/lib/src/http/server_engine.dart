@@ -1169,7 +1169,11 @@ final class ServerEngine {
   /// ends within its turn, but not before the others of its batch have come:
   /// so these are looked at in the next, in the order they came. Who then
   /// finds as many in flight is refused.
-  final Queue<(ServerTransportExchange, int)> _held = Queue();
+  ///
+  /// They are no more than the connections there are, as those are that
+  /// `dart:io` has not looked at yet, and none of them waits for longer than
+  /// [ServeOptions.maxQueueDelay].
+  final Queue<_Held> _held = Queue();
   bool _looksAtHeld = false;
 
   /// What the drain of [stop] waits on while requests are in flight:

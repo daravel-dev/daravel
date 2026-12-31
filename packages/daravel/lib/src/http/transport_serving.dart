@@ -187,12 +187,6 @@ extension _TransportServing on ServerEngine {
     timer.cancel();
   }
 
-  /// Looks at [exchange], which came at [since], in a later turn.
-  void _hold(ServerTransportExchange exchange, int since) {
-    _held.add((exchange, since));
-    _lookAtHeldSoon();
-  }
-
   void _lookAtHeldSoon() {
     if (_held.isNotEmpty && !_looksAtHeld) {
       _looksAtHeld = true;
@@ -211,12 +205,21 @@ extension _TransportServing on ServerEngine {
     final isFull = _isFull;
     try {
       while (_held.isNotEmpty && (isFull || !_isFull)) {
-        final (exchange, since) = _held.removeFirst();
+        final held = _held.removeFirst();
+        final now = ServeClock.read();
         try {
-          _handleExchange(exchange, since);
+          _admit(
+            held.exchange,
+            held.headers,
+            held.path,
+            held.target,
+            exempt: false,
+            now: now,
+            heldUs: now - held.since,
+          );
         } catch (_) {
           // As for one that fails as a transport hands it over.
-          _abort(exchange);
+          _abort(held.exchange);
           rethrow;
         }
       }
@@ -225,9 +228,8 @@ extension _TransportServing on ServerEngine {
     }
   }
 
-  /// [ServerEngine._handle] for a request a transport read; [since] is when it
-  /// came, for one that was held ([_hold]).
-  void _handleExchange(ServerTransportExchange exchange, [int? since]) {
+  /// [ServerEngine._handle] for a request a transport read.
+  void _handleExchange(ServerTransportExchange exchange) {
     final arrived = ServeClock.read();
     final Uri target;
     final Headers headers;
@@ -272,26 +274,45 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (since == null &&
-        !exempt &&
+    if (!exempt &&
         (_isFull || _held.isNotEmpty) &&
         !_isOver &&
-        !_isBehindAt(arrived)) {
-      _hold(exchange, arrived);
+        !_isBehindAt(arrived) &&
+        !_isLateHandshake(exchange, headers)) {
+      _held.add((
+        exchange: exchange,
+        headers: headers,
+        path: path,
+        target: targetText,
+        since: arrived,
+      ));
+      _lookAtHeldSoon();
       return;
     }
-    final heldUs = since == null ? 0 : arrived - since;
-    // Nor is a WebSocket handshake while the server stops: see [_mustShed].
+    _admit(exchange, headers, path, targetText, exempt: exempt, now: arrived);
+  }
+
+  /// Whether [exchange] is a WebSocket handshake while the server stops: see
+  /// [_mustShed].
+  bool _isLateHandshake(ServerTransportExchange exchange, Headers headers) =>
+      _stopping &&
+      isWebSocketHandshake(exchange.method, exchange.protocolVersion, headers);
+
+  /// Answers [exchange], or refuses it: it is [now], and it was held for
+  /// [heldUs].
+  void _admit(
+    ServerTransportExchange exchange,
+    Headers headers,
+    String path,
+    String targetText, {
+    required bool exempt,
+    required int now,
+    int heldUs = 0,
+  }) {
     if (_isOver ||
         !exempt &&
-            _overloadedAt(arrived, heldUs) &&
-            !(_stopping &&
-                isWebSocketHandshake(
-                  exchange.method,
-                  exchange.protocolVersion,
-                  headers,
-                ) &&
-                _takesLateHandshake())) {
+            _overloadedAt(now, heldUs) &&
+            !(_isLateHandshake(exchange, headers) && _takesLateHandshake())) {
       _countShed(exchange.method, path, heldUs: heldUs);
       _answerEarly(
         exchange,
@@ -323,8 +344,8 @@ extension _TransportServing on ServerEngine {
       return;
     }
     _inFlight++;
-    _startLagTimer(arrived);
-    _lagBusyUs = arrived;
+    _startLagTimer(now);
+    _lagBusyUs = now;
     final id = RequestId.generate();
     final Request request;
     try {
@@ -343,7 +364,7 @@ extension _TransportServing on ServerEngine {
     // The handler's turn is in the zone of its request, not in one of its
     // own.
     final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
-    final serving = _Serving(this, exchange, request, arrived, gate, slot);
+    final serving = _Serving(this, exchange, request, now, gate, slot);
     app.container.startScopedWith(
       slot == null ? null : {ConnectionWaitsSlot.key: slot},
       'request',
@@ -558,6 +579,16 @@ void _abort(ServerTransportExchange exchange) {
     // See above.
   }
 }
+
+/// A request that waits for a turn of the event loop ([ServerEngine._held]),
+/// read as far as the limits ask, once. It came at [since], by [ServeClock].
+typedef _Held = ({
+  ServerTransportExchange exchange,
+  Headers headers,
+  String path,
+  String target,
+  int since,
+});
 
 /// One request on its way through the engine, in its scope: the handler's
 /// turn, the answer, the write, and the work after it. Each step is taken at

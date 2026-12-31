@@ -1049,7 +1049,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:36c966bac9de -->
+<!-- sha256:48dd02418470 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -1116,8 +1116,9 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   kedua tidak pernah in-flight di sampingnya, seberapa pun panjang antrean
   di depan worker. [Engine native](#engine-http-native-eksperimental)
   menyerahkan banyak request dalam satu putaran: yang melebihi batas
-  menunggu putaran berikutnya, dan ditolak hanya jika saat itu masih
-  sebanyak itu yang in-flight.
+  menunggu putaran berikutnya, dan ditolak jika saat itu masih sebanyak itu
+  yang in-flight, atau begitu ia sudah menunggu lebih lama dari
+  `HTTP_MAX_QUEUE_DELAY`.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan

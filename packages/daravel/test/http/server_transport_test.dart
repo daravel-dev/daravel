@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
 /// An application asked for an engine nothing registers, for
@@ -70,9 +71,11 @@ void main() {
               }
               return {'turn': true};
             });
-            router.get('/work', (request) {
-              final watch = Stopwatch()..start();
-              while (watch.elapsedMilliseconds < 10) {}
+            // Ten milliseconds of the worker's time, on a clock the test
+            // holds, once all have come that come together.
+            router.get('/work', (request) async {
+              await null;
+              ServeClock.heldAt = ServeClock.heldAt! + 10000;
               return {'work': true};
             });
             router.get(
@@ -776,13 +779,15 @@ void main() {
       final (engine, fake) = await serve(options: limited(maxInFlight: 2));
       release = Completer<void>();
       final statuses = <int>[];
-      for (var n = 0; n < 5; n++) {
+      final came = [for (var n = 0; n < 5; n++) _FakeExchange('GET', '/slow')];
+      for (final exchange in came) {
         unawaited(
-          fake
-              .send(_FakeExchange('GET', '/slow'))
-              .then((response) => statuses.add(response.status)),
+          fake.send(exchange).then((response) => statuses.add(response.status)),
         );
       }
+      // Not before those that were taken have had their turn.
+      expect(came.where((one) => one.response.isCompleted), isEmpty);
+      expect(engine.shedRequests, 0);
       await pumpEventQueue();
       expect(statuses, [503, 503, 503]);
       expect(engine.inFlight, 2);
@@ -842,39 +847,51 @@ void main() {
           }),
       ];
       await Future.wait(answers);
-      expect(order, hasLength(4));
-      expect(
-        order.indexOf('/up 200'),
-        lessThan(order.indexOf('/turn?n=2 200')),
-      );
+      expect(order.where((answer) => answer != '/turn?n=1 200'), [
+        '/up 200',
+        '/turn?n=2 200',
+        '/turn?n=3 200',
+      ]);
       expect(turns, ['1', '2', '3']);
     });
 
+    test(
+      'a request that waited for a turn is read once, as any other',
+      () async {
+        final (_, fake) = await serve(options: limited(maxInFlight: 1));
+        final exchanges = [
+          for (var n = 0; n < 3; n++) _FakeExchange('GET', '/turn'),
+        ];
+        await Future.wait([for (final one in exchanges) fake.send(one)]);
+        expect([
+          for (final one in exchanges) one.reads,
+        ], List.filled(3, exchanges.first.reads));
+      },
+    );
+
     test('HTTP_MAX_QUEUE_DELAY also counts the turns a request has waited '
         'for', () async {
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
       final (_, fake) = await serve(
         options: limited(
           maxInFlight: 1,
           maxQueueDelay: const Duration(milliseconds: 60),
         ),
       );
-      // Each takes 10 ms of the worker: it is never behind by more than two
-      // of them, and the last of 20 would wait for 190 ms.
       final statuses = [
         for (final response in await Future.wait([
           for (var n = 0; n < 20; n++) fake.send(_FakeExchange('GET', '/work')),
         ]))
           response.status,
       ];
-      expect(statuses.first, 200);
-      expect(statuses.last, 503);
+      // The seventh has waited for exactly as long as is allowed.
+      expect(statuses, [...List.filled(7, 200), ...List.filled(13, 503)]);
       expect(
         warnings().first,
-        matches(
-          RegExp(
-            r'^Load shedding: a request has waited \d+ms for its turn '
-            r'\(HTTP_MAX_QUEUE_DELAY=60ms\); refused GET /work with 503',
-          ),
+        startsWith(
+          'Load shedding: a request has waited 70ms for its turn '
+          '(HTTP_MAX_QUEUE_DELAY=60ms); refused GET /work with 503',
         ),
       );
     });
@@ -960,6 +977,34 @@ void main() {
       expect((await late.response.future).status, 503);
       release.complete();
       await slow;
+      await stopping;
+    });
+
+    test('a WebSocket handshake that comes in a stop does not wait behind '
+        'those that wait for a turn', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      final waits = fake.send(_FakeExchange('GET', '/ok'));
+      final stopping = engine.stop();
+      expect(engine.inFlight, 1);
+      final handshake = fake.send(
+        _FakeExchange(
+          'GET',
+          '/slow',
+          headers: {
+            'connection': 'Upgrade',
+            'upgrade': 'websocket',
+            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'sec-websocket-version': '13',
+          },
+        ),
+      );
+      expect(engine.inFlight, 2);
+      expect((await waits).status, 503);
+      release.complete();
+      expect((await slow).status, 200);
+      expect((await handshake).status, 200);
       await stopping;
     });
 
@@ -1642,8 +1687,12 @@ final class _FakeExchange implements ServerTransportExchange {
   @override
   String get method => failMethod ? throw StateError('no method') : _method;
 
+  /// How often the server asked for the target or the headers.
+  int reads = 0;
+
   @override
   Uri get target {
+    reads++;
     if (unreadable case final error?) {
       throw error;
     }
@@ -1651,7 +1700,10 @@ final class _FakeExchange implements ServerTransportExchange {
   }
 
   @override
-  Headers get headers => _headers;
+  Headers get headers {
+    reads++;
+    return _headers;
+  }
 
   @override
   String get remoteAddress => '127.0.0.1';

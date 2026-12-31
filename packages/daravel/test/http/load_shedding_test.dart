@@ -164,7 +164,11 @@ void main() {
     ]);
     final answers = [
       for (final socket in sockets)
-        utf8.decoder.bind(socket).first.whenComplete(socket.destroy),
+        utf8.decoder
+            .bind(socket)
+            .transform(const LineSplitter())
+            .first
+            .whenComplete(socket.destroy),
     ];
     for (final socket in sockets) {
       socket.write(
@@ -172,7 +176,8 @@ void main() {
         'Connection: $connection\r\n\r\n',
       );
     }
-    await Future.wait([for (final socket in sockets) socket.flush()]);
+    // All of it in one turn of the event loop, which is the server's as well:
+    // it cannot have looked at any of them before the wait is over.
     final watch = Stopwatch()..start();
     while (watch.elapsedMilliseconds < 50) {}
     then?.call();
