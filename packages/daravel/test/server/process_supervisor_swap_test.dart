@@ -496,9 +496,9 @@ void main() {
       expect(children, hasLength(2));
     });
 
-    RunningServer other() => (
+    RunningServer other({int pid = 4242}) => (
       appPort: port + 1,
-      pid: 4242,
+      pid: pid,
       stops: false,
       ports: [port + 1, port + 2],
     );
@@ -531,6 +531,17 @@ void main() {
         ]),
       );
       expect(children, isEmpty);
+    });
+
+    test('is not taken for a server in another container', () async {
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other(pid: pid)];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure(['another program listens on port ${port + 1}.']),
+      );
     });
 
     test('is not looked for in the reports of servers with other '

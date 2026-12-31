@@ -522,7 +522,9 @@ final class ProcessSupervisor {
         // Read for the words only: one with another APP_PORT may let go of it
         // as well, at the end of its swap.
         final owner = (await servers?.call() ?? const <RunningServer>[])
-            .where((server) => server.ports.contains(asked[at]))
+            .where(
+              (server) => server.pid != pid && server.ports.contains(asked[at]),
+            )
             .firstOrNull;
         final why =
             '${owner == null ? 'another program' : 'the server of this '
