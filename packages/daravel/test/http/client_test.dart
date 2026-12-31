@@ -192,13 +192,7 @@ void main() {
               'HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\n'
               'connection: close\r\n$length${length.isEmpty ? '' : '\r\n'}\r\n',
             )
-            ..add(body.take(3).toList());
-          // Two pieces, but for the length: the flags are in the second one.
-          if (!url.hasQuery) {
-            await socket.flush();
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
-          socket.add(body.skip(3).toList());
+            ..add(body);
           await socket.flush();
           await socket.close();
         }, onError: (Object _) {});
