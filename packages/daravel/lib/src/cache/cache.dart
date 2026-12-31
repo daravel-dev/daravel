@@ -1976,10 +1976,10 @@ final class CreateCacheTable extends Migration {
     });
   }
 
-  /// Drops those without rows: [up] keeps the ones that Laravel made.
+  /// As [CreateJobsTable] does.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropUnlessFilled('cache');
-    await schema.dropUnlessFilled('cache_locks');
+    await schema.dropUnlessFilled('cache', by: name);
+    await schema.dropUnlessFilled('cache_locks', by: name, madeWith: 'cache');
   }
 }

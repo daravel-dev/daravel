@@ -45,5 +45,5 @@ final class CreateMediaTable extends Migration {
   @override
   Future<void> down(SchemaBuilder schema) =>
       // ignore: invalid_use_of_internal_member (the framework's own)
-      schema.dropUnlessFilled('media');
+      schema.dropUnlessFilled('media', by: name);
 }

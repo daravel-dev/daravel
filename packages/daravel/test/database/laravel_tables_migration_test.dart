@@ -43,6 +43,29 @@ void main() {
     expect(await db.table('jobs').count(), 1);
   });
 
+  test(
+    'a rollback leaves the empty ones that a migration of Laravel made',
+    () async {
+      final migrator = Migrator(db, migrations);
+      await migrator.install();
+      for (final table in ['jobs', 'failed_jobs', 'cache', 'cache_locks']) {
+        await schema.create(table, (table) => table.id());
+      }
+      for (final made in ['jobs', 'failed_jobs', 'cache']) {
+        await db.table('migrations').insert({
+          'migration': '2019_08_19_000000_create_${made}_table',
+          'batch': 1,
+        });
+      }
+      await migrator.run();
+
+      expect(await migrator.rollback(), hasLength(2));
+
+      // Laravel does not make them again: its migrations are recorded.
+      expect(await found(), ['cache', 'cache_locks', 'jobs', 'failed_jobs']);
+    },
+  );
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();

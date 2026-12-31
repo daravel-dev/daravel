@@ -2590,13 +2590,13 @@ final class CreateJobsTable extends Migration {
     });
   }
 
-  /// Drops those without rows: [up] keeps the ones that Laravel made, so the
-  /// jobs in them need not be this application's.
+  /// Drops those without rows that no migration of Laravel's is recorded to
+  /// have made: [up] keeps the ones it finds.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropUnlessFilled('failed_jobs');
-    await schema.dropUnlessFilled('job_batches');
-    await schema.dropUnlessFilled('jobs');
+    await schema.dropUnlessFilled('failed_jobs', by: name);
+    await schema.dropUnlessFilled('job_batches', by: name);
+    await schema.dropUnlessFilled('jobs', by: name);
   }
 }
 

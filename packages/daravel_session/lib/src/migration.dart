@@ -42,6 +42,12 @@ final class CreateSessionsTable extends Migration with ConnectionTables {
   @override
   bool get laravelTables => true;
 
+  /// Since Laravel 11. `dartisan new` has a migration of that name too, so an
+  /// empty table is left there.
+  @internal
+  @override
+  String? get laravelTablesMadeWith => 'users';
+
   @internal
   @override
   Future<void> createTables(SchemaBuilder schema) async {

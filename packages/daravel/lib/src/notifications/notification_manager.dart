@@ -639,5 +639,5 @@ final class CreateNotificationsTable extends Migration {
   /// made, so the notifications in it need not be this application's.
   @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropUnlessFilled(NotificationManager.table);
+      schema.dropUnlessFilled(NotificationManager.table, by: name);
 }
