@@ -41,9 +41,9 @@ void main() {
   ]) {
     test(
       '$factor times what fits, ${work ~/ _ms} ms each in $parts: once it is '
-      'known for a storm, who comes is refused at once if others will take '
-      'longer than HTTP_MAX_QUEUE_DELAY, and nobody is answered who has waited '
-      'for more than one and a half times that',
+      'known for a storm, who comes is refused if others will take longer than '
+      'HTTP_MAX_QUEUE_DELAY, and told soon, and nobody is answered who has '
+      'waited for more than one and a half times that',
       () async {
         final storm = await _Storm.run(
           rate: factor * _second / work,
@@ -76,16 +76,15 @@ void main() {
           expect(storm.wait(status, 1), lessThan(_known + longest));
         }
         expect(storm.wait(200, .5, from: _known), lessThan(_limit + 2 * turn));
-        expect(
-          storm.wait(503, 1, from: _known + since + longest),
-          lessThan(longest),
-        );
+        final late = _known + since + longest;
+        expect(storm.wait(503, .5, from: late), lessThan(50 * _ms));
+        expect(storm.wait(503, 1, from: late), lessThan(longest + 300 * _ms));
         expect(storm.probes.map((one) => one.status), everyElement(200));
         expect(storm.probeWait(.5), lessThan(turn + each));
         expect(storm.probeWait(1), lessThan(longest));
         // It has worked all the time, in the order in which they came.
         expect(
-          storm.inTime(200) * each + storm.inTime(503) * _Exchange.refusal,
+          storm.inTime(200) * each + storm.inTime(503) * _Exchange.usual,
           greaterThan(storm.length * .95),
         );
         expect(storm.begun, [...storm.begun]..sort());
@@ -204,6 +203,54 @@ void main() {
     expect(storm.requests.map((one) => one.status), everyElement(200));
     expect(storm.wait(200, .5), greaterThan(_limit * .85));
     expect(storm.requests.length, greaterThan(1100));
+  });
+
+  for (final (clients, work) in [
+    (1000, _ms),
+    (5000, _ms),
+    (5000, 5 * _ms),
+    (20000, _ms),
+  ]) {
+    test('$clients clients, each of whom comes again as soon as it is refused, '
+        'leave most of the time to those that are served, ${work ~/ _ms} ms '
+        'each', () async {
+      final storm = await _Storm.run(
+        rate: 0,
+        work: work,
+        length: 6 * _second,
+        clients: clients,
+      );
+      printOnFailure('$storm');
+      // Once it is known for a storm, and what comes after that has settled.
+      expect(storm.atWork(from: 3 * _second), greaterThan(.6));
+      expect(storm.wait(503, 1), lessThan(3 * _second));
+      expect(storm.probeWait(1), lessThan(50 * _ms));
+    });
+  }
+
+  test('they do so beside a storm of others, who come once', () async {
+    final storm = await _Storm.run(
+      rate: 3 * _second / _ms,
+      work: _ms,
+      length: 6 * _second,
+      clients: 1000,
+    );
+    printOnFailure('$storm');
+    expect(storm.atWork(from: 3 * _second), greaterThan(.6));
+  });
+
+  test('where nobody comes again, all are told soon, also if that takes a good '
+      'part of the time', () async {
+    final storm = await _Storm.run(
+      rate: 5 * _second / _ms,
+      work: _ms,
+      length: 6 * _second,
+      refusal: 40,
+    );
+    printOnFailure('$storm');
+    expect(storm.wait(503, .5, from: 2 * _second), lessThan(100 * _ms));
+    expect(storm.wait(503, .99, from: 2 * _second), lessThan(400 * _ms));
+    expect(storm.atWork(from: 3 * _second), greaterThan(.6));
   });
 
   test('nobody is refused where all fit', () async {
@@ -334,9 +381,9 @@ final class _Storm {
 
   /// [rate] requests a second for [length], each of which takes [work] of the
   /// worker in [parts] (0: before the first `await`), as many as [burst] more
-  /// in one go, and a health probe every 100 ms. Or [clients], each of whom
-  /// sends the next one when it is answered. At [heldAt] something else holds
-  /// the worker up for as long as [held].
+  /// in one go, and a health probe every 100 ms. And [clients], each of whom
+  /// sends the next one when it is answered. It takes [refusal] to refuse one.
+  /// At [heldAt] something else holds the worker up for as long as [held].
   static Future<_Storm> run({
     required double rate,
     required int work,
@@ -344,6 +391,7 @@ final class _Storm {
     int parts = 1,
     int burst = 0,
     int clients = 0,
+    int refusal = _Exchange.usual,
     int heldAt = 0,
     int held = 0,
   }) async {
@@ -400,7 +448,9 @@ final class _Storm {
         for (var n = 0; n < burst; n++) burstAt,
       ]..sort();
       for (final (n, due) in dues.indexed) {
-        storm.requests.add(_Exchange('/work?n=$n', due, loop));
+        storm.requests.add(
+          _Exchange('/work?n=$n', due, loop, refusal: refusal),
+        );
       }
       for (var due = 0; due < length; due += 100 * _ms) {
         storm.probes.add(_Exchange('/up', due, loop));
@@ -424,14 +474,24 @@ final class _Storm {
       if (held > 0) {
         loop.at(heldAt, () => ServeClock.heldAt = loop.now + held);
       }
+      // So it is with those who come again.
+      final again = <_Exchange>[];
       void ask() {
         if (loop.now < length) {
           final n = storm.requests.length;
-          final next = _Exchange('/work?n=$n', loop.now, loop)..onAnswer = ask;
+          final next = _Exchange('/work?n=$n', loop.now, loop, refusal: refusal)
+            ..onAnswer = ask;
           storm.requests.add(next);
-          loop.at(loop.now, () {
-            transport.onExchange(next..came = loop.now);
-          });
+          again.add(next);
+          if (again.length == 1) {
+            loop.at(loop.now, () {
+              final all = [...again];
+              again.clear();
+              for (final one in all) {
+                transport.onExchange(one..came = loop.now);
+              }
+            });
+          }
         }
       }
 
@@ -447,6 +507,18 @@ final class _Storm {
   int inTime(int status) => requests
       .where((one) => one.status == status && one.due + one.waited <= length)
       .length;
+
+  /// The share of the time after [from] that went into what is served, while
+  /// the storm went on.
+  double atWork({required int from}) =>
+      requests
+          .where(
+            (one) =>
+                one.status == 200 && one.begun! >= from && one.begun! < length,
+          )
+          .length *
+      work /
+      (length - from);
 
   /// For how long at most the given [share] of those who came at [from] or
   /// later and got [status] have waited for it.
@@ -521,7 +593,8 @@ final class _Listener implements ServerTransportListener {
 
 /// A request that came when it was [due].
 final class _Exchange implements ServerTransportExchange {
-  _Exchange(String target, this.due, this._loop) : target = Uri.parse(target);
+  _Exchange(String target, this.due, this._loop, {this.refusal = usual})
+    : target = Uri.parse(target);
 
   final int due;
   final _Loop _loop;
@@ -533,7 +606,8 @@ final class _Exchange implements ServerTransportExchange {
   int? status;
 
   /// What it takes to refuse one.
-  static const int refusal = 20;
+  final int refusal;
+  static const int usual = 20;
 
   /// How long it took until it was answered.
   int waited = 0;

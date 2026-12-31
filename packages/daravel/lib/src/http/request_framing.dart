@@ -1282,6 +1282,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     Duration? sendTimeout,
     this._refusal,
     this._refuses,
+    this._tells,
     this._closes,
     this._onHeard,
     this._connections,
@@ -1523,6 +1524,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// is.
   final bool Function()? _refuses;
 
+  /// Is given what writes a refusal, to be called once there is time for it
+  /// ([RefusalLine]); without it each is written at once.
+  final void Function(void Function() tell)? _tells;
+
   /// Whether a connection ends with the refusal, whose bytes say so: while the
   /// server stops.
   final bool Function()? _closes;
@@ -1571,8 +1576,23 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// The requests of this connection up to the last that was answered: those
   /// `dart:io` was given, once their answer is flushed ([answered]), and those
-  /// refused here.
+  /// refused here, once they are told.
   int _answers = 0;
+
+  /// The answer to the last request, refused here and not told yet.
+  Uint8List? _untold;
+
+  /// Tells that, unless something did before: whatever follows on the
+  /// connection goes out behind it, also its end.
+  void _tell() {
+    if (_untold case final answer?) {
+      _untold = null;
+      _answers++;
+      // Client gone.
+      _inner.done.ignore();
+      _inner.add(answer);
+    }
+  }
 
   /// Those that were whole before the bytes `dart:io` was given last.
   int _wholeBefore = 0;
@@ -1855,6 +1875,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
               if (_isRefusedForGood) {
                 return; // Sent before the client read that it was the last.
               }
+              _tell();
               final whole = _framing._whole;
               final refusal = _refusal;
               if (refusal == null || !(_refuses?.call() ?? true)) {
@@ -1875,11 +1896,13 @@ final class RequestFramingSocket extends Stream<Uint8List>
                 if (isAnswered && _mayRefuse) {
                   if (refusal(bytes) case final answer?) {
                     _unseen++;
-                    _answers++;
                     _given++;
-                    // Client gone.
-                    _inner.done.ignore();
-                    _inner.add(answer);
+                    _untold = answer;
+                    if (_tells case final tells? when !closes) {
+                      tells(_tell);
+                    } else {
+                      _tell();
+                    }
                     if (closes) {
                       _isRefusedForGood = true;
                       owes();
@@ -2008,6 +2031,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   Future<void> close() {
+    _tell();
     _ending = _isClosing = true;
     _release();
     return _inner.close();
@@ -2015,6 +2039,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   void destroy() {
+    _tell();
     _ending = true;
     if (_isRefusedForGood && _isOwed && !(_connections?.isCuttingOff ?? true)) {
       _isLeft = true;

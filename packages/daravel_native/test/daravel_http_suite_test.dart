@@ -141,6 +141,8 @@ import '../../daravel/test/http/throttle_key_bound_test.dart'
     as http_throttle_key_bound;
 import '../../daravel/test/http/unread_body_socket_test.dart'
     as http_unread_body_socket;
+import '../../daravel/test/http/untold_refusals_test.dart'
+    as http_untold_refusals;
 import '../../daravel/test/http/upstream_proxy_test.dart'
     as http_upstream_proxy;
 import '../../daravel/test/http/auto_concurrency_test.dart'
@@ -393,6 +395,7 @@ void main() {
   group('http/streamed_body_scope_test.dart', http_streamed_body_scope.main);
   group('http/throttle_key_bound_test.dart', http_throttle_key_bound.main);
   group('http/unread_body_socket_test.dart', http_unread_body_socket.main);
+  group('http/untold_refusals_test.dart', http_untold_refusals.main);
   group('http/upstream_proxy_test.dart', http_upstream_proxy.main);
   group('http/auto_concurrency_test.dart', http_auto_concurrency.main);
   group('http/compress_offload_test.dart', http_compress_offload.main);

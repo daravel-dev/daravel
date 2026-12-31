@@ -31,6 +31,7 @@ import 'line_door.dart';
 import 'loop_line.dart';
 import 'loop_patience.dart';
 import 'multipart.dart';
+import 'refusal_line.dart';
 import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
@@ -1183,6 +1184,12 @@ final class ServerEngine {
 
   int _inLine() => _line.length;
 
+  /// Those that are refused and have not been told, for want of time.
+  late final RefusalLine _refused = RefusalLine(
+    present: () => _inFlight + _line.length,
+    zone: () => _zone,
+  );
+
   /// Who has waited for too long when their turn comes, by
   /// [ServeOptions.maxQueueDelay]; `null` without it.
   late final LoopPatience? _patience = switch (options.maxQueueDelay) {
@@ -1398,6 +1405,10 @@ final class ServerEngine {
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
   int get shedRequests => _shed;
+
+  /// Those of them that have yet to be told.
+  @internal
+  RefusalLine get refusals => _refused;
 
   /// Responses that could not be written whole: a body that did not match
   /// its declared length, a source that failed, a response that could not
@@ -2189,6 +2200,8 @@ final class ServerEngine {
   /// server less than a reconnect; one with a body is answered without
   /// waiting for it, and its connection is closed after the answer, so a
   /// client streaming into an overloaded worker is not kept.
+  ///
+  /// It is counted now, and told once there is time for that ([_refused]).
   void _shedRequest(
     HttpRequest httpRequest,
     RequestFramingSocket? connection,
@@ -2196,16 +2209,24 @@ final class ServerEngine {
     int loopUs = 0,
     bool isAtDoor = false,
   }) {
-    if (_stopping) {
-      httpRequest.response.persistentConnection = false;
-    }
-    final body = _discardBody(httpRequest);
     _countShed(
       httpRequest.method,
       httpRequest.uri.path,
       loopUs: loopUs,
       isAtDoor: isAtDoor,
     );
+    _refused.add(() => _tellShed(httpRequest, connection, number));
+  }
+
+  void _tellShed(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+  ) {
+    if (_stopping) {
+      httpRequest.response.persistentConnection = false;
+    }
+    final body = _discardBody(httpRequest);
     if (body != null) {
       unawaited(
         _writeClosing(httpRequest, _refusal(), end: .refused).catchError((
@@ -2595,6 +2616,7 @@ final class ServerEngine {
           return _overloadedAt(nowUs, _currentLagUs(nowUs)) ||
               _isLineTooLong(nowUs);
         },
+        tells: _refused.add,
         closes: () => _stopping,
         onHeard: () => _heard++,
         connections: _connections,
@@ -3040,6 +3062,7 @@ final class ServerEngine {
     // listener's end no longer does it), so also when a step below throws.
     try {
       app.serverStopping(options.shutdownTimeout);
+      _refused.stop();
       // Until the last answer who comes is judged as before, by the lag
       // timer, the door and the limit: a stop in a storm has thousands left
       // to answer. Outside of one the requests in line all start now.
@@ -3114,6 +3137,9 @@ final class ServerEngine {
         try {
           try {
             await Future<void>(() async {
+              // Before that closes the connections of those that wait for it,
+              // and to have all of these answers to wait for below.
+              _refused.tellAll();
               await (force ? _cutOff(server) : server.close());
               if (!_closed.isCompleted) {
                 _closed.complete();

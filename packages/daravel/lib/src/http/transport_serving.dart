@@ -394,13 +394,15 @@ extension _TransportServing on ServerEngine {
     bool isAtDoor = false,
   }) {
     _countShed(exchange.method, path, loopUs: loopUs, isAtDoor: isAtDoor);
-    _answerEarly(
-      exchange,
-      HttpStatus.serviceUnavailable,
-      'Service Unavailable',
-      close: _stopping,
-      end: .refused,
-      headers: {'retry-after': RetryAfterSpread.next()},
+    _refused.add(
+      () => _answerEarly(
+        exchange,
+        HttpStatus.serviceUnavailable,
+        'Service Unavailable',
+        close: _stopping,
+        end: .refused,
+        headers: {'retry-after': RetryAfterSpread.next()},
+      ),
     );
   }
 
