@@ -223,7 +223,7 @@ void main() {
         'port', () async {
       var other = port;
       while ((other - port).abs() < 8) {
-        other = await freePorts();
+        other = await freePort(4);
       }
       const two = {
         'APP_PROCESSES': '2',
