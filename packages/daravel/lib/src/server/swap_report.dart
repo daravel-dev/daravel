@@ -349,8 +349,7 @@ Future<List<RunningServer>> runningServers(String basePath) async {
     return running; // Not there, or not to be read by this user.
   }
   for (final file in files) {
-    if (_reportName.firstMatch(p.basename(file.path)) case final name?) {
-      final port = int.parse(name[1]!);
+    if (_portOf(file.path) case final port?) {
       if (await _reportedHere(basePath, port) case final server?) {
         running.add((
           appPort: port,
@@ -365,6 +364,13 @@ Future<List<RunningServer>> runningServers(String basePath) async {
 }
 
 final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
+
+/// The `APP_PORT` whose report the file at [path] is; null for another file.
+int? _portOf(String path) =>
+    switch (int.tryParse(_reportName.firstMatch(p.basename(path))?[1] ?? '')) {
+      final port? when port > 0 && port < 1 << 16 => port,
+      _ => null,
+    };
 
 /// Asks the server of the application at the first of [basePaths] that has
 /// one (that on [port], when several run) to swap to the release its path
@@ -399,11 +405,10 @@ Future<SwapAnswer> requestSwap(
         continue;
       }
       for (final file in Directory(directory).listSync().whereType<File>()) {
-        final match = _reportName.firstMatch(p.basename(file.path));
-        if (match == null) {
+        final at = _portOf(file.path);
+        if (at == null) {
           continue;
         }
-        final at = int.parse(match[1]!);
         final lock = File(p.setExtension(file.path, '.lock'));
         if ((port ?? at) == at && await _isHeld(lock)) {
           final reported = _Reported.read(file, at);

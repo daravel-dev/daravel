@@ -602,6 +602,18 @@ void main() {
     expect(held, 1);
   });
 
+  test('a file whose name is that of no port is no report', () async {
+    await launcher();
+    final framework = p.join(base.path, 'storage', 'framework');
+    for (final name in ['0', '65536', '9' * 30]) {
+      File(p.join(framework, 'server-$name.json')).writeAsStringSync('{}');
+      File(p.join(framework, 'server-$name.lock')).writeAsStringSync('');
+    }
+    expect((await runningServers(base.path)).single.appPort, 8000);
+    final answer = await ask(refused: 'not now');
+    expect(answer, (code: 1, message: 'Swap refused: not now.'));
+  });
+
   test('the servers that run here tell of themselves, each for its '
       'APP_PORT', () async {
     Future<List<(int, bool, String)>> running() async => [
