@@ -244,7 +244,7 @@ void main() {
           expect(await clearOver(await urlWithout('xpending')), 1);
           expect(await goes(1), isFalse, reason: 'it may be running');
         });
-      }, skip: engine == RedisQueueEngine.list ? 'streams only' : false);
+      }, skip: engine == RedisQueueEngine.list ? 'streams only' : null);
 
       for (final command in [
         if (engine == RedisQueueEngine.list) 'ltrim' else 'xdel',
