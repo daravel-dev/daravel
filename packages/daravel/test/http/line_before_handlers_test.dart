@@ -12,6 +12,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 void main() {
   late ServerEngine engine;
   late MemoryHandler log;
@@ -134,30 +136,43 @@ void main() {
     expect(engine.shedRequests, 200 - served.length);
   });
 
-  test('once a line is known for that of a storm, who comes behind too many is '
-      'told at once', () async {
-    await serve(maxQueueDelay: const Duration(milliseconds: 200));
-    // Three times what one worker can do, for two seconds.
-    final answers = await _burst(
-      engine.port!,
-      10,
-      '/work/30',
-      then: List.filled(200, '/work/30'),
-      every: const Duration(milliseconds: 10),
-    );
-    expect({for (final answer in answers) answer.status}, {200, 503});
-    final known = answers.firstWhere((answer) => answer.status == 503).at;
-    expect(known, greaterThan(3 * 200));
-    // Those that were in line by then have waited for one and a half times the
-    // limit, or were served.
-    final waits = [
-      for (final answer in answers)
-        if (answer.status == 503 && answer.sentAt > known + 300)
-          answer.at - answer.sentAt,
-    ]..sort();
-    expect(waits.length, greaterThan(20));
-    expect(waits[waits.length ~/ 2], lessThan(100));
-    expect(engine.shedRequests, greaterThan(waits.length));
+  for (final (path, how) in [
+    ('/work/30', ''),
+    // Only the router knows this one.
+    ('/work/%330', ', also when dart:io has read it'),
+  ]) {
+    test('once a line is known for that of a storm, who comes behind too many '
+        'is told at once$how', () async {
+      await serve(maxQueueDelay: const Duration(milliseconds: 200));
+      // Three times what one worker can do, for two seconds.
+      final answers = await _burst(
+        engine.port!,
+        10,
+        path,
+        then: List.filled(200, path),
+        every: const Duration(milliseconds: 10),
+      );
+      expect({for (final answer in answers) answer.status}, {200, 503});
+      final known = answers.firstWhere((answer) => answer.status == 503).at;
+      expect(known, greaterThan(3 * 200));
+      // Those that were in line by then have waited for one and a half times the
+      // limit, or were served.
+      final waits = [
+        for (final answer in answers)
+          if (answer.status == 503 && answer.sentAt > known + 300)
+            answer.at - answer.sentAt,
+      ]..sort();
+      expect(waits.length, greaterThan(20));
+      expect(waits[waits.length ~/ 2], lessThan(100));
+      expect(engine.shedRequests, greaterThan(waits.length));
+    });
+  }
+
+  test('a limit of less than 50 ms holds as well', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 20));
+    final port = engine.port!;
+    // Each waits for the other one's 45 ms.
+    expect(await _refusedOf(port, clients: 2, path: '/work/45'), isTrue);
   });
 
   test('the access log counts the wait in line', () async {
@@ -286,8 +301,9 @@ void main() {
     await stopped;
     expect(answers, hasLength(201));
     final at = answers.indexWhere((answer) => answer.path == '/ws');
-    // `501` on a transport that hands on no connection.
-    expect(answers.removeAt(at).status, anyOf(101, 501));
+    // relic_native hands on no connection.
+    final canUpgrade = testEngine == 'io' || onNativeCore;
+    expect(answers.removeAt(at).status, canUpgrade ? 101 : 501);
     expect(at, lessThan(150));
     expect({for (final answer in answers) answer.status}, {200});
   });
@@ -312,6 +328,31 @@ void main() {
 const String _handshake =
     'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
     'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n';
+
+/// Whether one of so many [clients] is refused within ten seconds, each of which
+/// asks for [path] again and again.
+Future<bool> _refusedOf(
+  int port, {
+  required int clients,
+  required String path,
+}) => Isolate.run(() async {
+  final client = HttpClient();
+  final clock = Stopwatch()..start();
+  var isRefused = false;
+  await Future.wait([
+    for (var n = 0; n < clients; n++)
+      () async {
+        while (!isRefused && clock.elapsed < const Duration(seconds: 10)) {
+          final request = await client.get('127.0.0.1', port, path);
+          final response = await request.close();
+          await response.drain<void>();
+          isRefused = isRefused || response.statusCode == 503;
+        }
+      }(),
+  ]);
+  client.close();
+  return isRefused;
+});
 
 /// An answer, in the order they came: 0 for a connection that ended without
 /// one. The times are in milliseconds.

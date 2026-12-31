@@ -348,6 +348,25 @@ void main() {
       },
     );
 
+    test('is what the last ones took that were let in, however long ago that '
+        'was and whatever the loop did since', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..wait(100);
+      await worker.turn();
+      await worker.turn();
+      expect(worker.line.length, 90);
+      worker
+        ..refuses = ((_) => true)
+        ..refusal = _ms;
+      await worker.turn();
+      worker.now += 5 * _ms;
+      await worker.turn();
+      expect(worker.line.length, 80);
+      expect(worker.aheadUs, 80 * _ms);
+    });
+
     test('counts all that the event loop does meanwhile', () async {
       worker
         ..first = _ms
@@ -409,14 +428,15 @@ void main() {
 
     test('counts nobody who will be refused by the time their turn '
         'comes', () async {
+      final since = worker.now;
       worker
         ..first = _ms
         ..isDone = true
-        ..isLost = ((_, atUs) => atUs > 50 * _ms)
+        ..isLost = ((_, atUs) => atUs - since > 50 * _ms)
         ..come(100);
       await worker.turn();
       await worker.turn();
-      expect(worker.now, 15 * _ms);
+      expect(worker.now - since, 15 * _ms);
       expect(worker.line.length, 85);
       expect(worker.aheadUs, 36 * _ms);
       // Nor of those that come after they were counted.
@@ -565,7 +585,8 @@ final class _Worker {
     clock: () => now,
   );
 
-  int now = 0;
+  /// The clock has gone on for a while before the first of them comes.
+  int now = 10000 * _ms;
 
   /// What each does before it waits for anything, and after an `await`.
   int first = 0;

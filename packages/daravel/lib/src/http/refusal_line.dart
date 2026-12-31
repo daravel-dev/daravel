@@ -48,9 +48,9 @@ final class RefusalLine {
   /// How often it is looked how many are here.
   static const int _lookUs = 100000;
 
-  /// Who has waited for so long is told in the next turn, whatever the share
-  /// is: a client does not wait for ever, and what it would do next, to connect
-  /// again, costs more.
+  /// For whoever has waited for so long the share does not count any more, only
+  /// how much fits into a turn: a client does not wait for ever, and what it
+  /// would do next, to connect again, costs more.
   static const int _longestUs = 1500000;
 
   /// How long a turn lasts at most, and how much time can be saved up for one.
@@ -119,8 +119,9 @@ final class RefusalLine {
 
   /// All that wait are told now: the server closes their connections.
   void tellAll() {
+    final zone = _zone();
     while (_line.isNotEmpty) {
-      _line.removeFirst().tell();
+      zone.runGuarded(_line.removeFirst().tell);
     }
   }
 
