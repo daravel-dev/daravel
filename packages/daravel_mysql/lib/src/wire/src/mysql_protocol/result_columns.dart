@@ -24,6 +24,11 @@ final class ResultColumns {
   /// The payload of each of [packets].
   final List<Uint8List> _bytes;
 
+  /// [_bytes], to be read eight at a time.
+  late final List<ByteData> _data = [
+    for (final bytes in _bytes) ByteData.sublistView(bytes),
+  ];
+
   /// For each column whether [readTextRow] gives its bytes.
   late final List<bool> binary = [
     for (final column in packets) columnShouldBeBinary(column),
@@ -81,6 +86,11 @@ final class ColumnsReader {
 
   /// Whether every description so far was that of [_known].
   bool _same;
+
+  // The buffer of the last description, mostly that of the next too.
+  Uint8List? _buffer;
+  ByteData _data = _nothing;
+  static final ByteData _nothing = ByteData(0);
   int _read = 0;
   final List<MySQLColumnDefinitionPacket> _packets = [];
   final List<Uint8List> _bytes = [];
@@ -90,7 +100,11 @@ final class ColumnsReader {
   ResultColumns? add(Uint8List buffer, int start, int end) {
     final at = _read++;
     if (_same) {
-      if (_equal(_known!._bytes[at], buffer, start, end)) {
+      if (!identical(buffer, _buffer)) {
+        _buffer = buffer;
+        _data = ByteData.sublistView(buffer);
+      }
+      if (_equal(_known!._data[at], _data, start, end)) {
         return _read == _count ? _known : null;
       }
       _same = false;
@@ -103,12 +117,20 @@ final class ColumnsReader {
     return _read == _count ? ResultColumns._(_packets, _bytes) : null;
   }
 
-  static bool _equal(Uint8List known, Uint8List buffer, int start, int end) {
-    if (known.length != end - start) {
+  static bool _equal(ByteData known, ByteData data, int start, int end) {
+    final length = known.lengthInBytes;
+    if (length != end - start) {
       return false;
     }
-    for (var i = 0; i < known.length; i++) {
-      if (known[i] != buffer[start + i]) {
+    var i = 0;
+    for (; i + 8 <= length; i += 8) {
+      if (known.getInt64(i, Endian.little) !=
+          data.getInt64(start + i, Endian.little)) {
+        return false;
+      }
+    }
+    for (; i < length; i++) {
+      if (known.getUint8(i) != data.getUint8(start + i)) {
         return false;
       }
     }
