@@ -399,7 +399,8 @@ final class BroadcastAuthorization {
   /// Writes the details of a member: each value by a `toJson()` of its own,
   /// as `jsonEncode` does, for it may leave out what others must not see.
   /// Without one it is what a response writes; and what PHP has as an array
-  /// may be a set here, or what `where` gives.
+  /// may be a set here, or what `where` gives. A `List` or a `Map` never comes
+  /// here: the encoder writes its elements, whatever `toJson()` it has.
   static final JsonEncoder _userInfo = JsonEncoder((Object? value) {
     if (_ownJson(value) case final toJson?) {
       return toJson();
