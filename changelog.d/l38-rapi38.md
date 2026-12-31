@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- `dartisan build --no-sqlite` waits for another build of the same project, and a build waits for one with `--no-sqlite` (two that keep SQLite go on side by side). Each wrote into the `pubspec.yaml` that both read, and the first to end took the setting out while the other one compiled: a server could look for a SQLite library that was not in its bundle, or come without the one it needs.
 - A task that the scheduler before it had begun in the same minute (a deploy, a restart) was skipped without a word by the new one. It is told now like any other: `ScheduledTaskSkipped` with reason `another scheduler`, and `SKIPPED (another scheduler)` in the output of `schedule:work`.
 - `withUpstream`: when a global middleware had read a multipart form (`request.all()`, `input`, `file`) or `bodyStream()` of a request that goes on to Laravel, its body was gone: one sent without a length arrived empty, without a word, and any other was a `502` without a reason. Laravel gets nothing now, the answer is a `500`, and the log names the cause and what to do: `await request.bytes()` first keeps the body. JSON and urlencoded bodies went on as they came, and do.
 - `daravel_test`: with `refreshDatabase`, `Http.fake()` of one test no longer answers the requests of the next tests of the file, nor do the stubs that a test adds to those of its `setUpAll`.

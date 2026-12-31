@@ -2568,6 +2568,15 @@ final class BuildCommand extends Command<int> {
 
   @override
   Future<int> run() async {
+    try {
+      return await _run();
+    } finally {
+      await _held?.close();
+      _held = null;
+    }
+  }
+
+  Future<int> _run() async {
     final paths = ProjectPaths.locate();
     final r = argResults!;
     if (r['docker'] as bool) {
@@ -2638,6 +2647,7 @@ final class BuildCommand extends Command<int> {
         return 1;
       }
     }
+    _held = await _lockBuild(paths.root, alone: !withSqlite);
     // Only for the build: `dart run` and `dart test` keep the bundled SQLite
     // (tests often use an in-memory database).
     if (withSqlite) {
@@ -2735,6 +2745,42 @@ final class BuildCommand extends Command<int> {
 
   /// The `dart build` that runs.
   Process? _compiler;
+
+  /// The lock of this build, until it has ended.
+  RandomAccessFile? _held;
+
+  /// Waits for the other builds of the project at [root] that this one would
+  /// disturb. One that is [alone] writes into the pubspec that they all read
+  /// ([useSystemSqlite]). The system gives the lock of a killed build back.
+  static Future<RandomAccessFile?> _lockBuild(
+    String root, {
+    required bool alone,
+  }) async {
+    RandomAccessFile? file;
+    try {
+      final directory = Directory(
+        p.join(hooksPubspec(root).parent.path, '.dart_tool'),
+      )..createSync();
+      file = await File(p.join(directory.path, 'dartisan_build.lock'))
+          .open(mode: FileMode.append);
+      try {
+        await file.lock(alone ? FileLock.exclusive : FileLock.shared);
+      } on FileSystemException {
+        stdout.writeln(
+          'Another `dartisan build` of this project runs. Waiting for it to '
+          'end.',
+        );
+        await file.lock(
+          alone ? FileLock.blockingExclusive : FileLock.blockingShared,
+        );
+      }
+      return file;
+    } on FileSystemException {
+      // A file system without locks: it builds as before.
+      await file?.close();
+      return null;
+    }
+  }
 
   /// Runs `dart` with [args], forwarding its output, and explains a failed
   /// SQLite download ([sqliteDownloadHint]).
