@@ -1,0 +1,239 @@
+P-dua-kali	packages/daravel/lib/src/http/loop_patience.dart	s/burst = 3/burst = 2/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-empat-kali	packages/daravel/lib/src/http/loop_patience.dart	s/burst = 3/burst = 4/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-seperlima	packages/daravel/lib/src/http/loop_patience.dart	s/calm = 10/calm = 5/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-seperduapuluh	packages/daravel/lib/src/http/loop_patience.dart	s/calm = 10/calm = 20/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-paling-lama-1x	packages/daravel/lib/src/http/loop_patience.dart	s/limitUs \* 3 ~\/ 2/limitUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-paling-lama-2x	packages/daravel/lib/src/http/loop_patience.dart	s/limitUs \* 3 ~\/ 2/limitUs * 2/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-tolak-tanpa-lama	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs > mostUs && _isLong/_isLong/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-tolak-tepat	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs > mostUs/waitedUs >= mostUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-tolak-burst	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs > mostUs && _isLong\(_since\(waitedUs, nowUs\), nowUs\)/waitedUs > mostUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-badai-selamanya	packages/daravel/lib/src/http/loop_patience.dart	s/_isStorm && _since\(waitedUs, nowUs\) == _sinceUs/_isStorm/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-selalu-badai	packages/daravel/lib/src/http/loop_patience.dart	s/_isStorm && _since\(waitedUs, nowUs\) == _sinceUs/_since(waitedUs, nowUs) == _sinceUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-badai-tak-diingat	packages/daravel/lib/src/http/loop_patience.dart	s/_isStorm && sinceUs == _sinceUs \|\|\n        //	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-badai-diingat-terus	packages/daravel/lib/src/http/loop_patience.dart	s/_isStorm && sinceUs == _sinceUs \|\|/_isStorm ||/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-badai-tanpa-tunggu	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs > limitUs && _isLong/_isLong/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-badai-tanpa-lama	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs > limitUs && _isLong\(sinceUs, nowUs\)/waitedUs > limitUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-sejak-lupa	packages/daravel/lib/src/http/loop_patience.dart	s/    _sinceUs = sinceUs;\n//	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-terakhir-lupa	packages/daravel/lib/src/http/loop_patience.dart	s/    _lastUs = nowUs;\n//	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-lama-tepat	packages/daravel/lib/src/http/loop_patience.dart	s/nowUs - sinceUs > burst/nowUs - sinceUs >= burst/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-antrean-tak-berakhir	packages/daravel/lib/src/http/loop_patience.dart	s/cameUs >= _lastUs \|\| waitedUs/waitedUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-tenang-tak-mengakhiri	packages/daravel/lib/src/http/loop_patience.dart	s/cameUs >= _lastUs \|\| waitedUs < limitUs ~\/ calm/cameUs >= _lastUs/	packages/daravel	test/http/loop_patience_test.dart	A=1
+P-tenang-tepat	packages/daravel/lib/src/http/loop_patience.dart	s/waitedUs < limitUs ~\/ calm/waitedUs <= limitUs ~\/ calm/	packages/daravel	test/http/loop_patience_test.dart	A=1
+L-empat-sekaligus	packages/daravel/lib/src/http/loop_line.dart	s/atOnce = 8/atOnce = 4/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-enambelas-sekaligus	packages/daravel/lib/src/http/loop_line.dart	s/atOnce = 8/atOnce = 16/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-128-paling-banyak	packages/daravel/lib/src/http/loop_line.dart	s/most = 64/most = 128/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-giliran-lebih-lama	packages/daravel/lib/src/http/loop_line.dart	s/turnUs = 5000/turnUs = 6000/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-giliran-lebih-pendek	packages/daravel/lib/src/http/loop_line.dart	s/turnUs = 5000/turnUs = 4000/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-diingat-lebih-lama	packages/daravel/lib/src/http/loop_line.dart	s/_knownUs = 1000000/_knownUs = 9000000/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-sejak-tepat	packages/daravel/lib/src/http/loop_line.dart	s/nowUs - _learnedUs > _knownUs/nowUs - _learnedUs >= _knownUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tak-pernah-lupa	packages/daravel/lib/src/http/loop_line.dart	s/      _handful = atOnce;\n    \}\n  \}/    }\n  }/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-depan-minus	packages/daravel/lib/src/http/loop_line.dart	s/math\.max\(0, _throughUs\.toInt\(\) - nowUs\)/_throughUs.toInt() - nowUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-lebih-lama-tepat	packages/daravel/lib/src/http/loop_line.dart	s/return _throughUs > nowUs \+ thanUs/return _throughUs >= nowUs + thanUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitung-dari-lama	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_counted == 0\) \{\n      _throughUs = nowUs\.toDouble\(\);\n    \}\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitung-tanpa-tahu	packages/daravel/lib/src/http/loop_line.dart	s/    if \(letInUs \+ refusedUs == 0\) \{\n      return;\n    \}\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitung-satu-kurang	packages/daravel/lib/src/http/loop_line.dart	s/_throughUs <= enoughUs/_throughUs < enoughUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitung-sampai-habis	packages/daravel/lib/src/http/loop_line.dart	s/ && _throughUs <= enoughUs//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitung-yang-sama	packages/daravel/lib/src/http/loop_line.dart	s/_line\.elementAt\(_counted\+\+\)/_line.elementAt(_counted++ * 0)/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-semua-dilayani	packages/daravel/lib/src/http/loop_line.dart	s/          \? refusedUs\n          : letInUs/          ? letInUs\n          : letInUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-semua-ditolak	packages/daravel/lib/src/http/loop_line.dart	s/          \? refusedUs\n          : letInUs/          ? refusedUs\n          : refusedUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-hitungan-basi	packages/daravel/lib/src/http/loop_line.dart	s/    _counted = 0;\n    _learn/    _learn/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-kurangi-tolak	packages/daravel/lib/src/http/loop_line.dart	s/now - _sinceUs - _refusingUs, _letInLast/now - _sinceUs, _letInLast/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tolak-tak-dicatat	packages/daravel/lib/src/http/loop_line.dart	s/      _refused\.add\(_refusingUs, _refusedLast\);\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-layan-tak-dicatat	packages/daravel/lib/src/http/loop_line.dart	s/      _letIn\.add\(now - _sinceUs - _refusingUs, _letInLast\);\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-catat-selalu	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_goesOn\) \{\n      _letIn/    if (true) {\n      _letIn/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-angka-terbawa	packages/daravel/lib/src/http/loop_line.dart	s/    _letInLast = _refusedLast = _refusingUs = 0;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-selesai-tak-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/          case \.done:\n            _letInLast\+\+;/          case .done:\n            _letInLast += 0;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-bekerja-tak-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/            _begun\+\+;\n            _letInLast\+\+;/            _begun++;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-ditolak-tak-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/            _refusedLast\+\+;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-lama-tolak-tak-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/            _refusingUs \+= now - beganUs;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-menyalip-antrean	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_line\.isNotEmpty\) \{\n      return true;\n    \}\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-penuh-sejak-awal	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_wasFull\) \{\n      return false;\n    \}\n//	packages/daravel	test/http/loop_line_test.dart test/http/server_transport_test.dart	A=1
+L-penuh-dilihat-terus	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_wasFull\) \{/    if (_isFull()) {/	packages/daravel	test/http/loop_line_test.dart test/http/server_transport_test.dart	A=1
+L-giliran-tak-berakhir	packages/daravel/lib/src/http/loop_line.dart	s/      Zone\.root\.scheduleMicrotask\(_endTurn\);\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-sejak-dulu	packages/daravel/lib/src/http/loop_line.dart	s/      _cameUs = nowUs;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-sebelumnya-nol	packages/daravel/lib/src/http/loop_line.dart	s/      _before = atWork;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-lupa-tak-dilihat	packages/daravel/lib/src/http/loop_line.dart	s/      _forget\(nowUs\);\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-satu-lebih	packages/daravel/lib/src/http/loop_line.dart	s/final isHeld = begun >= _handful/final isHeld = begun > _handful/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-jumlah	packages/daravel/lib/src/http/loop_line.dart	s/final isHeld = begun >= _handful \|\| /final isHeld = /	packages/daravel	test/http/loop_line_test.dart	A=1
+L-datang-tanpa-batas	packages/daravel/lib/src/http/loop_line.dart	s/begun >= _handful \|\| nowUs - _cameUs >= turnUs \|\| _isFull/begun >= _handful || _isFull/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-batas-meleset	packages/daravel/lib/src/http/loop_line.dart	s/nowUs - _cameUs >= turnUs/nowUs - _cameUs > turnUs/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-penuh-tidak-ditahan	packages/daravel/lib/src/http/loop_line.dart	s/nowUs - _cameUs >= turnUs \|\| _isFull\(\);/nowUs - _cameUs >= turnUs;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-ditahan-ikut-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/_begun = isHeld \? begun : begun \+ 1;/_begun = begun + 1;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-waktu-mulai-basi	packages/daravel/lib/src/http/loop_line.dart	s/    _sinceUs = _cameUs;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tak-direncanakan	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_begun >= atOnce\) \{\n      _plan\(\); [^\n]*\n    \}\n    return isHeld;/    return isHeld;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-rencana-berulang	packages/daravel/lib/src/http/loop_line.dart	s/if \(!_isPlanned\) \{/if (_line.isNotEmpty) {/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-giliran-sendiri	packages/daravel/lib/src/http/loop_line.dart	s/Timer\.run\(_take\)/scheduleMicrotask(_take)/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-zona-siapa-saja	packages/daravel/lib/src/http/loop_line.dart	s/_zone\(\)\.run\(\(\) => Timer\.run\(_take\)\);/Timer.run(_take);/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-rencana-tersangkut	packages/daravel/lib/src/http/loop_line.dart	s/    _isPlanned = false;\n    var now/    var now/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-belajar-dari-nol	packages/daravel/lib/src/http/loop_line.dart	s/    if \(_begun <= 0\) \{\n      return;\n    \}\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-mengecil-terlambat	packages/daravel/lib/src/http/loop_line.dart	s/if \(fit < _begun\)/if (2 * fit < _begun)/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-mengecil-sampai-nol	packages/daravel/lib/src/http/loop_line.dart	s/_handful = math\.max\(1, fit\);/_handful = fit;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tak-mengecil	packages/daravel/lib/src/http/loop_line.dart	s/_handful = math\.max\(1, fit\);//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-membesar-walau-terpotong	packages/daravel/lib/src/http/loop_line.dart	s/_begun == _handful && fit/fit/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-membesar-terlalu-cepat	packages/daravel/lib/src/http/loop_line.dart	s/fit >= 2 \* _handful/fit >= _handful/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-membesar-terlalu-lambat	packages/daravel/lib/src/http/loop_line.dart	s/fit >= 2 \* _handful/fit >= 4 * _handful/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-membesar-tanpa-batas	packages/daravel/lib/src/http/loop_line.dart	s/math\.min\(most, 2 \* _handful\)/2 * _handful/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-waktu-belajar-lupa	packages/daravel/lib/src/http/loop_line.dart	s/    _learnedUs = nowUs;\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-jumlah-terbawa	packages/daravel/lib/src/http/loop_line.dart	s/    _begun = 0;\n    _sinceUs = now;/    _sinceUs = now;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-waktu-terbawa	packages/daravel/lib/src/http/loop_line.dart	s/    _begun = 0;\n    _sinceUs = now;/    _begun = 0;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tidak-belajar	packages/daravel/lib/src/http/loop_line.dart	s/    _learn\(now\);\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-lupa-saat-giliran	packages/daravel/lib/src/http/loop_line.dart	s/    _learn\(now\);\n    _forget\(now\);/    _learn(now);/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-penuh-tetap-menunggu	packages/daravel/lib/src/http/loop_line.dart	s/final refuses = _isFull\(\);/const refuses = false;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-semua-sekaligus	packages/daravel/lib/src/http/loop_line.dart	s/final refuses = _isFull\(\);/const refuses = true;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-penolakan-tanpa-batas	packages/daravel/lib/src/http/loop_line.dart	s/now - _sinceUs < turnUs &&\n          \(refuses \|\| _begun < _handful && !_isFull\(\)\)/(refuses || now - _sinceUs < turnUs && _begun < _handful && !_isFull())/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-genggam	packages/daravel/lib/src/http/loop_line.dart	s/_begun < _handful && !_isFull/!_isFull/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-batas-waktu	packages/daravel/lib/src/http/loop_line.dart	s/          now - _sinceUs < turnUs &&\n//	packages/daravel	test/http/loop_line_test.dart	A=1
+L-penuh-di-tengah	packages/daravel/lib/src/http/loop_line.dart	s/_begun < _handful && !_isFull\(\)/_begun < _handful/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-jam-tidak-dibaca	packages/daravel/lib/src/http/loop_line.dart	s/        now = _clock\(\);\n        switch/        switch/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-sisa-terlupakan	packages/daravel/lib/src/http/loop_line.dart	s/if \(_goesOn \|\| _begun >= atOnce\)/if (_begun >= atOnce)/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-lama-giliran-tak-dilihat	packages/daravel/lib/src/http/loop_line.dart	s/if \(_goesOn \|\| _begun >= atOnce\)/if (_goesOn)/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tanpa-finally	packages/daravel/lib/src/http/loop_line.dart	s/    \} finally \{\n      _goesOn = _line\.isNotEmpty;/    } catch (_) {\n      rethrow;\n    }\n    {\n      _goesOn = _line.isNotEmpty;/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-dari-belakang	packages/daravel/lib/src/http/loop_line.dart	s/_line\.removeFirst\(\)/_line.removeLast()/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-tambah-tanpa-rencana	packages/daravel/lib/src/http/loop_line.dart	s/    _line\.add\(item\);\n    _plan\(\);/    _line.add(item);/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-laju-setengah	packages/daravel/lib/src/http/loop_line.dart	s/_tookUs \* \.75/_tookUs * .5/	packages/daravel	test/http/loop_line_test.dart	A=1
+L-laju-nol-dihitung	packages/daravel/lib/src/http/loop_line.dart	s/    if \(count > 0\) \{/    if (count >= 0) {/	packages/daravel	test/http/loop_line_test.dart	A=1
+K-sepertiga	packages/daravel/lib/src/http/refusal_line.dart	s/least = 1 \/ 6/least = 1 \/ 3/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-seperduabelas	packages/daravel/lib/src/http/refusal_line.dart	s/least = 1 \/ 6/least = 1 \/ 12/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lihat-tiap-200	packages/daravel/lib/src/http/refusal_line.dart	s/_lookUs = 100000/_lookUs = 200000/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lihat-tiap-50	packages/daravel/lib/src/http/refusal_line.dart	s/_lookUs = 100000/_lookUs = 50000/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-paling-lama-3-detik	packages/daravel/lib/src/http/refusal_line.dart	s/_longestUs = 1500000/_longestUs = 3000000/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-paling-lama-1-detik	packages/daravel/lib/src/http/refusal_line.dart	s/_longestUs = 1500000/_longestUs = 1000000/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-jatah-awal-setengah	packages/daravel/lib/src/http/refusal_line.dart	s/double _share = 1;/double _share = .5;/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-henti-tetap-antre	packages/daravel/lib/src/http/refusal_line.dart	s/    if \(_isStopping\) \{\n      tell\(\);\n      return;\n    \}\n//	packages/daravel	test/http/refusal_line_test.dart test/http/untold_refusals_test.dart	A=1
+K-datang-tak-dihitung	packages/daravel/lib/src/http/refusal_line.dart	s/    _came\+\+;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-datang-tak-melihat	packages/daravel/lib/src/http/refusal_line.dart	s/    _came\+\+;\n    _look\(now\);/    _came++;/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-menyalip	packages/daravel/lib/src/http/refusal_line.dart	s/if \(_line\.isEmpty && _hasTime\(now\)\)/if (_hasTime(now))/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-semua-antre	packages/daravel/lib/src/http/refusal_line.dart	s/if \(_line\.isEmpty && _hasTime\(now\)\)/if (false)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tak-pernah-antre	packages/daravel/lib/src/http/refusal_line.dart	s/if \(_line\.isEmpty && _hasTime\(now\)\)/if (_line.isEmpty)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tanpa-rencana	packages/daravel/lib/src/http/refusal_line.dart	s/      _line\.add\(_Refused\(tell, now\)\);\n      _plan\(\);/      _line.add(_Refused(tell, now));/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-henti-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/void stop\(\) => _isStopping = true;/void stop() {}/	packages/daravel	test/http/refusal_line_test.dart test/http/untold_refusals_test.dart	A=1
+K-sisa-tak-dikabari	packages/daravel/lib/src/http/refusal_line.dart	s/      _line\.removeFirst\(\)\.tell\(\);\n/      _line.removeFirst();\n/	packages/daravel	test/http/refusal_line_test.dart test/http/untold_refusals_test.dart	A=1
+K-tanpa-yang-menunggu	packages/daravel/lib/src/http/refusal_line.dart	s/_present\(\) \+ _line\.length/_present()/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tanpa-yang-dilayani	packages/daravel/lib/src/http/refusal_line.dart	s/_present\(\) \+ _line\.length/_line.length/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lama-tak-ada	packages/daravel/lib/src/http/refusal_line.dart	s/passedUs > 4 \* _lookUs/false/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lama-tak-ada-dua	packages/daravel/lib/src/http/refusal_line.dart	s/passedUs > 4 \* _lookUs/passedUs > 2 * _lookUs/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-berkurang-sepersepuluh	packages/daravel/lib/src/http/refusal_line.dart	s/-_came \/ 20/-_came \/ 5/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-di-sini-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _here = here;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-datang-tak-dinolkan	packages/daravel/lib/src/http/refusal_line.dart	s/    _came = 0;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-waktu-lihat-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _lookedUs = nowUs;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tabung-tanpa-batas	packages/daravel/lib/src/http/refusal_line.dart	s/_allowedUs = math\.min\(\n      _turnUs\.toDouble\(\),/_allowedUs = math.min(\n      1e12,/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tabung-tanpa-jatah	packages/daravel/lib/src/http/refusal_line.dart	s/\(nowUs - _sinceUs\) \* _share/(nowUs - _sinceUs)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-sejak-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _sinceUs = nowUs;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-turun-walau-berkurang	packages/daravel/lib/src/http/refusal_line.dart	s/ else if \(_line\.isEmpty \|\| here - _here >= -_came \/ 20\) \{/ else {/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-kosong-tak-turun	packages/daravel/lib/src/http/refusal_line.dart	s/_line\.isEmpty \|\| here - _here >= -_came/here - _here >= -_came/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-turun-cepat	packages/daravel/lib/src/http/refusal_line.dart	s/_share \* \.8/_share * .5/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-turun-pelan	packages/daravel/lib/src/http/refusal_line.dart	s/_share \* \.8/_share * .9/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-turun-tanpa-batas	packages/daravel/lib/src/http/refusal_line.dart	s/math\.max\(least, _share \* \.8\)/_share * .8/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-biaya-dua-kali	packages/daravel/lib/src/http/refusal_line.dart	s/3 \* \(toldUs - nowUs\)/2 * (toldUs - nowUs)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-biaya-empat-kali	packages/daravel/lib/src/http/refusal_line.dart	s/3 \* \(toldUs - nowUs\)/4 * (toldUs - nowUs)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-biaya-tanpa-lantai	packages/daravel/lib/src/http/refusal_line.dart	s/math\.max\(_leastUs, 3 \* \(toldUs - nowUs\)\)/3 * (toldUs - nowUs)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lantai-10	packages/daravel/lib/src/http/refusal_line.dart	s/_leastUs = 25/_leastUs = 10/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lantai-50	packages/daravel/lib/src/http/refusal_line.dart	s/_leastUs = 25/_leastUs = 50/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-hutang-tanpa-batas	packages/daravel/lib/src/http/refusal_line.dart	s/_allowedUs = math\.max\(\n      -_turnUs\.toDouble\(\),/_allowedUs = math.max(\n      -1e12,/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tanpa-yang-pergi	packages/daravel/lib/src/http/refusal_line.dart	s/here > _fewest \+ _mayBeBack/here > _fewest/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lebih-tepat	packages/daravel/lib/src/http/refusal_line.dart	s/here > _fewest \+ _mayBeBack/here >= _fewest + _mayBeBack/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-satu-lihat	packages/daravel/lib/src/http/refusal_line.dart	s/mayBeBack = _left \+ left;/mayBeBack = left;/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-lihat-terakhir-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/mayBeBack = _left \+ left;/mayBeBack = _left;/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-dilayani-tak-dihitung	packages/daravel/lib/src/http/refusal_line.dart	s/_served\(\) \+ _told/_told/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-dikabari-tak-dihitung	packages/daravel/lib/src/http/refusal_line.dart	s/_served\(\) \+ _told/_served()/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-dikabari-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _told\+\+;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-sepi-tak-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/      left = mayBeBack = 0;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-sepi-tak-penuh	packages/daravel/lib/src/http/refusal_line.dart	s/isMore = wasQuiet \|\| here/isMore = here/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tersedikit-tak-dipantau	packages/daravel/lib/src/http/refusal_line.dart	s/if \(isMore \|\| here <= _fewest\)/if (isMore)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tersedikit-selalu	packages/daravel/lib/src/http/refusal_line.dart	s/if \(isMore \|\| here <= _fewest\)/if (true)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tersedikit-tepat	packages/daravel/lib/src/http/refusal_line.dart	s/here <= _fewest\)/here < _fewest)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tersedikit-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/      _fewest = here;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-mungkin-kembali-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/      _mayBeBack = mayBeBack;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-pergi-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _gone = gone;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tadi-pergi-lupa	packages/daravel/lib/src/http/refusal_line.dart	s/    _left = left;\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+E-dilayani-nol	packages/daravel/lib/src/http/server_engine.dart	s/served: \(\) => _served,/served: () => 0,/	packages/daravel	test/http/transport_storm_test.dart test/http/untold_refusals_test.dart	A=1
+T-dilayani-lupa	packages/daravel/lib/src/http/transport_serving.dart	s/    _served\+\+;\n//	packages/daravel	test/http/transport_storm_test.dart test/http/untold_refusals_test.dart	A=1
+K-rencana-berulang	packages/daravel/lib/src/http/refusal_line.dart	s/    if \(!_isPlanned\) \{/    if (true) {/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-zona-siapa-saja	packages/daravel/lib/src/http/refusal_line.dart	s/_zone\(\)\.run\(/Zone.current.run(/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-rencana-tersangkut	packages/daravel/lib/src/http/refusal_line.dart	s/    _isPlanned = false;\n    var now/    var now/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-giliran-tak-melihat	packages/daravel/lib/src/http/refusal_line.dart	s/    var now = _clock\(\);\n    _look\(now\);/    var now = _clock();/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tanpa-batas-giliran	packages/daravel/lib/src/http/refusal_line.dart	s/          now < endUs &&\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-henti-tetap-berjatah	packages/daravel/lib/src/http/refusal_line.dart	s/_isStopping \|\|\n? *now - _line/now - _line/	packages/daravel	test/http/refusal_line_test.dart test/http/untold_refusals_test.dart	A=1
+K-lama-tak-dikabari	packages/daravel/lib/src/http/refusal_line.dart	s/ *now - _line\.first\.sinceUs >= _longestUs \|\|\n//	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-dari-belakang	packages/daravel/lib/src/http/refusal_line.dart	s/_tell\(_line\.removeFirst\(\)\.tell, now\)/_tell(_line.removeLast().tell, now)/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-sisa-terlupakan	packages/daravel/lib/src/http/refusal_line.dart	s/      if \(_line\.isNotEmpty\) \{\n        _plan\(\);\n      \}/      if (false) {\n        _plan();\n      }/	packages/daravel	test/http/refusal_line_test.dart	A=1
+K-tanpa-finally	packages/daravel/lib/src/http/refusal_line.dart	s/    \} finally \{\n      if \(_line/    } catch (_) {\n      rethrow;\n    }\n    {\n      if (_line/	packages/daravel	test/http/refusal_line_test.dart	A=1
+E-tak-ada-yang-hilang	packages/daravel/lib/src/http/server_engine.dart	s/isLost: \(held, atUs\) => atUs - held\.since > \(_patience\?\.mostUs \?\? atUs\)/isLost: (held, atUs) => false/	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart	A=1
+E-present-tanpa-antrean	packages/daravel/lib/src/http/server_engine.dart	s/present: \(\) => _inFlight \+ _line\.length/present: () => _inFlight/	packages/daravel	test/http/transport_storm_test.dart	A=1
+E-present-tanpa-dilayani	packages/daravel/lib/src/http/server_engine.dart	s/present: \(\) => _inFlight \+ _line\.length/present: () => _line.length/	packages/daravel	test/http/transport_storm_test.dart test/http/max_concurrency_test.dart test/http/door_in_a_storm_test.dart	A=1
+E-antrean-depan-tak-terlihat	packages/daravel/lib/src/http/server_engine.dart	s/max\(delayUs, nowUs - _line\.first\.since\)/delayUs/	packages/daravel	test/http/line_before_handlers_test.dart	A=1
+E-terlambat-diabaikan	packages/daravel/lib/src/http/server_engine.dart	s/_isOver \|\| _isLate \|\| _isFull/_isOver || _isFull/	packages/daravel	test/http/server_transport_test.dart test/http/graceful_drain_test.dart test/http/stop_census_test.dart test/http/graceful_server_socket_test.dart	A=1
+E-habis-diabaikan	packages/daravel/lib/src/http/server_engine.dart	s/_isOver \|\| _isLate/_isLate/	packages/daravel	test/http/stop_census_test.dart test/http/graceful_drain_test.dart test/http/stop_census_transport_test.dart	A=1
+E-habis-tak-menutup	packages/daravel/lib/src/http/server_engine.dart	s/          if \(_isOver\) \{\n            _endOverdue\(\);\n            return true;\n          \}\n//	packages/daravel	test/http/stop_census_test.dart test/http/graceful_drain_test.dart	A=1
+E-tertinggal-tanpa-tunggu	packages/daravel/lib/src/http/server_engine.dart	s/    return patience\.refuses\(waitedUs, nowUs\) \|\|\n        _poolStandingUs/    return _poolStandingUs/	packages/daravel	test/http/load_shedding_test.dart test/http/line_before_handlers_test.dart test/http/transport_storm_test.dart	A=1
+E-tertinggal-tanpa-kolam	packages/daravel/lib/src/http/server_engine.dart	s/        _poolStandingUs > limitUs && _lagTimer != null \|\|\n//	packages/daravel	test/http/load_shedding_test.dart test/http/pool_stands_still_test.dart test/http/pool_exhausted_answer_test.dart	A=1
+E-tertinggal-tanpa-barisan	packages/daravel/lib/src/http/server_engine.dart	s/ \|\|\n        _lineWaitUs\(nowUs\) > limitUs;/;/	packages/daravel	test/http/load_shedding_test.dart test/http/max_concurrency_test.dart test/http/door_in_a_storm_test.dart	A=1
+E-pintu-tanpa-badai	packages/daravel/lib/src/http/server_engine.dart	s/        patience\.isStorm\(nowUs - _line\.first\.since, nowUs\) &&\n//	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart test/http/load_shedding_test.dart	A=1
+E-pintu-selalu-tutup	packages/daravel/lib/src/http/server_engine.dart	s/ &&\n        _line\.takesLonger\(nowUs, thanUs: patience\.limitUs\);/;/	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart	A=1
+E-pintu-selalu-buka	packages/daravel/lib/src/http/server_engine.dart	s/  bool _isLineTooLong\(int nowUs\) \{/  bool _isLineTooLong(int nowUs) {\n    if (nowUs > 0) return false;/	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart	A=1
+E-giliran-walau-antre	packages/daravel/lib/src/http/server_engine.dart	s/    if \(!_line\.isNotEmpty\) \{\n      _patience/    {\n      _patience/	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart test/http/load_shedding_test.dart	A=1
+E-giliran-tak-dicatat	packages/daravel/lib/src/http/server_engine.dart	s/      _patience\?\.hadTurn\(waitedUs, nowUs\);\n    \}\n  \}/    }\n  }/	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart test/http/load_shedding_test.dart	A=1
+E-tak-terbaca-tanpa-giliran	packages/daravel/lib/src/http/server_engine.dart	s/    final waitedUs = _currentLagUs\(nowUs\);\n    _hadTurnAt\(nowUs, waitedUs\);/    final waitedUs = _currentLagUs(nowUs);/	packages/daravel	test/http/refuse_unread_test.dart test/http/load_shedding_test.dart test/http/line_before_handlers_test.dart	A=1
+E-tak-terbaca-tak-di-pintu	packages/daravel/lib/src/http/server_engine.dart	s/isAtDoor: !_overloadedAt\(nowUs, waitedUs\)/isAtDoor: false/	packages/daravel	test/http/refuse_unread_test.dart test/http/line_before_handlers_test.dart test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart	A=1
+E-tak-terbaca-selalu-di-pintu	packages/daravel/lib/src/http/server_engine.dart	s/isAtDoor: !_overloadedAt\(nowUs, waitedUs\)/isAtDoor: true/	packages/daravel	test/http/refuse_unread_test.dart test/http/line_before_handlers_test.dart test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/graceful_drain_test.dart	A=1
+E-pintu-mengakhiri-henti	packages/daravel/lib/src/http/server_engine.dart	s/if \(!isAtDoor && \(most == null/if ((most == null/	packages/daravel	test/http/line_before_handlers_test.dart test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/graceful_drain_test.dart	A=1
+E-terlambat-tak-berlaku	packages/daravel/lib/src/http/server_engine.dart	s/        _lateAt = Duration\.zero;/        _lateAt = _lateAt;/	packages/daravel	test/http/server_transport_test.dart test/http/stop_census_test.dart test/http/stop_census_transport_test.dart test/http/line_before_handlers_test.dart	A=1
+E-sisa-tetap-dilayani	packages/daravel/lib/src/http/server_engine.dart	s/      _socket\?\.refuseRest\(\);\n//	packages/daravel	test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/graceful_drain_test.dart test/http/line_before_handlers_test.dart	A=1
+E-ditolak-gerbang-tak-tahu	packages/daravel/lib/src/http/server_engine.dart	s/      _gate\?\.refused\(\);\n//	packages/daravel	test/http/max_concurrency_test.dart test/http/door_in_a_storm_test.dart test/http/door_after_a_storm_test.dart	A=1
+E-langsung-dikabari	packages/daravel/lib/src/http/server_engine.dart	s/_refused\.add\(\(\) => _tellShed\(httpRequest, connection, number\)\)/_tellShed(httpRequest, connection, number)/	packages/daravel	test/http/untold_refusals_test.dart	A=1
+E-soket-langsung-dikabari	packages/daravel/lib/src/http/server_engine.dart	s/        tells: _refused\.add,\n//	packages/daravel	test/http/untold_refusals_test.dart	A=1
+E-henti-tak-diberitahukan	packages/daravel/lib/src/http/server_engine.dart	s/      _refused\.stop\(\);\n//	packages/daravel	test/http/untold_refusals_test.dart	A=1
+E-sisa-tak-dikabari	packages/daravel/lib/src/http/server_engine.dart	s/              _refused\.tellAll\(\);\n//	packages/daravel	test/http/untold_refusals_test.dart	A=1
+E-henti-tanpa-tutup	packages/daravel/lib/src/http/server_engine.dart	s/    if \(_stopping\) \{\n      httpRequest\.response\.persistentConnection = false;\n    \}\n    final body/    final body/	packages/daravel	test/http/untold_refusals_test.dart test/http/graceful_drain_test.dart test/http/stop_census_test.dart	A=1
+E-nyala-tanpa-timer	packages/daravel/lib/src/http/server_engine.dart	s/      _lagTimer != null &&\n      !_isOver &&\n      \(_line/      !_isOver &&\n      (_line/	packages/daravel	test/http/line_before_handlers_test.dart test/http/line_start_test.dart test/http/load_shedding_test.dart	A=1
+E-antre-sesudah-berakhir	packages/daravel/lib/src/http/server_engine.dart	s/      _lagTimer != null &&\n      !_isOver &&\n      \(_line/      _lagTimer != null &&\n      (_line/	packages/daravel	test/http/line_before_handlers_test.dart test/http/graceful_drain_test.dart test/http/stop_census_test.dart	A=1
+E-menyalip-yang-antre	packages/daravel/lib/src/http/server_engine.dart	s/\(_line\.isNotEmpty \|\| nowUs - _lagExpectedUs > _behindUs\)/nowUs - _lagExpectedUs > _behindUs/	packages/daravel	test/http/line_before_handlers_test.dart test/http/line_start_test.dart	A=1
+E-ambang-5	packages/daravel/lib/src/http/server_engine.dart	s/_behindUs = 50000/_behindUs = 5000/	packages/daravel	test/http/line_start_test.dart	A=1
+E-ambang-500	packages/daravel/lib/src/http/server_engine.dart	s/_behindUs = 50000/_behindUs = 500000/	packages/daravel	test/http/line_start_test.dart	A=1
+E-lama-sebelumnya-lupa	packages/daravel/lib/src/http/server_engine.dart	s/_HeldRequest\(httpRequest, connection, number, arrived - waitedUs\)/_HeldRequest(httpRequest, connection, number, arrived)/	packages/daravel	test/http/line_before_handlers_test.dart test/http/load_shedding_test.dart	A=1
+E-jabat-tangan-antre	packages/daravel/lib/src/http/server_engine.dart	s/_isBehindLoop\(arrived\) && !_isLateHandshake\(httpRequest\)/_isBehindLoop(arrived)/	packages/daravel	test/http/line_before_handlers_test.dart	A=1
+E-pintu-dilewati	packages/daravel/lib/src/http/server_engine.dart	s/        if \(_isLineTooLong\(arrived\)\) \{\n          _shedRequest/        if (false) {\n          _shedRequest/	packages/daravel	test/http/line_before_handlers_test.dart	A=1
+E-kepala-dibawa-antre	packages/daravel/lib/src/http/server_engine.dart	s/ else if \(!_refusesHeaders\(httpRequest\)\) \{\n          _line/ else {\n          _line/	packages/daravel	test/http/line_before_handlers_test.dart	A=1
+E-giliran-io-tak-dicatat	packages/daravel/lib/src/http/server_engine.dart	s/      _hadTurnAt\(arrived, waitedUs\);\n    \}\n    if \(_mustShed/    }\n    if (_mustShed/	packages/daravel	test/http/load_shedding_test.dart test/http/line_before_handlers_test.dart	A=1
+E-soket-tak-lihat-pintu	packages/daravel/lib/src/http/server_engine.dart	s/ \|\|\n              _isLineTooLong\(nowUs\);/;/	packages/daravel	test/http/line_before_handlers_test.dart test/http/refuse_unread_test.dart	A=1
+E-henti-antrean-dilupakan	packages/daravel/lib/src/http/server_engine.dart	s/!_forced && \(_inFlight > 0 \|\| _line\.isNotEmpty\)/!_forced && _inFlight > 0/	packages/daravel	test/http/line_before_handlers_test.dart test/http/graceful_drain_test.dart test/http/stop_census_test.dart	A=1
+E-soket-tak-tahu-antrean	packages/daravel/lib/src/http/server_engine.dart	s/      inLine: _inLine,\n//	packages/daravel	test/http/stop_census_test.dart test/http/graceful_server_socket_test.dart test/http/graceful_drain_test.dart test/http/line_before_handlers_test.dart	A=1
+E-gerbang-tak-tahu-antrean	packages/daravel/lib/src/http/server_engine.dart	s/      stillToCome: _inLine,\n//g	packages/daravel	test/http/line_door_test.dart test/http/door_after_a_storm_test.dart test/http/max_concurrency_test.dart test/http/door_in_a_storm_test.dart	A=1
+E-tak-dilayani-tanpa-lama	packages/daravel/lib/src/http/server_engine.dart	s/handlerUs: ServeClock\.read\(\) - since,/handlerUs: 0,/	packages/daravel	test/http/max_concurrency_test.dart test/http/door_in_a_storm_test.dart test/http/load_shedding_test.dart	A=1
+T-giliran-tak-dicatat	packages/daravel/lib/src/http/transport_serving.dart	s/    _patience\?\.hadTurn\(waitedUs, now\);\n//	packages/daravel	test/http/transport_storm_test.dart test/http/line_before_handlers_test.dart	A=1
+T-tanpa-lama-menunggu	packages/daravel/lib/src/http/transport_serving.dart	s/final waitedUs = now - held\.since;/final waitedUs = 0 * now;/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-gagal-tanpa-putus	packages/daravel/lib/src/http/transport_serving.dart	s/            _abort\(exchange\);\n            rethrow;/            rethrow;/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-gagal-diam	packages/daravel/lib/src/http/transport_serving.dart	s/            _abort\(exchange\);\n            rethrow;/            _abort(exchange);/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-selesai-tak-dilihat	packages/daravel/lib/src/http/transport_serving.dart	s/    \} finally \{\n      _lookIdle\(\); [^\n]*\n    \}/    } finally {}/	packages/daravel	test/http/line_before_handlers_test.dart test/http/server_transport_test.dart test/http/transport_storm_test.dart	A=1
+T-ditolak-dikira-dilayani	packages/daravel/lib/src/http/transport_serving.dart	s/    return _shed > shed\n        \? \.refused\n        : /    return /	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-selalu-bekerja	packages/daravel/lib/src/http/transport_serving.dart	s/        : _inFlight > inFlight\n        \? \.atWork\n        : \.done;/        : .atWork;/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-tak-pernah-bekerja	packages/daravel/lib/src/http/transport_serving.dart	s/        : _inFlight > inFlight\n        \? \.atWork\n        : \.done;/        : .done;/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-tidak-ditahan-antre	packages/daravel/lib/src/http/transport_serving.dart	s/_line\.holds\(_inFlight, arrived\) &&/_line.holds(_inFlight, arrived) \&\& false \&\&/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-juga-saat-berakhir	packages/daravel/lib/src/http/transport_serving.dart	s/          !_isOver &&\n          !_isBehindAt/          !_isBehindAt/	packages/daravel	test/http/server_transport_test.dart test/http/transport_storm_test.dart test/http/server_engine_drain_response_test.dart test/http/stop_census_transport_test.dart	A=1
+T-juga-saat-tertinggal	packages/daravel/lib/src/http/transport_serving.dart	s/          !_isBehindAt\(arrived, waitedUs\) &&\n//	packages/daravel	test/http/server_transport_test.dart test/http/transport_storm_test.dart	A=1
+T-juga-jabat-tangan	packages/daravel/lib/src/http/transport_serving.dart	s/ &&\n          !_isLateUpgrade\(exchange, headers\)\) \{/) {/	packages/daravel	test/http/server_transport_test.dart test/http/transport_storm_test.dart test/http/stop_census_transport_test.dart	A=1
+T-pintu-dilewati	packages/daravel/lib/src/http/transport_serving.dart	s/        if \(_isLineTooLong\(arrived\)\) \{/        if (false) {/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-pintu-bukan-pintu	packages/daravel/lib/src/http/transport_serving.dart	s/_refuseExchange\(exchange, path, isAtDoor: true\)/_refuseExchange(exchange, path)/	packages/daravel	test/http/server_transport_test.dart test/http/transport_storm_test.dart test/http/stop_census_transport_test.dart	A=1
+T-kepala-dibawa-antre	packages/daravel/lib/src/http/transport_serving.dart	s/ else if \(!_refusesHeadersOf\(exchange, headers, path, targetText\)\) \{\n          _line/ else {\n          _line/	packages/daravel	test/http/server_transport_test.dart test/http/transport_storm_test.dart	A=1
+T-lama-sebelumnya-lupa	packages/daravel/lib/src/http/transport_serving.dart	s/headers, path, arrived - waitedUs\)/headers, path, arrived)/	packages/daravel	test/http/transport_storm_test.dart test/http/server_transport_test.dart	A=1
+T-giliran-datang-tak-dicatat	packages/daravel/lib/src/http/transport_serving.dart	s/      _hadTurnAt\(arrived, waitedUs\);\n//	packages/daravel	test/http/transport_storm_test.dart test/http/server_transport_test.dart	A=1
+T-probe-ikut-antre	packages/daravel/lib/src/http/transport_serving.dart	s/    if \(!exempt\) \{\n      if \(_line/    {\n      if (_line/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-berakhir-diabaikan	packages/daravel/lib/src/http/transport_serving.dart	s/  \}\) =>\n      _isOver \|\|\n      !exempt &&/  }) =>\n      !exempt &&/	packages/daravel	test/http/server_transport_test.dart test/http/stop_census_transport_test.dart	A=1
+T-langsung-dikabari	packages/daravel/lib/src/http/transport_serving.dart	s/    _refused\.add\(\n      \(\) => _answerEarly\(/    ((void Function() tell) => tell())(\n      () => _answerEarly(/	packages/daravel	test/http/transport_storm_test.dart	A=1
+T-henti-tanpa-tenggat	packages/daravel/lib/src/http/transport_serving.dart	s/        _lateAt = elapsed \+ left ~\/ 2;\n//	packages/daravel	test/http/server_transport_test.dart test/http/stop_census_transport_test.dart	A=1
+T-tenggat-tiga-perempat	packages/daravel/lib/src/http/transport_serving.dart	s/_lateAt = elapsed \+ left ~\/ 2;/_lateAt = elapsed + left * 3 ~\/ 4;/	packages/daravel	test/http/server_transport_test.dart test/http/stop_census_transport_test.dart	A=1
+T-selesai-walau-antre	packages/daravel/lib/src/http/transport_serving.dart	s/if \(_inFlight == 0 && !_line\.isNotEmpty\)/if (_inFlight == 0)/	packages/daravel	test/http/line_before_handlers_test.dart test/http/transport_storm_test.dart test/http/server_transport_test.dart	A=1
+G-penolakan-tanpa-antrean	packages/daravel/lib/src/http/graceful_server_socket.dart	s/\(_waiting\.length \+ _inLine\(\)\) \/ _takenIn/_waiting.length \/ _takenIn/	packages/daravel	test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart	A=1
+G-henti-lupa-antrean	packages/daravel/lib/src/http/graceful_server_socket.dart	s/if \(_waiting\.isEmpty && _inLine\(\) == 0\)/if (_waiting.isEmpty)/	packages/daravel	test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/line_before_handlers_test.dart	A=1
+G-henti-berhenti-melihat	packages/daravel/lib/src/http/graceful_server_socket.dart	s/while \(_waiting\.isNotEmpty \|\| _inLine\(\) > 0\)/while (_waiting.isNotEmpty)/	packages/daravel	test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/line_before_handlers_test.dart	A=1
+G-serahkan-walau-antre	packages/daravel/lib/src/http/graceful_server_socket.dart	s/_inLine\(\) > 0\n *\? 0\n *: portion ~\/ 2/portion ~\/ 2/	packages/daravel	test/http/graceful_server_socket_test.dart test/http/stop_census_test.dart test/http/line_before_handlers_test.dart	A=1
+R-jawaban-tak-dihitung	packages/daravel/lib/src/http/request_framing.dart	s/      _untold = null;\n      _answers\+\+;/      _untold = null;/	packages/daravel	test/http/untold_refusals_test.dart test/http/refuse_unread_test.dart	A=1
+R-dikabari-dua-kali	packages/daravel/lib/src/http/request_framing.dart	s/      _untold = null;\n      _answers\+\+;/      _answers++;/	packages/daravel	test/http/untold_refusals_test.dart test/http/refuse_unread_test.dart	A=1
+R-menyusul-lebih-dulu	packages/daravel/lib/src/http/request_framing.dart	s/              _tell\(\);\n              final whole/              final whole/	packages/daravel	test/http/untold_refusals_test.dart	A=1
+R-tutup-tanpa-kabar	packages/daravel/lib/src/http/request_framing.dart	s/  Future<void> close\(\) \{\n    _tell\(\);/  Future<void> close() {/	packages/daravel	test/http/untold_refusals_test.dart	A=1
+R-putus-tanpa-kabar	packages/daravel/lib/src/http/request_framing.dart	s/  void destroy\(\) \{\n    _tell\(\);/  void destroy() {/	packages/daravel	test/http/untold_refusals_test.dart	A=1
+R-henti-ikut-antre	packages/daravel/lib/src/http/request_framing.dart	s/if \(_tells case final tells\? when !closes\)/if (_tells case final tells?)/	packages/daravel	test/http/untold_refusals_test.dart	A=1
+R-tak-diberikan	packages/daravel/lib/src/http/request_framing.dart	s/                    _given\+\+;\n//	packages/daravel	test/http/refuse_unread_test.dart test/http/untold_refusals_test.dart test/http/open_connections_test.dart test/http/stop_census_test.dart	A=1
+R-tak-terlihat-tak-dihitung	packages/daravel/lib/src/http/request_framing.dart	s/                    _unseen\+\+;\n//	packages/daravel	test/http/refuse_unread_test.dart	A=1
+H-burst-sebagian-1	packages/daravel/lib/src/http/handler_gate.dart	s/door\.refused\(before: _known\)/door.refused(before: before)/	packages/daravel	test/http/line_door_test.dart test/http/door_after_a_storm_test.dart test/http/max_concurrency_test.dart	A=1
+H-burst-sebagian-2	packages/daravel/lib/src/http/handler_gate.dart	s/ended\(_clock\(\), before: _known/ended(_clock(), before: before/	packages/daravel	test/http/line_door_test.dart test/http/door_after_a_storm_test.dart test/http/max_concurrency_test.dart	A=1
