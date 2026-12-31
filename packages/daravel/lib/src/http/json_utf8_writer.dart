@@ -693,6 +693,18 @@ final class JsonUtf8Writer {
     var out = _buffer;
     var at = _length;
     out[at++] = 0x22; // "
+    // Eight bytes at a time as long as none of them is written otherwise than
+    // it stands; the first that is, and the last few, one by one.
+    final words = _words;
+    while (i + 8 <= end) {
+      final word = buffer.wordAt(i);
+      if (!_isPlain(word)) {
+        break;
+      }
+      words.setUint64(at, word, Endian.little);
+      i += 8;
+      at += 8;
+    }
     for (; i < end; i++) {
       final byte = bytes[i];
       if (byte < 0x20 || byte >= 0x80 || byte == 0x22 || byte == 0x5C) {
@@ -737,6 +749,19 @@ final class JsonUtf8Writer {
     _length = at;
     return true;
   }
+
+  /// Whether none of the eight bytes of [word] is a control character, a
+  /// quote, a backslash or past ASCII. A byte that is one sets its top bit,
+  /// and only from such a byte the subtraction borrows of the next. One past
+  /// ASCII does so without being asked for: less 0x20 from 0xA0 on, and as no
+  /// quote below.
+  @pragma('vm:prefer-inline')
+  static bool _isPlain(int word) =>
+      ((word - 0x2020202020202020) |
+              ((word ^ 0x2222222222222222) - 0x0101010101010101) |
+              ((word ^ 0x5C5C5C5C5C5C5C5C) - 0x0101010101010101)) &
+          -0x7F7F7F7F7F7F7F80 ==
+      0;
 
   /// How many bytes from [at] on belong to the character that [first] starts,
   /// or -1 when they do not make one (Unicode, table 3-7).
