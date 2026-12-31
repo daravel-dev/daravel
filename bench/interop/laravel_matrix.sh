@@ -16,6 +16,8 @@
 #    expires_at. tymon/jwt-auth JWTs both ways with lock_subject's prv,
 #    on every version tymon ^2.2 installs on.
 #    The `web` guard both ways: logged in on one side, logged in on the other.
+#    A form's page from one side and its post to the other: XSRF-TOKEN and an
+#    encrypted cookie of the application, through both `web` groups.
 # C. Byte for byte, with COMPAT_LARAVEL_VERSION: the 422, 404 and 405 bodies,
 #    accepted and declined messages, model JSON (snake_case relations,
 #    decimal:N), paginator JSON and the 401 a guest gets before bindings run.
@@ -145,6 +147,16 @@ for major in $VERSIONS; do
   written=$(daravel -- remember)
   check "Laravel logs in from Daravel's cookie" '"user":7' \
     "$(laravel -- recall "$(name_of "$written")" "$(cookie_of "$written")")"
+
+  echo " cookies and CSRF"
+  sent=$(field cookies <<<"$(laravel -- form)")
+  check "Daravel takes the post of Laravel's page, and its cookie" '"status":200,"body":{"theme":"dark é"}' \
+    "$(daravel -- form "$sent")"
+  sent=$(field cookies <<<"$(daravel -- form)")
+  check "Laravel takes the post of Daravel's page, and its cookie" '"status":200,"body":{"theme":"dark é"}' \
+    "$(laravel -- form "$sent")"
+  check "Daravel refuses it without the session" '"status":419' \
+    "$(daravel -- form "${sent//interop_session=/other=}")"
 
   echo " Sanctum tokens"
   plain_of() { sed -E 's/.*"plain":"([^"]*)".*/\1/' <<<"$1"; }

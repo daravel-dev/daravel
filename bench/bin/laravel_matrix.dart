@@ -323,6 +323,15 @@ Future<void> main(List<String> args) async {
             r
                 .get('/whoami', (request) async => {'user': await guard().id()})
                 .middleware(['auth:web']);
+            r.get(
+              '/form',
+              (_) => Response.text('form').withCookie(
+                'theme',
+                'dark é',
+                maxAge: const Duration(minutes: 10),
+              ),
+            );
+            r.post('/form', (request) => {'theme': request.cookies['theme']});
             r.get('/invalid', (request) {
               throw ValidationException({
                 'title': ['Title is required.'],
@@ -511,6 +520,27 @@ Future<void> main(List<String> args) async {
         return jsonEncode({'status': response.status});
       case 'errors': // <cookie>
         return (await client.get('/errors', headers: cookie(args))).body;
+      case 'form': // [cookies]: the page of a form, or with them the post.
+        final cookies = args.length > 1 ? args[1] : '';
+        final token = RegExp('XSRF-TOKEN=([^;]*)').firstMatch(cookies)?[1];
+        final response = token == null
+            ? await client.get('/form', headers: json)
+            : await client.post(
+                '/form',
+                headers: {
+                  ...json,
+                  'cookie': cookies,
+                  'x-xsrf-token': Uri.decodeComponent(token),
+                },
+              );
+        return jsonEncode({
+          'status': response.status,
+          'body': token == null ? response.body : response.jsonMap,
+          'cookies': [
+            for (final line in response.headers.all('set-cookie'))
+              line.split(';').first,
+          ].join('; '),
+        });
       case 'whoami': // <cookie>
         final response = await client.get(
           '/whoami',

@@ -118,6 +118,35 @@ if ($step === 'wire') {
     exit(0);
 }
 
+if ($step === 'form') { // [cookies]: the page of a form, or with its cookies the post.
+    $app->booted(function () use ($cookie) {
+        config(['session.driver' => 'database', 'session.cookie' => $cookie]);
+        Route::middleware('web')->group(function () {
+            Route::get('/form', function () {
+                Cookie::queue('theme', 'dark é', 10);
+
+                return 'form';
+            });
+            Route::post('/form', fn (Request $request) => ['theme' => $request->cookie('theme')]);
+        });
+    });
+    $cookies = [];
+    foreach (array_filter(explode('; ', $argv[2] ?? '')) as $pair) {
+        [$name, $value] = explode('=', $pair, 2);
+        $cookies[$name] = rawurldecode($value);
+    }
+    // What a script of the page sends (axios): the cookie as it is.
+    $server = ['HTTP_ACCEPT' => 'application/json'] + ($cookies ? ['HTTP_X_XSRF_TOKEN' => $cookies['XSRF-TOKEN']] : []);
+    $response = $app->make(Illuminate\Contracts\Http\Kernel::class)
+        ->handle(Request::create('/form', $cookies ? 'POST' : 'GET', [], $cookies, [], $server));
+    echo json_encode([
+        'status' => $response->getStatusCode(),
+        'body' => json_decode($response->getContent()) ?? $response->getContent(),
+        'cookies' => implode('; ', array_map(fn ($one) => $one->getName().'='.rawurlencode($one->getValue()), $response->headers->getCookies())),
+    ], JSON_UNESCAPED_UNICODE), "\n";
+    exit(0);
+}
+
 if ($step === 'jsonapi') {
     $classes = <<<'PHP'
     class MatrixAuthor extends \Illuminate\Database\Eloquent\Model { protected $table = 'authors'; public $timestamps = false; }
