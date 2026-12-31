@@ -3342,6 +3342,9 @@ final class QueueWorker {
           _pausedQueues.add(queue);
           continue;
         }
+        if (_running && _stop) {
+          return false; // Nor asks a store that may be slow to answer.
+        }
         // Not before each queue, only after a server that took its time: that
         // costs nothing else. As in Laravel's daemon, a worker that is asking
         // its queues when the application goes down may take one job yet.

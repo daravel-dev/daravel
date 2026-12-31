@@ -217,6 +217,24 @@ void main() {
     expect(await manager.connection('memory').size('default'), 1);
   });
 
+  test('a worker told to stop while a queue answers asks nothing '
+      'more', () async {
+    final app = await boot(cacheDriver);
+    final manager = app.container.make<QueueManager>();
+    final worker = QueueWorker(manager);
+    manager.extend(
+      'slow',
+      () => _Slow(manager.connection('memory'), () async {
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        worker.stop();
+      }),
+    );
+    await worker.run(
+      const WorkerOptions(connection: 'slow', queues: ['high', 'default']),
+    );
+    expect(shared.looks, 1);
+  });
+
   test('--stop-when-empty ends while the application is down, and leaves the '
       'job', () async {
     final app = await boot();
