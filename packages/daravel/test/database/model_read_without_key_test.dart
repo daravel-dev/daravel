@@ -77,6 +77,14 @@ void main() {
     });
   }
 
+  test('save refuses what was to be written when it was called', () async {
+    // Put back before the save has had a turn.
+    final model = (await partial())..setAttr('title', 'edited');
+    final saving = model.save();
+    model.setAttr('title', 'seven');
+    await expectLater(saving, refuses);
+  });
+
   test('its key for a query is null, not the one set on it', () async {
     final model = await partial();
     expect(model.keyForSaveQuery, isNull);

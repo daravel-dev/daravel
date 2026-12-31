@@ -1235,13 +1235,15 @@ abstract base class Model extends _ModelHooks {
 
   /// Refuses a model that was read without its key: nothing tells its row.
   void _requireKey() {
-    if (_wasRead && _unsureKeys == null) {
-      final primaryKey = modelDefinition.primaryKey;
-      if (_row[primaryKey] == null) {
-        throw MissingAttributeException(primaryKey, table);
-      }
+    if (_lacksKey) {
+      throw MissingAttributeException(modelDefinition.primaryKey, table);
     }
   }
+
+  bool get _lacksKey =>
+      _wasRead &&
+      _unsureKeys == null &&
+      _row[modelDefinition.primaryKey] == null;
 
   /// Finds the row of a model whose save changed the key and then threw
   /// ([_unsureKeys]), so [keyForSaveQuery] names it; false when it is gone.
@@ -1368,16 +1370,13 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
+    if (exists && _lacksKey && _hasUnsaved) {
+      _requireKey();
+    }
     if (_unheard) {
-      // The key is asked for below.
       await null;
-    } else {
-      if (exists && _hasUnsaved) {
-        _requireKey();
-      }
-      if (!await _fire(ModelEvent.saving)) {
-        return false;
-      }
+    } else if (!await _fire(ModelEvent.saving)) {
+      return false;
     }
     if (!exists) {
       if (restoring) {
@@ -1455,7 +1454,8 @@ abstract base class Model extends _ModelHooks {
         return _afterWrite(
           changes,
           ModelEvent.updated,
-          isWhole: identical(row, _attributes),
+          // Not when another save has changed the row since it was compared.
+          isWhole: identical(row, _attributes) && identical(before, _row),
         );
       }
     }
