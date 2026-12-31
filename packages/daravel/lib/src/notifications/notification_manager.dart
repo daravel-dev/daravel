@@ -225,9 +225,15 @@ final class DatabaseNotification {
       readAt = _date(row['read_at']),
       createdAt = _date(row['created_at']);
 
-  /// Laravel writes an empty array as `[]`.
-  static Map<String, Object?> _data(Object? value) =>
-      value is Map ? value.cast<String, Object?>() : const <String, Object?>{};
+  /// Laravel writes an array without keys as a list, an empty one as `[]`:
+  /// its numbers are the names here.
+  static Map<String, Object?> _data(Object? value) => switch (value) {
+    null => const {},
+    final List<Object?> list => {
+      for (final (index, item) in list.indexed) '$index': item,
+    },
+    _ => (value as Map).cast<String, Object?>(),
+  };
 
   /// The notification's UUID.
   final String id;
