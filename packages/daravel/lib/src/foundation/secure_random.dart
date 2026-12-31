@@ -140,17 +140,35 @@ final class IdRandom {
 
   /// [words] times eight lower-case hex characters.
   String hex(int words) {
-    final text = Uint8List(words * 8);
-    for (var at = 0; at < text.length; at += 8) {
-      final word = nextWord();
-      for (var i = 0; i < 8; i++) {
-        text[at + i] = _digits.codeUnitAt((word >> (28 - 4 * i)) & 0xf);
-      }
+    final length = words * 8;
+    if (length > _text.length) {
+      _text = Uint8List(length);
+      _digits = ByteData.sublistView(_text);
     }
-    return String.fromCharCodes(text);
+    for (var at = 0; at < length; at += 8) {
+      _digits.setUint64(at, _digitsOf(nextWord()), Endian.little);
+    }
+    return String.fromCharCodes(_text, 0, length);
   }
 
-  static const String _digits = '0123456789abcdef';
+  /// Where [hex] writes the digits, over those of the id before.
+  Uint8List _text = Uint8List(24);
+  late ByteData _digits = ByteData.sublistView(_text);
+
+  /// The eight hex digits of [word], a byte each, all at once and the first of
+  /// them in the lowest: its halves change places and move apart, then their
+  /// bytes, then the digits of these. Each becomes the character of a figure,
+  /// and one above 9 a letter, 39 further on.
+  static int _digitsOf(int word) {
+    var digits = word >> 16 | (word & 0xffff) << 32;
+    digits =
+        digits >> 8 & 0x000000ff000000ff | (digits & 0x000000ff000000ff) << 16;
+    digits =
+        digits >> 4 & 0x000f000f000f000f | (digits & 0x000f000f000f000f) << 8;
+    // A carry into the upper half of the byte from 10 on.
+    final letters = (digits + 0x0606060606060606) >> 4 & 0x0101010101010101;
+    return digits + 0x3030303030303030 + letters * 39;
+  }
 
   void _refill() {
     if (_refills % _refillsPerSeed == 0) {
