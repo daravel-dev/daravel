@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -221,6 +223,49 @@ void main() {
         expect(await db.table('items').where('name', 'new').pluck('id'), [7]);
       });
     }
+
+    test('update, with the values as they were given, also when it is what '
+        'opens the connection', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_update');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      DatabaseManager open() {
+        final db = DatabaseManager(
+          DatabaseConfig(
+            defaultConnection: 'sqlite',
+            connections: {
+              'sqlite': ConnectionConfig(
+                driver: 'sqlite',
+                database: '${dir.path}/a.sqlite',
+              ),
+            },
+          ),
+        );
+        addTearDown(db.closeAll);
+        return db;
+      }
+
+      final first = open();
+      await first.statement('CREATE TABLE items (id INTEGER, name TEXT)');
+      await first.table('items').insert([
+        {'id': 1, 'name': 'n1'},
+        {'id': 2, 'name': 'n2'},
+      ]);
+      await first.closeAll();
+
+      final db = open();
+      for (final (id, name) in [(1, 'new'), (2, 'newer')]) {
+        final values = <String, Object?>{'name': name};
+        final query = db.table('items').where('id', id);
+        final pending = query.update(values);
+        query.where('id', 3 - id);
+        values['name'] = 'later';
+        expect(await pending, 1);
+      }
+      expect(await db.table('items').orderBy('id').pluck('name'), [
+        'new',
+        'newer',
+      ]);
+    });
 
     test('truncate', () async {
       await db.table('others').insert({'id': 1});
