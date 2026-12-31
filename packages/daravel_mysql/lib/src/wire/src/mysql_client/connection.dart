@@ -3050,6 +3050,7 @@ class MySQLConnection {
   /// not one that a BIGINT holds, signed or not, since a BIT takes a text for
   /// bytes: it is an int, or from 2^63 to 2^64 - 1 stays what it is.
   static Object? _normalizeParam(Object? value) {
+    if (value == null || value is String || value is num) return value;
     if (value is Uint8List) return value;
     if (value is Map || value is List || value is Set) {
       try {
