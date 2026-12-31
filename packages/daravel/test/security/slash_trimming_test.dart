@@ -11,7 +11,7 @@ import 'package:daravel/src/foundation/slashes.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
-import '../support/in_time.dart';
+import '../support/own_time.dart';
 import 'str_inflect_golden.dart';
 import '../http/support/engine.dart';
 
@@ -71,6 +71,7 @@ void main() {
 
   group('through a socket', () {
     late ServerEngine engine;
+    late _Stretches work;
 
     setUp(() async {
       final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -91,12 +92,12 @@ void main() {
         kernel: app.kernel,
         logger: Logger(handlers: [MemoryHandler()]),
       );
-      await engine.start();
+      work = _Stretches();
+      await work.run(engine.start);
       addTearDown(engine.stop);
     });
 
-    Future<(String, int)> get(String target) async {
-      final watch = Stopwatch()..start();
+    Future<String> get(String target) async {
       final socket = await Socket.connect('127.0.0.1', engine.port!);
       socket.add(
         latin1.encode(
@@ -110,28 +111,56 @@ void main() {
           .join()
           .timeout(const Duration(seconds: 30));
       socket.destroy();
-      return (reply.split('\r\n').first, watch.elapsedMilliseconds);
+      return reply.split('\r\n').first;
     }
 
     // 32 000 slashes: 15 s and more before (seconds already at 16 000).
+    // The processor time of the server, not the time until the answer is
+    // here: that is the machine's as well.
     test(
       'the 404 of a path with a long run of slashes answers at once',
-      () => expectInTime(() async {
+      () async {
         if (dartIoOnly(
               'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
             )
             case final why?) {
-          markTestSkipped(why);
-          return null;
+          return markTestSkipped(why);
         }
-        final (status, ms) = await get('/x${'/' * 32000}y');
-        expect(status, 'HTTP/1.1 404 Not Found');
-        return late(
-          Duration(milliseconds: ms),
-          const Duration(seconds: 2),
-          'the answer',
-        );
-      }),
+        expect(await get('/x${'/' * 32000}y'), 'HTTP/1.1 404 Not Found');
+        expect(work.used, greaterThan(Duration.zero));
+        expect(work.used, lessThan(const Duration(seconds: 2)));
+      },
     );
   });
+}
+
+/// The processor time of all that runs in a zone, measured from the first
+/// line of each of its callbacks to the last: between them it waits.
+final class _Stretches {
+  Duration used = Duration.zero;
+  OwnTime? _running;
+
+  T run<T>(T Function() body) => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      run: <R>(self, parent, zone, f) => _count(() => parent.run(zone, f)),
+      runUnary: <R, A>(self, parent, zone, f, a) =>
+          _count(() => parent.runUnary(zone, f, a)),
+      runBinary: <R, A, B>(self, parent, zone, f, a, b) =>
+          _count(() => parent.runBinary(zone, f, a, b)),
+    ),
+  );
+
+  R _count<R>(R Function() callback) {
+    if (_running != null) {
+      return callback();
+    }
+    final time = _running = OwnTime();
+    try {
+      return callback();
+    } finally {
+      used += Duration(microseconds: time.elapsedMicroseconds);
+      _running = null;
+    }
+  }
 }
