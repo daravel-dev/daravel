@@ -48,15 +48,22 @@ final class RulePlan {
     final length = rules.length;
     // Once, and not by an iterator: every request comes through here.
     rules.forEach((key, value) {
+      if (!isText) {
+        return;
+      }
       if (value is! String) {
         isText = false;
+        return;
+      }
+      if (!isKnown) {
+        // Whether the rest is text too is all that [_another] has to know.
         return;
       }
       if (i == 0) {
         place = _place(key, value, length);
         plan = _plans[place];
       }
-      isKnown = isKnown && (plan?._has(i, key, value, length) ?? false);
+      isKnown = plan?._has(i, key, value, length) ?? false;
       i++;
     });
     return !isText
