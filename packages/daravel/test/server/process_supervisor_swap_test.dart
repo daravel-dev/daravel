@@ -541,15 +541,16 @@ void main() {
 
     setUp(() => looks = takes = 0);
 
-    /// A supervisor that finds [running] at every look, and gets no report.
+    /// A supervisor that finds [holder] at every look, and gets no report. The
+    /// reports of others are not needed for that.
     ProcessSupervisor second(
-      List<RunningServer> Function() running, {
+      RunningServer? Function() holder, {
       Duration readyTimeout = const Duration(seconds: 5),
     }) {
       final manager = supervisor(readyTimeout: readyTimeout)
-        ..servers = () async {
+        ..holder = () async {
           looks++;
-          return running();
+          return holder();
         }
         ..takeReport = ({required warn}) async {
           if (takes++ == 0) {
@@ -573,7 +574,7 @@ void main() {
         'own', () async {
       // It ran four processes and has swapped, or one is started again.
       await expectLater(
-        second(() => [first()]).start(),
+        second(first).start(),
         failure(['pid 42 ', 'ports ${port + 4}-${port + 7}.', 'serve:swap']),
       );
       expect(looks, 1);
@@ -582,7 +583,7 @@ void main() {
 
     test('it does not start while that one starts either', () async {
       await expectLater(
-        second(() => [first(ports: [])]).start(),
+        second(() => first(ports: [])).start(),
         failure(['pid 42 is starting']),
       );
       expect(children, isEmpty);
@@ -590,11 +591,8 @@ void main() {
 
     test('it waits for that one to stop, on whatever port', () async {
       final other = await foreign(port + 3);
-      final starting = second(
-        () => [
-          first(stops: true, ports: [port + 3]),
-        ],
-      ).start();
+      final starting = second(() => first(stops: true, ports: [port + 3]))
+          .start();
       await pumpUntil(() => looks > 2);
       expect(children, isEmpty);
       expect(takes, 0);
@@ -608,9 +606,7 @@ void main() {
       await foreign(port + 3);
       await expectLater(
         second(
-          () => [
-            first(stops: true, ports: [port + 3]),
-          ],
+          () => first(stops: true, ports: [port + 3]),
           readyTimeout: const Duration(seconds: 1),
         ).start(),
         failure(['pid 42, which is stopping', 'port ${port + 3}']),
@@ -622,9 +618,7 @@ void main() {
         'stopped', () async {
       await expectLater(
         second(
-          () => [
-            if (takes == 0) first(stops: true) else first(ports: [], pid: 43),
-          ],
+          () => takes == 0 ? first(stops: true) : first(ports: [], pid: 43),
         ).start(),
         failure(['pid 43 is starting']),
       );
@@ -632,7 +626,7 @@ void main() {
     });
 
     test('it starts where that one is in another container', () async {
-      await second(() => [first(pid: pid)]).start();
+      await second(() => first(pid: pid)).start();
       expect(children, hasLength(2));
     });
 
@@ -669,10 +663,11 @@ void main() {
         warned.clear();
         manager = supervisor()
           // Not by the pid: both are of this process here.
-          ..servers = (() async => [
-            for (final one in await runningServers(base.path))
-              (appPort: one.appPort, pid: 42, stops: one.stops, ports: []),
-          ])
+          ..holder = (() async =>
+              switch (await runningServer(base.path, port)) {
+                final one? => first(stops: one.stops, ports: []),
+                _ => null,
+              })
           ..takeReport = open;
         addTearDown(() => manager.report?.close());
         addTearDown(manager.stop);
@@ -706,7 +701,7 @@ void main() {
         );
         var asked = 0;
         manager
-          ..servers = (() async => [first(stops: true, ports: [])])
+          ..holder = (() async => first(stops: true, ports: []))
           ..takeReport = ({required warn}) async =>
               asked++ == 0 ? null : throw StateError('no lock');
         addTearDown(manager.stop);
@@ -728,7 +723,7 @@ void main() {
       test('not, with a warning, when one that does not tell of itself has '
           'it', () async {
         await manager.start();
-        manager.servers = () async => [];
+        manager.holder = () async => null;
         await pumpUntil(() => warned.contains(true));
         final asked = warned.length;
         await Future<void>.delayed(const Duration(milliseconds: 300));

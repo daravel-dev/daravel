@@ -337,7 +337,20 @@ Future<List<int>> servingPorts(String basePath, int port) async =>
 /// while a process of its is started again. None before it serves.
 typedef RunningServer = ({int appPort, int pid, bool stops, List<int> ports});
 
-/// The servers with a launcher of the application at [basePath] that run here.
+/// The server with `APP_PORT` [port] and a launcher of the application at
+/// [basePath], when it runs here.
+Future<RunningServer?> runningServer(String basePath, int port) async =>
+    switch (await _reportedHere(basePath, port)) {
+      final server? => (
+        appPort: port,
+        pid: server.pid,
+        stops: server.state == 'stopping',
+        ports: server.ports,
+      ),
+      _ => null,
+    };
+
+/// All of them, where the directory of the reports can be listed.
 /// One that was killed is none, though its report is still there.
 Future<List<RunningServer>> runningServers(String basePath) async {
   final running = <RunningServer>[];
@@ -350,13 +363,8 @@ Future<List<RunningServer>> runningServers(String basePath) async {
   }
   for (final file in files) {
     if (_portOf(file.path) case final port?) {
-      if (await _reportedHere(basePath, port) case final server?) {
-        running.add((
-          appPort: port,
-          pid: server.pid,
-          stops: server.state == 'stopping',
-          ports: server.ports,
-        ));
+      if (await runningServer(basePath, port) case final server?) {
+        running.add(server);
       }
     }
   }

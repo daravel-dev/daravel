@@ -196,6 +196,10 @@ final class ProcessSupervisor {
   @internal
   SwapReport? report;
 
+  /// The server that has the [report] of this one ([runningServer]).
+  @internal
+  Future<RunningServer?> Function()? holder;
+
   /// The servers of this application that run here ([runningServers]).
   @internal
   Future<List<RunningServer>> Function()? servers;
@@ -499,12 +503,7 @@ final class ProcessSupervisor {
     var told = false;
     while (!_stopping) {
       // Read once for each look.
-      List<RunningServer>? running;
-      RunningServer? before;
-      if (report == null) {
-        running = await _serversHere();
-        before = _refuseBeside(running);
-      }
+      final before = report == null ? _refuseBeside(await _holder()) : null;
       final asked = {...ports, ...?before?.ports}.toList();
       final accepts = await Future.wait([
         for (final port in asked)
@@ -518,7 +517,7 @@ final class ProcessSupervisor {
         if (takeReport case final take? when report == null) {
           report = await take(warn: before == null);
           if (report == null) {
-            _refuseBeside(await _serversHere());
+            _refuseBeside(await _holder());
             if (before != null) {
               _taking = _takeLater(take);
             }
@@ -526,7 +525,10 @@ final class ProcessSupervisor {
         }
         return;
       }
-      running ??= await _serversHere();
+      final running = [
+        ?before,
+        ...await servers?.call() ?? const <RunningServer>[],
+      ];
       for (final other in running) {
         if (!other.stops && other.ports.any(taken.contains)) {
           throw StateError(
@@ -591,9 +593,7 @@ final class ProcessSupervisor {
           return;
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
-        stops = (await _serversHere()).any(
-          (server) => server.appPort == options.port && server.stops,
-        );
+        stops = (await _holder())?.stops ?? false;
       }
     } on Object catch (error) {
       // It serves without it.
@@ -609,19 +609,16 @@ final class ProcessSupervisor {
     program: _executable,
   );
 
-  /// [servers], but for those that have the pid of this process: that is one
-  /// in another container, whose ports are not those of this one.
-  Future<List<RunningServer>> _serversHere() async => [
-    for (final server in await servers?.call() ?? const <RunningServer>[])
-      if (server.pid != pid) server,
-  ];
+  /// [holder], but for one that has the pid of this process: that is one in
+  /// another container, whose ports are not those of this one.
+  Future<RunningServer?> _holder() async {
+    final one = await holder?.call();
+    return one?.pid == pid ? null : one;
+  }
 
-  /// The one of [running] that has the [report] of this server, which is
-  /// stopping; null when there is none, and a [StateError] when it goes on.
-  RunningServer? _refuseBeside(List<RunningServer> running) {
-    final one = running
-        .where((server) => server.appPort == options.port)
-        .firstOrNull;
+  /// [one], which has the [report] of this server, when there is none or it is
+  /// stopping; a [StateError] when it goes on.
+  RunningServer? _refuseBeside(RunningServer? one) {
     if (one == null || one.stops) {
       return one;
     }

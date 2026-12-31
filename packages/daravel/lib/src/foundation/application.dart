@@ -3438,7 +3438,9 @@ final class Application {
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       )..report = report;
-      supervisor.servers = () => runningServers(probe.basePath);
+      supervisor
+        ..holder = (() => runningServer(probe.basePath, options.port))
+        ..servers = () => runningServers(probe.basePath);
       if (isHeld) {
         supervisor.takeReport = ({required warn}) => open(
           // Who looks whether one has it has it for a moment, too.

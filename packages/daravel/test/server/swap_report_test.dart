@@ -602,6 +602,21 @@ void main() {
     expect(held, 1);
   });
 
+  test('the server with an APP_PORT is found where the directory cannot be '
+      'listed', () async {
+    await launcher();
+    final framework = Directory(p.join(base.path, 'storage', 'framework'));
+    void mode(String mode) => Process.runSync('chmod', [mode, framework.path]);
+    mode('311');
+    addTearDown(() => mode('755'));
+    try {
+      framework.listSync();
+      return markTestSkipped('This user may list it all the same.');
+    } on FileSystemException {
+      expect((await runningServer(base.path, 8000))?.pid, pid);
+    }
+  }, testOn: '!windows');
+
   test('a file whose name is that of no port is no report', () async {
     await launcher();
     final framework = p.join(base.path, 'storage', 'framework');
@@ -626,6 +641,13 @@ void main() {
     expect(await running(), [(8000, false, '')]);
     report.serving(hangupSwaps: true, ports: [8004, 8005]);
     expect((await runningServers(base.path)).single.pid, pid);
+    final (:appPort, pid: _, :stops, :ports) = (await runningServer(
+      base.path,
+      8000,
+    ))!;
+    expect((appPort, stops), (8000, false));
+    expect(ports, [8004, 8005]);
+    expect(await runningServer(base.path, 9000), isNull);
     final other = await launcher(port: 9000);
     expect(await running(), [(8000, false, '8004 8005'), (9000, false, '')]);
     report.swapping();
