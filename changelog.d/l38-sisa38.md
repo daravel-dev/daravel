@@ -4,6 +4,7 @@
 
 ### Upgrade notes
 
+- `daravel_teorion`: `.required()` on `Filter.range` or `Filter.dateRange` asks for one of the two ends. `?views=1` was enough for `views` and filtered nothing: such a request is a 400 now. A form request with `validationRules` validates the ends (`views_min`, `views_max`; `start_date`, `end_date` as dates) and no longer `views`. `Filter` has a new public method `parameters`, the request parameters it reads; a filter class of the application with a member of that name renames it.
 - `daravel_permission`: `assignRole`, `givePermissionTo`, `syncRoles` and `syncPermissions` on a model object whose row has been deleted throw a `ModelNotFoundException` (a 404 in a request) instead of writing rows for it.
 - `daravel_test`: `refreshDatabase` takes the fakes of `Mail`, `Notifications`, `Broadcast` and `Storage` out after the test that put them in. A test that relied on the fake of the test before it, or on the files of its `Storage.fake()`, fakes for itself, or in a `setUpAll`, whose fakes stay. A disk that a test registers with `Storage.manager.extend` is taken out after it too.
 - `daravel_mcp`: `dartisan mcp:app --user=<id>` ends with exit code 1 when nobody has that id, where it served a guest. A client configuration with such an id has to name a user who exists, or leave `--user` out.
@@ -11,6 +12,7 @@
 
 ### Fixed
 
+- `daravel_teorion`: a required range is not satisfied by its declared name, which asks for nothing, and `validationRules` and `openApiParameters` name the parameters that a range reads instead of one that it does not.
 - `daravel_permission`: `assignRole` and `givePermissionTo` on a model that has been deleted wrote rows that nobody saw, until the next model got its key, as SQLite gives it again: that one had the role. They throw a `ModelNotFoundException`, as the syncs did for a row deleted meanwhile; Spatie writes nothing there either.
 - Supervisor mode: a worker whose event loop stood still for longer than the timeout of a call to the coordinator (another program of the machine starting is enough) no longer gives up an answer that is there already. A rate limit logged `Coordinator service [rateLimiter] did not answer within 50ms.` and let the attempt go uncounted, or refused it where it fails closed; a cache read or a lock of the `process` store failed the same way. Before it gives up, a call takes in what has come meanwhile.
 - `daravel_test`: with `refreshDatabase`, `Mail.fake()`, `Notifications.fake()`, `Broadcast.fake()` and `Storage.fake()` of one test no longer stay for the next tests of the file, which then sent nothing and saw the files of others. What a `setUpAll` has faked is there for each of its tests, also after one that fakes it again.

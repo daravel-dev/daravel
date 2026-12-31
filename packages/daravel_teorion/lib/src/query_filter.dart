@@ -92,7 +92,7 @@ abstract class QueryFilter<T extends Model> {
   Map<String, String> get validationRules => {
     ...baseRules,
     for (final MapEntry(key: param, value: filter) in filters.entries)
-      filter.readKey(param): filter.validationRule,
+      for (final name in filter.parameters(param)) name: filter.validationRule,
   };
 
   /// The listing parameters every query filter accepts.
@@ -120,12 +120,16 @@ abstract class QueryFilter<T extends Model> {
   /// reference.
   List<Map<String, Object?>> get openApiParameters => [
     for (final MapEntry(key: param, value: filter) in filters.entries)
-      {
-        'name': filter.readKey(param),
-        'in': 'query',
-        'required': filter.isRequired,
-        'schema': {'type': 'string'},
-      },
+      if (filter.parameters(param) case final names)
+        for (final name in names)
+          {
+            'name': name,
+            'in': 'query',
+            'required': filter.isRequired && names.length == 1,
+            if (filter.isRequired && names.length > 1)
+              'description': 'One of ${names.join(', ')} is required.',
+            'schema': {'type': 'string'},
+          },
     if (allowedSorts.isNotEmpty)
       {
         'name': 'sort',
@@ -325,11 +329,15 @@ final class _Pipeline<T extends Model> {
     for (final MapEntry(key: param, value: filter)
         in declaration.filters.entries) {
       final key = filter.readKey(param);
-      var value = await request.input<Object?>(key);
+      final parameters = filter.parameters(param);
+      // The name of a range asks for nothing, only its ends do.
+      var value = parameters.contains(key)
+          ? await request.input<Object?>(key)
+          : null;
       if ((value == null || value == '') &&
           !await filter.presentIn(request, param)) {
         if (filter.isRequired) {
-          throw RequiredFilterMissingException(key);
+          throw RequiredFilterMissingException(parameters.join(' or '));
         }
         if (!filter.hasDefault) {
           continue;

@@ -538,6 +538,30 @@ void teorionTests({String? databaseUrl}) {
     expect(await ids('v_min=0&$always'), [1, 2, 3]);
   });
 
+  test('a required range needs one of its ends, not its name', () async {
+    for (final (name, sent, missing) in [
+      ('views', 'views=1&v=1', 'v_min or v_max'),
+      ('created', 'created=1', 'start_date or end_date'),
+    ]) {
+      for (final query in ['', sent]) {
+        await expectLater(
+          list(query, _RequiredRanges(name)),
+          throwsA(
+            isA<RequiredFilterMissingException>().having(
+              (e) => e.message,
+              'message',
+              contains('[$missing]'),
+            ),
+          ),
+          reason: '$name: $query',
+        );
+      }
+    }
+    await list('v_max=5', _RequiredRanges('views'));
+    await list('views_min=5', _RequiredRanges('views'));
+    await list('end_date=2026-12-31', _RequiredRanges('created'));
+  });
+
   test('multiLike over no column adds no condition', () async {
     // An empty group adds nothing, as Laravel's addNestedWhereQuery (it
     // used to be WHERE (), an error).
@@ -1202,6 +1226,59 @@ void teorionTests({String? databaseUrl}) {
     );
     expect(withs['description'], contains('author (name)'));
   });
+
+  test('the rules and the OpenAPI parameters of a range are those it '
+      'reads', () {
+    final rules = {
+      for (final name in ['views', 'created'])
+        ..._RequiredRanges(name).validationRules,
+    }..removeWhere((name, _) => QueryFilter.baseRules.containsKey(name));
+    expect(rules, {
+      'v_min': 'nullable',
+      'v_max': 'nullable',
+      'start_date': 'nullable|date',
+      'end_date': 'nullable|date',
+    });
+    expect(_RequiredRanges('views').openApiParameters.take(2), [
+      for (final name in ['v_min', 'v_max'])
+        {
+          'name': name,
+          'in': 'query',
+          'required': false,
+          'description': 'One of v_min, v_max is required.',
+          'schema': {'type': 'string'},
+        },
+    ]);
+    expect(
+      [
+        for (final p in PostQueryFilter().openApiParameters)
+          if ('${p['name']}'.startsWith('views')) p,
+      ],
+      [
+        for (final name in ['views_min', 'views_max'])
+          {
+            'name': name,
+            'in': 'query',
+            'required': false,
+            'schema': {'type': 'string'},
+          },
+      ],
+    );
+  });
+}
+
+final class _RequiredRanges extends QueryFilter<Post> {
+  _RequiredRanges(this.name);
+
+  final String name;
+
+  @override
+  Map<String, Filter> get filters => {
+    name: switch (name) {
+      'views' => Filter.range().alias('v').required(),
+      _ => Filter.dateRange('created_at', 'start_date', 'end_date').required(),
+    },
+  };
 }
 
 final class _RequiredFilter extends QueryFilter<Post> {
